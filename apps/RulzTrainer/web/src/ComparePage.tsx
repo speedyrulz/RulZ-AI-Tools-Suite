@@ -11,7 +11,11 @@ import {
 import { BlindChooser, BlindView, Started } from './BlindCompare'
 import { PickPanel } from './ComparePick'
 import { YourVotes } from './YourVotes'
-import { TestLorasPanel } from './TestLoras'
+import { PanelRun, TestLorasPanel } from './TestLoras'
+import { AveragePanel } from './CompareAverage'
+import { ExperimentSection } from './CompareExperiment'
+import { ScorePanel } from './CompareScore'
+import { SettingsSection } from './CompareSettings'
 import { PictureGrid, PicRun } from './ComparePictures'
 import { readSmooth } from './ChartsView'
 import { groupInt } from './format'
@@ -102,6 +106,11 @@ export function ComparePage() {
   // Blind compare: the chooser, then the blind view; Your votes is read again when a session closes
   const [blind, setBlind] = useState<'choose' | Started | null>(null)
   const [tests, setTests] = useState(false)
+  // the extras (release 4d): Average, Score sample folders, a file Average just made (picked or tested by name)
+  const [average, setAverage] = useState(false)
+  const [scoring, setScoring] = useState(false)
+  const [pickExact, setPickExact] = useState<{ id: string; file: string } | null>(null)
+  const [testOnly, setTestOnly] = useState<string | null>(null)
   const [votesOpen, setVotesOpen] = useState(true)
   const [votesVersion, setVotesVersion] = useState(0)
 
@@ -141,6 +150,14 @@ export function ComparePage() {
     id: r.entry.id, name: r.name, slot: r.entry.slot, answer: r.slice?.answer ?? null, pictures: r.slice?.pictures ?? null, steps: r.steps, loaded: !!r.slice?.loaded
   }))
   const pickRun = picRuns.find((r) => r.id === pick) ?? null
+  const panelKey = active.map((e) => `${e.id}:${e.slot}`).join(',')
+  const panelRuns: PanelRun[] = useMemo(() => active.map((e) => ({ id: e.id, name: nameOf(e.id), slot: e.slot })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [panelKey, rows])
+  const exactEntry = pickExact ? entries.find((e) => e.id === pickExact.id) ?? null : null
+  const exactRun = pickExact ? picRuns.find((r) => r.id === pickExact.id) ?? null : null
+  useEffect(() => { if (pickExact && !exactEntry) setPickExact(null) }, [pickExact, exactEntry]) // its run was removed from the page
+  useEffect(() => { if (testOnly && !entries.some((e) => e.id === testOnly)) setTestOnly(null) }, [testOnly, entries])
 
   const addable = (list.data?.runs ?? []).filter((r) => !entries.some((e) => e.id === r.id))
   const full = entries.length >= MAX_RUNS
@@ -176,6 +193,12 @@ export function ComparePage() {
         </button>
         <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" title="Render the same prompts with each run's file at several strengths, and score them" onClick={() => setTests(true)}>
           <I.FlaskConical className="rz-icon" aria-hidden />Test LoRAs
+        </button>
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={!active.length} title="Mix files of these runs into a new file (seed soup, probe-selected soup run, post-hoc EMA)" onClick={() => setAverage(true)}>
+          <I.Layers className="rz-icon" aria-hidden />Average
+        </button>
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" title="Score the pictures of runs and folders against the references" onClick={() => setScoring(true)}>
+          <I.ListChecks className="rz-icon" aria-hidden />Score folders
         </button>
       </div>
       {listFailed && (
@@ -220,6 +243,9 @@ export function ComparePage() {
             </div>
           ))}
 
+          {active.length >= 2 && <SettingsSection runs={panelRuns} />}
+          {active.length >= 1 && <ExperimentSection ids={active.map((e) => e.id)} />}
+
           <PictureGrid runs={picRuns} step={step} phone={phone} onPick={setPick} />
           <YourVotes runs={active.map((e) => ({ id: e.id, slot: e.slot, recordId: typeof slices[e.id]?.answer?.record?.id === 'string' ? (slices[e.id]!.answer!.record!.id as string) : null }))}
             version={votesVersion} onChanged={() => setVotesVersion((n) => n + 1)} open={votesOpen} onOpen={setVotesOpen} />
@@ -237,8 +263,17 @@ export function ComparePage() {
             window.setTimeout(() => document.getElementById('cp-votes')?.scrollIntoView({ block: 'start' }), 50)
           }} />
       )}
-      {tests && <TestLorasPanel runs={active.map((e) => ({ id: e.id, name: nameOf(e.id), slot: e.slot }))} step={step} search={search} onClose={() => setTests(false)} />}
+      {tests && <TestLorasPanel key={testOnly ?? 'all'} runs={testOnly ? panelRuns.filter((r) => r.id === testOnly) : panelRuns} step={step} search={search} onClose={() => { setTests(false); setTestOnly(null) }} />}
+      {average && (
+        <AveragePanel runs={panelRuns} onClose={() => setAverage(false)}
+          onPick={(id, file) => { setAverage(false); setPickExact({ id, file }) }}
+          onTest={(id) => { setAverage(false); setTestOnly(id); setTests(true) }} />
+      )}
+      {scoring && <ScorePanel runs={panelRuns} onClose={() => setScoring(false)} />}
       {pickRun && <PickPanel id={pickRun.id} name={pickRun.name} look={slotLook(pickRun.slot)} answer={pickRun.answer} step={step} onClose={() => setPick(null)} />}
+      {pickExact && exactEntry && (
+        <PickPanel id={pickExact.id} name={nameOf(pickExact.id)} look={slotLook(exactEntry.slot)} answer={exactRun?.answer ?? null} step={step} exact={{ file: pickExact.file, note: 'This is the file you just averaged' }} onClose={() => setPickExact(null)} />
+      )}
     </div>
   )
 }

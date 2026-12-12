@@ -48,6 +48,8 @@ PROMPT_MAX = 2000
 POLL_EVERY = 10.0  # seconds between two checks of one instance test
 BACKOFF_MAX = 120.0  # seconds: the longest wait after the instance did not answer
 STARTS_KEPT = 200
+ANSWERS_KEPT_FOR = 24 * 3600.0  # seconds a kept start / upload answer is never dropped (STARTS_KEPT bounds older ones)
+ANSWERS_LIMIT = 10_000  # kept answers at most, whatever their age (memory only: never reached by hand)
 DOWNLOADS_KEPT = 50
 LISTING_TTL = 30.0  # seconds an instance's job list and file listings are reused by the options and the checks
 INSTANCE_DEADLINE = 60.0  # seconds one options, check or start request may spend asking an instance
@@ -409,22 +411,24 @@ class StartKeys:
     starts; a repeat gets the first answer (its status code too); a repeat while the first is still on its way is
     refused (BUSY); the same key with another draft is refused (MISMATCH). Every answer after which a test may run
     (started, may have started, a local launch that failed with its test saved, a start whose folder here could not be
-    made) is kept, the last STARTS_KEPT of them; a clean refusal is not kept, so the same key may try again."""
+    made) is kept, the last `cap` of them; a clean refusal is not kept, so the same key may try again. keep_for: an
+    answer younger than this many seconds is never dropped for the cap (the routes pass ANSWERS_KEPT_FOR, so a retry
+    of a press within a day never starts a second run or upload); `limit` bounds the kept answers whatever their age."""
 
     BUSY = object()
     MISMATCH = object()
 
-    def __init__(self, cap: int = STARTS_KEPT):
+    def __init__(self, cap: int = STARTS_KEPT, keep_for: float = 0.0, clock=time.time, limit: int = ANSWERS_LIMIT):
         self._lock = threading.Lock()
-        self._done: OrderedDict[str, tuple[str, int, dict]] = OrderedDict()
+        self._done: OrderedDict[str, tuple[str, int, dict, float]] = OrderedDict()
         self._busy: dict[str, str] = {}
-        self.cap = cap
+        self.cap, self.keep_for, self.clock, self.limit = cap, keep_for, clock, max(cap, limit)
 
     def begin(self, key: str, fingerprint: str = ""):
         """None: go ahead (finish() must follow); BUSY; MISMATCH; or the kept (status, answer)."""
         with self._lock:
             if key in self._done:
-                fp, status, answer = self._done[key]
+                fp, status, answer, _ = self._done[key]
                 return (status, answer) if fp == fingerprint else self.MISMATCH
             if key in self._busy:
                 return self.BUSY if self._busy[key] == fingerprint else self.MISMATCH
@@ -435,8 +439,12 @@ class StartKeys:
         with self._lock:
             fp = self._busy.pop(key, "")
             if answer is not None:
-                self._done[key] = (fp, status, answer)
+                now = self.clock()
+                self._done[key] = (fp, status, answer, now)
                 while len(self._done) > self.cap:
+                    oldest = next(iter(self._done.values()))
+                    if now - oldest[3] < self.keep_for and len(self._done) <= self.limit:
+                        break
                     self._done.popitem(last=False)
 
 
@@ -795,7 +803,7 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
              no_store: dict) -> None:
     hooks = ui.hooks
     state = {"follower": None, "downloads": None}
-    keys = StartKeys()
+    keys = StartKeys(keep_for=ANSWERS_KEPT_FOR)
     listing_cache: dict = {}
     listing_lock = threading.Lock()
     export_locks: dict = {}

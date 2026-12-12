@@ -26,8 +26,8 @@ from starlette.responses import (FileResponse, HTMLResponse, JSONResponse, Plain
                                  Response)
 from starlette.websockets import WebSocket
 
-from . import (blind, linkroutes, live, modelroutes, runactions, runroutes, runview, schema, security, state,
-               testroutes, trainroutes)
+from . import (blind, cardroutes, compareroutes, linkroutes, live, modelroutes, runactions, runroutes, runview, schema,
+               scoreroutes, security, state, testroutes, trainroutes)
 from .draft import MAX_BODY, Draft
 from .runlist import RunLister
 from .runs import Resolver, contained
@@ -309,6 +309,10 @@ def mount(app, hooks: Hooks, dist_dir: Path | None = None, tailscale_url: str | 
     runactions.register(api, ui, json_body=json_body, no_store=NO_STORE)
     linkroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
     modelroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)
+    compareroutes.register(api, ui, json_body=json_body, no_store=NO_STORE)  # release 4d: Compare extras
+    cardroutes.register(api, ui, json_body=json_body, send_file=send_file, inline_types=RUN_INLINE_TYPES,
+                        file_headers=RUN_FILE_HEADERS, no_store=NO_STORE)  # 4d slice 2: model card + upload
+    scoreroutes.register(api, ui, json_body=json_body, send_file=send_file, no_store=NO_STORE)  # Score folders
 
     @api.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     def api_unknown(rest: str) -> Response:

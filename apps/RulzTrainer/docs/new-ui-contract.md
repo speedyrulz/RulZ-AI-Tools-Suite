@@ -1818,7 +1818,7 @@ No GPU and nothing written. `draft`:
   was first sent with.
   - A repeat of a key after which a test may run gets the first answer again, with its status code and
     `repeat: true`; nothing is sent again. Kept: started, may have started, a This PC launch that failed with its test
-    saved, and the 502 below. The last 200 are kept, in this process only.
+    saved, and the 502 below. Since 4d an answer is never dropped within 24 hours (`ANSWERS_KEPT_FOR`); older ones down to the last 200. In this process only.
   - A repeat while the first is still on its way gets 409 `in_progress`.
   - The same key with another draft gets 409 `start_key_reused` ("This start_key was already used for another test;
     make a new one for each Start press.").
@@ -1960,3 +1960,346 @@ runs, as a started tester process writes them). It also builds a finished test o
 
 `tests/test_demo_isolation.py` replaces webui's own tester defaults and `webui.ROOT` with raisers, calls every 4c route,
 and checks that nothing changed outside DIR, including the real `output/_tests` and the real Fleet downloads folder.
+
+## Phase 4, release 4d: Compare extras (slice 1)
+
+The classic Compare tools on the new UI's Compare page: the settings that differ, experiment statistics, seed soup
+(Average now, and the probe-selected soup as a run of its own) and post-hoc EMA. Routes:
+`rulztrainer/app/compareroutes.py`, registered before the catch-all. Slice 2 (model card, Hugging Face upload, Score
+sample folders) is not part of this.
+
+### One path with the classic page
+
+| Tool | The function both pages call |
+| --- | --- |
+| Settings that differ | `webui.record_config` + `webui.compare_table` (hooks `record_config`, `compare_table`) |
+| Experiment numbers | `webui.experiment_report(name, records, choices, job_dir_of=None)` (hook `experiment_report`; the new UI passes its resolver's `history_job_dir`) |
+| Experiment choices | `history.save_experiment_ex` (classic: `history.save_experiment`, the same writer) |
+| Average now | `averaging.make_plain_soup` (classic Seed soup's Average now button) |
+| Post-hoc EMA | `averaging.make_posthoc`, `averaging.run_checkpoints` (classic Average now and "Use this job's checkpoints") |
+| Probe-selected soup run | `webui.soup_run_config` (hook `soup_run_config`), then `hooks.blocking` + `hooks.start_run` / `hooks.queue_add` |
+
+Rules that come with the shared functions (both pages):
+
+- **Choices file**: `<history>/_experiments.json`, written under the lock `<history>/_experiments.lock`
+  (`train_queue.QueueLock`, strict) by read, change, write to a temporary file, replace. A file that does not parse
+  (or is not an object) is moved aside as `_experiments.unreadable-<time>[-n].json` and a new one written; nothing is
+  lost. A file that cannot be read (Windows sharing lock, after 5 tries) or a lock that cannot be taken refuses the
+  write (`ExperimentsUnreadable` / `ExperimentsBusy`; classic: its existing "could not be saved" notice). The new
+  UI waits at most 2 s for the lock (another page or program writing), then answers 409 `busy`; the classic page
+  waits as it always has.
+- **One averaging job at a time** in this process (`averaging.JOB_LOCK`, never waited for): a second Average now or EMA
+  from either page is refused with "Another averaging job (Seed soup or Post-hoc EMA) is running; wait for it to
+  finish."
+- **No file is replaced**: the output is `<job>_soup_plain.safetensors` or `<job>_posthoc_ema_<tag>.safetensors`
+  (`<tag>`: `sr<sigma>` for Power, `b<decay>[-<end decay>]`), and the next free `-2`, `-3` ... when the name is taken
+  (never `_<digits>`: that would read as a step). It is written to a partial file of its own
+  (`<name>.<pid>-<random>.partial`) and then given the free name by a hard link, which never replaces a file, also
+  against another process (a name taken meanwhile moves it on to the next free one; a rename where links are not
+  possible). A leftover partial file never takes a name, and one a day old or more is removed by the next write of
+  that output. This holds for the classic Average now and EMA now buttons too: they write `-2`, `-3` ... beside an
+  existing file instead of replacing it, and share the one-job lock with the new UI.
+- **This run's checkpoints** are its step saves only: `<job>_<6-digit step>.safetensors`, no `_r<rank>`, no expert
+  file. A final, best, soup or EMA file, or anything else without a step in its name, is never one of them (a
+  step-less file would switch post-hoc EMA to modification-time order).
+- **Refused**: fewer than 2 files, the same file twice, an expert file of a two-expert pair (Wan 2.2 A14B, by name),
+  and what `soup.read_ingredient` refuses (OFT, BOFT, DoRA, the combined kinds, GLoRA). Exact rank (0) needs LoRA
+  files (the soup's own rule). A run whose record says Wan 2.2 A14B is not offered at all. The new UI checks the
+  files' headers before any job or run starts (`averaging.ingredient_refusal`: the same refusals, and an exact soup of
+  LoKr / LoHa files), refuses files of different models (the records' arch, else the file's
+  `modelspec.architecture`), and refuses an average whose files' total size passes 40 % of the RAM free now (8 GB
+  without psutil). A post-hoc EMA takes at most 32 checkpoints. A link or junction whose target is outside the run
+  folder is neither listed nor used.
+- **A run that is running now** is not averaged (its folder is still being written).
+
+### Rules for every answer
+
+Files are named by **opaque keys** this server listed: `"<run id>::<file name>"` from
+`GET /compare/average/options`. A key is resolved to the run's own folder (`contained`), never to a path from the
+browser. Answers carry labels, file names, run ids and numbers; error texts go through `testroutes.redact`. Changing
+routes need the token (403 / 401 without it) and `confirm: true`. Every route is a plain def; an average runs in a
+thread of its own.
+
+### `GET /api/v1/compare/settings?runs=id1,id2,...` (2 to 12)
+
+```
+{"runs": [{"id", "label", "partial": bool}],
+ "rows": [{"setting", "head": bool, "values": [text per run], "hidden_difference": bool}],  # first: job_name
+ "same": bool,              # only the head row: the settings are the same
+ "partial": bool,           # a setting some run did not record was left out for every run
+ "left_out": [setting],
+ "unavailable": [{"id", "label", "reason"}]}
+```
+
+The classic Compare settings' table (`compare_table`): differences are found before anything is hidden. Each value is
+then scrubbed of token-like parts (`hf_...`, `Bearer ...`, `Authorization:` values, `token=` / `key=` / `api_key=` /
+`secret=` values, `X-Amz-*` values, hex strings of 32+ characters); paths stay, as on the run page. A setting whose
+name says it is a secret (`token`, `secret`, `password`, `api_key` ..., alone or after `_`) shows `<hidden>`. Each row
+has `"hidden_difference": bool`: true when values that differ look the same after the scrub. 400: fewer than 2
+or more than 12 ids. 409 `state`: fewer than two of them have settings. 503 without the hooks.
+
+### Experiments
+
+`GET /api/v1/experiments`:
+
+```
+{"experiments": [{"name", "runs": n,
+                  "arms": [{"arm", "runs": n, "finished": n, "ids": ["history:<id>", ...]}],   # oldest first
+                  "choices": {"metric", "start", "how", "baseline_arm"}}],                    # newest first
+ "choices_unreadable": bool, "metrics": ["combined", "face", "body", "gold"], "hows": ["mean", "best", "final"]}
+```
+
+`GET /api/v1/experiments/report?name=&metric=&start=&how=&baseline=`: the classic section's numbers. Choices left out
+are the experiment's saved ones (classic defaults: combined, half, mean, no baseline). `start` is `half` or a step
+(0 or more).
+
+```
+{"name", "choices": {...},
+ "rows": [{"arm", "runs", "total", "mean", "sd", "ci_low", "ci_high", "copy_over", "kept", "source",
+           "points": [{"label", "score", "seed"}], "labels": [...]}],
+ "arms": [...], "baseline", "verdicts": [text], "pool": text}
+```
+
+404 `experiment`: no experiment of that name. 400: an unknown metric, how or start. 500 `report`: the report failed
+(redacted).
+
+`PUT /api/v1/experiments/choices {"name", "metric", "start", "how", "baseline_arm"}` → `{"name", "choices",
+"moved_aside": null | "_experiments.unreadable-<time>.json"}`. 409 `busy` (the lock), 409 `unreadable` (the file
+could not be read; nothing written), 409 `busy` also when another program holds the file for a moment (retry),
+503 `history` (the folder cannot be written), 404, 400 (`start` above 999999999 too).
+
+### Average now and post-hoc EMA
+
+`GET /api/v1/compare/average/options?runs=id1,...` (1 to 12):
+
+```
+{"runs": [{"id", "label", "job", "ok": bool, "reason": null | text, "live": bool,
+           "files": [{"key", "name", "kind": "step"|"final"|"best"|"other"|..., "step": n | null,
+                      "expert": null | "high_noise" | "low_noise", "size", "modified", "url"}],
+           "checkpoints": [key, ...]}],        # this run's step saves, in step order (post-hoc EMA's set)
+ "busy": bool,
+ "defaults": {"rank": 32, "strengths": "1.0, 1.15, 1.3",
+              "ema": {"mode": "power", "sigma": 0.15, "decay": 0.5, "end_decay": null, "rank": null}}}
+```
+
+`POST /api/v1/compare/soup {"files": [keys], "rank": 32, "confirm": true}` → 202 `{"job": <job>}`. The plain soup
+(strength 1, no probes) of 2 to 32 files, from any of the page's runs. **Where it goes**: the FIRST file's run folder,
+as `<that folder's name>_soup_plain.safetensors`. Its metadata has `rulztrainer_soup_owner` (that run's id) and
+`rulztrainer_soup_inputs` (JSON: `[{"run", "file"}]`, run ids and file names only, never a path) besides the soup's
+own `rulztrainer_soup` and report.
+
+`POST /api/v1/runs/{id}/ema {"files": "checkpoints" | [keys], "mode": "power" | "decay", "sigma": 0.15, "decay": 0.5,
+"end_decay": null, "rank": null, "confirm": true}` → 202 `{"job"}`. `"checkpoints"`: this run's step saves. Listed
+keys must all be this run's step saves (409 otherwise). `sigma` in (0, 0.288), `decay` and `end_decay` in [0, 1),
+`rank` 0 (exact) to 4096 or null (the inputs' rank).
+
+`GET /api/v1/compare/average/jobs/{id}` → `{"job"}`; `GET /api/v1/compare/average/jobs` → `{"busy", "jobs": [newest
+first]}` (the last 50 this process ran).
+
+```
+job: {"id", "kind": "soup" | "ema", "run", "state": "running" | "done" | "failed", "message", "started", "ended",
+      "seconds", "error": null | text,
+      "result": null | {"file", "url", "saved",      # the new file's name, its address, the run's /saved
+                        "text",                      # the classic notice's describe() line
+                        "report": {"agreement"?, "norm_ratio"?, "energy"?, "strength"?, "effective_step"?, "layers"?,
+                                   "ingredients"?, "rank"?, "steps"? [n], "weights"? [w], "how"?}}}
+```
+
+409 `busy`: another averaging job runs (either page). 409 `state`: the run is running now or has no folder here. 409
+`refused`: Wan 2.2 A14B, an expert file, fewer than 2 files, an EMA file that is not one of this run's checkpoints.
+404: a key's run or file is gone. 400: a key this server did not list, a path, the same key twice (also through
+two ids of one run), no confirm. 409 `refused` before any job: what the headers show the soup would refuse (OFT,
+DoRA ...), files of different models, too little free memory. A soup that fails inside the job ends as a `failed`
+job with its text; a job whose file was written but whose report could not be read is still `done`, with the
+file.
+
+The new files show up like any other file of the run: `/runs/{id}/saved` lists them as `kind: "other"`, `step: null`;
+Test LoRAs lists them by name (never as a step, never its default pick while step saves exist); Keep newest N moves
+step checkpoints only, so they stay; Continue resumes from `state_<step>` folders only, so they never matter there.
+
+### The probe-selected soup as a run
+
+`POST /api/v1/compare/soup-run/check {"files": [keys], "rank": 32, "strengths": "1.0, 1.15, 1.3", "name"?}`:
+
+```
+{"ok": bool, "can_queue": bool,
+ "source": {"id", "label", "job"},     # the run that supplies the model, the probes and the references
+ "job": "<job>-soup" (made free) | null, "files": [{"key", "run", "name"}], "rank", "strengths": "1, 1.15, 1.3",
+ "refusal": null | text, "start": [text], "queue": [text], "warnings": [text], "notes": [text]}
+```
+
+The config is `webui.soup_run_config`: the FIRST file's run record's whole settings (Queue again's rule: refused when
+not all were recorded), changed as the classic Train tab's "Pick the soup with the probes when I press Start" switch
+changes them (`steps` 0, `soup_files`, `soup_rank`, `soup_strengths`), plus: a free job name `<job>-soup` (or
+`name`), the experiment tags cleared (a soup is no repeat of its arm), `resume_state` cleared, and the settings
+the validation refuses beside `soup_files` cleared (`webui.SOUP_RUN_CLEARED`: `resume_from`, `race`,
+`sample_model_path`, `noise_files`, `block_audit_every`; with any of them set the classic switch would be refused at
+Start). `refusal`: settings not all recorded; a full fine-tune's settings; Wan 2.2 A14B; a vast.ai record whose
+settings name a network path; a network path in a local record's output folder, model files or references (never
+looked up from Compare); model files (`model_source` files), a local Hugging Face model folder (`model_source` hf
+with a path, not a repo id) or face / body references that are not on this PC ("these are the instance's paths" for
+a vast.ai run); the files' own refusals as for Average now; strengths that are not numbers above 0. Before starting the server checks `steps == 0` and 2 or more soup files once
+more. `start` / `queue`: what `hooks.blocking` says stops Start / Add to queue now (a job or LoRA test running, the
+GPU held, the config's own checks), redacted.
+
+`POST /api/v1/compare/soup-run {"files", "rank", "strengths", "name"?, "start": "now" | "queue", "start_key",
+"confirm": true}` → 200 `{"started": bool, "run": "<run id>" | null, "entry": "queue:<id>" | null, "message",
+"notices", "source", "job", "repeat": bool}`. Started through `hooks.start_run` (`start_training_result` via
+`when_valid`) or queued through `hooks.queue_add`: the same as Start and Add to queue, not through the Train draft (the
+draft is left as it is). Idempotent by `start_key` (as 4c's tests): the same key and body → the first answer with
+`repeat: true`; the same key for another body → 409 `start_key_reused`; still on its way → 409 `in_progress`. 409
+`refused` `{"error", "message", "check"}`: the check's refusal or the first start / queue reason, or what the start
+said. A start or queue add that raised may have gone: 502 `{"error": "unknown", "started": null, "message": "... may
+have started / been queued ... Look at Runs / the queue before you try again", ...}`, kept for the key (a repeat gets
+it again and nothing starts twice).
+
+### The demo
+
+`scripts/demo_runs.py` adds the experiment `demo-exp`: arms `rank 16` and `rank 32`, seeds 1 to 3, all finished, the
+probe scores lifted 5 points for rank 32 and spread per seed. Each run has real tiny LoRA files written without torch
+(`demo_lora`: rank 4 on two 8 x 8 layers, ss_steps metadata): step saves at 100, 200, 300 (post-hoc EMA) and a final
+file (seed soup), a face reference, a probe prompt and a dataset folder in DIR. `demo.json` lists the arms' run ids
+under `experiment`. The probe-selected soup goes to the demo's fake start or the demo queue.
+`tests/test_demo_isolation.py` calls every 4d route with `webui.ROOT` replaced by a raiser and checks nothing outside
+DIR changed and no process started.
+
+## Phase 4, release 4d: model card, Upload to Hugging Face, Score sample folders (slice 2)
+
+Server side only (`rulztrainer/app/cardroutes.py`, `rulztrainer/app/scoreroutes.py`, `rulztrainer/scoreruns.py`).
+
+### One path with the classic page
+
+- The card is `rulztrainer.modelcard`, the classic dialog's own functions: `default_options`, `sample_images`,
+  `matching_scores`, `write_card`, `privacy_scan`, `confirm_info`, `upload_card`. Both pages hold the same **per-run
+  card lock** (`modelcard.card_lock(job_dir)`, a process-wide lock per job folder): `write_card` and `upload_card` take
+  it without waiting, so a second write or upload of the same run (from either page) is refused (`CardBusy`) instead
+  of racing. `write_card(replace=False)` refuses an existing card (`CardExists`); the classic dialog keeps replacing as
+  before.
+- An upload is bound to what was shown: `modelcard.plan_hash(repo_id, confirm_info(...))` covers the repo id, whether
+  it exists, its visibility, a new repo's visibility, the files and their sizes, and the card's fingerprint
+  (`card_fingerprint`: card.json's bytes, each uploaded file's name and size, its content for files up to 8 MB, its
+  change time for larger ones). `upload_card` checks all of it again under the lock, uploads in one commit and never
+  retries. A repo the plan said was new is created with `exist_ok=False` and read back before the commit: a 409 (it
+  appeared after the plan, its visibility never confirmed) or a refusal stops with nothing uploaded; a created repo
+  that reads back missing or with another visibility than confirmed gets no commit. A failure raises `UploadFailed`
+  with an outcome from the phase reached: `failed_nothing_uploaded` (before the repo was created or the commit began,
+  including the 409 above), `repo_created_nothing_uploaded` (the repo was made and nothing was committed: the commit
+  was refused with a 4xx other than 408/409/425/429, the read-back failed or disagreed, or a create that got no clear
+  answer is found there afterwards), `repo_may_exist_nothing_uploaded` (creating the repo got no clear answer and it
+  could not be looked up: look at the repo and its visibility first), `may_have_uploaded` (the commit failed any other
+  way: look at the repo first). `repo_info` has a 30 s timeout (`modelcard.HUB_TIMEOUT`); huggingface_hub's
+  `create_repo` and `create_commit` take none, so the card lock is held until the hub answers or the connection fails.
+- The hub is reached only through `hooks.hf_api_factory(token or None)` (webui wires `huggingface_hub.HfApi`). Without
+  it the upload routes answer 503 `unavailable`; there is never a fallback client. `hooks.hf_saved_login()` answers
+  only whether a saved login exists (webui: `modelcard.hub_token() is not None`).
+- Score sample folders is `rulztrainer.score_folders`, run as a process of its own
+  (`python -m rulztrainer.score_folders ... --status <status.json> --stop-file <STOP>`): the CLI's new `--status` keeps
+  a status file current (`StatusFile`) and `--stop-file` stops it between pictures (nothing saved, exit 3).
+
+### The token
+
+A typed token travels only in the body of the plan call and of the confirmed upload call. It is not stored (no module
+state, file, job record or kept answer), is left out of the upload key's fingerprint, and is taken out of every error
+text literally (`<token>`) before the text is redacted. The upload thread holds it in its closure until the upload ends.
+No saved login and no token → 400 `token_needed`.
+
+### Card routes
+
+- `GET /api/v1/runs/{id}/card?file=<saved file name>` (default: the final file) → `{"file", "step", "files": [{"name",
+  "step", "final", "size"}], "defaults": {"title", "repo_file", "trigger_word", "description", "license_id",
+  "license_name", "license_link", "widget_prompt", "include_scores", "images"}, "licenses": [{"id", "label"}],
+  "pictures": [{"key", "step", "url"}], "pictures_at_step", "scores", "card": {"exists", "ready"},
+  "job_name_warning", "saved_login", "live"}`. Pictures are the probe renders of the file's step (else of every step);
+  a key is the path below the run's `probes/` folder, the url the run file route's thumbnail. 404 `file` for a name
+  that is not one of the run's LoRA files; 409 `state` without a job folder here or a LoRA file.
+- `POST /api/v1/runs/{id}/card {"file", <the defaults' fields>, "images": [keys], "include_scores", "allow_job_name",
+  "replace_existing", "confirm": true}` → `{"files": [{"name", "size"}], "readme", "readme_body", "civitai",
+  "manifest_hash", "card", "file_url", "never_uploaded"}` (manifest_hash: the card's fingerprint). A picture key the
+  GET did not offer → 400. The run running → 409 `state`; the lock held → 409 `busy`; a card there without
+  `replace_existing` → 409 `exists`; the privacy scan → 400 `{"error": "privacy", "message", "problems": [{"level",
+  "where", "message"}] (redacted), "only_job_name"}` (only the job name: send `allow_job_name: true`).
+- `GET /api/v1/runs/{id}/card/files/{name}`: a file inside the run's `card/` folder only (404 otherwise); README and
+  civitai.txt as text, pictures inline, other files as downloads, `nosniff`, sandboxed.
+
+### Upload routes
+
+- `POST /api/v1/runs/{id}/card/upload/plan {"repo_id", "private", "allow_job_name"?, "token"?}` → `{"repo_id",
+  "exists", "visibility": "private" | "public" | null, "will_create", "private" (a new repo's), "files": [{"name",
+  "size"}], "readme_replaced", "public_warning", "manifest_hash"}`. Looks at the repo only; creates nothing. 409
+  `no_card` (write the card first, or a card file that cannot be read: local errors are never 502), 400 `privacy`, 409
+  `busy`, 502 `hub` (the hub or the connection only; redacted, raised with no exception chain to the hub's error).
+- `POST /api/v1/runs/{id}/card/upload {"repo_id", "private", "allow_job_name"?, "manifest_hash", "upload_key",
+  "confirm": true, "token"?}` → 202 `{"job": {"id", "run", "repo_id", "state": "uploading", ...}, "repeat": false}`.
+  Under the card lock (held by the route, then by the upload thread until it ends) the plan is made again; another
+  hash → 409 `changed` (nothing uploaded). Idempotent by `upload_key` (8 to 80 of `A-Za-z0-9_-`): the same key and
+  body → the first answer with `repeat: true`; another body → 409 `upload_key_reused`; still on its way → 409
+  `in_progress`. Answers (here, and for the score, soup-run and 4c test starts: `testroutes.StartKeys` with
+  `ANSWERS_KEPT_FOR`) are never dropped within 24 hours; older ones down to the last 200 (30 upload jobs). An upload
+  whose thread cannot be started ends its job as `failed_nothing_uploaded` (500, not kept: the same key may try
+  again); a thread torn down mid-upload ends it as `may_have_uploaded`.
+- `GET /api/v1/runs/{id}/card/upload/jobs/{job}` → `{"job": {"id", "run", "repo_id", "state": "uploading" | "done" |
+  "failed", "outcome": null | "done" | "failed_nothing_uploaded" | "repo_created_nothing_uploaded" |
+  "repo_may_exist_nothing_uploaded" | "may_have_uploaded", "url", "message", "started", "ended"}}` (the uploads of
+  this server process, as kept above); a job of another run → 404.
+
+### Score sample folders
+
+- `POST /api/v1/compare/score-folders/check {"runs": [ids], "folders": [{"path", "name"?}], "refs"?: {"from": id} |
+  {"face": [paths], "body": [paths]}, "baseline"?: path, "gpu": "cpu" | "cuda:N", "face_weight": 0-100}` → `{"ok",
+  "runs": [{"name", "source": "run" | "folder", "id", "path" (as typed; null for a picked run), "ok", "reason",
+  "pictures", "face", "body", "both", "steps"}], "baseline", "refs": {"from", "face", "body", "missing", "typed"},
+  "pictures", "face_pictures", "body_pictures", "estimate_s", "gpu": {"device", "free", "held_by"}, "refusals",
+  "notes", "face_weight"}`. A picked run contributes its `probes/` folder (pictures named by step and face / body).
+  References default to the `face_refs` / `body_refs` of the first picked run that can be scored; a `refs.from` that
+  is not a run here → 400; more than 200 references in all → refused. Typed paths must be absolute (400 otherwise); a
+  folder is resolved once (links followed at the folder itself) and that path is checked, counted and scored; it is
+  refused when it is not there, not a folder, has no pictures, has more than 50,000 entries under it (the walk stops
+  there), belongs to the training run that is running, or is the scoring results folder. Pictures are counted with
+  the walk the scoring does (`score_folders.picture_files`: sub-folders included, no link or junction below the folder
+  followed; the classic page's scoring walks the same way now). Folders are only read. UNC paths are not refused (the
+  classic page refuses none). At most 8 runs and folders.
+- `POST /api/v1/compare/score-folders {... as check, "start_key", "confirm": true}` → `{"id", "message", "repeat"}`;
+  409 `refused` `{"error", "message", "check"}` when it was refused (also under the start lock: the GPU, a picked run
+  that started running, a folder or reference that went away, a command line over 24,000 characters) or the process
+  could not be launched (its folder is marked failed); neither is kept, so the same key may try again. A launch that
+  broke in a way that may have left a process running → 502 `{"error": "unknown", "id", "message", "repeat"}`, kept.
+  Idempotent by `start_key` as above.
+- `GET /api/v1/compare/score-folders` → `{"runs": [{"id", "state", "created", "device", "names", "text", "frac"}],
+  "live"}`; `GET /api/v1/compare/score-folders/{id}` adds `"sources", "baseline", "face_weight", "summary" [lines],
+  "error", "workbook" (url), "by_step": [{"run", "step", "face", "gold", "body", "n_face", "n_body"}], "pictures"`;
+  `GET .../{id}/workbook` (xlsx download); `POST .../{id}/stop {"confirm": true}` (STOP in its folder; 409 `state`
+  when ended). States: `queued`, `loading`, `scoring`, `saving`, `done`, `failed`, `stopped`. Each run answer has
+  `"stopping"` (STOP asked, not ended): its `text` is then "Stopping after loading..." while queued or loading (the CLI
+  looks for STOP before it loads anything and at each progress report; a model load in hand finishes first) or
+  "Stopping...". A run id whose folder is a link or junction out of `output/_compare` is no run (404; not listed).
+- Each run is `output/_compare/<sfYYYYmmdd-HHMMSS-xxxx>/`: `run.json` (what was asked, the pid and its create time),
+  `status.json`, `STOP`, `run.log`, `likeness_runs.xlsx` and `.json`. Nothing else is written.
+
+### The GPU a scoring run holds
+
+`rulztrainer/scoreruns.py` is the one source: a run holds its device from the moment its folder exists, and so does
+the classic page's in-process scoring while it runs (`scoreruns.claim` / `release(token)`, an owner token). A run is
+live while not final and its process runs: the pid from `run.json`, else the one the process writes itself into
+`status.json` (with its create time); a pid another process has now is not the run. With no pid yet it is live for
+120 s after the folder was made. A `run.json` or `status.json` that cannot be read is read once more, then counts as
+live (never failed); a run whose `run.json` cannot be read (or is not written yet) holds every GPU. When the process
+cannot be told from another with its pid (no create time recorded or readable, or no psutil on Windows), the run counts
+as failed after 30 minutes with no change (`STALE_AFTER`). A process confirmed by its create time stays live however
+quiet (a first model download can be long): Stop it, or end its process, to free the GPU. webui reads it in training's Start checks (`start_checks`), the queue's
+tick (start and the queue-empty message), out-of-memory recovery, the LoRA tester's busy GPUs (`lt_local_busy`, which
+the classic tester's GPU list now uses too), intruder reduction's held GPUs (`it_held_gpus`) and the power blockers
+(the PC does not sleep under a scoring run). A scoring start (`webui.sf_start`, under the model cleanup lock and the
+start lock) asks again: one scoring at a time (any device), and a GPU held by the training job, a LoRA test or an
+intruder reduction run is refused. The classic Score and export button now claims its device the same way
+(`webui.sf_claim`) and is refused beside a run that holds it: the claim, the scoring and the workbook run in one thread
+of their own (`webui.sf_classic_score`), off the event loop, and the claim is let go when the scoring has really ended,
+even when the tab is closed meanwhile.
+
+### The demo
+
+The first experiment run (`demo.json` `card_run`) is the card's run. The hub is `demo_runs.DemoHub` (repo
+`demo/existing-repo` exists, private; calls are recorded, nothing is sent); `modelcard.HfApi` and `modelcard.hub_token`
+are raisers, `HF_HUB_OFFLINE=1` (env_for) and `huggingface_hub.constants.HF_HUB_OFFLINE` is on; there is no saved login.
+`demo.json` `score_run` is a finished scoring of two experiment runs (made-up scores, a real workbook). A scoring start
+runs nothing (`demo_score_launch`: the run ends as failed, saying so). `tests/test_demo_isolation.py` calls every route
+with the network closed (name lookups and non-loopback connects raise) and `webui.ROOT` replaced by a raiser.
