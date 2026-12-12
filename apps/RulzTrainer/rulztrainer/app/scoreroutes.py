@@ -27,11 +27,20 @@ from .security import ApiError
 from .testroutes import ANSWERS_KEPT_FOR, START_KEY_RE, StartKeys, fingerprint, redact
 
 
+_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+
+
 def record_network_path(value) -> bool:
-    """webui.network_path_text's rule (a Windows network or device path, told by its text alone), for paths a run's
-    record names: those are never looked up here."""
+    """True for a path a run's record names that is not a plain local path, so it is never looked up here: on Windows
+    anything but a drive path ("C:\\..."): UNC (\\\\host\\share), device and NT forms (\\\\?\\, \\\\.\\, \\??\\),
+    rooted or relative text; elsewhere anything not absolute or starting with two slashes. Told by the text alone:
+    on Windows a lookup of such a path can reach a host over SMB and hand it the person's credentials."""
     text = value.strip() if isinstance(value, str) else ""
-    return len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/"
+    if not text:
+        return True
+    if os.name == "nt":
+        return not _DRIVE_PATH.match(text)
+    return not text.startswith("/") or text.startswith("//")
 
 RUNS_MAX = 8  # runs (picked and typed together) one scoring compares
 REFS_MAX = 64  # typed references of one kind
@@ -260,7 +269,8 @@ def register(api, ui, *, json_body, send_file, no_store: dict) -> None:
                 ref_answer["missing"] = [f"{len(ref_answer['missing'])} reference(s) of that run are not on this PC"] \
                     if ref_answer["missing"] else []
                 if network:
-                    ref_answer["missing"].append(f"{network} reference(s) of that run are network paths, not looked up")
+                    ref_answer["missing"].append(
+                        f"{network} reference(s) of that run are network or other non-local paths, not looked up")
         elif isinstance(refs, dict):
             only(refs, {"face", "body"})
             typed = {"face": [], "body": []}
