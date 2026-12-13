@@ -421,7 +421,8 @@ class FailedJobTests(_Editor):
             self.assertFalse(self.ed.view._busy)
             dg.set()
             self._settle()
-            self.assertIsNot(self.ed.view._proc, b_draft)  # a late draft of A doesn't come back over the error
+            self.assertIsNone(self.ed.view._proc)  # nor does a late draft of A come back over the error
+            self.assertIsNone(self.ed._draft_shown)
 
     def test_an_old_job_failing_leaves_the_newer_settings_alone(self):
         self.open(color=50)  # A: held, then fails
