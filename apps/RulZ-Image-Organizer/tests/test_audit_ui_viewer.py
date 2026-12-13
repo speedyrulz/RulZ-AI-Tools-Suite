@@ -301,6 +301,23 @@ def test_add_face_result_for_a_photo_the_user_left_is_dropped(qapp, window, tmp_
     assert picked == [] and window.db.faces_in_photo(ids[0]) == [] and window.db.faces_in_photo(ids[1]) == []
 
 
+def test_add_face_for_a_photo_removed_meanwhile_is_not_saved(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    ids = _library(qapp, window, tmp_path)
+    v = _open_viewer(qapp, window, ids, 0)
+    eng = SlowEngine()
+    told, picked = [], []
+    monkeypatch.setattr(window, "face_engine", lambda: eng)
+    monkeypatch.setattr(dialogs, "info", lambda *a, **k: told.append(a[1]))
+    monkeypatch.setattr(dialogs, "pick_person", lambda *a, **k: picked.append(1))
+    v._add_face(QRectF(0.1, 0.1, 0.3, 0.3))
+    window.db.delete_photos([ids[0]])  # a scan removes the photo while the face is read
+    _wait(qapp, lambda: v._embeds == 0)
+    assert told == ["Photo removed"] and picked == []
+    assert window.db.one("SELECT COUNT(*) FROM faces WHERE photo_id=?", (ids[0],))[0] == 0
+
+
 def test_add_face_embeds_one_at_a_time(qapp, window, tmp_path, monkeypatch):
     from rulz.ui import dialogs
 

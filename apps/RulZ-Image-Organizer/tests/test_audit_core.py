@@ -59,6 +59,29 @@ def test_unreachable_photo_stays_pending_and_is_analyzed_when_back(db, tmp_path)
     assert db.one("SELECT COUNT(*) FROM faces")[0] == 3
 
 
+def test_open_failure_that_clears_before_the_recheck_stays_pending(db, tmp_path, monkeypatch):
+    # A lock or a network hiccup that is over by the time the file is opened again is still "away for now".
+    _synced(db, tmp_path, 1)
+
+    def load(path, max_side):
+        raise PermissionError(13, "locked by another program", path)
+
+    monkeypatch.setattr(scanner.imaging, "load", load)
+    scanner.process_pending(db, lambda *a: None, lambda: None, _never, engine_factory=_Engine)
+    assert tuple(db.one("SELECT faces_done, error FROM photos")) == (0, None)
+
+
+def test_scan_message_says_when_photos_could_not_be_opened(db, tmp_path, monkeypatch):
+    _synced(db, tmp_path, 1)
+
+    def load(path, max_side):
+        raise FileNotFoundError(2, "gone for now", path)
+
+    monkeypatch.setattr(scanner.imaging, "load", load)
+    msg = scanner.full_scan(db, _Engine, lambda *a: None, lambda: None, _never)
+    assert "1 photo couldn't be opened and will be tried again" in msg
+
+
 def test_corrupt_photo_is_still_recorded_once(db, tmp_path):
     folder = _synced(db, tmp_path, 2)
     (folder / "img000.jpg").write_bytes(b"not a picture at all")

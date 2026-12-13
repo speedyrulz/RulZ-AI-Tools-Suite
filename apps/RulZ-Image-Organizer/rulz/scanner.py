@@ -345,7 +345,8 @@ def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
         li = imaging.load(row["path"], config.DETECT_MAX_SIDE)
         imaging.save_thumbnail(li.image, config.thumb_path(row["id"]))
     except Exception as e:  # unreadable / corrupt / unsupported
-        if _unreachable(row["path"]):  # only away for now: stays pending, so the next scan tries again
+        # Only away for now (the open itself failed, or still fails): stays pending, so the next scan tries again.
+        if isinstance(e, (FileNotFoundError, PermissionError)) or _unreachable(row["path"]):
             return row, None, None, [], [], _UNREACHABLE
         return row, None, None, [], [], f"{type(e).__name__}: {e}"
     engine = getattr(_local, "engine", None)
@@ -468,9 +469,9 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
                     f"({pending})", (row["id"],))
         try:
             bgr = imaging.load(row["path"], config.DETECT_MAX_SIDE).bgr()
-        except Exception:
+        except Exception as e:
             bgr = None
-            if _unreachable(row["path"]):
+            if isinstance(e, (FileNotFoundError, PermissionError)) or _unreachable(row["path"]):
                 todo = []  # away for now: leave the flags so a later scan fills them in
         need_pose = [f for f in todo if want_body and not f["body_done"] and not f["ignored"]]
         poses = engine.poses(bgr, [(f["x"], f["y"], f["w"], f["h"]) for f in need_pose]) if bgr is not None \
@@ -519,4 +520,7 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     msg = f"{s['photos']:,} photos · {s['people']:,} people"
     if n:
         msg = f"Analyzed {n:,} photos. " + msg
+    if s["pending"]:  # files that couldn't be opened this time (a drive or share away): tried again next scan
+        msg += (f" · {s['pending']:,} photo{'s' if s['pending'] != 1 else ''} couldn't be opened and will be "
+                "tried again on the next scan")
     return msg

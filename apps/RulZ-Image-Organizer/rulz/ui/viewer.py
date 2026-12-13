@@ -682,6 +682,11 @@ class ViewerPage(QWidget):
                 dialogs.info(self, "Couldn't read that face", f"The face in that box couldn't be read.\n{err}")
             return
         db = self.ctx.db
+        now = db.photo(ph.id)
+        if now is None or now.path != ph.path:  # a scan removed the photo (or gave its id to another) meanwhile
+            dialogs.info(self, "Photo removed", "This photo was removed from your library while the face was "
+                                                "being read, so the face wasn't added.")
+            return
         face_id = db.insert_face(ph.id, found, manual=True)
         try:
             imaging.save_face_crop(pil, found.box, config.face_crop_path(face_id))
