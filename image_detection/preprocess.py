@@ -140,13 +140,19 @@ def prepare_image(raw: bytes, max_edge: int, min_short_edge: int, jpeg_quality: 
     except (UnidentifiedImageError, OSError, ValueError) as e:
         raise ImageError(f"cannot decode image: {e}") from e
 
-    img = ImageOps.exif_transpose(img)
+    ImageOps.exif_transpose(img, in_place=True)  # in place: the default returns a full copy (double memory at peak)
     # Before the resize too: Pillow's reduce() (used by reducing_gap) refuses I;16 images.
     img = _to_8bit(img)
     w, h = img.size
 
     scale = max_edge / max(w, h)
     if scale < 1:
+        # Pillow resizes "P" and "1" images with NEAREST whatever filter is asked: go to a real colour mode
+        # first. The transparency decision below is unchanged (RGBA keeps the same alpha values).
+        if img.mode == "P":
+            img = img.convert("RGBA" if "transparency" in img.info else "RGB")
+        elif img.mode == "1":
+            img = img.convert("L")
         # reducing_gap: a fast box reduce to ~3x the target first, then LANCZOS from there
         img = img.resize(
             (max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS, reducing_gap=3.0

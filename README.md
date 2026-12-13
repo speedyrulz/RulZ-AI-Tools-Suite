@@ -99,6 +99,25 @@ Expect roughly 1–2 s per new image; images checked before come from the cache 
 | `llama.cpp/` | the llama-server build the model runs in (optional: LM Studio's is used otherwise) |
 | `.venv/` | the app's Python environment |
 
+## Settings
+
+Most people never need these. They are environment variables, read when the app starts; a value that isn't a
+number falls back to the default. The detection engine's own knobs (model server, image size, cache) are in
+[image_detection/README.md](image_detection/README.md).
+
+| Variable | Default | |
+|---|---|---|
+| `CRAWLER_OUTPUT` | `output` here | where each run's folder is saved |
+| `CRAWLER_FETCH_CONCURRENCY` | `6` | image downloads at once (still at most two per site) |
+| `CRAWLER_FETCH_TIMEOUT_S` | `20` | seconds before one image download gives up |
+| `CRAWLER_MAX_IMAGE_BYTES` | `41943040` (40 MB) | larger images are skipped |
+| `CRAWLER_MAX_INFLIGHT_MB` | `512` | image data held at once between download and the model; downloads wait when it is full |
+| `CLASSIFY_IN_FLIGHT` | `0` (three per model slot) | images being prepared or judged at once |
+| `PAGE_TIMEOUT_S` | `30` | seconds before a page load gives up |
+| `MAX_SCROLL_STEPS` | `30` | scroll steps per page to load lazy images |
+| `CRAWLER_HEADLESS` | `1` | `0` shows the browser window while crawling |
+| `CRAWLER_ALLOWED_HOSTS` | (unset) | host names the app answers to besides this PC's own, comma-separated; `*` = any |
+
 ## Tests
 
 ```powershell
