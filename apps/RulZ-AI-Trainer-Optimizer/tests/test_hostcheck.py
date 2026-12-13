@@ -47,6 +47,7 @@ def test_parse_host_good(value, expected):
 @pytest.mark.parametrize("value", [
     "", "   ", ":8775", "localhost:", "localhost:abc", "localhost:80:80", "localhost:123456", "::1", "[::1",
     "[]", "[]:80", "[::1]8775", "[::1]:", "[::1]:x", "::1]", "local]host", ".", ".:80", "localhost:８",
+    "[localhost]", "[127.0.0.1]:8775", "[localhost.]",
 ])
 def test_parse_host_malformed(value):
     assert parse_host(value) is None
@@ -262,13 +263,18 @@ def _kill_tree(proc):
     if proc.poll() is not None:
         return
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15)
-    else:
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
         proc.kill()
+    except OSError:
+        pass
     try:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        pass
 
 
 def test_end_to_end_host_check(tmp_path):
@@ -282,7 +288,7 @@ def test_end_to_end_host_check(tmp_path):
     proc = subprocess.Popen([sys.executable, "-m", "rulz_optimizer.main", "--no-browser", "--port", str(port)],
                             cwd=str(APP), env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
     try:
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while True:
             if proc.poll() is not None:
                 log.flush()
@@ -290,10 +296,12 @@ def test_end_to_end_host_check(tmp_path):
             try:
                 if _get(port, PING_PATH, f"127.0.0.1:{port}")[0] == 200:
                     break
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 pass
             if time.monotonic() > deadline:
-                pytest.skip("the app did not answer the ping within 30 s")
+                log.flush()  # a hang (or a check that blocks the ping) must fail, not skip
+                pytest.fail(f"the app did not answer the ping within 60 s: "
+                            f"{(tmp_path / 'server.log').read_text(errors='replace')[-800:]}")
             time.sleep(0.3)
 
         paths = {

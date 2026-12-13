@@ -2,7 +2,8 @@
 
 A web page on another site can point its own host name at 127.0.0.1 and then talk to this app from the browser. The
 browser still sends that page's host name in the Host header, so every request (http and websocket) whose Host is not
-a loopback name is refused. Starlette's TrustedHostMiddleware is not used: it mishandles "[::1]".
+a loopback name is refused. Starlette's TrustedHostMiddleware is not used: it lets duplicate Host
+headers through and does not close websockets cleanly.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ def parse_host(value: str) -> str | None:
         host, rest = v[1:end], v[end + 1:]
         if rest and not (rest.startswith(":") and _port_ok(rest[1:])):
             return None
-        if "[" in host or "]" in rest:
+        if "[" in host or "]" in rest or ":" not in host:  # brackets are for IPv6 only: "[localhost]" is malformed
             return None
         return host
     if "[" in v or "]" in v or v.count(":") > 1:
