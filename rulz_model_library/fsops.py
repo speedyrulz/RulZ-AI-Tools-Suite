@@ -791,9 +791,21 @@ class _UncachedReader:
         fn = self._k32.GetFileInformationByHandleEx
         fn.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
         fn.restype = wintypes.BOOL
-        if not fn(self._h, 18, ctypes.byref(info), ctypes.sizeof(info)):  # FileIdInfo
-            return None  # a file system without it: the check is skipped, the stat checks remain
-        return (info.volume, int.from_bytes(bytes(info.file_id)[:8], 'little'))
+        if fn(self._h, 18, ctypes.byref(info), ctypes.sizeof(info)):  # FileIdInfo
+            return (info.volume, int.from_bytes(bytes(info.file_id)[:8], 'little'))
+
+        class _ByHandle(ctypes.Structure):  # BY_HANDLE_FILE_INFORMATION (FAT/exFAT and others without FileIdInfo)
+            _fields_ = [('attrs', wintypes.DWORD), ('times', wintypes.DWORD * 6), ('serial', wintypes.DWORD),
+                        ('size_high', wintypes.DWORD), ('size_low', wintypes.DWORD), ('links', wintypes.DWORD),
+                        ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
+
+        old = _ByHandle()
+        gf = self._k32.GetFileInformationByHandle
+        gf.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        gf.restype = wintypes.BOOL
+        if not gf(self._h, ctypes.byref(old)):
+            return None  # cannot be told: the stat checks remain
+        return (old.serial, (old.index_high << 32) | old.index_low)  # 32-bit serial: compare with same_identity()
 
     def _close_handle(self) -> None:
         if self._h is not None:

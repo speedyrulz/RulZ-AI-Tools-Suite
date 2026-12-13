@@ -39,6 +39,15 @@ def _identity(f):
     return None
 
 
+def same_identity(got, want) -> bool:
+    """got (from _identity) names the file want (st_dev, st_ino) names. The older Windows call gives a 32-bit volume
+    serial, so the volume is compared on its low 32 bits and the file index on its low 64 bits."""
+    if got == want:
+        return True
+    return ((int(got[0]) & 0xFFFFFFFF) == (int(want[0]) & 0xFFFFFFFF)
+            and (int(got[1]) & 0xFFFFFFFFFFFFFFFF) == (int(want[1]) & 0xFFFFFFFFFFFFFFFF))
+
+
 class HashQueue:
     def __init__(self, index, distro: Callable[[], str], on_done: Callable[[list[str]], None] | None = None,
                  on_idle: Callable[[], None] | None = None,
@@ -505,7 +514,7 @@ class HashQueue:
             want = (st0.st_dev, st0.st_ino)
             try:
                 got = _identity(f)
-                if got is not None and got != want:  # the opened file is not the path's file
+                if got is not None and not same_identity(got, want):  # the opened file is not the path's file
                     return {'error': 'the file changed while it was read'}
                 while True:
                     while not self._gate.wait(0.3):
@@ -520,7 +529,7 @@ class HashQueue:
                     total += n
                     self._current_done += n
                 got = _identity(f)  # again after the loop: a fallback to a normal read may have happened meanwhile
-                if got is not None and got != want:
+                if got is not None and not same_identity(got, want):
                     return {'error': 'the file changed while it was read'}
                 fd = f.fileno()
                 st2 = os.fstat(fd) if fd >= 0 else None

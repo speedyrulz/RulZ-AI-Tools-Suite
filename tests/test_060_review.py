@@ -43,6 +43,18 @@ def test_accept_refuses_when_only_the_mtime_changed(libs, tmp_path, make_st):
         lib.accept_new_contents(key)
 
 
+def test_accept_refuses_a_mtime_one_millisecond_later(libs, tmp_path, make_st):
+    lib, _ = hashed_library(libs, tmp_path, make_st)
+    key = lib.files()[0]['key']
+    tamper(lib, key)
+    recheck(lib)
+    path = lib._index.get(key)['path']
+    ns = os.stat(path).st_mtime_ns + 1_000_000
+    os.utime(path, ns=(ns, ns))
+    with pytest.raises(ValueError, match='use Hash again first'):
+        lib.accept_new_contents(key)
+
+
 def test_a_wsl_file_is_looked_at_through_the_agent_stat_command(libs, tmp_path, make_st, monkeypatch):
     lib, _ = hashed_library(libs, tmp_path, make_st)
     calls = []
@@ -141,6 +153,41 @@ def test_the_native_identity_matches_os_stat(model):
         assert r.identity() == (st.st_dev, st.st_ino)
     finally:
         r.close()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows handle')
+def test_without_file_id_info_the_older_call_still_names_the_file(model, tmp_path, monkeypatch):
+    # FAT/exFAT have no FileIdInfo: the older GetFileInformationByHandle (32-bit volume serial) must still tell files
+    # apart, so the identity check is not skipped there
+    r = fsops._UncachedReader(str(model))
+    try:
+        real = r._k32
+
+        class NoFileIdInfo:
+            def __getattr__(self, name):
+                if name == 'GetFileInformationByHandleEx':
+                    return lambda *a: False
+                return getattr(real, name)
+
+        r._k32 = NoFileIdInfo()
+        got = r.identity()
+        r._k32 = real
+    finally:
+        r.close()
+    assert got is not None
+    st = os.stat(model)
+    assert hashing.same_identity(got, (st.st_dev, st.st_ino))
+    other = tmp_path / 'other.bin'
+    other.write_bytes(b'x')
+    so = os.stat(other)
+    assert not hashing.same_identity(got, (so.st_dev, so.st_ino))
+
+
+def test_same_identity_compares_the_low_bits_the_older_call_gives():
+    assert hashing.same_identity((5, 9), (5, 9))
+    assert hashing.same_identity((0x1234ABCD, 9), ((7 << 32) | 0x1234ABCD, 9))
+    assert not hashing.same_identity((0x1234ABCD, 9), (0x1234ABCD, 10))
+    assert not hashing.same_identity((1, 9), (2, 9))
 
 
 # ---------------------------------------------------------------- 3. a queued hash job holds the rescan
