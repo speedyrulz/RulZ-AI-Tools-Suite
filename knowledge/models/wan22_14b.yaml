@@ -2,7 +2,7 @@
 id: wan22_14b
 name: Wan 2.2 T2V-A14B
 kind: video
-updated: 2026-12-02
+updated: 2026-12-12
 summary: >-
   Wan 2.2 T2V-A14B is Wan-AI's two-expert 14B text-to-video model (a high-noise expert and a low-noise expert,
   switched at noise level 0.875) supported for LoRAs on stills and clips. It has never been run on the real models
@@ -35,6 +35,24 @@ facts:
   - text: "Character likeness, step counts and resolution are untested guesses; RulZ AI Trainer has never run this on the real models."
     confidence: GUESS
     sources: [trainer_wan14b]
+  - text: "Steps: users report 1,000 to 3,000 steps for likeness, and the AI Toolkit tutorial uses 3,000, while this recipe's maximum is 2,000 over both experts. Community reports, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [wan_community_2025_12]
+  - text: "Training the low-noise expert on the full noise range (not only its own) helps when previews use a 4-step Lightning LoRA (3 users). RulZ AI Trainer trains each expert on its own range only. Community reports, not measured here."
+    confidence: REP
+    sources: [wan_community_2025_12]
+  - text: "For a character, train on T2V-A14B and use the LoRA in I2V (6 or more users). Community reports, not measured here."
+    confidence: CONF
+    sources: [wan_community_2025_12]
+  - text: "One user reported 8-bit convrot A14B LoRAs giving noise in ComfyUI; check a converted file before relying on that quantisation. One report, not measured here."
+    confidence: REP
+    sources: [wan_convrot_2026_07]
+  - text: "Evaluate the low-noise file alone first, then the high-noise file, then both together, and once more without the speed LoRA. One user's method, not measured here."
+    confidence: REP
+    sources: [wan_community_2025_12]
+  - text: "Training loss is meaningless for Wan; use held-out validation. Training on a distilled or merged model removes its distillation. One developer of his own training scripts, not measured here."
+    confidence: REP
+    sources: [wan_dev_2025_12]
 base:
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ai_toolkit]}
   lora_rank: {value: 32, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
@@ -97,3 +115,24 @@ sources:
     where: "RulZ AI Trainer Wan 2.2 A14B documentation and configuration"
     date: "2026-12"
     url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite
+  wan_community_2025_12:
+    kind: community
+    where: "banodoco Discord #wan_training (AI Toolkit and musubi-tuner users)"
+    date: "2025-12"
+    people: 8
+    url: null
+    note: "Steps of 1,000 to 3,000 for likeness and a tutorial value of 3,000; training the low expert on the full noise range when previews use a 4-step Lightning LoRA (3 users); characters trained on T2V-A14B and used in I2V (6 or more users); evaluate low, then high, then both. Reports from 2025-12 to 2026-02."
+  wan_convrot_2026_07:
+    kind: community
+    where: "banodoco Discord #wan_training"
+    date: "2026-07"
+    people: 1
+    url: null
+    note: "8-bit convrot A14B LoRAs gave noise in ComfyUI for one user (2026-07)."
+  wan_dev_2025_12:
+    kind: community
+    where: "banodoco Discord #wan_training (a developer of his own Wan training scripts)"
+    date: "2025-12"
+    people: 1
+    url: null
+    note: "Training loss is meaningless, use held-out validation; training on a distilled or merged model removes the distillation (2025-12 and 2026-02)."
