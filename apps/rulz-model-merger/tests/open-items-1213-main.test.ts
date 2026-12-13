@@ -72,6 +72,33 @@ describe('UnloadSaves (the quant:saveMixesOnUnload handler)', () => {
     const fail = vi.fn()
     return { saves: new UnloadSaves({ save, fail }), fail }
   }
+
+  it('the quit also waits for an ordinary save still being written (Codex review)', async () => {
+    const { saves, fail } = await make(() => Promise.resolve())
+    let release: () => void = () => undefined
+    const save = new Promise<string>((r) => (release = () => r('ok')))
+    const returned = saves.track(save, () => true)
+    expect(saves.size).toBe(1)
+    let idle = false
+    void saves.whenIdle().then(() => (idle = true))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(idle).toBe(false)
+    release()
+    expect(await returned).toBe('ok')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(idle).toBe(true)
+    expect(fail).not.toHaveBeenCalled()
+  })
+
+  it('a tracked save that fails: the page still gets the error; the dialog only when no window is left', async () => {
+    const { saves, fail } = await make(() => Promise.resolve())
+    await expect(saves.track(Promise.reject(new Error('disk full')), () => false)).rejects.toThrow('disk full')
+    await saves.whenIdle()
+    expect(fail).not.toHaveBeenCalled()
+    await expect(saves.track(Promise.reject(new Error('disk full')), () => true)).rejects.toThrow('disk full')
+    await saves.whenIdle()
+    expect(fail).toHaveBeenCalledWith(expect.stringContaining('disk full'))
+  })
   const top = (): { senderFrame: { parent: null }; returnValue?: unknown } => ({ senderFrame: { parent: null } })
 
   it('answers true at once, before the write ends', async () => {

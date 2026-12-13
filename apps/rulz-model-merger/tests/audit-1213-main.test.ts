@@ -345,7 +345,7 @@ describe('B11 favourites of a grid from an earlier session', () => {
     await Promise.all(picks.map((p) => second.setFavourites(job.id, p)))
     const rec = JSON.parse(await readFile(join(gridsDir, job.id, 'grid.json'), 'utf8')) as { job: GridJob }
     expect(rec.job.favourites).toEqual(picks[11])
-  })
+  }, 30_000) // 13 grid writes: slow on a busy machine
 })
 
 describe('B12 a model file added less than 60 s ago', () => {

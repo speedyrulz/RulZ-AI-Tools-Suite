@@ -224,7 +224,10 @@ function registerIpc(): void {
   handle('quant:report', (id) => quant.report(id))
   handle('quant:importReport', (path) => quant.importReport(path))
   handle('quant:setReportSource', (id, source) => quant.setReportSource(id, source))
-  handle('quant:saveMixes', (id, mixes) => quant.saveMixes(id, mixes))
+  // Tracked so the quit waits for a save still being written when the last window closes.
+  handle('quant:saveMixes', (id, mixes) =>
+    unloadSaves.track(quant.saveMixes(id, mixes), () => BrowserWindow.getAllWindows().every((w) => w.isDestroyed()))
+  )
   // Unsaved mix edits at unload (close or reload): answered at once, written in the background and waited for on quit. The
   // write goes through the report store's queue, after any save the renderer sent before. quant.dispose() does not stop
   // saveMixes (it is not guarded by `disposed`), so a hand-over during quit still lands.

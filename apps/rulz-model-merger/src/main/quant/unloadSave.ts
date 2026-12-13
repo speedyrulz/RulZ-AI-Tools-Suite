@@ -52,7 +52,25 @@ export class UnloadSaves {
     event.returnValue = true
   }
 
-  /** Resolves when every write handed over so far has ended (never rejects). */
+  /** Tracks an ordinary save (quant:saveMixes) so the quit waits for it as well: a save still being written when the last
+   *  window closes would otherwise be cut off. Returns the save's own promise, so the page still gets its result. A failure
+   *  when no window is left to show it goes to the dialog. */
+  track<T>(started: Promise<T>, noWindowLeft: () => boolean): Promise<T> {
+    const write: Promise<void> = started
+      .then(
+        () => undefined,
+        (e) => {
+          if (noWindowLeft()) this.deps.fail(`The mix edits could not be saved: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      )
+      .finally(() => {
+        this.pending.delete(write)
+      })
+    this.pending.add(write)
+    return started
+  }
+
+  /** Resolves when every write handed over or tracked so far has ended (never rejects). */
   async whenIdle(): Promise<void> {
     while (this.pending.size > 0) await Promise.all([...this.pending]).catch(() => undefined)
   }
