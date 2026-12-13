@@ -571,10 +571,17 @@ class EditorPage(QWidget):
         self._ai_note = ""
         if self.item is not None and self._full is not None:
             if isinstance(result, Exception):
-                self._draft_shown = None
-                self._draft_note = ""
-                self.message.setText(f"Couldn't process: {result}")
-                self._shown_key = wanted  # don't retry the same failing settings in a loop
+                if wanted == self._wanted():
+                    if self._draft_shown is not None:
+                        # The draft on screen may be of other settings (the user went back to these while it
+                        # showed): don't leave it there as if it were these settings' result.
+                        self.view.set_processed(None)
+                    self._draft_shown = None
+                    self._draft_note = ""
+                    self.message.setText(f"Couldn't process: {result}")
+                    self._shown_key = wanted  # don't retry the same failing settings in a loop
+                # else: settings the user has left since failed; what is shown for the current ones stays, and
+                # their own job starts below
             else:
                 image, self._cache = result
                 if self._draft_shown is not None and self._draft_shown != wanted \

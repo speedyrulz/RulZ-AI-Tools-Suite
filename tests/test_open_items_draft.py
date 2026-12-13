@@ -367,6 +367,79 @@ class DraftTests(_Editor):
         self.assertEqual(self.proc_size(), FULL)
 
 
+class FailedJobTests(_Editor):
+    """A full-size job that fails must not leave a draft of other settings on screen, and an old job's failure
+    must not touch what is shown for newer settings."""
+
+    def tearDown(self):
+        self.other.set()
+        super().tearDown()
+
+    def setUp(self):
+        super().setUp()
+        slow = workers.process_cached
+        self.other = threading.Event()  # holds the full-size jobs of other settings
+
+        def failing(img, settings, *a, **kw):
+            if settings.get("color") == 50:  # settings A
+                self.gate.wait(20)
+                raise MemoryError("out of memory")
+            self.other.wait(20)
+            return slow(img, settings, *a, **kw)
+
+        patch = mock.patch.object(workers, "process_cached", failing)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _settle(self, n=30):
+        for _ in range(n):
+            app.processEvents()
+            time.sleep(0.01)
+
+    def test_going_back_then_the_job_fails_shows_no_draft_of_other_settings(self):
+        self.open(color=50)  # A: its full job is held, then fails
+        self.wait_draft()
+        self.ed._on_slider("color", 60)  # B
+        _wait(lambda: self.ed._draft_shown == self.ed._wanted())
+        b_draft = self.ed.view._proc
+        dg = threading.Event()
+        real = editor_page.process
+
+        def held(*a, **kw):
+            dg.wait(20)
+            return real(*a, **kw)
+
+        with mock.patch.object(editor_page, "process", held):
+            self.ed._on_slider("color", 50)  # back to A, whose own draft doesn't arrive in time
+            self._settle(5)
+            self.gate.set()  # A fails
+            _wait(lambda: not self.ed._running)
+            self._settle()
+            self.assertIsNot(self.ed.view._proc, b_draft)  # B's picture isn't passed off as A's
+            self.assertIsNone(self.ed._draft_shown)
+            self.assertTrue(self.ed.message.text().startswith("Couldn't process"))
+            self.assertFalse(self.ed.view._busy)
+            dg.set()
+            self._settle()
+            self.assertIsNot(self.ed.view._proc, b_draft)  # a late draft of A doesn't come back over the error
+
+    def test_an_old_job_failing_leaves_the_newer_settings_alone(self):
+        self.open(color=50)  # A: held, then fails
+        self.wait_draft()
+        self.ed._on_slider("color", 60)  # B
+        _wait(lambda: self.ed._draft_shown == self.ed._wanted())
+        b_draft = self.ed.view._proc
+        self.gate.set()  # A fails, after the user moved on; B's full job is held
+        _wait(lambda: self.ed._running and self.ed._shown_key != self.ed._order_last)
+        self._settle()
+        self.assertIs(self.ed.view._proc, b_draft)  # B's draft stays
+        self.assertFalse(self.ed.message.text().startswith("Couldn't process"))  # A's error isn't B's
+        self.assertTrue(self.ed.view._busy)
+        self.other.set()
+        _wait(lambda: self.ed._shown_key == self.ed._wanted() and not self.ed._running)  # B's full result
+        self.assertEqual(self.proc_size(), FULL)
+
+
 def _marked(size):
     """A smooth picture with a bright square, so a draft that is out of place shows."""
     w, h = size
