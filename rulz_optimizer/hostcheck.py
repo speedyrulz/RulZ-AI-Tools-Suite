@@ -8,6 +8,7 @@ headers through and does not close websockets cleanly.
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any, Awaitable, Callable
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -19,9 +20,25 @@ Receive = Callable[[], Awaitable[dict[str, Any]]]
 Send = Callable[[dict[str, Any]], Awaitable[None]]
 
 
+def _bind_name(bind_host: str) -> str:
+    """The bind address as a bare name: lower-case, without IPv6 brackets and one trailing dot."""
+    v = (bind_host or "").strip().lower()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1]
+    if v.endswith("."):
+        v = v[:-1]
+    return v
+
+
 def is_loopback(bind_host: str) -> bool:
-    """True when the app listens on a loopback interface only."""
-    return (bind_host or "").strip().lower() in LOOPBACK_HOSTS
+    """True when the app listens on a loopback interface only: localhost, any 127.x.x.x, or ::1 (also as "[::1]")."""
+    v = _bind_name(bind_host)
+    if v == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(v).is_loopback
+    except ValueError:
+        return False
 
 
 def _port_ok(port: str) -> bool:
@@ -85,8 +102,9 @@ class HostCheck:
 
 
 def install(app: Any, bind_host: str) -> bool:
-    """Add the Host check to the app when it listens on loopback; True when added."""
+    """Add the Host check to the app when it listens on loopback; True when added. The bind address itself (e.g.
+    127.0.0.2) is allowed as a Host too, so the app stays reachable at the address it listens on."""
     if not is_loopback(bind_host):
         return False
-    app.add_middleware(HostCheck)
+    app.add_middleware(HostCheck, allowed=LOOPBACK_HOSTS | {_bind_name(bind_host)})
     return True
