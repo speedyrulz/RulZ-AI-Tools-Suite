@@ -5,7 +5,7 @@ import json
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QTimer, Qt, Signal
+from PySide6.QtCore import QByteArray, QEventLoop, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
@@ -176,6 +176,8 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._closing_for_real = False
         self._exit_requested = False     # Exit from the tray menu: skip close-to-tray
+        self._in_tray = False            # the window is hidden to the tray: poll less
+        self._session_ending = False     # Windows is logging off or shutting down
         self._tray_hint_shown = False
         self._save_error = ""
         self._tray: QSystemTrayIcon | None = None
@@ -210,6 +212,9 @@ class MainWindow(QMainWindow):
         self.manager.ready.connect(self._on_ready)
         self.gpu_monitor.updated.connect(self._on_gpus)
         self.watcher.changed.connect(self._on_port_changed)
+        # Logoff / shutdown: must run before the app quits, so a direct connection.
+        QGuiApplication.instance().commitDataRequest.connect(
+            self._on_commit_data, Qt.ConnectionType.DirectConnection)
 
         self._populate_list()
         start = self.store.find(self.store.settings.last_profile) or self.store.profiles[0]
@@ -611,9 +616,14 @@ class MainWindow(QMainWindow):
         if log is not None:
             self.log_stack.removeWidget(log)
             log.deleteLater()
+        # Only this line goes (dropping the current item must not select another one yet).
+        self.list.blockSignals(True)
+        self._drop_list_row(profile.id)
+        self.list.blockSignals(False)
         if not self.store.profiles:
             self.store.add(Profile())
-        self._populate_list()
+            self._insert_list_row(self.store.profiles[0])
+        self._refresh_start_checked()
         self._select_profile(self.store.profiles[min(index, len(self.store.profiles) - 1)])
         self._sync_watched_ports()
 
@@ -853,6 +863,7 @@ class MainWindow(QMainWindow):
                 self._refresh_header()
         self._refresh_start_checked()
         self._sync_watched_ports()
+        self._sync_polling()
         self._refresh_tray_tip()
         if self._quitting and not self.manager.any_active():
             self._finish_quit()
@@ -1155,6 +1166,11 @@ class MainWindow(QMainWindow):
             self.show_and_raise()
 
     def show_and_raise(self):
+        if self._in_tray:
+            self._in_tray = False
+            self.gpu_monitor.start()
+            self._sync_polling()
+            self.watcher.check_now()
         if self.isMinimized():
             self.showNormal()
         self.show()
@@ -1171,8 +1187,19 @@ class MainWindow(QMainWindow):
             # close-button click goes back to the tray again.
             self._exit_requested = False
 
+    def _sync_polling(self):
+        """Port checks every 4 s, or every 15 s in the tray unless an instance is starting
+        (its ready signal must not wait for the slow check). The GPU monitor is not touched:
+        it is stopped and started with the window."""
+        starting = any(self.manager.state(p.id) == State.STARTING for p in self.store.profiles)
+        self.watcher.set_interval(15000 if self._in_tray and not starting else 4000)
+
     def _hide_to_tray(self):
         self.hide()
+        if not self._in_tray:
+            self._in_tray = True
+            self.gpu_monitor.stop()   # keeps the last readings for gpus()
+            self._sync_polling()
         if self._tray is not None and not self._tray_hint_shown:
             self._tray_hint_shown = True
             self._tray.showMessage(APP_NAME, "Still running here. Click the icon to open the window.",
@@ -1180,6 +1207,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._closing_for_real:
+            event.accept()
+            return
+        if self._session_ending:
+            # Windows is ending the session: no tray, no question, no waiting.
+            self._closing_for_real = True
             event.accept()
             return
         if self._quitting:
@@ -1211,6 +1243,50 @@ class MainWindow(QMainWindow):
             self._begin_quit()
         elif keep is not None and clicked is keep:
             self._hide_to_tray()
+
+    SESSION_STOP_WAIT_MS = 3000    # Windows gives a logoff only a few seconds
+    SESSION_KILL_WAIT_MS = 1000    # time for the forced stop to reach WSL
+    SESSION_CANCEL_MS = 60000      # still running this long after the request: the logoff was cancelled
+
+    def _on_commit_data(self, _session_manager=None):
+        """Windows logoff / shutdown (Qt's commitDataRequest): save now and give ComfyUI its Ctrl+C
+        before the process is ended, without blocking the session end on a question."""
+        if self._session_ending or self._closing_for_real:
+            return
+        self._session_ending = True
+        # Another program can cancel the logoff, and Qt does not report that. If the launcher is
+        # still running a minute later, the session went on: back to normal closing.
+        QTimer.singleShot(self.SESSION_CANCEL_MS, self, self._session_end_cancelled)
+        self._save_timer.stop()
+        self._page_opener.stop()
+        self._save_now()
+        self.manager.stop_all()
+        self._wait_until_idle(self.SESSION_STOP_WAIT_MS)
+        if self.manager.any_active():
+            self.manager.force_stop_all()
+            self._wait_until_idle(self.SESSION_KILL_WAIT_MS)
+
+    def _wait_until_idle(self, limit_ms: int) -> None:
+        """Run the event loop until no instance is active, or for at most limit_ms."""
+        if not self.manager.any_active():
+            return
+        loop = QEventLoop(self)
+
+        def check(_pid):
+            if not self.manager.any_active():
+                loop.quit()
+
+        self.manager.state_changed.connect(check)
+        QTimer.singleShot(limit_ms, loop, loop.quit)
+        try:
+            loop.exec()
+        finally:
+            self.manager.state_changed.disconnect(check)
+            loop.deleteLater()
+
+    def _session_end_cancelled(self):
+        if not self._closing_for_real:
+            self._session_ending = False
 
     def _begin_quit(self):
         self._quitting = True

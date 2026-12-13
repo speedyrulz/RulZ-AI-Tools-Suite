@@ -13,7 +13,7 @@ from __future__ import annotations
 import traceback
 
 import numpy as np
-from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QUndoCommand, QUndoStack
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
@@ -38,6 +38,33 @@ TITLE = "Distortion repair"
 
 class _Signals(QObject):
     done = Signal(int, object, object)      # generation, result, error
+    before = Signal(object, object)         # the "Show original" image (or None), error
+    closed = False                          # set when the window closes: jobs then do nothing
+
+
+# Render jobs run on a pool the window does not own, so closing never waits for them (a
+# QThreadPool's destructor waits for its threads) and a job that outlives the window only
+# holds its own signals object.
+_POOL: QThreadPool | None = None
+
+
+def _render_pool() -> QThreadPool:
+    global _POOL
+    if _POOL is None:
+        _POOL = QThreadPool()
+        # a window runs at most two jobs at once (its render and "Show original"); room for
+        # four means a window opened again never waits behind the last one's unfinished renders
+        _POOL.setMaxThreadCount(4)
+        app = QCoreApplication.instance()
+        if app is not None:
+            # a render still running when the app quits must end before Python shuts down
+            app.aboutToQuit.connect(_wait_for_renders)
+    return _POOL
+
+
+def _wait_for_renders():
+    if _POOL is not None:
+        _POOL.waitForDone()   # no timeout: renders are finite, and Python must not shut down under one
 
 
 class RenderJob(QRunnable):
@@ -46,12 +73,38 @@ class RenderJob(QRunnable):
         self.gen, self.renderer, self.c, self.upto, self.max_side, self.signals = gen, renderer, c, upto, max_side, signals
 
     def run(self):
+        if self.signals.closed:
+            return
         try:
             res = self.renderer.render(self.c, upto=self.upto, max_side=self.max_side)
-            self.signals.done.emit(self.gen, res, None)
+            if not self.signals.closed:
+                self.signals.done.emit(self.gen, res, None)
         except Exception as e:  # noqa: BLE001 - shown in the window's status line
-            traceback.print_exc()
-            self.signals.done.emit(self.gen, None, e)
+            if not self.signals.closed:
+                traceback.print_exc()
+                self.signals.done.emit(self.gen, None, e)
+
+
+class BeforeJob(QRunnable):
+    """Renders the frame without the adjustments (and without the crop) for "Show original"."""
+
+    def __init__(self, renderer, signals):
+        super().__init__()
+        self.renderer, self.signals = renderer, signals
+
+    def run(self):
+        if self.signals.closed:
+            return
+        try:
+            base = Corrections()
+            base.crop.enabled = False
+            res = self.renderer.render(base)
+            if not self.signals.closed:
+                self.signals.before.emit(res, None)
+        except Exception as e:  # noqa: BLE001
+            if not self.signals.closed:
+                traceback.print_exc()
+                self.signals.before.emit(None, e)
 
 
 class SnapshotCommand(QUndoCommand):
@@ -108,10 +161,11 @@ class AdjustmentsWindow(QDialog):
         self._crop_valid = None
         self._closing = False
         self.undo = QUndoStack(self)
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(2)
+        self.pool = _render_pool()
         self.signals = _Signals()
         self.signals.done.connect(self._render_done)
+        self.signals.before.connect(self._before_done)
+        self._before_busy = False
         self.gen = 0
         self.busy = False
         self.pending = None
@@ -331,7 +385,13 @@ class AdjustmentsWindow(QDialog):
         self._closing = True
         self.render_timer.stop()
         self.hq_timer.stop()
-        self.pool.waitForDone(10000)   # no render job may report to a closed window
+        # never wait for a running render: its result is dropped, queued jobs return at once
+        self.signals.closed = True
+        for sig, slot in ((self.signals.done, self._render_done), (self.signals.before, self._before_done)):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
         super().done(r)
 
     def keyPressEvent(self, e):
@@ -452,10 +512,21 @@ class AdjustmentsWindow(QDialog):
             self._ensure_before()
 
     def _ensure_before(self):
-        if self.before_cache is None:
-            base = Corrections()
-            base.crop.enabled = False
-            self.before_cache = self.renderer.render(base)
+        """Start rendering the original off the UI thread (one at a time); _before_done shows it."""
+        if self.before_cache is None and not self._before_busy and not self._closing:
+            self._before_busy = True
+            self.pool.start(BeforeJob(self.renderer, self.signals))
+
+    def _before_done(self, res, err):
+        self._before_busy = False
+        if self._closing:
+            return
+        if err is not None:
+            self.show_status(f"The original can't be shown: {err}")
+            return
+        self.before_cache = res
+        if self.b_compare.isChecked() and self.last_result is not None:
+            self._show_result(self.last_result)
 
     def _render_done(self, gen, res, err):
         self.busy = False

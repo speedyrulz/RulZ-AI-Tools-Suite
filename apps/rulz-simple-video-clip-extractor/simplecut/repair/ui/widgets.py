@@ -4,7 +4,7 @@ From RulZ Image Distortion Repair; switch and arrow colours follow the Clip Extr
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QFrame, QHBoxLayout, QLabel, QSizePolicy,
                                QSlider, QStyle, QStyleOptionSlider, QToolButton, QVBoxLayout, QWidget)
@@ -18,8 +18,10 @@ class BubbleSlider(QWidget):
 
     ``scale`` converts the integer slider position to the displayed/emitted value (e.g. 0.1 for
     tenths of a degree). Double-click resets to the default. ``valueChanged`` fires continuously,
-    ``editFinished`` once a drag or keyboard edit ends.
+    ``editFinished`` once a drag or keyboard edit ends, or a burst of mouse-wheel steps stops.
     """
+
+    WHEEL_SETTLE_MS = 350
 
     valueChanged = Signal(float)
     editFinished = Signal(float)
@@ -47,8 +49,15 @@ class BubbleSlider(QWidget):
         self.bubble.setObjectName("bubble")
         self.bubble.hide()
         self.slider.valueChanged.connect(self._changed)
-        self.slider.sliderReleased.connect(lambda: self.editFinished.emit(self.value()))
-        self.slider.keyEdited.connect(lambda: self.editFinished.emit(self.value()))
+        # a wheel burst is one edit: commit once the wheel has been still for a moment
+        self._wheel_timer = QTimer(self)
+        self._wheel_timer.setSingleShot(True)
+        self._wheel_timer.setInterval(self.WHEEL_SETTLE_MS)
+        self._wheel_timer.timeout.connect(self._finish)
+        self.slider.wheelEdited.connect(self._wheel_timer.start)
+        self.slider.sliderPressed.connect(self._wheel_timer.stop)   # the drag's release commits it all
+        self.slider.sliderReleased.connect(self._finish)
+        self.slider.keyEdited.connect(self._finish)
         self.slider.hovered.connect(self._hover)
         self.slider.doubleClicked.connect(self.reset)
 
@@ -56,6 +65,9 @@ class BubbleSlider(QWidget):
         return self.slider.value() * self.scale
 
     def setValue(self, v: float, block: bool = True):
+        # a programmatic change (undo, reset, preset) replaces any wheel edit still waiting to
+        # commit; the wheel itself goes through the QSlider, not through here
+        self._wheel_timer.stop()
         if block:
             self.slider.blockSignals(True)
         self.slider.setValue(round(v / self.scale))
@@ -64,6 +76,10 @@ class BubbleSlider(QWidget):
 
     def reset(self):
         self.slider.setValue(self.default)
+        self._finish()
+
+    def _finish(self):
+        self._wheel_timer.stop()
         self.editFinished.emit(self.value())
 
     def _text(self) -> str:
@@ -95,6 +111,13 @@ class _Slider(QSlider):
     hovered = Signal(bool)
     doubleClicked = Signal()
     keyEdited = Signal()
+    wheelEdited = Signal()
+
+    def wheelEvent(self, e):
+        before = self.value()
+        super().wheelEvent(e)
+        if self.value() != before:
+            self.wheelEdited.emit()
 
     def enterEvent(self, e):
         self.hovered.emit(True)

@@ -607,21 +607,38 @@ class WaveformStrip(QWidget):
         if k1 - k0 > 200:
             return
         small = step / 5
+        pad, w2 = self._pad, self.width() - 2 * self._pad   # (what x(t) is: pad + (t - a) / span * w2)
         p.setPen(QPen(theme.Q_TL_TICK, 1))
+        minor = []
         for k in range(k0 - 1, k1 + 1):
             for j in range(1, 5):
-                xx = x(origin + k * step + j * small)
+                xx = pad + ((origin + k * step + j * small) - a) / span * w2
                 if left <= xx <= right:
-                    p.drawLine(QLineF(xx, top, xx, top + 2))
+                    minor.append(QLineF(xx, top, xx, top + 2))
+        if minor:
+            p.drawLines(minor)
+        major, labels = [], []
         for k in range(k0, k1 + 1):
             t = k * step
-            xx = x(origin + t)
+            xx = pad + ((origin + t) - a) / span * w2
             if not left <= xx <= right:
                 continue
-            p.setPen(QPen(theme.Q_TL_TICK, 1))
-            p.drawLine(QLineF(xx, top, xx, top + 5))
+            major.append(QLineF(xx, top, xx, top + 5))
+            key = (k, step)
+            text = _LABELS.get(key)
+            if text is None:
+                if len(_LABELS) > 4096:
+                    _LABELS.clear()
+                text = _LABELS[key] = _label(t, step)
+            labels.append((xx, text))
+        if major:
+            p.drawLines(major)
             p.setPen(theme.Q_MUTED)
-            p.drawText(QPointF(xx + 3, bottom - 2), _label(t, step))
+            for xx, text in labels:
+                p.drawText(QPointF(xx + 3, bottom - 2), text)
+
+
+_LABELS: dict[tuple[int, float], str] = {}   # the ruler's labels by (tick number, tick step)
 
 
 def _label(t: float, step: float) -> str:
