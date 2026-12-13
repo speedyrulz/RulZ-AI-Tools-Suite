@@ -247,34 +247,79 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
         _copy_in(src, dest_dir, name, taken)
         res.copied += 1
         return
+    # A move into a library folder must update the photo's row: the scan only recognizes a move inside one
+    # library folder, so a row left on the old path would be dropped with its names. So the file and the
+    # row change together, and when the row can't be updated the file goes back (or the copy is removed).
     if _same_drive(src, dest_dir):
         final = _take_name(src, dest_dir, name, taken)
+        if target is not None:
+            try:
+                _point_row(db, row, target, final)
+            except Exception as e:
+                try:
+                    _claim(final, src)
+                except OSError:
+                    res.moved += 1
+                    res.problems.append((src, f"moved to {final}, but your library could not be updated "
+                                              f"({_why(e)}): the next scan finds it as a new photo"))
+                    return
+                res.skipped += 1
+                res.problems.append((src, f"left where it was: your library could not be updated ({_why(e)})"))
+                return
+        res.moved += 1
     else:
         final = _copy_in(src, dest_dir, name, taken)
-        # The original goes only now that the copy is complete under its final name, and reads back the
-        # same byte for byte (a flaky drive can write a copy of the right size with wrong contents).
+        # The original goes only once the copy reads back the same byte for byte (a flaky drive can write
+        # a copy of the right size with wrong contents). A copy that doesn't match is removed again.
         try:
-            if not filecmp.cmp(src, final, shallow=False):
-                raise OSError("the copy does not match the original")
+            same = filecmp.cmp(src, final, shallow=False)
+            why = "the copy does not match the original"
+        except OSError as e:
+            same, why = False, f"the copy could not be checked ({_why(e)})"
+        if not same:
+            _remove_quietly(final)
+            res.skipped += 1
+            res.problems.append((src, f"not moved: {why}"))
+            return
+        old = None
+        if target is not None:
+            try:
+                old = _point_row(db, row, target, final)
+            except Exception as e:
+                _remove_quietly(final)
+                res.skipped += 1
+                res.problems.append((src, f"left where it was: your library could not be updated ({_why(e)})"))
+                return
+        try:
             os.remove(src)
         except OSError as e:
-            res.copied += 1  # both files stay: this is a copy
+            if old is not None:
+                try:  # both files stay: the row goes back to the original, the copy is a new photo
+                    db.x("UPDATE photos SET path=?, folder_id=?, mtime=?, size=? WHERE id=?", old)
+                except Exception:
+                    pass  # the row is on the copy, which exists: the original becomes a new photo
+            res.copied += 1
             res.problems.append((src, f"copied, but the original could not be removed ({_why(e)})"))
             return
-    res.moved += 1
-    try:
-        if target is not None:
-            # The row is rewritten to what the next scan will see, so it counts as unchanged.
-            placed = os.path.join(target[1], os.path.basename(final))
-            st = os.stat(final)
-            db.x("UPDATE photos SET path=?, folder_id=?, mtime=?, size=? WHERE id=?",
-                 (placed, target[0], st.st_mtime, st.st_size, row["id"]))
-        else:
+        res.moved += 1
+    if target is None:
+        # Moved out of the library. If this fails, the row points at a file that's gone and the next scan
+        # removes it, which is the same outcome.
+        try:
             photos, faces = db.delete_photos([row["id"]])
             res.deleted_photos += photos
             res.deleted_faces += faces
-    except Exception as e:
-        # The file is where it should be; the next scan matches it to its old row (same picture) and
-        # fixes the library.
-        res.problems.append((src, f"moved, but your library could not be updated yet ({_why(e)}); "
-                                  "the next scan fixes it"))
+        except Exception as e:
+            res.problems.append((src, f"moved, but your library could not be updated yet ({_why(e)}); "
+                                      "the next scan removes it"))
+
+
+def _point_row(db: Database, row, target, final: str) -> tuple:
+    """Point the photo's row at ``final``, spelled as the next scan will see it so it counts as unchanged.
+    Returns the old values, in the same UPDATE's parameter order, to put them back."""
+    old = db.one("SELECT path, folder_id, mtime, size FROM photos WHERE id=?", (row["id"],))
+    placed = os.path.join(target[1], os.path.basename(final))
+    st = os.stat(final)
+    db.x("UPDATE photos SET path=?, folder_id=?, mtime=?, size=? WHERE id=?",
+         (placed, target[0], st.st_mtime, st.st_size, row["id"]))
+    return (old["path"], old["folder_id"], old["mtime"], old["size"], row["id"])

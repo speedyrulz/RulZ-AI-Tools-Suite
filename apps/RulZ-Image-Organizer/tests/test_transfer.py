@@ -1,6 +1,7 @@
 """Copy / move photos to a folder: the file logic in rulz/transfer.py."""
 import os
 import shutil
+import sqlite3
 
 import numpy as np
 import pytest
@@ -351,10 +352,74 @@ def test_a_move_to_another_drive_keeps_the_original_when_the_copy_reads_back_dif
 
     monkeypatch.setattr(shutil, "copy2", bad_copy)
     res = _run(db, [pid], b, False)
-    assert (res.moved, res.copied) == (0, 1)
-    assert "could not be removed" in res.problems[0][1] and "does not match" in res.problems[0][1]
+    assert (res.moved, res.copied, res.skipped) == (0, 0, 1)
+    assert "not moved" in res.problems[0][1] and "does not match" in res.problems[0][1]
     assert src.read_bytes() == data  # the original is untouched
+    assert os.listdir(b) == []  # the bad copy is gone again
     assert db.one("SELECT path FROM photos WHERE id=?", (pid,))[0] == str(src)
+
+
+def _between_two_library_folders(db, tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    src = _photo(a, "x.jpg", 10)
+    b.mkdir()
+    db.add_folder(str(a))
+    db.add_folder(str(b))
+    _sync(db)
+    pid = _id(db, src)
+    fid, person = _tag(db, pid)
+    return src, b, pid, fid, person
+
+
+def _failing_update(monkeypatch):
+    def fail(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(transfer, "_point_row", fail)
+
+
+def _tags_kept_after_scan(db, src, pid, fid, person):
+    _scan(db)
+    assert db.one("SELECT COUNT(*) FROM photos")[0] == 1
+    assert tuple(db.one("SELECT id, path FROM photos")) == (pid, str(src))
+    assert db.one("SELECT person_id FROM faces WHERE id=?", (fid,))[0] == person
+
+
+@pytest.mark.parametrize("cross_drive", [False, True])
+def test_a_failed_library_update_leaves_the_photo_where_it_was(db, tmp_path, monkeypatch, cross_drive):
+    # The scan only recognizes a move inside one library folder: a row left on the old path would be dropped
+    # with its names. So the file goes back (same drive) or the copy is removed (another drive).
+    src, b, pid, fid, person = _between_two_library_folders(db, tmp_path)
+    data = src.read_bytes()
+    if cross_drive:
+        monkeypatch.setattr(transfer, "_same_drive", lambda x, y: False)
+    _failing_update(monkeypatch)
+    res = _run(db, [pid], b, False)
+    assert (res.moved, res.copied, res.skipped) == (0, 0, 1)
+    assert "left where it was" in res.problems[0][1]
+    assert src.read_bytes() == data and os.listdir(b) == []
+    monkeypatch.undo()
+    _tags_kept_after_scan(db, src, pid, fid, person)
+
+
+def test_another_drive_original_that_cannot_be_removed_puts_the_row_back(db, tmp_path, monkeypatch):
+    src, b, pid, fid, person = _between_two_library_folders(db, tmp_path)
+    monkeypatch.setattr(transfer, "_same_drive", lambda x, y: False)
+    real = os.remove
+
+    def remove(p, *args, **kw):
+        if str(p) == str(src):
+            raise PermissionError(32, "The process cannot access the file")
+        return real(p, *args, **kw)
+
+    monkeypatch.setattr(os, "remove", remove)
+    res = _run(db, [pid], b, False)
+    assert (res.copied, res.moved) == (1, 0) and src.exists() and (b / "x.jpg").exists()
+    row = db.one("SELECT path, folder_id FROM photos WHERE id=?", (pid,))
+    assert row["path"] == str(src)  # back on the original, which keeps its names
+    monkeypatch.undo()
+    _scan(db)
+    assert db.one("SELECT person_id FROM faces WHERE id=?", (fid,))[0] == person
+    assert db.one("SELECT COUNT(*) FROM photos")[0] == 2  # the copy is a new photo
 
 
 def test_an_id_that_names_another_photo_by_now_is_skipped(db, tmp_path):
