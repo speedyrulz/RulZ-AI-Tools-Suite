@@ -5,7 +5,7 @@ import os
 from functools import lru_cache
 
 from PySide6.QtCore import QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QIconEngine, QPainter, QPalette, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QIconEngine, QImage, QPainter, QPalette, QPixmap
 
 # surface = panel (bars, preview panel), card = panel-2 (raised: buttons, menus, tiles), input = panel,
 # select = accent-soft blended over panel, placeholder = progress/slider track.
@@ -182,7 +182,8 @@ def _check_image() -> str:
     import tempfile
 
     path = os.path.join(tempfile.gettempdir(), "rulz-image-preparer-check.png")
-    if not os.path.exists(path):
+    # written again when a crash left it empty or broken: the checkboxes would have no check mark for good
+    if not os.path.exists(path) or QImage(path).isNull():
         icon_pixmap("check", "#ffffff", 14).save(path)
     return path.replace("\\", "/")
 

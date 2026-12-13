@@ -7,7 +7,7 @@ import time
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, QThread, QThreadPool, QTimer, Qt
+from PySide6.QtCore import QPoint, QRectF, QRunnable, QSize, QThread, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from .. import ai_jpeg, ai_mask, config, imageio
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
 from . import theme
-from .ai_setup import ensure_crop_ready, ensure_ready
+from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready
 from .auto_crop import AutoCropDialog, finish_searches
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
@@ -70,6 +70,28 @@ def _images_in(folder: Path) -> list[Path]:
 def _thumb_key(it: ImageItem, globals_: dict) -> tuple:
     # Thumbnails are too small to show JPEG blocks or fine detail, so only color noise and shadows affect them.
     return ("color", it.value("color", globals_), it.shadow_edit())
+
+
+class RenderThumb(QRunnable):
+    """One card's preview, made on a worker thread. It gets copies of what it needs (the thumbnail array is
+    never changed in place, the settings are a new dict, a shadow edit can't change), so the window can go on
+    changing the item. Emits ((item, key), QImage); the picture is made on the GUI thread, as QPixmap needs."""
+
+    def __init__(self, it: ImageItem, key: tuple, settings: dict, emitter):
+        super().__init__()
+        self.it, self.key, self.settings, self.emitter = it, key, settings, emitter
+        self.thumb, self.shadow = it.thumb, it.shadow_edit()
+
+    def run(self):
+        try:
+            if self.it.removed:
+                result = None
+            else:
+                result = imageio.to_qimage(process(self.thumb, self.settings, full_size=False, shadow=self.shadow))
+        except Exception as e:  # noqa: BLE001 - the card keeps its old picture
+            result = e
+        self.thumb = None
+        self.emitter.done.emit((self.it, self.key), result)
 
 
 class CardDelegate(QStyledItemDelegate):
@@ -156,6 +178,14 @@ class MainWindow(QMainWindow):
         self._render_queue: deque[ImageItem] = deque()
         self._queued: set[int] = set()  # id()s in _render_queue
         self._render_timer = QTimer(self, interval=0, timeout=self._render_some)
+        # Previews are made on threads of their own, so the window isn't held up by them (a painted shadow takes
+        # ~70 ms a card) and loading thumbnails isn't kept waiting behind them. Only as many jobs as threads
+        # are out at a time, so dragging a slider doesn't queue thousands of jobs that are out of date at once.
+        self._render_pool = QThreadPool(self)
+        self._render_pool.setMaxThreadCount(max(1, min(3, QThread.idealThreadCount() - 1)))
+        self._in_flight: dict[int, tuple] = {}  # id(item) -> the key its running job makes
+        self._render_emitter = make_emitter(self)
+        self._render_emitter.done.connect(self._on_rendered)
         self._pool = QThreadPool(self)
         # Decoding is memory-bound: more threads than this mostly fight over memory and the disk.
         self._pool.setMaxThreadCount(max(1, min(4, QThread.idealThreadCount())))
@@ -340,6 +370,8 @@ class MainWindow(QMainWindow):
             added += 1
         if added:
             self._update_counts()
+            if self.stack.currentWidget() is self.editor and self.editor.item is not None:
+                self.editor.set_position(self.grid.currentRow(), len(self.items))  # "i / total" and Next
         return added
 
     @staticmethod
@@ -400,8 +432,7 @@ class MainWindow(QMainWindow):
         if len(items) > 1:
             # The cards on screen first, also ones still waiting further back from an earlier change: while a
             # slider was dragged they went to the end of the queue and showed the old value the longest.
-            view = self.grid.viewport().rect()
-            shown = [it for it in items if view.intersects(self.grid.visualItemRect(self._cards[id(it)]))]
+            shown = self._on_screen(items)
             if shown:
                 ids = set(map(id, shown))
                 if ids & self._queued:
@@ -414,20 +445,91 @@ class MainWindow(QMainWindow):
         if self._render_queue:
             self._render_timer.start()
 
+    def _on_screen(self, items) -> list[ImageItem]:
+        """Those of `items` whose card shows in the grid, in the order given. visualItemRect for each of 3,000
+        queued cards took ~20 ms a slider step, so the rows on screen are found once (the cards at the
+        viewport's left edge) and only the cards in them are asked."""
+        view = self.grid.viewport().rect()
+        rows = self._visible_rows(view)
+        if rows is None:  # not found (no card at the edges): ask every card, as before
+            return [it for it in items if view.intersects(self.grid.visualItemRect(self._cards[id(it)]))]
+        lo, hi = rows
+        wanted = {id(it) for it in items}
+        on_screen = {id(it) for it in self.items[lo:hi + 1]
+                     if id(it) in wanted and view.intersects(self.grid.visualItemRect(self._cards[id(it)]))}
+        return [it for it in items if id(it) in on_screen]
+
+    def _visible_rows(self, view) -> tuple[int, int] | None:
+        """(first, last) item index that can show in the viewport, or None. The first card on screen is the
+        leftmost one in the top row, the last is at most a row's width after the leftmost card of the bottom
+        row; a point can fall below the last card (a short list, or the end of the list), so the bottom
+        probe moves up a card height at a time."""
+        grid, n = self.grid, len(self.items)
+        top = grid.indexAt(view.topLeft())
+        if not top.isValid():
+            return None
+        y = view.bottom()  # the last pixel row counts: a card can show only by its edge
+        while y >= view.top():
+            bottom = grid.indexAt(QPoint(view.left(), y))
+            if bottom.isValid():
+                break
+            y -= CARD_H // 2
+        else:
+            return None
+        per_row = view.width() // CARD_W + 1  # one more than fits: the margin only costs a few asks
+        return top.row(), min(n - 1, bottom.row() + per_row)
+
     def _render_some(self):
-        """Re-render thumbnails a few at a time so the UI stays smooth while sliding."""
+        """Hand the next cards in the queue to the worker threads, as many as there are free. A card stays in
+        the queue until its picture has arrived (so a result that is out of date by then just leaves it
+        there for the next round)."""
         deadline = time.perf_counter() + 0.025
-        while self._render_queue and time.perf_counter() < deadline:
+        free = self._render_pool.maxThreadCount() - len(self._in_flight)
+        waiting = []  # in the queue's order: running ones, and those started now
+        while self._render_queue and free > 0 and time.perf_counter() < deadline:
             it = self._render_queue.popleft()
-            self._queued.discard(id(it))
+            if id(it) in self._in_flight:
+                waiting.append(it)
+                continue
             key = _thumb_key(it, self.globals)
-            if it.preview_key != key:
-                img = process(it.thumb, it.settings(self.globals), full_size=False, shadow=it.shadow_edit())
-                it.preview = QPixmap.fromImage(imageio.to_qimage(img))
-                it.preview_key = key
-                self._refresh_card(it)
-        if not self._render_queue:
-            self._render_timer.stop()
+            if it.removed or id(it) not in self._cards or it.preview_key == key:
+                self._queued.discard(id(it))  # gone, or showing the right picture already
+                continue
+            self._in_flight[id(it)] = key
+            self._render_pool.start(RenderThumb(it, key, it.settings(self.globals), self._render_emitter))
+            waiting.append(it)
+            free -= 1
+        self._render_queue.extendleft(reversed(waiting))
+        if free <= 0 or not self._render_queue or all(id(it) in self._in_flight for it in self._render_queue):
+            self._render_timer.stop()  # a finished job starts it again
+
+    def _on_rendered(self, ident, result):
+        it, key = ident
+        if self._in_flight.get(id(it)) == key:
+            del self._in_flight[id(it)]
+        if self._closing:
+            return
+        current = not it.removed and id(it) in self._cards and _thumb_key(it, self.globals) == key
+        if current and isinstance(result, Exception):
+            # the card keeps its old picture; marked done for this value, or it would be tried again forever
+            it.preview_key = key
+            self._queued.discard(id(it))
+            try:
+                self._render_queue.remove(it)
+            except ValueError:
+                pass
+        elif current and result is not None:  # not changed again meanwhile
+            it.preview = QPixmap.fromImage(result)
+            it.preview_key = key
+            if id(it) in self._queued:
+                self._queued.discard(id(it))
+                try:
+                    self._render_queue.remove(it)
+                except ValueError:
+                    pass
+            self._refresh_card(it)
+        if self._render_queue:
+            self._render_timer.start()
 
     def _refresh_card(self, it: ImageItem):
         li = self._cards.get(id(it))
@@ -537,6 +639,8 @@ class MainWindow(QMainWindow):
         # Thumbnails still waiting to load are dropped: with thousands queued, the pictures added next waited
         # for all of them.
         self._pool.clear()
+        self._render_pool.clear()
+        self._in_flight.clear()  # cleared jobs never report; the running ones do, and are ignored
         for it in self.items:
             it.removed = True
         self.grid.clear()
@@ -612,10 +716,28 @@ class MainWindow(QMainWindow):
         dlg.setMinimumDuration(0)
         dlg.setMinimumWidth(420)
         saver = SaveAll(jobs, self.mode)
-        saver.progress.connect(lambda i, name: (dlg.setValue(i), dlg.setLabelText(f"Saving {name}…") if name else None))
+
+        current = {"name": ""}
+
+        def label() -> str:
+            # Best quality on the CPU takes minutes a picture; without a word the batch looks stuck.
+            warning = cpu_warning() if uses_ai else ""
+            return f"Saving {current['name']}…" + (f"\n{warning}" if warning else "")
+
+        def progress(i: int, name: str):
+            dlg.setValue(i)
+            if name:
+                current["name"] = name
+                dlg.setLabelText(label())
+
+        saver.progress.connect(progress)
+        # The model's device is known only once it has loaded, which can be after the first picture was announced.
+        relabel = QTimer(dlg, interval=1000, timeout=lambda: current["name"] and dlg.setLabelText(label()))
+        relabel.start()
         dlg.canceled.connect(saver.cancel)
 
         def finished(saved, errors):
+            relabel.stop()
             dlg.reset()
             ai_jpeg.release()  # Best quality's model, if it was used; the editor loads it again when needed
             if self._closing:  # queued before the application's quit: no message after the window has gone
@@ -650,6 +772,8 @@ class MainWindow(QMainWindow):
         finish_searches()  # Auto crop searches still ending after their screen closed
         self._render_timer.stop()
         self._pool.clear()
+        self._render_pool.clear()
         self._pool.waitForDone()  # running thumbnail loads finish before their receiver goes away
+        self._render_pool.waitForDone()
         self.editor.shutdown()
         super().closeEvent(e)

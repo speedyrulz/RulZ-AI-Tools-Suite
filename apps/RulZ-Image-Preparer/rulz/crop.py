@@ -58,7 +58,9 @@ class CropSettings:
                 continue
             try:
                 v = type(default)(d[k])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):  # int() of an infinity overflows
+                continue
+            if isinstance(v, float) and not math.isfinite(v):  # a damaged value: nan or infinity
                 continue
             if k == "padding_mode" and v not in PADDING_MODES:
                 continue
