@@ -189,14 +189,22 @@ class DetectionService:
         hit = self.cache.get_expansion(key, model_id)
         if hit:
             return {"id": hit[0], "rubric": hit[1]}
+        async def call(c: LlamaClient) -> tuple[tuple[str, str], str | None]:
+            out = await c.expand_tag(text.strip())
+            try:
+                return out, await c.model_id()  # the server that really answered
+            except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
+                return out, None
+
         try:
-            raw_id, rubric = await self.pool.call(lambda c: c.expand_tag(text.strip()))
+            (raw_id, rubric), answered_by = await self.pool.call(call)
         except ModelServerDown:
             self._forget_model_id()
             raise
         tag_id = normalize_tag_id(raw_id)
         rubric = enforce_adult_subject(text, rubric)
-        self.cache.put_expansion(key, model_id, tag_id, rubric)
+        if answered_by is not None:  # stored under the model that wrote it (see _run_chunk)
+            self.cache.put_expansion(key, answered_by, tag_id, rubric)
         return {"id": tag_id, "rubric": rubric}
 
     async def health(self) -> dict[str, Any]:

@@ -134,8 +134,8 @@ def _summary(name: str, doc: dict[str, Any]) -> dict[str, Any]:
     tag = doc.get("tag") or {}
     return {
         "id": name,
-        "started": doc.get("started"),
-        "finished": doc.get("finished"),
+        "started": doc["started"] if isinstance(doc.get("started"), str) else None,
+        "finished": doc["finished"] if isinstance(doc.get("finished"), str) else None,
         "start_url": doc.get("start_url"),
         "source": doc.get("source", "web"),
         "tag": tag.get("id"),
@@ -274,7 +274,7 @@ def create_app(
             await app.state.manager.shutdown()
             if pw is not None:
                 await close_quietly("browser", app.state.manager.browser.close)  # a hung Chromium must not hold up shutdown
-                await pw.stop()
+                await close_quietly("Playwright driver", pw.stop)
             if service is None:
                 await svc.aclose()
 

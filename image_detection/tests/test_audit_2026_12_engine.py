@@ -76,3 +76,30 @@ def test_a_good_answer_is_kept_when_the_model_id_cannot_be_read_afterwards(tmp_p
     assert svc.pool._down_until[1] == 0.0  # not marked down for it
     assert svc.cache._db.execute("SELECT COUNT(*) FROM results").fetchone()[0] == 0  # nothing cached for the chunk
     asyncio.run(svc.aclose())
+
+
+def test_an_expansion_is_cached_under_the_model_that_wrote_it(tmp_path):
+    (first, second), svc = _two_models(tmp_path)
+    reply = '{"id":"red_disc","rubric":"SUBJECT: a red disc. REQUIRE: red."}'
+    second.queue = [reply]
+
+    async def go():
+        svc.pool.busy[0] = svc.pool.parallel  # the first server is busy: the call goes to the second
+        return await svc.expand_tag("red discs")
+
+    out = asyncio.run(go())
+    assert out["id"] == "red_disc" and len(first.requests) == 0 and len(second.requests) == 1
+    key = "v2:red discs"
+    assert svc.cache.get_expansion(key, "Second-Q4_K_M.gguf")
+    assert svc.cache.get_expansion(key, "First-Q8_0.gguf") is None
+    asyncio.run(svc.aclose())
+
+
+def test_an_expansion_is_returned_but_not_cached_when_the_model_id_cannot_be_read(tmp_path):
+    (first, second), svc = _two_models(tmp_path, second=_NoProps)
+    second.queue = ['{"id":"red_disc","rubric":"SUBJECT: a red disc. REQUIRE: red."}']
+    svc.pool.busy[0] = svc.pool.parallel
+    out = asyncio.run(svc.expand_tag("red discs"))
+    assert out["id"] == "red_disc" and svc.pool._down_until[1] == 0.0
+    assert svc.cache._db.execute("SELECT COUNT(*) FROM expansions").fetchone()[0] == 0
+    asyncio.run(svc.aclose())

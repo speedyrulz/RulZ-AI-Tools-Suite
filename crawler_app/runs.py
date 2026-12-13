@@ -667,6 +667,7 @@ class RunManager:
     async def shutdown(self) -> None:
         for run in self.runs.values():
             run.cancel()
-        tasks = {r._task for r in self.runs.values() if r._task is not None}
-        if tasks:  # asyncio.wait, not wait_for: a timeout must not cancel the runs' cleanup
-            await asyncio.wait(tasks, timeout=CLEANUP_TIMEOUT_S)
+        # No timeout: what is left of a run's cleanup is disk work (saves, the last matches.json), which must
+        # finish before the app goes on to close the browser and the engine. A hung Chromium can't hold it
+        # up: _main bounds the context close with close_quietly.
+        await asyncio.gather(*(r.wait() for r in self.runs.values()), return_exceptions=True)
