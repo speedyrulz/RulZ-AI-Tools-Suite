@@ -28,8 +28,17 @@ def _is_ipv6(host: str) -> bool:
 
 
 def _local_url(host: str, port: int, name: str | None = None) -> str:
-    """Base URL to reach the server from this PC: "[::1]" for an IPv6 listen address, else `name` (127.0.0.1)."""
-    return f"http://{'[::1]' if _is_ipv6(host) else (name or '127.0.0.1')}:{port}"
+    """Base URL to reach the server from this PC. The default and wildcard addresses are reached on loopback (`name`,
+    else 127.0.0.1; "::" on [::1]); any other address on itself, IPv6 in brackets with a zone id as %25."""
+    if host == "::":
+        target = "[::1]"
+    elif _is_ipv6(host):
+        target = "[" + host.replace("%", "%25") + "]"
+    elif host in ("", "0.0.0.0", "127.0.0.1", "localhost"):
+        target = name or "127.0.0.1"
+    else:
+        target = host
+    return f"http://{target}:{port}"
 
 
 def _port_free(host: str, port: int) -> bool:
@@ -41,6 +50,11 @@ def _port_free(host: str, port: int) -> bool:
     with s:
         if sys.platform != "win32":
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6 and hasattr(socket, "IPV6_V6ONLY"):
+            try:  # like the server's own socket (asyncio sets IPv6-only), so an IPv4 listener does not count
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            except OSError:
+                pass
         try:
             s.bind((host, port))
             return True
