@@ -1,10 +1,13 @@
 """Dialogs: text input, confirmation, person picker, and the rename/merge flows."""
 from __future__ import annotations
 
+import os
+import sqlite3
+
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
 
 from ..db import Database, Person
 from . import theme
@@ -78,6 +81,76 @@ def info(parent, title: str, text: str) -> None:
     row.addWidget(ok)
     dlg.lay.addLayout(row)
     dlg.exec()
+
+
+class TransferDialog(_Base):
+    """Choose a folder for Copy to folder, and copy or move. ``result_value`` is (folder, keep_originals)."""
+
+    HINT_COPY = "The photos stay where they are; copies are added to the folder."
+    HINT_MOVE = ("The photos are moved. Photos moved into a library folder keep their names and tags; photos "
+                 "moved anywhere else leave RulZ.")
+
+    def __init__(self, parent, db: Database, count: int):
+        super().__init__(parent, "Copy to folder", 480)
+        self.db = db
+        self.count = count
+        self.result_value = None
+        start = db.get_setting("transfer_dir", "") or ""
+        self.path = QLineEdit(start if start and os.path.isdir(start) else "")
+        self.path.setReadOnly(True)
+        self.path.setProperty("plain", True)
+        self.path.setPlaceholderText("Choose a folder…")
+        self.browse_btn = button("Browse…", "open_folder")
+        self.browse_btn.clicked.connect(self._browse)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.path, 1)
+        row.addWidget(self.browse_btn)
+        self.lay.addLayout(row)
+        self.keep = QCheckBox("Keep the originals where they are")
+        self.keep.setChecked(db.get_setting("transfer_keep", "1") != "0")
+        self.keep.toggled.connect(self._update)
+        self.lay.addWidget(self.keep)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setProperty("muted", True)
+        self.lay.addWidget(self.hint)
+        self.ok = self.add_buttons("Copy")
+        self.ok.clicked.disconnect()
+        self.ok.clicked.connect(self._accept)
+        self._update()
+
+    def _browse(self):
+        start = self.path.text() or os.path.expanduser("~")
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the photos", start)
+        if folder:
+            self.path.setText(os.path.normpath(folder))
+            self._update()
+
+    def _update(self):
+        n = self.count
+        verb = "Copy" if self.keep.isChecked() else "Move"
+        self.ok.setText(f"{verb} {n:,} photo{'s' if n != 1 else ''}")
+        self.hint.setText(self.HINT_COPY if self.keep.isChecked() else self.HINT_MOVE)
+        self.ok.setEnabled(bool(self.path.text().strip()))
+
+    def _accept(self):
+        dest, keep = self.path.text().strip(), self.keep.isChecked()
+        if not dest:
+            return
+        try:  # remembered for next time; a busy library only loses the memory
+            self.db.set_setting("transfer_dir", dest)
+            self.db.set_setting("transfer_keep", "1" if keep else "0")
+        except sqlite3.OperationalError:
+            pass
+        self.result_value = (dest, keep)
+        self.accept()
+
+
+def ask_transfer(parent, db: Database, count: int) -> tuple[str, bool] | None:
+    """Ask where to copy or move ``count`` photos: (folder, keep the originals) or None."""
+    dlg = TransferDialog(parent, db, count)
+    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
 
 
 class PersonPicker(_Base):

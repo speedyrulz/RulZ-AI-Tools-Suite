@@ -50,6 +50,7 @@ class MainWindow(QMainWindow):
         self.data_version = 0
         self._closing = False
         self._scan_stats: dict | None = None  # library counts at the last refresh during a scan
+        self._note = ""  # how the last copy / move went, shown under the library counts for a while
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -76,8 +77,11 @@ class MainWindow(QMainWindow):
         self.scanner.changed.connect(self._schedule_refresh)
         self.scanner.rewritten.connect(self._files_rewritten)
         self.scanner.progress.connect(self._progress)
+        self.scanner.transferred.connect(self._transferred)
         self.scanner.started.connect(self._scan_started)
         self.scanner.finished.connect(self._scan_finished)
+        self._note_timer = QTimer(self, singleShot=True, interval=20_000)
+        self._note_timer.timeout.connect(self._clear_note)
         self._ai_timer = QTimer(self, singleShot=True, interval=AI_REFRESH_MS)
         self._ai_timer.timeout.connect(self._ai_refresh)
         self.ai.started.connect(self._ai_started)
@@ -287,6 +291,35 @@ class MainWindow(QMainWindow):
             self._engine = FaceEngine()
         return self._engine
 
+    # ---- copy / move to a folder -------------------------------------------------
+    def copy_photos(self, photo_ids: list[int], paths: dict[int, str] | None = None) -> bool:
+        """Ask where to copy or move these photos, then start the job. False if the user cancelled.
+        ``paths`` (id -> path shown) makes the job skip an id that names another file by the time it runs."""
+        chosen = dialogs.ask_transfer(self, self.db, len(photo_ids))
+        if chosen is None:
+            return False
+        dest, keep = chosen
+        self.scanner.transfer(photo_ids, dest, keep, paths)
+        return True
+
+    def _transferred(self, summary: str, problems: list):
+        """A copy or move ended: keep its message next to the library counts, and list what was skipped."""
+        self._note = summary
+        self._note_timer.start()
+        if self._closing:
+            return
+        if problems:
+            lines = [f"{os.path.basename(p) or p}: {why}" for p, why in problems[:10]]
+            more = len(problems) - len(lines)
+            if more > 0:
+                lines.append(f"…and {more:,} more")
+            dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
+
+    def _clear_note(self):
+        self._note = ""
+        if not self.scanner.running:
+            self._refresh_status()
+
     # ---- AI tagging and Look for -------------------------------------------------
     def _ai_ready(self) -> tuple[dict, ai_settings.Connection] | None:
         """The AI settings and the connection resolved from them if it is set up; otherwise says what's
@@ -474,11 +507,15 @@ class MainWindow(QMainWindow):
         for p in (self.photos, self.people, self.library):
             p.dirty = True
         if not self.scanner.running:
-            s = self.db.stats()
-            self.side_status.setText(f"{plural(s['photos'], 'photo')} · {plural(s['people'], 'person')}")
+            self._refresh_status()
         if self.root.currentWidget() is self.viewer:
             return
         self.pages.currentWidget().refresh()
+
+    def _refresh_status(self):
+        s = self.db.stats()
+        text = f"{plural(s['photos'], 'photo')} · {plural(s['people'], 'person')}"
+        self.side_status.setText(f"{self._note}\n{text}" if self._note else text)
 
     # ---- scan status -----------------------------------------------------------
     def _scan_started(self):
