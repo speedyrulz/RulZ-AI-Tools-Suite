@@ -55,9 +55,9 @@ def test_parse_host_malformed(value):
 
 def test_is_loopback_uses_the_shared_constant():
     assert LOOPBACK_HOSTS == frozenset({"127.0.0.1", "localhost", "::1"})
-    for h in ("127.0.0.1", "localhost", "::1", "LocalHost"):
+    for h in ("127.0.0.1", "localhost", "::1", "LocalHost", "[::1]", "localhost.", "127.0.0.2", " 127.0.0.1 "):
         assert is_loopback(h)
-    for h in ("0.0.0.0", "192.168.1.5", "::", "", "example.com"):
+    for h in ("0.0.0.0", "192.168.1.5", "::", "", "example.com", "[::]", "localhost.example.com", "128.0.0.1"):
         assert not is_loopback(h)
 
 
@@ -179,11 +179,23 @@ def test_websocket_bad_host_refused(client, host):
 # install()
 # ---------------------------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1"])
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "::1", "[::1]", "localhost.", "127.0.0.2"])
 def test_install_on_loopback(host):
     app = Starlette()
     assert install(app, host) is True
     assert [m.cls for m in app.user_middleware] == [HostCheck]
+
+
+def test_install_allows_the_bind_address_and_refuses_others():
+    async def ok(request):
+        return PlainTextResponse("ok")
+
+    app = Starlette(routes=[Route("/", ok)])
+    install(app, "127.0.0.2")
+    c = TestClient(app)
+    assert c.get("/", headers={"host": "127.0.0.2:8775"}).status_code == 200
+    assert c.get("/", headers={"host": "localhost:8775"}).status_code == 200
+    assert c.get("/", headers={"host": "evil.com"}).status_code == 400
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.5"])
