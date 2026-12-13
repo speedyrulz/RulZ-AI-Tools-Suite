@@ -143,6 +143,40 @@ def inspect_file(path: Path, size: int, sha256: str) -> tuple[str, str]:
     return "ok", ""
 
 
+# Within one run(...) call: files already verified "ok", keyed by (resolved path, size, mtime_ns,
+# expected SHA-256), so the later checks do not read a file again. None outside a run.
+_verified: Optional[set] = None
+
+
+def _stat_key(path: Path, sha256: str) -> Optional[tuple]:
+    try:
+        st = path.stat()
+        return (str(path.resolve()), st.st_size, st.st_mtime_ns, sha256)
+    except OSError:
+        return None
+
+
+def _inspect_cached(path: Path, size: int, sha256: str) -> tuple[str, str]:
+    """inspect_file, but a file already verified ok in this run (same size and mtime) is not read
+    again. Only "ok" is remembered."""
+    key = _stat_key(path, sha256) if _verified is not None else None
+    if key is not None and key in _verified:
+        return "ok", ""
+    result = inspect_file(path, size, sha256)
+    if result[0] == "ok":
+        _mark_ok(path, sha256)
+    return result
+
+
+def _mark_ok(path: Path, sha256: str) -> None:
+    """Remember a file that was just verified (checked, or written while streamed and hashed)."""
+    if _verified is None:
+        return
+    key = _stat_key(path, sha256)
+    if key is not None:
+        _verified.add(key)
+
+
 # ---------------------------------------------------------------------------------- writing
 
 
@@ -315,7 +349,7 @@ def _wanted(engine: str) -> list[Item]:
 def _check(models: Path, items: list[Item]) -> dict[str, tuple[str, str]]:
     result = {}
     for it in items:
-        result[it.rel] = inspect_file(models / it.rel, it.size, it.sha256)
+        result[it.rel] = _inspect_cached(models / it.rel, it.size, it.sha256)
     return result
 
 
@@ -326,7 +360,7 @@ def _print_status(items: list[Item], status: dict[str, tuple[str, str]]) -> None
 
 
 def _final_line(items: list[Item], models: Path) -> int:
-    bad = [it for it in items if inspect_file(models / it.rel, it.size, it.sha256)[0] != "ok"]
+    bad = [it for it in items if _inspect_cached(models / it.rel, it.size, it.sha256)[0] != "ok"]
     if bad:
         _out(f"The models folder is NOT ready: {len(bad)} file(s) missing or wrong ({models}).")
         return 1
@@ -340,6 +374,7 @@ def _install_from_zip(zip_path: Path, it: Item, models: Path, label: str) -> Non
     part = final.with_name(final.name + ".part")
     _extract_member(zip_path, it.zip_member, part, it.size, it.sha256, label)
     _put_in_place(part, final)
+    _mark_ok(final, it.sha256)
 
 
 def _install_download(it: Item, models: Path) -> None:
@@ -351,6 +386,7 @@ def _install_download(it: Item, models: Path) -> None:
         try:
             download_to_part(it.url, part, it.download_size, it.download_sha256, it.rel)
             _put_in_place(part, final)
+            _mark_ok(final, it.sha256)
         finally:
             _remove(part)
         return
@@ -380,7 +416,7 @@ def _unpack_local_zip(it: Item, models: Path) -> None:
 def _install_from_folder(it: Item, src_root: Path, models: Path) -> None:
     final = models / it.rel
     src = src_root / it.rel
-    state, detail = inspect_file(src, it.size, it.sha256)
+    state, detail = _inspect_cached(src, it.size, it.sha256)
     if state == "ok":
         final.parent.mkdir(parents=True, exist_ok=True)
         part = final.with_name(final.name + ".part")
@@ -388,6 +424,7 @@ def _install_from_folder(it: Item, src_root: Path, models: Path) -> None:
             with open(src, "rb") as f:
                 _stream_to_part(f, part, it.size, it.sha256, it.rel, it.rel)
             _put_in_place(part, final)
+            _mark_ok(final, it.sha256)
         except OSError as exc:
             raise SetupError(_disk_message(exc, final)) from exc
         finally:
@@ -395,7 +432,7 @@ def _install_from_folder(it: Item, src_root: Path, models: Path) -> None:
         return
     if it.is_zip_member:
         zsrc = src_root / it.zip_rel
-        zstate, zdetail = inspect_file(zsrc, it.download_size, it.download_sha256)
+        zstate, zdetail = _inspect_cached(zsrc, it.download_size, it.download_sha256)
         if zstate == "ok":
             try:
                 _install_from_zip(zsrc, it, models, it.rel)
@@ -414,6 +451,15 @@ def _install_from_folder(it: Item, src_root: Path, models: Path) -> None:
 
 
 def run(models: Path, engine: str, check: bool, from_dir: Optional[Path], yes: bool) -> int:
+    global _verified
+    _verified = set()  # files verified ok during this run; see _inspect_cached
+    try:
+        return _run(models, engine, check, from_dir, yes)
+    finally:
+        _verified = None
+
+
+def _run(models: Path, engine: str, check: bool, from_dir: Optional[Path], yes: bool) -> int:
     items = _wanted(engine)
     _out(f"Models folder: {models}")
     status = _check(models, items)
@@ -444,7 +490,7 @@ def run(models: Path, engine: str, check: bool, from_dir: Optional[Path], yes: b
     # Download mode. A detector whose zip is already on disk and correct is unpacked from it.
     need = []
     for it in todo:
-        if it.is_zip_member and inspect_file(
+        if it.is_zip_member and _inspect_cached(
             models / it.zip_rel, it.download_size, it.download_sha256
         )[0] == "ok":
             _out(f"Unpacking {it.rel} from the zip already in the models folder")
@@ -497,7 +543,7 @@ def _summary(items: list[Item], models: Path) -> None:
     _out("")
     _out("Summary:")
     for it in items:
-        state, detail = inspect_file(models / it.rel, it.size, it.sha256)
+        state, detail = _inspect_cached(models / it.rel, it.size, it.sha256)
         _out(f"  {state:8s} {it.rel}" + (f"  ({detail})" if detail else ""))
 
 

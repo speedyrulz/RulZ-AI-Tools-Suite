@@ -434,7 +434,9 @@ class EngineHost(QObject):
                 self._drop_runner_after_load_failure(runner, exc)
             self._post("input", token, generation, "input_failed", HostError.from_exception(exc))
         finally:
-            self._post_status(generation, self._resting_status(self._runner))
+            # Inside an index run the run goes on (or posts its own resting status when it ends):
+            # the badge keeps saying "analysing", not "loaded".
+            self._post_status(generation, "analysing" if in_run else self._resting_status(self._runner))
 
     def _do_index(self, run: _Run) -> None:
         generation, token = run.generation, run.token
