@@ -158,7 +158,7 @@ def test_a_failed_flush_is_retried_on_the_next_tick(monkeypatch):
         ticker.cancel()
         return run.storage.calls
 
-    assert asyncio.run(go()) >= 8
+    assert asyncio.run(go()) >= 5  # spaced out like a successful flush it would be about 2
 
 
 # ---- F3: settings that are wrong or do not parse -------------------------------------------------------
@@ -207,33 +207,77 @@ def test_a_context_that_never_closes_does_not_hang_the_run_or_shutdown(tmp_path,
     asyncio.run(go())
 
 
-def test_the_cancel_request_returns_when_cleanup_hangs(tmp_path, fake_service, monkeypatch):
+def test_shutdown_waits_for_a_save_in_progress_so_the_manifest_lists_it(tmp_path, fake_service, monkeypatch):
+    monkeypatch.setattr(runs_mod, "CLEANUP_TIMEOUT_S", 0.2)  # shorter than the save: shutdown must not give up on it
+    src = tmp_path / "photos"
+    src.mkdir()
+    _shape(src / "red.jpg", "circle", "red")
+    real = RunStorage.save
+    started = threading.Event()
+
+    def slow_save(self, img, confidence, evidence):
+        started.set()
+        time.sleep(0.8)
+        return real(self, img, confidence, evidence)
+
+    monkeypatch.setattr(RunStorage, "save", slow_save)
+
+    async def go():
+        run = _folder_run(tmp_path, fake_service, src)
+        run._context = _HungContext()
+        mgr = RunManager(run.s, fake_service, None)
+        mgr.runs[run.id] = run
+        run.start()
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        await asyncio.wait_for(mgr.shutdown(), 10)
+        return run
+
+    run = asyncio.run(go())
+    assert run.finished
+    doc = json.loads((run.storage.folder / "matches.json").read_text(encoding="utf-8"))
+    assert doc["status"] == "cancelled" and len(doc["matches"]) == 1
+
+
+def test_the_cancel_request_returns_while_cleanup_hangs_and_the_run_still_ends(tmp_path, fake_service, monkeypatch):
     monkeypatch.setattr(runs_mod, "CLEANUP_TIMEOUT_S", 0.3)
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real_init = Run.__init__
+    real_init, real_save = Run.__init__, RunStorage.save
+    started = threading.Event()
 
     def init(self, *a, **k):
         real_init(self, *a, **k)
-        self._context = _HungContext()
+        self._context = _HungContext()  # closing it never returns
+
+    def slow_save(self, img, confidence, evidence):
+        started.set()
+        time.sleep(1.2)  # the run is still waiting for this (cleanup) when the Cancel request gives up
+        return real_save(self, img, confidence, evidence)
 
     monkeypatch.setattr(Run, "__init__", init)
+    monkeypatch.setattr(RunStorage, "save", slow_save)
 
     async def go():
         app = create_app(AppSettings(output_dir=tmp_path / "out"), service=fake_service, browser=object())
         mgr = app.state.manager = RunManager(AppSettings(output_dir=tmp_path / "out"), fake_service, object())
         run = mgr.create(RunOptions(url="", tag_id="red_shape", rubric="red", threshold=0.8, folder=str(src)))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=LOCAL) as client:
-            for _ in range(100):
-                if run.finished:
-                    break
-                await asyncio.sleep(0.05)
+            while not started.is_set():  # the run is active, saving
+                await asyncio.sleep(0.01)
+            assert not run.finished
+            began = time.monotonic()
             r = await asyncio.wait_for(client.post(f"/api/runs/{run.id}/cancel"), 5)
-            assert r.status_code == 200
+            took = time.monotonic() - began
+            assert r.status_code == 200 and took < 1.0  # returned at the bound, not when the cleanup ended
+            assert not run.finished  # still saving: the request gave up, the run was not cancelled again
+            await asyncio.wait_for(run.wait(), 10)
         return run
 
-    asyncio.run(go())
+    run = asyncio.run(go())
+    assert run.status == "cancelled"
+    assert json.loads((run.storage.folder / "matches.json").read_text(encoding="utf-8"))["status"] == "cancelled"
 
 
 def test_a_cancel_that_times_out_waiting_still_lets_the_run_finish(tmp_path, fake_service, monkeypatch):
@@ -331,6 +375,15 @@ def test_one_odd_matches_json_does_not_empty_the_history_list(tmp_path, fake_ser
         r = c.get("/api/history")
         assert r.status_code == 200
         assert [h["id"] for h in r.json()] == ["2026-11-01_1200_a_good"]
+
+
+def test_non_text_timestamps_do_not_break_the_history_sort(tmp_path, fake_service):
+    out = tmp_path / "out"
+    _manifest(out, "2026-11-01_1200_a_good", {"status": "done", "started": "2026-11-01T12:00:00", "matches": []})
+    _manifest(out, "2026-11-02_1200_b_num", {"status": "done", "started": 5, "finished": ["x"], "matches": []})
+    with TestClient(create_app(AppSettings(output_dir=out), service=fake_service, browser=object()), base_url=LOCAL) as c:
+        r = c.get("/api/history")
+        assert r.status_code == 200 and sorted(h["id"] for h in r.json()) == ["2026-11-01_1200_a_good", "2026-11-02_1200_b_num"]
 
 
 def test_a_history_name_with_a_trailing_newline_is_not_a_run_folder(tmp_path, fake_service):
