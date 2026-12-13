@@ -207,9 +207,10 @@ class ColorProfileTests(unittest.TestCase):
         self.assertIsNone(imageio.icc_profile(gray))
         imageio.save(gray, img[:, :, 0], _profile(b"GRAY"))
         self.assertEqual(imageio.icc_profile(gray), _profile(b"GRAY"))
-        tif = self.tmp / "a.tif"  # OpenCV can't write one into a TIFF: saved without it, not broken
+        tif = self.tmp / "a.tif"  # added after OpenCV writes the TIFF; the pixels are untouched
         imageio.save(tif, img, _profile())
         np.testing.assert_array_equal(imageio.load(tif), img)
+        self.assertEqual(imageio.icc_profile(tif), _profile())
 
     def test_save_all_keeps_the_profile(self):
         from rulz.ui.workers import SaveAll

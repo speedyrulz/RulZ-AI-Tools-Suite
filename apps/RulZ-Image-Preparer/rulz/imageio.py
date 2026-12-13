@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import struct
 import time
 import uuid
@@ -284,7 +285,7 @@ def to_qimage(img: np.ndarray) -> QImage:
 
 
 def icc_profile(src) -> bytes | None:
-    """The ICC color profile a JPEG, PNG or WebP file carries, or None. src is its path or bytes (read())."""
+    """The ICC color profile a JPEG, PNG, WebP or TIFF file carries, or None. src is its path or bytes (read())."""
     data = _bytes(src)
     head, n = data[:12].tobytes(), len(data)
     try:
@@ -314,8 +315,31 @@ def icc_profile(src) -> bytes | None:
                 if kind == b"ICCP":
                     return data[pos + 8:pos + 8 + size].tobytes() or None
                 pos += 8 + size + (size & 1)
+        elif head[:2] in (b"II", b"MM"):
+            return _tiff_icc(data)
     except (struct.error, ValueError, IndexError, zlib.error):
         pass
+    return None
+
+
+_ICC_TAG = 34675  # a TIFF's ICC profile (InterColorProfile)
+
+
+def _tiff_icc(data: np.ndarray) -> bytes | None:
+    """The ICC profile in the first IFD of a classic TIFF (not BigTIFF), or None."""
+    bo = "<" if data[:2].tobytes() == b"II" else ">"
+    n = len(data)
+    if struct.unpack_from(bo + "H", data, 2)[0] != 42:
+        return None
+    ifd = struct.unpack_from(bo + "I", data, 4)[0]
+    for i in range(struct.unpack_from(bo + "H", data, ifd)[0]):
+        e = ifd + 2 + 12 * i
+        if e + 12 > n:
+            break
+        tag, kind, count = struct.unpack_from(bo + "HHI", data, e)
+        if tag == _ICC_TAG and kind in (1, 7) and count > 4:  # BYTE or UNDEFINED; a profile is far longer
+            at = struct.unpack_from(bo + "I", data, e + 8)[0]
+            return data[at:at + count].tobytes() if at + count <= n else None
     return None
 
 
@@ -342,22 +366,243 @@ def _with_icc(ext: str, buf: bytes, icc: bytes) -> bytes:
         chunk = struct.pack(">I", len(body)) + b"iCCP" + body + struct.pack(">I", zlib.crc32(b"iCCP" + body))
         at = 8 + 12 + struct.unpack_from(">I", buf, 8)[0]
         return buf[:at] + chunk + buf[at:]
-    if ext == ".webp" and buf[12:16] == b"VP8L" and buf[20] == 0x2F:
-        # The simple lossless layout has no room for a profile: the extended one (VP8X header) does.
-        bits = struct.unpack_from("<I", buf, 21)[0]  # width - 1, height - 1 (14 bits each), alpha used
-        w, h, alpha = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1, (bits >> 28) & 1
-        vp8x = (b"VP8X" + struct.pack("<I", 10) + bytes((0x20 | (0x10 if alpha else 0), 0, 0, 0))
-                + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little"))
-        iccp = b"ICCP" + struct.pack("<I", len(icc)) + icc + b"\0" * (len(icc) & 1)
-        body = b"WEBP" + vp8x + iccp + buf[12:]
-        return b"RIFF" + struct.pack("<I", len(body)) + body
+    if ext == ".webp":
+        return _webp_extended(buf, icc, None)
     return buf
 
 
-def save(path: str | Path, img: np.ndarray, icc: bytes | None = None) -> None:
+def _webp_extended(buf: bytes, icc: bytes | None, exif: bytes | None) -> bytes:
+    """An encoded WebP (OpenCV's simple lossless layout) with an ICC profile and/or an EXIF block added."""
+    if buf[12:16] != b"VP8L" or buf[20] != 0x2F or not (icc or exif):
+        return buf
+    # The simple lossless layout has no room for either: the extended one (VP8X header) does.
+    bits = struct.unpack_from("<I", buf, 21)[0]  # width - 1, height - 1 (14 bits each), alpha used
+    w, h, alpha = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1, (bits >> 28) & 1
+    flags = (0x20 if icc else 0) | (0x10 if alpha else 0) | (0x08 if exif else 0)
+    vp8x = (b"VP8X" + struct.pack("<I", 10) + bytes((flags, 0, 0, 0))
+            + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little"))
+    iccp = b"ICCP" + struct.pack("<I", len(icc)) + icc + b"\0" * (len(icc) & 1) if icc else b""
+    # the profile before the picture data and EXIF after it, the order the WebP container sets
+    exif = b"EXIF" + struct.pack("<I", len(exif)) + exif + b"\0" * (len(exif) & 1) if exif else b""
+    body = b"WEBP" + vp8x + iccp + buf[12:] + exif
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _tiff_with_icc(buf: bytes, icc: bytes) -> bytes:
+    """An encoded TIFF (as OpenCV writes it: one picture) with the ICC profile added. The profile and a new copy
+    of the first IFD, with the profile's tag in it, are added at the end and the header points to the new IFD;
+    the picture data and the old IFD's values stay where they are. Left as it is when that can't be done safely
+    (BigTIFF, more than one picture, a profile already there)."""
+    try:
+        bo = {b"II": "<", b"MM": ">"}[buf[:2]]
+        if struct.unpack_from(bo + "H", buf, 2)[0] != 42:
+            return buf
+        ifd = struct.unpack_from(bo + "I", buf, 4)[0]
+        n = struct.unpack_from(bo + "H", buf, ifd)[0]
+        entries = [buf[ifd + 2 + 12 * i:ifd + 14 + 12 * i] for i in range(n)]
+        if struct.unpack_from(bo + "I", buf, ifd + 2 + 12 * n)[0] != 0:  # a next IFD: more than one picture
+            return buf
+        tags = [struct.unpack_from(bo + "H", e)[0] for e in entries]
+        if _ICC_TAG in tags or tags != sorted(tags):
+            return buf
+        out = bytearray(buf)
+        out += b"\0" * (len(out) & 1)  # values start on an even offset
+        at = len(out)
+        out += icc + b"\0" * (len(icc) & 1)
+        entries.append(struct.pack(bo + "HHII", _ICC_TAG, 7, len(icc), at))  # UNDEFINED, count = bytes
+        entries.sort(key=lambda e: struct.unpack_from(bo + "H", e)[0])
+        new = len(out)
+        out += struct.pack(bo + "H", n + 1) + b"".join(entries) + struct.pack(bo + "I", 0)
+        if len(out) >= 2 ** 32:
+            return buf
+        struct.pack_into(bo + "I", out, 4, new)
+        return bytes(out)
+    except (KeyError, struct.error):
+        return buf
+
+
+# ---- EXIF: the camera details a re-saved picture keeps ----------------------------------------------------------
+# Field types and their sizes in bytes (TIFF 6.0 / Exif 2.3)
+_ASCII, _SHORT, _LONG, _RATIONAL, _UNDEFINED, _SRATIONAL = 2, 3, 4, 5, 7, 10
+_TYPE_FORMAT = {_SHORT: "H", _LONG: "I", _RATIONAL: "II", _SRATIONAL: "ii"}
+_TYPE_SIZE = {_ASCII: 1, _SHORT: 2, _LONG: 4, _RATIONAL: 8, _SRATIONAL: 8}
+_EXIF_POINTER = 0x8769
+_EXIF_VALUE_MAX = 256  # bytes; anything longer is left out
+# The only tags kept, each with the type and number of values Exif 2.3 gives it (None: any): who made the
+# picture with what, when, and how it was exposed. A new EXIF block is built from these alone, so nothing else
+# of the source's can come along: not its GPS location, thumbnails (IFD1), maker note, XMP, comments, serial
+# numbers or unique ID. Tags of the wrong type are left out.
+_KEEP_IFD0 = {
+    0x010F: (_ASCII, None),  # Make
+    0x0110: (_ASCII, None),  # Model
+    0x0131: (_ASCII, None),  # Software
+    0x0132: (_ASCII, None),  # DateTime
+    0x013B: (_ASCII, None),  # Artist
+    0x8298: (_ASCII, None),  # Copyright
+}
+_KEEP_EXIF = {
+    0x829A: (_RATIONAL, 1),  # ExposureTime
+    0x829D: (_RATIONAL, 1),  # FNumber
+    0x8822: (_SHORT, 1),  # ExposureProgram
+    0x8827: (_SHORT, None),  # ISOSpeedRatings
+    0x9003: (_ASCII, None),  # DateTimeOriginal
+    0x9004: (_ASCII, None),  # DateTimeDigitized
+    0x9010: (_ASCII, None),  # OffsetTime
+    0x9011: (_ASCII, None),  # OffsetTimeOriginal
+    0x9012: (_ASCII, None),  # OffsetTimeDigitized
+    0x9204: (_SRATIONAL, 1),  # ExposureBiasValue
+    0x9207: (_SHORT, 1),  # MeteringMode
+    0x9209: (_SHORT, 1),  # Flash
+    0x920A: (_RATIONAL, 1),  # FocalLength
+    0xA001: (_SHORT, 1),  # ColorSpace
+    0xA405: (_SHORT, 1),  # FocalLengthIn35mmFilm
+    0xA432: (_RATIONAL, 4),  # LensSpecification
+    0xA433: (_ASCII, None),  # LensMake
+    0xA434: (_ASCII, None),  # LensModel
+}
+
+
+def _exif_tiff(data: np.ndarray) -> bytes | None:
+    """The EXIF block (TIFF structure) of a JPEG, PNG or WebP file, or None. TIFF files: none taken."""
+    head = data[:12].tobytes()
+    if head[:2] == b"\xff\xd8":
+        for marker, start, end in _jpeg_segments(data):
+            if marker == 0xE1 and data[start:start + 6].tobytes() == b"Exif\0\0":
+                return data[start + 6:end].tobytes()
+    elif head[:8] == b"\x89PNG\r\n\x1a\n":
+        pos = 8
+        while pos + 8 <= len(data):
+            size, kind = struct.unpack_from(">I4s", data, pos)
+            if kind == b"eXIf":
+                return data[pos + 8:pos + 8 + size].tobytes()
+            if kind == b"IEND":
+                break
+            pos += 12 + size
+    elif head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        pos = 12
+        while pos + 8 <= len(data):
+            kind, size = struct.unpack_from("<4sI", data, pos)
+            if kind == b"EXIF":
+                block = data[pos + 8:pos + 8 + size].tobytes()
+                return block[6:] if block[:6] == b"Exif\0\0" else block
+            pos += 8 + size + (size & 1)
+    return None
+
+
+def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int | None]:
+    """({tag: (type, count, value little-endian)} of the kept tags, Exif IFD offset or None) of the IFD at
+    `offset`. Values are read and written again, never copied as bytes. Raises ValueError when it's damaged."""
+    n = len(block)
+    if not 8 <= offset <= n - 2:
+        raise ValueError("IFD outside the block")
+    count_entries = struct.unpack_from(bo + "H", block, offset)[0]
+    if offset + 2 + 12 * count_entries + 4 > n:  # the entries and the next-IFD link after them
+        raise ValueError("IFD cut short")
+    kept, pointer = {}, None
+    for i in range(count_entries):
+        e = offset + 2 + 12 * i
+        tag, kind, count = struct.unpack_from(bo + "HHI", block, e)
+        if keep is _KEEP_IFD0 and tag == _EXIF_POINTER and kind in (_LONG, 13) and count == 1:  # 13: IFD
+            pointer = struct.unpack_from(bo + "I", block, e + 8)[0]
+            continue
+        want = keep.get(tag)
+        if want is None or kind != want[0] or count == 0 or (want[1] is not None and count != want[1]):
+            continue
+        size = count * _TYPE_SIZE[kind]
+        if size > _EXIF_VALUE_MAX:
+            continue
+        at = e + 8 if size <= 4 else struct.unpack_from(bo + "I", block, e + 8)[0]
+        if at + size > n:
+            raise ValueError("value outside the block")
+        raw = block[at:at + size]
+        if kind == _ASCII:
+            text = raw.split(b"\0", 1)[0].strip()  # nothing after the end of the text
+            if text:
+                kept[tag] = (kind, len(text) + 1, text + b"\0")
+        else:
+            fmt = _TYPE_FORMAT[kind] * count
+            kept[tag] = (kind, count, struct.pack("<" + fmt, *struct.unpack(bo + fmt, raw)))
+    return kept, pointer
+
+
+def camera_exif(src) -> tuple[dict, dict] | None:
+    """The camera details of a JPEG, PNG or WebP file that a re-saved picture keeps (see _KEEP_IFD0 and
+    _KEEP_EXIF), for save(); None when there are none, or when its EXIF can't be read (then none is kept).
+    src is the file's path or its bytes (read())."""
+    try:
+        block = _exif_tiff(_bytes(src))
+        if not block:
+            return None
+        bo = {b"II": "<", b"MM": ">"}[block[:2]]
+        if struct.unpack_from(bo + "H", block, 2)[0] != 42:
+            raise ValueError("not a TIFF structure")
+        ifd0, pointer = _exif_ifd(block, bo, struct.unpack_from(bo + "I", block, 4)[0], _KEEP_IFD0)
+        sub = _exif_ifd(block, bo, pointer, _KEEP_EXIF)[0] if pointer is not None else {}
+        return (ifd0, sub) if ifd0 or sub else None
+    except Exception:  # noqa: BLE001 - a damaged EXIF block only means none is kept
+        return None
+
+
+def _ifd_bytes(entries: dict, at: int, next_ifd: int = 0) -> bytes:
+    """An IFD (little-endian) at offset `at` with its longer values right after it."""
+    head = 2 + 12 * len(entries) + 4
+    cells, extra = [], b""
+    for tag in sorted(entries):
+        kind, count, value = entries[tag]
+        if len(value) <= 4:
+            cell = value.ljust(4, b"\0")
+        else:
+            cell = struct.pack("<I", at + head + len(extra))
+            extra += value + b"\0" * (len(value) & 1)  # each value on an even offset
+        cells.append(struct.pack("<HHI", tag, kind, count) + cell)
+    return struct.pack("<H", len(entries)) + b"".join(cells) + struct.pack("<I", next_ifd) + extra
+
+
+def _exif_block(kept: tuple[dict, dict], img: np.ndarray) -> bytes | None:
+    """A new EXIF block (TIFF structure, little-endian) of the kept camera details, for a picture already turned
+    upright (Orientation 1) with img's size; None when nothing is kept or anything is wrong."""
+    try:
+        ifd0, sub = kept
+        if not ifd0 and not sub:
+            return None
+        ifd0 = {**ifd0, 0x0112: (_SHORT, 1, struct.pack("<H", 1))}  # Orientation: as stored
+        if sub:
+            h, w = img.shape[:2]
+            sub = {**sub, 0x9000: (_UNDEFINED, 4, b"0230"),  # ExifVersion, which an Exif IFD must have
+                   0xA002: (_LONG, 1, struct.pack("<I", w)), 0xA003: (_LONG, 1, struct.pack("<I", h))}
+            ifd0[_EXIF_POINTER] = (_LONG, 1, struct.pack("<I", 0))
+            first = _ifd_bytes(ifd0, 8)  # the same length with the real offset in it
+            ifd0[_EXIF_POINTER] = (_LONG, 1, struct.pack("<I", 8 + len(first)))
+        block = b"II*\0" + struct.pack("<I", 8) + _ifd_bytes(ifd0, 8)
+        if sub:
+            block += _ifd_bytes(sub, len(block))
+        return block if len(block) <= 60000 else None  # fits in one JPEG segment
+    except Exception:  # noqa: BLE001 - then no EXIF is written, never a failed save
+        return None
+
+
+def _with_exif(ext: str, buf: bytes, exif: bytes) -> bytes:
+    """An encoded JPEG or PNG with the EXIF block added."""
+    if ext == ".jpg":  # an APP1 segment right after the JFIF header, before any ICC profile segments
+        at = 4 + struct.unpack_from(">H", buf, 4)[0] if buf[2:4] == b"\xff\xe0" else 2
+        return buf[:at] + b"\xff\xe1" + struct.pack(">H", 8 + len(exif)) + b"Exif\0\0" + exif + buf[at:]
+    if ext == ".png":  # an eXIf chunk before the first picture data chunk
+        pos = 8
+        while pos + 8 <= len(buf):
+            size, kind = struct.unpack_from(">I4s", buf, pos)
+            if kind == b"IDAT":
+                chunk = struct.pack(">I", len(exif)) + b"eXIf" + exif + struct.pack(">I", zlib.crc32(b"eXIf" + exif))
+                return buf[:pos] + chunk + buf[pos:]
+            pos += 12 + size
+    return buf
+
+
+def save(path: str | Path, img: np.ndarray, icc: bytes | None = None,
+         exif: tuple[dict, dict] | None = None) -> None:
     """Write in the format given by the file extension. `icc` is the source's color profile (icc_profile()),
-    kept in a JPEG, PNG or WebP so a wide-gamut photo (Display P3, Adobe RGB) looks the same as before;
-    without it, viewers take the colors for sRGB and show them duller."""
+    kept in a JPEG, PNG, WebP or TIFF so a wide-gamut photo (Display P3, Adobe RGB) looks the same as before;
+    without it, viewers take the colors for sRGB and show them duller. `exif` is the source's camera details
+    (camera_exif()), written into a JPEG, PNG or WebP as a new EXIF block of those alone."""
     ext = Path(path).suffix.lower()
     params: list[int] = []
     if ext in (".jpg", ".jpeg", ".jpe", ".jfif"):
@@ -379,10 +624,20 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None) -> None:
     ok, buf = cv2.imencode(ext, img, params)
     if not ok:
         raise ValueError(f"Can't encode {Path(path).name}")
-    if icc and ext in (".jpg", ".png", ".webp") and _icc_fits(icc, img):
-        write_atomic(path, _with_icc(ext, buf.tobytes(), icc))
-    else:
+    icc = icc if icc and _icc_fits(icc, img) else None
+    block = _exif_block(exif, img) if exif and ext in (".jpg", ".png", ".webp") else None
+    if not (icc or block):
         write_atomic(path, buf)
+        return
+    data = buf.tobytes()
+    if ext == ".webp":
+        data = _webp_extended(data, icc, block)
+    elif ext in (".jpg", ".png"):
+        data = _with_icc(ext, data, icc) if icc else data
+        data = _with_exif(ext, data, block) if block else data  # EXIF goes in before the ICC segments
+    elif ext in (".tif", ".tiff") and icc:
+        data = _tiff_with_icc(data, icc)
+    write_atomic(path, data)
 
 
 REPLACE_TRIES = 5  # Windows refuses to replace a file a viewer or virus scanner has open, for a moment
@@ -394,8 +649,14 @@ def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
     it: a crash or a full disk mid-write used to leave a cut-off picture on the final name, after the user
     had agreed to replace the good one. Written to a side file in the same folder (a different name for every
     call, as two pictures are saved at once, and no picture extension, so nothing else picks it up), then
-    moved over the target in one step. The side file is removed whenever anything fails."""
+    moved over the target in one step. The side file is removed whenever anything fails.
+
+    A link in the output folder is written through, as it was before saving became atomic: the file it points
+    to is replaced (the side file goes beside that), not the link. Only a link is resolved: resolving every
+    path costs about 20 ms a file on Windows, and lstat is cheap."""
     path = Path(path)
+    if os.path.islink(path):
+        path = Path(os.path.realpath(path))
     # the name cut short: a picture whose name is near Windows' 255-character limit must still fit
     tmp = path.with_name(f".{path.stem[:40]}.{uuid.uuid4().hex}.part")
     try:
@@ -417,3 +678,25 @@ def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
         except OSError:
             pass
         raise
+
+
+# write_atomic()'s side file: "." + up to 40 characters of the name + "." + 32 hex digits + ".part"
+_PART_NAME = re.compile(r"\..{0,40}\.[0-9a-f]{32}\.part", re.S)
+PART_MAX_AGE = 3600  # seconds; a younger one may belong to another copy of the app saving right now
+
+
+def remove_stale_parts(folder: str | Path) -> None:
+    """Delete the side files write_atomic() left in `folder` (not its subfolders) when the app was killed
+    mid-save. Only regular files with exactly that kind of name, over an hour old. Errors are ignored."""
+    try:
+        old = time.time() - PART_MAX_AGE
+        with os.scandir(folder) as entries:
+            for e in entries:
+                try:
+                    if _PART_NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False) \
+                            and e.stat(follow_symlinks=False).st_mtime < old:
+                        os.unlink(e.path)
+                except OSError:
+                    pass
+    except OSError:
+        pass

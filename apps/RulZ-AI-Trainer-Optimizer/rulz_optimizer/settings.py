@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+log = logging.getLogger("rulz_optimizer")
 IS_WINDOWS = sys.platform.startswith("win")
 ADVISORS = ("claude", "codex", "grok", "agy", "none")
 
@@ -55,6 +59,8 @@ class Settings:
 _lock = threading.Lock()
 _settings: Settings | None = None
 _unread = False  # the file existed but could not be read at start: save() keeps it aside
+_protect = ""  # "broken"/"unread": settings.json is damaged or unreadable and could not be set aside (renamed or
+#                copied), so save() must not overwrite it; it tries again on every save
 
 
 def get() -> Settings:
@@ -66,13 +72,39 @@ def get() -> Settings:
 
 def reset() -> None:
     """Forget the cached settings (tests, or after the config folder changed)."""
-    global _settings, _unread
+    global _settings, _unread, _protect
     _settings = None
     _unread = False
+    _protect = ""
+
+
+def _set_aside(path: Path, tag: str) -> bool:
+    """Keep the file as <name>.<tag>-<time>: rename it, else copy it. False when neither worked."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    aside = path.with_name(f"{path.name}.{tag}-{stamp}")
+    n = 1
+    while aside.exists():  # two asides in the same second must not overwrite each other
+        n += 1
+        aside = path.with_name(f"{path.name}.{tag}-{stamp}-{n}")
+    try:
+        path.replace(aside)
+        return True
+    except OSError:
+        pass
+    try:  # the file may be locked for renaming but still readable
+        shutil.copy2(path, aside)
+        return True
+    except OSError:
+        return False
+
+
+def is_protected() -> bool:
+    """True while settings.json is damaged or unreadable and could not be kept aside: changes are not saved."""
+    return bool(_protect)
 
 
 def _load() -> Settings:
-    global _unread
+    global _unread, _protect
     path = settings_path()
     if not path.exists():
         return Settings()
@@ -94,10 +126,11 @@ def _load() -> Settings:
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
     except ValueError:
-        try:  # damaged: keep it aside so the next save does not destroy it
-            path.replace(path.with_name(f"{path.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}"))
-        except OSError:
-            pass
+        # damaged: keep it aside so the next save does not destroy it; when that fails save() leaves the file alone
+        if not _set_aside(path, "broken"):
+            _protect = "broken"
+            log.warning("settings.json is damaged and could not be set aside: %s stays untouched, changes are not "
+                        "saved until it can be.", path)
         return Settings()
     known = {f.name for f in fields(Settings)}
     defaults = Settings()
@@ -111,21 +144,34 @@ def _load() -> Settings:
     return result
 
 
-def save() -> None:
-    global _unread
+def save() -> bool:
+    """Write settings.json. True when written, False when skipped because the existing file is damaged or unreadable
+    and could not be kept aside (it stays untouched; the next save tries again). Never raises for that case."""
+    global _unread, _protect
     settings = get()
     path = settings_path()
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)
-        if _unread and path.exists():
+        if (_unread or _protect) and path.exists():
+            tag = _protect or "unread"
+            if not _set_aside(path, tag):
+                _protect = tag
+                log.warning("settings.json could not be set aside: %s stays untouched, changes are not saved.", path)
+                return False
+        _unread = False
+        _protect = ""
+        fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.stem + "-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(asdict(settings), fh, indent=2)
+            os.replace(tmp_name, path)
+        except BaseException:
             try:
-                path.replace(path.with_name(f"{path.name}.unread-{time.strftime('%Y%m%d-%H%M%S')}"))
+                os.unlink(tmp_name)
             except OSError:
                 pass
-        _unread = False
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+            raise
+    return True
 
 
 def remember(key: str, value) -> None:

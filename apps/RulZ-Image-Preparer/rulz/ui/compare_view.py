@@ -10,7 +10,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
-from ..shadows import ShadowEdit, Stroke, render_mask
+from ..shadows import ShadowEdit, Stroke, _draw
 from .theme import C
 
 SIDE, SLIDER = "side", "slider"
@@ -44,6 +44,7 @@ class CompareView(QWidget):
         self._edit: ShadowEdit | None = None
         self._overlay: QPixmap | None = None
         self._overlay_key = None  # (strokes, picture size) the overlay was drawn for
+        self._overlay_mask: np.ndarray | None = None  # that overlay's painted area (uint8), kept to add strokes to
         # Fractions of the picture's width and height, not pixels: the full-size picture can replace the
         # thumbnail in the middle of a stroke, which put the points painted before it in the top-left corner.
         self._stroke: list[QPointF] = []
@@ -104,16 +105,30 @@ class CompareView(QWidget):
         if key == self._overlay_key:
             self.update()
             return
+        old_key, old_mask = self._overlay_key, self._overlay_mask
         self._overlay_key = key
         self._overlay = None
+        self._overlay_mask = None
         if edit is not None and edit.strokes and self._orig is not None:
             w, h = self._orig.width(), self._orig.height()
             f = min(1.0, OVERLAY_MAX_SIDE / max(w, h))
             ow, oh = max(1, round(w * f)), max(1, round(h * f))
-            m = render_mask(edit, oh, ow, feather=False)
+            old = old_key[0] if old_key is not None else ()
+            n = len(old)
+            if (old_mask is not None and old_key[1] == size and 0 < n < len(edit.strokes)
+                    and edit.strokes[:n] == old):
+                # The same picture with strokes added at the end (the usual case: one more stroke): draw only
+                # those onto the mask kept from last time. Redrawing every stroke took 0.5 s with 300 of them.
+                m = old_mask
+                _draw(m, edit.strokes[n:])
+            else:
+                # Drawn at the overlay size, as render_mask(feather=False) does (its own limit is larger).
+                m = np.zeros((oh, ow), np.uint8)
+                _draw(m, edit.strokes)
+            self._overlay_mask = m
             rgba = np.zeros((oh, ow, 4), np.uint8)
             rgba[..., 0] = 237
-            rgba[..., 3] = (m * 110).astype(np.uint8)
+            rgba[..., 3] = ((m.astype(np.float32) / 255.0) * 110).astype(np.uint8)
             q = QImage(rgba.data, ow, oh, rgba.strides[0], QImage.Format_RGBA8888)
             self._overlay = QPixmap.fromImage(q.copy())
         self.update()
@@ -278,9 +293,12 @@ class CompareView(QWidget):
         visible = target.intersected(clip)
         if not visible.isEmpty():
             s = self.scale()
+            # A pixmap smaller than the original (the editor's quick draft of a big photo) covers the same
+            # picture: its source rectangle is the original's, shrunk by the size ratio, so it lines up.
+            fx, fy = pm.width() / self._orig.width(), pm.height() / self._orig.height()
             src = QRectF(
-                (visible.left() - target.left()) / s, (visible.top() - target.top()) / s,
-                visible.width() / s, visible.height() / s,
+                (visible.left() - target.left()) / s * fx, (visible.top() - target.top()) / s * fy,
+                visible.width() / s * fx, visible.height() / s * fy,
             )
             p.drawPixmap(visible, pm, src)
         p.restore()

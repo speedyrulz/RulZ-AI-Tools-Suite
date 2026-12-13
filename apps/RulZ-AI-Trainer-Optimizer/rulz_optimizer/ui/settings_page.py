@@ -12,8 +12,15 @@ from . import common
 from .common import AppState
 
 
+NOT_SAVED = ("settings.json is damaged and could not be kept aside, so your changes were not saved. Close other "
+             "programs that use it and save again.")
+
+
 def build(state: AppState) -> None:
     cfg = settings.get()
+
+    if settings.is_protected():
+        common.banner(NOT_SAVED, "warning", "info")
 
     with common.section("RulZ AI Trainer", "dns", "The install this app validates and queues configs in."):
         trainer_in = ui.input(label="RulZ AI Trainer folder (empty: look next to this app)", value=cfg.trainer_dir) \
@@ -59,11 +66,15 @@ def build(state: AppState) -> None:
         k, err = common.get_knowledge()
         ui.label(err if err else f"Loaded {len(k.models)} model file(s).").classes("text-sm")
 
-        def reload_knowledge() -> None:
-            _k, e = common.get_knowledge(reload=True)
+        async def reload_knowledge() -> None:
+            reload_btn.disable()
+            try:
+                _k, e = await common.io(common.get_knowledge, reload=True)  # reads many files: not on the UI thread
+            finally:
+                reload_btn.enable()
             ui.notify(e or "Knowledge base reloaded. Reload the page to see it.", type="warning" if e else "positive")
 
-        common.secondary_button("Reload knowledge", "refresh", reload_knowledge, small=True)
+        reload_btn = common.secondary_button("Reload knowledge", "refresh", reload_knowledge, small=True)
 
     def save() -> None:
         cfg.trainer_dir = common.clean_path(trainer_in.value or "")
@@ -72,9 +83,12 @@ def build(state: AppState) -> None:
         cfg.export_dir = common.clean_path(export_in.value or "")
         cfg.run_roots = [common.clean_path(x) for x in (roots_in.value or "").splitlines() if common.clean_path(x)]
         try:
-            settings.save()
+            saved = settings.save()
         except OSError as e:
             ui.notify(f"Could not save the settings: {e}", type="negative")
+            return
+        if not saved:  # settings.json is damaged and could not be set aside: nothing was written
+            ui.notify(NOT_SAVED, type="negative")
             return
         show_trainer()
         ui.notify("Settings saved.", type="positive")

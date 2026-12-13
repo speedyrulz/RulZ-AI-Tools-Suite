@@ -154,12 +154,14 @@ class CropAll(QThread):
 
     def run(self):
         saved, empty, errors = 0, [], []
+        for folder in {dst.parent for _, dst, _, _ in self.jobs}:  # what an earlier save killed mid-way left
+            imageio.remove_stale_parts(folder)
         for i, (it, dst, cleanup, found) in enumerate(self.jobs):
             if self._cancel:
                 break
             self.progress.emit(i, it.path.name)
             try:
-                data = imageio.read(it.path)  # once, for the picture and its color profile
+                data = imageio.read(it.path)  # once, for the picture, its color profile and camera details
                 img = imageio.decode(data, it.path.name)
                 mask = found.mask if found is not None else ai_mask.find(
                     img, self.find.prompt, self.find.confidence, self.find.mask_threshold, self.find.best_only)[0]
@@ -168,13 +170,16 @@ class CropAll(QThread):
                     empty.append(it.path.name)
                     continue
                 if cleanup is not None:  # only the crop (plus a margin) when that gives the same picture
-                    out = process_crop(img, box, cleanup, self.mode, shadow=it.shadow_edit())
+                    out = process_crop(img, box, cleanup, self.mode, shadow=it.shadow_edit(),
+                                       cancel=lambda: self._cancel)
                 else:
                     x0, y0, x1, y1 = box
                     out = np.ascontiguousarray(img[y0:y1, x0:x1])
                 del img
-                imageio.save(dst, out, imageio.icc_profile(data))
+                imageio.save(dst, out, imageio.icc_profile(data), imageio.camera_exif(data))
                 saved += 1
+            except ai_jpeg.Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
+                break
             except Exception as e:  # noqa: BLE001
                 errors.append((it.path.name, str(e)))
         self.progress.emit(len(self.jobs), "")

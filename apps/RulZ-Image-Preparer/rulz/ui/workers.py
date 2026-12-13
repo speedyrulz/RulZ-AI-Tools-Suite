@@ -12,6 +12,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
 from .. import config, imageio
+from ..ai_jpeg import Cancelled
 from ..filters import ADJUSTMENTS, BEST, is_gray, process, process_cached
 from ..shadows import MASK_MAX_SIDE, ShadowEdit, render_mask
 
@@ -238,10 +239,13 @@ class SaveAll(QThread):
                 copy, img, shadow = _plan_save(data, src.name, settings, shadow)
                 if copy:
                     imageio.write_atomic(dst, data)  # nothing to change: re-encoding would only add loss and size
-                else:
-                    imageio.save(dst, process(img, settings, self.mode, shadow=shadow), imageio.icc_profile(data))
+                else:  # with the color profile and the camera details (no GPS location, thumbnails...)
+                    imageio.save(dst, process(img, settings, self.mode, shadow=shadow, cancel=lambda: self._cancel),
+                                 imageio.icc_profile(data), imageio.camera_exif(data))
                 del img, data
                 ok = True
+            except Cancelled:  # stopped mid-picture (Best quality): not written, and not a problem to list
+                return
             except Exception as e:  # noqa: BLE001
                 ok = False
                 with lock:
@@ -250,6 +254,8 @@ class SaveAll(QThread):
                 state["done"] += 1
                 state["saved"] += ok
 
+        for folder in {dst.parent for _, dst, _, _ in self.jobs}:  # what an earlier save killed mid-way left
+            imageio.remove_stale_parts(folder)
         with ThreadPoolExecutor(self.workers()) as ex:
             list(ex.map(one, enumerate(self.jobs)))
         self.progress.emit(len(self.jobs), "")
