@@ -160,6 +160,16 @@ def test_o1_the_page_timer_reuses_what_a_refresh_just_fetched(monkeypatch):
     asyncio.run(main())
 
 
+
+def test_o1_a_failed_fresh_call_drops_what_was_kept(counting):
+    # Codex review: a Cancel whose fresh look fails must not leave the list from before it for other tabs to reuse.
+    assert ids(vast.shared_jobs(A)) == ['call1']
+    counting.fail = True
+    with pytest.raises(vast.VastError):
+        vast.shared_jobs(A, fresh=True)
+    counting.fail = False
+    assert ids(vast.shared_jobs(A)) == ['call3']  # a new call, not call1 again
+
 # ---------------------------------------------------------------- O2: the local picker's rows
 
 def make_files(folder: Path, n: int) -> None:
@@ -250,6 +260,48 @@ def test_o2_the_filter_of_a_big_folder_finds_a_file_beyond_the_limit_and_keeps_t
         await task
     asyncio.run(main())
 
+
+
+def test_o2_a_big_folder_is_cut_in_the_order_the_table_sorts(monkeypatch, tmp_path):
+    # Codex review: sorting by Size must show the biggest file of the whole folder, not of the first names.
+    monkeypatch.setattr(pickers, 'ROW_LIMIT', 50, raising=False)
+    make_files(tmp_path, 120)
+    (tmp_path / 'file-00110.bin').write_bytes(b'x' * 100)
+    real = pickers._scan
+    page = Page(monkeypatch, '/t-o2-sort')
+
+    async def main():
+        task, dialog, table, search = await open_picker(page, monkeypatch, lambda p, f, h: real(tmp_path, f, h))
+        assert 'file-00110.bin' not in [r['name'] for r in table.rows]
+        table._props['pagination'] = {'rowsPerPage': 0, 'sortBy': 'size', 'descending': True}
+        from nicegui.events import ValueChangeEventArguments
+        with page.client:
+            for handler in list(table._pagination_change_handlers):
+                r = handler(ValueChangeEventArguments(sender=table, client=table.client, value=table.pagination,
+                                                      previous_value=None))
+                if asyncio.iscoroutine(r):
+                    await r
+        await asyncio.sleep(0.05)
+        assert table.rows[0]['name'] == 'file-00110.bin' and len(table.rows) == 50
+        dialog.submit(None)
+        await task
+    asyncio.run(main())
+
+
+def test_o2_the_filter_of_a_big_folder_matches_dates_too(monkeypatch):
+    # Codex review: the table's own filter matches the dates it shows; the server-side one must too.
+    monkeypatch.setattr(pickers, 'ROW_LIMIT', 50, raising=False)
+    rows = [{'path': f'/d/f{i:05d}', 'name': f'f{i:05d}', 'is_dir': False, 'size': 1,
+             'modified': '2020-01-01 10:00' if i == 99 else '2024-05-05 10:00', 'created': ''} for i in range(120)]
+    page = Page(monkeypatch, '/t-o2-date')
+
+    async def main():
+        task, dialog, table, search = await open_picker(page, monkeypatch, lambda p, f, h: [dict(r) for r in rows])
+        await type_filter(page, search, '2020-01-01')
+        assert [r['name'] for r in table.rows] == ['f00099']
+        dialog.submit(None)
+        await task
+    asyncio.run(main())
 
 def test_o2_the_default_limit_is_5000_rows(monkeypatch):
     rows = [{'path': f'/d/f{i:05d}', 'name': f'f{i:05d}', 'is_dir': False, 'size': 1, 'modified': '', 'created': ''}

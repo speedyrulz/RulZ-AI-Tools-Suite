@@ -187,7 +187,17 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             note.set_visibility(False)
             return rows
         text = (search.value or '').strip().lower()
-        hits = [r for r in rows if text in r['name'].lower()] if text else rows
+        # Like the table's own filter, which also matches the dates it shows, not only the name.
+        hits = [r for r in rows if text in r['name'].lower() or text in (r.get('modified') or '').lower()
+                or text in (r.get('created') or '').lower()] if text else rows
+        # The cut follows the table's sort, so sorting by Size or Modified shows the biggest or newest of the whole
+        # folder, not of the first ROW_LIMIT names. Unsorted: folders first, then by name (as _scan left them).
+        pag = table.pagination if isinstance(table.pagination, dict) else {}
+        if (field := pag.get('sortBy')) in ('name', 'size', 'created', 'modified'):
+            def key(r: dict):
+                v = r.get(field)
+                return (v or -1) if field == 'size' else (v or '').lower() if field == 'name' else (v or '')
+            hits = sorted(hits, key=key, reverse=bool(pag.get('descending')))
         shown = hits[:ROW_LIMIT]
         if len(hits) > ROW_LIMIT:
             note.text = (f'Showing {ROW_LIMIT:,} of {len(hits):,} {"matches" if text else "items"}: '
@@ -197,11 +207,11 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
         ticked = {r['path'] for r in table.selected} - have
         return shown + ([r for r in rows if r['path'] in ticked] if ticked else [])
 
-    async def refilter(_=None) -> None:
+    async def refilter(_=None, wait: float = 0.3) -> None:
         if len(state['all']) <= ROW_LIMIT:
-            return  # a small folder: the table's own filter does it
+            return  # a small folder: the table's own filter and sort do it
         ticket = filtering.start()
-        await asyncio.sleep(0.3)  # while typing
+        await asyncio.sleep(wait)  # while typing
         if not filtering.is_current(ticket) or dialog.is_deleted:
             return
         keep = {r['path'] for r in table.selected}
@@ -211,6 +221,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
         update_status()
 
     search.on_value_change(refilter)
+    table.on_pagination_change(lambda _: refilter(wait=0))  # a sort click: cut the whole folder again in that order
 
     async def go(path: Path) -> None:
         global _last_local_dir
