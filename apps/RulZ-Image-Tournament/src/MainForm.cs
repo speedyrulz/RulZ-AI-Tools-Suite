@@ -62,6 +62,8 @@ namespace RulZ.ImageTournament
         }
 
         static string StatePath { get { return Path.Combine(Settings.Folder, "tournament.txt"); } }
+        static string PicksPath { get { return Path.Combine(Settings.Folder, "picks.txt"); } }       // see PickJournal
+        static string LaunchesPath { get { return Path.Combine(Settings.Folder, "launches.txt"); } } // see QueuedLaunches
 
         // At most two full-size decodes at once: the current pair goes first and the preloads after it, and a
         // burst of undos can't start dozens of decodes that fill memory.
@@ -91,6 +93,12 @@ namespace RulZ.ImageTournament
         // _settingsUnsaved: settings.ini couldn't be written; the save timer tries again.
         // _saveWarned: the one warning per session about saves failing has been shown.
         bool _stateDue, _settingsUnsaved, _saveWarned;
+        // _launchesPending: the launches queued before the window was shown (kept in launches.txt) are among
+        //   _pendingPaths, not yet looked at by AddFound.
+        // _launchesDelete: AddFound has dealt with them (added, already in, or turned down), so launches.txt goes
+        //   once nothing is left to write (at once, or after the next real write of tournament.txt); a delete
+        //   that fails is retried by the save timer. Otherwise every start would put them back.
+        bool _launchesPending, _launchesDelete;
         readonly SaveFailures _stateFailures = new SaveFailures();
         readonly SaveFailures _settingsFailures = new SaveFailures();
         PendingPick _pick; // the pick being carried out, while its losing file is handled
@@ -641,6 +649,36 @@ namespace RulZ.ImageTournament
             return true;
         }
 
+        // The launches queued before the window was shown, with any a copy that ended early left in launches.txt.
+        // The file stays until they are dealt with and saved (LaunchesHandled): taking them here only puts them in
+        // memory (in _pendingPaths while the "Resume?" question is open, or in a tournament not yet saved).
+        public bool AddQueuedLaunches(string[] paths)
+        {
+            // Set before adding: the scan can finish before AddPaths returns.
+            _launchesPending = paths.Length > 0;
+            if (!AddFromAnotherLaunch(paths))
+            {
+                _launchesPending = false;
+                return false; // closing: the file stays for the next start
+            }
+            // Nothing usable came: the file is left alone (it may only have been unreadable at startup, and its
+            // paths are taken next time; one with no usable lines does no harm).
+            return true;
+        }
+
+        // AddFound has dealt with the queued launches' images.
+        void LaunchesHandled()
+        {
+            _launchesDelete = true;
+            if (!_stateDue) DeleteLaunches(); // nothing left to write: they are in the saved tournament, or weren't added
+        }
+
+        void DeleteLaunches()
+        {
+            if (QueuedLaunches.Delete(LaunchesPath)) { _launchesDelete = false; return; }
+            if (!_closing && !_saveTimer.Enabled) _saveTimer.Start();
+        }
+
         async Task OfferResume()
         {
             Tournament saved;
@@ -667,6 +705,7 @@ namespace RulZ.ImageTournament
                         _holdState = true;
                         _heldNote = "Your saved tournament is damaged and can't be resumed. It will be replaced.";
                     }
+                    else PickJournal.Delete(PicksPath); // its picks belong to the file that was moved aside
                     _resuming = true;
                     try
                     {
@@ -703,10 +742,17 @@ namespace RulZ.ImageTournament
                 }
 
                 // Checking thousands of files takes a while (much longer on a network drive), so do it off the UI
-                // thread.
-                List<string> alive = saved.AliveImages().ToList(), missing;
+                // thread. First the picks whose loser was already handled when the app ended before saving them
+                // (see PickJournal) are applied, so their losers aren't reported as missing images.
+                List<string> alive = null, missing;
+                string picks = PicksPath;
                 _view.Loading = true;
-                missing = await Task.Run(() => alive.Where(p => !File.Exists(p)).ToList());
+                missing = await Task.Run(() =>
+                {
+                    PickJournal.Reconcile(saved, PickJournal.Read(picks), PickJournal.FileExists);
+                    alive = saved.AliveImages().ToList();
+                    return alive.Where(p => !File.Exists(p)).ToList();
+                });
                 if (IsDisposed || _closing) return;
                 _view.Loading = false;
 
@@ -762,6 +808,7 @@ namespace RulZ.ImageTournament
             _saveTimer.Stop();
             if (_stateDue) FlushState();
             if (_settingsUnsaved) SaveSettings();
+            if (_launchesDelete && !_stateDue) DeleteLaunches();
         }
 
         void FlushState()
@@ -784,7 +831,12 @@ namespace RulZ.ImageTournament
             if (_holdState) return true;
             try
             {
-                if (_t.IsEmpty) return DeleteState(out error);
+                if (_t.IsEmpty)
+                {
+                    // Emptied by the user (New Tournament): launch images already dealt with don't come back.
+                    if (_launchesDelete) DeleteLaunches();
+                    return DeleteState(out error);
+                }
                 Directory.CreateDirectory(Settings.Folder);
                 string tmp = StatePath + ".tmp";
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
@@ -796,11 +848,14 @@ namespace RulZ.ImageTournament
                 }
                 if (File.Exists(StatePath)) File.Replace(tmp, StatePath, null);
                 else File.Move(tmp, StatePath);
-                return true;
             }
-            catch (IOException ex) { error = ex.Message; }
-            catch (UnauthorizedAccessException ex) { error = ex.Message; }
-            return false;
+            catch (IOException ex) { error = ex.Message; return false; }
+            catch (UnauthorizedAccessException ex) { error = ex.Message; return false; }
+            // Written: the journal's lines for picks it now has can go (never throws, and a failure there doesn't
+            // make this save count as failed). So can launches.txt once its images were dealt with.
+            PickJournal.Prune(PicksPath, _t.Id, _t.MatchesPlayed);
+            if (_launchesDelete) DeleteLaunches();
+            return true;
         }
 
         static void DeleteState()
@@ -810,10 +865,18 @@ namespace RulZ.ImageTournament
         }
 
         // False (with the reason) if the file is still there: then the old tournament would be offered again.
+        // The picks journal goes first: if the app ended between the two, a journal left behind could otherwise
+        // be matched against the next tournament (same first pair). Losing it only loses the recovery of a pick
+        // not yet saved in a tournament that is being thrown away anyway.
         static bool DeleteState(out string error)
         {
             error = null;
-            try { File.Delete(StatePath); return true; }
+            try
+            {
+                PickJournal.Delete(PicksPath);
+                File.Delete(StatePath);
+                return true;
+            }
             catch (IOException ex) { error = ex.Message; }
             catch (UnauthorizedAccessException ex) { error = ex.Message; }
             return false;
@@ -873,6 +936,9 @@ namespace RulZ.ImageTournament
                 {
                     string[] batch = _pendingPaths.ToArray();
                     _pendingPaths.Clear();
+                    // Whether this batch has the launches queued before the window was shown (see LaunchesHandled).
+                    bool launches = _launchesPending;
+                    _launchesPending = false;
                     bool subfolders = _chkSubfolders.Checked;
                     string losersSetting = _txtLosers.Text;
                     List<string> found;
@@ -881,12 +947,21 @@ namespace RulZ.ImageTournament
                     {
                         if (_closing || IsDisposed) return;
                         MessageBox.Show(this, "Couldn't look for images there:\n\n" + ex.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        if (launches) LaunchesHandled(); // the user was told; trying them again at every start would only repeat this
                         continue;
                     }
                     if (_closing || IsDisposed) return;
                     // A saved tournament started resuming while this scan ran: these join it once it's settled.
-                    if (_resuming) { _pendingPaths.AddRange(found); continue; }
+                    if (_resuming)
+                    {
+                        _pendingPaths.AddRange(found);
+                        _launchesPending |= launches;
+                        continue;
+                    }
                     AddFound(found);
+                    // Not when the window closed during AddFound's question: what it added then isn't saved, so
+                    // the file stays for the next start.
+                    if (launches && !_closing && !IsDisposed) LaunchesHandled();
                 }
             }
             finally
@@ -922,6 +997,9 @@ namespace RulZ.ImageTournament
                             + (_heldNote ?? "The saved tournament you kept for later will be replaced."),
                         AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
+                // The held save's picks journal belongs to the tournament being replaced.
+                // The held save's picks journal stays until the new tournament is written: its lines carry the old
+                // tournament's id, so they never apply to the new one, and the first save of it prunes them.
                 _history.Clear();
                 _holdState = false;
                 _heldNote = null;
@@ -1244,12 +1322,16 @@ namespace RulZ.ImageTournament
             string winner = keepLeft ? pick.Left : pick.Right;
             var action = (LoserAction)_cmbAction.SelectedIndex;
             string losersSetting = _txtLosers.Text;
+            // The journal line the worker writes before touching the loser (see PickJournal). None while
+            // tournament.txt is held: this tournament isn't the one saved there.
+            PickEntry journal = _holdState ? null
+                : new PickEntry { Tournament = _t.Id, Played = _t.MatchesPlayed, KeepLeft = keepLeft, Left = pick.Left, Right = pick.Right };
             LoserFiles files;
             try
             {
                 // A slow or sleeping network drive, or a big file moved to another drive (which copies it), used
                 // to freeze the window here.
-                pick.Files = Task.Run(() => HandleLoserFile(loser, winner, action, losersSetting));
+                pick.Files = Task.Run(() => HandleLoserFile(loser, winner, action, losersSetting, journal));
                 files = await pick.Files;
                 if (pick.Done || IsDisposed) return; // recorded (or dropped) while Windows was shutting down
                 if (_closing)
@@ -1319,13 +1401,18 @@ namespace RulZ.ImageTournament
 
         // Runs on a worker thread: touches no controls; the Losers setting is passed in. Moves or deletes the
         // loser. The Recycle Bin is left to the UI thread (RecycleLoser): it needs the window as its owner.
-        static LoserFiles HandleLoserFile(string loser, string winner, LoserAction action, string losersSetting)
+        static LoserFiles HandleLoserFile(string loser, string winner, LoserAction action, string losersSetting, PickEntry journal)
         {
             // Two spellings of one file (a mapped drive and its UNC path, a short name, a link) can meet in a
             // match. The loser is then just a duplicate entry: drop it, and leave the winner's file alone.
             if (action != LoserAction.Keep && NativeMethods.IsSameFile(loser, winner)) action = LoserAction.Keep;
             var files = new LoserFiles { Action = action };
-            if (action == LoserAction.Keep) return files;
+            if (action == LoserAction.Keep) return files; // nothing is touched: no journal line needed
+            // Written and flushed before the loser is moved, deleted or (later, on the UI thread) recycled, so a
+            // pick whose file work happened is found when resuming even if the app ended before saving it. A
+            // failed write doesn't stop the pick. Also when the loser is already gone: the pick is then applied
+            // on resume rather than asked about as a missing image.
+            if (journal != null) PickJournal.Append(PicksPath, journal);
             if (!File.Exists(loser)) { files.Missing = true; return files; }
             if (action == LoserAction.Move) files.MovedTo = MoveToLosersFolder(loser, losersSetting);
             else if (action == LoserAction.Delete) File.Delete(loser);
@@ -1456,6 +1543,8 @@ namespace RulZ.ImageTournament
             _history.Clear();
             _stateDue = false;
             if (!_settingsUnsaved) _saveTimer.Stop(); // a settings retry keeps the timer going
+            // After stopping the timer: a delete that fails restarts it to try again.
+            if (_launchesDelete) DeleteLaunches(); // launch images already dealt with don't come back next start
             if (!_holdState) // a saved tournament kept for later stays until a new one starts
             {
                 // If it can't be deleted (another program has it open), the save timer tries again and warns, so

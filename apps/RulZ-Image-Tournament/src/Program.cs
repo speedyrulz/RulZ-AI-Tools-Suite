@@ -3,8 +3,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RulZ Image Tournament")]
 [assembly: System.Reflection.AssemblyProduct("RulZ Image Tournament")]
-[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.2.0")]
 // csc doesn't add this on its own (Visual Studio does). Without it .NET runs the app with the defaults of .NET 4.5:
 // paths over 260 characters blocked, and WinForms' accessibility improvements (screen readers, high-contrast
 // colours) left off. build.ps1 -Test checks it's in the built .exe.
@@ -56,8 +56,11 @@ namespace RulZ.ImageTournament
 
                 // Listen before the window is built: the first-run question opens from its constructor, and a
                 // launch during it used to wait 10 seconds and then open a second copy. Until the window is shown
-                // the paths are queued (see LaunchInbox).
-                var inbox = new LaunchInbox(LaunchInbox.HoldMs);
+                // the paths are queued (see LaunchInbox), and also kept in launches.txt; paths a copy that ended
+                // before its window was shown left there join the queue.
+                string launches = System.IO.Path.Combine(Settings.Folder, "launches.txt");
+                var inbox = new LaunchInbox(LaunchInbox.HoldMs, launches);
+                inbox.Preload(QueuedLaunches.Read(launches));
                 instance.Listen(inbox.Receive);
 
                 // Paths passed on the command line (or dropped onto the .exe) start a tournament.
@@ -72,7 +75,8 @@ namespace RulZ.ImageTournament
                             try { form.BeginInvoke(run); return true; }
                             catch (InvalidOperationException) { return false; } // window gone (ObjectDisposedException too)
                         },
-                        paths => form.AddFromAnotherLaunch(paths));
+                        paths => form.AddFromAnotherLaunch(paths),
+                        paths => form.AddQueuedLaunches(paths));
                 };
                 Application.Run(form);
             }
