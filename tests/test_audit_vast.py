@@ -191,6 +191,13 @@ def test_b2_review_a_folder_link_inside_dest_cannot_carry_a_file_outside(tmp_pat
     assert (outside / "model.safetensors").read_bytes() == b"precious"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="drive letters")
+def test_b2_review_a_link_to_another_drive_counts_as_outside():
+    assert remote.lands_inside(r"C:\runs\d", r"C:\runs\d\job\a.log")
+    assert not remote.lands_inside(r"C:\runs\d", r"C:\runs\other\a.log")
+    assert not remote.lands_inside(r"C:\runs\d", r"D:\elsewhere\a.log")  # commonpath raises: no crash, outside
+
+
 def test_b2_a_file_that_cannot_be_replaced_stays_staged_and_the_error_says_where(tmp_path, monkeypatch):
     dest = tmp_path / "d"
     (dest / "job").mkdir(parents=True)
@@ -336,6 +343,7 @@ def _wrap_start(machine, code, out, err):
 
 @pytest.mark.parametrize("code,out,err", [(0, b"garbage, no json", b""), (0, b"", b""),
                                           (0, b'{"message": "started"}', b""),  # review: an answer of unknown shape
+                                          (0, b'{"race": "another-race"}', b""),  # review 2: not this entry's race
                                           (1, b"", b"Traceback (most recent call last): boom")])
 def test_f1_a_run_that_started_is_not_sent_to_another_instance(tmp_path, code, out, err):
     world = World(tmp_path, 1, 2)
