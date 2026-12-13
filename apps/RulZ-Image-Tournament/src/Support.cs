@@ -185,19 +185,30 @@ namespace RulZ.ImageTournament
         }
 
         // Written to a temporary file that then replaces the old one, so a crash mid-write (settings are now
-        // saved whenever an option changes) can't leave a half-written file.
-        public void Save()
+        // saved whenever an option changes) can't leave a half-written file. False if it couldn't be written
+        // (the folder is read-only, or another program has the file open); SaveError then says why.
+        public bool Save()
+        {
+            return SaveTo(FilePath);
+        }
+
+        public string SaveError { get; private set; }
+
+        internal bool SaveTo(string path)
         {
             try
             {
-                Directory.CreateDirectory(Folder);
-                string tmp = FilePath + ".tmp";
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                string tmp = path + ".tmp";
                 File.WriteAllLines(tmp, _values.Select(kv => kv.Key + "=" + kv.Value));
-                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
-                else File.Move(tmp, FilePath);
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else File.Move(tmp, path);
+                SaveError = null;
+                return true;
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (IOException ex) { SaveError = ex.Message; }
+            catch (UnauthorizedAccessException ex) { SaveError = ex.Message; }
+            return false;
         }
 
         public string Get(string key, string fallback)
@@ -223,6 +234,22 @@ namespace RulZ.ImageTournament
         public void Set(string key, object value)
         {
             _values[key] = Convert.ToString(value, CultureInfo.InvariantCulture);
+        }
+    }
+
+    // Counts failed saves of one file in a row. A single failure is usually a backup or sync tool holding the
+    // file for a moment, and the next try works; WarnAfter failures in a row mean the user should be told.
+    sealed class SaveFailures
+    {
+        public const int WarnAfter = 3;
+
+        public int InARow { get; private set; }
+
+        // Records how a save went; true when the failures in a row have reached WarnAfter.
+        public bool Record(bool saved)
+        {
+            InARow = saved ? 0 : InARow + 1;
+            return InARow >= WarnAfter;
         }
     }
 
