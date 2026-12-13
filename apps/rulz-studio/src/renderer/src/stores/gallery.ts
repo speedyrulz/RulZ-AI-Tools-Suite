@@ -1,7 +1,7 @@
 import type { LibraryItem } from '@shared/types'
 import { create } from 'zustand'
 import { api } from '../lib/api'
-import { EMPTY_FILTERS, PAGE_SIZE, filtersToQuery, nextSelection, type GalleryFilters } from '../lib/gallery'
+import { EMPTY_FILTERS, PAGE_SIZE, exclusiveKinds, filtersToQuery, nextSelection, type GalleryFilters } from '../lib/gallery'
 import { guard, notifyError, notifyInfo } from '../lib/notify'
 import { useApp } from './app'
 
@@ -32,6 +32,10 @@ interface GalleryState {
   step: (delta: number) => void
   setRating: (id: string, rating: number) => Promise<void>
   setTags: (id: string, tags: string[]) => Promise<void>
+  /** Adds one tag to the picture's newest known tags; calls for one picture run one after the other. */
+  addTag: (id: string, tag: string) => Promise<void>
+  /** Removes one tag from the picture's newest known tags; calls for one picture run one after the other. */
+  removeTag: (id: string, tag: string) => Promise<void>
   trash: (ids: string[]) => Promise<number>
   onLibraryAdded: (items: LibraryItem[]) => void
 }
@@ -39,6 +43,10 @@ interface GalleryState {
 let requestToken = 0
 let filterTimer: ReturnType<typeof setTimeout> | undefined
 let addedTimer: ReturnType<typeof setTimeout> | undefined
+/** A filter change is waiting on its debounce: loadMore must not page with the new filters and the old list. */
+let filterPending = false
+/** Tag edits, one chain per picture, and the tags the last answer gave while a chain is busy. */
+const tagChains = new Map<string, { tail: Promise<void>; busy: number; tags?: string[] }>()
 
 export const useGallery = create<GalleryState>()((set, get) => {
   const replaceItem = (item: LibraryItem): void =>
@@ -46,6 +54,30 @@ export const useGallery = create<GalleryState>()((set, get) => {
       items: s.items.map((i) => (i.id === item.id ? item : i)),
       detail: s.detail?.id === item.id ? item : s.detail
     }))
+
+  /** Runs a tag edit after the picture's earlier ones, on the newest tags known: the last answer, else the store. */
+  const editTags = (id: string, change: (tags: string[]) => string[] | null): Promise<void> => {
+    const chain = tagChains.get(id) ?? { tail: Promise.resolve(), busy: 0 }
+    tagChains.set(id, chain)
+    chain.busy++
+    const run = async (): Promise<void> => {
+      const s = get()
+      const known = chain.tags ?? s.items.find((i) => i.id === id)?.tags ?? (s.detail?.id === id ? s.detail.tags : undefined)
+      const base = known ?? (await guard(() => api().library.get(id)))?.tags
+      if (!base) return
+      const next = change(base)
+      if (!next) return
+      const item = await guard(() => api().library.setTags(id, next))
+      if (!item) return
+      chain.tags = item.tags
+      replaceItem(item)
+      await get().loadTags()
+    }
+    chain.tail = chain.tail.then(run, run).finally(() => {
+      if (--chain.busy === 0 && tagChains.get(id) === chain) tagChains.delete(id)
+    })
+    return chain.tail
+  }
 
   return {
     filters: { ...EMPTY_FILTERS },
@@ -59,6 +91,7 @@ export const useGallery = create<GalleryState>()((set, get) => {
     detail: null,
 
     load: async () => {
+      filterPending = false
       const token = ++requestToken
       set({ loading: true })
       const page = await guard(() => api().library.query(filtersToQuery(get().filters, 0, PAGE_SIZE)))
@@ -82,7 +115,7 @@ export const useGallery = create<GalleryState>()((set, get) => {
 
     loadMore: async () => {
       const s = get()
-      if (s.loading || s.items.length >= s.total) return
+      if (s.loading || filterPending || s.items.length >= s.total) return
       const token = requestToken
       set({ loading: true })
       const page = await guard(() => api().library.query(filtersToQuery(s.filters, s.items.length, PAGE_SIZE)))
@@ -94,12 +127,16 @@ export const useGallery = create<GalleryState>()((set, get) => {
     },
 
     setFilters: (patch) => {
-      set({ filters: { ...get().filters, ...patch }, selected: [], anchor: null })
+      set({ filters: exclusiveKinds(get().filters, patch), selected: [], anchor: null })
+      // Whatever page is in flight was asked with the old filters: drop its answer.
+      requestToken++
+      filterPending = true
       clearTimeout(filterTimer)
       filterTimer = setTimeout(() => void get().load(), 250)
     },
     clearFilters: () => {
       set({ filters: { ...EMPTY_FILTERS }, selected: [], anchor: null })
+      clearTimeout(filterTimer)
       void get().load()
     },
 
@@ -162,6 +199,9 @@ export const useGallery = create<GalleryState>()((set, get) => {
       await get().loadTags()
     },
 
+    addTag: (id, tag) => editTags(id, (tags) => (tag && !tags.includes(tag) ? [...tags, tag] : null)),
+    removeTag: (id, tag) => editTags(id, (tags) => (tags.includes(tag) ? tags.filter((x) => x !== tag) : null)),
+
     // Returns how many pictures went to the Recycle Bin.
     trash: async (ids) => {
       const res = await guard(() => api().library.trash(ids))
@@ -191,5 +231,7 @@ export const useGallery = create<GalleryState>()((set, get) => {
 export function resetGalleryModule(): void {
   clearTimeout(filterTimer)
   clearTimeout(addedTimer)
+  filterPending = false
+  tagChains.clear()
   requestToken++
 }

@@ -35,7 +35,7 @@ function CurrentPage({ page }: { page: Page }) {
 
 export function App() {
   const page = useApp((s) => s.page)
-  const theme = useApp((s) => s.settings?.theme ?? 'dark')
+  const theme = useApp((s) => s.settings?.theme)
   const setTheme = useApp((s) => s.setTheme)
 
   useEffect(() => {
@@ -46,7 +46,8 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark')
+    // Until the settings arrive, main.tsx's first-paint class stays.
+    if (theme) document.documentElement.classList.toggle('dark', theme === 'dark')
   }, [theme])
 
   useEffect(() => {
@@ -71,7 +72,7 @@ export function App() {
           </main>
         </div>
       </div>
-      <Toaster theme={theme} position="bottom-right" richColors />
+      <Toaster theme={theme ?? 'dark'} position="bottom-right" richColors />
     </TooltipProvider>
   )
 }

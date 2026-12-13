@@ -19,6 +19,7 @@ function ServersCard() {
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
+  const [saving, setSaving] = useState(false)
   const canAdd = name.trim() !== '' && /^https?:\/\/\S+$/i.test(url.trim())
 
   return (
@@ -70,12 +71,18 @@ function ServersCard() {
             <Input aria-label="Server address" placeholder="http://127.0.0.1:8188" value={url} onChange={(e) => setUrl(e.target.value)} />
           </Field>
           <Button
-            disabled={!canAdd}
+            disabled={!canAdd || saving}
             onClick={async () => {
-              if (await add(name.trim(), url.trim().replace(/\/+$/, ''))) {
-                setName('')
-                setUrl('')
-                setAdding(false)
+              if (saving) return
+              setSaving(true)
+              try {
+                if (await add(name.trim(), url.trim().replace(/\/+$/, ''))) {
+                  setName('')
+                  setUrl('')
+                  setAdding(false)
+                }
+              } finally {
+                setSaving(false)
               }
             }}
           >

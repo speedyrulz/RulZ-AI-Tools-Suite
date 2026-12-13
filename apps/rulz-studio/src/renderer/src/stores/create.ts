@@ -114,6 +114,13 @@ let checkTicket = 0
 const choiceKey = (s: { recipeId: string; variantId: string; models: Record<string, string> }): string =>
   JSON.stringify([s.recipeId, s.variantId, Object.entries(s.models).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))])
 let hydrated = false
+/** A last-settings save is waiting on its 800 ms timer. */
+let savePending = false
+
+/** Saves a waiting last-settings change now (window closing). Best effort: the page may go before the answer. */
+export function flushPendingSave(): void {
+  if (savePending) void useCreate.getState().flushSave()
+}
 
 export const useCreate = create<CreateState>()((set, get) => {
   /** Applies a change, then saves it as the last settings and re-checks the servers when asked. */
@@ -121,6 +128,7 @@ export const useCreate = create<CreateState>()((set, get) => {
     set(patch)
     if (!hydrated) return
     clearTimeout(saveTimer)
+    savePending = true
     saveTimer = setTimeout(() => void get().flushSave(), 800)
     if (opts.check) get().scheduleCheck()
   }
@@ -416,6 +424,7 @@ export const useCreate = create<CreateState>()((set, get) => {
 
     flushSave: async () => {
       clearTimeout(saveTimer)
+      savePending = false
       const s = get()
       const settings = s.buildSettings()
       if (!settings || !hydrated) return
@@ -448,5 +457,6 @@ export function batchResults(recent: LibraryItem[], batchId: string | null): Lib
 export function resetCreateModule(): void {
   clearTimeout(saveTimer)
   clearTimeout(checkTimer)
+  savePending = false
   hydrated = false
 }

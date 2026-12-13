@@ -709,6 +709,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   async function collectNow(job: Job, o: { immediate?: boolean; lost?: boolean }): Promise<void> {
     if (collecting.has(job.id) || stopped) return
     collecting.add(job.id)
+    const added: LibraryItem[] = []
     try {
       if (!job.promptId || !job.serverId) {
         finish(job, 'failed', LOST)
@@ -760,9 +761,11 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const cfg = rt.handle.config
       const execS = entry?.execStartMs !== undefined && entry.execEndMs !== undefined ? (entry.execEndMs - entry.execStartMs) / 1000 : undefined
       // set once: the library names files from this time, and a retried collect must find the files it wrote before
-      job.finishedAt ??= now()
+      if (job.finishedAt === undefined) {
+        job.finishedAt = now()
+        saveNow() // the files are named from it: a restart after the first one is filed must pick the same time
+      }
       const items: LibraryItem[] = []
-      const added: LibraryItem[] = []
       // done only when every output is filed; outputs filed before (a restart while collecting) are kept as they are
       for (let i = 0; i < pics.length; i++) {
         const have = filed(job.id, i + 1)
@@ -777,8 +780,12 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           } catch (e) {
             // the output still sits on the server (timeout, reset, 5xx): stay collecting and try again, a few times
             if (TERMINAL.has(job.state) || stopped) return
-            // pictures of this job filed before the failure are announced now: a retry finds them filed and skips them
-            if (added.length > 0) deps.onLibraryAdded(added)
+            // a definite refusal (403, 404, ...) will not change on a retry; 408 and 429 are only "later"
+            if (e instanceof ComfyHttpError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429) {
+              fetchFails.delete(job.id)
+              finish(job, 'failed', errMsg(e))
+              return
+            }
             const n = (fetchFails.get(job.id) ?? 0) + 1
             if (n >= FETCH_TRIES) {
               fetchFails.delete(job.id)
@@ -824,7 +831,6 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         const prev = speeds[key]
         speeds[key] = { s: prev ? prev.s * (1 - EMA_ALPHA) + seconds * EMA_ALPHA : seconds, n: (prev?.n ?? 0) + 1 }
       }
-      if (added.length > 0) deps.onLibraryAdded(added)
     } catch (e) {
       // after stop() a failure is the library closing under us: the job stays collecting for the next start
       if (TERMINAL.has(job.state) || stopped) return
@@ -839,6 +845,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       }
       finish(job, 'failed', errMsg(e))
     } finally {
+      // pictures filed in this pass are announced on every way out (done, failed, retry later): a retry finds them
+      // filed and skips them, so nothing is announced twice
+      if (added.length > 0) deps.onLibraryAdded(added)
       collecting.delete(job.id)
     }
   }

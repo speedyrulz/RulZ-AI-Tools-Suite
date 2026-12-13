@@ -89,6 +89,7 @@ interface TestsState {
 // Grid pictures: drawn once per test, whichever page is open
 // ---------------------------------------------------------------------------------------------
 type GridRenderer = typeof renderGridPng
+let groupsTicket = 0
 let gridRenderer: GridRenderer = renderGridPng
 /** Tests whose grid is being drawn, was saved, or failed this session. A failed one is not retried until Studio
  *  restarts or Draw grid again is pressed (redrawGrid clears the flag). */
@@ -303,9 +304,18 @@ export const useTests = create<TestsState>()((set, get) => ({
   },
 
   loadGroups: async (serverId) => {
+    const ticket = ++groupsTicket
     set({ groupsLoading: true })
     const groups = await guard(() => api().tests.checkpointGroups(serverId))
-    set((s) => ({ groups: groups ?? s.groups, groupsLoading: false }))
+    // A newer request (another card) owns the list and `groupsLoading`.
+    if (ticket !== groupsTicket) return
+    set((s) => {
+      if (!groups) return { groupsLoading: false }
+      // Files and a group the new list no longer has must not stay selected.
+      const known = new Set(groups.flatMap((g) => g.files.map((f) => f.file)))
+      const stem = groups.some((g) => g.stem === s.ckptGroupStem) ? s.ckptGroupStem : ''
+      return { groups, groupsLoading: false, ckptGroupStem: stem, ckptFiles: s.ckptFiles.filter((f) => known.has(f)) }
+    })
   },
 
   setX: (x) => set({ x }),

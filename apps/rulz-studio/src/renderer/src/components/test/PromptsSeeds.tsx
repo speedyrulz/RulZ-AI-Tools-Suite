@@ -1,9 +1,19 @@
 import { Dices, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
+import { MAX_SEED } from '@shared/types'
 import { parseSeed } from '../../lib/create'
 import { MAX_TEST_SEEDS, newTestSeed, parsePromptLines, promptSetProblem, savedPromptSetId } from '../../lib/test-spec'
 import { useTests } from '../../stores/tests'
 import { Badge, Button, Card, ConfirmDialog, Dialog, Field, Input, Select, Textarea } from '../ui'
+
+/** What typing a seed does: the new list, or a short message that says why nothing was added. */
+export function seedAddResult(text: string, seeds: number[], maxCount: number): { seeds: number[] } | { message: string } {
+  const n = parseSeed(text)
+  if (n === null) return { message: `A whole number from 0 to ${MAX_SEED}` }
+  if (seeds.includes(n)) return { message: 'Already in the list' }
+  if (seeds.length >= maxCount) return { message: `At most ${maxCount} seeds` }
+  return { seeds: [...seeds, n] }
+}
 
 function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const sets = useTests((s) => s.promptSets)
@@ -14,6 +24,7 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
   const [text, setText] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const [confirm, setConfirm] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   const choose = (setId_: string): void => {
     const found = sets.find((p) => p.id === setId_)
@@ -67,17 +78,24 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
             <Button
               variant="primary"
               size="sm"
+              disabled={saving}
               onClick={async () => {
+                if (saving) return
                 const why = promptSetProblem(name, prompts)
                 setProblem(why)
                 if (why) return
                 const before = useTests.getState().promptSets.map((p) => p.id)
-                if (await save({ ...(id ? { id } : {}), name: name.trim(), prompts })) {
-                  if (!id) {
-                    // select the set that is new, not one that happens to have the same name
-                    const added = savedPromptSetId(before, useTests.getState().promptSets, '')
-                    if (added) setId(added)
+                setSaving(true)
+                try {
+                  if (await save({ ...(id ? { id } : {}), name: name.trim(), prompts })) {
+                    if (!id) {
+                      // select the set that is new, not one that happens to have the same name
+                      const added = savedPromptSetId(before, useTests.getState().promptSets, '')
+                      if (added) setId(added)
+                    }
                   }
+                } finally {
+                  setSaving(false)
                 }
               }}
             >
@@ -121,12 +139,18 @@ export function PromptsSeeds() {
   const mode = useTests((s) => s.mode)
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
+  const [seedMessage, setSeedMessage] = useState<string | null>(null)
   const seedOnAxis = mode === 'xy' && (x?.kind === 'seed' || y?.kind === 'seed')
   const chosen = sets.find((p) => p.id === setId)
 
   const addTyped = (): void => {
-    const n = parseSeed(text)
-    if (n !== null && !seeds.includes(n) && seeds.length < MAX_TEST_SEEDS) setSeeds([...seeds, n])
+    const r = seedAddResult(text, seeds, MAX_TEST_SEEDS)
+    if ('message' in r) {
+      setSeedMessage(r.message)
+      return
+    }
+    setSeeds(r.seeds)
+    setSeedMessage(null)
     setText('')
   }
 
@@ -175,7 +199,10 @@ export function PromptsSeeds() {
                 placeholder="Type a seed, then Enter"
                 className="w-48"
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => {
+                  setText(e.target.value)
+                  setSeedMessage(null)
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') addTyped()
                 }}
@@ -185,6 +212,7 @@ export function PromptsSeeds() {
                 Add random seed
               </Button>
             </div>
+            {seedMessage && <p className="text-xs text-danger-text">{seedMessage}</p>}
           </div>
         </Field>
       </div>
