@@ -205,6 +205,8 @@ def from_json(text: str) -> Corrections:
                        ("automatic perspective angles", c.perspective.auto_angles)):
         if lst is not None and not _all_finite(lst):
             raise ValueError(f"the settings could not be used: the {where} contain a value that is not a number")
+    if c.warp.disp:
+        _fit_warp_grid(c.warp)
     if c.crop.rect is not None and not _usable_rect(c.crop.rect):
         raise ValueError("the settings could not be used: the crop rectangle is empty or outside the picture")
     # The miniature effect reads these per frame, and only when its blur is big enough to show,
@@ -222,6 +224,23 @@ def from_json(text: str) -> Corrections:
     except Exception as e:  # noqa: BLE001
         raise ValueError(f"the settings could not be used: {e}") from e
     return c
+
+
+def _fit_warp_grid(w) -> None:
+    """The reshape grid must be (rows+1) x (cols+1) points of an x/y pair, with rows and cols in
+    the panel's range. When rows/cols disagree with a well-formed grid, the grid's own size is
+    used: it is the warp the export applies, and the editor would otherwise throw it away."""
+    lo, hi = _RANGES[("warp", "rows")]
+    try:
+        d = np.asarray(w.disp, dtype=np.float64)
+    except (ValueError, TypeError):
+        d = None
+    if d is None or d.ndim != 3 or d.shape[2] != 2 \
+            or not (lo <= d.shape[0] - 1 <= hi and lo <= d.shape[1] - 1 <= hi) \
+            or not np.isfinite(d).all():   # (a null coordinate becomes NaN here)
+        raise ValueError(f"the settings could not be used: the reshape grid is not a grid of "
+                         f"{lo + 1} to {hi + 1} rows and columns of x/y points")
+    w.rows, w.cols = d.shape[0] - 1, d.shape[1] - 1
 
 
 def _usable_rect(rect) -> bool:
