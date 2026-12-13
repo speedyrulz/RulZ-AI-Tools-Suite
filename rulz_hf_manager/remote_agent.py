@@ -17,6 +17,7 @@ instance's own Python environments).
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import hashlib
 import json
@@ -26,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -298,7 +300,8 @@ def list_jobs() -> list:
         names = sorted(os.listdir(JOBS), reverse=True)
     except OSError:
         return []
-    return [job_status(n) for n in names if os.path.isdir(os.path.join(JOBS, n))]
+    # Not a forgotten job's folder that is still being deleted (".forgotten-..."): not a job, and not a valid id.
+    return [job_status(n) for n in names if not n.startswith('.') and os.path.isdir(os.path.join(JOBS, n))]
 
 
 def spawn(folder: str, token: str, source: str) -> int:
@@ -332,36 +335,69 @@ def cmd_start(p: dict) -> dict:
     job['dest'] = expand(job['dest'])
     job['created'] = time.time()
     job['token_sent'] = bool(p.get('token'))
-    write_json(os.path.join(folder, 'job.json'), job)
     total = sum(int(i.get('size') or 0) for i in job.get('items', []))
-    write_json(os.path.join(folder, 'status.json'),
-               {'id': job_id, 'state': 'queued', 'title': job.get('title'), 'dest': job['dest'], 'mode': job.get('mode'),
-                'created': job['created'], 'spawned': time.time(), 'files_total': len(job.get('items', [])),
-                'files_done': 0, 'bytes_total': total, 'bytes_done': 0})
-    # From here on only the runner writes status.json (its first write, with its pid, comes as it starts): a write
-    # from this side after the spawn could put an older state back over the runner's newer one.
-    # Until then job_status counts a fresh "queued" job without a pid as starting (20 s grace).
-    spawn(folder, p.get('token') or '', base64.b64decode(p['source']).decode('utf-8'))
+    with job_lock(folder):
+        write_json(os.path.join(folder, 'job.json'), job)
+        write_json(os.path.join(folder, 'status.json'),
+                   {'id': job_id, 'state': 'queued', 'title': job.get('title'), 'dest': job['dest'],
+                    'mode': job.get('mode'), 'created': job['created'], 'spawned': time.time(),
+                    'files_total': len(job.get('items', [])), 'files_done': 0, 'bytes_total': total, 'bytes_done': 0})
+        # From here on only the runner writes status.json (its first write, with its pid, comes as it starts): a write
+        # from this side after the spawn could put an older state back over the runner's newer one.
+        # Until then job_status counts a fresh "queued" job without a pid as starting (20 s grace).
+        spawn(folder, p.get('token') or '', base64.b64decode(p['source']).decode('utf-8'))
     return job_status(job_id)
+
+
+@contextlib.contextmanager
+def job_lock(folder: str):
+    """Hold an exclusive lock on a job while its status is checked, changed and (for a retry) the runner spawned: two
+    app tabs sending Retry at once would both see a final state and both start a runner. POSIX only (the instance is
+    Linux); anywhere else, or when the lock file cannot be made, it does nothing. The fd is closed on leaving, which
+    releases the lock, and is never inherited by the runner."""
+    try:
+        import fcntl  # noqa: PLC0415
+        fd = os.open(os.path.join(folder, '.lock'), os.O_RDWR | os.O_CREAT, 0o600)
+    except (ImportError, OSError):
+        yield
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            pass
+        yield
+    finally:
+        os.close(fd)
 
 
 def cmd_retry(p: dict) -> dict:
     folder = job_dir(p['id'])
-    st = job_status(p['id'])
-    if st.get('state') not in FINAL:
-        return st
-    st.update({'state': 'queued', 'error': '', 'failed': [], 'spawned': time.time(), 'finished': None, 'pid': None})
-    job = read_json(os.path.join(folder, 'job.json'), {}) or {}
-    job['token_sent'] = bool(p.get('token'))
-    write_json(os.path.join(folder, 'job.json'), job)
-    st['token_sent'] = job['token_sent']
-    write_json(os.path.join(folder, 'status.json'), st)
-    spawn(folder, p.get('token') or '', base64.b64decode(p['source']).decode('utf-8'))  # the runner writes from now on
+    with job_lock(folder):
+        if not os.path.isdir(folder):  # Forgotten (by another tab) while this waited for the lock
+            return {'error': 'This transfer was forgotten: send the files again.'}
+        st = job_status(p['id'])
+        if st.get('state') not in FINAL:
+            return st
+        st.update({'state': 'queued', 'error': '', 'failed': [], 'spawned': time.time(), 'finished': None,
+                   'pid': None})
+        job = read_json(os.path.join(folder, 'job.json'), {}) or {}
+        job['token_sent'] = bool(p.get('token'))
+        write_json(os.path.join(folder, 'job.json'), job)
+        st['token_sent'] = job['token_sent']
+        write_json(os.path.join(folder, 'status.json'), st)
+        # the runner writes from now on
+        spawn(folder, p.get('token') or '', base64.b64decode(p['source']).decode('utf-8'))
     return job_status(p['id'])
 
 
 def cmd_cancel(p: dict) -> dict:
     folder = job_dir(p['id'])
+    with job_lock(folder):
+        return _cancel(p, folder)
+
+
+def _cancel(p: dict, folder: str) -> dict:
     st = job_status(p['id'])
     if st.get('state') in FINAL:
         return st
@@ -393,14 +429,23 @@ def cmd_cancel(p: dict) -> dict:
 
 def cmd_forget(p: dict) -> dict:
     folder = job_dir(p['id'])
-    st = job_status(p['id'])
-    if st.get('state') not in FINAL:
-        return {'error': 'The transfer is still running: cancel it first.'}
-    job = read_json(os.path.join(folder, 'job.json'), {}) or {}
-    staging = job.get('staging')
-    if staging and os.path.basename(staging).startswith('.rulz-hf-partial-'):
-        shutil.rmtree(staging, ignore_errors=True)
-    shutil.rmtree(folder, ignore_errors=True)
+    with job_lock(folder):  # a Retry that holds the lock has spawned a runner: the state below says so
+        st = job_status(p['id'])
+        if st.get('state') not in FINAL:
+            return {'error': 'The transfer is still running: cancel it first.'}
+        job = read_json(os.path.join(folder, 'job.json'), {}) or {}
+        staging = job.get('staging')
+        if staging and os.path.basename(staging).startswith('.rulz-hf-partial-'):
+            shutil.rmtree(staging, ignore_errors=True)
+        # Moved out of the way in one step before the slow delete: the lock file is inside the folder, and a Retry
+        # that came while it was half deleted would make a new lock file and run beside this. Now a waiting Retry
+        # finds the folder gone, and a later one cannot open a lock file there at all.
+        gone = os.path.join(os.path.dirname(folder), f'.forgotten-{p["id"]}-{os.getpid()}')
+        try:
+            os.rename(folder, gone)
+        except OSError:
+            gone = folder
+    shutil.rmtree(gone, ignore_errors=True)
     return {'forgotten': p['id']}
 
 
@@ -632,9 +677,16 @@ class Runner:
         except OSError:
             # Another volume: copy to a temporary name in the final folder, then replace in one step, so a copy that
             # fails half way (disk full) never leaves the old file truncated.
-            part = final + '.rulz-part-%d' % os.getpid()
+            # mkstemp picks a name nobody has: a fixed name would truncate any file that already has it.
+            # A short fixed prefix: '.' + the file name + a suffix can pass NAME_MAX (255) for a long valid name.
+            fd, part = tempfile.mkstemp(dir=os.path.dirname(final), prefix='.rulz-part-')
+            os.close(fd)
             try:
                 shutil.copyfile(staged, part)
+                try:
+                    shutil.copymode(staged, part)  # mkstemp files are private (0600); the file keeps the usual mode
+                except OSError:
+                    pass
                 os.replace(part, final)
             except BaseException:
                 try:

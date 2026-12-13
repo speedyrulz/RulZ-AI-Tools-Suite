@@ -11,6 +11,7 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from nicegui import background_tasks, run
@@ -35,6 +36,7 @@ class Job:
     finished: float | None = None
     result: Any = None
     limited: bool = True  # False: a follow that only watches work on an instance (ending the app does not stop that work)
+    result_is_dir: bool = False  # set by the worker thread when fn returns: result is a folder (Path.is_dir touches the disk)
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:
@@ -108,7 +110,16 @@ class JobManager:
         job = Job(id=self._next_id, title=title, icon=icon, limited=limited)
         self._next_id += 1
         self.jobs.insert(0, job)
-        del self.jobs[200:]
+        # Only finished jobs are trimmed (oldest first): a running or queued one must stay in the drawer.
+        excess = len(self.jobs) - 200
+        if excess > 0:
+            drop: set[int] = set()
+            for old in reversed(self.jobs):
+                if excess <= len(drop):
+                    break
+                if not old.active:
+                    drop.add(id(old))
+            self.jobs = [j for j in self.jobs if id(j) not in drop]
         self.bump()
         background_tasks.create(self._run(job, fn, on_success, on_error, limited), name=f'job-{job.id}')
         return job
@@ -117,12 +128,21 @@ class JobManager:
         if self._sem is None:
             self._sem = asyncio.Semaphore(self._max)
         # limited=False: long-lived jobs (a follow that watches the instance) must not hold one of the slots
+        def work(j: Job) -> Any:
+            # In the worker thread: is_dir() reads the disk, which the event loop must not do.
+            result = fn(j)
+            try:
+                j.result_is_dir = isinstance(result, Path) and result.is_dir()
+            except OSError:
+                j.result_is_dir = False
+            return result
+
         async with self._sem if limited else contextlib.nullcontext():
             job.status = 'running'
             job.started = time.time()
             self.bump()
             try:
-                job.result = await (run.io_bound(fn, job) if limited else _own_thread(fn, job))
+                job.result = await (run.io_bound(work, job) if limited else _own_thread(work, job))
                 job.status = 'done'
                 job.progress = 1.0
                 callback = on_success

@@ -262,9 +262,10 @@ def test_b5_happy_path_folder_and_file(fake_hub, tmp_path):
     assert (dest / 'sub' / 'deep' / 'b.bin').stat().st_size == 5
     assert (dest / 'c.txt').stat().st_size == 2
     assert not (dest / 'other.bin').exists()
-    kinds = [c[0] for c in _downloads(fake)]
-    assert kinds == ['snapshot_download']
-    assert _downloads(fake)[0][2] == 'abc123'  # at the sha
+    # 1.8.7: the known files are fetched one by one at the sha (snapshot_download lists the whole repo first)
+    assert sorted(c[:2] for c in _downloads(fake)) == [('hf_hub_download', 'c.txt'), ('hf_hub_download', 'sub/a.bin'),
+                                                       ('hf_hub_download', 'sub/deep/b.bin')]
+    assert {c[2] for c in _downloads(fake)} == {'abc123'}  # at the sha
 
 
 def test_b5_single_file_uses_the_sha_and_is_checked(fake_hub, tmp_path):

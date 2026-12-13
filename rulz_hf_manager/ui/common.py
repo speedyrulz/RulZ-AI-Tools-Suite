@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import posixpath
 import re
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,6 +131,102 @@ def run_job(title: str, fn: Callable[[Job], Any], *, icon: str = 'sync',
 # Dialogs
 # --------------------------------------------------------------------------------------------------
 
+def discard_dialog(dialog: ui.dialog) -> None:
+    """Delete a dialog with everything in it. Closing a NiceGUI dialog only hides it: without this every confirm,
+    picker and preview stays in the tab for good (an image preview holds its picture as base64 text) and is sent
+    again on every reconnect. Safe to call twice, and after the tab has gone."""
+    if dialog.is_deleted:
+        return
+    try:
+        dialog.delete()
+    except Exception:  # noqa: BLE001  (the tab went away first)
+        log.debug('Dialog already gone', exc_info=True)
+
+
+async def await_dialog(dialog: ui.dialog) -> Any:
+    """``await dialog``, then delete it. A deleted input still answers ``.value`` with what it held, but nothing may
+    *change* the dialog's elements any more (NiceGUI warns), so a callback that can outlive the dialog (a task still
+    running when it is closed) checks ``dialog.is_deleted`` first."""
+    try:
+        return await dialog
+    finally:
+        discard_dialog(dialog)
+
+
+def delete_when_hidden(dialog: ui.dialog, delay: float = 0.3) -> None:
+    """For a dialog that is opened without awaiting it (a preview): delete it once it has been hidden and its closing
+    animation is over."""
+    def later() -> None:
+        ui.timer(delay, lambda: discard_dialog(dialog), once=True)
+    dialog.on('hide', later)
+
+
+class OnceGuard:
+    """Ignore a second start of the same thing (a double click) while the first is still running, or for a moment
+    after it ended: the second click of a double click arrives after the first handler's first await."""
+
+    def __init__(self) -> None:
+        self._until: dict = {}
+
+    def acquire(self, key, hold: float | None = None, now: float | None = None) -> bool:
+        """True when the caller may go on. With ``hold`` the key stays taken that many seconds; without, until
+        ``release``."""
+        now = time.monotonic() if now is None else now
+        until = self._until.get(key, 0.0)
+        if until is None or until > now:
+            return False
+        self._until[key] = None if hold is None else now + hold
+        return True
+
+    def release(self, key, hold: float = 0.6, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        self._until[key] = now + hold  # a short grace period covers the second click of a double click
+        for k in [k for k, u in self._until.items() if u is not None and u <= now]:
+            del self._until[k]
+
+    async def run(self, key, make: Callable[[], Awaitable[Any]], grace: float = 0.6) -> None:
+        """Await ``make()`` unless the same ``key`` is already running, or ended less than ``grace`` seconds ago."""
+        if not self.acquire(key):
+            return
+        try:
+            await make()
+        finally:
+            self.release(key, hold=grace)
+
+
+class KeySelectTable(ui.table):
+    """A ``ui.table`` whose selection events send the row keys, not the rows. Ticking the header checkbox of a table
+    with thousands of rows sent every row back, over the 1 MB the page may send in one message: the message was
+    dropped and nothing was selected. The rows are looked up here by key and handed to NiceGUI's own handler."""
+
+    def on(self, type: str, handler=None, args=None, *rest, **kwargs):  # noqa: A002
+        if type == 'selection' and handler is not None and args and 'rows' in args:
+            args = [a for a in args if a != 'rows']
+            inner = handler
+
+            def with_rows(e):
+                keys = e.args.get('keys') or []
+                if e.args.get('added'):  # the key -> row map is only needed to add rows
+                    by_key = {row.get(self.row_key): row for row in self.rows}
+                    e.args['rows'] = [by_key[k] for k in keys if k in by_key]
+                else:
+                    e.args['rows'] = []
+                # NiceGUI's handler drops unticked rows with ``row[key] not in keys``: on a list that is O(n^2).
+                e.args['keys'] = set(keys)
+                return inner(e)
+            handler = with_rows
+        return super().on(type, handler, args, *rest, **kwargs)
+
+
+def replace_rows(table: ui.table, rows: list[dict], *, keep_selection: bool = False) -> None:
+    """``table.update_rows`` that can keep the ticked rows that are still in ``rows`` (NiceGUI clears them)."""
+    key = table.row_key
+    kept = {r.get(key) for r in table.selected} if keep_selection else set()
+    table.update_rows(rows)
+    if kept:
+        table.selected[:] = [r for r in rows if r.get(key) in kept]
+
+
 async def confirm(title: str, message: str = '', *, ok_label: str = 'OK', ok_color: str = 'primary',
                   items: list[str] | None = None, require_text: str | None = None, warning: str = '') -> bool:
     with ui.dialog() as dialog, ui.card().classes('rulz-card w-[560px] max-w-[95vw]'):
@@ -155,7 +252,7 @@ async def confirm(title: str, message: str = '', *, ok_label: str = 'OK', ok_col
             ok = ui.button(ok_label, color=ok_color, on_click=lambda: dialog.submit(True))
             if typed is not None:
                 ok.bind_enabled_from(typed, 'value', backward=lambda v: v.strip() == require_text)
-    return bool(await dialog)
+    return bool(await await_dialog(dialog))
 
 
 async def prompt(title: str, label: str = '', value: str = '', *, ok_label: str = 'OK', hint: str = '',
@@ -183,7 +280,7 @@ async def prompt(title: str, label: str = '', value: str = '', *, ok_label: str 
         ui.timer(0.25, lambda: ui.run_javascript(
             f'const el = getHtmlElement({inp.id})?.querySelector("input"); '
             f'if (el) {{ el.focus(); el.setSelectionRange(0, {stem_len}); }}'), once=True)
-    return await dialog
+    return await await_dialog(dialog)
 
 
 def commit_fields(fs: hub.RemoteFS, default_message: str) -> tuple[ui.input | None, ui.checkbox | None]:
@@ -223,10 +320,18 @@ def _shown_jobs() -> tuple[list[Job], int]:
     return sorted(shown[:JOBS_SHOWN], key=lambda j: -j.id), len(jobs)
 
 
+def _result_folder(job: Job) -> Path | None:
+    """The folder a finished job produced, for its "Open folder" button. The worker thread checked that it is a folder
+    (``job.result_is_dir``): asking the disk here, on the event loop every tick, hangs the app on a sleeping NAS."""
+    if job.status == 'done' and getattr(job, 'result_is_dir', False) and isinstance(job.result, Path):
+        return job.result
+    return None
+
+
 def _job_shape(job: Job) -> tuple:
     """Everything that decides which elements a job's card has. Progress, elapsed time and the message text are
     not in it: they change every tick and are updated in place (see ``_update_job_cards``)."""
-    result_dir = job.status == 'done' and isinstance(job.result, Path) and job.result.is_dir()
+    result_dir = _result_folder(job) is not None
     return (job.id, job.status, job.title, bool(job.started), job.progress is None,
             bool(job.message or job.detail), job.error, str(job.result) if result_dir else '')
 
@@ -286,8 +391,7 @@ def _job_list(refs: dict | None = None) -> None:
                     .classes('text-xs rulz-muted ellipsis')
             if job.error:
                 ui.label(job.error).classes('text-xs rz-err whitespace-pre-line')
-            if job.status == 'done' and isinstance(job.result, Path) and job.result.is_dir():
-                result = job.result
+            if (result := _result_folder(job)) is not None:
                 with ui.row().classes('items-center gap-1'):
                     ui.label(str(result)).classes('text-xs rulz-mono rulz-muted ellipsis max-w-[250px]')
                     ui.button('Open folder', icon='folder_open',
