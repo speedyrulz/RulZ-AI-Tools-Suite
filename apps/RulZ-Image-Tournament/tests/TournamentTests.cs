@@ -275,6 +275,7 @@ static class TournamentTests
         {
             SameFileTests(temp);
             SavedStateTests(temp);
+            SettingsSaveTests(temp);
         }
         finally
         {
@@ -284,6 +285,7 @@ static class TournamentTests
         }
         DecodeBudgetTests();
         HalvingTests();
+        LaunchInboxTests();
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;
@@ -491,6 +493,102 @@ static class TournamentTests
             }
         }
         finally { try { File.Delete(png); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
+
+    // A failed settings write is reported instead of swallowed, and the warning comes after three failures in a row.
+    static void SettingsSaveTests(string temp)
+    {
+        var s = new Settings();
+        s.Set("theme", "dark");
+        string path = Path.Combine(temp, "settings", "settings.ini");
+        Check(s.SaveTo(path) && s.SaveError == null && File.ReadAllText(path).Contains("theme=dark"), "settings save into a new folder");
+        s.Set("theme", "light");
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check(!s.SaveTo(path) && !string.IsNullOrEmpty(s.SaveError), "a settings file held open by another program: the save reports failure");
+        Check(File.ReadAllText(path).Contains("theme=dark"), "the held settings file is left as it was");
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        try { Check(!s.SaveTo(path) && !string.IsNullOrEmpty(s.SaveError), "a read-only settings file: the save reports failure"); }
+        finally { File.SetAttributes(path, FileAttributes.Normal); }
+        Check(s.SaveTo(path) && s.SaveError == null && File.ReadAllText(path).Contains("theme=light"), "a later save works again");
+
+        var f = new SaveFailures();
+        Check(!f.Record(false) && !f.Record(false) && f.Record(false) && f.Record(false), "warn from the third failed save in a row");
+        Check(!f.Record(true) && f.InARow == 0, "a save that works starts the count again");
+        Check(!f.Record(false) && !f.Record(false) && f.Record(false), "three new failures in a row warn again");
+    }
+
+    static bool PostToOtherThread(Action run)
+    {
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate { run(); });
+        return true;
+    }
+
+    // Paths from later launches: either the window adds them and the launch is told so, or the launch hears
+    // nothing (and runs itself) and the window never adds them. Short holds stand in for the real 50 seconds.
+    static void LaunchInboxTests()
+    {
+        const int hold = 200;
+
+        // Before the window is ready: queued, taken at once, and handed over once, together, when it is.
+        var inbox = new LaunchInbox(hold);
+        var added = new List<string>();
+        int adds = 0;
+        Check(inbox.Receive(new[] { "a" }) && inbox.Receive(new[] { "b", "c" }) && inbox.Receive(new string[0]),
+              "launches before the window is ready are taken at once");
+        inbox.SetReady(run => { run(); return true; }, p => { adds++; added.AddRange(p); return true; });
+        Check(adds == 1 && string.Join(",", added) == "a,b,c", "queued paths reach the window once, when it is ready (got " + adds + " adds: " + string.Join(",", added) + ")");
+        Check(inbox.Receive(new[] { "d" }) && adds == 2 && added.Last() == "d", "after ready, the window adds the paths and the launch is told so");
+
+        // A launch with no paths before ready still reaches the window (it comes to the front).
+        inbox = new LaunchInbox(hold);
+        adds = 0;
+        inbox.Receive(new string[0]);
+        inbox.SetReady(run => { run(); return true; }, p => { adds++; return true; });
+        Check(adds == 1, "a launch without paths before ready still brings the window forward");
+        inbox = new LaunchInbox(hold);
+        adds = 0;
+        inbox.SetReady(run => { run(); return true; }, p => { adds++; return true; });
+        Check(adds == 0, "nothing queued: nothing is posted when ready");
+
+        // The UI never runs it: abandoned after the hold, not accepted; running it later adds nothing.
+        inbox = new LaunchInbox(hold);
+        Action posted = null;
+        adds = 0;
+        inbox.SetReady(run => { posted = run; return true; }, p => { adds++; return true; });
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        bool accepted = inbox.Receive(new[] { "x" });
+        Check(!accepted && watch.ElapsedMilliseconds >= hold - 20, "a busy window: abandoned after the hold, not accepted (" + watch.ElapsedMilliseconds + " ms)");
+        Check(posted != null, "the handoff was posted");
+        if (posted != null) posted();
+        Check(adds == 0, "running an abandoned handoff later doesn't add the paths");
+
+        // The window refuses (closing): not accepted. It takes them: accepted.
+        inbox = new LaunchInbox(hold);
+        inbox.SetReady(PostToOtherThread, p => false);
+        Check(!inbox.Receive(new[] { "x" }), "a closing window: not accepted");
+        // A long hold, so a slow thread pool can't fail this; it returns as soon as the window has added them.
+        inbox = new LaunchInbox(10000);
+        inbox.SetReady(PostToOtherThread, p => true);
+        Check(inbox.Receive(new[] { "x" }), "the window took them: accepted");
+
+        // Claimed in time but adding takes longer than the hold: the result is waited for. post returns only once
+        // the add has started (so the handoff is claimed), and the add then outlasts the hold.
+        inbox = new LaunchInbox(hold);
+        var started = new System.Threading.ManualResetEventSlim(false);
+        inbox.SetReady(run =>
+        {
+            new System.Threading.Thread(() => run()) { IsBackground = true }.Start();
+            started.Wait();
+            return true;
+        }, p => { started.Set(); System.Threading.Thread.Sleep(hold * 2); return true; });
+        watch = System.Diagnostics.Stopwatch.StartNew();
+        Check(inbox.Receive(new[] { "x" }) && watch.ElapsedMilliseconds >= hold, "a claimed handoff is waited for past the hold");
+
+        // The window is gone (posting fails): refused, nothing added.
+        inbox = new LaunchInbox(hold);
+        adds = 0;
+        inbox.SetReady(run => false, p => { adds++; return true; });
+        Check(!inbox.Receive(new[] { "x" }) && adds == 0, "posting fails: not accepted");
     }
 
     // Preloads stop once the cached decodes reach the budget; the arithmetic must not overflow for huge images.

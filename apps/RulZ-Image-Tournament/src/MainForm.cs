@@ -33,6 +33,27 @@ namespace RulZ.ImageTournament
             public bool Reversible;
         }
 
+        // A pick whose losing file is being handled on a worker thread, and the match it was made on. Done once it
+        // has been recorded, or found not to apply, by the pick itself or by a Windows shutdown that waited for it.
+        sealed class PendingPick
+        {
+            public string Left, Right, Loser;
+            public bool KeepLeft;
+            public Task<LoserFiles> Files;
+            public bool Done;
+        }
+
+        // What the worker did with the loser. Action is Keep when the two images were one file; Missing when the
+        // loser's file was already gone. A Recycle Bin pick still has its own step on the UI thread to come.
+        sealed class LoserFiles
+        {
+            public LoserAction Action;
+            public string MovedTo;
+            public bool Missing;
+
+            public bool NeedsRecycle { get { return Action == LoserAction.RecycleBin && !Missing; } }
+        }
+
         // A decoded image, or one being decoded; Cancel tells a decode that hasn't started yet to skip it.
         sealed class CacheEntry
         {
@@ -66,6 +87,15 @@ namespace RulZ.ImageTournament
         // _busy: a pick is being carried out (see Choose); _closeWhenDone: the window was closed meanwhile.
         bool _resuming, _holdState, _deleteConfirmed, _busy, _closeWhenDone;
         string _heldNote;
+        // _stateDue: tournament.txt has changes to write (the save timer writes them, and retries a failed write).
+        // _settingsUnsaved: settings.ini couldn't be written; the save timer tries again.
+        // _saveWarned: the one warning per session about saves failing has been shown.
+        bool _stateDue, _settingsUnsaved, _saveWarned;
+        readonly SaveFailures _stateFailures = new SaveFailures();
+        readonly SaveFailures _settingsFailures = new SaveFailures();
+        PendingPick _pick; // the pick being carried out, while its losing file is handled
+        UndoEntry _undoing; // the undo whose image is being moved back by _undoMove
+        Task _undoMove;
         string _shownLeft, _shownRight;
         string[] _onScreen = new string[0]; // the images the view is drawing right now
 
@@ -94,10 +124,10 @@ namespace RulZ.ImageTournament
             {
                 // First launch: ask once, before the main window appears, and remember the answer.
                 _settings.Set("theme", ChooseLookDialog.Ask().IsLight ? "light" : "dark");
-                _settings.Save();
+                SaveSettings();
             }
             Theme.Current = _settings.Get("theme", "dark") == "light" ? Palette.Light : Palette.Dark;
-            _saveTimer.Tick += delegate { FlushState(); };
+            _saveTimer.Tick += delegate { OnSaveTimer(); };
             BuildUi();
             ApplySettings();
             ApplyTheme();
@@ -384,7 +414,7 @@ namespace RulZ.ImageTournament
             if (light == Theme.IsLight) return;
             Theme.Current = light ? Palette.Light : Palette.Dark;
             _settings.Set("theme", light ? "light" : "dark");
-            _settings.Save();
+            SaveSettings();
             ApplyTheme();
             _view.Focus();
         }
@@ -464,6 +494,11 @@ namespace RulZ.ImageTournament
                 _closeWhenDone = true;
                 return;
             }
+            if (e.CloseReason != CloseReason.UserClosing)
+            {
+                FinishPickBeforeClosing();
+                FinishUndoBeforeClosing();
+            }
             var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             _settings.Set("x", b.X);
             _settings.Set("y", b.Y);
@@ -471,9 +506,59 @@ namespace RulZ.ImageTournament
             _settings.Set("h", b.Height);
             _settings.Set("maximized", WindowState == FormWindowState.Maximized);
             StoreOptions();
-            _settings.Save();
+            bool settingsSaved = _settings.Save();
             _closing = true;
-            FlushState(); // write any pick still waiting on the save timer
+            _saveTimer.Stop();
+            _stateDue = false;
+            string error;
+            bool stateSaved = SaveState(out error); // write any pick still waiting on the save timer
+            // The user is told once if the last save didn't work, unless a warning was already shown. Never while
+            // Windows is shutting down or the app is being ended: a box would only hold that up.
+            if ((!stateSaved || !settingsSaved) && e.CloseReason == CloseReason.UserClosing && !_saveWarned)
+            {
+                _saveWarned = true;
+                MessageBox.Show(this,
+                    "Couldn't save " + (stateSaved ? "your settings" : "your progress") + " to " + Settings.Folder + ":\n\n"
+                        + (stateSaved ? _settings.SaveError : error)
+                        + "\n\nThe app closes anyway. " + (stateSaved
+                            ? "Options you changed may be back to their old values next time."
+                            : "Your latest picks may be missing when you open it again."),
+                    AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        // Windows is shutting down (or the app is being ended) in the middle of a pick. A move to another drive
+        // gets up to 5 seconds to finish instead of being cut off, and a pick whose file work is done is recorded,
+        // so the saved tournament doesn't list a loser that is already gone. Task.Wait is safe on this thread:
+        // the file work is a plain thread-pool task that doesn't need it.
+        void FinishPickBeforeClosing()
+        {
+            var pick = _pick;
+            if (pick == null || pick.Done || pick.Files == null) return;
+            try
+            {
+                if (!pick.Files.Wait(5000)) return;
+                // A Recycle Bin pick still had its step on this thread to come (or is in it): the loser may still
+                // be there, so it isn't recorded.
+                if (pick.Files.Result.NeedsRecycle) return;
+                RecordPick(pick, pick.Files.Result);
+            }
+            catch (AggregateException) { pick.Done = true; } // the file work failed: nothing to record
+        }
+
+        // The same for an undo moving its image back from the Losers folder: wait up to 5 seconds, and record the
+        // undo if the move finished, so the saved tournament has the image back in the match.
+        void FinishUndoBeforeClosing()
+        {
+            UndoEntry last = _undoing;
+            Task move = _undoMove;
+            if (last == null || move == null) return;
+            _undoing = null;
+            try { if (!move.Wait(5000)) return; }
+            catch (AggregateException) { return; } // the move back failed: the pick stands
+            if (_history.Count == 0 || _history[_history.Count - 1] != last) return;
+            _history.RemoveAt(_history.Count - 1);
+            _t.Restore(last.Before);
         }
 
         void StoreOptions()
@@ -493,7 +578,33 @@ namespace RulZ.ImageTournament
         {
             if (!_settingsLoaded) return;
             StoreOptions();
-            _settings.Save();
+            SaveSettings();
+        }
+
+        // A failed write is tried again by the save timer, and counts towards the warning like tournament.txt's.
+        void SaveSettings()
+        {
+            bool saved = _settings.Save();
+            _settingsUnsaved = !saved;
+            if (saved) { _settingsFailures.Record(true); return; }
+            if (_closing) return;
+            if (!_saveTimer.Enabled) _saveTimer.Start();
+            if (_settingsFailures.Record(false)) WarnSaveFailed("your settings", _settings.SaveError);
+        }
+
+        // Shown once per session, after SaveFailures.WarnAfter failed writes in a row of one of the files, so the
+        // user doesn't go on believing every pick is saved.
+        void WarnSaveFailed(string what, string error)
+        {
+            // Not before the window is up (it can't own the box yet), nor while it closes; a later failure asks again.
+            if (_saveWarned || _closing || IsDisposed || !Visible) return;
+            _saveWarned = true; // before the box: it pumps messages, and the save timer keeps retrying meanwhile
+            MessageBox.Show(this,
+                "Couldn't save " + what + " to " + Settings.Folder + ":\n\n" + error
+                    + "\n\nThe app keeps trying in the background. Until a save works, closing the app (or a crash) loses "
+                    + "what wasn't saved. Another program (a backup or sync tool) may be holding the file, or the folder "
+                    + "may be read-only or full.",
+                AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         // Another launch of the app (Send to, a second double-click, files dropped on the .exe) handed its
@@ -615,24 +726,43 @@ namespace RulZ.ImageTournament
         }
 
         // Writing the whole list on every pick is slow for big tournaments, so picks in quick
-        // succession share one write. FlushState writes immediately (used when closing).
+        // succession share one write. A write that fails is tried again on the next tick.
         void SaveStateSoon()
         {
+            _stateDue = true;
             if (!_saveTimer.Enabled) _saveTimer.Start();
+        }
+
+        // The timer also retries a settings.ini that couldn't be written; tournament.txt is only touched when it
+        // has changes (the timer can run before the saved tournament was offered, which must not be deleted).
+        void OnSaveTimer()
+        {
+            _saveTimer.Stop();
+            if (_stateDue) FlushState();
+            if (_settingsUnsaved) SaveSettings();
         }
 
         void FlushState()
         {
             _saveTimer.Stop();
-            SaveState();
+            _stateDue = false;
+            string error;
+            if (SaveState(out error)) { _stateFailures.Record(true); return; }
+            if (_closing) return;
+            _stateDue = true;
+            _saveTimer.Start();
+            if (_stateFailures.Record(false)) WarnSaveFailed("your progress", error);
         }
 
-        void SaveState()
+        // False (with the reason) if tournament.txt couldn't be written. Leaving it alone while it is held counts
+        // as saved.
+        bool SaveState(out string error)
         {
-            if (_holdState) return;
+            error = null;
+            if (_holdState) return true;
             try
             {
-                if (_t.IsEmpty) { DeleteState(); return; }
+                if (_t.IsEmpty) { DeleteState(); return true; }
                 Directory.CreateDirectory(Settings.Folder);
                 string tmp = StatePath + ".tmp";
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
@@ -644,9 +774,11 @@ namespace RulZ.ImageTournament
                 }
                 if (File.Exists(StatePath)) File.Replace(tmp, StatePath, null);
                 else File.Move(tmp, StatePath);
+                return true;
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (IOException ex) { error = ex.Message; }
+            catch (UnauthorizedAccessException ex) { error = ex.Message; }
+            return false;
         }
 
         static void DeleteState()
@@ -1041,7 +1173,7 @@ namespace RulZ.ImageTournament
             _view.Focus();
         }
 
-        void Choose(bool keepLeft)
+        async void Choose(bool keepLeft)
         {
             if (!_ready || !_t.HasMatch || JustShown || _busy) return;
             // "Delete permanently" left selected from an earlier session is confirmed once before it's used.
@@ -1055,80 +1187,119 @@ namespace RulZ.ImageTournament
                 _deleteConfirmed = true;
                 if (!_t.HasMatch) return; // the pair is read below, after the question
             }
-            // The Recycle Bin operation keeps the window responsive while it runs (seconds on a network drive),
-            // so a key press or click could start another pick, an undo or a new tournament in the middle of
-            // this one and act on the wrong match. Those wait until this pick is done.
+            // The file work runs on a worker thread, and the Recycle Bin operation keeps the window responsive
+            // while it runs (seconds on a network drive), so a key press or click could start another pick, an
+            // undo or a new tournament in the middle of this one and act on the wrong match. Those wait until
+            // this pick is done: _busy stays set until it has been recorded.
             _busy = true;
-            try { ChooseNow(keepLeft); }
+            try { await ChooseNow(keepLeft); }
             finally
             {
                 _busy = false;
-                if (_closeWhenDone) BeginInvoke(new Action(Close)); // the window was closed during the pick
+                _pick = null;
+                // The window was closed during the pick (not when Windows already closed it meanwhile).
+                if (_closeWhenDone && !_closing && !IsDisposed) BeginInvoke(new Action(Close));
             }
         }
 
-        void ChooseNow(bool keepLeft)
+        async Task ChooseNow(bool keepLeft)
         {
-            string loser = keepLeft ? _t.Right : _t.Left;
-            string winner = keepLeft ? _t.Left : _t.Right;
+            // Everything the pick needs is read here, on the UI thread, before the file work starts: the worker
+            // touches no controls, and the pick is recorded afterwards only on the match it was made on.
+            var pick = _pick = new PendingPick { Left = _t.Left, Right = _t.Right, KeepLeft = keepLeft };
+            string loser = pick.Loser = keepLeft ? pick.Right : pick.Left;
+            string winner = keepLeft ? pick.Left : pick.Right;
             var action = (LoserAction)_cmbAction.SelectedIndex;
-            // Two spellings of one file (a mapped drive and its UNC path, a short name, a link) can meet in a
-            // match. The loser is then just a duplicate entry: drop it, and leave the winner's file alone.
-            if (action != LoserAction.Keep && NativeMethods.IsSameFile(loser, winner)) action = LoserAction.Keep;
-            string movedTo;
-            try { movedTo = DisposeOfLoser(loser, action); }
+            string losersSetting = _txtLosers.Text;
+            LoserFiles files;
+            try
+            {
+                // A slow or sleeping network drive, or a big file moved to another drive (which copies it), used
+                // to freeze the window here.
+                pick.Files = Task.Run(() => HandleLoserFile(loser, winner, action, losersSetting));
+                files = await pick.Files;
+                if (pick.Done || IsDisposed || _closing) return; // Windows is shutting down: OnFormClosing dealt with it
+                if (files.NeedsRecycle) RecycleLoser(loser);
+            }
             catch (Exception ex)
             {
+                pick.Done = true;
+                if (IsDisposed || _closing) return;
                 MessageBox.Show(this, "Couldn't handle the losing image:\n" + loser + "\n\n" + ex.Message + "\n\nThe pick was not recorded.",
                     AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+            if (pick.Done || IsDisposed || _closing) return;
 
+            if (RecordPick(pick, files))
+            {
+                SaveStateSoon();
+                ShowCurrent();
+                return;
+            }
+            // Can't happen while _busy holds off picks, undo and New Tournament (adding images only appends), but
+            // if the match did change, the user is told rather than the pick landing on another pair.
+            string where = files.MovedTo != null ? "It was moved to:\n" + files.MovedTo
+                : files.Missing ? "Its file was already gone."
+                : files.Action == LoserAction.Delete ? "It was deleted."
+                : files.Action == LoserAction.RecycleBin ? "It was sent to the Recycle Bin."
+                : "It was left where it was.";
+            MessageBox.Show(this, "The match changed while the losing image was being handled, so the pick was not recorded:\n"
+                    + loser + "\n\n" + where,
+                AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        // Records a pick whose file work is done, if the match it was made on is still the current one.
+        bool RecordPick(PendingPick pick, LoserFiles files)
+        {
+            pick.Done = true;
+            if (!_t.HasMatch || _t.Left != pick.Left || _t.Right != pick.Right) return false;
             _history.Add(new UndoEntry
             {
                 Before = _t.TakeSnapshot(),
-                Loser = loser,
-                MovedTo = movedTo,
-                Reversible = action == LoserAction.Move || action == LoserAction.Keep,
+                Loser = pick.Loser,
+                MovedTo = files.MovedTo,
+                Reversible = files.Action == LoserAction.Move || files.Action == LoserAction.Keep,
             });
             if (_history.Count > MaxUndo) _history.RemoveAt(0);
-
-            _t.Choose(keepLeft);
-            SaveStateSoon();
-            ShowCurrent();
+            _t.Choose(pick.KeepLeft);
+            return true;
         }
 
-        // Returns the new location when the file was moved, otherwise null.
-        string DisposeOfLoser(string path, LoserAction action)
+        // Runs on a worker thread: touches no controls; the Losers setting is passed in. Moves or deletes the
+        // loser. The Recycle Bin is left to the UI thread (RecycleLoser): it needs the window as its owner.
+        static LoserFiles HandleLoserFile(string loser, string winner, LoserAction action, string losersSetting)
         {
-            if (action == LoserAction.Keep || !File.Exists(path)) return null;
-            switch (action)
-            {
-                case LoserAction.Move:
-                    string folder = LosersFolderFor(path);
-                    if (string.Equals(folder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase)) return null;
-                    Directory.CreateDirectory(folder);
-                    string dest = UniquePath(Path.Combine(folder, Path.GetFileName(path)));
-                    File.Move(path, dest);
-                    return dest;
-                case LoserAction.RecycleBin:
-                    if (!RecycleBin.Send(this, path))
-                        throw new IOException((Path.GetFullPath(path).Length >= 260
-                                ? "Windows can't put files with paths longer than 260 characters in the Recycle Bin, so it was left alone."
-                                : "Windows can't put this image in the Recycle Bin (it is on a network drive or USB stick, is too big for "
-                                  + "the Recycle Bin, or the Recycle Bin is turned off for that drive), so it was left alone.")
-                            + "\n\nTo handle images there, choose \"Move to Losers folder\" or \"Delete permanently\".");
-                    return null;
-                case LoserAction.Delete:
-                    File.Delete(path);
-                    return null;
-            }
-            return null;
+            // Two spellings of one file (a mapped drive and its UNC path, a short name, a link) can meet in a
+            // match. The loser is then just a duplicate entry: drop it, and leave the winner's file alone.
+            if (action != LoserAction.Keep && NativeMethods.IsSameFile(loser, winner)) action = LoserAction.Keep;
+            var files = new LoserFiles { Action = action };
+            if (action == LoserAction.Keep) return files;
+            if (!File.Exists(loser)) { files.Missing = true; return files; }
+            if (action == LoserAction.Move) files.MovedTo = MoveToLosersFolder(loser, losersSetting);
+            else if (action == LoserAction.Delete) File.Delete(loser);
+            return files;
         }
 
-        string LosersFolderFor(string imagePath)
+        // Returns the new location, or null when the Losers folder is the image's own folder (it stays put).
+        static string MoveToLosersFolder(string path, string losersSetting)
         {
-            return LosersFolderFor(imagePath, _txtLosers.Text);
+            string folder = LosersFolderFor(path, losersSetting);
+            if (string.Equals(folder, Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase)) return null;
+            Directory.CreateDirectory(folder);
+            string dest = UniquePath(Path.Combine(folder, Path.GetFileName(path)));
+            File.Move(path, dest);
+            return dest;
+        }
+
+        void RecycleLoser(string path)
+        {
+            if (!RecycleBin.Send(this, path))
+                throw new IOException((Path.GetFullPath(path).Length >= 260
+                        ? "Windows can't put files with paths longer than 260 characters in the Recycle Bin, so it was left alone."
+                        : "Windows can't put this image in the Recycle Bin (it is on a network drive or USB stick, is too big for "
+                          + "the Recycle Bin, or the Recycle Bin is turned off for that drive), so it was left alone.")
+                    + "\n\nTo handle images there, choose \"Move to Losers folder\" or \"Delete permanently\".");
         }
 
         internal static string LosersFolderFor(string imagePath, string losersSetting)
@@ -1159,24 +1330,47 @@ namespace RulZ.ImageTournament
             }
         }
 
-        void Undo()
+        async void Undo()
         {
             if (_history.Count == 0 || _busy) return;
             var last = _history[_history.Count - 1];
             if (!last.Reversible) return;
+            // Like a pick: the move back runs on a worker thread, and nothing else may change the tournament
+            // until the undo is recorded.
+            _busy = true;
+            try { await UndoNow(last); }
+            finally
+            {
+                _busy = false;
+                _undoing = null;
+                _undoMove = null;
+                if (_closeWhenDone && !_closing && !IsDisposed) BeginInvoke(new Action(Close)); // closed during the undo
+            }
+        }
+
+        async Task UndoNow(UndoEntry last)
+        {
             if (last.MovedTo != null)
             {
+                string from = last.MovedTo, to = last.Loser;
                 try
                 {
-                    if (File.Exists(last.Loser)) throw new IOException("A file with that name already exists at the original location.");
-                    File.Move(last.MovedTo, last.Loser);
+                    _undoing = last;
+                    _undoMove = Task.Run(() =>
+                    {
+                        if (File.Exists(to)) throw new IOException("A file with that name already exists at the original location.");
+                        File.Move(from, to);
+                    });
+                    await _undoMove;
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(this, "Couldn't move the image back from the Losers folder:\n" + last.MovedTo + "\n\n" + ex.Message,
+                    if (IsDisposed || _closing) return;
+                    MessageBox.Show(this, "Couldn't move the image back from the Losers folder:\n" + from + "\n\n" + ex.Message,
                         AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+                if (IsDisposed || _closing) return; // Windows is shutting down: OnFormClosing dealt with it
             }
             _history.RemoveAt(_history.Count - 1);
             _t.Restore(last.Before); // images added since the pick stay in
@@ -1195,7 +1389,8 @@ namespace RulZ.ImageTournament
                 return;
             _t = new Tournament();
             _history.Clear();
-            _saveTimer.Stop();
+            _stateDue = false;
+            if (!_settingsUnsaved) _saveTimer.Stop(); // a settings retry keeps the timer going
             if (!_holdState) DeleteState(); // a saved tournament kept for later stays until a new one starts
             ShowCurrent();
             _view.Focus();
