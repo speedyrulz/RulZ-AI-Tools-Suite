@@ -192,7 +192,10 @@ const VALUE_PARENT = /(\$[\w:]+|\$\{[^}\n]+\}|\))([^\s'"`;|&()<>,]*[\\/]\.\.)(?=
 /** A parent folder looked up while the command runs (`Split-Path $pwd`, `(Get-Item .).Parent`): it can be outside. */
 const PARENT_LOOKUP =
   // Split-Path's switches may come after a bracketed argument (`Split-Path ($f) -Leaf`); `.Parent.Name` is only a name.
-  /\bsplit-path\b(?!(?:[^;|\n()]|\([^()\n]*\))*\s-(?:leaf|leafbase|extension|qualifier|noqualifier|isabsolute)\b(?!\s*:\s*\$false))|\.parent\b(?!\.(?:name|basename|exists)\b)|::getdirectoryname\b|::getparent\b/i
+  // The drive's root or the temp folder, looked up the same way (`(Get-Item .).PSDrive.Root`, `$pwd.Drive`,
+  // `[IO.Path]::GetPathRoot($pwd)`, `(Get-PSDrive C).Root`): only right after a variable (`$pwd`, `${pwd}`) or a bracket, so a
+  // `.root` folder or a `cache.root` file isn't one.
+  /\bsplit-path\b(?!(?:[^;|\n()]|\([^()\n]*\))*\s-(?:leaf|leafbase|extension|qualifier|noqualifier|isabsolute)\b(?!\s*:\s*\$false))|\.parent\b(?!\.(?:name|basename|exists)\b)|::getdirectoryname\b|::getparent\b|(?<=[)\]}]|\$[\w:]+)\.(?:ps)?drive\b(?!\.name\b)|(?<=[)\]}]|\$[\w:]+|\.(?:ps)?drive)\.root\b(?!\.name\b)|::get(?:pathroot|temppath)\b/i
 /** `C:Windows`: a drive letter and a name with no slash goes from that drive's current folder. */
 const DRIVE_RELATIVE = /(?:^|[\s'"(=,;])([a-z]):(?![\\/])([\w.$-][^\s'"`;|&)<>,]*)/gi
 /** A command that changes the current folder, after which a drive-relative path can lead anywhere. */

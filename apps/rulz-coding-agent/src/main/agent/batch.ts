@@ -37,10 +37,17 @@ export class BatchStore {
 
   /** Reads the file once. Nothing is running when it is first read: a run still marked so was cut off. */
   load(): Promise<void> {
-    this.loaded ??= readJson<unknown>(this.path, []).then((raw) => {
-      const list = Array.isArray(raw) ? raw.filter(isRun) : []
-      this.runs = list.map(settleRun).sort((a, b) => b.createdAt - a.createdAt)
-    })
+    this.loaded ??= readJson<unknown>(this.path, []).then(
+      (raw) => {
+        const list = Array.isArray(raw) ? raw.filter(isRun) : []
+        this.runs = list.map(settleRun).sort((a, b) => b.createdAt - a.createdAt)
+      },
+      (err: unknown) => {
+        // A failed read isn't kept: the next call reads the file again instead of failing until restart.
+        this.loaded = null
+        throw err
+      }
+    )
     return this.loaded
   }
 

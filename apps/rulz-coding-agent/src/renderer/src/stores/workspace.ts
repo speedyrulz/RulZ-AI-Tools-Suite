@@ -58,7 +58,7 @@ interface WorkspaceState {
   /** Deletes a message (a request takes its replies with it). */
   deleteItem: (itemId: string) => Promise<void>
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
-  redo: (taskId: string, text?: string) => Promise<void>
+  redo: (taskId: string, text?: string) => Promise<boolean>
   startRun: () => Promise<void>
   stopRun: () => Promise<void>
   askHowToRun: () => Promise<void>
@@ -67,7 +67,7 @@ interface WorkspaceState {
   /** "Share my app": asks the agent to package the app to give to other people. */
   share: () => Promise<void>
   setMemory: (text: string) => Promise<boolean>
-  setRunCommand: (command: string | null) => Promise<void>
+  setRunCommand: (command: string | null) => Promise<boolean>
   selectTask: (id: string | null) => void
 }
 
@@ -367,7 +367,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const { project, prompt } = get()
       if (!project || !prompt) return
       set({ prompt: null })
-      void invoke('task:answer', project.path, prompt.id, answer)
+      invoke('task:answer', project.path, prompt.id, answer).catch((e) => {
+        // The agent is still waiting: show the question again so it can be answered.
+        // Only in the same project: the owner may have switched meanwhile.
+        if (!get().prompt && get().project?.path === project.path) set({ prompt })
+        toast.error(errorMessage(e))
+      })
     },
 
     deleteItem: async (itemId) => {
@@ -382,11 +387,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     redo: async (taskId, text) => {
       const project = get().project
-      if (!project) return
+      if (!project) return false
       try {
         apply(await invoke('task:redo', project.path, taskId, text), true)
+        return true
       } catch (e) {
         toast.error(errorMessage(e))
+        return false
       }
     },
 
@@ -413,7 +420,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     stopRun: async () => {
       const project = get().project
-      if (project) set({ run: await invoke('run:stop', project.path) })
+      if (!project) return
+      try {
+        set({ run: await invoke('run:stop', project.path) })
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
     },
 
     askHowToRun: async () => {
@@ -461,8 +473,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     setRunCommand: async (command) => {
       const project = get().project
-      if (!project) return
-      set({ run: await invoke('run:setCommand', project.path, command), runCommand: command?.trim() || null })
+      if (!project) return false
+      try {
+        set({ run: await invoke('run:setCommand', project.path, command), runCommand: command?.trim() || null })
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
     },
 
     selectTask: (selectedTaskId) => set({ selectedTaskId })
@@ -476,7 +494,9 @@ export function shownTask(tasks: TaskRecord[], selectedId: string | null): TaskR
 
 /** The task "Undo last task" would undo. */
 export function undoableTask(tasks: TaskRecord[]): TaskRecord | undefined {
-  return [...tasks].reverse().find((t) => !t.undone && t.snapshot && t.outcome !== 'running')
+  // The newest task still doing anything: if it has no restore point there is nothing to undo here.
+  const last = [...tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
+  return last?.snapshot ? last : undefined
 }
 
 /** The tasks going back to before `task` would undo: it and every later task not undone yet. */

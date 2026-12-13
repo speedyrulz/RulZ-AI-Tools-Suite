@@ -36,7 +36,7 @@ export const useApp = create<AppState>((set, get) => ({
       for (const c of status.clients) if (!phones.has(c.id)) toast.info(`${c.device} connected. It can see and control your projects.`)
       phones = new Set(status.clients.map((c) => c.id))
     })
-    if (connection.status === 'checking') void get().reconnect()
+    if (connection.status === 'checking') get().reconnect().catch((e) => toast.error(errorMessage(e)))
   },
 
   updateSettings: async (patch) => {

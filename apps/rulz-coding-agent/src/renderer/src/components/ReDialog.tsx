@@ -124,7 +124,7 @@ export function ReDialog({ open, onOpenChange, initialTab = 'start' }: { open: b
         )}
       </div>
       <div className="flex items-center gap-2 border-t border-border px-5 py-3 text-[12px] text-muted">
-        <Switch checked={record} onCheckedChange={setRecord} />
+        <Switch label="Record for training" checked={record} onCheckedChange={setRecord} />
         Record for training in RulZ LLM Suite (graded on its Reverse Engineering page)
         {running && <span className="ml-auto text-warn">A task is running; wait for it to finish.</span>}
       </div>
@@ -162,8 +162,12 @@ function StartForm({ data, busy, onStart }: { data: ReOverview; busy: boolean; o
   const [starting, setStarting] = useState(false)
   const pick = async (kind: 'file' | 'folder'): Promise<void> => {
     const title = 'Choose the program or app folder'
-    const p = await invoke(kind === 'file' ? 'dialog:pickFile' : 'dialog:pickFolder', { title })
-    if (p) setTarget(p)
+    try {
+      const p = await invoke(kind === 'file' ? 'dialog:pickFile' : 'dialog:pickFolder', { title })
+      if (p) setTarget(p)
+    } catch (e) {
+      toast.error(errorMessage(e))
+    }
   }
   const ready = !!target.trim() && (mode === 'analyse' ? !!goal.trim() : scope === 'full' || !!pieces.trim())
   const go = async (): Promise<void> => {

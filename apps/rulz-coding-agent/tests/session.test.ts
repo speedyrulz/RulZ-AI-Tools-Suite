@@ -272,7 +272,14 @@ describe('the agent loop', () => {
     const h = await harness([{ toolCalls: [call('run_command', { command: 'Start-Sleep -Seconds 60', summary: 'Waiting' })] }], { settings: { approval: 'handsoff' } })
     try {
       const done = h.run('Wait a minute')
-      await new Promise((r) => setTimeout(r, 2000))
+      // Wait until the command is really running (a fixed sleep lets Stop land too early under load).
+      const until = Date.now() + 25_000
+      while (Date.now() < until) {
+        const steps = h.session.data.tasks[h.session.data.tasks.length - 1]?.steps ?? []
+        if (steps.some((s) => s.tool === 'run_command' && s.status === 'running')) break
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      await new Promise((r) => setTimeout(r, 300))
       const started = Date.now()
       h.session.stop()
       const task = await done

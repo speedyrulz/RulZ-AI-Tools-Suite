@@ -98,7 +98,7 @@ export class RemoteServer {
   /** Connections still waiting for their hello. */
   /** Connections waiting for their pairing code, and where each comes from. */
   private readonly pending = new Map<WebSocket, string>()
-  private readonly failures = new Map<string, { count: number; until: number }>()
+  private readonly failures = new Map<string, { count: number; until: number; last: number }>()
   private token = ''
   private unsubscribe: (() => void) | null = null
   private pinger: NodeJS.Timeout | null = null
@@ -141,6 +141,8 @@ export class RemoteServer {
   /** Phones must use the new code from now on; those connected with the old one are disconnected. */
   setToken(token: string): void {
     this.token = token
+    // A phone that kept trying the old code must not stay locked out with the new one.
+    this.failures.clear()
     for (const c of this.conns.values()) c.ws.close(4001, 'The pairing code changed.')
   }
 
@@ -179,6 +181,12 @@ export class RemoteServer {
   }
 
   private upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // Node takes its own error listener off the socket for an upgrade; a client that resets the connection
+    // would otherwise raise an uncaught ECONNRESET in the main process. ws sets its own after handleUpgrade.
+    const onError = (): void => {
+      socket.destroy()
+    }
+    socket.on('error', onError)
     const path = (req.url ?? '').split('?')[0]
     if (path !== REMOTE_PATH) {
       socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
@@ -195,6 +203,7 @@ export class RemoteServer {
       socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n')
       return
     }
+    socket.off('error', onError)
     this.wss.handleUpgrade(req, socket, head, (ws) => this.accept(ws, address))
   }
 
@@ -209,7 +218,13 @@ export class RemoteServer {
   }
 
   private failed(address: string): void {
-    const f = this.failures.get(address) ?? { count: 0, until: 0 }
+    // Forget addresses whose wrong codes and lockout are long past, so the list can't keep growing.
+    const now = Date.now()
+    for (const [a, old] of this.failures) if (old.until < now && now - old.last > LOCKOUT_MS) this.failures.delete(a)
+    let f = this.failures.get(address) ?? { count: 0, until: 0, last: 0 }
+    // Wrong codes from long ago don't count towards a lockout.
+    if (f.last && f.until === 0 && Date.now() - f.last > LOCKOUT_MS) f = { count: 0, until: 0, last: 0 }
+    f.last = Date.now()
     f.count++
     if (f.count >= MAX_FAILURES) f.until = Date.now() + LOCKOUT_MS
     this.failures.set(address, f)

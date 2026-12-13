@@ -317,7 +317,7 @@ function BatchBox({
           <Input value={label} maxLength={60} placeholder="base, lora-v2" onChange={(e) => setLabel(e.target.value)} />
         </Field>
         <Field label="Only unsolved">
-          <Switch checked={options.onlyUnsolved} onCheckedChange={(v) => patch({ onlyUnsolved: v })} />
+          <Switch label="Only unsolved" checked={options.onlyUnsolved} onCheckedChange={(v) => patch({ onlyUnsolved: v })} />
         </Field>
       </div>
       <SkillsSwitch status={data.skills} checked={options.skills} onChange={(v) => patch({ skills: v })} />
