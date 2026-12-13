@@ -108,7 +108,7 @@ def remove_words(caption, words):
     if not n:
         return caption, 0
     new = tidy_after_removal(new)
-    return (new if re.search(r"\w", new) else ""), n
+    return (new if new.strip(" \t\r\n,;.:!?-") else ""), n
 
 
 def plan_removal(captions, words):

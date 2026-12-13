@@ -19,6 +19,7 @@ class RemoveBannedDialog(QDialog):
         self.setMinimumSize(560, 480)
         self.captions, self.apply_changes, self.words = captions, apply, tuple(words)
         self.last = ""
+        self.shown = None  # the changes the preview lists
 
         intro = QLabel("Takes these words out of the captions, whole words or phrases in any case: "
                        + ", ".join(self.words) + ". Nothing else is changed; the words go, and the commas "
@@ -67,6 +68,7 @@ class RemoveBannedDialog(QDialog):
     def count(self):
         """Say what Remove would do, list the first changes, and switch Remove off when that is nothing."""
         changes, preview, removed, empty, total = self.plan()
+        self.shown = changes
         self.remove_btn.setEnabled(bool(changes))
         now = (f"{len(changes):,} of {total:,} caption(s) would change ({removed:,} word(s) removed)."
                if changes else f"No caption of the {total:,} looked at has a banned word.")
@@ -80,6 +82,9 @@ class RemoveBannedDialog(QDialog):
 
     def run(self):
         changes = self.plan()[0]
+        if changes != self.shown:  # captions changed since the preview: nobody has seen this list
+            self.last = "Captions changed since this preview was made. Check the list again, then press Remove."
+            return self.count()
         if not changes:
             return self.count()
         changed, errors, skipped = self.apply_changes(changes, self.LABEL)

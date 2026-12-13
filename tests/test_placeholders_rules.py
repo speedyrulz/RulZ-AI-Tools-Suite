@@ -359,3 +359,40 @@ def test_recaption_flagged_runs_as_a_normal_overwriting_job_and_one_undo_step(wi
         win._on_captioned(p, "A new caption.")
     assert [it["caption"] for it in win.model.items] == ["A new caption."] * 2
     assert win.job_group[1] == "re-captioning flagged" and len(win.model.history.undo) == 1
+
+
+def test_remove_banned_dialog_does_not_apply_a_list_nobody_saw():
+    captions = [(0, "a woman, blonde hair"), (1, "a cat")]
+    applied = []
+    dlg = rules_dialog.RemoveBannedDialog(lambda scope: list(captions), lambda c, label: applied.append(c) or (len(c), [], []),
+                                          0, 2, ["blonde hair"])
+    captions.append((2, "a man, blonde hair"))  # a captioning job delivered a caption while the dialog was open
+    dlg.remove_btn.click()
+    assert applied == [] and "changed since this preview" in dlg.note.text()
+    assert "a man 2" not in dlg.preview.toPlainText() and "a man, blonde hair" in dlg.preview.toPlainText()
+    dlg.remove_btn.click()  # now the list was seen
+    assert [k for k, _ in applied[0]] == [0, 2]
+
+
+def test_remove_words_only_counts_as_empty_when_just_separators_are_left():
+    assert edits.remove_words("cat \U0001F431", ["cat"]) == ("\U0001F431", 1)
+    assert edits.remove_words("cat, .", ["cat"]) == ("", 1)
+    assert edits.remove_words("cat - !", ["cat"]) == ("", 1)
+
+
+@pytest.mark.parametrize("text,word,want", [
+    ("Ohwx, a woman", "ohwx", True), ("a woman, OHWX", "ohwx", True), ("ohwxs a woman", "ohwx", False),
+    ("a gohwx", "ohwx", False), ("a_ohwx b", "ohwx", False), ("ohwxs and ohwx", "ohwx", True),
+    ("a woman in a Red Dress.", "red dress", True), ("a red dresser", "red dress", False),
+    ("a red  dress", "red dress", False), ("", "ohwx", False)])
+def test_has_word(text, word, want):
+    assert check.has_word(text, word) is want
+    assert (check.missing_words(text, [word]) == []) is want
+
+
+def test_per_image_required_words_are_quick():
+    import time
+    t0 = time.perf_counter()
+    for i in range(20000):
+        check.missing_words(f"photo{i}, a woman in a red dress", [f"photo{i}"])
+    assert time.perf_counter() - t0 < 1.5
