@@ -4,6 +4,7 @@ inspect() looks at one caption by itself; review() adds what only shows across t
 much shorter or longer than the others, the same caption on two images). Nothing here touches Qt or the
 disk, so it is cheap enough to run again whenever captions change.
 """
+import functools
 import re
 import statistics
 from collections import Counter
@@ -19,12 +20,14 @@ CHECKS = [
     ("length", "Much shorter or longer than the other captions"),
     ("duplicate", "The same caption as another image"),
     ("word", "Contains one of your flagged words"),
+    ("required", "Missing a required word"),
+    ("banned", "Contains a banned word"),
 ]
 CODES = [c for c, _ in CHECKS]
 # a word or two per check, for the card itself (the tooltip has the whole sentence)
 TAGS = {"cut": "cut off", "refusal": "refusal", "preamble": "chat text", "image": "about the image",
         "markup": "markup", "repeat": "repeats", "length": "length", "duplicate": "duplicate",
-        "word": "flagged word"}
+        "word": "flagged word", "required": "missing word", "banned": "banned word"}
 
 MIN_SET = 8          # length outliers need this many captions to compare with
 SHORT, LONG = 3, 3   # a third of the median length or less, three times it or more
@@ -65,19 +68,36 @@ def flag_words(text):
     return tuple(w.strip() for w in re.split(r"[,\n]", text or "") if w.strip())
 
 
-def word_finder(words):
-    """A function giving the first of `words` found in a caption (whole words, any case), or None."""
+def word_regex(words):
+    """A compiled pattern for `words` (whole words or phrases, any case), or None when there are none."""
     words = [w for w in words if w]
     if not words:
-        return lambda _text: None
+        return None
     # longest first, so "red hair" is named rather than "red" when both are listed
     alt = "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
-    rx = re.compile(rf"(?<!\w)(?:{alt})(?!\w)", re.I)
+    return re.compile(rf"(?<!\w)(?:{alt})(?!\w)", re.I)
+
+
+def word_finder(words):
+    """A function giving the first of `words` found in a caption (whole words, any case), or None."""
+    rx = word_regex(words)
+    if rx is None:
+        return lambda _text: None
 
     def find(text):
         m = rx.search(text)
         return m.group(0) if m else None
     return find
+
+
+@functools.lru_cache(maxsize=256)
+def _finder(word):
+    return word_finder((word,))
+
+
+def missing_words(text, required):
+    """The words of `required` that `text` lacks (whole words or phrases, any case), in the order given."""
+    return [w for w in required if w and w.strip() and not _finder(w.strip())(text)]
 
 
 def _repeats(words):
@@ -122,10 +142,11 @@ def _repeated_part(low, words):
     return None
 
 
-def inspect(text, find_word=None, suffix="", prefix=""):
+def inspect(text, find_word=None, suffix="", prefix="", required=(), find_banned=None):
     """One caption by itself: ([(code, what is wrong)], word count, key shared by identical captions).
     `prefix` and `suffix` are the fixed texts the app adds to every caption (a trigger word, say), left
-    out when looking at how it starts and ends."""
+    out when looking at how it starts and ends. `required` is the words the whole caption (prefix
+    included) must have, and `find_banned` a word_finder() of the words it must not have."""
     body = text.strip()
     if not body:
         return [], 0, ""
@@ -166,6 +187,12 @@ def inspect(text, find_word=None, suffix="", prefix=""):
     hit = find_word(body) if find_word else None
     if hit:
         issues.append(("word", f"contains \"{hit}\""))
+    lacks = missing_words(body, required)
+    if lacks:
+        issues.append(("required", "missing " + ", ".join(f'"{w.strip()}"' for w in lacks)))
+    hit = find_banned(body) if find_banned else None
+    if hit:
+        issues.append(("banned", f"contains \"{hit}\""))
     key = " ".join(low.split()) if len(words) >= DUP_WORDS else ""
     return issues, len(words), key
 

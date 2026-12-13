@@ -11,7 +11,7 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, QTimer, Signal)
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-from . import check
+from . import check, placeholders
 from .config import IMAGE_EXTS
 
 PathRole = Qt.UserRole + 1
@@ -345,8 +345,10 @@ class ImageModel(QAbstractListModel):
         self.history = History()
         self._recording = True   # off while undo / redo write captions themselves
         self.review = 0          # images the "Needs review" filter shows
-        self._review_opts = ((), frozenset(), "", "")  # flagged words, checks off, caption suffix, prefix
+        # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words
+        self._review_opts = ((), frozenset(), "", "", "", (), ())
         self._find_word = check.word_finder(())
+        self._find_banned = check.word_finder(())
         self._opts_version = 0
         self._look_from = 0      # where the check's last pass ran out of time
         self._review_timer = QTimer(self, singleShot=True)
@@ -655,14 +657,17 @@ class ImageModel(QAbstractListModel):
             self._stale()  # a failed image is one to review
 
     # -- caption check
-    def set_review_options(self, words=(), skip=(), suffix="", prefix=""):
+    def set_review_options(self, words=(), skip=(), suffix="", prefix="", trigger="", required=(), banned=()):
         """What the caption check looks for: words to flag, the checks switched off (check.CODES) and
-        the fixed texts the app adds to the end and the start of generated captions. Every caption is
-        looked at again, in slices (seconds at 20,000 long captions)."""
-        opts = (tuple(words), frozenset(skip), suffix, prefix)
+        the fixed texts the app adds to the end and the start of generated captions. `required` and
+        `banned` are lists of words; the suffix, prefix and required words may hold placeholders, filled
+        for each image with the `trigger` word. Every caption is looked at again, in slices (seconds at
+        20,000 long captions)."""
+        opts = (tuple(words), frozenset(skip), suffix, prefix, trigger, tuple(required), tuple(banned))
         if opts != self._review_opts:
             self._review_opts = opts
             self._find_word = check.word_finder(opts[0])
+            self._find_banned = check.word_finder(opts[6])
             self._opts_version += 1
             self.recheck(full=False)
 
@@ -676,7 +681,8 @@ class ImageModel(QAbstractListModel):
         stops there and returns False when captions are left. Every pass looks at one caption at
         least, and goes on from where the last one stopped, so a long list can't hold it up for good."""
         version, find = self._opts_version, self._find_word
-        suffix, prefix = self._review_opts[2:4]
+        suffix, prefix, trigger, required = self._review_opts[2:6]
+        find_banned = self._find_banned
         n = len(self.items)
         start = self._look_from if self._look_from < n else 0
         looked = 0
@@ -687,7 +693,11 @@ class ImageModel(QAbstractListModel):
                 if deadline is not None and looked and time.perf_counter() > deadline:
                     self._look_from = (start + k) % n
                     return False
-                it["own"] = (it["caption"], version, check.inspect(it["caption"], find, suffix, prefix))
+                path = it["path"]  # the prefix, suffix and required words can differ per image
+                it["own"] = (it["caption"], version, check.inspect(
+                    it["caption"], find, placeholders.fill(suffix, path, trigger),
+                    placeholders.fill(prefix, path, trigger),
+                    [placeholders.fill(w, path, trigger) for w in required], find_banned))
                 looked += 1
         self._look_from = 0
         return True
