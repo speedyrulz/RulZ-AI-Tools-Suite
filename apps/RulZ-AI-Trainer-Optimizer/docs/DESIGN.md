@@ -38,6 +38,7 @@ apps/RulZ-AI-Trainer-Optimizer/
   rulz_optimizer/
     __init__.py                  # __version__ (the app version, bumped per release), APP_NAME = "RulZ AI Trainer Optimizer"
     __main__.py  main.py         # NiceGUI app, port search from 8775, /api/rulz-ping
+    hostcheck.py                 # Host header check (DNS rebinding) while listening on loopback
     settings.py                  # app settings (see "Settings")
     knowledge.py                 # load + validate the knowledge base
     dataset_scan.py              # scan dataset folders
@@ -337,6 +338,27 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
     #   agy:    agy -p "<instruction>" --mode plan --output-format text [--model m]
     # <instruction> = "Read advisor_context.md in the working directory. Answer the question at its end. Do not
     #   edit or create files." Windows: resolve .cmd shims with shutil.which; no shell=True.
+
+# hostcheck.py
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})   # also decides main.py's "listening on the network" warning
+def is_loopback(bind_host: str) -> bool
+def parse_host(value: str) -> str | None
+    # lower-case host of a Host header: "[::1]:8775" -> "::1", "localhost:8775" -> "localhost", one trailing dot
+    # dropped; None when malformed (empty, bad brackets, non-numeric port)
+class HostCheck:                                 # pure ASGI middleware, http + websocket (lifespan passes through)
+    def __init__(self, app, allowed=LOOPBACK_HOSTS)
+    # exactly one Host header whose parsed name is in `allowed`, else http 400 text/plain "Invalid Host header"
+    # (the received value is never echoed) or websocket close 1008 without accepting; *.localhost is refused
+def install(app, bind_host: str) -> bool         # adds HostCheck when bind_host is loopback (main.py, before ui.run)
+    # not Starlette's TrustedHostMiddleware: it lets duplicate Host headers through and does not close websockets cleanly
+
+# ui/common.py (run files)
+def run_token(run_path: Path) -> str
+    # secrets.token_urlsafe(16), made the first time a run folder is seen and kept for the process; keyed by
+    # os.path.normcase(resolved folder), so other letter case on Windows gives the same token. Not derived from the
+    # path, so a /run-file/{token}/{rel} URL cannot be computed from a guessed folder name.
+def probe_url(run_path: Path, image: Path) -> str | None      # /run-file/{token}/{rel}, images inside the folder only
+def resolve_run_file(token: str, rel: str) -> Path | None     # an existing image file inside the token's folder, else None
 ```
 
 ## Settings

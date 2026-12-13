@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -355,14 +355,22 @@ async def start_webui(button: ui.button, out: Output) -> None:
 # Files: only the known run folders are ever served
 # ---------------------------------------------------------------------------------------------------------------------
 
-_run_roots: dict[str, Path] = {}
+_run_roots: dict[str, Path] = {}  # token -> resolved run folder
+_run_tokens: dict[str, str] = {}  # normcase(resolved run folder) -> token
+_run_lock = threading.Lock()
 
 
 def run_token(run_path: Path) -> str:
+    """A random token for a run folder, made the first time the folder is seen and kept for the process."""
     resolved = Path(run_path).resolve()
-    token = hashlib.sha1(str(resolved).lower().encode("utf-8")).hexdigest()[:12]
-    _run_roots[token] = resolved
-    return token
+    key = os.path.normcase(str(resolved))
+    with _run_lock:
+        token = _run_tokens.get(key)
+        if token is None:
+            token = secrets.token_urlsafe(16)
+            _run_tokens[key] = token
+            _run_roots[token] = resolved
+        return token
 
 
 def probe_url(run_path: Path, image: Path) -> str | None:

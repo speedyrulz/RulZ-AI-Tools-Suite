@@ -38,6 +38,10 @@ You need Python 3.10 or newer.
 The app opens in your browser at `http://localhost:8775` (the next free port if that one is busy). Options:
 `--port`, `--host`, `--no-browser`. Starting it twice opens the running one.
 
+Security: by default the app listens on `127.0.0.1` only and answers only requests addressed to `localhost`,
+`127.0.0.1` or `[::1]`, so a web page cannot reach it through a look-alike host name (DNS rebinding). With `--host`
+(or `host` in the settings file) set to a network address that check is off and anyone who can reach the port can use the app.
+
 Under Settings, give the folder of your RulZ AI Trainer install. If the trainer sits next to this app (as in the RulZ AI
 Tools suite) it is found by itself.
 

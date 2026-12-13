@@ -9,7 +9,7 @@ import socket
 import sys
 import urllib.request
 
-from . import APP_NAME, __version__, settings
+from . import APP_NAME, __version__, hostcheck, settings
 
 PING_PATH = "/api/rulz-ping"
 DEFAULT_PORT = 8775
@@ -69,6 +69,8 @@ def main(argv: list[str] | None = None) -> None:
 
     from nicegui import app, ui
 
+    hostcheck.install(app, host)  # DNS rebinding: on loopback only loopback Host headers are answered
+
     from .ui import advisor_page, knowledge_page, recommend_page, runs_page, settings_page, theme  # noqa: F401
     from .ui import common
 
@@ -85,9 +87,9 @@ def main(argv: list[str] | None = None) -> None:
 
     print(f"\n  {APP_NAME} {__version__}")
     print(f"  Open {url} in your browser  (Ctrl+C to stop)\n")
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    if not hostcheck.is_loopback(host):
         print("  WARNING: listening on the network. Anyone who can reach this port can read your run folders "
-              "and start the AI helpers.\n")
+              "and start the AI helpers. The Host header check is off.\n")
 
     ui.run(
         host=host,
