@@ -41,6 +41,7 @@ DEFAULT_SETTINGS = {
     "prefix": "",
     "suffix": "",
     "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
+    "folder_settings": {},  # per folder system/user/prefix/suffix/trigger overrides (folder_settings.py)
     "single_line": True,
     "disable_thinking": True,
     "thinking_budget": 1024,  # max thinking tokens when thinking is enabled; -1 = unlimited

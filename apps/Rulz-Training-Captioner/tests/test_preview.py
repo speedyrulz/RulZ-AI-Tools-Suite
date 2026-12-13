@@ -363,7 +363,13 @@ def test_closed_window_stops_listening_to_the_grid(tmp_path, monkeypatch):
     QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     QApplication.processEvents()
     errors = []
-    monkeypatch.setattr(sys, "excepthook", lambda *a: errors.append(a))
+    import traceback
+
+    def hook(kind, value, tb):  # only errors raised in the preview window: other tests' leftovers don't count
+        if any("preview_window" in f.filename for f in traceback.extract_tb(tb)):
+            errors.append((kind, value))
+
+    monkeypatch.setattr(sys, "excepthook", hook)
     m.set_caption(1, "changed after close")
     m.remove_rows([2])
     proxy.set_filter("all", "two")

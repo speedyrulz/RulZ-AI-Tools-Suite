@@ -17,7 +17,7 @@ import requests
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
-from . import placeholders, winjob
+from . import folder_settings, placeholders, winjob
 
 CREATE_NO_WINDOW = 0x08000000
 # Qt refuses to decode images that need more memory than this. Its default, 256 MB, rejects PNG/TIFF/
@@ -389,9 +389,13 @@ def clean_caption(text, s):
     return f"{s['prefix']}{text}{s['suffix']}"
 
 
-def fill_for_image(path, system, user, s):
+def fill_for_image(path, system, user, s, folder_prompts=True):
     """(system, user, settings) for one image: the placeholders in the prompt and in the prefix and suffix
-    replaced for that image (see placeholders.py). `s` is only copied when its prefix or suffix has one."""
+    replaced for that image (see placeholders.py). `s` is only copied when its prefix or suffix has one.
+    `folder_prompts=False`: a folder's own prompts (1.13.0) do not replace `system` and `user` (Compare
+    passes the prompts it compares); its prefix, suffix and trigger word still apply."""
+    if s.get("folder_settings"):  # the image's folder may have its own prompts, prefix, suffix, trigger word
+        system, user, s = folder_settings.apply(path, system, user, s, s["folder_settings"], folder_prompts)
     trigger = s.get("trigger", "")
     prefix, suffix = s.get("prefix", ""), s.get("suffix", "")
     if placeholders.has_placeholder(prefix) or placeholders.has_placeholder(suffix):
