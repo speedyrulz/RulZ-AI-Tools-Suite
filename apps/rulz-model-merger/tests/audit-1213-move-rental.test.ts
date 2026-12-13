@@ -1,0 +1,365 @@
+// Audit 2026-12-13: B9/B17 (move into the models folder), B5 (rental check completeness), B8 (LoRA merge on quit),
+// B12 (stale object_info at merge start).
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { DEFAULT_LORA_MERGE_RECIPE, type LoraMergeJob, type LoraMergeRecipe } from '@shared/loraMerge'
+import { DEFAULT_RECIPE, type MergeRecipe } from '@shared/merge'
+import { DEFAULT_SETTINGS } from '@shared/types'
+import { LoraMergeService, type WorkerHandle } from '../src/main/loras/service'
+import type { LoraWorkerMessage } from '../src/main/loras/workerTypes'
+import { MergeRunner, type MergeClient, type MergeConnection } from '../src/main/merge/runner'
+import { MoveUnfinishedError, buildMoveScript, moveNoOverwrite, resolveModelsDir } from '../src/main/merge/wslFiles'
+import { buildRentalCheckScript, parseRentalCheck, rentalCheckComplete, rentalVerdict } from '../src/main/quant/vast'
+import type { WslResult, WslRunner } from '../src/main/server/wsl'
+
+vi.mock('../src/main/loras/merge', () => ({
+  describeMergeInput: (name: string, header: unknown, error: string | null) => ({ name, readable: !!header, error, sizeBytes: header ? 10 : null }),
+  checkLoraMerge: (infos: unknown[]) => ({ inputs: infos, problems: [], warnings: [], totalModules: 1, sharedModules: 1, outputRank: null, estimatedBytes: null })
+}))
+
+const GIT_BASH = 'C:/Program Files/Git/bin/bash.exe'
+const BASH = process.platform === 'win32' ? (existsSync(GIT_BASH) ? GIT_BASH : null) : 'bash'
+const hasPython = spawnSync('python', ['--version']).status === 0
+
+function fakeWsl(reply: (script: string) => Partial<WslResult> | Promise<Partial<WslResult>>): WslRunner & { scripts: string[] } {
+  const scripts: string[] = []
+  return {
+    scripts,
+    run: async (_d, script) => {
+      scripts.push(script)
+      return { code: 0, stdout: '', stderr: '', ...(await reply(script)) }
+    },
+    spawn: () => {
+      throw new Error('not used')
+    }
+  }
+}
+
+describe('B9: move script', () => {
+  const sc = buildMoveScript('/o/a.safetensors', '/m/loras/merged')
+  it('checks the device and keeps an atomic mv -n on the same filesystem', () => {
+    expect(sc).toContain('stat -c %d -- "$SRCDIR"')
+    expect(sc).toContain('stat -c %d -- "$DIRABS"')
+    expect(sc).toContain('mv -n -- "$SRC" "$TARGET"')
+    expect(sc).not.toContain('\r')
+  })
+  it('copies across filesystems to a hidden part file with a trap, and deletes the source only after the checks', () => {
+    expect(sc).toContain('PART="$DIRABS/.$BASE.rulz-part"')
+    expect(sc).toMatch(/trap 'rm -f -- "\$PART"' EXIT/)
+    expect(sc).toContain('cp -- "$SRC" "$PART"')
+    expect(sc).toContain('mv -n -- "$PART" "$TARGET"')
+    const rmSrc = sc.indexOf('rm -f -- "$SRC"')
+    expect(rmSrc).toBeGreaterThan(0)
+    expect(sc.indexOf('rm -f -- "$SRC"', rmSrc + 1)).toBe(-1)
+    const sizeCheck = sc.indexOf('"$SRCSIZE" != "$PARTSIZE"')
+    const finalCheck = sc.indexOf('[ "$(stat -c %s -- "$TARGET" 2>/dev/null)" != "$SRCSIZE" ]')
+    expect(sizeCheck).toBeGreaterThan(0)
+    expect(finalCheck).toBeGreaterThan(sizeCheck)
+    expect(rmSrc).toBeGreaterThan(finalCheck)
+    // The part name never ends in .safetensors (ComfyUI would list it) and the free-name loop is unchanged.
+    expect(sc).not.toMatch(/PART="[^"]*\.safetensors"/)
+    expect(sc).toContain('while [ -e "$TARGET" ] || [ -L "$TARGET" ] || [ -e "$TARGET.recipe.json" ]; do')
+  })
+})
+
+describe('B9: move script in a real bash', () => {
+  const run = (script: string): string => {
+    const d = mkdtempSync(join(tmpdir(), 'mvs-'))
+    const f = join(d, 'move.sh')
+    writeFileSync(f, script)
+    return execFileSync(BASH as string, [f]).toString()
+  }
+  const slash = (p: string): string => p.replace(/\\/g, '/')
+  it.skipIf(!BASH)('cross-filesystem branch: replaces a leftover part file, never overwrites, removes the source', () => {
+    const d = mkdtempSync(join(tmpdir(), 'mvx-'))
+    writeFileSync(join(d, 'a.safetensors'), 'new-data')
+    writeFileSync(join(d, 'a.safetensors.recipe.json'), '{}')
+    mkdirSync(join(d, 'merged'))
+    writeFileSync(join(d, 'merged', 'a.safetensors'), 'old')
+    writeFileSync(join(d, 'merged', '.a.safetensors.rulz-part'), 'stale partial')
+    // Force the copy branch (both folders are on one filesystem here).
+    const script = buildMoveScript(slash(join(d, 'a.safetensors')), slash(join(d, 'merged'))).replace('SRCDEV="$(stat -c %d -- "$SRCDIR" 2>/dev/null)"', 'SRCDEV=other')
+    const out = run(script)
+    expect(out).toMatch(/RULZ_MOVED=.*a-2\.safetensors/)
+    expect(readFileSync(join(d, 'merged', 'a.safetensors'), 'utf8')).toBe('old')
+    expect(readFileSync(join(d, 'merged', 'a-2.safetensors'), 'utf8')).toBe('new-data')
+    expect(existsSync(join(d, 'a.safetensors'))).toBe(false)
+    expect(existsSync(join(d, 'merged', 'a-2.safetensors.recipe.json'))).toBe(true)
+    expect(readdirSync(join(d, 'merged')).filter((n) => n.includes('rulz-part'))).toEqual([])
+  }, 60_000)
+  it.skipIf(!BASH)('same-filesystem branch still renames', () => {
+    const d = mkdtempSync(join(tmpdir(), 'mvs-'))
+    writeFileSync(join(d, 'b.safetensors'), 'x')
+    const out = run(buildMoveScript(slash(join(d, 'b.safetensors')), slash(join(d, 'merged'))))
+    expect(out).toMatch(/RULZ_MOVED=.*merged\/b\.safetensors/)
+    expect(readFileSync(join(d, 'merged', 'b.safetensors'), 'utf8')).toBe('x')
+    expect(existsSync(join(d, 'b.safetensors'))).toBe(false)
+  }, 60_000)
+})
+
+describe('B9/B17: moveNoOverwrite and resolveModelsDir', () => {
+  it('throws MoveUnfinishedError naming the source when the move timed out, with a one-hour limit', async () => {
+    const seen: number[] = []
+    const w: WslRunner = {
+      run: async (_d, _s, opts) => {
+        seen.push(opts?.timeoutMs ?? 0)
+        return { code: null, stdout: '', stderr: 'Timed out after 3600 s' }
+      },
+      spawn: () => {
+        throw new Error('not used')
+      }
+    }
+    const err = await moveNoOverwrite(w, 'U', '/stage/x.safetensors', '/m/loras/merged/').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(MoveUnfinishedError)
+    expect((err as Error).message).toContain('/stage/x.safetensors')
+    expect((err as Error).message).toContain('/m/loras/merged')
+    expect(seen).toEqual([3_600_000])
+    // Other failures stay plain errors.
+    const plain = await moveNoOverwrite(fakeWsl(() => ({ code: 4, stdout: 'RULZ_ERR=The move could not be verified.\n' })), 'U', '/a', '/b').catch((e: unknown) => e)
+    expect(plain).not.toBeInstanceOf(MoveUnfinishedError)
+  })
+  it('says WSL did not answer instead of "not found" on a timeout', async () => {
+    await expect(resolveModelsDir(fakeWsl(() => ({ code: null })), 'U', DEFAULT_SETTINGS.ownServer)).rejects.toThrow(/did not answer in time/)
+    await expect(resolveModelsDir(fakeWsl(() => ({ code: 1 })), 'U', DEFAULT_SETTINGS.ownServer)).rejects.toThrow(/not found/)
+  })
+})
+
+// ---- LoRA merge service (B9 caller, B8) ----
+
+const MODELS = '/home/jeff/ComfyUI/models'
+const STAGING = '/home/jeff/.rulz/comfy/lora-merge'
+const loraRecipe = (): LoraMergeRecipe => ({
+  ...DEFAULT_LORA_MERGE_RECIPE,
+  inputs: [
+    { name: 'a.safetensors', weight: 1 },
+    { name: 'b.safetensors', weight: 0.5 }
+  ],
+  outputName: 'mine'
+})
+const doneMsg: LoraWorkerMessage = {
+  type: 'done',
+  sizeBytes: 1234,
+  modules: 7,
+  rank: { min: 8, max: 16 },
+  energyKept: null,
+  verify: { ok: true, message: 'ok' },
+  metadata: {}
+}
+
+function loraSetup(move: () => Promise<Partial<WslResult>>) {
+  const f = {
+    unlinked: [] as string[],
+    rmdirs: [] as string[],
+    events: [] as LoraMergeJob[],
+    terminated: 0,
+    finish: (_m: LoraWorkerMessage): void => undefined
+  }
+  const wsl = fakeWsl((script) => {
+    if (script.includes('RULZ_STAGING')) return { stdout: `RULZ_STAGING=${STAGING}\n` }
+    if (script.includes('mv -n')) return move()
+    return { stdout: `${MODELS}\n` }
+  })
+  const svc = new LoraMergeService({
+    wsl,
+    settings: () => DEFAULT_SETTINGS.ownServer,
+    appVersion: '9.9.9',
+    toUnc: (_d, p) => `UNC:${p}`,
+    newId: () => 'job1',
+    readHeader: async (p) => ({ tensors: {}, metadata: {}, headerBytes: 1, fileBytes: 10, headerSha256: `sha:${p}` }),
+    writeText: async () => undefined,
+    unlinkFile: async (p) => void f.unlinked.push(p),
+    removeDir: async (p) => void f.rmdirs.push(p),
+    makeDir: async () => undefined,
+    runWorker: () => {
+      let resolve!: (m: LoraWorkerMessage) => void
+      const done = new Promise<LoraWorkerMessage>((r) => (resolve = r))
+      f.finish = resolve
+      const h: WorkerHandle = {
+        terminate: () => {
+          f.terminated++
+          resolve({ type: 'error', message: 'The merge was stopped.' })
+        },
+        done
+      }
+      return h
+    }
+  })
+  svc.on('job', (j: LoraMergeJob) => f.events.push(j))
+  return { svc, f }
+}
+
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0))
+}
+
+describe('B9: the LoRA merge keeps its staged file when the move did not finish', () => {
+  it('does not delete the staged output and names where it is', async () => {
+    const { svc, f } = loraSetup(async () => ({ code: null, stderr: 'Timed out' }))
+    await svc.start(loraRecipe())
+    await settle()
+    f.finish(doneMsg)
+    await settle()
+    const last = f.events[f.events.length - 1]
+    expect(last.status).toBe('error')
+    expect(last.error).toContain(`${STAGING}/job1/mine.safetensors`)
+    expect(f.unlinked).toEqual([])
+    expect(f.rmdirs).toEqual([])
+  })
+})
+
+describe('B8: LoRA merge dispose on quit', () => {
+  it('cancels a running merge and removes only its partial files; later starts are refused', async () => {
+    const { svc, f } = loraSetup(async () => ({ stdout: `RULZ_MOVED=${MODELS}/loras/merged/mine.safetensors\n` }))
+    await svc.start(loraRecipe())
+    await settle()
+    await svc.dispose()
+    expect(f.terminated).toBe(1)
+    expect(f.unlinked).toEqual([`UNC:${STAGING}/job1/mine.safetensors`, `UNC:${STAGING}/job1/mine.safetensors.recipe.json`])
+    expect(svc.jobs()[0].status).toBe('cancelled')
+    await expect(svc.start(loraRecipe())).rejects.toThrow(/closing/)
+  })
+  it('waits for a merge that is being moved and deletes nothing', async () => {
+    let release!: (r: Partial<WslResult>) => void
+    const { svc, f } = loraSetup(() => new Promise((r) => (release = r)))
+    await svc.start(loraRecipe())
+    await settle()
+    f.finish(doneMsg)
+    await settle()
+    expect(svc.jobs()[0].status).toBe('saving')
+    let disposed = false
+    const p = svc.dispose().then(() => (disposed = true))
+    await settle()
+    expect(disposed).toBe(false)
+    release({ stdout: `RULZ_MOVED=${MODELS}/loras/merged/mine.safetensors\n` })
+    await p
+    expect(svc.jobs()[0].status).toBe('done')
+    expect(f.unlinked).toEqual([])
+    expect(f.terminated).toBe(0)
+  })
+  it('the app quit path disposes the LoRA merge service', () => {
+    const src = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    const quit = src.slice(src.indexOf("app.on('before-quit'"))
+    expect(quit).toMatch(/Promise\.all\(\[[^\]]*loraMerge\.dispose\(\)[^\]]*\]\)/)
+  })
+  it('does nothing without a merge', async () => {
+    const { svc } = loraSetup(async () => ({}))
+    await expect(svc.dispose()).resolves.toBeUndefined()
+  })
+})
+
+// ---- B5: rental check ----
+
+describe('B5: rental check completeness', () => {
+  const S = DEFAULT_SETTINGS.ownServer
+  it('rentalCheckComplete needs the END line on its own', () => {
+    expect(rentalCheckComplete('RULZ_RENTAL|{}\nRULZ_RENTAL_END\n')).toBe(true)
+    expect(rentalCheckComplete('RULZ_RENTAL|{}\r\nRULZ_RENTAL_END\r\n')).toBe(true)
+    expect(rentalCheckComplete('RULZ_RENTAL|{}\n')).toBe(false)
+    expect(rentalCheckComplete('xRULZ_RENTAL_END\n')).toBe(false)
+    expect(rentalCheckComplete('RULZ_RENTAL_ENDED\n')).toBe(false)
+  })
+  it('the script prints END from Python (also after an import failure) and no longer ends in a bare true', () => {
+    const sc = buildRentalCheckScript(S, '/i', { dirs: ['/d'], labels: ['mqo-x'], always: true })
+    expect(sc.match(/print\("RULZ_RENTAL_END", flush=True\)/g)).toHaveLength(2)
+    expect(sc.indexOf('print("RULZ_RENTAL_END"')).toBeLessThan(sc.indexOf('sys.exit(0)'))
+    expect(sc.trimEnd().endsWith('RULZ_PY')).toBe(true)
+    expect(sc).toContain('"check failed (" + type(exc).__name__ + ")"')
+  })
+  it('an error row never lets the verdict say destroyed', () => {
+    const row = (o: object): string => `RULZ_RENTAL|${JSON.stringify(o)}`
+    const gone = { dir: '/d', run: 'a', state: 'destroyed', listed: [], alive: [] }
+    const goneLabel = { label: 'mqo-x', listed: [4], alive: [] }
+    const errDir = { dir: '/d', run: 'b', state: 'active', listed: null, alive: null, error: 'check failed (ConnectionError)' }
+    const errLabel = { label: 'mqo-y', listed: null, alive: null, error: 'check failed (ConnectionError)' }
+    expect(rentalVerdict(parseRentalCheck([row(gone), row(errDir)].join('\n')), true).destroyed).toBe(false)
+    expect(rentalVerdict(parseRentalCheck([row(goneLabel), row(errLabel)].join('\n')), true).destroyed).toBe(false)
+    expect(rentalVerdict(parseRentalCheck([row(gone), row(errLabel)].join('\n')), true).destroyed).toBe(false)
+    expect(rentalVerdict(parseRentalCheck([row(goneLabel), row(errDir)].join('\n')), true).destroyed).toBe(false)
+    // Without the error row the same evidence still says destroyed.
+    expect(rentalVerdict(parseRentalCheck(row(gone)), true).destroyed).toBe(true)
+    expect(rentalVerdict(parseRentalCheck(row(goneLabel)), true).destroyed).toBe(true)
+  })
+
+  it.skipIf(!hasPython)('a raising lookup gives an error row and the check still ends with END', () => {
+    const sc = buildRentalCheckScript(S, '/i', { dirs: [], labels: [], always: true })
+    const start = sc.indexOf("<<'RULZ_PY'\n")
+    const end = sc.lastIndexOf('\nRULZ_PY')
+    const body = sc.slice(start + "<<'RULZ_PY'\n".length, end + 1)
+    const root = mkdtempSync(join(tmpdir(), 'rent-'))
+    const lib = join(root, 'lib')
+    mkdirSync(join(lib, 'mqo', 'remote'), { recursive: true })
+    writeFileSync(join(lib, 'requests.py'), 'def request(*a, **k):\n    raise RuntimeError("no network")\n')
+    writeFileSync(join(lib, 'mqo', '__init__.py'), '')
+    writeFileSync(join(lib, 'mqo', 'remote', '__init__.py'), '')
+    writeFileSync(
+      join(lib, 'mqo', 'remote', 'vast.py'),
+      'def _label(job, run):\n    return job["label"]\ndef _find_by_label(label, key):\n    if "boom" in label:\n        raise ConnectionError("down")\n    return [7]\n'
+    )
+    writeFileSync(join(lib, 'mqo', 'remote', 'reaper.py'), 'def _gone(i, key, req):\n    return True\n')
+    const run = join(root, 'run')
+    mkdirSync(run)
+    writeFileSync(join(run, '.mqo-r1.state'), 'active')
+    writeFileSync(join(run, 'job.json'), JSON.stringify({ label: 'mqo-boom-r1' }))
+    const py = join(root, 'check.py')
+    writeFileSync(py, body)
+    const r = spawnSync('python', [py, 'label=mqo-boom', 'label=mqo-ok', `dir=${run}`], {
+      env: { ...process.env, PYTHONPATH: lib, VAST_API_KEY: 'k', PYTHONUTF8: '1' }
+    })
+    const stdout = r.stdout.toString()
+    expect(r.status).toBe(0)
+    expect(rentalCheckComplete(stdout)).toBe(true)
+    const rows = parseRentalCheck(stdout)
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toMatchObject({ label: 'mqo-boom', listed: null, alive: null, error: 'check failed (ConnectionError)' })
+    expect(rows[1]).toMatchObject({ label: 'mqo-ok', listed: [7], alive: [], error: null })
+    expect(rows[2]).toMatchObject({ dir: run, run: 'r1', state: 'active', label: 'mqo-boom-r1', listed: null, alive: null, error: 'check failed (ConnectionError)' })
+    expect(rentalVerdict(rows, true).destroyed).toBe(false)
+    // No confirmation was written for the failed run.
+    expect(existsSync(join(run, '.rulz-rental-confirmed-r1'))).toBe(false)
+  }, 60_000)
+})
+
+// ---- B12: stale object_info at merge start ----
+
+describe('B12: a model file added after the node lists were cached', () => {
+  it('asks the server again once before refusing the merge', async () => {
+    const info = (files: string[]): Record<string, unknown> => ({
+      UNETLoader: { input: { required: { unet_name: [files] } } },
+      ModelSave: {},
+      ModelMergeSimple: {}
+    })
+    const lists = [info(['a.safetensors']), info(['a.safetensors', 'b.safetensors'])]
+    const objectInfo = vi.fn(async () => lists.shift() ?? info(['a.safetensors', 'b.safetensors']))
+    const client = {
+      objectInfo,
+      queuePrompt: vi.fn(async () => ({ promptId: 'p1', number: 1 })),
+      history: vi.fn(async () => null),
+      queue: vi.fn(async () => ({ running: [], pending: ['p1'] })),
+      deletePending: vi.fn(async () => undefined),
+      interrupt: vi.fn(async () => undefined),
+      openEvents: vi.fn(() => ({ close: () => undefined }))
+    } as unknown as MergeClient
+    const conn: MergeConnection = { url: 'http://127.0.0.1:8288', reachable: true, own: false, sharedQueueAccepted: true, version: '0.46.0' }
+    const runner = new MergeRunner({
+      client: () => client,
+      wsl: fakeWsl(() => ({})),
+      getConnection: async () => conn,
+      getOwnRecord: () => null,
+      ownSettings: () => DEFAULT_SETTINGS.ownServer,
+      appVersion: '0.0.0',
+      newId: () => 'job-1',
+      pollMs: 3_600_000,
+      findRetryMs: 1
+    })
+    // The first look fills the cache without b.
+    await runner.inspect({ kind: 'diffusion', mode: 'weighted', a: 'a.safetensors', b: 'b.safetensors', c: null, loras: [] })
+    const recipe: MergeRecipe = { ...DEFAULT_RECIPE, a: 'a.safetensors', b: 'b.safetensors', outputName: 'merged' }
+    const job = await runner.start(recipe)
+    expect(job.status).not.toBe('error')
+    expect(objectInfo).toHaveBeenCalledTimes(2)
+    await runner.cancel(job.id).catch(() => undefined)
+  })
+})

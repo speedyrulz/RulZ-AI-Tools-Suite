@@ -1,16 +1,11 @@
 import { AlertTriangle, Copy, KeyRound, Loader2, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { QUANT_KEY_NAMES, type QuantKeyName } from '@shared/quant'
+import { KEY_LABEL } from '../../lib/keys'
 import { keysInputDisabled, keysStorageReason } from '../../lib/quantVast'
 import { useKeys } from '../../stores/keys'
 import { copyText } from '../quant/RunCard'
 import { Button, Card, Dialog, Field, Input, StatusChip } from '../ui'
-
-const KEY_LABEL: Record<QuantKeyName, string> = {
-  VAST_API_KEY: 'Vast.ai API key',
-  HF_TOKEN: 'Hugging Face token',
-  CIVITAI_TOKEN: 'Civitai token'
-}
 
 function KeyRow({ name }: { name: QuantKeyName }) {
   const status = useKeys((s) => s.status)
@@ -19,6 +14,7 @@ function KeyRow({ name }: { name: QuantKeyName }) {
   const save = useKeys((s) => s.save)
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
   const locked = keysInputDisabled(status, loading)
   const set = status?.set[name] ?? false
   const onSave = (): void => {
@@ -58,14 +54,33 @@ function KeyRow({ name }: { name: QuantKeyName }) {
           size="sm"
           variant="ghost"
           disabled={locked || busy || !set}
-          onClick={() => {
-            setValue('')
-            void save(name, '')
-          }}
+          onClick={() => setConfirmClear(true)}
         >
           Clear
         </Button>
       </div>
+      <Dialog
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title={`Delete the stored ${KEY_LABEL[name]}?`}
+        footer={
+          <>
+            <Button onClick={() => setConfirmClear(false)}>Keep it</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmClear(false)
+                setValue('')
+                void save(name, '')
+              }}
+            >
+              Delete it
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-muted">Delete the stored {KEY_LABEL[name]}? You will need to enter it again.</p>
+      </Dialog>
     </Field>
   )
 }

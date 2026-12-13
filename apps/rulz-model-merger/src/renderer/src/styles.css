@@ -3,6 +3,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  --shadow-accent-glow: 0 6px 20px -8px rgba(237, 0, 13, 0.8);
   --bg: #ffffff;
   --panel: #f5f5f7;
   --panel-2: #ebebef;

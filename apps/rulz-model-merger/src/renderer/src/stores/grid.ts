@@ -13,8 +13,14 @@ import {
   formFromRequest,
   formatValues,
   generateValues,
+  generatedValuesText,
+  IMAGE_FETCH_LIMIT,
+  Limiter,
+  changedImageKeys,
+  dropGridFailures,
   imageKey,
   mergeGridList,
+  missingImages,
   modelFileValues,
   moveModel,
   parseValues,
@@ -28,7 +34,8 @@ import {
   removeSeed,
   resolveAxisOption,
   setSeedAt,
-  upsertGrid
+  upsertGrid,
+  valuesAreGenerated
 } from '../lib/grid'
 import { mergePageWillChange } from '../lib/history'
 import { useMerge } from './merge'
@@ -58,12 +65,16 @@ interface GridStore {
   selectedId: string | null
   /** data: URLs of cell images, by "<gridId>/<file>". */
   images: Record<string, string>
+  /** Images that could not be fetched, by the same keys. They are not asked for again until Retry images or until the cell changes. */
+  failedImages: Record<string, true>
   starting: boolean
   chooseTemplate: () => Promise<void>
   reloadRemembered: () => Promise<void>
   setAxisKey: (key: string) => void
-  /** Sets the range and refills the value list from it. */
+  /** Sets the range and refills the value list from it, unless the user typed their own values (those are kept). */
   setRange: (patch: Partial<{ from: number; to: number; steps: number }>) => void
+  /** Replaces the value list with the one the range makes (also replaces values the user typed). */
+  fillFromRange: () => void
   setValuesText: (text: string) => void
   /** Chooses the files of a Model file sweep (at most GRID_MAX_VALUES, no duplicates) and switches the setting to
    *  "Model file". */
@@ -93,14 +104,18 @@ interface GridStore {
   ensureImage: (gridId: string, file: string) => Promise<void>
   /** Fetches the image now (even if another fetch is running); resolves true when it is cached afterwards. */
   fetchImageNow: (gridId: string, file: string) => Promise<boolean>
+  /** Forgets the failed images of a grid and fetches the missing ones again. */
+  retryImages: (gridId: string) => void
   start: () => Promise<void>
-  cancel: (id: string) => Promise<void>
+  /** Resolves true when the main process answered (the sweep is cancelling), false when it refused. */
+  cancel: (id: string) => Promise<boolean>
   remove: (id: string) => Promise<void>
   init: () => () => void
 }
 
-/** Images being fetched now, so a cell does not ask twice. */
+/** Images being fetched now or waiting for a turn, so a cell does not ask twice. */
 const fetching = new Set<string>()
+const fetchLimiter = new Limiter(IMAGE_FETCH_LIMIT)
 let templateSeq = 0
 
 /** Grids whose images are kept besides the selected one; the rest are dropped (each image is a full PNG as base64). */
@@ -148,6 +163,7 @@ export const useGrid = create<GridStore>((set, get) => ({
   grids: [],
   selectedId: null,
   images: {},
+  failedImages: {},
   starting: false,
 
   chooseTemplate: async () => {
@@ -190,14 +206,23 @@ export const useGrid = create<GridStore>((set, get) => ({
       set({ axisKey: opt.key, valuesText: formatValues(modelFileValues(get().models)) })
       return
     }
-    set({ axisKey: opt.key, from: d.from, to: d.to, valuesText: formatValues(generateValues(d.from, d.to, steps)) })
+    // Values the user typed stay; the range boxes show the new setting's defaults.
+    const keep = !valuesAreGenerated(get())
+    set({ axisKey: opt.key, from: d.from, to: d.to, ...(keep ? {} : { valuesText: formatValues(generateValues(d.from, d.to, steps)) }) })
   },
 
   setRange: (patch) => {
     const from = patch.from ?? get().from
     const to = patch.to ?? get().to
     const steps = clampSteps(patch.steps ?? get().steps)
-    set({ from, to, steps, valuesText: formatValues(generateValues(from, to, steps)) })
+    // The list is rewritten only while it is still the one the app wrote; the user's own values are kept.
+    const keep = !valuesAreGenerated(get())
+    set({ from, to, steps, ...(keep ? {} : { valuesText: generatedValuesText({ axisKey: get().axisKey, models: get().models, from, to, steps }) }) })
+  },
+
+  fillFromRange: () => {
+    const { from, to, steps } = get()
+    set({ valuesText: formatValues(generateValues(from, to, steps)) })
   },
 
   setValuesText: (valuesText) => {
@@ -302,7 +327,7 @@ export const useGrid = create<GridStore>((set, get) => ({
     if (!list) return
     // The list is the full state; events that arrived meanwhile replace single grids.
     const grids = mergeGridList(get().grids, list)
-    set({ grids, images: pruneImages(get().images, grids) })
+    set({ grids, images: pruneImages(get().images, grids), failedImages: pruneFailures(get().failedImages, grids) })
   },
 
   ensureImage: async (gridId, file) => {
@@ -311,15 +336,20 @@ export const useGrid = create<GridStore>((set, get) => ({
       touchGrid(gridId)
       return
     }
-    if (fetching.has(key)) return
+    if (fetching.has(key) || key in get().failedImages) return
     fetching.add(key)
+    await fetchLimiter.acquire()
     try {
+      // The grid may have been deleted, or the image cached, while this one waited for its turn.
+      if (!get().grids.some((g) => g.id === gridId) || key in get().images) return
       const url = await invoke('grid:image', gridId, file)
       if (get().grids.some((g) => g.id === gridId)) set({ images: addImage(get().images, get().selectedId, gridId, key, url) })
     } catch {
-      // The cell shows its image as unavailable; opening the grid again retries.
+      // The cell shows its image as unavailable; it is not asked for again until Retry images (or the cell changes).
+      if (get().grids.some((g) => g.id === gridId)) set({ failedImages: { ...get().failedImages, [key]: true } })
     } finally {
       fetching.delete(key)
+      fetchLimiter.release()
     }
   },
 
@@ -329,13 +359,24 @@ export const useGrid = create<GridStore>((set, get) => ({
       touchGrid(gridId)
       return true
     }
+    if (!get().grids.some((g) => g.id === gridId)) return false
     try {
       const url = await invoke('grid:image', gridId, file)
-      set({ images: addImage(get().images, get().selectedId, gridId, key, url) })
+      // The grid may have been deleted while the image came in: it does not go back into the cache.
+      if (!get().grids.some((g) => g.id === gridId)) return false
+      const failed = { ...get().failedImages }
+      delete failed[key]
+      set({ images: addImage(get().images, get().selectedId, gridId, key, url), failedImages: failed })
       return true
     } catch {
       return false
     }
+  },
+
+  retryImages: (gridId) => {
+    set({ failedImages: dropGridFailures(get().failedImages, gridId) })
+    const job = get().grids.find((g) => g.id === gridId)
+    if (job) for (const f of missingImages(job, get().images)) void get().ensureImage(gridId, f)
   },
 
   start: async () => {
@@ -369,6 +410,7 @@ export const useGrid = create<GridStore>((set, get) => ({
   cancel: async (id) => {
     const job = await call('grid:cancel', id)
     if (job) set({ grids: upsertGrid(get().grids, job) })
+    return !!job
   },
 
   remove: async (id) => {
@@ -379,14 +421,35 @@ export const useGrid = create<GridStore>((set, get) => ({
       return
     }
     const grids = removeGrid(get().grids, id)
-    set({ grids, images: dropGridImages(get().images, id), selectedId: get().selectedId === id ? null : get().selectedId })
+    set({
+      grids,
+      images: dropGridImages(get().images, id),
+      failedImages: dropGridFailures(get().failedImages, id),
+      selectedId: get().selectedId === id ? null : get().selectedId
+    })
   },
 
   init: () => {
-    const off = window.rulz.on('grid:job', (job) => set({ grids: upsertGrid(get().grids, job) }))
+    const off = window.rulz.on('grid:job', (job) => {
+      const prev = get().grids.find((g) => g.id === job.id)
+      const changed = changedImageKeys(prev, job)
+      const failed = get().failedImages
+      // A cell that changed may have an image now: its failed mark no longer applies.
+      const cleared = changed.some((k) => k in failed)
+      set({
+        grids: upsertGrid(get().grids, job),
+        ...(cleared ? { failedImages: Object.fromEntries(Object.keys(failed).filter((k) => !changed.includes(k)).map((k) => [k, true as const])) } : {})
+      })
+    })
     return off
   }
 }))
+
+/** The failed marks of grids that still exist. */
+function pruneFailures(failed: Record<string, true>, grids: GridJob[]): Record<string, true> {
+  const ids = new Set(grids.map((g) => g.id))
+  return Object.fromEntries(Object.keys(failed).filter((k) => ids.has(k.slice(0, k.indexOf('/')))).map((k) => [k, true as const]))
+}
 
 function applyTemplate(info: GridTemplateInfo): void {
   const st = useGrid.getState()

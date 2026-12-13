@@ -2,7 +2,10 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { LoraMergeCheck, LoraMergeDtype, LoraMergeJob, LoraMergeMode, LoraMergeRecipe } from '@shared/loraMerge'
 import { call, errText, invoke } from '../lib/api'
+import { fileSavedInModels } from '../lib/capabilities'
+import { carryRowKeys } from '../lib/rowKeys'
 import { loraRowsFromRecipe } from '../lib/history'
+import { refreshModelLists } from './app'
 import { buildInspectRequest, buildRecipe, emptyRows, namedList, suggestLoraOutputName, upsertLoraJob, type LoraRow } from '../lib/loraMerge'
 
 interface LoraMergeStore {
@@ -29,7 +32,8 @@ interface LoraMergeStore {
   runCheck: () => void
   loadList: () => Promise<void>
   start: () => Promise<void>
-  cancel: (id: string) => Promise<void>
+  /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
+  cancel: (id: string) => Promise<boolean>
   init: () => () => void
 }
 
@@ -57,6 +61,7 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
     const before = get().rows
     const rows = fn(before)
     if (rows === before) return
+    carryRowKeys(before, rows)
     const namesChanged = namedList(before).join('\n') !== namedList(rows).join('\n')
     const patch: Partial<LoraMergeStore> = { rows }
     if (!get().nameTouched && namesChanged) patch.outputName = suggestLoraOutputName(rows)
@@ -143,10 +148,19 @@ export const useLoraMerge = create<LoraMergeStore>((set, get) => ({
   cancel: async (id) => {
     const job = await call('loraMerge:cancel', id)
     if (job) set({ jobs: upsertLoraJob(get().jobs, job) })
+    return !!job
   },
 
   init: () => {
-    const off = window.rulz.on('loraMerge:job', (job) => set({ jobs: upsertLoraJob(get().jobs, job) }))
+    const off = window.rulz.on('loraMerge:job', (job) => {
+      const prev = get().jobs.find((j) => j.id === job.id)
+      set({ jobs: upsertLoraJob(get().jobs, job) })
+      // The merged LoRA is in the models folder: the Merge page's LoRA pickers and this page's list should show it.
+      if (fileSavedInModels(prev, job)) {
+        refreshModelLists()
+        void get().loadList()
+      }
+    })
     void (async () => {
       const jobs = await call('loraMerge:jobs')
       if (!jobs) return

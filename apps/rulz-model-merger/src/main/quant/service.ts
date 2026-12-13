@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import type { GridTemplateInfo } from '@shared/grid'
 import type { GpuInfo, OwnServerSettings } from '@shared/types'
 import { DEFAULT_MEASURE } from '@shared/quant'
@@ -66,6 +67,7 @@ import {
   parseVastCheck,
   parseVastLine,
   parseVastOffer,
+  rentalCheckComplete,
   rentalEnv,
   maskJsonText,
   rentalVerdict,
@@ -303,6 +305,18 @@ type AnyJob = QuantJob | QuantMeasureJob | QuantVerifyJob
 
 const ID_RULE = /^[A-Za-z0-9-]{1,64}$/
 const SIDECAR_MAX_BYTES = 16 * 1024 * 1024
+
+/** Writes a Windows text file through a unique temp sibling and a rename, so the target is never left half written. */
+async function writeTextAtomic(path: string, text: string): Promise<void> {
+  const tmp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`
+  try {
+    await writeFile(tmp, text, 'utf8')
+    await rename(tmp, path)
+  } catch (e) {
+    await rm(tmp, { force: true }).catch(() => undefined)
+    throw e
+  }
+}
 const LPIPS_INSTALL_MS = 15 * 60 * 1000
 const LPIPS_JOB_ID = 'lpips-install'
 
@@ -315,6 +329,8 @@ interface Proc {
 
 /** What a measurement needs after its start checks. */
 interface MeasurePrep {
+  /** The settings snapshot the checks ran with; the start uses the same one. */
+  settings: OwnServerSettings
   modelsAbs: string
   modelPath: string
   modelNode: string
@@ -330,6 +346,8 @@ interface MeasurePrep {
 
 /** What a verification needs after its start checks. */
 interface VerifyPrep {
+  /** The settings snapshot the checks ran with; the start uses the same one. */
+  settings: OwnServerSettings
   modelsAbs: string
   /** Absolute path of the quantized file. */
   targetPath: string
@@ -454,24 +472,28 @@ export class QuantService extends EventEmitter {
     return parseManifest(text)
   }
 
-  private installing: Promise<{ dir: string; manifest: EngineManifest }> | null = null
+  /** One in-flight install per distro. */
+  private installing = new Map<string, Promise<{ dir: string; manifest: EngineManifest }>>()
 
-  /** Installs the bundled engine in WSL when it is missing or differs; returns the absolute install folder. Calls that
-   *  overlap (the page probes and inspects at once) share one install, so two copies never replace each other. */
-  private ensureInstalled(): Promise<{ dir: string; manifest: EngineManifest }> {
-    if (!this.installing) {
-      this.installing = this.installOnce().finally(() => {
-        this.installing = null
+  /** Installs the bundled engine in WSL when it is missing or differs; returns the absolute install folder. Calls for
+   *  the same distro that overlap (the page probes and inspects at once) share one install, so two copies never replace
+   *  each other; another distro gets its own. */
+  private ensureInstalled(distro: string): Promise<{ dir: string; manifest: EngineManifest }> {
+    let p = this.installing.get(distro)
+    if (!p) {
+      const mine: Promise<{ dir: string; manifest: EngineManifest }> = this.installOnce(distro).finally(() => {
+        if (this.installing.get(distro) === mine) this.installing.delete(distro)
       })
+      p = mine
+      this.installing.set(distro, p)
     }
-    return this.installing
+    return p
   }
 
-  private async installOnce(): Promise<{ dir: string; manifest: EngineManifest }> {
+  private async installOnce(distro: string): Promise<{ dir: string; manifest: EngineManifest }> {
     const manifest = this.manifest()
-    const s = this.d.settings()
     const src = toWslPath(join(this.d.engineDir(), 'mqo'))
-    const r = await this.d.wsl.run(s.distro, buildInstallScript(manifest, src), { timeoutMs: 180000 })
+    const r = await this.d.wsl.run(distro, buildInstallScript(manifest, src), { timeoutMs: 180000 })
     const parsed = parseInstall(r.stdout)
     if ('error' in parsed) throw new Error(parsed.error)
     if (r.code !== 0) throw new Error(`The engine install failed: ${r.stderr.trim() || 'WSL did not answer'}`)
@@ -484,7 +506,7 @@ export class QuantService extends EventEmitter {
     let installed = false
     let installError: string | null = null
     try {
-      const r = await this.ensureInstalled()
+      const r = await this.ensureInstalled(s.distro)
       manifest = r.manifest
       installed = true
     } catch (e) {
@@ -531,7 +553,7 @@ export class QuantService extends EventEmitter {
     }
     let installDir: string
     try {
-      installDir = (await this.ensureInstalled()).dir
+      installDir = (await this.ensureInstalled(s.distro)).dir
     } catch (e) {
       return { info: analyzeSource(rel, stat.sizeBytes, null, `The engine could not be installed in WSL: ${(e as Error).message}`, stat.freeBytes), insp: null, modelsAbs, file }
     }
@@ -919,7 +941,7 @@ export class QuantService extends EventEmitter {
     const prep: MeasurePrep | null =
       blocked || !modelsAbs || !modelPath || !workflow || !modelNode
         ? null
-        : { modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun }
+        : { settings: s, modelsAbs, modelPath, modelNode, workflow, extraFiles: resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun }
     return { check: { issues, extraFiles, workflowWarnings, runs }, prep }
   }
 
@@ -1016,7 +1038,7 @@ export class QuantService extends EventEmitter {
       let flight = this.sourceInflight.get(flightKey)
       if (!flight) {
         flight = (async () => {
-          const { dir: installDir } = await this.ensureInstalled()
+          const { dir: installDir } = await this.ensureInstalled(s.distro)
           const env: WslOptions = tokens ? rentalEnv({ HF_TOKEN: hf, CIVITAI_TOKEN: civitai }) : {}
           const r = await this.d.wsl.run(s.distro, buildSourceCheckScript(s, { installDir, sources: todo, tokens }), { ...env, timeoutMs: 45000 })
           if (r.code !== 0) throw new Error(`mqo check-sources stopped with exit code ${r.code ?? 'unknown (it did not answer in time)'}.`)
@@ -1144,7 +1166,7 @@ export class QuantService extends EventEmitter {
         const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
         const comfyRoot = parseComfyRoot(rc.stdout)
         if (!comfyRoot) throw new Error('The ComfyUI folder was not found in WSL.')
-        const { dir: installDir } = await this.ensureInstalled()
+        const { dir: installDir } = await this.ensureInstalled(s.distro)
         scratchDir = await this.makeRunDir(s, `packs-${this.newJobId()}`.slice(0, 64))
         const wfWslPath = `${scratchDir}/workflow.json`
         await this.writeText(s.distro, wfWslPath, `${JSON.stringify(workflow, null, 2)}\n`)
@@ -1230,6 +1252,7 @@ export class QuantService extends EventEmitter {
       blocked || !workflow || !modelNode || (!remoteModel && !modelPath)
         ? null
         : {
+            settings: s,
             modelsAbs: modelsAbs ?? '',
             modelPath: modelPath ?? '',
             modelNode,
@@ -1270,7 +1293,7 @@ export class QuantService extends EventEmitter {
     const keys = this.rentalKeys()
     const mask = makeMasker(Object.values(keys))
     const s = structuredClone(this.d.settings())
-    const { dir: installDir } = await this.ensureInstalled()
+    const { dir: installDir } = await this.ensureInstalled(s.distro)
     const runDir = await this.makeRunDir(s, `dry-${this.newJobId()}`.slice(0, 64))
     const lists = this.machineLists()
     const jobJson = buildJobJson(
@@ -1361,9 +1384,13 @@ export class QuantService extends EventEmitter {
       extras = []
     }
     const mask = makeMasker([key, ...extras])
-    const { dir } = await this.ensureInstalled()
+    const { dir } = await this.ensureInstalled(s.distro)
     const r = await this.d.wsl.run(s.distro, buildRentalCheckScript(s, dir, q), { ...rentalEnv({ VAST_API_KEY: key }), timeoutMs: 300000 })
     // Mask text fields after parsing. Masking the whole line first would drop a row that merely quoted a key.
+    // A check that ended early (a cut-off ssh, a killed script) shows only some rows: that is not an answer.
+    if (!rentalCheckComplete(r.stdout)) {
+      throw new Error(mask(`vast.ai could not be asked fully (${r.stderr.trim().split(/\r?\n/).pop() || `exit code ${r.code}`}).`))
+    }
     const rows = parseRentalCheck(r.stdout).map((row) => maskRentalFields(row, mask))
     if (!rows.length && r.code !== 0) throw new Error(mask(`vast.ai could not be asked: ${r.stderr.trim().split(/\r?\n/).slice(-3).join(' ') || 'WSL did not answer'}`))
     return rows
@@ -1535,6 +1562,7 @@ export class QuantService extends EventEmitter {
       const unconfirmed = check.issues.filter((i) => i.level === 'confirm' && !confirmed.includes(i.code))
       if (unconfirmed.length) throw new Error(`Confirm first: ${unconfirmed.map((i) => i.message).join(' ')}`)
       if (!prep) throw new Error('The measurement cannot start.')
+      const s = structuredClone(prep.settings)
       const vast = req.target === 'vast'
       let keys: Record<QuantKeyName, string | null> | null = null
       if (vast) {
@@ -1545,7 +1573,6 @@ export class QuantService extends EventEmitter {
         }
         keys = this.rentalKeys()
       }
-      const s = structuredClone(this.d.settings())
       const id = this.newJobId()
       const runDir = await this.makeRunDir(s, id)
       const lists: MachineLists = vast ? this.machineLists() : { ignored: [], favorites: [], error: null }
@@ -1646,10 +1673,21 @@ export class QuantService extends EventEmitter {
   /** A WSL file as text: through the UNC path, else `cat` in WSL. */
   private async readWslText(s: OwnServerSettings, path: string): Promise<string> {
     const unc = this.unc(s.distro, path)
+    let tooLarge = false
     try {
+      // Look at the size first: the whole file is never read into memory when it is over the cap.
+      if (!this.d.readText && (await stat(unc)).size > SIDECAR_MAX_BYTES) {
+        tooLarge = true
+        throw new Error('too large')
+      }
       const text = this.d.readText ? await this.d.readText(unc) : await readFile(unc, 'utf8')
+      if (text.length > SIDECAR_MAX_BYTES) {
+        tooLarge = true
+        throw new Error('too large')
+      }
       return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
     } catch {
+      if (tooLarge) throw new Error(`${path} is too large.`)
       const r = await this.d.wsl.run(s.distro, `cat -- ${shellQuote(path)}\n`, { timeoutMs: 60000 })
       if (r.code !== 0) throw new Error(`${path} could not be read: ${r.stderr.trim() || `exit code ${r.code}`}`)
       if (r.stdout.length > SIDECAR_MAX_BYTES) throw new Error(`${path} is too large.`)
@@ -1769,7 +1807,7 @@ export class QuantService extends EventEmitter {
     const prep: VerifyPrep | null =
       blocked || !modelsAbs || !targetPath || !sourceAbs || !facts || !wf.workflow || !wf.modelNode
         ? null
-        : { modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun, lpips: !!env.lpips }
+        : { settings: s, modelsAbs, targetPath, sourcePath: sourceAbs, facts, modelNode: wf.modelNode, workflow: wf.workflow, extraFiles: wf.resolved, inputFiles: wf.inputFiles, systemdRun: env.systemdRun, lpips: !!env.lpips }
     return done(prep)
   }
 
@@ -1789,7 +1827,7 @@ export class QuantService extends EventEmitter {
       const unconfirmed = check.issues.filter((i) => i.level === 'confirm' && !confirmed.includes(i.code))
       if (unconfirmed.length) throw new Error(`Confirm first: ${unconfirmed.map((i) => i.message).join(' ')}`)
       if (!prep) throw new Error('The verification cannot start.')
-      const s = structuredClone(this.d.settings())
+      const s = structuredClone(prep.settings)
       const id = this.newJobId()
       const runDir = await this.makeRunDir(s, id)
       const rc = await this.d.wsl.run(s.distro, buildResolveComfyScript(s), { timeoutMs: 15000 })
@@ -2122,7 +2160,7 @@ export class QuantService extends EventEmitter {
     const recipe = opt.makeRecipe(report, meta.reportSha256, mix.settings, opt.computeAssignments(report, mix.settings), stem)
     const target = this.d.pickSave ? await this.d.pickSave(`${stem}.recipe.json`) : null
     if (!target) return null
-    await (this.d.writeLocal ?? ((p, t) => writeFile(p, t, 'utf8')))(target, `${JSON.stringify(recipe, null, 2)}\n`)
+    await (this.d.writeLocal ?? writeTextAtomic)(target, `${JSON.stringify(recipe, null, 2)}\n`)
     return target
   }
 
@@ -2310,11 +2348,16 @@ export class QuantService extends EventEmitter {
       let stdout = ''
       let stderr = ''
       let done = false
+      // One decoder per stream: a multi-byte character split across two chunks stays whole.
+      const outDec = new StringDecoder('utf8')
+      const errDec = new StringDecoder('utf8')
       const finish = (code: number | null): void => {
         if (done) return
         done = true
         proc.exited = true
         if (proc.killTimer) clearTimeout(proc.killTimer)
+        for (const l of outS.push(outDec.end())) handle(l.replace(/\0/g, ''), 'out')
+        for (const l of errS.push(errDec.end())) handle(l.replace(/\0/g, ''), 'err')
         for (const l of outS.flush()) handle(l, 'out')
         for (const l of errS.flush()) handle(l, 'err')
         if (a.proc === proc) a.proc = null
@@ -2356,10 +2399,10 @@ export class QuantService extends EventEmitter {
         return
       }
       child.stdout?.on('data', (c: Buffer | string) => {
-        for (const l of outS.push(c.toString())) handle(l.replace(/\0/g, ''), 'out')
+        for (const l of outS.push(typeof c === 'string' ? c : outDec.write(c))) handle(l.replace(/\0/g, ''), 'out')
       })
       child.stderr?.on('data', (c: Buffer | string) => {
-        for (const l of errS.push(c.toString())) handle(l.replace(/\0/g, ''), 'err')
+        for (const l of errS.push(typeof c === 'string' ? c : errDec.write(c))) handle(l.replace(/\0/g, ''), 'err')
       })
       child.on('error', (e) => {
         stderr += `${a.mask(e.message)}\n`
@@ -2379,7 +2422,7 @@ export class QuantService extends EventEmitter {
     let failedInMove = false
     try {
       // install
-      const { dir: installDir, manifest } = await this.ensureInstalled()
+      const { dir: installDir, manifest } = await this.ensureInstalled(s.distro)
       ensureNotCancelled()
 
       // hash
@@ -2466,6 +2509,7 @@ export class QuantService extends EventEmitter {
       } else {
         job.status = 'error'
         job.error = (e as Error).message
+        // A move that ran out of time (MoveUnfinishedError) leaves the built file in place: it is kept like any failed move.
         if (failedInMove) job.error += ` The built file was kept in ${job.runDir}.`
       }
     }
@@ -2512,7 +2556,7 @@ export class QuantService extends EventEmitter {
       if (a.cancelled) throw new Cancelled()
     }
     try {
-      const { dir: installDir } = await this.ensureInstalled()
+      const { dir: installDir } = await this.ensureInstalled(s.distro)
       m.installDir = installDir
       ensureNotCancelled()
 
@@ -2749,7 +2793,7 @@ export class QuantService extends EventEmitter {
     let status: QuantMeasureJob['status'] = 'error'
     let error: string | null = null
     try {
-      const { dir: installDir } = await this.ensureInstalled()
+      const { dir: installDir } = await this.ensureInstalled(s.distro)
       mm.installDir = installDir
       if (a.cancelled) throw new Cancelled()
       this.advanceVast(a, 'rent')
@@ -2859,7 +2903,7 @@ export class QuantService extends EventEmitter {
     let rebuilt = false
     let refChecked = false
     try {
-      const { dir: installDir } = await this.ensureInstalled()
+      const { dir: installDir } = await this.ensureInstalled(s.distro)
       v.installDir = installDir
       ensureNotCancelled()
 

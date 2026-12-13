@@ -6,7 +6,11 @@ type Handler<K extends InvokeChannel> = (
 ) => ReturnType<IpcInvoke[K]> | Promise<ReturnType<IpcInvoke[K]>>
 
 export function handle<K extends InvokeChannel>(channel: K, fn: Handler<K>): void {
-  ipcMain.handle(channel, (_event, ...args) => fn(...(args as Parameters<IpcInvoke[K]>)))
+  ipcMain.handle(channel, (event, ...args) => {
+    // Only the top frame of one of our windows may call: a sub frame (an iframe) is refused.
+    if (!event.senderFrame || event.senderFrame.parent !== null) throw new Error('This request did not come from the app window.')
+    return fn(...(args as Parameters<IpcInvoke[K]>))
+  })
 }
 
 export function broadcast<K extends EventChannel>(channel: K, payload: IpcEvents[K]): void {

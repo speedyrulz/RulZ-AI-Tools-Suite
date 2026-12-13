@@ -4,7 +4,7 @@ import { useLoraMerge } from '../../stores/loraMerge'
 import { Card, DebouncedInput, Field, Segmented } from '../ui'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 export function ResultCard() {
   const mode = useLoraMerge((s) => s.mode)

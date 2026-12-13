@@ -156,10 +156,10 @@ export class MergeRunner extends EventEmitter {
     this.infoGen++
   }
 
-  private async objectInfo(url: string, client: MergeClient): Promise<Record<string, unknown>> {
+  private async objectInfo(url: string, client: MergeClient, fresh = false): Promise<Record<string, unknown>> {
     const ttl = this.d.objectInfoTtlMs ?? 60_000
     const hit = this.infoCache.get(url)
-    if (hit && this.now() - hit.at < ttl) return hit.data
+    if (!fresh && hit && this.now() - hit.at < ttl) return hit.data
     const gen = this.infoGen
     const data = await client.objectInfo()
     if (gen === this.infoGen) this.infoCache.set(url, { at: this.now(), data })
@@ -252,11 +252,27 @@ export class MergeRunner extends EventEmitter {
     }
     const url = conn.url
     const client = this.d.client(url)
-    const objectInfo = await this.objectInfo(url, client)
-    const caps: ServerCapabilities = parseCapabilities(objectInfo)
-    const blockInputs =
-      recipe.mode === 'blocks' && recipe.blockNode ? (blockNodeOptions(objectInfo, null).find((o) => o.node === recipe.blockNode)?.inputs ?? null) : null
-    const problems = validateRecipe(recipe, caps, blockInputs)
+    const validate = (info: Record<string, unknown>): { caps: ServerCapabilities; blockInputs: string[] | null; problems: string[] } => {
+      const caps = parseCapabilities(info)
+      const blockInputs =
+        recipe.mode === 'blocks' && recipe.blockNode ? (blockNodeOptions(info, null).find((o) => o.node === recipe.blockNode)?.inputs ?? null) : null
+      return { caps, blockInputs, problems: validateRecipe(recipe, caps, blockInputs) }
+    }
+    // A model file named in the recipe but not in the server's lists.
+    const missingFile = (caps: ServerCapabilities): boolean => {
+      const list = recipe.kind === 'checkpoint' ? caps.checkpoints : caps.diffusionModels
+      const models = [recipe.a, recipe.mode === 'bake' ? null : recipe.b, recipe.mode === 'addDifference' ? recipe.c : null]
+      if (models.some((n) => !!n && !list.includes(n))) return true
+      return caps.loras.length > 0 && (recipe.loras ?? []).some((l) => !!l.name && !caps.loras.includes(l.name))
+    }
+    let objectInfo = await this.objectInfo(url, client)
+    let checked = validate(objectInfo)
+    if (checked.problems.length && missingFile(checked.caps)) {
+      // The node lists are cached for a minute: a file added to the server just now may not be in them yet. Ask again.
+      objectInfo = await this.objectInfo(url, client, true)
+      checked = validate(objectInfo)
+    }
+    const { blockInputs, problems } = checked
     if (problems.length) throw new Error(problems.join(' '))
     // ComfyUI rejects a block node with a missing FLOAT input: fill the ones the recipe left out with its ratio.
     if (recipe.mode === 'blocks' && blockInputs) recipe = completeBlocks(recipe, blockInputs)

@@ -99,6 +99,17 @@ export function formatValues(values: number[]): string {
   return values.map((v) => String(round4(v))).join(', ')
 }
 
+/** What the app writes into the value list for the current setting: the files' positions for a Model file sweep, the range otherwise. */
+export function generatedValuesText(s: { axisKey: string; models: string[]; from: number; to: number; steps: number }): string {
+  return formatValues(s.axisKey === 'modelFile' ? modelFileValues(s.models) : generateValues(s.from, s.to, s.steps))
+}
+
+/** True while the value list is still the one the app wrote (so changing the range or the setting may rewrite it);
+ *  false once the user typed their own values. */
+export function valuesAreGenerated(s: { axisKey: string; models: string[]; from: number; to: number; steps: number; valuesText: string }): boolean {
+  return s.valuesText === generatedValuesText(s)
+}
+
 /** Parses "0, 0.25 0.5; 1" into numbers (rounded to 4 decimals). error is set when a part is not a number. */
 export function parseValues(text: string): { values: number[]; error: string | null } {
   const parts = text.split(/[,;\s]+/).filter(Boolean)
@@ -534,6 +545,56 @@ export function dropGridImages(images: Record<string, string>, gridId: string): 
   const next: Record<string, string> = {}
   for (const [k, v] of Object.entries(images)) if (!k.startsWith(`${gridId}/`)) next[k] = v
   return next
+}
+
+/** At most this many cell images are fetched at once. */
+export const IMAGE_FETCH_LIMIT = 4
+
+/** Lets `max` tasks run at once; the others wait their turn in the order they asked. */
+export class Limiter {
+  private active = 0
+  private waiting: Array<() => void> = []
+  constructor(private readonly max: number) {}
+  /** Resolves when a slot is free; the caller must call release() when done. */
+  acquire(): Promise<void> {
+    if (this.active < this.max) {
+      this.active++
+      return Promise.resolve()
+    }
+    return new Promise((resolve) => this.waiting.push(resolve))
+  }
+  release(): void {
+    const next = this.waiting.shift()
+    // The slot passes straight to the next task.
+    if (next) next()
+    else this.active = Math.max(0, this.active - 1)
+  }
+}
+
+/** Image keys whose cell changed between two versions of a grid (another state or another file): a failed fetch of
+ *  those may work now. */
+export function changedImageKeys(prev: GridJob | undefined, next: GridJob): string[] {
+  if (!prev) return []
+  const keys: string[] = []
+  for (const c of next.cells) {
+    const old = cellAt(prev, c.col, c.row)
+    if (!old || (old.status === c.status && old.file === c.file)) continue
+    if (old.file) keys.push(imageKey(prev.id, old.file))
+    if (c.file) keys.push(imageKey(next.id, c.file))
+  }
+  return keys
+}
+
+/** The failed-image marks without the ones of a grid. */
+export function dropGridFailures(failed: Record<string, true>, gridId: string): Record<string, true> {
+  const next: Record<string, true> = {}
+  for (const k of Object.keys(failed)) if (!k.startsWith(`${gridId}/`)) next[k] = true
+  return next
+}
+
+/** True when some cell image of the grid is marked as failed. */
+export function hasFailedImages(failed: Record<string, true>, gridId: string): boolean {
+  return Object.keys(failed).some((k) => k.startsWith(`${gridId}/`))
 }
 
 /** Files of a grid that are done and not yet cached. */

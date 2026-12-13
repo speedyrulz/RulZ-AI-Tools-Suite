@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, FileJson, Info, Loader2, Plus, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, FileJson, Info, Loader2, Plus, RefreshCw, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { GridTemplateInfo } from '@shared/grid'
 import { MEASURE_MAX_PROMPTS, type QuantDevice, type QuantMeasureIssue } from '@shared/quant'
@@ -17,7 +17,10 @@ import {
   measureJobIsActive,
   measureRequestSummary,
   measureStageText,
+  OPTIONAL_NUMBER_HINT,
   numbersError,
+  optionalNumberError,
+  parseOptionalNumber,
   promptsError,
   runsText,
   seedsError
@@ -26,13 +29,13 @@ import { useQuant } from '../../stores/quant'
 import { useMeasure } from '../../stores/quantMeasure'
 import { useMix } from '../../stores/quantMix'
 import { VAST_CANCEL_TEXT } from '../../lib/quantVast'
-import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
+import { Badge, Button, CancelButton, Card, Checkbox, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
 import { DevicePicker } from '../server/DevicePicker'
 import { QuantLog, useNow } from './RunCard'
 import { VastRunDetails } from './VastCards'
 
 export const PROMPT_AREA =
-  'min-h-16 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none'
+  'min-h-16 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent'
 
 /** The calibration workflow: picked from a file like the Sweep page's, with what was found in it. */
 export function WorkflowCard() {
@@ -110,20 +113,33 @@ export function WorkflowCardView({
 
 /** A number box that may be empty (null = the default). */
 export function OptionalNumber({ label, value, onCommit }: { label: string; value: number | null; onCommit: (v: number | null) => void }) {
+  const [text, setText] = useState(value === null ? '' : String(value))
+  // A new key makes the box show the stored value again.
+  const [resetKey, setResetKey] = useState(0)
+  const bad = optionalNumberError(text) !== null
   return (
-    <DebouncedInput
-      aria-label={label}
-      className="tabular-nums"
-      placeholder="Default"
-      inputMode="decimal"
-      value={value === null ? '' : String(value)}
-      delay={300}
-      onCommit={(t) => {
-        const n = Number(t)
-        if (t.trim() === '') onCommit(null)
-        else if (Number.isFinite(n) && n > 0) onCommit(n)
-      }}
-    />
+    <div className="space-y-1">
+      <DebouncedInput
+        key={resetKey}
+        aria-label={label}
+        aria-invalid={bad}
+        className="tabular-nums"
+        placeholder="Default"
+        inputMode="decimal"
+        value={value === null ? '' : String(value)}
+        delay={300}
+        onDraft={setText}
+        onCommit={(t) => {
+          const n = parseOptionalNumber(t)
+          if (n !== undefined) onCommit(n)
+        }}
+        onBlur={() => {
+          // The text could not be used: the box goes back to what is stored.
+          if (bad) setResetKey((k) => k + 1)
+        }}
+      />
+      {bad && <p className="text-xs text-danger-text">{OPTIONAL_NUMBER_HINT}</p>}
+    </div>
   )
 }
 
@@ -432,10 +448,7 @@ function MeasureCurrent({ now }: { now: number }) {
           </div>
           {active && (
             <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="danger" onClick={() => void cancel(job.id)}>
-                <Square size={12} />
-                Cancel
-              </Button>
+              <CancelButton onCancel={() => cancel(job.id)} />
               {vast && <span className="text-xs text-muted">{VAST_CANCEL_TEXT}</span>}
             </div>
           )}

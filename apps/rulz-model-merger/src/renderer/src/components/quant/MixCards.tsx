@@ -53,7 +53,7 @@ import { ModelSelect } from '../merge/controls'
 import { Badge, Button, Card, Checkbox, DebouncedInput, Dialog, Field, Input, NumberInput, Segmented } from '../ui'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 const RANGE_CLASS = 'h-2 w-full cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 function Confirm({
@@ -117,7 +117,8 @@ export function ReportCard() {
   const settingSource = useMix((s) => s.settingSource)
   const models = useQuant((s) => s.models)
   const [confirm, setConfirm] = useState(false)
-  const { loadReports, selectReport, importReport, deleteReport, setReportSource } = useMix.getState()
+  const switchBlock = useMix((s) => s.switchBlock)
+  const { loadReports, selectReport, importReport, deleteReport, setReportSource, confirmSwitch, cancelSwitch } = useMix.getState()
   return (
     <Card
       title="Report"
@@ -196,6 +197,25 @@ export function ReportCard() {
           </div>
         )}
       </div>
+      <Dialog
+        open={switchBlock !== null}
+        onOpenChange={(o) => {
+          if (!o) cancelSwitch()
+        }}
+        title="Switch report?"
+        footer={
+          <>
+            <Button onClick={cancelSwitch}>Stay on this report</Button>
+            <Button variant="danger" onClick={() => void confirmSwitch()}>
+              Switch anyway
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[13px] break-words text-muted">
+          Your mix changes could not be saved: {switchBlock?.error}. Switch anyway? The changes will be lost.
+        </p>
+      </Dialog>
       <Confirm
         open={confirm}
         title="Delete this report?"
