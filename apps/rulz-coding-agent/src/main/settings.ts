@@ -78,6 +78,10 @@ export class SettingsStore {
 
   async update(patch: Partial<AppSettings>): Promise<AppSettings> {
     if (this.unread) await this.init()
+    if (this.unread) {
+      // Still unreadable: saving now would write the defaults over the file (API key, phone code ...).
+      throw new Error('Your settings file could not be read, so nothing was saved. Close other programs that may hold it and try again.')
+    }
     this.settings = parseSettings({ ...this.settings, ...patch })
     await writeJsonAtomic(this.path, this.settings)
     return this.settings

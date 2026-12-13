@@ -168,7 +168,7 @@ const StepRow = memo(function StepRow({ step }: { step: Step }) {
 
   return (
     <div className={cn('rounded-md', open && 'bg-panel-2')}>
-      <button className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover" onClick={() => setOpen(!open)}>
+      <button className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
           <StepIcon status={step.status} />
         </span>

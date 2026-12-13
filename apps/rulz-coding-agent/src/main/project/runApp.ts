@@ -39,8 +39,15 @@ export function findLocalUrl(text: string): string | undefined {
 
 const MAX_OUTPUT = 100_000
 
+/** A start that hasn't spawned yet: `cancelled` is set by stop(). */
+interface StartToken {
+  cancelled: boolean
+  promise: Promise<RunState>
+}
+
 export class AppRunner {
   private child: ChildProcess | null = null
+  private starting: StartToken | null = null
   private state: RunState = { running: false, command: null, source: 'none', output: '' }
 
   constructor(
@@ -59,9 +66,24 @@ export class AppRunner {
   }
 
   /** `byOwner`: the owner typed the saved command (the AI didn't write it). */
-  async start(saved: string | null, byOwner = false): Promise<RunState> {
-    if (this.child) return this.get()
+  start(saved: string | null, byOwner = false): Promise<RunState> {
+    if (this.child) return Promise.resolve(this.get())
+    // A second start while the first is still working out its command joins it instead of spawning another app.
+    // One that Stop cancelled is waited out first: Run, Stop, Run again must still start the app.
+    if (this.starting?.cancelled) return this.starting.promise.catch(() => undefined).then(() => this.start(saved, byOwner))
+    if (this.starting) return this.starting.promise
+    const token: StartToken = { cancelled: false, promise: Promise.resolve(this.get()) }
+    token.promise = this.doStart(saved, byOwner, token).finally(() => {
+      if (this.starting === token) this.starting = null
+    })
+    this.starting = token
+    return token.promise
+  }
+
+  private async doStart(saved: string | null, byOwner: boolean, token: StartToken): Promise<RunState> {
     const detected = saved ? null : await detectRunCommand(this.root)
+    // Stop (project switch, quit) came while the command was being worked out: nothing starts afterwards.
+    if (token.cancelled) return this.get()
     const command = saved ?? detected
     const source = saved ? 'saved' : detected ? 'detected' : 'none'
     if (!command) {
@@ -84,6 +106,7 @@ export class AppRunner {
     if (command.startsWith(OPEN_PREFIX)) {
       const page = command.slice(OPEN_PREFIX.length)
       await this.openFile(join(this.root, page))
+      if (token.cancelled) return this.get()
       this.set({ command, source, running: false, opened: page, output: '', exitCode: undefined, url: undefined, unknown: false })
       return this.get()
     }
@@ -91,21 +114,24 @@ export class AppRunner {
     const child = startShell(command, this.root)
     this.child = child
     childPids.add(child.pid)
-    const decoder = new TextDecoder()
-    const take = (buf: Buffer): void => {
-      const chunk = cleanOutput(decoder.decode(buf, { stream: true }))
-      if (!chunk) return
-      let output = this.state.output + chunk
-      if (output.length > MAX_OUTPUT) output = output.slice(-MAX_OUTPUT)
-      this.state.output = output
-      this.emit({ type: 'output', projectPath: this.root, chunk })
-      if (!this.state.url) {
-        const url = findLocalUrl(chunk)
-        if (url) this.set({ url })
+    // One decoder per stream: a character split across two chunks of one stream must not take bytes from the other.
+    const take = (): ((buf: Buffer) => void) => {
+      const decoder = new TextDecoder()
+      return (buf: Buffer): void => {
+        const chunk = cleanOutput(decoder.decode(buf, { stream: true }))
+        if (!chunk) return
+        let output = this.state.output + chunk
+        if (output.length > MAX_OUTPUT) output = output.slice(-MAX_OUTPUT)
+        this.state.output = output
+        this.emit({ type: 'output', projectPath: this.root, chunk })
+        if (!this.state.url) {
+          const url = findLocalUrl(chunk)
+          if (url) this.set({ url })
+        }
       }
     }
-    child.stdout?.on('data', take)
-    child.stderr?.on('data', take)
+    child.stdout?.on('data', take())
+    child.stderr?.on('data', take())
     child.on('error', (e) => {
       this.state.output += `\n${e.message}`
     })
@@ -118,6 +144,11 @@ export class AppRunner {
   }
 
   async stop(): Promise<RunState> {
+    if (this.starting) {
+      // A start still working out its command: cancel it, and wait until it has given up.
+      this.starting.cancelled = true
+      await this.starting.promise.catch(() => undefined)
+    }
     if (this.child) {
       this.state.stoppedByOwner = true
       await killTree(this.child)

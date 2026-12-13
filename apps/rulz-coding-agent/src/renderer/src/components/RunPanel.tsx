@@ -49,7 +49,7 @@ export function RunPanel() {
                 variant="primary"
                 disabled={!command.trim()}
                 onClick={async () => {
-                  await setRunCommand(command)
+                  if (!(await setRunCommand(command))) return
                   setTyping(false)
                   await startRun()
                 }}
