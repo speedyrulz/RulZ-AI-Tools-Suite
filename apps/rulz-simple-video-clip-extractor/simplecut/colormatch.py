@@ -200,18 +200,39 @@ def write_cube_1d(tables: np.ndarray) -> str:
     for i in range(256):
         lines.append(f"{tables[0][i] / 255:.6f} {tables[1][i] / 255:.6f} {tables[2][i] / 255:.6f}")
     content = "\n".join(lines) + "\n"
+    data = content.encode("ascii")
     d = temp_dir()
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, f"match_{hashlib.md5(content.encode()).hexdigest()[:12]}.cube")
-    if not os.path.exists(path):
-        with open(path, "w", encoding="ascii") as f:
-            f.write(content)
-    else:
+    if _file_size(path) == len(data):
         try:
             os.utime(path)  # in use again: clean_temp() goes by age
         except OSError:
             pass
+        return path
+    # Missing, or cut short by a write that was killed: written beside it under a name of its
+    # own and moved into place, so no export ever reads half a LUT. (The temporary name still
+    # matches clean_temp's match_*.cube, so one left by a crash is cleaned up later.)
+    fd, tmp = tempfile.mkstemp(prefix="match_tmp_", suffix=".cube", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        if _file_size(path) != len(data):   # (another export may have just written the same file)
+            raise
     return path
+
+
+def _file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return -1
 
 
 def ffmpeg_lut_filter(path: str) -> str:
@@ -231,9 +252,12 @@ def load_image(path: str) -> QImage | None:
     if not img.isNull():
         return to_srgb(img)
     tmp = os.path.join(temp_dir(), "ref_" + hashlib.md5(path.encode("utf-8")).hexdigest()[:12] + ".png")
-    os.makedirs(os.path.dirname(tmp), exist_ok=True)
-    r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", path, "-frames:v", "1", tmp],
-                       capture_output=True, text=True, creationflags=0x08000000)
+    try:
+        os.makedirs(os.path.dirname(tmp), exist_ok=True)
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", path, "-frames:v", "1", tmp],
+                           capture_output=True, text=True, creationflags=0x08000000, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):   # no ffmpeg, or it hung: "could not read"
+        return None
     if r.returncode != 0:
         return None
     img = QImage(tmp)

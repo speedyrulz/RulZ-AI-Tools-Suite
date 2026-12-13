@@ -33,8 +33,16 @@ class BasePanel(CollapsiblePanel):
         return getattr(self.ctl.c, self.module)
 
     def _toggle_enabled(self, on: bool):
+        if not on:
+            self._drop_wheel_edits()
         self.p.enabled = on
         self.ctl.edited(self.module, commit=True)
+
+    def _drop_wheel_edits(self):
+        """A wheel turn still waiting to be committed (BubbleSlider) must not switch the module
+        back on after it was switched off."""
+        for s in self.findChildren(BubbleSlider):
+            s._wheel_timer.stop()
 
     def touch(self, commit: bool):
         """A control changed: make sure the module is on, then notify."""
@@ -114,6 +122,8 @@ class DistortionPanel(BasePanel):
         self.manual.toggled.connect(self._manual)
 
     def _manual(self, on):
+        if not on:
+            self._drop_wheel_edits()
         self.manual_box.setVisible(on)
         self.p.enabled = on
         self.setActive(on)

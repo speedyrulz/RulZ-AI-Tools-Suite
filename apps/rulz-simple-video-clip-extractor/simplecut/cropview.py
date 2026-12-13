@@ -68,10 +68,22 @@ class VideoView(QWidget):
         if not self._pix or self._frame_w == 0:
             self._disp = QRectF()
             return
+        self._disp = self._disp_for(self._frame_w, self._frame_h)
+
+    def _disp_for(self, frame_w: int, frame_h: int) -> QRectF:
+        """Where a frame of this size is painted, widget coords (letterboxed, centred)."""
         W, H = self.width(), self.height()
-        s = min(W / self._frame_w, H / self._frame_h)
-        w, h = self._frame_w * s, self._frame_h * s
-        self._disp = QRectF((W - w) / 2, (H - h) / 2, w, h)
+        s = min(W / frame_w, H / frame_h)
+        w, h = frame_w * s, frame_h * s
+        return QRectF((W - w) / 2, (H - h) / 2, w, h)
+
+    def paint_size(self, frame_w: int, frame_h: int) -> tuple[int, int]:
+        """The size in device pixels that paintEvent draws a frame of this (full) size at: a
+        preview rendered at exactly this size is drawn 1:1, not stretched by Qt. (At a
+        fractional display scale the device rectangle can be a fraction of a pixel off.)"""
+        r = self._disp_for(frame_w, frame_h).toRect()
+        dpr = self.devicePixelRatioF()
+        return max(round(r.width() * dpr), 1), max(round(r.height() * dpr), 1)
 
     # ------------------------------------------------------- coordinates
     def _scale(self) -> float:

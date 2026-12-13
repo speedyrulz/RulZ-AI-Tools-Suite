@@ -169,13 +169,26 @@ def _tag_seconds(tags: dict, name: str) -> float | None:
     return None
 
 
-def scan_keyframes(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
+class KeyframeScanCancelled(Exception):
+    """scan_keyframes() was stopped by its `cancelled` callback."""
+
+
+def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float], dict[float, float]]:
     """Keyframe timestamps: walk the packets of the first video stream (reads the whole file).
 
     Returns the sorted keyframe pts and a pts -> dts map. -fflags +genpts fills in pts that the
     container doesn't store (AVI with B-frames), the same way the decoder labels those frames;
     files that do store pts give the same list either way.
+
+    cancelled() returning True before ffprobe starts raises KeyframeScanCancelled (on_start(proc)
+    still lets a caller kill a running ffprobe).
     """
+    if cancelled is not None and cancelled():
+        raise KeyframeScanCancelled
+    return _scan_keyframes_ffprobe(path, on_start)
+
+
+def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
     out = _run([
         "ffprobe", "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0",
         "-show_entries", "packet=pts_time,dts_time,flags",
