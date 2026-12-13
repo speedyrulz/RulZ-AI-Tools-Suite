@@ -1,5 +1,5 @@
 """Thumbnail grid with an inline editable caption box under every image."""
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QModelIndex, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen, QTextCursor
 from PySide6.QtWidgets import (QAbstractItemView, QListView, QPlainTextEdit, QStyle,
                                QStyledItemDelegate)
@@ -166,6 +166,7 @@ class CardDelegate(QStyledItemDelegate):
 
 class ImageGrid(QListView):
     error = Signal(str)
+    preview_requested = Signal(QModelIndex)  # proxy index: Space on the grid, or double-click on a thumbnail
 
     def __init__(self):
         super().__init__()
@@ -213,3 +214,25 @@ class ImageGrid(QListView):
             card = self.visualRect(idx).adjusted(2, 2, -2, -2)
             if self.card.caption_rect(card).contains(e.position().toPoint()):
                 self.edit(idx)
+
+    def keyPressEvent(self, e):
+        if (e.key() == Qt.Key_Space and not e.modifiers() and not e.isAutoRepeat()
+                and self.state() != QAbstractItemView.EditingState):
+            idx = self.currentIndex()
+            if not idx.isValid() and self.selectionModel() is not None:
+                sel = self.selectionModel().selectedIndexes()
+                idx = sel[0] if sel else QModelIndex()
+            if idx.isValid():
+                self.preview_requested.emit(idx)
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        super().mouseDoubleClickEvent(e)
+        pos = e.position().toPoint()
+        idx = self.indexAt(pos)
+        if idx.isValid() and e.button() == Qt.LeftButton:
+            card = self.visualRect(idx).adjusted(2, 2, -2, -2)
+            if not self.card.caption_rect(card).contains(pos):  # the caption box opens the editor instead
+                self.preview_requested.emit(idx)
