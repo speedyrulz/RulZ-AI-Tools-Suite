@@ -1,6 +1,7 @@
 // GitHub REST calls: 60 requests an hour without a token, 5,000 with the optional one from Settings (githubToken.ts).
 
 import { trimNotes, type FoundRelease } from '@shared/releaseNotes'
+import { listedTag } from '@shared/versions'
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -464,6 +465,10 @@ export async function releaseByTag(repo: string, tag: string): Promise<Release |
  * its tags instead: a request per tag, newest first, until TAG_WANTED releases that pass `usable` (default: `accept`) are
  * known or TAG_BUDGET tags have been looked at. `truncated` is true when the budget ran out with fewer than that and
  * more tags left, so older releases may exist that are not in the list.
+ *
+ * One rule decides which releases count, for the early exit of the pages, the count of the tag lookup and the rows the
+ * list shows (chooseVersions): the tag is the prefix and a dotted version (listedTag), the release passes `accept`, and
+ * for the count also `usable`. Releases that fail the rule are not returned, and don't use up the budget.
  */
 export async function appReleases(
   repo: string,
@@ -473,26 +478,28 @@ export async function appReleases(
   usable: (r: Release) => boolean = accept
 ): Promise<{ releases: Release[]; truncated: boolean }> {
   const found = new Map<string, Release>()
+  let usableCount = 0
   let extra = false
   for (let page = 1; page <= RELEASE_PAGES; page++) {
     const list = await releasePage(repo, page)
     for (const r of list) {
-      if (r.draft || r.prerelease || !hasPrefix(r.tag_name, prefix) || found.has(r.tag_name)) continue
+      if (r.draft || r.prerelease || !hasPrefix(r.tag_name, prefix) || found.has(r.tag_name) || !listedTag(prefix, r.tag_name)) continue
       const release = toRelease(r)
-      if (accept(release)) found.set(r.tag_name, release)
+      if (!accept(release)) continue
+      found.set(r.tag_name, release)
+      if (usable(release)) usableCount++
     }
     // A short page is the last one: every release has been seen.
     if (list.length < RELEASE_PAGE || extra) return { releases: [...found.values()], truncated: false }
-    if (found.size >= want) extra = true
+    if (usableCount >= want) extra = true
   }
-  if (found.size >= want) return { releases: [...found.values()], truncated: false }
+  if (usableCount >= want) return { releases: [...found.values()], truncated: false }
   const tags = await api(`/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}`, (refs: { ref: string }[]) =>
     refs.map((r) => r.ref.replace(/^refs\/tags\//, ''))
   )
   const newest = tags
-    .filter((t) => hasPrefix(t, prefix) && !found.has(t))
+    .filter((t) => hasPrefix(t, prefix) && !found.has(t) && listedTag(prefix, t))
     .sort((a, b) => compareVersions(b.slice(prefix.length), a.slice(prefix.length)))
-  let usableCount = [...found.values()].filter(usable).length
   let looked = 0
   for (const tag of newest) {
     if (usableCount >= TAG_WANTED) return { releases: [...found.values()], truncated: false }

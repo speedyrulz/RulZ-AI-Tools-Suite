@@ -5,7 +5,7 @@ import { versionConfirm } from '@shared/versions'
 import { invoke, errorMessage } from '../lib/api'
 import { formatDate } from '../lib/format'
 import { act } from '../stores/apps'
-import { versionText } from './AppCard'
+import { knownVersionText } from './AppCard'
 import { Badge, Button, Dialog } from './ui'
 
 /**
@@ -30,7 +30,7 @@ export function VersionsDialog({ view, onClose }: { view: AppView; onClose: () =
   }, [app.id])
 
   if (confirm) {
-    const lines = versionConfirm(app.name, confirm, installed ? versionText(view) : null)
+    const lines = versionConfirm(app.name, confirm, installed ? knownVersionText(view) : null)
     return (
       <Dialog
         open

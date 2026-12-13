@@ -62,6 +62,14 @@ export function installedRelease(source: boolean, info: Pick<InstalledInfo, 'ver
   }
 }
 
+/**
+ * Whether a release tag can be a row of the list at all: it starts with the app's prefix and what follows is a dotted
+ * version. chooseVersions and the release lookup (github.ts appReleases) both use this, so they count the same releases.
+ */
+export function listedTag(prefix: string, tag: string): boolean {
+  return tag.startsWith(prefix) && isVersion(`v${tag.slice(prefix.length)}`)
+}
+
 export interface ReleaseInfo {
   tag: string
   date: string | null
@@ -90,7 +98,7 @@ export function chooseVersions(o: {
   const seen = new Set<string>()
   const sorted = o.releases
     .filter((r) => {
-      if (seen.has(r.tag) || !r.tag.startsWith(o.prefix) || !isVersion(version(r.tag))) return false
+      if (seen.has(r.tag) || !listedTag(o.prefix, r.tag)) return false
       seen.add(r.tag)
       return true
     })
@@ -141,11 +149,14 @@ export function heldAfterInstall(wasHeld: boolean | undefined, chosenIsNewest: b
 /**
  * The files an archive rollback must delete: those in the installed version's archive that the chosen version's
  * archive does not have (added after it). Only files of the installed archive are ever listed, so nothing the app or
- * the user made in the folder is touched.
+ * the user made in the folder is touched. Paths are compared without regard to case or "/" against "\\": the file system
+ * is case-insensitive, so "Config.py" in one archive and "config.py" in the other are one file, which the overlay writes
+ * and which must not be deleted afterwards.
  */
 export function filesOnlyInInstalled(installed: readonly string[], chosen: readonly string[]): string[] {
-  const keep = new Set(chosen)
-  return installed.filter((f) => !keep.has(f))
+  const key = (f: string): string => f.replace(/\\/g, '/').toLowerCase()
+  const keep = new Set(chosen.map(key))
+  return installed.filter((f) => !keep.has(key(f)))
 }
 
 /** The paragraphs of the question before "Install this version". */

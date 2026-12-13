@@ -78,6 +78,11 @@ export function versionText(view: AppView): string {
   return view.installed.versionLabel ?? formatVersion(view.installed.version)
 }
 
+/** The installed version as text, or null when the install has none recorded (versionText says "Installed" then). */
+export function knownVersionText(view: AppView): string | null {
+  return view.installed?.version ? versionText(view) : null
+}
+
 /** Enter and Space open the card, as a click does. Keys pressed on a button inside it are that button's. */
 export function openOnKey(onOpen: () => void) {
   return (e: KeyboardEvent<HTMLDivElement>): void => {

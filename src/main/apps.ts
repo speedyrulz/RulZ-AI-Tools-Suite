@@ -1392,37 +1392,40 @@ export class AppManager {
     await flattenSingleFolder(staged)
     // As for a zip: a Cancel during extraction stops before the installed files are touched.
     await dropStagedIfCancelled(ctx.signal, staged)
-    // A rollback: the files the installed version has and the chosen one lacks (added since) are found before anything is changed.
+    // A rollback: the files the installed version has and the chosen one lacks (added since) are found before anything is
+    // changed. The installed archive stays unpacked until they are removed: a file is deleted only if it still equals its copy there.
+    const old = `${staged}-installed`
     let stale: string[] = []
-    if (installedZip) {
-      const old = `${staged}-installed`
-      await rm(old, { recursive: true, force: true })
-      try {
-        await extractZip(installedZip, old)
-        await flattenSingleFolder(old)
-        stale = filesOnlyInInstalled(await listFiles(old), await listFiles(staged))
-      } catch (e) {
-        await rm(staged, { recursive: true, force: true }).catch(() => undefined)
-        throw e
-      } finally {
-        await rm(old, { recursive: true, force: true }).catch(() => undefined)
+    try {
+      if (installedZip) {
+        await rm(old, { recursive: true, force: true })
+        try {
+          await extractZip(installedZip, old)
+          await flattenSingleFolder(old)
+          stale = filesOnlyInInstalled(await listFiles(old), await listFiles(staged))
+        } catch (e) {
+          await rm(staged, { recursive: true, force: true }).catch(() => undefined)
+          throw e
+        }
+        await dropStagedIfCancelled(ctx.signal, staged)
       }
-      await dropStagedIfCancelled(ctx.signal, staged)
-    }
-    ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
-    if (prev) {
-      // Keep what the app made in its folder (venv, models, outputs); replace the source files. Local edits to the app's
-      // own files are overwritten, as in any update.
-      await overlay(staged, dir)
-      await rm(staged, { recursive: true, force: true })
-      if (stale.length) {
-        ctx.log(`Removing ${stale.length} file${stale.length === 1 ? '' : 's'} that the installed version added.`)
-        await removeListedFiles(dir, stale)
+      ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
+      if (prev) {
+        // Keep what the app made in its folder (venv, models, outputs); replace the source files. Local edits to the app's
+        // own files are overwritten, as in any update.
+        await overlay(staged, dir)
+        await rm(staged, { recursive: true, force: true })
+        if (stale.length) {
+          ctx.log(`Removing the files that the installed version added (${stale.length} listed); any that changed since or sit behind a link are kept.`)
+          await removeListedFiles(dir, stale, { reference: old, log: ctx.log })
+        }
+      } else {
+        await mkdir(dirname(dir), { recursive: true })
+        await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
+        await renameRetrying(staged, dir)
       }
-    } else {
-      await mkdir(dirname(dir), { recursive: true })
-      await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
-      await renameRetrying(staged, dir)
+    } finally {
+      await rm(old, { recursive: true, force: true }).catch(() => undefined)
     }
     await rm(zip, { force: true })
   }

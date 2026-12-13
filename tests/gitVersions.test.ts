@@ -35,6 +35,11 @@ const SHALLOW = 'rev-parse --is-shallow-repository'
 const STATUS = 'status --porcelain --untracked-files=no'
 const SYMREF = 'symbolic-ref -q HEAD'
 const TAGS = 'tag --points-at HEAD'
+const HEAD = 'rev-parse HEAD'
+const SHA = 'a'.repeat(40)
+const LSREMOTE = 'ls-remote origin refs/tags/app-src-v4.0.0'
+/** The answers for a HEAD that is the commit of the launcher's tag app-src-v4.0.0 on origin. */
+const ON_TAG = { [SHALLOW]: 'true', [TAGS]: 'app-src-v4.0.0', [HEAD]: SHA, [LSREMOTE]: `${SHA}\trefs/tags/app-src-v4.0.0` }
 
 describe('gitUpdate', () => {
   it('fast-forwards a full clone, as it always has', async () => {
@@ -56,10 +61,30 @@ describe('gitUpdate', () => {
   })
 
   it('moves a shallow clone that is not behind the branch (a rolled-back folder) with fetch --depth 1 and reset --keep', async () => {
-    const { t, ran, asked } = tools({ [ANCESTOR]: 1 }, { [SHALLOW]: 'true', [TAGS]: 'app-src-v4.0.0' })
+    const { t, ran, asked } = tools({ [ANCESTOR]: 1 }, ON_TAG)
     await gitUpdate(t, 'C:\\app', URL, 'app/x', 'app-src-v')
     expect(ran).toEqual([...FETCH, ANCESTOR, 'git fetch --progress --depth 1 origin app/x', 'git reset --keep origin/app/x', UPSTREAM])
     expect(asked).toContain(STATUS)
+  })
+
+  it("accepts an annotated tag: origin's peeled line names HEAD", async () => {
+    const { t, ran } = tools({ [ANCESTOR]: 1 }, { ...ON_TAG, [LSREMOTE]: `${'b'.repeat(40)}\trefs/tags/app-src-v4.0.0\n${SHA}\trefs/tags/app-src-v4.0.0^{}` })
+    await gitUpdate(t, 'C:\\app', URL, 'app/x', 'app-src-v')
+    expect(ran).toContain('git reset --keep origin/app/x')
+  })
+
+  it('does not trust a local tag that origin does not have, or has at another commit', async () => {
+    for (const listed of ['', null, `${'b'.repeat(40)}\trefs/tags/app-src-v4.0.0`]) {
+      const { t, ran } = tools({ [ANCESTOR]: 1 }, { ...ON_TAG, [LSREMOTE]: listed })
+      await expect(gitUpdate(t, 'C:\\app', URL, 'app/x', 'app-src-v')).rejects.toThrow(/commits that are not on the app's branch/)
+      expect(ran.some((c) => c.includes('reset') || c.includes('--depth'))).toBe(false)
+    }
+  })
+
+  it('stops on a merge-base error (exit code other than 0 and 1) instead of going on to the reset', async () => {
+    const { t, ran } = tools({ [ANCESTOR]: 128 }, ON_TAG)
+    await expect(gitUpdate(t, 'C:\\app', URL, 'app/x', 'app-src-v')).rejects.toThrow(/Couldn't compare C:\\app.*exit code 128/)
+    expect(ran).toEqual(FETCH.concat(ANCESTOR))
   })
 
   it('does the same when the fast-forward of a shallow clone is refused', async () => {
@@ -69,7 +94,7 @@ describe('gitUpdate', () => {
   })
 
   it('refuses to move a shallow clone with local changes to tracked files', async () => {
-    const { t, ran } = tools({ [ANCESTOR]: 1 }, { [SHALLOW]: 'true', [TAGS]: 'app-src-v4.0.0', [STATUS]: ' M run_webui.bat' })
+    const { t, ran } = tools({ [ANCESTOR]: 1 }, { ...ON_TAG, [STATUS]: ' M run_webui.bat' })
     await expect(gitUpdate(t, 'C:\\app', URL, 'app/x', 'app-src-v')).rejects.toThrow('Local changes in C:\\app')
     expect(ran.some((c) => c.includes('reset') || c.includes('--depth'))).toBe(false)
   })

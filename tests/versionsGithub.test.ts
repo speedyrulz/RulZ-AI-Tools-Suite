@@ -40,6 +40,20 @@ describe('appReleases', () => {
     expect(calls).toHaveLength(2)
   })
 
+  it('does not stop early on releases the caller cannot use: only usable ones count towards the amount wanted', async () => {
+    const page = (n: number): object[] => (n > 2 ? [] : Array.from({ length: 100 }, (_, i) => raw(`app-v${n}.${i}.0`)))
+    const calls = serve((url) => page(Number(url.searchParams.get('page'))))
+    // 200 releases are on the pages, but only 3 are usable: two pages would have stopped a count of all of them.
+    const { releases } = await appReleases('o/ve', 'app-v', () => true, 40, (r) => ['app-v1.1.0', 'app-v1.2.0', 'app-v2.3.0'].includes(r.tag))
+    expect(releases).toHaveLength(200)
+    expect(calls).toHaveLength(3)
+  })
+
+  it("leaves out tags that aren't a dotted version, like the list does", async () => {
+    serve(() => [raw('app-v1.2.0'), raw('app-v1abc'), raw('app-v2'), raw('app-v1.1')])
+    expect((await appReleases('o/vf', 'app-v')).releases.map((r) => r.tag)).toEqual(['app-v1.2.0', 'app-v1.1'])
+  })
+
   it('finds an app buried under other releases through its tags', async () => {
     const filler = Array.from({ length: 100 }, (_, i) => raw(`other-v1.${i}.0`))
     const calls = serve((url) => {

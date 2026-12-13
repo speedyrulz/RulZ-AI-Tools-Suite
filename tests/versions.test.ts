@@ -155,6 +155,10 @@ describe('files an archive rollback removes', () => {
     expect(filesOnlyInInstalled(['a.py', 'new/b.py', 'c.txt'], ['a.py', 'c.txt', 'old.py'])).toEqual(['new/b.py'])
     expect(filesOnlyInInstalled([], ['a'])).toEqual([])
   })
+
+  it('treats names that differ only in case or slash direction as the same file (the file system does)', () => {
+    expect(filesOnlyInInstalled(['Config.py', 'Sub\\Mod.py', 'only.py'], ['config.py', 'sub/mod.py'])).toEqual(['only.py'])
+  })
 })
 
 describe('hold after an install', () => {

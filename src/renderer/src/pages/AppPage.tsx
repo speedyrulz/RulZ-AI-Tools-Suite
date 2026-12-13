@@ -25,7 +25,7 @@ import { refFor, requirementRefLabel } from '@shared/requirements'
 import type { AppView } from '@shared/types'
 import { worksWithRows } from '@shared/worksWith'
 import { AppActions, jobDetail, useJob } from '../components/AppActions'
-import { StatusBadge, versionText } from '../components/AppCard'
+import { knownVersionText, StatusBadge } from '../components/AppCard'
 import { Gallery } from '../components/Gallery'
 import { LogDialog } from '../components/LogDialog'
 import { PhoneAppQr } from '../components/PhoneAppQr'
@@ -524,7 +524,7 @@ function VersionCard({ view, busy, onOther }: { view: AppView; busy: boolean; on
           <p className="flex items-start gap-2 text-text">
             <Pin className="mt-0.5 size-3.5 shrink-0 text-accent" />
             <span>
-              Held at {versionText(view)}. No updates are offered.
+              Held at {knownVersionText(view) ?? 'this version'}. No updates are offered.
               {view.newerAvailable && view.latest ? <span className="text-muted"> {view.latest.label} is available.</span> : null}
             </span>
           </p>

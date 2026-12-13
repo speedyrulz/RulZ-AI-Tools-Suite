@@ -50,8 +50,9 @@ export async function refuseDetachedHead(t: GitTools, folder: string, branch: st
  * --keep`, which keeps untracked files and stops when a tracked file has local changes. A full clone is never reset:
  * its commits could be the owner's own, so it keeps the fast-forward and its error. Even a shallow clone is moved
  * only when its HEAD is the launcher's own history: behind the branch, or the commit of a source tag the launcher
- * fetched (`sourceTagPrefix`, "<id>-src-v"). Anything else may hold the owner's commits, and reset would drop them
- * from the branch, so it is refused.
+ * fetched (`sourceTagPrefix`, "<id>-src-v"). A local tag alone proves nothing (anyone can make one), so the tag is
+ * checked against origin: it must be there and name HEAD's commit (launcherTagAtHead). Anything else may hold the
+ * owner's commits, and reset would drop them from the branch, so it is refused.
  */
 export async function gitUpdate(t: GitTools, folder: string, url: string, branch: string, sourceTagPrefix: string): Promise<void> {
   await refuseDetachedHead(t, folder, branch)
@@ -67,10 +68,14 @@ export async function gitUpdate(t: GitTools, folder: string, url: string, branch
   if (!shallow) {
     await runOrThrow(t, merge)
   } else {
-    const behind = (await t.run(['git', 'merge-base', '--is-ancestor', 'HEAD', `origin/${branch}`])) === 0
+    // Exit 0: HEAD is an ancestor, 1: it is not. Anything else is an error, which says nothing about the history.
+    const code = await t.run(['git', 'merge-base', '--is-ancestor', 'HEAD', `origin/${branch}`])
+    if (code !== 0 && code !== 1) {
+      throw new Error(`Couldn't compare ${folder} with the branch ${branch} (git merge-base failed, exit code ${code}). See the log for details.`)
+    }
+    const behind = code === 0
     if (!behind || (await t.run(merge)) !== 0) {
-      const tags = ((await t.capture(['tag', '--points-at', 'HEAD'])) ?? '').split(/\r?\n/)
-      if (!behind && !tags.some((x) => x.trim().startsWith(sourceTagPrefix))) {
+      if (!behind && !(await launcherTagAtHead(t, sourceTagPrefix))) {
         throw new Error(
           `${folder} has commits that are not on the app's branch (${branch}), so the launcher won't move it. ` +
             'Save them somewhere else or check out the branch yourself, then try again.'
@@ -83,6 +88,27 @@ export async function gitUpdate(t: GitTools, folder: string, url: string, branch
     }
   }
   await runOrThrow(t, ['git', 'branch', `--set-upstream-to=origin/${branch}`])
+}
+
+/**
+ * Whether HEAD is the commit of one of the launcher's source tags: a local tag with the prefix points at HEAD and
+ * origin has that tag at the same commit (a lightweight tag's own line, or an annotated tag's peeled "^{}" line).
+ */
+export async function launcherTagAtHead(t: GitTools, sourceTagPrefix: string): Promise<boolean> {
+  const head = (await t.capture(['rev-parse', 'HEAD']))?.trim().toLowerCase()
+  if (!head) return false
+  const tags = ((await t.capture(['tag', '--points-at', 'HEAD'])) ?? '')
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter((x) => x.startsWith(sourceTagPrefix))
+  for (const tag of tags) {
+    const listed = await t.capture(['ls-remote', 'origin', `refs/tags/${tag}`])
+    for (const line of (listed ?? '').split(/\r?\n/)) {
+      const [sha, ref] = line.trim().split(/\s+/)
+      if ((ref === `refs/tags/${tag}` || ref === `refs/tags/${tag}^{}`) && sha?.toLowerCase() === head) return true
+    }
+  }
+  return false
 }
 
 /**
