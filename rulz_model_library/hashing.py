@@ -45,6 +45,10 @@ class HashQueue:
         self._total_bytes = 0
         self._errors: list[str] = []
         self._worker: threading.Thread | None = None
+        # Every worker thread until it has really ended. _worker is cleared when the queue runs dry, but the thread
+        # then still runs the on_idle hook (which uses the index) and closes its index connection: wait_idle() and
+        # close() wait for these, so nothing of a run is still going after they return.
+        self._threads: list[threading.Thread] = []
         self._gate = threading.Event()
         self._gate.set()
         self._cancel = threading.Event()
@@ -92,7 +96,8 @@ class HashQueue:
             if self._pending and self._worker is None and not self._closed:
                 self._cancel.clear()
                 self._worker = threading.Thread(target=self._run, name='hash-queue', daemon=True)
-                self._worker.start()
+                self._worker.start()  # listed only once started: a thread that never ran cannot be joined
+                self._threads = [t for t in self._threads if t.is_alive()] + [self._worker]
         return added
 
     def pause(self) -> None:
@@ -151,18 +156,27 @@ class HashQueue:
 
     def wait_idle(self, timeout: float) -> bool:
         """Wait for the worker thread to end (after cancel()). False when it is still running after timeout."""
-        worker = self._worker
-        if worker is None or worker is threading.current_thread():
-            return True
-        worker.join(max(0.0, timeout))
-        return not worker.is_alive()
+        return self._join_threads(timeout)
+
+    def _join_threads(self, timeout: float) -> bool:
+        """Wait until every worker thread has ended, its on_idle hook and connection release included (not only until
+        the queue ran dry). True when none is left after timeout. The calling thread itself is never waited for."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            with self._lock:
+                self._threads = [t for t in self._threads if t.is_alive()]
+                left = [t for t in self._threads if t is not threading.current_thread()]
+            if not left:  # looked again after each join: a worker started meanwhile is waited for too
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            for t in left:
+                t.join(max(0.0, deadline - time.monotonic()))
 
     def close(self) -> None:
         self._closed = True
         self.cancel()
-        worker = self._worker
-        if worker is not None and worker is not threading.current_thread():
-            worker.join(5)
+        self._join_threads(5)
 
     def status(self) -> dict:
         with self._lock:
