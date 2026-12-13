@@ -15,6 +15,8 @@ dependencies = [
   "bitsandbytes>=0.45",
   # CQT key detection and the CPU beat tracker (downloads its checkpoint on first use)
   "librosa>=0.10", "beat-this",
+  # the system tray icon of rulz_tray.py (run_webui.bat)
+  "pystray>=0.19; sys_platform == 'win32'", "Pillow>=10; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
