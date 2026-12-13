@@ -21,7 +21,8 @@ def build(state: AppState) -> None:
                         "Sends the knowledge for your model and your own results to a coding assistant on this PC. "
                         "It runs read-only in an empty temporary folder and never touches your files."):
         with ui.row().classes("items-center gap-3 w-full"):
-            default = cfg.advisor if cfg.advisor in advisor.PROVIDERS else "claude"
+            # Settings > Default provider "None" means: no provider is preselected, the user picks one
+            default = cfg.advisor if cfg.advisor in advisor.PROVIDERS else (None if cfg.advisor == "none" else "claude")
             provider = ui.select({p: advisor.PROVIDER_LABELS[p] + ("" if found[p] else " (not installed)")
                                   for p in advisor.PROVIDERS}, value=default, label="Provider") \
                 .props("outlined dense").classes("w-64")
@@ -32,6 +33,9 @@ def build(state: AppState) -> None:
         status = ui.label("").classes("text-xs rulz-muted")
 
         def show_status() -> None:
+            if provider.value not in advisor.PROVIDERS:
+                status.set_text("No provider chosen: pick one above (Settings sets the one that starts selected).")
+                return
             path = found.get(provider.value)
             status.set_text(f"{advisor.PROVIDER_LABELS[provider.value]}: {path}" if path else
                             f"{advisor.PROVIDER_LABELS[provider.value]} was not found on PATH. "
@@ -66,6 +70,8 @@ def build(state: AppState) -> None:
                 question=question.value or "")
 
         def refresh_preview() -> None:
+            if not preview_exp.value:  # 22-52 KB: only built while somebody looks at it, never on a keystroke
+                return
             if knowledge is None:
                 preview.set_text(f"{kerr}\n\n(Without the knowledge base only your own results are sent.)")
                 return
@@ -74,6 +80,7 @@ def build(state: AppState) -> None:
         for el in (include_scan, include_rec, include_run):
             el.on_value_change(lambda _: refresh_preview())
         question.on_value_change(lambda _: refresh_preview())
+        preview_exp.on_value_change(lambda e: refresh_preview() if e.value else None)
         state.on_context_change.append(refresh_preview)
         refresh_preview()
 
