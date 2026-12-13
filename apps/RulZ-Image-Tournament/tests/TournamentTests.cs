@@ -550,8 +550,9 @@ static class TournamentTests
             Check(firstWasFirst && !later.IsFirst, "the first copy holds the lock");
             Check(!later.TryBecomeFirst(0), "a launch doesn't run while the first copy is still running");
             // The first copy finishes closing while the launch waits: the launch runs.
-            new System.Threading.Timer(_ => release.Set(), null, 300, System.Threading.Timeout.Infinite);
+            var closing = new System.Threading.Timer(_ => release.Set(), null, 300, System.Threading.Timeout.Infinite);
             Check(later.TryBecomeFirst(10000) && later.IsFirst, "a launch runs once a closing first copy has ended");
+            GC.KeepAlive(closing);
         }
         running.Join();
 

@@ -510,7 +510,9 @@ namespace RulZ.ImageTournament
                 _closeWhenDone = true;
                 return;
             }
-            if (e.CloseReason != CloseReason.UserClosing)
+            // Also when a cancelled shutdown finishes the close (_closing already set): a pick or undo still under
+            // way then gets its wait too.
+            if (e.CloseReason != CloseReason.UserClosing || _closing)
             {
                 FinishPickBeforeClosing();
                 FinishUndoBeforeClosing();
@@ -1246,7 +1248,16 @@ namespace RulZ.ImageTournament
                 // to freeze the window here.
                 pick.Files = Task.Run(() => HandleLoserFile(loser, winner, action, losersSetting));
                 files = await pick.Files;
-                if (pick.Done || IsDisposed || _closing) return; // Windows is shutting down: OnFormClosing dealt with it
+                if (pick.Done || IsDisposed) return; // recorded (or dropped) while Windows was shutting down
+                if (_closing)
+                {
+                    // Windows is shutting down and the close stopped waiting for this file work before it was done.
+                    // It has finished now: record it, so the saved tournament doesn't list a loser that is gone. A
+                    // Recycle Bin step that hasn't started is skipped: that loser is still where it was.
+                    if (files.NeedsRecycle) pick.Done = true;
+                    else RecordWhileClosing(pick, files);
+                    return;
+                }
                 if (files.NeedsRecycle) RecycleLoser(loser);
             }
             catch (Exception ex)
@@ -1257,7 +1268,8 @@ namespace RulZ.ImageTournament
                     AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            if (pick.Done || IsDisposed || _closing) return;
+            if (pick.Done || IsDisposed) return;
+            if (_closing) { RecordWhileClosing(pick, files); return; } // Windows shut down during the Recycle Bin step
 
             if (RecordPick(pick, files))
             {
@@ -1275,6 +1287,14 @@ namespace RulZ.ImageTournament
             MessageBox.Show(this, "The match changed while the losing image was being handled, so the pick was not recorded:\n"
                     + loser + "\n\n" + where,
                 AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        // A pick that finished after closing (for a Windows shutdown) already saved: recorded and saved at once,
+        // without showing anything.
+        void RecordWhileClosing(PendingPick pick, LoserFiles files)
+        {
+            string error;
+            if (RecordPick(pick, files)) SaveState(out error);
         }
 
         // Records a pick whose file work is done, if the match it was made on is still the current one.
@@ -1398,7 +1418,21 @@ namespace RulZ.ImageTournament
                         AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
-                if (IsDisposed || _closing) return; // Windows is shutting down: OnFormClosing dealt with it
+                if (IsDisposed) return;
+                if (_closing)
+                {
+                    // Windows is shutting down and the close stopped waiting for this move before it was done. The
+                    // image is back now, so the undo is recorded and saved; if the close already recorded it, the
+                    // entry is no longer the last one and nothing happens twice.
+                    if (_history.Count > 0 && _history[_history.Count - 1] == last)
+                    {
+                        _history.RemoveAt(_history.Count - 1);
+                        _t.Restore(last.Before);
+                        string error;
+                        SaveState(out error);
+                    }
+                    return;
+                }
             }
             _history.RemoveAt(_history.Count - 1);
             _t.Restore(last.Before); // images added since the pick stay in
