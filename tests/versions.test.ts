@@ -7,6 +7,7 @@ import { trayTooltip } from '@shared/tray'
 import type { AppView, InstalledInfo } from '@shared/types'
 import {
   chooseVersions,
+  filesOnlyInInstalled,
   heldAfterInstall,
   installedRelease,
   isVersion,
@@ -146,6 +147,13 @@ describe('chooseVersions', () => {
     const [row] = choose({ releases: releases('4.1.0') })
     expect(row.line).toBe('change in 4.1.0')
     expect(row.date).toBe('2026-12-02T00:00:00Z')
+  })
+})
+
+describe('files an archive rollback removes', () => {
+  it('lists only files of the installed archive that the chosen one lacks', () => {
+    expect(filesOnlyInInstalled(['a.py', 'new/b.py', 'c.txt'], ['a.py', 'c.txt', 'old.py'])).toEqual(['new/b.py'])
+    expect(filesOnlyInInstalled([], ['a'])).toEqual([])
   })
 })
 

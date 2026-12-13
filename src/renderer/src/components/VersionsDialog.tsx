@@ -1,6 +1,6 @@
 import { Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { AppView, VersionOffer } from '@shared/types'
+import type { AppView, VersionList, VersionOffer } from '@shared/types'
 import { versionConfirm } from '@shared/versions'
 import { invoke, errorMessage } from '../lib/api'
 import { formatDate } from '../lib/format'
@@ -14,14 +14,14 @@ import { Badge, Button, Dialog } from './ui'
  */
 export function VersionsDialog({ view, onClose }: { view: AppView; onClose: () => void }) {
   const { app, installed } = view
-  const [rows, setRows] = useState<VersionOffer[] | null>(null)
+  const [list, setList] = useState<VersionList | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<VersionOffer | null>(null)
 
   useEffect(() => {
     let current = true
     invoke('apps:versions', app.id).then(
-      (list) => current && setRows(list),
+      (l) => current && setList(l),
       (e) => current && setError(errorMessage(e))
     )
     return () => {
@@ -77,15 +77,15 @@ export function VersionsDialog({ view, onClose }: { view: AppView; onClose: () =
     >
       {error ? (
         <p className="text-[13px] text-danger-text">{error}</p>
-      ) : !rows ? (
+      ) : !list ? (
         <p className="flex items-center gap-2 text-[13px] text-muted">
           <Loader2 className="size-4 animate-spin text-accent" /> Asking GitHub for the releases…
         </p>
-      ) : rows.length === 0 ? (
+      ) : list.rows.length === 0 ? (
         <p className="text-[13px] text-muted">No other version of {app.name} can be installed from here.</p>
       ) : (
         <ul className="space-y-2">
-          {rows.map((r) => (
+          {list.rows.map((r) => (
             <li key={r.tag} className="flex items-start gap-3 rounded-lg border border-border bg-panel-2 px-3.5 py-2.5">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -105,6 +105,7 @@ export function VersionsDialog({ view, onClose }: { view: AppView; onClose: () =
           ))}
         </ul>
       )}
+      {list?.truncated && <p className="mt-3 text-xs text-faint">Older versions not shown: only the newest releases could be looked up.</p>}
     </Dialog>
   )
 }

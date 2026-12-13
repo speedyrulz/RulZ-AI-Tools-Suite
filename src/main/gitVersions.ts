@@ -31,6 +31,16 @@ export async function refuseLocalChanges(t: GitTools, folder: string): Promise<v
 }
 
 /**
+ * Refuses a folder whose HEAD is detached, before anything is changed: `git branch --set-upstream-to` at the end of an
+ * update fails on it, after the files have already moved.
+ */
+export async function refuseDetachedHead(t: GitTools, folder: string, branch: string): Promise<void> {
+  if (!(await t.capture(['symbolic-ref', '-q', 'HEAD']))) {
+    throw new Error(`The folder ${folder} is not on a branch (HEAD is detached). Check out ${branch} in it first, then try again.`)
+  }
+}
+
+/**
  * Brings a git install up to the app's branch. Also moves clones of the app's old repository over: its branch here
  * continues that history commit for commit, so they fast-forward. Afterwards a plain `git pull` in the folder works too.
  *
@@ -38,9 +48,13 @@ export async function refuseLocalChanges(t: GitTools, folder: string): Promise<v
  * fast-forward can fail on the shallow history. In a shallow clone that cannot fast-forward (HEAD is not behind the
  * branch head, or the merge refuses) the branch is fetched at depth 1 and the folder is moved to it with `git reset
  * --keep`, which keeps untracked files and stops when a tracked file has local changes. A full clone is never reset:
- * its commits could be the owner's own, so it keeps the fast-forward and its error.
+ * its commits could be the owner's own, so it keeps the fast-forward and its error. Even a shallow clone is moved
+ * only when its HEAD is the launcher's own history: behind the branch, or the commit of a source tag the launcher
+ * fetched (`sourceTagPrefix`, "<id>-src-v"). Anything else may hold the owner's commits, and reset would drop them
+ * from the branch, so it is refused.
  */
-export async function gitUpdate(t: GitTools, folder: string, url: string, branch: string): Promise<void> {
+export async function gitUpdate(t: GitTools, folder: string, url: string, branch: string, sourceTagPrefix: string): Promise<void> {
+  await refuseDetachedHead(t, folder, branch)
   for (const step of [
     ['git', 'remote', 'set-url', 'origin', url],
     ['git', 'remote', 'set-branches', 'origin', branch],
@@ -55,6 +69,13 @@ export async function gitUpdate(t: GitTools, folder: string, url: string, branch
   } else {
     const behind = (await t.run(['git', 'merge-base', '--is-ancestor', 'HEAD', `origin/${branch}`])) === 0
     if (!behind || (await t.run(merge)) !== 0) {
+      const tags = ((await t.capture(['tag', '--points-at', 'HEAD'])) ?? '').split(/\r?\n/)
+      if (!behind && !tags.some((x) => x.trim().startsWith(sourceTagPrefix))) {
+        throw new Error(
+          `${folder} has commits that are not on the app's branch (${branch}), so the launcher won't move it. ` +
+            'Save them somewhere else or check out the branch yourself, then try again.'
+        )
+      }
       t.log('The folder is a shallow clone that cannot fast-forward; moving it to the branch instead.')
       await refuseLocalChanges(t, folder)
       await runOrThrow(t, ['git', 'fetch', '--progress', '--depth', '1', 'origin', branch])
@@ -68,7 +89,8 @@ export async function gitUpdate(t: GitTools, folder: string, url: string, branch
  * Moves a git install to the release's source tag (a tag on the split branch, see sourceTagFor): the tag is fetched at
  * depth 1, as the install itself was cloned, and the folder is moved to it with `git reset --keep`.
  */
-export async function gitRollback(t: GitTools, folder: string, url: string, sourceTag: string): Promise<void> {
+export async function gitRollback(t: GitTools, folder: string, url: string, sourceTag: string, branch: string): Promise<void> {
+  await refuseDetachedHead(t, folder, branch)
   await refuseLocalChanges(t, folder)
   await runOrThrow(t, ['git', 'remote', 'set-url', 'origin', url])
   await runOrThrow(t, ['git', 'fetch', '--progress', '--depth', '1', 'origin', 'tag', sourceTag])

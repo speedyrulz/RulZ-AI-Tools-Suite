@@ -161,7 +161,8 @@ describe.runIf(process.platform === 'win32')('Other versions', () => {
     const { m, store } = await manager()
     await store.setInstalled('image-organizer', installed(join(dir, 'a')))
     expect(calls).toHaveLength(0)
-    const rows = await m.versions('image-organizer')
+    const { rows, truncated } = await m.versions('image-organizer')
+    expect(truncated).toBe(false)
     expect(rows.map((r) => [r.version, r.installed, r.newest, r.direction])).toEqual([
       ['v1.3.0', false, true, 'newer'],
       ['v1.2.0', true, false, 'same'],
@@ -182,7 +183,7 @@ describe.runIf(process.platform === 'win32')('Other versions', () => {
     await store.setInstalled('image-organizer', installed(join(dir, 'a')))
     await expect(m.versions('image-organizer')).rejects.toThrow('offline')
     serve([release('image-organizer-v1.2.0')])
-    expect((await m.versions('image-organizer')).map((r) => r.version)).toEqual(['v1.2.0'])
+    expect((await m.versions('image-organizer')).rows.map((r) => r.version)).toEqual(['v1.2.0'])
   })
 
   it('is for apps the launcher installed', async () => {
@@ -238,6 +239,13 @@ describe('the App branches workflow', () => {
   it('is started by the release tags of the source apps (and of no other app)', () => {
     const tags = [...(/ {4}tags:\n((?: {6}- '.+'\n)+)/.exec(yml)?.[1] ?? '').matchAll(/'(.+)'/g)].map((m) => m[1])
     expect(tags.sort()).toEqual(sourceApps.map((a) => `${a.tagPrefix}*`).sort())
+  })
+
+  it('always splits main\'s latest commit, also on a tag run (never the tag\'s own commit)', () => {
+    expect(yml).not.toContain('ref_type')
+    expect(yml).toContain('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main')
+    expect(yml).toContain('git subtree split --prefix="apps/$dir" refs/remotes/origin/main')
+    expect(yml).not.toMatch(/subtree split[^\n]*HEAD/)
   })
 
   it('names source tags as the app does: the final v of the prefix becomes src-v', () => {

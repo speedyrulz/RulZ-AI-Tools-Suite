@@ -1,5 +1,5 @@
-import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { cp, mkdir, readdir, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import extract from 'extract-zip'
 
 /**
@@ -168,6 +168,39 @@ export async function swapInto(staged: string, dir: string): Promise<void> {
     throw e
   }
   await rm(old, { recursive: true, force: true }).catch(() => undefined)
+}
+
+/** Every file below `dir`, as paths relative to it (with "/" between the folders), in no particular order. */
+export async function listFiles(dir: string): Promise<string[]> {
+  const out: string[] = []
+  const walk = async (folder: string): Promise<void> => {
+    for (const e of await readdir(folder, { withFileTypes: true })) {
+      const full = join(folder, e.name)
+      if (e.isDirectory()) await walk(full)
+      else if (e.isFile()) out.push(relative(dir, full).split(sep).join('/'))
+    }
+  }
+  await walk(dir)
+  return out
+}
+
+/**
+ * Deletes the listed files (paths relative to `dir`) and then the folders they leave empty, below `dir` only. Only the
+ * listed files are touched: anything else in a folder (a venv, models, the user's files) keeps the folder alive.
+ */
+export async function removeListedFiles(dir: string, files: readonly string[]): Promise<void> {
+  const root = resolve(dir)
+  const folders = new Set<string>()
+  for (const rel of files) {
+    const full = resolve(root, rel)
+    // Paths come from an archive that was just unpacked, but a name that climbs out of the folder is never followed.
+    if (!full.startsWith(root + sep)) continue
+    const s = await stat(full).catch(() => null)
+    if (s?.isFile()) await rm(full, { force: true })
+    for (let d = dirname(full); d.length > root.length; d = dirname(d)) folders.add(d)
+  }
+  // Deepest first; a folder that still holds something fails to go and stays.
+  for (const d of [...folders].sort((a, b) => b.length - a.length)) await rmdir(d).catch(() => undefined)
 }
 
 /** Copies `src` over `dir`, replacing files that exist in both and keeping everything else in `dir`. */

@@ -74,14 +74,15 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
       - name: Split and push
-        # Not for a tag push: its commit may be an old one, and splitting it would move the branches back to it. The
-        # branches are as the last push to main left them, which is where the tags below look.
-        if: github.ref_type != 'tag'
+        # Always from main's latest commit, whatever started the run. GitHub keeps one pending run per concurrency group,
+        # so a tag run can replace a waiting main-push run; splitting main here means that run still brings the
+        # branches up to date, and the branches can never move back to an old tag's commit.
         run: |
           set -e
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           for triple in $APPS; do
             IFS=: read -r dir id prefix <<< "$triple"
-            sha=$(git subtree split --prefix="apps/$dir" HEAD)
+            sha=$(git subtree split --prefix="apps/$dir" refs/remotes/origin/main)
             echo "app/$id -> $sha"
             git push origin "$sha:refs/heads/app/$id"
           done
@@ -91,7 +92,7 @@ jobs:
           for triple in $APPS; do
             IFS=: read -r dir id prefix <<< "$triple"
             src="${prefix%v}src-v"
-            # The branch as it is on origin now (the step above has pushed it; a tag push uses the last one).
+            # The branch as it is on origin now (the step above has just pushed it).
             if ! git fetch --no-tags origin "+refs/heads/app/$id:refs/remotes/origin/app/$id"; then
               echo "app/$id: no branch yet, no source tags"
               continue

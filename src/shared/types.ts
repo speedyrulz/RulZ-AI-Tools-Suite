@@ -221,6 +221,12 @@ export interface VersionOffer {
   direction: 'older' | 'newer' | 'same' | 'unknown'
 }
 
+/** The "Other versions" list: the rows, and whether older releases may exist that could not be looked up. */
+export interface VersionList {
+  rows: VersionOffer[]
+  truncated: boolean
+}
+
 export interface RequirementStatus {
   id: RequirementId
   label: string

@@ -7,7 +7,7 @@ import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
 import { requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
 import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
-import { chooseVersions, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix } from '@shared/versions'
+import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppView,
@@ -20,6 +20,7 @@ import type {
   ReadmeDoc,
   RequirementId,
   ShortcutOptions,
+  VersionList,
   VersionOffer
 } from '@shared/types'
 import {
@@ -28,7 +29,9 @@ import {
   findFile,
   flattenSingleFolder,
   installFolder,
+  listFiles,
   overlay,
+  removeListedFiles,
   renameRetrying,
   stagingDir,
   swapInto
@@ -93,6 +96,8 @@ const VERSIONS_TTL_MS = 5 * 60_000
 
 /** What "Other versions" needs from GitHub for one app. */
 interface VersionData {
+  /** The tags were only looked at up to a budget: older releases may exist that are not in `releases`. */
+  truncated: boolean
   releases: Release[]
   /** Source apps: tag name -> commit of each source tag; null for the other apps. */
   sourceTags: Map<string, string> | null
@@ -1038,12 +1043,12 @@ export class AppManager {
     const spec = app.install
     // A release whose files are still uploading (or failed to) isn't offered, as for the latest version.
     const accept = spec.kind === 'source' ? () => true : (r: Release): boolean => !!findAsset(r, spec.asset)
-    const [releases, sourceTags] = await Promise.all([
-      appReleases(app.repo, app.tagPrefix, accept),
-      // One request for all of them: the source tags of every release of the app.
-      spec.kind === 'source' ? matchingTags(app.repo, sourceTagPrefix(app.tagPrefix) ?? 'none') : Promise.resolve(null)
-    ])
-    return { releases, sourceTags }
+    // One request for all of them: the source tags of every release of the app.
+    const sourceTags = spec.kind === 'source' ? await matchingTags(app.repo, sourceTagPrefix(app.tagPrefix) ?? 'none') : null
+    // A source release without a source tag can't be installed, so it doesn't count towards the ten the tag lookup is after.
+    const usable = (r: Release): boolean => !sourceTags || sourceTags.has(sourceTagFor(app.tagPrefix, r.tag) ?? '')
+    const { releases, truncated } = await appReleases(app.repo, app.tagPrefix, accept, 40, usable)
+    return { releases, sourceTags, truncated }
   }
 
   private offers(app: CatalogApp, info: InstalledInfo, data: VersionData, limit?: number): VersionOffer[] {
@@ -1059,12 +1064,15 @@ export class AppManager {
   }
 
   /** The "Other versions" list: up to 10 releases, newest first, fetched when the user opens it. */
-  async versions(appId: string): Promise<VersionOffer[]> {
+  async versions(appId: string): Promise<VersionList> {
     const app = this.app(appId)
     const info = this.o.store.getInstalled(appId)
     if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't change its version.`)
     try {
-      return this.offers(app, info, await this.versionData(app))
+      const data = await this.versionData(app)
+      const rows = this.offers(app, info, data)
+      // Short of ten rows with older releases not looked up: say so, instead of looking complete.
+      return { rows, truncated: data.truncated && rows.length < VERSIONS_LISTED }
     } catch (e) {
       throw new Error(errorText(e))
     }
@@ -1346,7 +1354,7 @@ export class AppManager {
       const url = `https://github.com/${app.repo}.git`
       if (prev) {
         ctx.set({ phase: 'downloading', label: 'Pulling the latest changes…', progress: null })
-        await gitUpdate(this.gitTools(ctx, dir), dir, url, app.branch)
+        await gitUpdate(this.gitTools(ctx, dir), dir, url, app.branch, sourceTagPrefix(app.tagPrefix) ?? `${app.id}-src-v`)
       } else {
         ctx.set({ phase: 'downloading', label: 'Cloning the repository…', progress: null })
         await mkdir(dir, { recursive: true })
@@ -1376,7 +1384,7 @@ export class AppManager {
   }
 
   /** Puts a downloaded source archive in the install folder: over the old files for an update, as the folder for a new install. */
-  private async unpackSource(ctx: JobContext, dir: string, zip: string, prev: InstalledInfo | null): Promise<void> {
+  private async unpackSource(ctx: JobContext, dir: string, zip: string, prev: InstalledInfo | null, installedZip?: string): Promise<void> {
     const staged = stagingDir(dir)
     await rm(staged, { recursive: true, force: true })
     ctx.set({ phase: 'extracting', label: 'Extracting…', progress: 0 })
@@ -1384,11 +1392,33 @@ export class AppManager {
     await flattenSingleFolder(staged)
     // As for a zip: a Cancel during extraction stops before the installed files are touched.
     await dropStagedIfCancelled(ctx.signal, staged)
+    // A rollback: the files the installed version has and the chosen one lacks (added since) are found before anything is changed.
+    let stale: string[] = []
+    if (installedZip) {
+      const old = `${staged}-installed`
+      await rm(old, { recursive: true, force: true })
+      try {
+        await extractZip(installedZip, old)
+        await flattenSingleFolder(old)
+        stale = filesOnlyInInstalled(await listFiles(old), await listFiles(staged))
+      } catch (e) {
+        await rm(staged, { recursive: true, force: true }).catch(() => undefined)
+        throw e
+      } finally {
+        await rm(old, { recursive: true, force: true }).catch(() => undefined)
+      }
+      await dropStagedIfCancelled(ctx.signal, staged)
+    }
     ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
     if (prev) {
-      // Keep what the app made in its folder (venv, models, outputs); replace the source files.
+      // Keep what the app made in its folder (venv, models, outputs); replace the source files. Local edits to the app's
+      // own files are overwritten, as in any update.
       await overlay(staged, dir)
       await rm(staged, { recursive: true, force: true })
+      if (stale.length) {
+        ctx.log(`Removing ${stale.length} file${stale.length === 1 ? '' : 's'} that the installed version added.`)
+        await removeListedFiles(dir, stale)
+      }
     } else {
       await mkdir(dirname(dir), { recursive: true })
       await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
@@ -1424,12 +1454,27 @@ export class AppManager {
     if (!app.repo || !picked.srcTag || !picked.srcSha || !prev) throw new Error(`${picked.version} can't be installed: it has no source tag.`)
     if ((await capture('git', ['--version'])) && existsSync(join(dir, '.git'))) {
       ctx.set({ phase: 'downloading', label: `Installing ${picked.version}…`, progress: null })
-      await gitRollback(this.gitTools(ctx, dir), dir, `https://github.com/${app.repo}.git`, picked.srcTag)
+      await gitRollback(this.gitTools(ctx, dir), dir, `https://github.com/${app.repo}.git`, picked.srcTag, app.branch)
       const sha = await capture('git', ['-C', dir, 'rev-parse', 'HEAD'])
       return { version: sha ?? picked.srcSha, method: 'git' }
     }
+    // Without git the folder holds the installed commit's files. Files added after the chosen release would stay behind,
+    // so the installed commit's archive is fetched too, to know which files to remove. Both are downloaded before
+    // anything is changed; without the installed commit the job stops here.
+    const installedSha = /^[0-9a-f]{40}$/i.test(prev.version ?? '') ? prev.version! : null
+    if (!installedSha) {
+      throw new Error(`The installed ${app.name} has no commit recorded, so the launcher can't tell which files to remove. Install git, or use Repair or Update first.`)
+    }
+    let installedZip: string
+    try {
+      installedZip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, installedSha), `${app.id}-${installedSha.slice(0, 7)}.zip`, null, 'Downloading the installed version')
+    } catch (e) {
+      if (ctx.signal.aborted) throw e
+      throw new Error(`Couldn't download the installed version (${errorText(e)}), so nothing was changed.`)
+    }
     const zip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, picked.srcTag), `${app.id}-${picked.srcTag}.zip`, null, `Downloading ${picked.version}`)
-    await this.unpackSource(ctx, dir, zip, prev)
+    await this.unpackSource(ctx, dir, zip, prev, installedZip)
+    await rm(installedZip, { force: true })
     return { version: picked.srcSha, method: 'archive' }
   }
 

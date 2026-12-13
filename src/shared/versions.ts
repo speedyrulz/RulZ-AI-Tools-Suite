@@ -138,6 +138,16 @@ export function heldAfterInstall(wasHeld: boolean | undefined, chosenIsNewest: b
   return !chosenIsNewest || wasHeld === true
 }
 
+/**
+ * The files an archive rollback must delete: those in the installed version's archive that the chosen version's
+ * archive does not have (added after it). Only files of the installed archive are ever listed, so nothing the app or
+ * the user made in the folder is touched.
+ */
+export function filesOnlyInInstalled(installed: readonly string[], chosen: readonly string[]): string[] {
+  const keep = new Set(chosen)
+  return installed.filter((f) => !keep.has(f))
+}
+
 /** The paragraphs of the question before "Install this version". */
 export function versionConfirm(appName: string, offer: Pick<VersionOffer, 'version' | 'direction' | 'newest'>, installedLabel: string | null): string[] {
   const lines: string[] = []
