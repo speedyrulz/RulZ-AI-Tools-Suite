@@ -22,7 +22,7 @@ from typing import Any
 import torch
 
 from ... import __version__
-from ...common.atomic import save_safetensors
+from ...common.atomic import save_safetensors, writing
 from ...common.lora import PEFT_PREFIX, SAVE_DTYPES, LoRALinear, export_state_dict
 
 ACE_PREFIX = "base_model.model."
@@ -197,9 +197,9 @@ def save_peft_folder(injected: dict[str, LoRALinear], folder: str | Path, varian
     save_safetensors(ace_peft_state_dict(injected, _dtype(dtype)), folder / "adapter_model.safetensors",
                      metadata={"format": "pt", **{f"rulzmusic_{k}": v for k, v in info.items()}})
     config = peft_adapter_config(injected, variant)
-    (folder / "adapter_config.json").write_text(json.dumps(config, indent=2, sort_keys=True) + "\n",
-                                                encoding="utf-8")
-    (folder / ADAPTER_INFO_NAME).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for name, data in (("adapter_config.json", config), (ADAPTER_INFO_NAME, info)):
+        with writing(folder / name) as tmp:  # whole or not at all, as the weights (same bytes as before)
+            tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return folder
 
 

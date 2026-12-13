@@ -19,9 +19,11 @@ from .runconfig import form_defaults
 def detect_gpu() -> dict[str, Any] | None:
     """`{"name", "gb"}` of the CUDA GPU training would use, or None when there is none.
 
-    `torch.cuda.is_available()` decides (it does not create a CUDA context). The name and memory then come from
-    `nvidia-smi`, so this process does not take a CUDA context (and some of the training GPU's memory) for itself;
-    without nvidia-smi, from torch."""
+    `torch.cuda.is_available()` decides (it does not create a CUDA context). The name and memory come from torch's
+    own device list (`get_device_properties`, which does not create a context either): training sees the same
+    devices in the same order, and its GPU is always torch's device 0 (CUDA_VISIBLE_DEVICES renumbers the visible
+    ones from 0). nvidia-smi lists the cards in another order on some PCs (PCI order against torch's fastest-first),
+    so it is only the fallback when torch cannot say. Blocks for a moment: call it from a worker thread."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible is not None and visible.strip() in ("", "-1"):
         return None
@@ -32,6 +34,13 @@ def detect_gpu() -> dict[str, Any] | None:
             return None
     except Exception:  # noqa: BLE001
         return None
+    try:
+        import torch
+
+        props = torch.cuda.get_device_properties(0)
+        return {"name": props.name, "gb": props.total_memory / 1024 ** 3}
+    except Exception:  # noqa: BLE001
+        pass
     index = 0
     if visible and visible.split(",")[0].strip().isdigit():
         index = int(visible.split(",")[0])
@@ -45,13 +54,7 @@ def detect_gpu() -> dict[str, Any] | None:
             return {"name": name.strip(), "gb": float(mib) / 1024.0}
         except Exception:  # noqa: BLE001
             pass
-    try:
-        import torch
-
-        props = torch.cuda.get_device_properties(0)
-        return {"name": props.name, "gb": props.total_memory / 1024 ** 3}
-    except Exception:  # noqa: BLE001
-        return None
+    return None
 
 
 def gpu_text(gpu: dict[str, Any] | None) -> str:

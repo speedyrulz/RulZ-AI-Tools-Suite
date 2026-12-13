@@ -242,8 +242,9 @@ def write_exports(out_dir: Path, name: str, tensors: dict[str, torch.Tensor], ba
     "sa3_lora", "notice", "license"}. `row_norms` (the base weights' row norms) are needed for DoRA-rows."""
     if not any(split_key(k) for k in tensors):
         raise ValueError("nothing to export: no adapter tensors")
-    if name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
-        raise ValueError("name must be a file name")
+    from ...export_checkpoint import check_export_name
+
+    check_export_name(name)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     names = {"lora": f"{name}.safetensors", "sa3_lora": f"{name}_sa3.safetensors",

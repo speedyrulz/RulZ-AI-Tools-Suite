@@ -109,8 +109,9 @@ def export_from_checkpoint(run: str | Path, step: int, name: str | None, cfg: An
     settings = settings_of(cfg)
     tensors = official_tensors(load_file(str(checkpoint / "trainable.safetensors"), device="cpu"))
     name = name or f"{cfg.name}-chosen"
-    if name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
-        raise ValueError("name must be a file name")
+    from ...export_checkpoint import check_export_name
+
+    check_export_name(name)
     files = local_files(dict(cfg.model or {}), settings.variant)
     modules = sorted({export.split_key(k)[0] for k in tensors})
     baked: dict[str, torch.Tensor] = {}

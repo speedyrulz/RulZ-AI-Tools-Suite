@@ -10,6 +10,7 @@ import gc
 import hashlib
 import inspect
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -198,18 +199,23 @@ def load_audio_stereo(path: str | Path, sample_rate: int = SAMPLE_RATE, max_seco
     resampler = av.AudioResampler(format="fltp", layout="stereo", rate=sample_rate)
     chunks: list[np.ndarray] = []
     total = 0
-    with av.open(str(path)) as container:
-        stream = container.streams.audio[0]
-        for frame in container.decode(stream):
-            for out in resampler.resample(frame):
-                chunks.append(out.to_ndarray())
-                total += chunks[-1].shape[1]
-            if limit is not None and total >= limit:
-                break
-        else:
-            for out in resampler.resample(None):
-                chunks.append(out.to_ndarray())
-                total += chunks[-1].shape[1]
+    try:
+        with av.open(str(path)) as container:
+            if not container.streams.audio:
+                raise ValueError("it has no audio stream")
+            stream = container.streams.audio[0]
+            for frame in container.decode(stream):
+                for out in resampler.resample(frame):
+                    chunks.append(out.to_ndarray())
+                    total += chunks[-1].shape[1]
+                if limit is not None and total >= limit:
+                    break
+            else:
+                for out in resampler.resample(None):
+                    chunks.append(out.to_ndarray())
+                    total += chunks[-1].shape[1]
+    except (OSError, ValueError, av.error.FFmpegError) as exc:
+        raise ValueError(f"Could not read {path} as audio ({exc}): replace or remove the file.") from exc
     if not chunks:
         raise ValueError(f"no audio decoded from {path}")
     wave = torch.from_numpy(np.concatenate(chunks, axis=1)).float()
@@ -328,6 +334,7 @@ class AceStepAcousticStage(Stage):
         self.codec = codec
         self._text_encoder = text_encoder
         self._tokenizer = tokenizer
+        self._prompt_encodings: OrderedDict[tuple, tuple[torch.Tensor, ...]] = OrderedDict()  # see _render
         self._condition_model = condition_model
         self._silence = silence_latent
         self._model_factory = model_factory
@@ -702,6 +709,7 @@ class AceStepAcousticStage(Stage):
         raise ValueError(f"unknown export format {fmt!r}; use 'ace_peft' or 'peft_folder'")
 
     # ---- sample renders
+    PROMPT_CACHE_SIZE = 64  # sample prompts whose text encodings are kept between renders
     RENDER_MODULES = ("encoder", "tokenizer", "detokenizer")  # what generate_audio touches besides the decoder
 
     def _reloadable(self) -> bool:
@@ -744,16 +752,27 @@ class AceStepAcousticStage(Stage):
         moved: dict[str, torch.device] = {}
         try:
             with torch.no_grad():
-                tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
-                encoded = []
-                for prompt in prompts:
-                    th, tm = self._encode_text(tokenizer, text_encoder,
-                                               self.text_prompt({"caption": prompt.get("caption", "")}, int(seconds)),
-                                               device, dtype)
-                    lh, lm = self._encode_lyrics(tokenizer, text_encoder, prompt.get("lyrics") or "[Instrumental]",
-                                                 device, dtype)
-                    encoded.append((th, tm, lh, lm))
-                del tokenizer, text_encoder
+                # The text encoder runs only for a prompt it has not encoded yet: the encodings (on the CPU, as the
+                # encoder made them) stay in the stage, so a probe set rendered once per seed loads it once.
+                scope = str(self.files.text_encoder_dir) if self.files is not None else None
+                keys = [(scope, str(dtype), self.text_prompt({"caption": prompt.get("caption", "")}, int(seconds)),
+                         prompt.get("lyrics") or "[Instrumental]") for prompt in prompts]
+                found = {k: self._prompt_encodings[k] for k in keys if k in self._prompt_encodings}
+                missing = [k for k in dict.fromkeys(keys) if k not in found]
+                if missing:
+                    tokenizer, text_encoder = self._tokenizer_and_text_encoder(device, dtype)
+                    for key in missing:
+                        th, tm = self._encode_text(tokenizer, text_encoder, key[2], device, dtype)
+                        lh, lm = self._encode_lyrics(tokenizer, text_encoder, key[3], device, dtype)
+                        found[key] = tuple(t.detach().cpu() for t in (th, tm, lh, lm))
+                        self._prompt_encodings[key] = found[key]
+                    del tokenizer, text_encoder
+                for key in keys:
+                    if key in self._prompt_encodings:
+                        self._prompt_encodings.move_to_end(key)
+                while len(self._prompt_encodings) > self.PROMPT_CACHE_SIZE:
+                    self._prompt_encodings.popitem(last=False)
+                encoded = [tuple(t.to(device) for t in found[key]) for key in keys]
                 if self._reloadable():
                     self.release_encoders()  # the text encoder is not needed again until the next render set
                 for name in self.RENDER_MODULES:

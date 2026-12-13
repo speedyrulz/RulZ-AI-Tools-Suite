@@ -9,8 +9,9 @@ description = "RulZ Music Trainer: LoRA trainer for music and audio models."
 requires-python = ">=3.10"
 dependencies = [
   "torch>=2.9", "safetensors>=0.6", "huggingface_hub>=0.30", "pyyaml>=6", "numpy", "soundfile",
-  "av>=12", "transformers>=5.3,<5.20", "einops>=0.8", "vector_quantize_pytorch>=1.20", "tqdm",
-  "diffusers>=0.34", "nicegui>=3", "psutil",
+  "av>=12", "transformers>=5.10,<5.20", "einops>=0.8", "vector_quantize_pytorch>=1.20", "tqdm",
+  "diffusers>=0.38", "nicegui>=3.12", "psutil", "packaging", "pyloudnorm>=0.1.1", "matplotlib>=3.8",
+  "Send2Trash>=1.8",
   # 4-bit (nf4) loading of the ACE-Step captioner and transcriber on cards under 24 GB
   "bitsandbytes>=0.45",
   # CQT key detection and the CPU beat tracker (downloads its checkpoint on first use)

@@ -448,18 +448,73 @@ def member_allowed(name: str, allowed) -> bool:
     return name in allowed or any(a.startswith(name + "/") for a in allowed)
 
 
-def extract(stream, dest: Path, *, progress=None, allowed=None) -> None:
+PROMOTE_TRIES = 20  # MT: os.replace tries (50 ms apart) when the target file is open (Windows PermissionError)
+PARTIAL_PREFIX = ".rulz_partial-"
+PARTIAL_STALE = 24 * 3600  # MT: a staging folder of a live pid older than this is a leftover too
+
+
+def clean_stale_partials(dest: Path) -> None:
+    """MT: remove .rulz_partial-<pid>-<random> folders a crashed earlier pull left in dest: those whose pid is not
+    alive, or older than a day. A staging folder of a live pull (fresh, live pid) stays."""
+    import _storage as storage  # MT: the copy of RT's storage beside this file (standard library only)
+
+    try:
+        found = [p for p in dest.iterdir() if p.name.startswith(PARTIAL_PREFIX) and p.is_dir()]
+    except OSError:
+        return
+    for path in found:
+        try:
+            pid = int(path.name[len(PARTIAL_PREFIX):].split("-")[0])
+        except ValueError:
+            pid = None
+        try:
+            old = time.time() - path.stat().st_mtime > PARTIAL_STALE
+        except OSError:
+            continue
+        if old or pid is None or not storage.pid_alive(pid):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def promote(staged: Path, target: Path) -> None:
+    """MT: put a completely written file in its place (os.replace: the old file is never half-written). Retried
+    briefly when the target is open; if that fails, the staged file is left where it is and the error names it."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for attempt in range(PROMOTE_TRIES):
+        try:
+            os.replace(staged, target)
+            return
+        except PermissionError as e:
+            if attempt == PROMOTE_TRIES - 1:
+                raise PromoteFailed(f"could not replace {target} (is it open in another program?): the downloaded "
+                                    f"copy is kept at {staged}") from e
+            time.sleep(0.05)
+
+
+class PromoteFailed(OSError):
+    """MT: a finished download could not be put in place; the staged copy is kept."""
+
+
+def extract(stream, dest: Path, *, progress=None, allowed=None) -> list[str]:
     """Unpack a tar stream from the instance. The data filter refuses paths that would land outside dest. MT: with
-    `allowed` (the file names asked for), any other member stops the copy before it is written."""
+    `allowed` (the file names asked for), any other member stops the copy before it is written. Each file is written
+    into a dot-named staging folder inside dest and moved over its place (os.replace) as soon as it is completely
+    written, so a stream cut mid-member never truncates a good local file, and a dropped pull keeps what finished.
+    Returns the names of the files written."""
     dest.mkdir(parents=True, exist_ok=True)
+    clean_stale_partials(dest)
+
     class CountingReader:
         def read(self, size):
             data = stream.read(size)
             progress(len(data), 0)
             return data
 
-    with tarfile.open(fileobj=CountingReader() if progress else stream, mode="r|") as tar:
-        def members():
+    written: list[str] = []
+    stage = dest / f"{PARTIAL_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    stage.mkdir()
+    keep = False
+    try:
+        with tarfile.open(fileobj=CountingReader() if progress else stream, mode="r|") as tar:
             for member in tar:
                 if not member_allowed(member.name, allowed):  # MT: before tar writes anything of it
                     raise tarfile.TarError(f"the instance sent a file that was not asked for: {member.name[:120]!r}")
@@ -467,14 +522,28 @@ def extract(stream, dest: Path, *, progress=None, allowed=None) -> None:
                 # the data filter allows) would point a listed name at another file and redirect a later write
                 if not (member.isfile() or member.isdir()):
                     raise tarfile.TarError(f"the instance sent a link or a special file: {member.name[:120]!r}")
-                yield member
-                if member.isfile() and progress:
+                tar.extract(member, stage, filter="data")
+                name = member.name.rstrip("/")
+                if member.isdir():
+                    (dest / name).mkdir(parents=True, exist_ok=True)
+                    continue
+                try:
+                    promote(stage / name, dest / name)
+                except PromoteFailed:
+                    keep = True  # the staged copy is the only complete one
+                    raise
+                written.append(name)
+                if progress:
                     progress(0, 1)
+    finally:
+        if not keep:
+            shutil.rmtree(stage, ignore_errors=True)
+    return written
 
-        tar.extractall(dest, members=members(), filter="data")  # MT: members() always (the check above)
 
-
-def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=None) -> None:
+def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=None) -> list[str]:
+    """Copy the files here. MT: returns the requested names that did not arrive (a file that rotated away on the
+    instance between the listing and now, an old checkpoint): the caller does not count them as fetched."""
     problem = listing_problem([{"path": f, "size": 0} for f in files])  # MT: every name checked before anything runs
     if problem:
         raise SystemExit(problem)
@@ -487,7 +556,7 @@ def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=N
 
     threading.Thread(target=feed, daemon=True).start()
     try:
-        extract(proc.stdout, dest, progress=progress, allowed=set(files))  # MT: only the files asked for
+        written = extract(proc.stdout, dest, progress=progress, allowed=set(files))  # MT: only the files asked for
     finally:  # also when the stream broke (a dropped ssh): no process or pipe is left behind
         try:
             proc.stdout.close()
@@ -501,6 +570,8 @@ def fetch(remote: Remote, base: str, files: list[str], dest: Path, *, progress=N
                 proc.wait()
     if proc.returncode > 1:  # 1: a file changed while it was read, which a log of a running job does
         raise SystemExit(f"tar on the instance ended with {proc.returncode}: the copy may be incomplete")
+    got = set(written)
+    return [f for f in files if f not in got]  # MT: asked for but not in the tar
 
 
 def fleet_move_in_progress() -> dict | None:
@@ -538,10 +609,15 @@ def cmd_pull(args) -> int:
     todo = pull_plan(listing["files"], dest)
     size = sum(f["size"] for f in todo)
     if todo:
-        fetch(args.remote, listing["base"], [f["path"] for f in todo], dest)
-    print(json.dumps({"folder": str(dest), "fetched": len(todo), "mb": round(size / 1e6, 1),
+        missing = set(fetch(args.remote, listing["base"], [f["path"] for f in todo], dest) or [])
+        todo_got = [f for f in todo if f["path"] not in missing]
+        size = sum(f["size"] for f in todo_got)
+    else:
+        todo_got = []
+    print(json.dumps({"folder": str(dest), "fetched": len(todo_got), "mb": round(size / 1e6, 1),
                       "already_here": len(listing["files"]) - len(todo),
-                      "files": [f["path"] for f in todo][:args.show]}, indent=1))
+                      "files": [f["path"] for f in todo_got][:args.show],
+                      **({"not_on_instance": sorted(missing)[:args.show]} if todo and missing else {})}, indent=1))
     return 0
 
 

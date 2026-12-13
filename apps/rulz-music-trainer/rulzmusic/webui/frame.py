@@ -12,6 +12,7 @@ from pathlib import Path
 from nicegui import ui
 
 from . import APP_NAME, state, vastui
+from . import settings as settings_mod
 from .app import make_vast_ui
 from .jobs import ACTIVE_STATES, display_state
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook, button
@@ -108,6 +109,9 @@ def running_badge_state() -> str:
 def frame(active: str = "") -> Iterator[PageLook]:
     """The top bar and the content column of one page. Yields the tab's look (dark or light)."""
     look = PageLook()
+    damaged = settings_mod.take_warning()  # a damaged settings file was kept aside: tell the user once
+    if damaged:
+        ui.notify(damaged, type="warning", multi_line=True, timeout=0, close_button=True)
     vast_ui = make_vast_ui(active)
     look.vast_ui = vast_ui  # type: ignore[attr-defined]
     ui.page_title(APP_NAME)

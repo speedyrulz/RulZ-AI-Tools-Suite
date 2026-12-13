@@ -10,6 +10,7 @@ import dataclasses
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,16 +50,45 @@ class Settings:
 
 
 _lock = threading.Lock()
+_warnings: list[str] = []  # sentences for the user, shown once by the page frame (take_warning)
+
+
+def take_warning() -> str:
+    """The pending warning about a damaged settings file (once), or ''."""
+    with _lock:
+        text = " ".join(_warnings)
+        _warnings.clear()
+    return text
+
+
+def _set_aside(path: Path) -> Path | None:
+    """Move a damaged settings file to `<name>.corrupt-<time>` so the next save cannot overwrite it."""
+    aside = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        os.replace(path, aside)
+    except OSError:
+        return None
+    with _lock:
+        _warnings.append(f"The settings file was damaged. It was kept as {aside.name}; the defaults are in use "
+                         "until you save your settings again.")
+    return aside
 
 
 def load(folder: Path | None = None) -> Settings:
-    """The saved settings; a missing, damaged or half-written file gives the defaults, unknown keys are ignored."""
+    """The saved settings; a missing file gives the defaults. A damaged or half-written file also gives the defaults,
+    but is first kept as `.webui_settings.json.corrupt-<time>` (see take_warning), so the next save cannot destroy
+    it. A file that cannot be read (permissions, a lock) gives the defaults and is left alone; `update` then refuses
+    to save over it. Unknown keys are ignored."""
     path = (folder or app_dir()) / SETTINGS_FILE
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    except OSError:
+        return Settings()
+    except ValueError:
+        _set_aside(path)
         return Settings()
     if not isinstance(data, dict):
+        _set_aside(path)
         return Settings()
     known = {f.name: f for f in dataclasses.fields(Settings)}
     values: dict[str, object] = {}
@@ -78,12 +108,42 @@ def load(folder: Path | None = None) -> Settings:
     return s
 
 
+def update(folder: Path | None = None, **fields: object) -> Settings:
+    """Change only `fields` in the saved settings: read the file as it is now, set those fields, write it back (so a
+    theme toggle or the Settings page cannot undo another tab's change, e.g. the accepted licence). A file that exists
+    but cannot be read raises OSError and nothing is written. Returns what was saved."""
+    root = folder or app_dir()
+    path = root / SETTINGS_FILE
+    if path.exists():
+        try:
+            path.read_bytes()
+        except OSError as e:
+            raise OSError(f"The settings file {path} cannot be read, so nothing was saved: "
+                          f"{e.strerror or type(e).__name__}") from e
+    current = load(root)
+    known = {f.name for f in dataclasses.fields(Settings)}
+    for key, value in fields.items():
+        if key not in known:
+            raise KeyError(key)
+        setattr(current, key, value)
+    if current.theme not in LOOKS:
+        current.theme = "dark"
+    save(current, folder)
+    return current
+
+
 def save(settings: Settings, folder: Path | None = None) -> Path:
     """Write the settings atomically (temp file, then rename)."""
     root = folder or app_dir()
     root.mkdir(parents=True, exist_ok=True)
     path = root / SETTINGS_FILE
     tmp = path.with_name(path.name + ".tmp")
+    try:  # never write over a file that was damaged after it was last read: keep it first
+        json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError:
+        _set_aside(path)
+    except OSError:
+        pass
     with _lock:
         tmp.write_bytes(json.dumps(dataclasses.asdict(settings), indent=2).encode("utf-8"))
         os.replace(tmp, path)

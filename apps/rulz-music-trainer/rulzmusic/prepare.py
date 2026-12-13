@@ -641,7 +641,12 @@ class PrepJob:
             self.records[song]["fields"][field] = {"value": None, "source": source, "flag": False, "status": "none"}
             _set_note(self.records[song], field, "not detected")
             return
-        self._store(song, field, convert(value), source, False)
+        try:
+            converted = convert(value)
+        except (ValueError, TypeError, OverflowError) as e:  # a NaN or infinite BPM: this song's field fails, not the stage
+            self._fail(song, {field}, source, f"the detector returned {value!r}: {e}")
+            return
+        self._store(song, field, converted, source, False)
 
     def _load_model(self, repo: str, make, patterns: list[str] | None = None):
         """Download (state `downloading`) and load a model; None when that fails (the error is remembered) or when STOP

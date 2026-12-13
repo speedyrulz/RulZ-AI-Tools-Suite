@@ -465,7 +465,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences). The
 `*-finetune-example.yaml` files are the same runs as full fine-tunes (see Full fine-tune above).
 
-## Status of version 0.11
+## What has been checked
 
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its

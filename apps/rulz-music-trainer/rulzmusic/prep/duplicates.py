@@ -87,18 +87,34 @@ def _centred(windows: np.ndarray, ref: np.ndarray) -> np.ndarray:
     return _unit(_windows(windows) - ref)
 
 
+def _aligned_best(short: np.ndarray, long: np.ndarray) -> float:
+    """The best mean cosine of `short`'s windows side by side with `long`'s, over every start offset (centred unit
+    rows in, len(short) <= len(long))."""
+    sim = short @ long.T  # [n, m], n <= m
+    n, m = sim.shape
+    rows = np.arange(n)[:, None]
+    cols = rows + np.arange(m - n + 1)[None, :]
+    # column k is the diagonal at offset k: the sum of sim[i, i + k], as np.trace(sim, offset=k) adds it up
+    return float((sim[rows, cols].sum(axis=0) / n).max())
+
+
+def _score_centred(ca: np.ndarray, cb: np.ndarray, ma: np.ndarray | None = None,
+                   mb: np.ndarray | None = None) -> float:
+    """score() of two songs that are already centred (see _centred); ma and mb are their unit mean rows when known."""
+    short, long = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
+    value = _aligned_best(short, long)
+    if len(short) >= SIMILAR_LENGTH * len(long):
+        ma = _unit(ca.mean(axis=0)) if ma is None else ma
+        mb = _unit(cb.mean(axis=0)) if mb is None else mb
+        value = max(value, float(ma @ mb))
+    return value
+
+
 def score(a: np.ndarray, b: np.ndarray, ref: np.ndarray | None = None) -> float:
     """How alike two songs are (the same either way round): the best aligned window cosine of the centred windows,
     and for songs of similar length also the whole-song cosine."""
     ref = reference() if ref is None else _unit(ref)
-    ca, cb = _centred(a, ref), _centred(b, ref)
-    short, long = (ca, cb) if len(ca) <= len(cb) else (cb, ca)
-    sim = short @ long.T  # [n, m], n <= m
-    n, m = sim.shape
-    value = max(float(np.trace(sim, offset=k)) / n for k in range(m - n + 1))
-    if n >= SIMILAR_LENGTH * m:
-        value = max(value, float(_unit(ca.mean(axis=0)) @ _unit(cb.mean(axis=0))))
-    return value
+    return _score_centred(_centred(a, ref), _centred(b, ref))
 
 
 class ClapEmbedder:
@@ -202,12 +218,22 @@ def save_embedding(dataset, audio, windows: np.ndarray, model: str = CLAP_REPO,
 
 def find_pairs(embeddings: dict[str, np.ndarray], threshold: float, ref: np.ndarray | None = None) -> list[dict]:
     """[{"a", "b", "score"}] for every pair scoring at least `threshold`, a < b, highest score first."""
-    ref = reference() if ref is None else ref
+    ref = reference() if ref is None else _unit(ref)
     names = sorted(embeddings)
+    centred: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+    def prepared(name: str) -> tuple[np.ndarray, np.ndarray]:
+        # each song is centred and normalised once, when a pair first needs it
+        if name not in centred:
+            c = _centred(embeddings[name], ref)
+            centred[name] = (c, _unit(c.mean(axis=0)))
+        return centred[name]
+
     pairs = []
     for i, a in enumerate(names):
         for b in names[i + 1:]:
-            value = score(embeddings[a], embeddings[b], ref)
+            (ca, ma), (cb, mb) = prepared(a), prepared(b)
+            value = _score_centred(ca, cb, ma, mb)
             if value >= threshold:
                 pairs.append({"a": a, "b": b, "score": round(value, 4)})
     return sorted(pairs, key=lambda p: (-p["score"], p["a"], p["b"]))
