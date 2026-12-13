@@ -133,9 +133,6 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
         raise ValueError("max_tokens must be at least 2")
     window = min(int(cfg.text_window), max_tokens)
     overlap = int(cfg.text_overlap)
-    if overlap >= window or window < 2:
-        raise DataError(f"data.text_overlap ({overlap}) must be below the text window ({window}: text_window capped "
-                        f"at max_tokens)")
 
     samples: list[Sample] = []
     documents: list[str | None] = []  # a plain-text window's document name (its held-out group), else None
@@ -153,6 +150,9 @@ def _build(cfg_data, tokenizer, *, max_tokens: int) -> DatasetBuild:
                 rep.refuse(reason)
         kind = KIND_OF_FORMAT[src.kind]
         if src.kind == "text":
+            if overlap >= window or window < 2:  # only a text source windows (the chat kinds ignore both)
+                raise DataError(f"data.text_overlap ({overlap}) must be below the text window ({window}: "
+                                f"text_window capped at max_tokens)")
             new = _text_samples(src, tokenizer, rep, seen, window=window, overlap=overlap)
         else:
             new = _conversation_samples(src, kind, tokenizer, rep, seen, max_tokens=max_tokens,

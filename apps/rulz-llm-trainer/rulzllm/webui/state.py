@@ -16,15 +16,51 @@ from .jobs import DataCheckJob, ExportJob, FitCheckJob, FitPlanJob, JobManager, 
 from .runconfig import form_defaults
 
 
+def _smi_gpu(smi: str, index: int) -> dict[str, Any] | None:
+    """`{"name", "gb"}` of card `index` from nvidia-smi, or None when it cannot be read."""
+    try:
+        out = subprocess.run([smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+        rows = [r.split(",") for r in out.strip().splitlines() if "," in r]
+        name, mib = rows[index]
+        return {"name": name.strip(), "gb": float(mib) / 1024.0}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _torch_is_cuda_build() -> bool | None:
+    """Whether the installed torch is a CUDA build, from its package metadata (importing torch takes several seconds
+    and hundreds of MB in this process): False for a `+cpu` build, None when that cannot be told."""
+    try:
+        from importlib.metadata import version
+
+        return "+cpu" not in version("torch")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def detect_gpu() -> dict[str, Any] | None:
     """`{"name", "gb"}` of the CUDA GPU training would use, or None when there is none.
 
-    `torch.cuda.is_available()` decides (it does not create a CUDA context). The name and memory then come from
-    `nvidia-smi`, so this process does not take a CUDA context (and some of the training GPU's memory) for itself;
-    without nvidia-smi, from torch."""
+    With nvidia-smi and a CUDA build of torch installed, nvidia-smi alone answers (torch is not imported here, so this
+    process takes neither the import time nor a CUDA context, and none of the training GPU's memory). Otherwise
+    `torch.cuda.is_available()` decides (it does not create a CUDA context), and the name and memory come from
+    nvidia-smi when it works, else from torch."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible is not None and visible.strip() in ("", "-1"):
         return None
+    index = 0
+    if visible and visible.split(",")[0].strip().isdigit():
+        index = int(visible.split(",")[0])
+    smi = shutil.which("nvidia-smi")
+    card = None
+    if smi:
+        card = _smi_gpu(smi, index)
+        build = _torch_is_cuda_build()
+        if card is not None and build:
+            return card
+        if build is False:  # a CPU build of torch: training finds no CUDA GPU
+            return None
     try:
         import torch
 
@@ -32,19 +68,8 @@ def detect_gpu() -> dict[str, Any] | None:
             return None
     except Exception:  # noqa: BLE001
         return None
-    index = 0
-    if visible and visible.split(",")[0].strip().isdigit():
-        index = int(visible.split(",")[0])
-    smi = shutil.which("nvidia-smi")
-    if smi:
-        try:
-            out = subprocess.run([smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                                 capture_output=True, text=True, timeout=10, check=True).stdout
-            rows = [r.split(",") for r in out.strip().splitlines() if "," in r]
-            name, mib = rows[index]
-            return {"name": name.strip(), "gb": float(mib) / 1024.0}
-        except Exception:  # noqa: BLE001
-            pass
+    if card is not None:
+        return card
     try:
         import torch
 

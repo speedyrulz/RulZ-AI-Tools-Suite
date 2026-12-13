@@ -928,7 +928,7 @@ def build() -> None:
                 if work is None or job.is_running():
                     continue
                 result = job.result()
-                sig = (str(work), repr(result)[:200])
+                sig = (str(work), repr(result)[:200], form.get("base_format") if key == "plan" else None)
                 if shown.get(key) == sig:
                     continue
                 shown[key] = sig

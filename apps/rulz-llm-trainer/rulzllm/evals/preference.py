@@ -153,9 +153,9 @@ def training_index(cfg, build) -> tuple[dict[str, set], dict[str, set], dict[str
     by_text: dict[str, set] = {}
     by_prompt: dict[str, set] = {}
     for sc in cfg.data.sources:
-        src = formats.read_source(sc.path, sc.kind)
-        if src.kind == "text":
+        if formats.resolve(sc.path, sc.kind)[0] == "text":  # (no rows to match: not read)
             continue
+        src = formats.read_source(sc.path, sc.kind)
         for row in src.rows:
             sid = sample_id(src.name, row.index, row.content_hash)
             st = "train" if sid in train else "held" if sid in held else None

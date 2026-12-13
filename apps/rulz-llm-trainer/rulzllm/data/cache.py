@@ -26,8 +26,8 @@ The key is a sha256 over
   resolved path is part of the key, so the samples' `source` and the report's paths are always this machine's;
 * the tokenizer: its class, special tokens and size, and every tokenizer file of its folder (tokenizer.json,
   tokenizer_config.json, special_tokens_map.json, added_tokens.json, vocab.*, merges.txt, *.model, *.tiktoken,
-  chat_template.*, config.json) by name and sha256; a tokenizer without a folder (built in memory) by its own
-  serialisation instead (backend_tokenizer.to_str()); one with neither is not cached ("off");
+  chat_template.*, config.json) by name and sha256, and its own serialisation (backend_tokenizer.to_str()) when it
+  has one (a vocab file the list does not name changes it too); one with neither is not cached ("off");
 * the chat template text, the data config without the source paths and max_tokens.
 
 The newest KEEP entries are kept; older ones are deleted when a new one is written. A cache that cannot be written
@@ -131,7 +131,7 @@ def tokenizer_identity(tokenizer) -> dict | None:
             files = {x.name: _sha256_file(x) for x in names}
     backend = None
     be = getattr(tokenizer, "backend_tokenizer", None)
-    if not files and be is not None and hasattr(be, "to_str"):  # the files say it all when there are any
+    if be is not None and hasattr(be, "to_str"):  # next to the files: a vocab file the list does not name changes it
         try:
             backend = hashlib.sha256(be.to_str().encode("utf-8")).hexdigest()
         except Exception:  # noqa: BLE001  (a backend that cannot serialise: the files must do)
@@ -243,7 +243,10 @@ def save(cache_dir, key: str, build) -> Path | None:
                 except OSError:
                     pass
         return None
-    prune(cache_dir, keep=KEEP, protect=key)
+    try:
+        prune(cache_dir, keep=KEEP, protect=key)
+    except Exception as e:  # noqa: BLE001  (the entry is written; an old one left over costs disk only)
+        log.warning("Could not prune the data cache in %s (%s: %s)", cache_dir, type(e).__name__, e)
     return meta_path
 
 
@@ -253,7 +256,13 @@ def prune(cache_dir, *, keep: int = KEEP, protect: str | None = None) -> list[st
     d = Path(cache_dir)
     if not d.is_dir():
         return []
-    metas = sorted(d.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    stamped = []
+    for p in d.glob("*.json"):
+        try:
+            stamped.append((p.stat().st_mtime, p))
+        except OSError:  # deleted since the listing (another run's prune)
+            continue
+    metas = [p for _, p in sorted(stamped, key=lambda x: x[0], reverse=True)]
     kept = {p.stem for p in metas[:max(1, int(keep))]}
     if protect:
         kept.add(protect)

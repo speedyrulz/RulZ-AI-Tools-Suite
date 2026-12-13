@@ -73,6 +73,7 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
     if start_path is None:
         start_path = _last_dir if _last_dir and _last_dir.is_dir() else Path.home()
     cwd = {"path": start_path}
+    places = await run.io_bound(quick_places)  # probes every drive letter: a sleeping network drive must not stall the UI
 
     with ui.dialog().props("maximized-mobile") as dialog, \
             ui.card().classes("rulz-card w-[820px] max-w-[96vw] h-[70vh] p-0 gap-0 column no-wrap"):
@@ -86,7 +87,7 @@ async def _pick(title: str, start: str | Path | None, files: bool, exts: tuple[s
         with ui.row().classes("w-full flex-1 no-wrap gap-0 overflow-hidden items-stretch min-h-0"):
             with ui.column().classes("w-40 p-2 gap-0 overflow-auto gt-xs"):
                 ui.label("Places").classes("text-xs uppercase rulz-muted px-2 pt-1")
-                for label, icon, place in quick_places():
+                for label, icon, place in places:
                     ui.button(label, icon=icon, on_click=lambda p=place: go(Path(p)), color=None) \
                         .props("flat no-caps align=left dense").classes("w-full")
             ui.separator().props("vertical")
