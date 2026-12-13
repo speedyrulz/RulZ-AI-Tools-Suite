@@ -12,8 +12,13 @@ interface CatalogState {
   /** Loads a model folder once; a second call is free. */
   ensureFolder: (folder: string) => Promise<void>
   refreshLoras: () => Promise<void>
+  /** A server came online: asks again for the LoRAs and the folders asked for before (main answers [] while none is up). */
+  reloadForServers: () => Promise<void>
   setTriggers: (file: string, words: string[]) => Promise<LoraInfo | undefined>
 }
+
+/** Folders ensureFolder was called for, also the ones whose list came back empty. */
+const asked = new Set<string>()
 
 export const useCatalog = create<CatalogState>()((set, get) => ({
   recipes: [],
@@ -25,13 +30,21 @@ export const useCatalog = create<CatalogState>()((set, get) => ({
     set((s) => ({ recipes: recipes ?? s.recipes, loras: loras ?? s.loras, loaded: true }))
   },
   ensureFolder: async (folder) => {
-    if (get().files[folder]) return
+    // An empty list means no server answered yet: it is not cached, the next call asks again.
+    if (get().files[folder]?.length) return
+    asked.add(folder)
     const list = await guard(() => api().models.list(folder))
-    if (list) set((s) => ({ files: { ...s.files, [folder]: list } }))
+    if (list?.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
   },
   refreshLoras: async () => {
     const loras = await guard(() => api().models.loras())
     if (loras) set({ loras })
+  },
+  reloadForServers: async () => {
+    await Promise.all([get().refreshLoras(), ...[...asked].map(async (folder) => {
+      const list = await guard(() => api().models.list(folder))
+      if (list?.length) set((s) => ({ files: { ...s.files, [folder]: list } }))
+    })])
   },
   setTriggers: async (file, words) => {
     const info = await guard(() => api().models.setTriggers(file, words))

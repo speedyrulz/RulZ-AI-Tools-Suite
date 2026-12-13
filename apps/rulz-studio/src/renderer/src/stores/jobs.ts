@@ -25,11 +25,15 @@ export const useJobs = create<JobsState>()((set) => ({
   },
   setJobs: (jobs) =>
     set((s) => {
-      // Forget previews of jobs that are gone.
-      const ids = new Set(jobs.map((j) => j.id))
+      // Forget previews of jobs that are gone or finished (the final picture replaces the preview).
+      const live = new Set(jobs.filter((j) => j.state !== 'done' && j.state !== 'failed' && j.state !== 'cancelled').map((j) => j.id))
       const previews: Record<string, string> = {}
-      for (const [id, url] of Object.entries(s.previews)) if (ids.has(id)) previews[id] = url
-      return { jobs, previews }
+      let changed = false
+      for (const [id, url] of Object.entries(s.previews)) {
+        if (live.has(id)) previews[id] = url
+        else changed = true
+      }
+      return { jobs, previews: changed ? previews : s.previews }
     }),
   setPreview: (frame) => set((s) => ({ previews: { ...s.previews, [frame.jobId]: frame.dataUrl } })),
   cancel: async (jobId) => {

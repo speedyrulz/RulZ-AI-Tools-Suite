@@ -95,8 +95,15 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
         throw e
       }
     }
+    let names: Set<string>
     try {
-      const names = new Set(await readdir(from))
+      names = new Set(await readdir(from))
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return true // nothing stored there
+      report(`Stored pictures could not be copied to the new library folder: ${e instanceof Error ? e.message : String(e)}`)
+      return false
+    }
+    try {
       await mkdir(to, { recursive: true })
       for (const n of names) {
         const m = /^([0-9a-f]{64})\.png$/.exec(n)
@@ -106,7 +113,6 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
       }
       return true
     } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return true // nothing stored there
       report(`Stored pictures could not be copied to the new library folder: ${e instanceof Error ? e.message : String(e)}`)
       return false
     }

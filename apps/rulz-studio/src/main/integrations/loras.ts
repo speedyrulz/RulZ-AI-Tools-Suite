@@ -136,20 +136,47 @@ interface TriggerFile {
   byFile: Record<string, string[]>
 }
 
-function readTriggerFile(path: string): TriggerFile {
-  const empty: TriggerFile = { version: 1, byHash: {}, byFile: {} }
-  try {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<TriggerFile>
-    const words = (m: unknown): Record<string, string[]> => {
-      const out: Record<string, string[]> = {}
-      if (m && typeof m === 'object') {
-        for (const [k, v] of Object.entries(m)) if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string')
-      }
-      return out
+function parseTriggerFile(text: string): TriggerFile {
+  const raw = JSON.parse(text) as Partial<TriggerFile>
+  const words = (m: unknown): Record<string, string[]> => {
+    const out: Record<string, string[]> = {}
+    if (m && typeof m === 'object') {
+      for (const [k, v] of Object.entries(m)) if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string')
     }
-    return { version: 1, byHash: words(raw.byHash), byFile: words(raw.byFile) }
+    return out
+  }
+  return { version: 1, byHash: words(raw.byHash), byFile: words(raw.byFile) }
+}
+
+/** For showing words: any problem reads as an empty list. */
+function readTriggerFile(path: string): TriggerFile {
+  try {
+    return parseTriggerFile(readFileSync(path, 'utf8'))
   } catch {
-    return empty
+    return { version: 1, byHash: {}, byFile: {} }
+  }
+}
+
+/** For changing the list: a missing file is empty; a file that cannot be parsed is moved aside (nothing is lost);
+ *  a file that exists but cannot be read stops the change. */
+function readTriggerFileForWrite(path: string): TriggerFile {
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return { version: 1, byHash: {}, byFile: {} }
+    throw new Error(`Your trigger words file could not be read, so nothing was changed: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  try {
+    return parseTriggerFile(text)
+  } catch {
+    const aside = `${path}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+    try {
+      renameSync(path, aside)
+    } catch (e) {
+      throw new Error(`Your trigger words file is damaged and could not be moved aside, so nothing was changed: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    return { version: 1, byHash: {}, byFile: {} }
   }
 }
 
@@ -186,7 +213,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
     deps.readModelLibrary ?? ((q: ModelLibraryQuery) => (deps.modelLibraryIndexPath ? readModelLibraryTriggers(deps.modelLibraryIndexPath, q) : []))
   const concurrency = deps.concurrency ?? 8
   const sizeOf = deps.fileSizeOf ?? fileSize
-  let entries = new Map<string, Entry>()
+  const entries = new Map<string, Entry>()
 
   function studioWords(file: string, hash: string | undefined): string[] {
     const t = readTriggerFile(triggersPath)
@@ -252,7 +279,8 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
       }
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, worker))
-    entries = new Map(results.map((e) => [e.info.file, e]))
+    // merged, not replaced: a LoRA that only another server has keeps its adapter and family
+    for (const e of results) entries.set(e.info.file, e)
     return results.map(applyTriggers)
   }
 
@@ -271,7 +299,7 @@ export function createLoraCatalog(deps: LoraCatalogDeps): LoraCatalog {
         e = { info: { file, familySource: 'unknown', adapter: 'unknown', triggers: [], triggerSource: 'none' }, other: { triggers: [], source: 'none' } }
         entries.set(file, e)
       }
-      const t = readTriggerFile(triggersPath)
+      const t = readTriggerFileForWrite(triggersPath)
       const hash = e.info.headerHash
       const target = hash ? t.byHash : t.byFile
       const key = hash ?? file

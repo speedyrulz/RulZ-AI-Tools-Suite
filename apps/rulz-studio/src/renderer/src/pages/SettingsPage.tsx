@@ -206,7 +206,8 @@ function PromptHelperCard() {
     const next = draft.trim()
     if (!/^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i.test(next)) return
     setDraft(null)
-    if (next.replace(/\/+$/, '') !== saved.url) await patch({ promptHelper: { url: next, model: saved.model } })
+    const url = next.replace(/\/+$/, '')
+    if (url !== saved.url) await patch({ promptHelper: { url, model: saved.model } })
   }
   const options = modelOptions(status?.models ?? [], saved.model)
   const tone = status ? (status.state === 'running' ? 'ok' : status.state === 'no-model' ? 'warn' : 'danger') : 'idle'

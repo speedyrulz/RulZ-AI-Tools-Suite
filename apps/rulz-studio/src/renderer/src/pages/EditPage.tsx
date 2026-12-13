@@ -54,6 +54,7 @@ export function EditPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.ctrlKey && e.key === 'Enter') {
+        if (e.repeat) return
         e.preventDefault()
         void start()
       }
