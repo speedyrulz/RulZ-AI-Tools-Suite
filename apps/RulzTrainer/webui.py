@@ -49,6 +49,7 @@ from rulztrainer import combined as CB
 from rulztrainer import modellink
 from rulztrainer import modelstore  # deleting downloaded models on a rental: every start holds its lock briefly
 from rulztrainer import scoreruns  # Score sample folders runs: the GPU they hold (4d)
+from rulztrainer import clarity as rz_clarity  # the Clarity score (4.106.0): logged only, no decision reads it
 from rulztrainer.dataset import skipped as dataset_skipped
 from rulztrainer.caption_text import read_caption_text
 from rulztrainer.pictures import to_rgb
@@ -2435,7 +2436,8 @@ def people_rows(st: dict | None, probes: list[dict], job: str = "") -> list[dict
                      "file": f"{job}_best_{key}.safetensors" if best is not None and job else "-",
                      "combined": now(rec.get("combined_ema")),
                      "face": now(rec.get("face_norm_ema") if normed else rec.get("face_ema")),
-                     "body": now(rec.get("body_norm_ema") if normed else rec.get("body_ema"))})
+                     "body": now(rec.get("body_norm_ema") if normed else rec.get("body_ema")),
+                     "clarity": clarity_pair(rec)})
     return rows
 
 
@@ -2502,6 +2504,313 @@ def probe_chart_series(probes: list[dict], names: list[str], shown=("combined", 
                                 data=at(_probe_points(by[name], key, fallback), name or "winner", label)))
             legend.append(f"{label} {score}")
     return series, legend
+
+
+# ---- Clarity (4.106.0): how crisp the probe pictures are (rulztrainer/clarity.py). Higher = crisper; logged only, so
+# nothing here changes what a run does. A missing value is "-" everywhere.
+CLARITY_AMBER = "#F59E0B"  # the classic UI's warning colour (--rz-warn is #FBBF24 in the dark look; the charts use this)
+CLARITY_SOFT_WORD = "Softer"
+CLARITY_MIXED_TEXT = "Not comparable (different picture size)"
+CLARITY_SOFT_TIP = ("Clarity is {pct}% below the crispest it is compared with (same picture size). Identical runs differ up to about 20%, so this "
+                    "is above the noise. Nothing is dropped or chosen automatically.")
+CLARITY_SOFT_MORE_TIP = ("Clarity is 30% or more below the crispest at these steps. Identical runs differ up to about "
+                         "20%, so this is above the noise. Nothing is dropped or chosen automatically.")
+CLARITY_KINDS = ("face", "body")
+CLARITY_HELP_TEXT = ("Clarity: how crisp the probe pictures are, measured on the saved pictures (higher is crisper, "
+                     "face and body on their own scales). It is logged only: it never feeds the combined score, the "
+                     "best checkpoint, a race drop or winner, or the learning-rate control. A dashed line marks the "
+                     "no-LoRA picture at step 0. \"Softer\" in amber means below 70% of the crispest at the same "
+                     "step and picture size.")
+
+
+def clarity_soft_tip(pct) -> str:
+    """The tooltip of a "Softer" marker: N% below the crispest, above the noise of identical runs, nothing automatic."""
+    return CLARITY_SOFT_TIP.format(pct=int(round(float(pct))))
+
+
+def clarity_num(v) -> str:
+    """One Clarity number as shown ("-" when there is none)."""
+    return "-" if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v) else f"{v:.1f}"
+
+
+def clarity_pair(rec: dict | None) -> str:
+    """"Clarity face / body" of one probe record: "12.3 / 8.1", "-" for a missing half ("- / -" for neither)."""
+    rec = rec or {}
+    return f"{clarity_num(rec.get('face_clarity'))} / {clarity_num(rec.get('body_clarity'))}"
+
+
+def clarity_merged(probes: list[dict] | None, folder=None) -> list[dict]:
+    """The probe rows with the Clarity numbers of the run folder's sidecar filled in where a row has none (a run
+    measured afterwards by "Measure clarity"). The same rows when there is no folder or no sidecar."""
+    probes = [p for p in probes or [] if isinstance(p, dict)]
+    if folder is None:
+        return probes
+    try:
+        return rz_clarity.merged_records(folder, probes)
+    except Exception:  # noqa: BLE001  (an unreadable sidecar leaves the numbers out, it never breaks the page)
+        return probes
+
+
+def clarity_has(probes: list[dict] | None) -> bool:
+    return any(isinstance(p, dict) and (p.get("face_clarity") is not None or p.get("body_clarity") is not None)
+               for p in probes or [])
+
+
+def clarity_reference(probes: list[dict] | None, kind: str):
+    """The step-0 (no LoRA) Clarity of a kind: the value of the probe at step 0, else None."""
+    for p in probes or []:
+        if p.get("step") == 0 and isinstance(p.get(f"{kind}_clarity"), (int, float)):
+            return p[f"{kind}_clarity"]
+    return None
+
+
+def clarity_own_soft(probes: list[dict] | None, kind: str) -> dict[int, int]:
+    """{step: percent below the run's crispest} of a run's own checkpoints at one picture size: below 0.70 x its best.
+    Step 0 is the no-LoRA reference, not a checkpoint: it is neither a candidate nor the best (clarity.run_softer)."""
+    return {int(k): int(v) for k, v in (rz_clarity.run_softer(probes or []).get(kind) or {}).items()}
+
+
+def clarity_race_groups(probes: list[dict] | None, names) -> dict[str, list[dict]]:
+    """{configuration name ("" = the winner after the race): its probe rows} of a race's probes."""
+    by: dict[str, list[dict]] = {}
+    for pr in probes or []:
+        by.setdefault(probe_racer(pr, names), []).append(pr)
+    return by
+
+
+def clarity_soft_entries(probes: list[dict] | None, names=()) -> dict:
+    """What the amber "Softer" marker says about a run's probes: {"soft": [(label, kind, step, percent)], "mixed":
+    [(kind, step)]}. One run: its checkpoints against its own crispest. A race: the configurations at the same step
+    against each other (clarity.compare_sets), steps measured at different picture sizes in "mixed"."""
+    soft: list[tuple[str, str, int, int]] = []
+    mixed: list[tuple[str, int]] = []
+    if names:
+        groups = clarity_race_groups(probes, names)
+        sets = rz_clarity.compare_sets({(n or "winner"): recs for n, recs in groups.items()})
+        for kind in CLARITY_KINDS:
+            for step, rows in sorted((sets["soft"].get(kind) or {}).items(), key=lambda kv: int(kv[0])):
+                soft += [(label, kind, int(step), int(pct)) for label, pct in rows.items()]
+            mixed += [(kind, int(s)) for s in (sets["mixed"].get(kind) or [])]
+    else:
+        for kind in CLARITY_KINDS:
+            soft += [("this run", kind, s, p) for s, p in sorted(clarity_own_soft(probes, kind).items())]
+    return {"soft": soft, "mixed": mixed}
+
+
+def clarity_soft_lines(entries: dict, limit: int = 8) -> list[tuple[str, str]]:
+    """[(text, tooltip)] for the lines under the Clarity chart: "Softer: face at step 800 (lora16)", the tooltip says
+    how far below the crispest and why that is above the noise; then the steps that cannot be compared."""
+    out = []
+    soft = entries.get("soft") or []
+    for label, kind, step, pct in soft[:limit]:
+        who = "" if label == "this run" else f" ({label})"
+        out.append((f"{CLARITY_SOFT_WORD}: {kind} at step {step:,}{who}", clarity_soft_tip(pct)))
+    if len(soft) > limit:
+        out.append((f"{CLARITY_SOFT_WORD}: {len(soft) - limit} more", CLARITY_SOFT_MORE_TIP))
+    for kind, step in (entries.get("mixed") or [])[:limit]:
+        out.append((f"{kind} at step {step:,}: {CLARITY_MIXED_TEXT}", CLARITY_MIXED_TEXT))
+    return out
+
+
+def clarity_chart_series(probes: list[dict], names: list[str] | tuple = (), shown=("face", "body"),
+                         src: dict | None = None, left: dict | None = None) -> tuple[list[dict], list[str]]:
+    """(series, legend) of the Monitor's Clarity chart. One run: the face and body step means (higher = crisper), each
+    with a dashed "no LoRA" reference line at the step-0 value, and amber rings on the checkpoints that are softer
+    than 0.70 x the run's crispest. A race: one line per configuration and score ("lora16 face"), amber rings on the
+    ones softer than the crispest configuration at that step. src and left work as in probe_chart_series (Time mode)."""
+    def at(pts: list, group: str | None, label: str) -> list:
+        if src is None:
+            return pts
+        moved = trainclock.remap(pts, pick_clock(src, group))
+        if pts and not moved:
+            leave_no_clock(left, src, group, label)
+        return moved
+
+    def points(rows: list[dict], kind: str) -> list[list]:
+        return [[r["step"], round(r[f"{kind}_clarity"], 1)] for r in rows
+                if isinstance(r.get(f"{kind}_clarity"), (int, float)) and "step" in r]
+
+    def ring(name: str, pts: list) -> dict:
+        return {"name": name, "type": "scatter", "symbol": "circle", "symbolSize": 13, "z": 5, "data": pts,
+                "itemStyle": {"color": "rgba(245, 158, 11, 0.25)", "borderColor": CLARITY_AMBER, "borderWidth": 2}}
+
+    series: list[dict] = []
+    legend: list[str] = []
+    colors = {"face": "#FF3B30", "body": "#F4F4F5"}
+    if not names:
+        for kind in CLARITY_KINDS:
+            if kind not in shown:
+                continue
+            pts = points(probes, kind)
+            if not pts:
+                continue
+            s = _line(f"{kind} clarity", colors[kind], lineStyle={"width": 2.5}, data=at(pts, None, "this run"))
+            s["showSymbol"] = True
+            s["symbolSize"] = 5
+            ref = clarity_reference(probes, kind)
+            if ref is not None:
+                s["markLine"] = {"silent": True, "symbol": "none", "animation": False,
+                                 "label": {"formatter": f"{kind}: no LoRA", "color": "#A1A1AA", "position": "insideEndTop"},
+                                 "lineStyle": {"type": "dashed", "color": colors[kind], "width": 1, "opacity": 0.8},
+                                 "data": [{"yAxis": round(ref, 1)}]}
+            series.append(s)
+            legend.append(s["name"])
+        ring_pts = []
+        for kind in CLARITY_KINDS:
+            if kind in shown:
+                marked = set(clarity_own_soft(probes, kind))
+                ring_pts += [p for p in points(probes, kind) if p[0] in marked]
+        ring_pts = at(sorted(ring_pts), None, "this run")
+        if ring_pts and series:
+            series.append(ring(CLARITY_SOFT_WORD, ring_pts))
+            legend.append(CLARITY_SOFT_WORD)
+        return series, legend
+    groups = clarity_race_groups(probes, names)
+    entries = clarity_soft_entries(probes, names)
+    rings: list[list] = []
+    for i, name in enumerate([n for n in names if n in groups] + ([""] if "" in groups else [])):
+        color = CHART_COLORS[i % len(CHART_COLORS)]
+        label = name or "winner"
+        for kind, style in (("face", {"width": 1.5}), ("body", {"width": 1.5, "type": "dashed"})):
+            if kind not in shown:
+                continue
+            pts = points(groups[name], kind)
+            if not pts:
+                continue
+            series.append(_line(f"{label} {kind}", color, lineStyle=dict(style),
+                                data=at(pts, name or "winner", label)))
+            legend.append(f"{label} {kind}")
+            marked = {step for who, k, step, _ in entries["soft"] if who == label and k == kind}
+            rings += at([p for p in pts if p[0] in marked], name or "winner", label)
+    if rings and series:
+        series.append(ring(CLARITY_SOFT_WORD, rings))
+        legend.append(CLARITY_SOFT_WORD)
+    return series, legend
+
+
+def clarity_measure_refusal(folder, running: bool, fleet: bool = False, subrun: bool = False) -> str:
+    """Why "Measure clarity" is not offered for a run, else "" (the route's refusals): a run that is running, a Fleet
+    run (its pictures are on the rental), a race configuration's sub-run, or a run whose job folder is gone."""
+    if running:
+        return "This run is running now: measure it when it has finished."
+    if fleet:
+        return "A Fleet run measures its own pictures on the rental; there is nothing to measure here."
+    if subrun:
+        return "A race's configurations are measured with the race's own folder."
+    if folder is None or not Path(folder).is_dir():
+        return "This run's job folder is gone or holds a later run."
+    return ""
+
+
+def clarity_measure_text(done: dict) -> str:
+    """What "Measure clarity" says when it has finished: "Measured 36 pictures over 6 probe steps" (+ how many were
+    no longer on disk)."""
+    n, s, gone = (int(done.get(k) or 0) for k in ("pictures_measured", "steps_measured", "pictures_missing"))
+    text = f"Measured {n} picture{'s' if n != 1 else ''} over {s} probe step{'s' if s != 1 else ''}"
+    if gone:
+        text += f" ({gone} picture{'s were' if gone != 1 else ' was'} no longer on disk)"
+    return text + ("." if n else ". There were no probe pictures left to measure.")
+
+
+def clarity_history_eligible(rec: dict, runs: list[dict], live_dir=None) -> tuple[bool, str]:
+    """(True, "") when "Measure clarity" can measure a Previous Runs record: finished (not the run going now), local
+    (not a Fleet run), its job folder still holds the run with probe pictures, and no Clarity yet. Else (False, why)."""
+    if (rec.get("source") or {}).get("kind") == "vast":
+        return False, "a Fleet run (its pictures are measured on the rental)"
+    try:
+        folder = history_job_dir(rec, runs)
+    except Exception:  # noqa: BLE001
+        folder = None
+    if folder is None or not Path(folder).is_dir():
+        return False, "its job folder is gone or holds a later run"
+    if live_dir is not None and str(Path(live_dir).resolve()) == str(Path(folder).resolve()):
+        return False, "it is running now"
+    if clarity_has(clarity_history_records(rec, runs)) or any((rec.get("probes") or {}).get(k)
+                                                              for k in ("face_clarity", "body_clarity")):
+        return False, "it has Clarity already"
+    if not any(Path(folder, "probes").glob("*.png")) and not any(Path(folder, "probes").glob("*.jpg")):
+        return False, "no probe pictures are left in its job folder"
+    return True, ""
+
+
+def clarity_history_records(rec: dict, runs: list[dict]) -> list[dict]:
+    """The probe rows of a Previous Runs record with Clarity: its saved raw rows, with the sidecar of its job folder
+    (while that still holds the run) filled in for a run measured afterwards."""
+    if (rec.get("probe_raw") or {}).get("names"):
+        return []  # a race parent: its configurations' rows are mixed (the race table compares them)
+    raw = [r for r in ((rec.get("probe_raw") or {}).get("records") or []) if isinstance(r, dict)]
+    job = None
+    try:
+        job = history_job_dir(rec, runs)
+    except Exception:  # noqa: BLE001
+        pass
+    return clarity_merged(raw, job)
+
+
+def clarity_history_series(rec: dict, runs: list[dict]) -> dict:
+    """The record's `probes` dict with face_clarity / body_clarity series ([[step, value]]) added from its raw rows and
+    the sidecar when the saved series has none. The record itself is not changed (a shallow copy)."""
+    probes = dict(rec.get("probes") or {})
+    if any(probes.get(k) for k in ("face_clarity", "body_clarity")):
+        return probes
+    series = rz_clarity.series_of(clarity_history_records(rec, runs))
+    for kind in ("face_clarity", "body_clarity"):
+        if series.get(kind):
+            probes[kind] = series[kind]
+    return probes
+
+
+def clarity_history_view(picked: list[dict], runs: list[dict]) -> tuple[list[dict], dict]:
+    """(the ticked runs with their Clarity series in `probes`, the compare answer {"soft", "mixed"} over them). The
+    softer marker compares the runs' probe rows at the same step and picture size (clarity.compare_sets)."""
+    view, per_run = [], {}
+    for r in picked:
+        view.append({**r, "probes": clarity_history_series(r, runs)})
+        recs = clarity_history_records(r, runs)
+        if clarity_has(recs):
+            per_run[history_label(r)] = recs
+    return view, (rz_clarity.compare_sets(per_run) if len(per_run) > 1 else {"soft": {}, "mixed": {}})
+
+
+def clarity_compare_lines(sets: dict, limit: int = 10) -> list[tuple[str, str]]:
+    """[(text, tooltip)] under the Compare Clarity chart: which run is softer at which step, and the steps that cannot
+    be compared (runs measured at different picture sizes)."""
+    out = []
+    flat = [(label, kind, int(step), pct) for kind in CLARITY_KINDS
+            for step, rows in sorted((sets.get("soft") or {}).get(kind, {}).items(), key=lambda kv: int(kv[0]))
+            for label, pct in rows.items()]
+    for label, kind, step, pct in flat[:limit]:
+        out.append((f"{CLARITY_SOFT_WORD}: {label}, {kind} at step {step:,}", clarity_soft_tip(pct)))
+    if len(flat) > limit:
+        out.append((f"{CLARITY_SOFT_WORD}: {len(flat) - limit} more", CLARITY_SOFT_MORE_TIP))
+    for kind in CLARITY_KINDS:
+        for s in ((sets.get("mixed") or {}).get(kind) or [])[:limit]:
+            out.append((f"{kind} at step {int(s):,}: {CLARITY_MIXED_TEXT}", CLARITY_MIXED_TEXT))
+    return out
+
+
+def race_clarity_cell(clarity: dict | None, name: str) -> tuple[str, str]:
+    """(text, tooltip) of a race table row's "Clarity face / body" from status["race"]["clarity"]: the numbers of the
+    configuration's latest probe, "Softer" when it is below 0.70 x the crispest at that step, "Not comparable
+    (different picture size)" when the rows at that step were measured at different sizes. ("-", "") without any."""
+    clarity = clarity or {}
+    row = (clarity.get("rows") or {}).get(name)
+    if not row:
+        return "-", ""
+    text = clarity_pair({"face_clarity": row.get("face"), "body_clarity": row.get("body")})
+    step = row.get("step")
+    softer, tips = [], []
+    for kind in CLARITY_KINDS:
+        pct = ((clarity.get("soft") or {}).get(kind) or {}).get(str(step), {}).get(name)
+        if pct is not None:
+            softer.append(kind)
+            tips.append(f"{kind}: " + clarity_soft_tip(pct))
+    if softer:
+        text += f" · {CLARITY_SOFT_WORD} ({' and '.join(softer)})"
+    if any(step in ((clarity.get("mixed") or {}).get(kind) or []) for kind in CLARITY_KINDS):
+        text += f" · {CLARITY_MIXED_TEXT}"
+        tips.append(CLARITY_MIXED_TEXT)
+    return text, " ".join(tips)
 
 
 def reward_change_chips(rows: list | None) -> list[tuple[str, str, bool]]:
@@ -2687,6 +2996,16 @@ def probe_image_title(path) -> str:
     return f"Prompt check {m.group(1)} {int(m.group(2)) + 1}{suffix}" if m else Path(path).name
 
 
+def probe_title_with_clarity(rec: dict, path) -> str:
+    """A probe picture's title, with its own Clarity when measured: "Face probe 2 · clarity 12.3" (title alone else)."""
+    title = probe_image_title(path)
+    name = Path(str(path).replace("\\", "/")).name
+    person = next((k for k, pr in (rec.get("people") or {}).items() if isinstance(pr, dict)
+                   and any(Path(str(i).replace("\\", "/")).name == name for i in pr.get("images") or [])), "")
+    got = rz_clarity.picture_of(rec, name, person)
+    return title if not got else f"{title} · clarity {clarity_num(got[0])}"
+
+
 def probe_steps(probes: list[dict], names: list[str]) -> dict[int, tuple[str, list]]:
     """The Monitor's probe images by step for a StepGallery: {step: (summary, [(group, path, title, scores)])}. One
     run: the probe's scores once as the summary, a title per image. A race: one group per probe image ("Face probe
@@ -2701,14 +3020,14 @@ def probe_steps(probes: list[dict], names: list[str]) -> dict[int, tuple[str, li
         if names:
             who = probe_racer(rec, names) or "winner"
             _, items = out.setdefault(rec["step"], ("", []))
-            items += [(probe_image_title(p), p, who, line) for p in images]
+            items += [(probe_title_with_clarity(rec, p), p, who, line) for p in images]
         else:
             if isinstance(rec.get("people"), dict) and rec["people"]:  # per person; the flat line is the weakest's
                 lines = [f"{k}: {probe_score_line(r).replace(' | ', ' · ').replace('overall', 'combined')}"
                          for k, r in rec["people"].items() if isinstance(r, dict) and probe_score_line(r)]
                 line = "; ".join(lines)
             out[rec["step"]] = (f"This probe: {line}" if line else "",
-                                [("", p, probe_image_title(p), "") for p in images])
+                                [("", p, probe_title_with_clarity(rec, p), "") for p in images])
     if names:  # each group's configurations in race order
         order = {n: i for i, n in enumerate(names)}
         for step, (summary, items) in out.items():
@@ -13700,7 +14019,8 @@ def history_series(runs: list[dict], part: str, metrics: list[str], mode: str = 
     the winner group's the survivor's); a group without a usable clock, and the identity chart of a race, are left
     out and named in `left` (_leave)."""
     time = mode == "time"
-    styles = {"face": {}, "body": {"type": "dashed"}, "combined": {"width": 3}}
+    styles = {"face": {}, "body": {"type": "dashed"}, "combined": {"width": 3}, "face_clarity": {},
+              "body_clarity": {"type": "dashed"}}
     out = []
     n_color = 0
     for r in runs:
@@ -13738,7 +14058,9 @@ def history_series(runs: list[dict], part: str, metrics: list[str], mode: str = 
     return out
 
 
-METRIC_LINE = {"face": "solid", "body": "dashed", "combined": "thick"}  # history_series' line style per metric
+METRIC_LINE = {"face": "solid", "body": "dashed", "combined": "thick", "face_clarity": "solid",
+               "body_clarity": "dashed"}  # history_series' line style per metric
+METRIC_LABEL = {"face_clarity": "Face", "body_clarity": "Body"}  # a chip's text where it is not the metric's name
 
 
 class MetricChip:
@@ -13751,8 +14073,8 @@ class MetricChip:
         self.button = ui.button(on_click=self.toggle, color=None).props("flat no-caps").classes("rz-metric-chip")
         with self.button:
             ui.html(f'<span class="rz-line rz-line-{METRIC_LINE[metric]}"></span>')
-            ui.label(metric.capitalize())
-        self.button.tooltip(f"Show or hide the {metric} line of every {whose}")
+            ui.label(METRIC_LABEL.get(metric, metric.capitalize()))
+        self.button.tooltip(f"Show or hide the {METRIC_LABEL.get(metric, metric).lower()} line of every {whose}")
         self._paint()
 
     def _paint(self):
@@ -13822,7 +14144,10 @@ def probe_settings_differences(runs: list[dict]) -> list[str]:
 
 def probe_caption(entry: dict) -> str:
     """"face 70% · body 40% · combined 61%": a kept probe image's scores (the ones it does not have left out)."""
-    return " · ".join(f"{k} {entry[k]:.0f}%" for k in ("face", "body", "combined") if entry.get(k) is not None)
+    text = " · ".join(f"{k} {entry[k]:.0f}%" for k in ("face", "body", "combined") if entry.get(k) is not None)
+    if entry.get("clarity") is not None:  # the picture's own Clarity, when it was measured
+        text += (" · " if text else "") + f"clarity {clarity_num(entry['clarity'])}"
+    return text
 
 
 def probe_compare(groups, step: int, kind: str) -> tuple[list[str], list[tuple[str, dict, str, str]]]:
@@ -17071,12 +17396,76 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
             empty.text = ("Tick one or more runs above to draw them here." if not picked else
                           "" if series else "None of the ticked runs has a line to draw by time (see the note above)."
                           if left else "The ticked runs have no scores of this kind.")
+        draw_clarity(picked, mode)
         compare.text = f"{len(picked)} run(s) overlaid" if picked else ""
         refresh_files()
         draw_sweeps()
         draw_maps()
         draw_probes()
         refresh_votes()
+
+    def draw_clarity(picked: list[dict], mode: str) -> None:
+        """The Clarity chart of the ticked runs (face solid, body dashed; higher = crisper) and, under it, which run is
+        softer than the crispest at the same step and picture size. A run measured afterwards (Measure clarity) shows
+        its numbers while its job folder still holds the run."""
+        view, sets = clarity_history_view(picked, state["runs"])
+        left = state["left"]["clarity"] = {}
+        series = history_series(view, "probes", [m for m, box in clarity_metrics.items() if box.value], mode, left)
+        legend = list(dict.fromkeys(sr["name"] for sr in series))
+        # amber rings on the softer points (by the run's clock in Time mode, like the lines)
+        rings = []
+        for r in view:
+            pts = []
+            for kind in CLARITY_KINDS:
+                if not clarity_metrics[f"{kind}_clarity"].value:
+                    continue
+                for step, rows in (sets["soft"].get(kind) or {}).items():
+                    v = next((p[1] for p in (r["probes"].get(f"{kind}_clarity") or []) if p[0] == int(step)), None)
+                    if rows.get(history_label(r)) is not None and v is not None:
+                        pts.append([int(step), v])
+            rings += trainclock.remap(sorted(pts), pick_clock(r, None)) if mode == "time" else pts
+        if rings:
+            series.append({"name": CLARITY_SOFT_WORD, "type": "scatter", "symbol": "circle", "symbolSize": 13,
+                           "z": 5, "data": sorted(rings), "itemStyle": {
+                               "color": "rgba(245, 158, 11, 0.25)", "borderColor": CLARITY_AMBER, "borderWidth": 2}})
+            legend.append(CLARITY_SOFT_WORD)
+        apply_x_mode(clarity_chart_h, mode, history=True)
+        clarity_chart_h.options["series"] = series
+        clarity_chart_h.options["legend"]["data"] = legend
+        clarity_chart_h.update()
+        clarity_empty.text = ("Tick one or more runs above to draw them here." if not picked else
+                              "" if series else "None of the ticked runs has a line to draw by time (see the note above)."
+                              if left else "The ticked runs have no Clarity yet. Measure clarity adds it from the "
+                              "probe pictures still in a run's job folder.")
+        clarity_soft_box.clear()
+        with clarity_soft_box:
+            for text, tip in clarity_compare_lines(sets):
+                hint(text, warn=True).tooltip(tip)
+        live = JOB.job_dir if _running() else None  # shown only when a ticked run can be measured
+        clarity_measure_hist.visible = any(clarity_history_eligible(r, state["runs"], live)[0] for r in picked)
+
+    async def measure_clarity_picked():
+        """Measure clarity for the ticked runs that can be measured (finished, local, folder with probe pictures, no
+        Clarity yet), off the page's thread. The others are skipped, and the note says which and why."""
+        picked = selected_runs()
+        live = JOB.job_dir if _running() else None
+        skipped = []
+        for r in picked:
+            ok, why = clarity_history_eligible(r, state["runs"], live)
+            if not ok:
+                skipped.append(f"{history_label(r)}: {why}")
+                continue
+            job_dir = history_job_dir(r, state["runs"])
+            try:
+                done = await run.io_bound(rz_clarity.measure_run, job_dir)
+            except Exception as e:  # noqa: BLE001
+                ui.notify(f"{history_label(r)}: could not measure ({e})", type="negative", multi_line=True)
+                continue
+            ui.notify(f"{history_label(r)}: {clarity_measure_text(done)}",
+                      type="positive" if done.get("pictures_measured") else "warning", multi_line=True)
+        if skipped:
+            ui.notify("Skipped: " + "; ".join(skipped), type="warning", multi_line=True)
+        draw()
 
     def draw_sweeps(*_):
         picked = selected_runs()
@@ -18060,6 +18449,20 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
         scale_note = hint("", warn=True)
         probe_chart_h = RzChart(chart_options(_axis("step", min="dataMin"), _axis("likeness %", min=0),
                                                 [], [])).classes("w-full h-72")
+    with section("Clarity", "How crisp each run's probe pictures were (higher is crisper). Logged only: it never "
+                 "decides anything", "hd"):
+        with ui.row().classes("items-center gap-3"):
+            clarity_metrics = metric_chips(("face_clarity", "body_clarity"), lambda: draw())
+            clarity_empty = hint("")
+        hint(CLARITY_HELP_TEXT)
+        clarity_chart_h = RzChart(chart_options(_axis("step", min="dataMin"), _axis("clarity"),
+                                                  [], [])).classes("w-full h-72")
+        clarity_soft_box = ui.column().classes("w-full gap-0")
+        clarity_measure_hist = ui.button("Measure clarity", icon="hd", on_click=measure_clarity_picked, color=None) \
+            .props("flat dense no-caps").tooltip(
+                "Measures the sharpness of the ticked runs' probe pictures that are still in their job folders, and "
+                "keeps the numbers beside the run (clarity.jsonl; the run's own scores are not touched). For runs "
+                "that were saved before Clarity existed.")
     with section("Region sweeps", "How much of its starting error each run has removed in a part of the picture "
                  "(face, hair, skin, clothes, background)", "layers"):
         with ui.row().classes("w-full items-center gap-3"):
@@ -18213,9 +18616,9 @@ def build_history_tab(charts: list, f: Form | None = None, goto=None):
                     cmp_imgs.append(ui.image("").props("fit=contain").classes("w-full rz-compare-img"))
                     cmp_caps.append(ui.label("").classes("text-xs text-white text-center"))
     show_full = image_viewer()
-    for chart in (id_chart, probe_chart_h, sweep_chart):
+    for chart in (id_chart, probe_chart_h, clarity_chart_h, sweep_chart):
         chart.options["tooltip"][":formatter"] = HISTORY_TOOLTIP
-    charts.extend([id_chart, probe_chart_h, sweep_chart, exp_chart])
+    charts.extend([id_chart, probe_chart_h, clarity_chart_h, sweep_chart, exp_chart])
     start_history_import()  # the runs from before the history existed: once per WebUI, off the page (4 s timer below)
     sync_fleet(True)  # the Fleet's vast.ai runs, once; reload() then follows the Fleet's changes
     reload(True)
@@ -18476,6 +18879,8 @@ def fleet_probe_text(probe: dict | None) -> str:
         return ""
     parts = [f"{name} {probe[key]:.1f}" for name, key in (("face", "face_ema"), ("body", "body_ema"),
                                                          ("combined", "combined_ema")) if probe.get(key) is not None]
+    if probe.get("face_clarity") is not None or probe.get("body_clarity") is not None:
+        parts.append(f"clarity {clarity_pair(probe)}")  # an older rental agent sends none: nothing shown
     if probe.get("best") is not None:
         parts.append(f"best {probe['best']:.1f}" + (f" at {probe['best_step']:,}" if probe.get("best_step") else ""))
     return (f"step {probe['step']:,}: " if probe.get("step") is not None else "") + " · ".join(parts)
@@ -24840,12 +25245,18 @@ def build_page(local: bool = True):
                         {"name": "score", "label": "Score now", "field": "score"},
                         {"name": "face", "label": "Face now", "field": "face"},
                         {"name": "body", "label": "Body now", "field": "body"},
+                        {"name": "clarity", "label": "Clarity face / body", "field": "clarity", "align": "left"},
                         {"name": "drift", "label": "Off-prompt now", "field": "drift"},
                         {"name": "rounds", "label": "Score after each round", "field": "rounds", "align": "left"},
                         {"name": "settings", "label": "Settings", "field": "settings", "align": "left"},
                         {"name": "pick", "label": "", "field": "can_pick"},
                         {"name": "drop", "label": "", "field": "can_drop"}],
                         rows=[], row_key="name").classes("w-full")
+                    race_table.add_slot("body-cell-clarity", """
+                        <q-td :props="props" :class="props.row.softer ? 'rz-warn' : ''">
+                            {{ props.row.clarity }}
+                            <q-tooltip v-if="props.row.clarity_tip">{{ props.row.clarity_tip }}</q-tooltip>
+                        </q-td>""")
                     race_table.add_slot("body-cell-pick", """
                         <q-td :props="props">
                             <q-btn v-if="props.row.can_pick" unelevated dense no-caps size="sm" color="primary"
@@ -24924,6 +25335,22 @@ def build_page(local: bool = True):
                         _axis("step", min="dataMin"), _axis("likeness % (normalized)", min=0, max=100),
                         *probe_chart_series([], []))).classes("w-full h-60")
                     charts.append(probe_chart)
+                    with ui.column().classes("w-full gap-1") as clarity_box:  # Clarity (4.106.0): logged only
+                        ui.label("Clarity").classes("text-sm font-medium")
+                        hint(CLARITY_HELP_TEXT)
+                        clarity_chart = RzChart(chart_options(
+                            _axis("step", min="dataMin"), _axis("clarity (higher = crisper)", min=0),
+                            *clarity_chart_series([], []))).classes("w-full h-52")
+                        charts.append(clarity_chart)
+                        clarity_soft_box = ui.column().classes("w-full gap-0")
+                        with ui.row().classes("items-center gap-2") as clarity_measure_row:
+                            clarity_measure_btn = ui.button("Measure clarity", icon="hd", color=None) \
+                                .props("flat dense no-caps").classes("rz-file-btn") \
+                                .tooltip("Measures how crisp this run's probe pictures are, from the pictures still in "
+                                         "its job folder, and keeps the numbers beside the run (clarity.jsonl). The "
+                                         "run's own scores are not touched.")
+                            clarity_measure_note = hint("")
+                    clarity_box.visible = False
                     with ui.column().classes("w-full gap-2") as people_box:  # per-person runs only
                         hint("Per person: each person is scored against their own references and scale. The run "
                              "follows the weakest person.")
@@ -24932,6 +25359,7 @@ def build_page(local: bool = True):
                             {"name": "combined", "label": "Combined now", "field": "combined"},
                             {"name": "face", "label": "Face now", "field": "face"},
                             {"name": "body", "label": "Body now", "field": "body"},
+                            {"name": "clarity", "label": "Clarity face / body", "field": "clarity"},
                             {"name": "best", "label": "Best", "field": "best"},
                             {"name": "best_step", "label": "Best at step", "field": "best_step"},
                             {"name": "file", "label": "Best file", "field": "file", "align": "left"}],
@@ -25196,6 +25624,39 @@ def build_page(local: bool = True):
                 probe_chart.options["series"] = series
                 probe_chart.options["legend"]["data"] = legend
                 probe_chart.update()
+                cleft: dict = {}
+                cseries, clegend = clarity_chart_series(probe_view["probes"], probe_view["names"],
+                                                        [m for m in shown if m in CLARITY_KINDS],
+                                                        src=probe_view["st"] if time else None, left=cleft)
+                time_left["clarity"] = cleft
+                apply_x_mode(clarity_chart, x_mode.value)
+                clarity_chart.options["series"] = cseries
+                clarity_chart.options["legend"]["data"] = clegend
+                clarity_chart.update()
+
+            async def measure_clarity():
+                """Measure clarity on the run in the Monitor, off the page's thread; refused while it runs."""
+                folder = JOB.job_dir
+                why = clarity_measure_refusal(folder, _running())
+                if why:
+                    clarity_measure_note.text = why
+                    ui.notify(why, type="warning")
+                    return
+                clarity_measure_btn.disable()
+                clarity_measure_note.text = "Measuring..."
+                try:
+                    done = await run.io_bound(rz_clarity.measure_run, folder)
+                except Exception as e:  # noqa: BLE001
+                    clarity_measure_note.text = f"Could not measure: {e}"
+                    ui.notify(clarity_measure_note.text, type="negative", multi_line=True)
+                    return
+                finally:
+                    clarity_measure_btn.enable()
+                clarity_measure_note.text = clarity_measure_text(done)
+                ui.notify(clarity_measure_note.text, type="positive" if done.get("pictures_measured") else "warning")
+                # the next poll (2 s) redraws the chart from the sidecar
+
+            clarity_measure_btn.on_click(measure_clarity)
 
             queue_shown = {"sig": None}
 
@@ -25679,6 +26140,9 @@ def build_page(local: bool = True):
                         rows.append({"name": n, "state": state, "at": "-" if at is None else f"step {at}",
                                      "score": f1((rc.get("scores") or {}).get(n)),
                                      "face": part("face", n), "body": part("body", n),
+                                     "clarity": race_clarity_cell(rc.get("clarity"), n)[0],
+                                     "clarity_tip": race_clarity_cell(rc.get("clarity"), n)[1],
+                                     "softer": CLARITY_SOFT_WORD in race_clarity_cell(rc.get("clarity"), n)[0],
                                      "drift": "-" if drift is None else f"{100 * drift:.0f}%",
                                      "rounds": " / ".join(f1(s) + ("" if st is None else f" @{st}")
                                                           for s, st in per_round) or "-",
@@ -25705,13 +26169,26 @@ def build_page(local: bool = True):
                                        f"{est.get('total')} steps in all" if rc.get("follow") else
                                        f"Round {rc.get('round')}: {len(rc.get('alive') or [])} of {len(names)} "
                                        f"configurations left, about {est.get('total')} steps in all")
-                probes = st.get("probes") or []
+                probes = clarity_merged(st.get("probes") or [], JOB.job_dir)  # + a sidecar from "Measure clarity"
                 if probes:
                     probe_exp.visible = True
                     probe_view["probes"], probe_view["names"] = probes, (rc or {}).get("names") or []
                     probe_view["st"] = st
                     race_chips_row.visible = bool(probe_view["names"])
                     draw_probe_chart()
+                    has_clarity = clarity_has(probes)
+                    # the Clarity chart shows once there are numbers; the measure button for a finished run without
+                    clarity_box.visible = has_clarity or not running
+                    clarity_chart.visible = clarity_soft_box.visible = has_clarity
+                    clarity_measure_row.visible = not running and not has_clarity
+                    soft_lines = clarity_soft_lines(clarity_soft_entries(probes, probe_view["names"])) \
+                        if has_clarity else []
+                    if soft_lines != probe_view.get("soft"):
+                        probe_view["soft"] = soft_lines
+                        clarity_soft_box.clear()
+                        with clarity_soft_box:
+                            for text, tip in soft_lines:
+                                hint(text, warn=True).tooltip(tip)
                     lk = st.get("likeness") or {}
                     last = probes[-1]
                     f2 = lambda x: "n/a" if x is None else f"{x:.1f}%"  # noqa: E731
@@ -25737,6 +26214,7 @@ def build_page(local: bool = True):
                                                                       else ""), f2(ge),
                                       False))
                     chips += [("Body (weakest)" if prows else "Body", f2(be), False),
+                              ("Clarity face / body", clarity_pair(last), False),
                               ("Best", f"{f2(lk.get('best'))} at step {lk.get('best_step') or 0:,}"
                                if lk.get("best") is not None else "n/a", False),
                               ("Since best", f"{since} probe{'s' if since != 1 else ''}", False),
@@ -26131,6 +26609,20 @@ and the loss), **Images** (the probe images and your samples, a race's configura
 samples' identity similarity, gradient norm, per-image loss watch and region watch with the region sweeps' charts,
 each when the run has it) and
 **Log & files** (the downloads and train.log). The numbers above the views stay put.
+
+**Clarity** (under the likeness chart, in a race's table, and under Previous Runs > Clarity) says how crisp the probe
+pictures are: the saved face and body pictures are shrunk to about a megapixel (never enlarged), and the sharpness of
+their edges is divided by their contrast, so a flat picture does not read as soft. Higher is crisper; face and body
+are on their own scales and there is no combined number. It was added because the face and body scores ignore picture
+quality: a run can match the person and still look soft. The dashed line is the step-0 picture, rendered without the
+LoRA. **Softer** (amber) marks a checkpoint below 0.7 times the run's crispest, or a run or race configuration below 0.7 times
+the crispest at the same step and picture size; the tooltip says how far below. Identical runs differ by up to about a
+fifth, so the marker is above that noise, but it rests on one real pair of runs and six identical pairs so far. Runs
+saved at different picture sizes are shown as "Not comparable". Clarity is logged only: it never feeds the combined
+score, the best checkpoint, a race drop or winner, or the learning-rate control, and nothing is dropped or chosen
+automatically. A run from before Clarity, or one from an older rental, shows "-"; **Measure clarity** (on a finished
+run's Monitor and under Previous Runs) measures the probe pictures still in its job folder and keeps the numbers in
+clarity.jsonl beside the run, never in its likeness.jsonl.
 
 Red marks the one main action of a view and whatever is switched on; every other button is plain text with a red icon.
 **Start training** is greyed out while a run is on, **Stop** and **Kill** while none is.

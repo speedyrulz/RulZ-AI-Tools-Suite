@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, getJson, runPath } from './api'
 import type { RaceConfigs } from './compareModel'
-import type { Pictures, StatusAnswer } from './runTypes'
+import { hasClarity } from './clarityModel'
+import type { ClarityCompare, Pictures, StatusAnswer } from './runTypes'
 import { KeptCache } from './kept'
 
 export const REFRESH_MS = 15000
@@ -64,6 +65,13 @@ function seedFrom<T>(cache: KeptCache<T>, ids: string[]): Record<string, T> {
   return out
 }
 
+const loaders = new Set<(id: string) => void>()
+
+/** Read one compared run's answers again now (after Measure clarity wrote its numbers). */
+export function reloadCompareRun(id: string): void {
+  loaders.forEach((l) => l(id))
+}
+
 export function useCompareRuns(ids: string[]): Record<string, RunSlice> {
   const [slices, setSlices] = useState<Record<string, RunSlice>>(() => seedFrom(sliceKeep, ids))
   const seq = useRef<Record<string, number>>({})
@@ -108,6 +116,11 @@ export function useCompareRuns(ids: string[]): Record<string, RunSlice> {
       })
     })
   }, [])
+
+  useEffect(() => {
+    loaders.add(load)
+    return () => { loaders.delete(load) }
+  }, [load])
 
   useEffect(() => {
     // a run taken off the page: its slice goes, and an answer still on its way is dropped
@@ -254,13 +267,15 @@ export interface ScaleAnswer {
   runs: Record<string, { probes: { combined?: [number, number][] } }>
   own: { id: string; label: string }[]
   unknown: string[]
+  /** Clarity of the compared runs: series, softer marks and not-comparable steps (4.106.0). */
+  clarity?: ClarityCompare
 }
 
 /** What changes when a run's answer brings something new (its step or state): the scale is read again then. */
 export function liveSignature(slices: Record<string, RunSlice>, ids: string[]): string {
   return ids.map((id) => {
     const a = slices[id]?.answer
-    return `${id}:${a?.state ?? ''}:${a?.status?.step ?? a?.record?.step ?? ''}:${a?.status?.probes?.length ?? ''}`
+    return `${id}:${a?.state ?? ''}:${a?.status?.step ?? a?.record?.step ?? ''}:${a?.status?.probes?.length ?? ''}${hasClarity(a?.status ?? null, a?.record ?? null) ? ':c' : ''}`
   }).join('|')
 }
 

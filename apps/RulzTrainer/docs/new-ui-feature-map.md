@@ -21,6 +21,7 @@ new UI.
 | Monitor | Probe and sample galleries (`StepGallery` W:7731) | Run page Pictures | 2 | done |
 | Monitor | Region watch (hand copy W:24827, `RegionBlock` W:18635) | One region component, run page Charts | 2 | done |
 | Monitor | Per-image loss watch table | Run page Charts | 2 | done |
+| Monitor, Previous Runs | Clarity: chart, Softer marks, per-person and race columns, picture captions, Measure clarity | Run page Charts, Overview card, Pictures; Compare (Clarity charts, Measure clarity per run) | new in both | done (4.106.0) |
 | Monitor | Configuration race table, Continue from, Drop | Run page Overview (race strip) | 2 | done |
 | Monitor | Queue, Notifications, when the queue is empty | Runs > Queued; first Settings page | 2 | done |
 | Monitor | Saved files (`JobFiles` W:5569), Copy to ComfyUI and its folder, Log | Run page Files, Log; Settings > ComfyUI | 2 | done |

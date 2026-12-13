@@ -242,6 +242,25 @@ def test_the_aggregate_equals_the_weakest_person_round_after_round(tmp_path):
     assert a.n_probes == g.n_probes == pl.aggregate.n_probes == 4
 
 
+def test_the_aggregate_controller_shows_the_flat_rows_clarity_for_a_races_table(tmp_path):
+    from rulztrainer import clarity as CL
+
+    cfg, people = _people(tmp_path)
+    pl = PL.PersonLikeness(cfg, people)
+
+    def with_clarity(index):
+        face, body, imgs, seeds = _scored(50.0, 80.0)
+        m = {"index": index, "raw": 0.1, "contrast": 0.1, "area": 4096}
+        return face, body, imgs, {**seeds, "clarity": {"face": [m], "body": []}}
+
+    res = pl.update(100, {"zwxwoman": with_clarity(40.0), "gweltman": with_clarity(20.0)}, ["step000100_x_face_0.png"])
+    assert res.flat.face_clarity == 30.0  # the mean over people
+    last = pl.aggregate.last_clarity  # (what a race row's controller is: clarity.race_table reads it)
+    assert last["step"] == 100 and last["face_clarity"] == 30.0 and last["body_clarity"] is None
+    table = CL.race_table([SimpleNamespace(name="a", idx=0, state={"controller": pl.aggregate})])
+    assert table["rows"] == {"a": {"face": 30.0, "body": None, "step": 100}}
+
+
 def test_a_person_without_a_usable_score_stops_the_run_deciding(tmp_path):
     cfg, people = _people(tmp_path, likeness_patience=1, likeness_lr_control=True)
     pl = PL.PersonLikeness(cfg, people)
@@ -535,6 +554,10 @@ def test_trainer_probe_round_end_to_end(tmp_path, caplog):
     assert len(rows) == 2 and rows[1]["weakest"] in ("zwxwoman", "gweltman")
     assert rows[0]["bleed"]["zwxwoman>gweltman"] == {"raw": 20.0, "step0": 20.0}
     assert len(rows[1]["images"]) == len(images)  # the flat row lists every render of the round
+    # clarity (clarity.py): each person's record has its own numbers, the flat row the mean over people
+    own = rows[1]["people"]["zwxwoman"]
+    assert own["face_clarity"] == 0.0 and len(own["clarity_seeds"]["face"]) == 2  # (the test pictures are flat)
+    assert rows[1]["face_clarity"] == 0.0 and len(rows[1]["clarity_seeds"]["face"]) == 4
     assert [n for n, _ in saved] == ["my_lora_best.safetensors", "my_lora_best_zwxwoman.safetensors",
                                     "my_lora_best_gweltman.safetensors"]  # step 0: everyone's first best
     assert saved[1][1]["likeness_person"] == "zwxwoman"

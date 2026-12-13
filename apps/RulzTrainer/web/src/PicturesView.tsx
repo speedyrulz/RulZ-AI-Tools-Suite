@@ -4,6 +4,7 @@ import { useKept } from './kept'
 import { Viewer, ViewerItem } from './Viewer'
 import { RemoteImg } from './RemoteFile'
 import { groupInt, whenText } from './format'
+import { pictureClarityText } from './clarityModel'
 import type { PictureImage, PictureStep, Pictures } from './runTypes'
 import type { Loaded } from './useRuns'
 
@@ -56,7 +57,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
   }, [idx])
   const items = useMemo<ViewerItem[]>(
     () => (cur?.images ?? []).map((i, n) => ({
-      url: i.url, media: i.media, caption: `${[i.racer, label(i, n, kind)].filter(Boolean).join(' ')}, step ${groupInt(cur?.step ?? 0)}`, score: scoreText(i) || undefined
+      url: i.url, media: i.media, caption: `${[i.racer, label(i, n, kind)].filter(Boolean).join(' ')}, step ${groupInt(cur?.step ?? 0)}`, score: [scoreText(i), pictureClarityText(i)].filter(Boolean).join(' | ') || undefined
     })),
     [cur, kind]
   )
@@ -103,6 +104,7 @@ function Gallery(props: { title: string; kind: 'sample' | 'probe'; steps: Pictur
                     <figcaption className="pv-cap">
                       <span>{label(image, n, kind)}</span>
                       {scoreText(image) && <span className="rz-faint">{scoreText(image)}</span>}
+                      {pictureClarityText(image) && <span className="rz-faint" title="Clarity: how crisp this picture is, higher is crisper">{pictureClarityText(image)}</span>}
                     </figcaption>
                   </figure>
                 ))}

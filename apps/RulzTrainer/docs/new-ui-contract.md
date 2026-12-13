@@ -3513,3 +3513,64 @@ Wizard: Suggest prompts; Wizard: racer count and "what differs" grid; Train tab:
 - **Review fixes:** `/api/v1/train/extras` reads the values, config, id and revision in one snapshot under the draft's
   lock; Suggest prompts asks about text typed while the suggestions were on their way; the Browse dialog and Suggest
   prompts survive React StrictMode.
+
+## Clarity score, 4.106.0: the core (fields, sidecar, route, API)
+
+Logged only: no decision (combined, best, race drop/winner, lr control) reads it. Missing = null, shown "-".
+
+### Record fields (likeness.jsonl rows, status.json probes, remote probes, per-person `people.<key>` records)
+- `face_clarity`, `body_clarity`: number | null. Mean index over that probe's measured face / body pictures.
+- `clarity_seeds`: `{"face": [index|null, ...], "body": [...]}` | null. One per picture, seed order (null = unreadable/missing).
+- `clarity_detail`: `{"face": [[raw, contrast, area]|null, ...], "body": [...]}` | null. area = pixels measured (w*h after
+  shrink to <= 1024*1024 area, never enlarged).
+- Multi-person: each `people[key]` has its own; the flat row has the mean over people (seeds/detail = people concatenated).
+- No combined clarity field. index = 1000 * Laplacian variance / grayscale variance (higher = crisper).
+
+### Sidecar: `<run folder>/clarity.jsonl`
+One JSON row per probe: `{"step", "racer" ("" or the race configuration name from the `<name>_stepNNNNNN_` picture
+prefix), "face_clarity", "body_clarity", "clarity_seeds", "clarity_detail", "source": "measured"[, "people": {key: the
+four fields}]}`. Written atomically (temp + replace) by `measure_run`; `likeness.jsonl` is never rewritten.
+
+### Python (rulztrainer/clarity.py)
+- `measure(path) -> {"index","raw","contrast","area"} | None`
+- `step_summary(per_picture: dict[kind, list[dict|None]]) -> dict` (the four fields; all None if nothing looked at)
+- `soft_flags(values: dict[key, float|None], areas: dict[key, int]) -> dict[key, bool]` (True when value < SOFT_RATIO=0.70 x
+  best among keys at the same area; None value / None area / unique area never flagged). `soft_below(values, areas) ->
+  {key: percent_below_best}` for the flagged ones.
+- `measure_run(run_dir) -> {"steps_measured","pictures_measured","pictures_missing"}`
+- `merged_records(run_dir, records: list[dict]) -> list[dict]`: copies of the probe rows with the four fields filled from
+  clarity.jsonl where a row has none (matched by step + racer); also fills `people[key]`.
+- `series_of(records) -> {"face_clarity": [[step, v]], "body_clarity": [...], "clarity_area": {"face": [[step, area]], "body": [...]}}`
+- `compare_sets({key: records}) -> {"soft": {kind: {"<step>": {key: percent_below}}}, "mixed": {kind: [steps]}}`
+  ("mixed": two or more keys measured at different areas at that step: show "not comparable")
+- `picture_named(record, file_name) -> (index, area) | None` (per picture), `run_records(run_dir)`, `racer_of(images)`.
+- Constants: `SOFT_RATIO = 0.70`, `MAX_AREA = 1024*1024`.
+
+### Route
+`POST /api/v1/runs/{run_id}/clarity` (no body; same token guard as /report). 200 `{"ok": true, "steps_measured": n,
+"pictures_measured": n, "pictures_missing": n}`. 409 `state` for a run that is running, a run whose folder is gone or holds a
+later run, a fleet run, or a race configuration (sub-run id). 404 for an unknown run. Measures pictures still in
+`<run folder>/probes/` (by file name); nothing written when a run has no probe pictures (all zeros).
+
+### Where the API carries it
+- `GET /runs/{id}/status`: `status.probes[i].face_clarity|body_clarity|clarity_seeds|clarity_detail` (sidecar merged in for a
+  finished run measured later); `record.probes.face_clarity` / `body_clarity` = `[[step, value]]` (history series; only
+  present when measured; also in `record.probes.racers.<name>`); `record.probe_raw.records[i]` carry the same four fields.
+- `GET /runs/{id}/pictures`: each probe image (`probes[].images[]`) has `clarity` (index, 1 decimal) and `clarity_area` when
+  measured (kept pictures too, from `probe_images` entries `clarity`, `clarity_area`).
+- `GET /compare/scale?runs=...`: new top-level `clarity`: `{"runs": {id: {"face_clarity": [[step, v]], "body_clarity": [...],
+  "clarity_area": {"face": [[step, area]], "body": [...]}}}, "soft": {"face": {"<step>": {id: percent_below}}, "body": {...}},
+  "mixed": {"face": [steps], "body": [steps]}}`. Only runs that have values are in `runs`. A race parent contributes
+  nothing (its configurations, sub-run ids, do).
+- Race table: `status.race.clarity` = `{"rows": {name: {"face","body","step"}}, "soft": {kind: {"<step>": {name: pct}}}, "mixed":
+  {kind: [steps]}}`; `race.json` configs[i] gain `clarity_face`, `clarity_body`, `clarity_step` and `softer: {kind: pct}`.
+- Fleet: `PROBE_COLUMNS` / `PROBE_METRICS` carry `face_clarity`, `body_clarity` (watch metrics; `last_probe`; remote
+  `summary.last_probe` and `summary.probes[]`). An older rental agent drops them: null.
+- Run report PDF: Clarity page (chart with step-0 dashed + amber rings) and clarity columns; likeness workbook: raw sheet columns D, E
+  and "Clarity face / body" on the Updated sheet.
+
+### Classic UI: what to call
+- history series: `record["probes"]["face_clarity"]`, `["body_clarity"]` (same shape as face/body series; absent when not measured).
+- `clarity.merged_records(folder, probes)` for a run folder's probes; `clarity.series_of(records)`; `clarity.compare_sets(...)`
+  for the softer marker; `clarity.soft_below`; `clarity.measure_run(folder)` (or the route) for "Measure clarity";
+  `runroutes.clarity_records(run)` / `runroutes.clarity_answer({id: records})` build the Compare block from Run objects.

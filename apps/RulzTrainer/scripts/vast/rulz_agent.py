@@ -44,7 +44,8 @@ STATUS_SERIES = ("losses", "step_times", "grad_norms", "states", "probes", "samp
 SERIES_POINTS = 150  # the loss series sent with a snapshot, for rulz_fleet.py's small charts
 SERIES_PROBES = 60  # and the probes sent with it
 PROBE_COLUMNS = ("step", "face", "body", "combined", "face_ema", "body_ema", "combined_ema", "face_norm_ema",
-                 "body_norm_ema", "best", "best_step", "since_improve", "lr_factor", "stage", "gold_ema", "copy")
+                 "body_norm_ema", "best", "best_step", "since_improve", "lr_factor", "stage", "gold_ema", "copy", "face_clarity",
+                 "body_clarity")
 # update: where the newest RulzTrainer comes from (provision.sh's defaults), and what it keeps on the instance
 DEFAULT_REPO = "https://github.com/speedyrulz/RulZ-AI-Tools-Suite.git"
 DEFAULT_BRANCH = "app/rulz-trainer"  # rebuilt from the suite's apps/RulzTrainer on every change to main

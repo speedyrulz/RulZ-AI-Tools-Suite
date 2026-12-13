@@ -1267,7 +1267,7 @@ def _summary(rec: dict) -> dict:
     """The Fleet's own numbers of a run (what an old instance's run, or one out of reach, shows)."""
     last = rec.get("last_probe") if isinstance(rec.get("last_probe"), dict) else {}
     keep = {k: _num(v) for k, v in last.items() if k in ("face", "body", "combined", "face_ema", "body_ema",
-                                                          "combined_ema")}
+                                                          "combined_ema", "face_clarity", "body_clarity")}
 
     def pairs(v):
         out = []
@@ -1281,7 +1281,7 @@ def _summary(rec: dict) -> dict:
         if isinstance(p, dict):
             probes.append({k: _num(v) if k != "stage" else str(v) for k, v in p.items()
                            if k in ("step", "face", "body", "combined", "face_ema", "body_ema", "combined_ema",
-                                    "best", "best_step", "stage")})
+                                    "best", "best_step", "stage", "face_clarity", "body_clarity")})
     return {"step": _int(rec.get("step")), "total": _int(rec.get("total")) or None, "loss": _num(rec.get("loss")),
             "avg_loss": _num(rec.get("avg_loss")), "lr": _num(rec.get("lr")), "eta": _num(rec.get("eta")),
             "elapsed": _num(rec.get("elapsed")), "stage": str(rec.get("stage") or "") or None,
@@ -1406,7 +1406,9 @@ def pictures_answer(run: Run, hooks) -> dict:
     of status.json only; nothing of the instance's folder is listed."""
     from rulztrainer import history as H
 
-    from .runview import _PROBE_IMAGE, _SAMPLE_IMAGE, NEWEST_LIMIT, _hash, _probe_scores, _sample_score
+    from rulztrainer import clarity
+
+    from .runview import _PROBE_IMAGE, _SAMPLE_IMAGE, NEWEST_LIMIT, _hash, _probe_scores, _round, _sample_score
 
     rec = run.fleet_record()
     relay = _relay_of(run)
@@ -1444,6 +1446,12 @@ def pictures_answer(run: Run, hooks) -> dict:
                 if not m:
                     img["prompt"] = group or title
                 img.update(_probe_scores(by_image.get(name), m["person"] if m and m["person"] else ""))
+                if m:
+                    sharp = clarity.picture_of(by_image.get(name), name, m["person"] or "")
+                    if sharp is not None:  # clarity.py: this picture's index (and the area it was measured at)
+                        img["clarity"] = _round(sharp[0])
+                        if sharp[1]:
+                            img["clarity_area"] = sharp[1]
                 images.append(img)
             out_probes.append({"step": int(step), "summary": summary, "images": images})
     by_name = {Path(sc["image"]).name: sc for sc in scores}
