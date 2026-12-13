@@ -271,3 +271,13 @@ def test_the_same_search_is_allowed_again_once_the_first_has_finished(tmp_path, 
         again = c.post("/api/runs", json=_body(src))
         assert again.status_code == 200 and again.json()["run_id"] != first
         _finish(app, state, [again.json()["run_id"]])
+
+
+def test_star_hosts_still_refuse_a_cross_site_post(tmp_path, fake_service):
+    app = create_app(AppSettings(output_dir=tmp_path), service=fake_service, browser=object(), allowed_hosts=["*"])
+    with TestClient(app, base_url="http://pc.lan:8000") as c:
+        assert c.get("/api/health").status_code == 200
+        r = c.post("/api/rubric", json={"prompt": "red shapes"}, headers={"Origin": "http://evil.example"})
+        assert r.status_code == 403
+        r = c.post("/api/rubric", json={"prompt": "red shapes"}, headers={"Origin": "http://pc.lan:8000"})
+        assert r.status_code != 403

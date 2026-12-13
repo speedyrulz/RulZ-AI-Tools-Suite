@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .config import Settings
 from .llm import ModelError, ModelServerDown
 from .rubrics import TAG_ID_RE
-from .service import DetectionService, ImageInput, Tag, b64_size
+from .service import DetectionService, ImageInput, Tag, b64_limit
 
 log = logging.getLogger("image_detection.server")
 
@@ -84,7 +84,7 @@ def create_app(
         allowed_hosts = os.environ.get("IMAGE_DETECTION_ALLOWED_HOSTS", "").split(",")
     hosts = LOOPBACK_HOSTS | {h.strip().lower() for h in allowed_hosts if h.strip()}
     # the largest honest body: every image at the size cap in base64, plus 1 MB for the JSON around it
-    max_body = settings.max_images_per_call * b64_size(settings.max_image_bytes) + 1024 * 1024
+    max_body = settings.max_images_per_call * b64_limit(settings.max_image_bytes) + 1024 * 1024
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -100,17 +100,21 @@ def create_app(
     async def _guard(request: Request, call_next):
         """Host check (stops DNS rebinding), Origin check (stops other sites' pages from POSTing here)
         and a body size cap that is applied before the body is read."""
-        if "*" not in hosts:
-            host = request.headers.get("host", "")
-            if _host_name(host) not in hosts:
-                return JSONResponse(status_code=403, content={"error": "unknown host"})
-            origin = request.headers.get("origin")
-            if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                if urlsplit(origin).netloc.lower() != host.lower():
-                    return JSONResponse(status_code=403, content={"error": "cross-site request refused"})
-        length = request.headers.get("content-length", "")
-        if length.isdigit() and int(length) > max_body:
-            return JSONResponse(status_code=413, content={"error": "request too large"})
+        host = request.headers.get("host", "")
+        if "*" not in hosts and _host_name(host) not in hosts:
+            return JSONResponse(status_code=403, content={"error": "unknown host"})
+        # Also with "*" (any host): another site's page must never POST here.
+        origin = request.headers.get("origin")
+        if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+            if urlsplit(origin).netloc.lower() != host.lower():
+                return JSONResponse(status_code=403, content={"error": "cross-site request refused"})
+        if request.method == "POST":
+            # A body without a Content-Length (chunked) would be read in full before any check: refused.
+            length = request.headers.get("content-length", "")
+            if not length.isdigit():
+                return JSONResponse(status_code=411, content={"error": "Content-Length required"})
+            if int(length) > max_body:
+                return JSONResponse(status_code=413, content={"error": "request too large"})
         return await call_next(request)
 
     @app.exception_handler(ModelServerDown)
