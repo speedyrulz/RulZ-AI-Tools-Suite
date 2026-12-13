@@ -43,16 +43,18 @@ def test_accept_refuses_when_only_the_mtime_changed(libs, tmp_path, make_st):
         lib.accept_new_contents(key)
 
 
-def test_accept_refuses_a_mtime_one_millisecond_later(libs, tmp_path, make_st):
+def test_accept_takes_a_disk_mtime_within_the_index_tolerance(libs, tmp_path, make_st, monkeypatch):
+    # 0.6.1: the verify row holds the index row's mtime, which a rescan keeps when the disk differs by under 2 ms; an
+    # exact compare refused Accept forever for such a file (Hash again stores the same row mtime again)
     lib, _ = hashed_library(libs, tmp_path, make_st)
     key = lib.files()[0]['key']
     tamper(lib, key)
     recheck(lib)
-    path = lib._index.get(key)['path']
-    ns = os.stat(path).st_mtime_ns + 1_000_000
-    os.utime(path, ns=(ns, ns))
-    with pytest.raises(ValueError, match='use Hash again first'):
-        lib.accept_new_contents(key)
+    row = lib._index.get(key)
+    vrow = lib._index.get_verify(row['side'], row['real_path'])
+    monkeypatch.setattr(lib, '_disk_stat', lambda r: (vrow['size'], float(vrow['mtime']) + 0.0005))
+    assert lib.accept_new_contents(key)['ok']
+    assert lib._index.get(key)['sha256'] == vrow['found']
 
 
 def test_a_wsl_file_is_looked_at_through_the_agent_stat_command(libs, tmp_path, make_st, monkeypatch):
