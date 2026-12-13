@@ -88,7 +88,8 @@ DEFAULT_SETTINGS = {"poll_every": 20, "download_every": 300, "states_every": 180
 RUN_METRICS = ("step", "total", "progress", "loss", "avg_loss", "lr", "grad_norm", "eta", "elapsed", "step_time",
                "probes", "cost")
 PROBE_METRICS = ("face", "body", "combined", "face_ema", "body_ema", "combined_ema", "face_norm_ema",
-                 "body_norm_ema", "gold_ema", "best", "best_step", "since_improve", "lr_factor", "copy")
+                 "body_norm_ema", "gold_ema", "best", "best_step", "since_improve", "lr_factor", "copy", "face_clarity",
+                 "body_clarity")
 MACHINE_METRICS = ("disk_free_gb", "gpu_temp", "gpu_util", "gpu_mem_mb")
 METRICS = RUN_METRICS + PROBE_METRICS + MACHINE_METRICS
 # the events a wait ends on unless told otherwise: the ones somebody has to look at

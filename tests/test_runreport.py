@@ -326,3 +326,52 @@ def test_a_watch_contrast_summary_goes_through_describe(tmp_path):
     line = R.regionwatch.describe(summary)
     assert "background against subject x0.80 (median of 3 pictures)" in line
     _both(job)
+
+
+def test_clarity_is_merged_from_the_sidecar_charted_and_marked_softer(tmp_path):
+    job = _job(tmp_path)
+    detail = {"face": [[0.01, 0.1, 4096]], "body": []}
+    rows = [{"step": s, "racer": "", "face_clarity": v, "body_clarity": None, "clarity_seeds": {"face": [v], "body": []},
+             "clarity_detail": detail, "source": "measured"} for s, v in ((0, 50.0), (10, 48.0), (20, 20.0), (30, 47.0))]
+    (job / "clarity.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    before = (job / "likeness.jsonl").read_bytes()
+    run = R.load(job)
+    assert R.has_clarity(run) and [r.get("face_clarity") for r in run.probes] == [50.0, 48.0, 20.0, 47.0, None]
+    assert R.clarity_softer(run, "face") == {20: 58} and R.clarity_softer(run, "body") == {}
+    out = R.generate(job, tmp_path / "report")
+    assert out and all(Path(v).is_file() for v in out.values()) and "pdf" in out
+    assert (job / "likeness.jsonl").read_bytes() == before
+    plain = R.load(_job(tmp_path / "other"))  # a run that was never measured: no Clarity page, no error
+    assert not R.has_clarity(plain)
+
+
+def test_clarity_notes_label_each_row_by_its_own_value_and_the_page_splits(tmp_path):
+    detail = {"face": [[0.01, 0.1, 4096]], "body": []}
+
+    def row(step, v):
+        return {"step": step, "face_clarity": v, "body_clarity": None, "clarity_detail": detail}
+
+    # a step logged twice by a resumed run: crisp 110, then soft 50; the crisp one is not labelled soft
+    notes = R.clarity_notes([row(0, 100.0), row(100, 110.0), row(200, 110.0), row(200, 50.0)])
+    assert notes == [{}, {}, {}, {"face": 55}]
+    job = _job(tmp_path)
+    rows = [{"step": s, "racer": "", "face_clarity": 40.0 + s % 7, "body_clarity": None,
+             "clarity_seeds": {"face": [40.0], "body": []}, "clarity_detail": detail, "source": "measured"}
+            for s in range(0, 600, 10)]  # 60 probes: more than one page of the table
+    (job / "clarity.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    out = R.generate(job, tmp_path / "report")
+    assert out and Path(out["pdf"]).is_file()
+
+
+def test_a_long_clarity_table_runs_over_to_further_pages(tmp_path, monkeypatch):
+    import re
+
+    def pages(rows, name):
+        monkeypatch.setattr(R, "clarity_rows", lambda run: rows)
+        out = R.generate(_job(tmp_path / name), tmp_path / f"report_{name}")
+        return len(re.findall(rb"/Type\s*/Page\b(?!s)", Path(out["pdf"]).read_bytes()))
+
+    detail = {"face": [[0.01, 0.1, 4096]], "body": []}
+    few = [{"step": s, "face_clarity": 40.0, "body_clarity": 30.0, "clarity_detail": detail} for s in range(0, 100, 10)]
+    many = [{"step": s, "face_clarity": 40.0, "body_clarity": 30.0, "clarity_detail": detail} for s in range(0, 600, 10)]
+    assert pages(many, "many") >= pages(few, "few") + 1  # 60 rows do not fit under the chart: a further page

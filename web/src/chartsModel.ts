@@ -31,6 +31,8 @@ export interface Spec {
   /** A ring around the best point (the likeness chart) or a pin (the sweep's best). */
   ring?: [number, number] | null
   pin?: [number, number] | null
+  /** Amber rings around these points (the Clarity chart's softer checkpoints). */
+  soft?: [number, number][] | null
   /** The name used in the "no training time" note when the line cannot be placed. */
   label?: string
 }
@@ -54,9 +56,10 @@ export function placeSpecs(specs: Spec[], mode: XMode, src: ClockSource, left: L
     if (s.data.length && !data.length && !clockPending(src, s.group ?? null)) leave(left, 'no_clock', s.label ?? s.name)
     const ring = s.ring ? remapPoints([s.ring], clock)[0] : null
     const pin = s.pin ? remapPoints([s.pin], clock)[0] : null
+    const soft = s.soft?.length ? remapPoints(s.soft as Pt[], clock).map((p) => [p[0], p[1]] as [number, number]) : null
     if (data.length) {
       data.forEach((d) => xs.push(d[0]))
-      moved.push({ ...s, data, ring: ring ? [ring[0], ring[1]] : null, pin: pin ? [pin[0], pin[1]] : null })
+      moved.push({ ...s, data, ring: ring ? [ring[0], ring[1]] : null, pin: pin ? [pin[0], pin[1]] : null, soft })
     }
   }
   const flats: Spec[] = []
@@ -333,6 +336,9 @@ export interface PersonRow {
   best: string
   bestStep: string
   file: string
+  /** Clarity of the person's latest probe ("-" when not measured). */
+  clarityFace: string
+  clarityBody: string
 }
 
 export function peopleRows(st: RunStatusData | null, job: string): PersonRow[] {
@@ -350,7 +356,9 @@ export function peopleRows(st: RunStatusData | null, job: string): PersonRow[] {
     return {
       name: k, weakest: k === weakest, combined: now(rec.combined_ema), face: now(normed ? rec.face_norm_ema : rec.face_ema), body: now(normed ? rec.body_norm_ema : rec.body_ema),
       best: f1(s.best), bestStep: s.best == null || s.best_step == null ? '-' : Math.round(s.best_step).toLocaleString('en-US'),
-      file: s.best != null && job ? `${job}_best_${k}.safetensors` : '-'
+      file: s.best != null && job ? `${job}_best_${k}.safetensors` : '-',
+      clarityFace: finite(rec.face_clarity) ? rec.face_clarity.toFixed(1) : '-',
+      clarityBody: finite(rec.body_clarity) ? rec.body_clarity.toFixed(1) : '-'
     }
   })
 }
