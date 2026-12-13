@@ -3,28 +3,34 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEventLoop, QTimer, Qt, Signal
+from PySide6.QtCore import QByteArray, QEventLoop, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+                               QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, wsl
-from ..command import (ENV_DUMP_SCRIPT, build_introspection_script, diff_shell_env, instance_url,
+from .. import APP_NAME, __version__, wsl, wslmem
+from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
                        launch_signature, page_url, parse_env_dump, preview_command, validate,
                        validate_together)
 from ..gpus import GpuMonitor
 from ..instance import InstanceManager, PortWatcher, State
+from ..logfile import LogFileWriter, open_folder_path, safe_folder_name
 from ..model import GPU_AUTO, GPU_CPU, THEME_DARK, THEME_LIGHT, ConfigStore, Profile
+from ..notify import Notifier
 from ..options import Catalog, builtin_catalog, parse_introspection_output
+from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
 from .profile_editor import ProfileEditor
 from .page_opener import PageOpener
-from .widgets import ElidedLabel, GpuStrip, LogView, StatusDot, StatusPill, fit_button
+from .ram_bar import RamBar
+from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, StatusDot, StatusPill,
+                      fit_button)
 
 
 def _short_gpu(name: str) -> str:
@@ -139,6 +145,56 @@ class PreferencesDialog(QDialog):
             self.close_to_tray.setEnabled(False)
             self.close_to_tray.setToolTip("No notification area is available on this system.")
         form.addRow(self.close_to_tray)
+
+        form.addRow(self._heading("Notifications"))
+        no_tray = not QSystemTrayIcon.isSystemTrayAvailable()
+        self.notify_ready = QCheckBox("Notify when a server is ready")
+        self.notify_ready.setChecked(settings.notify_ready)
+        self.notify_crash = QCheckBox("Notify when a server crashes or is restarted")
+        self.notify_crash.setChecked(settings.notify_crash)
+        self.notify_stopped = QCheckBox("Notify when a server stops")
+        self.notify_stopped.setChecked(settings.notify_stopped)
+        self.ram_notify = QCheckBox("Notify when WSL RAM runs low")
+        self.ram_notify.setChecked(settings.ram_notify)
+        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.ram_notify):
+            if no_tray:
+                box.setEnabled(False)
+                box.setToolTip("No notification area is available on this system.")
+            form.addRow(box)
+        self.notify_ready.setToolTip(self.notify_ready.toolTip() or "A message in the notification area "
+                                     "when a server has finished starting.")
+        self.notify_crash.setToolTip(self.notify_crash.toolTip() or "A message when a server ends with an "
+                                     "error, and when the launcher restarts it or gives up.")
+        self.notify_stopped.setToolTip(self.notify_stopped.toolTip() or "A message when a server ends "
+                                       "after you pressed Stop.")
+        self.ram_notify.setToolTip(self.ram_notify.toolTip() or "A message when the free RAM of WSL drops "
+                                   "below the limit set here.")
+
+        form.addRow(self._heading("WSL memory"))
+        self.ram_warn = QSpinBox()
+        self.ram_warn.setRange(1, 50)
+        self.ram_warn.setSuffix(" %")
+        self.ram_warn.setValue(settings.ram_warn_percent)
+        self.ram_warn.setToolTip("WSL RAM counts as low when less than this share of it is available. "
+                                 "The launcher warns before a start and when it drops, but it cannot "
+                                 "stop WSL from running out.")
+        form.addRow("Warn when WSL RAM available is below", self.ram_warn)
+
+        form.addRow(self._heading("Log files"))
+        self.log_file_max_mb = QSpinBox()
+        self.log_file_max_mb.setRange(1, 500)
+        self.log_file_max_mb.setSuffix(" MB")
+        self.log_file_max_mb.setValue(settings.log_file_max_mb)
+        self.log_file_max_mb.setToolTip("A run's log file is split into a new file after this size.")
+        self.log_files_keep = QSpinBox()
+        self.log_files_keep.setRange(1, 100)
+        self.log_files_keep.setValue(settings.log_files_keep)
+        self.log_files_keep.setToolTip("How many log files are kept for each configuration. "
+                                       "Older ones are deleted.")
+        for spin in (self.ram_warn, self.log_file_max_mb, self.log_files_keep):
+            spin.lineEdit().setTextMargins(9, 0, 0, 0)
+        form.addRow("Start a new file after", self.log_file_max_mb)
+        form.addRow("Keep the last", self.log_files_keep)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setProperty("primary", True)
         buttons.accepted.connect(self.accept)
@@ -146,6 +202,12 @@ class PreferencesDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
+
+    @staticmethod
+    def _heading(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("sideTitle")
+        return label
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -162,6 +224,12 @@ class MainWindow(QMainWindow):
         theme.ensure_theme(QApplication.instance(), store.settings.theme)
         self.manager = InstanceManager(job, self)
         self.gpu_monitor = GpuMonitor(job, parent=self)
+        self.ram_monitor = WslMemoryMonitor(job, parent=self)
+        self.notifier: Notifier | None = None
+        self._ram_low = False                       # the last RAM reading was below the limit
+        self._writers: dict[str, LogFileWriter] = {}   # profile id -> file of the run that is active
+        self._writer_errors: set[str] = set()       # profile ids whose file error was already shown
+        self._was_active: set[str] = set()
         self.watcher = PortWatcher(parent=self)
         self.builtin = builtin_catalog()
         self.catalogs: dict[str, Catalog] = {}
@@ -205,11 +273,21 @@ class MainWindow(QMainWindow):
         self._page_opener = PageOpener(QDesktopServices.openUrl,
                                        lambda message: self.statusBar().showMessage(message, 10000), self)
         self._build_tray()
+        self.notifier = Notifier(self._tray, lambda: self.store.settings, self)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_log_search)
         self._load_catalog_cache()
 
+        self.manager.set_stagger_seconds(store.settings.stagger_seconds)
+        self.manager.set_unattended_check(self._unattended_refusal)
         self.manager.state_changed.connect(self._on_state_changed)
         self.manager.output.connect(self._on_output)
         self.manager.ready.connect(self._on_ready)
+        self.manager.crashed.connect(self._on_crashed)
+        self.manager.restart_scheduled.connect(self._on_restart_scheduled)
+        self.manager.restart_gave_up.connect(self._on_restart_gave_up)
+        self.manager.restart_refused.connect(self._on_restart_refused)
+        self.ram_monitor.updated.connect(self._on_ram)
+        self.ram_monitor.unavailable.connect(self._on_ram_unavailable)
         self.gpu_monitor.updated.connect(self._on_gpus)
         self.watcher.changed.connect(self._on_port_changed)
         # Logoff / shutdown: must run before the app quits, so a direct connection.
@@ -388,16 +466,30 @@ class MainWindow(QMainWindow):
         clear = QPushButton("Clear")
         clear.setProperty("controlSize", "sm")
         clear.clicked.connect(self._clear_log)
+        save = QPushButton("Save log...")
+        save.setProperty("controlSize", "sm")
+        save.setToolTip("Save what the log shows to a text file.")
+        save.clicked.connect(self._save_log)
+        self.open_logs_button = QPushButton("Open log folder")
+        self.open_logs_button.setProperty("controlSize", "sm")
+        self.open_logs_button.setToolTip("Needs 'Save the log of each run to a file' in the settings "
+                                         "of this configuration.")
+        self.open_logs_button.clicked.connect(self._open_log_folder)
         bar.addWidget(self.url_label, 1)
         bar.addWidget(wrap)
         bar.addWidget(copy)
+        bar.addWidget(save)
+        bar.addWidget(self.open_logs_button)
         bar.addWidget(clear)
         log_layout.addLayout(bar)
+        self.log_search = LogSearchBar(None)
+        log_layout.addWidget(self.log_search)
         self.log_stack = QStackedWidget()
         self._empty_log = QLabel("Nothing has been started yet.")
         self._empty_log.setObjectName("muted")
         self._empty_log.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.log_stack.addWidget(self._empty_log)
+        self.log_stack.currentChanged.connect(self._on_log_shown)
         log_layout.addWidget(self.log_stack, 1)
         self.tabs.addTab(log_page, "Log")
         column.addWidget(self.tabs, 1)
@@ -408,6 +500,8 @@ class MainWindow(QMainWindow):
 
         self.gpu_strip = GpuStrip()
         self.statusBar().addWidget(self.gpu_strip, 1)
+        self.ram_bar = RamBar()
+        self.statusBar().addWidget(self.ram_bar)
         self.statusBar().setSizeGripEnabled(False)
         self._update_theme_button()
 
@@ -689,6 +783,7 @@ class MainWindow(QMainWindow):
         self.stop_button.setText("Force stop" if state == State.STOPPING else "Stop")
         self.restart_button.setEnabled(state in (State.STARTING, State.RUNNING))
         self.open_button.setEnabled(state == State.RUNNING or external)
+        self.open_logs_button.setEnabled(bool(profile.log_to_file))
         # One primary button in the view: Start while the configuration can be started, Open in
         # browser once it is running (or its port is served by another program).
         open_primary = self.open_button.isEnabled() and not self.start_button.isEnabled()
@@ -784,25 +879,61 @@ class MainWindow(QMainWindow):
             return False
         return all(p.port != profile.port for p in self.manager.active_profiles())
 
-    def _start_profiles(self, profiles: list[Profile]):
-        to_start = [p for p in profiles if not self.manager.is_busy(p.id)]
-        if not to_start or self._quitting:
-            return
-        self._save_now()
+    def _start_problems(self, profiles: list[Profile]) -> tuple[list[str], list[str]]:
+        """The errors and the warnings that stand in the way of starting these profiles. One place
+        for a start the user asks for and for an unattended restart, so the two never drift."""
         errors: list[str] = []
         warnings: list[str] = []
-        for profile in to_start:
+        for profile in profiles:
             for issue in validate(profile, self.catalog_for(profile)):
                 (errors if issue.level == "error" else warnings).append(f"{profile.name}: {issue.message}")
             if self._is_external(profile):
                 errors.append(f"{profile.name}: port {profile.port} is already in use by a program that was "
                               "not started from this launcher, probably another ComfyUI. Stop that one "
                               "first, or pick another port.")
-        for issue in validate_together(to_start, self.manager.active_profiles()):
+        for issue in validate_together(profiles, self.manager.active_profiles()):
             (errors if issue.level == "error" else warnings).append(issue.message)
+        return errors, warnings
+
+    def _ram_reading(self, profile: Profile):
+        """The monitor's last reading while it runs, else one blocking reading (right before a start,
+        where waking WSL is fine). None when it cannot be read."""
+        if self.ram_monitor.running and self.ram_monitor.last is not None:
+            return self.ram_monitor.last
+        return wslmem.read_once(profile.distro, profile.user)
+
+    def _ram_warning(self, profile: Profile) -> str | None:
+        """A warning text when WSL has little RAM left, else None (also when it cannot be read)."""
+        limit = self.store.settings.ram_warn_percent
+        info = self._ram_reading(profile)
+        if info is None or not is_low(info, limit):
+            return None
+        return (f"WSL has only {info.available_gb:.1f} of {info.total_gb:.1f} GB RAM available "
+                f"(below the {limit}% set in Preferences). Starting another server may stop WSL "
+                "and every server in it.")
+
+    def _unattended_refusal(self, profile: Profile) -> str | None:
+        """The check before an automatic restart. Nobody is watching, so no dialog: anything a manual
+        start would ask about (an error or a warning) is a reason not to restart."""
+        errors, warnings = self._start_problems([profile])
+        problems = errors + warnings
+        memory = self._ram_warning(profile)
+        if memory:
+            problems.append(memory)
+        return " ".join(problems) if problems else None
+
+    def _start_profiles(self, profiles: list[Profile]):
+        to_start = [p for p in profiles if not self.manager.is_busy(p.id)]
+        if not to_start or self._quitting:
+            return
+        self._save_now()
+        errors, warnings = self._start_problems(to_start)
         if errors:
             QMessageBox.warning(self, "Cannot start", "\n\n".join(errors))
             return
+        memory = self._ram_warning(to_start[0])
+        if memory:
+            warnings.append(memory)
         if warnings:
             if not self._confirm("Start anyway?", "\n\n".join(warnings) + "\n\nStart anyway?", "Start anyway"):
                 return
@@ -841,17 +972,72 @@ class MainWindow(QMainWindow):
         return log
 
     def _on_output(self, profile_id: str, text: str):
-        self._ensure_log(profile_id).feed(text)
+        log = self._ensure_log(profile_id)
+        log.feed(text)
+        writer = self._writers.get(profile_id)
+        if writer is not None:
+            writer.write(text)
+            if writer.error and profile_id not in self._writer_errors:
+                self._writer_errors.add(profile_id)
+                message = f"The log file could not be written: {writer.error}"
+                log.feed(f"\n{LOG_PREFIX}{message}\n")
+                self.statusBar().showMessage(message, 10000)
+
+    def _profile_name(self, profile_id: str) -> str:
+        profile = self.store.find(profile_id)
+        if profile is not None:
+            return profile.name
+        inst = self.manager.instance(profile_id)
+        return inst.profile.name if inst is not None and inst.profile is not None else "A server"
+
+    def _on_crashed(self, profile_id: str, code: int):
+        self.notifier.crashed(self._profile_name(profile_id), code)
+
+    def _on_restart_scheduled(self, profile_id: str, try_number: int, max_tries: int):
+        self.notifier.restarting(self._profile_name(profile_id), try_number, max_tries)
+
+    def _on_restart_gave_up(self, profile_id: str, tries: int):
+        self.notifier.gave_up(self._profile_name(profile_id), tries)
+
+    def _on_restart_refused(self, profile_id: str, reason: str):
+        self.notifier.refused(self._profile_name(profile_id), reason)
+
+    def _logs_dir(self) -> Path:
+        """Log files go next to the config file, so a second launcher (--config) keeps its own."""
+        return self.store.path.parent / "logs"
+
+    def _sync_log_writer(self, profile_id: str, inst):
+        """One file for each run: opened when an instance with log_to_file becomes active, closed when it ends."""
+        writer = self._writers.get(profile_id)
+        if inst is not None and inst.active:
+            if writer is None and inst.profile is not None and inst.profile.log_to_file:
+                settings = self.store.settings
+                self._writers[profile_id] = LogFileWriter(self._logs_dir(), inst.profile.name,
+                                                          settings.log_file_max_mb, settings.log_files_keep)
+                self._writer_errors.discard(profile_id)
+        elif writer is not None:
+            writer.close()
+            del self._writers[profile_id]
 
     def _on_ready(self, profile_id: str):
         inst = self.manager.instance(profile_id)
         if inst is not None and inst.profile is not None:
+            self.notifier.ready(self._profile_name(profile_id), inst.url)
             profile = self.store.find(profile_id) or inst.profile
             if profile.auto_open:
                 self._open_page(profile_id, profile, inst, inst.url)
 
     def _on_state_changed(self, profile_id: str):
         inst = self.manager.instance(profile_id)
+        self._sync_log_writer(profile_id, inst)
+        was_active = profile_id in self._was_active
+        is_active = inst is not None and inst.active
+        (self._was_active.add if is_active else self._was_active.discard)(profile_id)
+        if (was_active and not is_active and inst is not None and inst.stop_requested
+                and self.manager.state(profile_id) == State.STOPPED
+                and not (self._quitting or self._closing_for_real or self._session_ending)):
+            self.notifier.stopped(self._profile_name(profile_id))   # after a Stop, not a restart or an exit
+        self._sync_ram_monitor()
         if inst is not None and not inst.active and inst.profile is not None:
             # Our own server just ended: its port must not be shown as
             # "in use by another program" until the next regular check.
@@ -903,6 +1089,29 @@ class MainWindow(QMainWindow):
         self.editor.set_gpus(gpus)
         if self._current is not None and self._current.gpus:
             self._refresh_preview()
+
+    def _sync_ram_monitor(self):
+        """Read WSL's memory only while something is active (a reader keeps WSL awake)."""
+        active = self.manager.active_profiles()
+        if active:
+            if not self.ram_monitor.running:
+                self.ram_monitor.start(active[0].distro, active[0].user)
+        else:
+            self.ram_monitor.stop()
+            self.ram_bar.set_idle()
+            self._ram_low = False
+
+    def _on_ram(self, info):
+        limit = self.store.settings.ram_warn_percent
+        self.ram_bar.set_info(info, limit)
+        low = is_low(info, limit)
+        if low and not self._ram_low:
+            self.notifier.ram_low(info.available_gb, info.total_gb)   # once for each drop
+        self._ram_low = low
+
+    def _on_ram_unavailable(self, _reason: str):
+        self._ram_low = False
+        self.ram_bar.set_info(None, self.store.settings.ram_warn_percent)
 
     def _on_distros(self, code: int, out: str, _err: str):
         if code == 0:
@@ -1049,6 +1258,42 @@ class MainWindow(QMainWindow):
         if log is not None:
             log.clear_log()
 
+    def _on_log_shown(self, index: int):
+        """The search bar follows whichever log the stack shows."""
+        widget = self.log_stack.widget(index)
+        self.log_search.set_log_view(widget if isinstance(widget, LogView) else None)
+
+    def _focus_log_search(self):
+        self.tabs.setCurrentIndex(1)
+        self.log_search.focus_search()
+
+    def _save_log(self):
+        profile, log = self._current, self._current_log()
+        if profile is None or log is None:
+            QMessageBox.information(self, APP_NAME, "There is no log to save yet. Start the configuration first.")
+            return
+        default = f"{safe_folder_name(profile.name)}_{datetime.now():%Y-%m-%d_%H-%M-%S}.log"
+        path, _filter = QFileDialog.getSaveFileName(self, "Save log", str(Path.home() / default),
+                                                    "Log files (*.log);;All files (*)")
+        if not path:
+            return
+        try:
+            log.save_to(Path(path))
+        except OSError as exc:
+            QMessageBox.warning(self, "Could not save the log", f"The log could not be saved:\n{exc}")
+            return
+        self.statusBar().showMessage(f"Log saved to {path}", 8000)
+
+    def _open_log_folder(self):
+        profile = self._current
+        if profile is None:
+            return
+        folder = open_folder_path(self._logs_dir(), profile.name)
+        if not folder.is_dir():
+            self.statusBar().showMessage("No log file has been written for this configuration yet.", 8000)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     # ======================================================================
     # preferences, saving, tray, closing
     # ======================================================================
@@ -1115,6 +1360,16 @@ class MainWindow(QMainWindow):
             settings.stagger_seconds = dialog.stagger.value()
             settings.stop_timeout = dialog.stop_timeout.value()
             settings.log_max_lines = dialog.log_lines.value()
+            self.manager.set_stagger_seconds(settings.stagger_seconds)
+            settings.notify_ready = dialog.notify_ready.isChecked()
+            settings.notify_crash = dialog.notify_crash.isChecked()
+            settings.notify_stopped = dialog.notify_stopped.isChecked()
+            settings.ram_notify = dialog.ram_notify.isChecked()
+            settings.ram_warn_percent = dialog.ram_warn.value()
+            settings.log_file_max_mb = dialog.log_file_max_mb.value()
+            settings.log_files_keep = dialog.log_files_keep.value()
+            if self.ram_monitor.running and self.ram_monitor.last is not None:
+                self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
             for log in self._logs.values():
                 log.setMaximumBlockCount(settings.log_max_lines)
             if dialog.close_to_tray.isEnabled():
@@ -1317,6 +1572,10 @@ class MainWindow(QMainWindow):
         self._closing_for_real = True
         self.watcher.stop()
         self.gpu_monitor.stop()
+        self.ram_monitor.stop()
+        for writer in self._writers.values():
+            writer.close()
+        self._writers.clear()
         if self._tray is not None:
             self._tray.hide()
         self.close()

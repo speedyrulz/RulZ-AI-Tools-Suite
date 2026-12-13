@@ -1,10 +1,14 @@
 """Small reusable widgets."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QPainter, QPen, QPolygonF, QTextCursor
+from PySide6.QtGui import (QPainter, QPen, QPolygonF, QSyntaxHighlighter, QTextCharFormat, QTextCursor,
+                           QTextDocument)
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame,
-                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPlainTextEdit,
+                               QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QProgressBar, QPushButton, QRadioButton, QSizePolicy, QSpinBox,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
@@ -216,12 +220,40 @@ class CollapsibleSection(QWidget):
         self.button.setText(f"  {self._title}" + (f"   ·   {self._badge}" if self._badge else ""))
 
 
+_LAUNCHER_PREFIX = "[launcher] "
+# One compiled pattern for the whole block keeps highlighting cheap while output streams in.
+_ERROR_LINE = re.compile(r"Traceback|Error|ERROR|Exception|OutOfMemory|CUDA out of memory|Killed")
+
+
+class LogHighlighter(QSyntaxHighlighter):
+    """Draws error lines of the log in the theme's ``danger-text`` colour.
+
+    The launcher's own lines (``[launcher] ...``) keep the normal look, even when they
+    mention an error, so they stay easy to tell from the server's output.
+    """
+
+    def __init__(self, document: QTextDocument):
+        super().__init__(document)
+        self._format = QTextCharFormat()
+        self.update_colours()
+
+    def update_colours(self) -> None:
+        """Take the colour from the current theme. Call ``rehighlight`` afterwards."""
+        self._format = QTextCharFormat()
+        self._format.setForeground(theme.colour("danger-text"))
+
+    def highlightBlock(self, text: str) -> None:
+        if text and not text.startswith(_LAUNCHER_PREFIX) and _ERROR_LINE.search(text):
+            self.setFormat(0, len(text), self._format)
+
+
 class LogView(QPlainTextEdit):
     """Shows process output the way a terminal would (progress bars rewrite their line)."""
 
     def __init__(self, max_lines: int = 5000, parent=None):
         super().__init__(parent)
         self.setReadOnly(True)
+        self._highlighter = LogHighlighter(self.document())
         self.setObjectName("logView")   # coloured by the theme's style sheet, so it follows a switch
         self.setFont(theme.mono_font())
         self.setMaximumBlockCount(max_lines)
@@ -246,6 +278,42 @@ class LogView(QPlainTextEdit):
     def clear_log(self):
         self._pending.clear()
         self.clear()
+
+    def retheme(self):
+        """Redraw the error colour after a theme switch (``theme.retheme`` calls this)."""
+        self._highlighter.update_colours()
+        self._highlighter.rehighlight()
+
+    def find_text(self, text: str, backwards: bool = False) -> bool:
+        """Select the next (or previous) match, ignoring case, wrapping around. True if found."""
+        if not text:
+            return False
+        self._flush()
+        flags = QTextDocument.FindFlag.FindBackward if backwards else QTextDocument.FindFlag(0)
+        if self.find(text, flags):
+            return True
+        edge = QTextCursor.MoveOperation.End if backwards else QTextCursor.MoveOperation.Start
+        wrapped = self.textCursor()
+        wrapped.clearSelection()
+        wrapped.movePosition(edge)
+        self.setTextCursor(wrapped)
+        return self.find(text, flags)
+
+    def count_matches(self, text: str) -> int:
+        """How many times the text occurs in the log, ignoring case."""
+        if not text:
+            return 0
+        self._flush()
+        return self.toPlainText().lower().count(text.lower())
+
+    def save_to(self, path: Path) -> None:
+        """Write the visible log as plain UTF-8 text. Raises OSError for the caller to show."""
+        self._flush()
+        text = self.toPlainText()
+        if text and not text.endswith("\n"):
+            text += "\n"
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
 
     def _flush(self):
         if not self._pending:
@@ -273,6 +341,117 @@ class LogView(QPlainTextEdit):
         cursor.endEditBlock()
         if at_bottom:
             bar.setValue(bar.maximum())
+
+
+class _SearchField(QLineEdit):
+    """A search box that tells the bar about Enter, Shift+Enter and Esc."""
+    next_requested = Signal()
+    previous_requested = Signal()
+    cleared = Signal()
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.previous_requested.emit()
+            else:
+                self.next_requested.emit()
+            return
+        if key == Qt.Key.Key_Escape:
+            self.clear()
+            self.cleared.emit()
+            return
+        super().keyPressEvent(event)
+
+
+class LogSearchBar(QWidget):
+    """Search field, previous and next buttons and a match count for a ``LogView``.
+
+    It does not place itself: the window puts it above the log and shows it on Ctrl+F.
+    """
+
+    def __init__(self, log_view: LogView | None, parent=None):
+        super().__init__(parent)
+        self._log: LogView | None = log_view
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        self.field = _SearchField()
+        self.field.setPlaceholderText("Search the log")
+        self.field.setClearButtonEnabled(True)
+        self.previous_button = self._nav_button("chevron-up", "Previous", "Previous match (Shift+Enter)")
+        self.next_button = self._nav_button("chevron-down", "Next", "Next match (Enter)")
+        self.count_label = QLabel("")
+        self.count_label.setObjectName("muted")
+        layout.addWidget(self.field, 1)
+        layout.addWidget(self.previous_button)
+        layout.addWidget(self.next_button)
+        layout.addWidget(self.count_label)
+        self.field.textChanged.connect(self._text_changed)
+        self.field.next_requested.connect(self.find_next)
+        self.field.previous_requested.connect(self.find_previous)
+        self.field.cleared.connect(self._cleared)
+        self.next_button.clicked.connect(self.find_next)
+        self.previous_button.clicked.connect(self.find_previous)
+        self.setEnabled(log_view is not None)
+
+    @staticmethod
+    def _nav_button(icon_name: str, fallback: str, tip: str) -> QToolButton:
+        button = QToolButton()
+        button.setToolTip(tip)
+        if icon_name in theme._LUCIDE:
+            theme.set_icon(button, icon_name)
+        else:
+            button.setText(fallback)
+        return button
+
+    def set_log_view(self, view: LogView | None) -> None:
+        """Follow another log (the one the window shows now). None disables the bar."""
+        self._log = view
+        self.setEnabled(view is not None)
+        self._update_count()
+
+    def focus_search(self) -> None:
+        """Put the cursor in the search field with its text selected."""
+        self.field.setFocus()
+        self.field.selectAll()
+
+    def find_next(self) -> None:
+        self._go(backwards=False)
+
+    def find_previous(self) -> None:
+        self._go(backwards=True)
+
+    def _go(self, backwards: bool) -> None:
+        text = self.field.text()
+        if text and self._log is not None:
+            self._log.find_text(text, backwards)
+        self._update_count()
+
+    def _text_changed(self, text: str) -> None:
+        if text and self._log is not None:
+            # Stay on the current match while the word grows, as a browser does.
+            cursor = self._log.textCursor()
+            cursor.setPosition(cursor.selectionStart())
+            self._log.setTextCursor(cursor)
+            self._log.find_text(text)
+        self._update_count()
+
+    def _cleared(self) -> None:
+        if self._log is None:
+            return
+        cursor = self._log.textCursor()
+        cursor.clearSelection()
+        self._log.setTextCursor(cursor)
+        self._update_count()
+
+    def _update_count(self) -> None:
+        text = self.field.text()
+        if not text or self._log is None:
+            self.count_label.setText("")
+            return
+        n = self._log.count_matches(text)
+        self.count_label.setText("No match" if n == 0 else f"{n} match" if n == 1 else f"{n} matches")
 
 
 class GpuSelector(QWidget):
