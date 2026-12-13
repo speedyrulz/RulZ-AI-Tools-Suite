@@ -360,7 +360,15 @@ export const useGrid = create<GridStore>((set, get) => ({
       return true
     }
     if (!get().grids.some((g) => g.id === gridId)) return false
+    // Exports ask for every missing image at once: they share the fetch limit with the cells.
+    await fetchLimiter.acquire()
     try {
+      // The image may have come in, or the grid been deleted, while this one waited for its turn.
+      if (key in get().images) {
+        touchGrid(gridId)
+        return true
+      }
+      if (!get().grids.some((g) => g.id === gridId)) return false
       const url = await invoke('grid:image', gridId, file)
       // The grid may have been deleted while the image came in: it does not go back into the cache.
       if (!get().grids.some((g) => g.id === gridId)) return false
@@ -370,6 +378,8 @@ export const useGrid = create<GridStore>((set, get) => ({
       return true
     } catch {
       return false
+    } finally {
+      fetchLimiter.release()
     }
   },
 

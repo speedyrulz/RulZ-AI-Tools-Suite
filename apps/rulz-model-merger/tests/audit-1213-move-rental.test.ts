@@ -47,8 +47,8 @@ describe('B9: move script', () => {
     expect(sc).not.toContain('\r')
   })
   it('copies across filesystems to a hidden part file with a trap, and deletes the source only after the checks', () => {
-    expect(sc).toContain('PART="$DIRABS/.$BASE.$SRCKEY.rulz-part"')
-    expect(sc).toContain('SRCKEY="$(printf \'%s\' "$SRCDIR/$BASE" | cksum')
+    expect(sc).toContain('PART="$DIRABS/.rulz-part-$SRCKEY"')
+    expect(sc).toContain('SRCKEY="$(printf \'%s\' "$SRCDIR/$BASE" | sha256sum | cut -c 1-32)"')
     expect(sc).toMatch(/trap 'rm -f -- "\$PART"' EXIT/)
     expect(sc).toContain('cp -- "$SRC" "$PART"')
     expect(sc).toContain('mv -n -- "$PART" "$TARGET"')
@@ -91,26 +91,43 @@ describe('B9: move script in a real bash', () => {
     expect(existsSync(join(d, 'merged', 'a-2.safetensors.recipe.json'))).toBe(true)
     expect(readdirSync(join(d, 'merged')).filter((n) => n.includes('rulz-part'))).toEqual([])
   }, 60_000)
-  it.skipIf(!BASH)('part names differ per source folder; a leftover of the same source is removed, another one kept', () => {
+  it.skipIf(!BASH)('part names differ per source folder; each move removes only its own leftover', () => {
     const d = mkdtempSync(join(tmpdir(), 'mvk-'))
-    mkdirSync(join(d, 'one'))
-    mkdirSync(join(d, 'merged'))
+    for (const sub of ['one', 'two', 'merged']) mkdirSync(join(d, sub))
     writeFileSync(join(d, 'one', 'a.safetensors'), 'data-one')
-    // Stop before the copy to learn this source's part name.
+    writeFileSync(join(d, 'two', 'a.safetensors'), 'data-two')
     const force = (s: string): string => s.replace('SRCDEV="$(stat -c %d -- "$SRCDIR" 2>/dev/null)"', 'SRCDEV=other')
-    const probe = force(buildMoveScript(slash(join(d, 'one', 'a.safetensors')), slash(join(d, 'merged')))).replace('  rm -f -- "$PART"', '  echo "PARTNAME=$PART"; exit 9\n  rm -f -- "$PART"')
-    const r = spawnSync(BASH as string, ['-c', probe])
-    const partOne = /PARTNAME=(.*)/.exec(r.stdout.toString())![1].trim()
-    expect(partOne).toMatch(/\/merged\/\.a\.safetensors\.\d+\.rulz-part$/)
-    const nameOne = partOne.slice(partOne.lastIndexOf('/') + 1)
-    // A part file of another move of a.safetensors from another folder, and this source's own leftover.
-    writeFileSync(join(d, 'merged', '.a.safetensors.12345.rulz-part'), 'other move in progress')
-    writeFileSync(join(d, 'merged', nameOne), 'stale partial')
-    const out = run(force(buildMoveScript(slash(join(d, 'one', 'a.safetensors')), slash(join(d, 'merged')))))
+    const script = (sub: string): string => force(buildMoveScript(slash(join(d, sub, 'a.safetensors')), slash(join(d, 'merged'))))
+    // Stop each script before the copy to learn its part name.
+    const partName = (sub: string): string => {
+      const probe = script(sub).replace('  rm -f -- "$PART"', '  echo "PARTNAME=$PART"; exit 9\n  rm -f -- "$PART"')
+      const p = /PARTNAME=(.*)/.exec(spawnSync(BASH as string, ['-c', probe]).stdout.toString())![1].trim()
+      return p.slice(p.lastIndexOf('/') + 1)
+    }
+    const one = partName('one')
+    const two = partName('two')
+    expect(one).toMatch(/^\.rulz-part-[0-9a-f]{32}$/)
+    expect(two).toMatch(/^\.rulz-part-[0-9a-f]{32}$/)
+    expect(one).not.toBe(two)
+    expect(partName('one')).toBe(one) // a retry of the same source finds its own leftover
+    // The other source's move is in progress; this source left a part behind earlier.
+    writeFileSync(join(d, 'merged', two), 'other move in progress')
+    writeFileSync(join(d, 'merged', one), 'stale partial')
+    const out = run(script('one'))
     expect(out).toMatch(/RULZ_MOVED=.*merged\/a\.safetensors/)
     expect(readFileSync(join(d, 'merged', 'a.safetensors'), 'utf8')).toBe('data-one')
-    expect(existsSync(join(d, 'merged', nameOne))).toBe(false)
-    expect(readFileSync(join(d, 'merged', '.a.safetensors.12345.rulz-part'), 'utf8')).toBe('other move in progress')
+    expect(existsSync(join(d, 'merged', one))).toBe(false)
+    expect(readFileSync(join(d, 'merged', two), 'utf8')).toBe('other move in progress')
+  }, 60_000)
+  it.skipIf(!BASH)('a model name near the 255-byte limit still moves across filesystems', () => {
+    const d = mkdtempSync(join(tmpdir(), 'mvl-'))
+    const name = `${'n'.repeat(240)}.safetensors` // 252 bytes: fits, but name + a suffix would not
+    writeFileSync(join(d, name), 'long')
+    mkdirSync(join(d, 'merged'))
+    const out = run(buildMoveScript(slash(join(d, name)), slash(join(d, 'merged'))).replace('SRCDEV="$(stat -c %d -- "$SRCDIR" 2>/dev/null)"', 'SRCDEV=other'))
+    expect(out).toContain('RULZ_MOVED=')
+    expect(readFileSync(join(d, 'merged', name), 'utf8')).toBe('long')
+    expect(existsSync(join(d, name))).toBe(false)
   }, 60_000)
   it.skipIf(!BASH)('a target name taken during the copy fails the move and keeps the source', () => {
     const d = mkdtempSync(join(tmpdir(), 'mvt-'))
@@ -276,6 +293,17 @@ describe('B8: LoRA merge dispose on quit', () => {
     expect(svc.jobs()[0].status).toBe('done')
     expect(f.unlinked).toEqual([])
     expect(f.terminated).toBe(0)
+  })
+  it('does not hold the quit past its limit when removing the partial file hangs (Codex review)', async () => {
+    const { svc } = loraSetup(async () => ({ stdout: `RULZ_MOVED=${MODELS}/loras/merged/mine.safetensors\n` }))
+    const d = (svc as unknown as { d: { unlinkFile: (p: string) => Promise<void>; disposeWaitMs?: number } }).d
+    d.unlinkFile = () => new Promise<void>(() => undefined) // never settles
+    d.disposeWaitMs = 50
+    await svc.start(loraRecipe())
+    await settle()
+    const t = Date.now()
+    await svc.dispose()
+    expect(Date.now() - t).toBeLessThan(2000)
   })
   it('the app quit path disposes the LoRA merge service', () => {
     const src = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
