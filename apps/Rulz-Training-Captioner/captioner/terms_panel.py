@@ -248,7 +248,7 @@ class TermsPanel(QWidget):
             return
         summary = f"Rename \u201c{term}\u201d to \u201c{new}\u201d in {len(changes):,} caption(s)?"
         if self._confirm(f"Rename {noun}", summary, preview):
-            self._run(changes, f"rename {noun}", term, new)
+            self._run(changes, preview, f"rename {noun}", term, new)
 
     def delete_selected(self):
         term = self.selected_term()
@@ -266,10 +266,16 @@ class TermsPanel(QWidget):
             QMessageBox.information(self, f"Delete {noun}", summary)
             return
         if self._confirm(f"Delete {noun}", summary, preview):
-            self._run(changes, f"delete {noun}", term, "")
+            self._run(changes, preview, f"delete {noun}", term, "")
 
-    def _run(self, changes, label, old, new):
-        result = self.apply(changes, label)
+    def _run(self, changes, preview, label, old, new):
+        # the plan was made before the dialog: a caption that changed meanwhile (a job saved it) is not
+        # written over, so only rows that still have the text the plan started from go on
+        now = dict(self.get_captions())
+        before = {row: text for row, text, _after in preview}
+        fresh = [(row, text) for row, text in changes if now.get(row) == before.get(row)]
+        stale = len(changes) - len(fresh)
+        result = self.apply(fresh, label) if fresh else None
         errors, skipped = (result[1], result[2]) if result and len(result) >= 3 else ([], [])
         if self.active == old:  # the grid showed the old term: follow the rename, or stop after a delete
             self.active = ""
@@ -278,6 +284,9 @@ class TermsPanel(QWidget):
             if new:
                 self.set_active(new)
         self.refresh(force=True)
+        if stale:
+            QMessageBox.information(self, label.capitalize(), f"{stale} caption(s) changed while the dialog "
+                                    "was open and were left as they are.")
         if errors or skipped:
             msg = "\n".join(f"{n} caption file(s) {what}" for n, what in
                             ((len(errors), "couldn't be written (see View > Log)."),

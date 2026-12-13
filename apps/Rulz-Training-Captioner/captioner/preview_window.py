@@ -3,8 +3,8 @@ import os
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QImageReader, QPainter, QPen, QPixmap, QTextCursor
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
+                               QVBoxLayout, QWidget)
 
 from .model import PathRole
 
@@ -76,6 +76,7 @@ class PreviewWindow(QDialog):
         self.model, self.proxy, self.on_error = model, proxy, on_error
         self.path = None       # the image shown; rows are always looked up from it, never kept
         self.last_row = 0      # where it was in the proxy, to find its neighbour when it leaves the list
+        self.failed_text = None  # typed text that could not be saved (a second close then asks first)
         self.setSizeGripEnabled(True)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
 
@@ -151,6 +152,9 @@ class PreviewWindow(QDialog):
         self._sync_timer = QTimer(self, singleShot=True, interval=0)
         self._sync_timer.timeout.connect(self._sync)
         model.dataChanged.connect(self._data_changed)
+        # typing is saved before its image goes off the list, while the row can still be found
+        model.rowsAboutToBeRemoved.connect(self._rows_going, Qt.DirectConnection)
+        model.modelAboutToBeReset.connect(self._reset_coming, Qt.DirectConnection)
         for sig in (proxy.rowsInserted, proxy.rowsRemoved, proxy.modelReset, proxy.layoutChanged):
             sig.connect(lambda *a: self._sync_timer.start())
 
@@ -247,21 +251,35 @@ class PreviewWindow(QDialog):
             self.error.setStyleSheet("color: #ef4444;")
             self.error.setVisible(True)
 
-    def save_typed(self):
-        """Save what was typed (only that) through the model, like the grid's caption box."""
-        if self.path is None or not self.edit.document().isModified():
-            return
+    def _rows_going(self, parent, first, last):
         row = self._model_row()
-        if row is None:  # the image left the list
+        if row is not None and first <= row <= last:
+            self.save_typed()
+
+    def _reset_coming(self):
+        self.save_typed()
+
+    def save_typed(self, quiet=False):
+        """Save what was typed (only that) through the model, like the grid's caption box. Returns False
+        when the save failed: the typed text stays in the box and the error is shown (not with quiet)."""
+        if self.path is None or not self.edit.document().isModified():
+            return True
+        row = self._model_row()
+        if row is None:  # the image left the list and its text could not be saved before
             self.edit.document().setModified(False)
-            return
+            return True
+        text = self.edit.toPlainText()
         try:
-            self.model.setData(self.model.index(row), self.edit.toPlainText(), Qt.EditRole)
+            self.model.setData(self.model.index(row), text, Qt.EditRole)
         except RuntimeError as e:
-            self._show_error(str(e))
-            return
+            self.failed_text = text
+            if not quiet:
+                self._show_error(str(e))
+            return False
+        self.failed_text = None
         self.edit.document().setModified(False)
         self._load_text()  # the saved text, as the model tidied it
+        return True
 
     # -- moving
     def step(self, delta):
@@ -274,7 +292,8 @@ class PreviewWindow(QDialog):
         if target < 0 or target >= self.proxy.rowCount():
             return
         target_path = self._path_at(target)
-        self.save_typed()
+        if not self.save_typed():
+            return  # stay here: the typed text is not lost
         if target_path in self.model.index_of:
             r = self.proxy.mapFromSource(self.model.index(self.model.index_of[target_path]))
             if r.isValid():
@@ -284,8 +303,8 @@ class PreviewWindow(QDialog):
         self._sync()
 
     def save_and_next(self):
-        self.save_typed()
-        self.step(1)
+        if self.save_typed():
+            self.step(1)
 
     def _sync(self):
         """The list changed: keep showing the image if it is still there, else move to the nearest one."""
@@ -297,7 +316,8 @@ class PreviewWindow(QDialog):
             self.last_row = row
             self._title()
             return
-        self.save_typed()  # filtered out but still on the list: keep what was typed
+        if not self.save_typed():  # filtered out but still on the list: keep what was typed
+            return
         if n == 0:
             self.close()
             return
@@ -330,7 +350,14 @@ class PreviewWindow(QDialog):
             super().keyPressEvent(e)  # Esc closes
 
     def done(self, result):
-        self.save_typed()
+        again = self.failed_text is not None and self.failed_text == self.edit.toPlainText()
+        if not self.save_typed(quiet=again):
+            # The save failed: stay open with the text. Closing again with nothing new typed asks first.
+            if not again or QMessageBox.question(
+                    self, "Discard the typed caption?",
+                    "The caption you typed could not be saved. Close without saving it?") != QMessageBox.Yes:
+                return
+            self.edit.document().setModified(False)
         try:
             self.model.dataChanged.disconnect(self._data_changed)
         except (RuntimeError, TypeError):

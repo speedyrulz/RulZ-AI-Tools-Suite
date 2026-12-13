@@ -457,6 +457,7 @@ class MainWindow(QMainWindow):
     def remove_selected(self):
         rows = self._selected_rows()
         if rows:
+            self._commit_preview()
             # don't spend GPU time on images that are off the list
             gone = {self.model.items[r]["path"] for r in rows}
             if self.job_engine.active:
@@ -478,6 +479,7 @@ class MainWindow(QMainWindow):
             if self.vast.active:  # the rented instance finishes; its results are ignored
                 self.vast.drop(list(self.model.index_of))
             self.pending_job = None  # nor for a job waiting for the model (which goes on loading)
+            self._commit_preview()
             self.model.clear()
             self.terms_panel.clear_filter()
             self.proxy.set_term("")  # also when the panel never knew of a term
@@ -814,11 +816,22 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ captioning
     def _commit_open_editors(self):
         """Save what is typed in an open caption box and close it (Ctrl+Return works from inside one),
-        so the job sees it as the image's caption."""
+        so the job sees it as the image's caption. Text typed in the large preview counts the same."""
+        self._commit_preview()
         for ed in self.grid.viewport().findChildren(CaptionEditor):
             if not ed.isHidden():  # closed editors are hidden until they are deleted
                 self.grid.commitData(ed)
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+
+    def _commit_preview(self):
+        """Save what is typed in the preview window through the model, as a commit of a grid box does."""
+        w = self._preview
+        if w is None:
+            return
+        try:
+            w.save_typed()
+        except RuntimeError:  # the window is already deleted
+            self._preview = None
 
     def _busy(self):
         return self.engine.active or self.starting or self.vast.active
@@ -975,6 +988,7 @@ class MainWindow(QMainWindow):
         row = self.model.index_of.get(path)
         if row is None or self.job_engine.is_dropped(path):  # removed during the job (maybe added again)
             return True
+        self._commit_preview()
         # an inline editor open on this card holds the old text: commit it now, so it can't
         # overwrite the model's caption later and any typing in it counts as an edit below
         ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
@@ -1292,6 +1306,7 @@ class MainWindow(QMainWindow):
         text = tidy(text)  # as set_caption saves it, so "already written" compares like with like
         if self.vast.is_dropped(path):
             return True
+        self._commit_preview()
         row = self.model.index_of.get(path)
         if row is not None:  # an open caption box holds what is being typed: that counts as the caption now
             ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))

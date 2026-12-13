@@ -105,3 +105,42 @@ def test_clear_list_clears_the_term_filter(win, tmp_path):
     win.clear_list()  # the `boxes` fixture answers Yes
     assert win.proxy.term == "" and win.terms_panel.active == ""
     assert win.model.rowCount() == 0
+
+
+def test_job_result_does_not_overwrite_typing_in_the_preview(win, tmp_path):
+    _fill(win, tmp_path)
+    path = win.model.items[0]["path"]
+    win.grid.preview_requested.emit(win.proxy.index(0, 0))
+    w = win._preview
+    w.edit.setPlainText("typed in the preview")
+    w.edit.document().setModified(True)
+    win.snapshots[path] = win.model.items[0]["caption"]  # as queued
+    win._on_captioned(path, "job text")
+    assert win.model.items[0]["caption"] == "typed in the preview"
+    w.close()
+    assert win.model.items[0]["caption"] == "typed in the preview"
+    assert (tmp_path / "w0.txt").read_text(encoding="utf-8") == "typed in the preview"
+
+
+def test_starting_a_job_commits_the_previews_typing(win, tmp_path):
+    _fill(win, tmp_path)
+    win.grid.preview_requested.emit(win.proxy.index(1, 0))
+    w = win._preview
+    w.edit.setPlainText("typed")
+    w.edit.document().setModified(True)
+    win._commit_open_editors()
+    assert win.model.items[1]["caption"] == "typed"
+    w.close()
+
+
+def test_remove_selected_keeps_the_previews_typing(win, tmp_path):
+    _fill(win, tmp_path)
+    win.grid.preview_requested.emit(win.proxy.index(2, 0))
+    w = win._preview
+    w.edit.setPlainText("typed then removed")
+    w.edit.document().setModified(True)
+    win.grid.setCurrentIndex(win.proxy.index(2, 0))
+    win.grid.selectionModel().select(win.proxy.index(2, 0), win.grid.selectionModel().SelectionFlag.Select)
+    win.remove_selected()
+    QApplication.processEvents()
+    assert (tmp_path / "w2.txt").read_text(encoding="utf-8") == "typed then removed"

@@ -238,8 +238,8 @@ def test_save_error_goes_to_the_callback(tmp_path, monkeypatch):
     w.edit.document().setModified(True)
     w.step(1)
     assert errors == ["disk full"]
-    assert _shown(w) == "img1.png"
-    assert w.edit.toPlainText() == "two"
+    assert _shown(w) == "img0.png"  # a failed save keeps the window on the image
+    assert w.edit.toPlainText() == "x"
 
 
 # ------------------------------------------------------------------ opening it from the grid
@@ -275,3 +275,78 @@ def test_double_click_on_a_thumbnail_requests_a_preview_but_not_on_the_caption(t
     g.closePersistentEditor(idx)
     QTest.mouseDClick(g.viewport(), Qt.LeftButton, Qt.NoModifier, thumb)
     assert got == [0]
+
+
+# ------------------------------------------------------------------ review fixes: nothing typed is lost
+def _type(w, text):
+    w.edit.setPlainText(text)
+    w.edit.document().setModified(True)
+
+
+def test_typed_text_saved_before_its_image_is_removed(tmp_path):
+    m, proxy = _setup(tmp_path)
+    w = _open(m, proxy, 1)
+    _type(w, "typed before removal")
+    m.remove_rows([1])
+    QApplication.processEvents()
+    assert _txt(tmp_path, 1) == "typed before removal"
+
+
+def test_typed_text_saved_before_the_list_is_cleared(tmp_path):
+    m, proxy = _setup(tmp_path)
+    w = _open(m, proxy, 0)
+    _type(w, "typed before clear")
+    m.clear()
+    QApplication.processEvents()
+    assert _txt(tmp_path, 0) == "typed before clear"
+
+
+def _failing(m, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(m, "set_caption", boom)
+
+
+def test_failed_save_keeps_the_window_on_the_image(tmp_path, monkeypatch):
+    m, proxy = _setup(tmp_path)
+    errors = []
+    w = _open(m, proxy, 0, errors)
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a: QMessageBox.No))
+    _failing(m, monkeypatch)
+    _type(w, "precious")
+    assert w.save_typed() is False
+    w.step(1)
+    assert _shown(w) == "img0.png"
+    assert w.edit.toPlainText() == "precious"
+    w.close()
+    assert w.isVisible()
+    assert w.edit.toPlainText() == "precious"
+
+
+def test_second_close_after_a_failed_save_asks_before_discarding(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    m, proxy = _setup(tmp_path)
+    w = _open(m, proxy, 0, [])
+    _failing(m, monkeypatch)
+    _type(w, "precious")
+    asked = []
+    answer = [QMessageBox.No]
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda parent, title, text, *a: asked.append(title) or answer[0]))
+    w.close()
+    assert w.isVisible() and not asked  # first try: stays, no question
+    w.close()
+    assert w.isVisible() and asked == ["Discard the typed caption?"]  # said no
+    answer[0] = QMessageBox.Yes
+    w.close()
+    assert not w.isVisible()
+    assert _txt(tmp_path, 0) == "one"
+
+
+def test_successful_save_returns_true(tmp_path):
+    m, proxy = _setup(tmp_path)
+    w = _open(m, proxy, 0)
+    assert w.save_typed() is True  # nothing typed
+    _type(w, "x")
+    assert w.save_typed() is True
