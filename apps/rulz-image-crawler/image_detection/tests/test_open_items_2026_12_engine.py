@@ -3,6 +3,7 @@ result cache (O2)."""
 
 from __future__ import annotations
 
+import base64
 import sqlite3
 
 import httpx
@@ -224,3 +225,57 @@ def test_a_prune_that_fails_never_stops_the_cache_opening(tmp_path):
     cache._db = real
     cache.close()
     assert _count(path, "results") == 10
+
+
+# ---- review round: origin with "*", chunked bodies, the decoded-size check, wrapped base64 -----------
+
+
+def test_star_allows_any_host_but_still_refuses_a_cross_site_post(tmp_path):
+    s, svc, _ = _app(tmp_path)
+    with TestClient(create_app(s, svc, allowed_hosts=["*"]), base_url="http://pc.lan:8090") as c:
+        img = [{"id": "a", "data_b64": png_b64()}]
+        assert _post(c, img, headers={"Origin": "http://evil.example"}).status_code == 403
+        assert _post(c, img).status_code == 200
+
+
+def test_a_post_without_content_length_is_refused(tmp_path):
+    s, svc, _ = _app(tmp_path)
+    with TestClient(create_app(s, svc), base_url=LOCAL) as c:
+
+        def chunks():
+            yield b'{"images": [], '
+            yield b'"tags": []}'
+
+        r = c.post("/classify", content=chunks(), headers={"Content-Type": "application/json"})
+        assert r.status_code == 411
+
+
+def test_an_image_just_over_the_cap_fails_after_decoding(tmp_path):
+    b64 = png_b64((400, 300))
+    n = len(base64.b64decode(b64))
+    s, svc, fake = _app(tmp_path, max_image_bytes=n - 1)  # its base64 is inside the slack, its bytes are not
+    with TestClient(create_app(s, svc), base_url=LOCAL) as c:
+        r = _post(c, [{"id": "a", "data_b64": b64}])
+        assert r.json()["results"]["a"] == {"status": "error", "cached": False, "message": "image too large"}
+        assert fake.requests == []
+
+
+def test_base64_wrapped_with_crlf_at_the_cap_is_accepted(tmp_path):
+    # Noise, so the file is big (~360 kB) and its line breaks (~11 kB) dwarf the fixed 128-character slack.
+    import io
+    import random
+
+    from PIL import Image
+
+    rnd = random.Random(0)
+    im = Image.frombytes("RGB", (400, 300), bytes(rnd.getrandbits(8) for _ in range(400 * 300 * 3)))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    raw = buf.getvalue()
+    b64 = base64.b64encode(raw).decode()
+    wrapped = "\r\n".join(b64[i : i + 64] for i in range(0, len(b64), 64))
+    s, svc, _ = _app(tmp_path, max_image_bytes=len(raw), max_images_per_call=1)
+    with TestClient(create_app(s, svc), base_url=LOCAL) as c:
+        r = _post(c, [{"id": "a", "data_b64": wrapped}])
+        assert r.status_code == 200
+        assert r.json()["results"]["a"]["status"] == "ok"

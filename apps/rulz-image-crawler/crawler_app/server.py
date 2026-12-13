@@ -285,14 +285,15 @@ def create_app(
         """Only pages served by this app may use it. The Host check stops DNS rebinding (a web page whose
         domain is switched to 127.0.0.1 to read the API and start folder scans); the Origin check stops
         other sites' pages from sending POSTs (starting runs, opening the folder picker)."""
-        if "*" not in hosts:
-            host = request.headers.get("host", "")
-            if _host_name(host) not in hosts:
-                return SafeJSONResponse(status_code=403, content={"error": "unknown host"})
-            origin = request.headers.get("origin")
-            if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                if urlsplit(origin).netloc.lower() != host.lower():
-                    return SafeJSONResponse(status_code=403, content={"error": "cross-site request refused"})
+        host = request.headers.get("host", "")
+        if "*" not in hosts and _host_name(host) not in hosts:
+            return SafeJSONResponse(status_code=403, content={"error": "unknown host"})
+        # Also with "*" (any host, e.g. --host 0.0.0.0): the app's own page sends its own address as
+        # Origin, another site's page never may.
+        origin = request.headers.get("origin")
+        if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+            if urlsplit(origin).netloc.lower() != host.lower():
+                return SafeJSONResponse(status_code=403, content={"error": "cross-site request refused"})
         return await call_next(request)
 
     def _manager(request: Request) -> RunManager:
