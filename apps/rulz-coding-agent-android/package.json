@@ -1,7 +1,7 @@
 {
   "name": "rulz-coding-agent-android",
   "productName": "RulZ Coding Agent for Android",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Watch and control RulZ Coding Agent on your computer from an Android phone, over Tailscale.",
   "author": "RulZ",
   "license": "MIT",
@@ -46,7 +46,7 @@
     "@vitejs/plugin-react": "5.0.4",
     "tailwindcss": "4.1.14",
     "typescript": "5.9.3",
-    "vite": "7.1.9",
+    "vite": "7.3.8",
     "vitest": "4.1.12"
   }
 }

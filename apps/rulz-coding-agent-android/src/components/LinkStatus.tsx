@@ -42,13 +42,13 @@ export function LinkBanner() {
   return (
     <div
       role="status"
-      className="fixed inset-x-3 bottom-[calc(var(--safe-area-inset-bottom,0px)+76px)] z-30 flex items-center gap-2 rounded-xl border border-warn/40 bg-panel px-3 py-2 text-[13px] text-warn shadow-lg"
+      className="fixed inset-x-3 bottom-[calc(var(--safe-area-inset-bottom,0px)+76px)] z-30 flex items-center gap-2 rounded-xl border border-warn/40 bg-panel px-3 py-2 text-[13px] text-warn-text shadow-lg"
     >
       {state.kind === 'connecting' ? <LoaderCircle size={15} className="shrink-0 animate-spin" /> : <CloudOff size={15} className="shrink-0" />}
       <span className="min-w-0 flex-1">{state.kind === 'connecting' ? `Reconnecting to ${name}…` : problem?.title}</span>
       {/* Not for a version mismatch: trying again can't help until one of the apps is updated. */}
       {(state.kind === 'denied' || (state.kind === 'connecting' && state.attempt > 1)) && (
-        <Button size="sm" variant="ghost" className="h-7 text-warn" onClick={() => link.retryNow()}>
+        <Button size="sm" variant="ghost" className="h-7 text-warn-text" onClick={() => link.retryNow()}>
           Try again
         </Button>
       )}

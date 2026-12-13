@@ -50,13 +50,13 @@ export function PdfChips({ className }: { className?: string }) {
               )}
               {c.state === 'error' && (
                 <div className="mt-1 flex flex-wrap items-center gap-x-2" role="alert">
-                  <span className="min-w-0 text-danger">{c.error}</span>
+                  <span className="min-w-0 text-danger-text">{c.error}</span>
                   <Button size="sm" variant="ghost" className="-ml-2" onClick={() => retry(c.key)}>
                     <RotateCw size={14} aria-hidden /> Try again
                   </Button>
                 </div>
               )}
-              {c.note && <div className="mt-1 text-danger">{c.note}</div>}
+              {c.note && <div className="mt-1 text-danger-text">{c.note}</div>}
             </div>
             <IconButton label={uploading ? `Cancel sending ${c.name}` : `Remove ${c.name}`} onClick={() => void remove(c.key)}>
               <X size={18} />

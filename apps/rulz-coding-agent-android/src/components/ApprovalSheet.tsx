@@ -1,6 +1,7 @@
 import { ChevronDown, ShieldAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/format'
+import { firstLinePreview } from '../lib/uiLogic'
 import { useWorkspace } from '../stores/workspace'
 import { Markdown } from './Markdown'
 import { Button, Sheet } from './ui'
@@ -59,6 +60,7 @@ export function ApprovalSheet() {
     if (req && armedFor.current === req.id && arming.current?.isArmed()) void answer(req.id, { kind: 'approval', decision })
   }
   const dim = !armed && 'opacity-50'
+  const preview = firstLinePreview(req?.detail)
 
   return (
     <Sheet
@@ -79,9 +81,12 @@ export function ApprovalSheet() {
     >
       {req && (
         <div className="space-y-4 px-4 pb-4">
-          <p className="text-[17px] font-medium">{req.action}</p>
+          <div>
+            <p className="text-[17px] font-medium">{req.action}</p>
+            {!details && preview && <p className="mt-1 truncate font-mono text-[12px] text-muted">{preview}</p>}
+          </div>
           {req.risk && (
-            <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[14px] text-warn">
+            <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[14px] text-warn-text">
               <ShieldAlert size={18} className="mt-px shrink-0" /> {req.risk}
             </p>
           )}

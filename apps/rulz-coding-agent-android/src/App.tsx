@@ -20,6 +20,11 @@ import { useWorkspace } from './stores/workspace'
 
 let started = false
 
+/** Runs the blur handlers of the focused field first: Settings saves on blur, and a removed element may never fire one. */
+function blurActive(): void {
+  ;(document.activeElement as HTMLElement | null)?.blur?.()
+}
+
 /** Asks again for the modes of the model in use (a reconnect, or the app back in the front): the model may have been reloaded meanwhile. */
 function refreshModes(reconnected: boolean): void {
   const modes = useModes.getState()
@@ -64,11 +69,13 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     // An unanswered approval stays up; the back button leaves the app instead of refusing by accident.
     if (document.querySelector('[role="dialog"]')) {
       if (useWorkspace.getState().prompt?.kind === 'approval') return false
+      blurActive()
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       return true
     }
     const ui = useUi.getState()
     if (ui.view === 'projects') return false
+    blurActive()
     ui.back()
     return true
   })

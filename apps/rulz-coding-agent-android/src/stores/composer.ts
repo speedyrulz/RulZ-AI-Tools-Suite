@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { useLink } from './link'
 
 // The composer's typed text, kept per project so it survives a tab switch (the Composer unmounts off the Chat tab).
 
@@ -7,7 +8,10 @@ interface ComposerState {
   setDraft: (projectPath: string, text: string) => void
 }
 
-const keyOf = (projectPath: string): string => projectPath.toLowerCase()
+const keyOf = (projectPath: string): string => {
+  const computer = useLink.getState().currentId
+  return computer ? `${computer}|${projectPath.toLowerCase()}` : projectPath.toLowerCase()
+}
 
 export const useComposer = create<ComposerState>((set) => ({
   drafts: {},

@@ -74,16 +74,23 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   // Streamed text, thoughts and command output are batched (50 ms), then applied in one update.
   const chunks = new Map<string, { text: string; reasoning: string }>()
   const outputs = new Map<string, string>()
+  /** The run's output chunks, by project path (lower case). */
+  const runOutputs = new Map<string, string>()
+  /** Bumped by every project:changed (a full, newer state): older snapshots still on their way are dropped. */
+  let changeSeq = 0
   let chunkTimer: ReturnType<typeof setTimeout> | null = null
   const flushChunks = (): void => {
     if (chunkTimer) clearTimeout(chunkTimer)
     chunkTimer = null
-    if (!chunks.size && !outputs.size) return
+    if (!chunks.size && !outputs.size && !runOutputs.size) return
     const pending = new Map(chunks)
     const output = new Map(outputs)
+    const runText = runOutputs.get(get().project?.path.toLowerCase() ?? '')
     chunks.clear()
     outputs.clear()
+    runOutputs.clear()
     set((s) => ({
+      run: runText && s.run ? { ...s.run, output: (s.run.output + runText).slice(-100_000) } : s.run,
       timeline: pending.size
         ? s.timeline.map((x) => {
             const chunk = pending.get(x.id)
@@ -111,7 +118,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       memory: state.memory,
       context: state.context,
       status: same && state.running ? get().status : ({ phase: state.running ? 'working' : 'idle', text: 'Working…' } as AgentStatus),
-      selectedTaskId: same ? get().selectedTaskId : null
+      selectedTaskId: same ? get().selectedTaskId : null,
+      // Another project: its run state is asked for below, the old one's output must not stay meanwhile.
+      ...(same ? {} : { run: null })
     })
     const path = state.project.path
     void invoke('run:state', path).then((run) => { if (isMine(path)) set({ run }) }, () => undefined)
@@ -200,12 +209,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
   on('run:event', (e: RunEvent) => {
     if (!isMine(e.projectPath)) return
-    if (e.type === 'state') set({ run: e.state })
-    else set((s) => (s.run ? { run: { ...s.run, output: (s.run.output + e.chunk).slice(-100_000) } } : {}))
+    if (e.type === 'state') {
+      flushChunks()
+      set({ run: e.state })
+    } else {
+      runOutputs.set(e.projectPath.toLowerCase(), (runOutputs.get(e.projectPath.toLowerCase()) ?? '') + e.chunk)
+      if (!chunkTimer) chunkTimer = setTimeout(flushChunks, 50)
+    }
   })
 
   // Opening, closing or undoing on the computer (or another phone) shows up here too.
   on('project:changed', (state) => {
+    changeSeq++
     if (state) apply(state, isMine(state.project.path))
     else if (get().project) closed()
   })
@@ -226,8 +241,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     selectedTaskId: null,
 
     resync: async () => {
+      const seq = changeSeq
       try {
         const state = await invoke('projects:current')
+        // A project:changed arrived while waiting: it is newer than this answer.
+        if (seq !== changeSeq) return
         if (state) apply(state, isMine(state.project.path))
         else if (get().project) closed()
       } catch (e) {
@@ -236,8 +254,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     open: async (path) => {
+      const seq = changeSeq
       try {
-        apply(await invoke('projects:open', path), isMine(path))
+        const state = await invoke('projects:open', path)
+        // A newer project:changed for this same project arrived while waiting: keep it.
+        if (seq === changeSeq || !isMine(path)) apply(state, isMine(path))
         useUi.getState().go('workspace')
         return true
       } catch (e) {
@@ -299,7 +320,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     undo: (taskId) =>
       withProject(async (p) => {
-        apply(await invoke('task:undo', p, taskId), true)
+        const state = await invoke('task:undo', p, taskId)
+        if (isMine(p)) apply(state, true)
         toast.success('Undone. Your project is back to how it was.')
       }),
 

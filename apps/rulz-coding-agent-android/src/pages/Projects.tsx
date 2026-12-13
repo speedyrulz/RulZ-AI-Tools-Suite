@@ -27,9 +27,25 @@ export function Projects() {
   const [busy, setBusy] = useState(false)
   const [picker, setPicker] = useState<'open' | 'parent' | null>(null)
 
+  const linkKind = useLink((s) => s.state.kind)
+  const [loadError, setLoadError] = useState('')
+
+  // Reload when the project changes and when the connection comes back, so a failed list doesn't stay as "No projects yet".
   useEffect(() => {
-    void invoke('projects:recent').then(setRecent, () => undefined)
-  }, [current?.path])
+    if (linkKind !== 'connected') return
+    let live = true
+    void invoke('projects:recent').then(
+      (list) => {
+        if (!live) return
+        setRecent(list)
+        setLoadError('')
+      },
+      (e) => live && setLoadError(errorMessage(e))
+    )
+    return () => {
+      live = false
+    }
+  }, [current?.path, linkKind])
 
   const folder = `${(parent ?? settings.projectsDir).replace(/[\\/]+$/, '')}\\${name.trim() || '…'}`
   const createProject = async (): Promise<void> => {
@@ -100,7 +116,9 @@ export function Projects() {
                 <FolderOpen size={15} /> Open folder
               </Button>
             </div>
-            {recent.length === 0 ? (
+            {loadError && recent.length === 0 ? (
+              <p className="px-2 py-4 text-sm text-danger-text">Couldn’t load your projects: {loadError}</p>
+            ) : recent.length === 0 ? (
               <p className="px-2 py-4 text-sm text-faint">No projects yet. Create one above.</p>
             ) : (
               <ul className="mt-1">

@@ -7,6 +7,7 @@ import type { AgentMode, KvCacheType, LoadEstimate, LoadSettings, ModelLoadInfo,
 import { errorMessage, invoke } from '../lib/api'
 import { cn, formatBytes, formatTokens } from '../lib/format'
 import { openingSettingsFor } from '../lib/modeLogic'
+import { MAX_CONTEXT_FALLBACK, MAX_GPU_LAYERS, MIN_CONTEXT, validContext, validGpuLayers } from '../lib/uiLogic'
 import { useApp } from '../stores/app'
 import { useModelModes, useModes } from '../stores/modes'
 import { RentalNote } from './common'
@@ -169,7 +170,7 @@ function Sampling({ model, modes }: { model: string; modes: ModelModes | null | 
           label="Thinking budget"
           hint={
             own.thinkingBudget === 0 && !thinkingOff ? (
-              <span className="text-warn">0 skips thinking, so no thoughts will show. Clear it for no limit.</span>
+              <span className="text-warn-text">0 skips thinking, so no thoughts will show. Clear it for no limit.</span>
             ) : (
               'Tokens before it must answer. Empty = no limit, 0 = skip thinking.'
             )
@@ -339,7 +340,7 @@ function GpuSplit({ info, draft, estimate, change }: { info: ModelLoadInfo; draf
                   value={percents[i]}
                   onChange={(e) => change({ tensorSplit: rebalanceSplit(percents, i, Number(e.target.value)).join(',') })}
                 />
-                <div className={cn('text-[12px]', est && est.bytes > est.freeBytes ? 'text-danger' : 'text-faint')}>
+                <div className={cn('text-[12px]', est && est.bytes > est.freeBytes ? 'text-danger-text' : 'text-faint')}>
                   {est ? `${formatBytes(est.bytes)} of ${formatBytes(est.freeBytes)} free` : `${formatBytes(g.memTotalMiB * 1024 * 1024)} total`}
                 </div>
               </div>
@@ -401,6 +402,9 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
   const [notice, setNotice] = useState('')
   const [saving, setSaving] = useState(false)
   const estimate = useEstimate(model, info, draft, mode)
+  // The model and mode shown now: a slow save for another pick must not fill in this one's settings.
+  const shownKey = useRef('')
+  shownKey.current = `${model}|${mode ?? ''}`
 
   useEffect(() => {
     setInfo(null)
@@ -422,7 +426,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
     }
   }, [model, mode])
 
-  if (error && !draft) return <p className="text-[14px] text-warn">{error}</p>
+  if (error && !draft) return <p className="text-[14px] text-warn-text">{error}</p>
   if (!info || !draft) return <p className="text-[14px] text-faint">Loading…</p>
 
   const change = (patch: Partial<LoadSettings>): void => setDraft({ ...draft, ...patch })
@@ -441,17 +445,20 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
 
   /** Saves (a loaded model restarts), or with `null` removes the mode's own settings. A reload LLM Suite refuses still saves: it says why. */
   const save = async (config: Partial<LoadSettings> | null): Promise<void> => {
+    const askedKey = `${model}|${mode ?? ''}`
     setSaving(true)
     setError('')
     setNotice('')
     try {
       const next = await invoke('models:setLoadSettings', model, config, mode)
+      void useModes.getState().refresh(model, true)
+      // Saved on the computer either way; but only show it if this model and mode are still the ones on screen.
+      if (shownKey.current !== askedKey) return
       setInfo(next)
       setDraft(next.config)
       if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
-      void useModes.getState().refresh(model, true)
     } catch (e) {
-      setError(errorMessage(e))
+      if (shownKey.current === askedKey) setError(errorMessage(e))
     } finally {
       setSaving(false)
     }
@@ -460,8 +467,20 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
   return (
     // A disabled fieldset greys out and blocks every control inside it (a rental's settings are read-only).
     <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-1 border-0 p-0">
-      <Field label="Context length" hint={`Tokens I keep in mind${info.maxContext ? `; up to ${formatTokens(info.maxContext)}` : ''}. Empty = as much as fits.`} inline>
-        <NumberBox label="Context length" value={draft.contextLength} placeholder="Fit" min={512} max={info.maxContext} step={1024} onChange={(v) => change({ contextLength: v === null ? null : Math.round(v) })} />
+      <Field
+        label="Context length"
+        hint={`Tokens I keep in mind, from ${MIN_CONTEXT} up to ${formatTokens(info.maxContext || MAX_CONTEXT_FALLBACK)}. Empty = as much as fits.`}
+        inline
+      >
+        <NumberBox
+          label="Context length"
+          value={draft.contextLength}
+          placeholder="Fit"
+          min={MIN_CONTEXT}
+          max={info.maxContext || MAX_CONTEXT_FALLBACK}
+          step={1024}
+          onChange={(v) => validContext(v, info.maxContext) && change({ contextLength: v === null ? null : v })}
+        />
       </Field>
       <div className="space-y-3 pt-2">
         <Field label="GPU layers" hint="How much of the model goes on the graphics card">
@@ -478,7 +497,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
               <option value="all">All</option>
               <option value="number">Number…</option>
             </Select>
-            {gpuMode === 'number' && <NumberBox label="Number of GPU layers" value={draft.gpuLayers as number} min={0} max={1000} onChange={(v) => v !== null && v >= 0 && change({ gpuLayers: Math.round(v) })} />}
+            {gpuMode === 'number' && <NumberBox label="Number of GPU layers" value={draft.gpuLayers as number} min={0} max={MAX_GPU_LAYERS} onChange={(v) => v !== null && validGpuLayers(v) && change({ gpuLayers: v })} />}
           </div>
         </Field>
         <Field label="Flash attention" hint="Faster and uses less memory on most GPUs">
@@ -560,8 +579,8 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
           </div>
         )}
       </div>
-      {notice && <p className="text-[14px] text-warn">{notice}</p>}
-      {error && <p className="text-[14px] text-danger">{error}</p>}
+      {notice && <p className="text-[14px] text-warn-text">{notice}</p>}
+      {error && <p className="text-[14px] text-danger-text">{error}</p>}
     </fieldset>
   )
 }
@@ -587,7 +606,7 @@ export function ModelSettings({ model }: { model: string }) {
       <div>
         <div className="text-[12px] font-medium tracking-wide text-muted uppercase">How it writes</div>
         <p className="mb-2 text-[12px] text-faint">Saved for this model. Empty boxes use the value in grey.</p>
-        <Sampling model={model} modes={modes} />
+        <Sampling key={model} model={model} modes={modes} />
       </div>
       <div>
         <div className="text-[12px] font-medium tracking-wide text-muted uppercase">How it loads</div>

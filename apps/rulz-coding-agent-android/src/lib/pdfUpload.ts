@@ -47,14 +47,11 @@ export function planChunks(size: number, chunkBytes: number): { index: number; s
 /** Base64 of bytes, without spreading a big array into one call (that overflows the stack). Blocks are multiples of 3 bytes, so they join without padding. */
 export function base64Of(bytes: Uint8Array): string {
   const BLOCK = 3 * 4096
-  let out = ''
+  const parts: string[] = []
   for (let i = 0; i < bytes.length; i += BLOCK) {
-    const part = bytes.subarray(i, i + BLOCK)
-    let binary = ''
-    for (let j = 0; j < part.length; j++) binary += String.fromCharCode(part[j])
-    out += btoa(binary)
+    parts.push(btoa(String.fromCharCode.apply(null, bytes.subarray(i, i + BLOCK) as unknown as number[])))
   }
-  return out
+  return parts.join('')
 }
 
 const isPdf = (f: Pick<PdfSource, 'name' | 'type'>): boolean => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)
@@ -148,7 +145,15 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
         }
         if (!alive()) return
         const attachment = await deps.end(uploadId)
-        if (!alive()) return
+        if (!alive()) {
+          // The computer saved it while the chip was removed or the scope changed: drop that file there too.
+          try {
+            void deps.remove(scope.project, attachment.id).catch(() => undefined)
+          } catch {
+            /* best effort */
+          }
+          return
+        }
         sources.delete(chip.key)
         patch(chip.key, { state: 'ready', sent: chip.bytes, attachment })
       } catch (e) {
