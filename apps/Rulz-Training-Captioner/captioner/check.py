@@ -4,7 +4,6 @@ inspect() looks at one caption by itself; review() adds what only shows across t
 much shorter or longer than the others, the same caption on two images). Nothing here touches Qt or the
 disk, so it is cheap enough to run again whenever captions change.
 """
-import functools
 import re
 import statistics
 from collections import Counter
@@ -90,14 +89,26 @@ def word_finder(words):
     return find
 
 
-@functools.lru_cache(maxsize=256)
-def _finder(word):
-    return word_finder((word,))
+def _is_word_char(c):
+    return c.isalnum() or c == "_"
+
+
+def has_word(text, word):
+    """True when `word` (a word or phrase) is in `text` as whole words, in any case. No pattern is
+    compiled, so a different word for every image (a {filename}) costs nothing extra."""
+    low, want = text.lower(), word.lower()
+    i = low.find(want)
+    while i >= 0:
+        j = i + len(want)
+        if (i == 0 or not _is_word_char(low[i - 1])) and (j >= len(low) or not _is_word_char(low[j])):
+            return True
+        i = low.find(want, i + 1)
+    return False
 
 
 def missing_words(text, required):
     """The words of `required` that `text` lacks (whole words or phrases, any case), in the order given."""
-    return [w for w in required if w and w.strip() and not _finder(w.strip())(text)]
+    return [w for w in required if w and w.strip() and not has_word(text, w.strip())]
 
 
 def _repeats(words):
