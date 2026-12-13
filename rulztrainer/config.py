@@ -957,14 +957,15 @@ def detect_video_data_preset(family: str, values) -> str:
 ZIMAGE_VARIANTS = ("auto", "base", "turbo")
 ZIMAGE_VARIANT_DATA = {  # per variant, as data: sample steps and CFG, the static sampling shift (sigma = shift * s /
     # (1 + (shift - 1) s)) and the shift of the reference training noise levels. Turbo: 8 steps, no guidance (the model
-    # card; ComfyUI's template). Base: ComfyUI's template, 25 steps at CFG 4 with a negative prompt (Tongyi's own
-    # reference is shift 6 and guidance 4, which is CFG 5 here, 28-50 steps)
+    # card; ComfyUI's template). Base: 30 steps at CFG 4 with a negative prompt (AI Toolkit's author's Z-Image
+    # Base template is 30 at CFG 4 and users run 30-40 with a LoRA; ComfyUI's template is 25; Tongyi's own reference is
+    # shift 6 and guidance 4, which is CFG 5 here, 28-50 steps)
     "turbo": {"steps": 8, "cfg": 1.0, "shift": 3.0, "train_shift": 3.0},
-    "base": {"steps": 25, "cfg": 4.0, "shift": 3.0, "train_shift": 3.0},
+    "base": {"steps": 30, "cfg": 4.0, "shift": 3.0, "train_shift": 3.0},
 }
 ARCH_NAMES += ("zimage",)
 ARCH_DEFAULT_TARGETS["zimage"] = _CORE_TARGETS  # attention + feed-forward of the 30 main layers; never the refiners
-ARCH_FULL_SAMPLE["zimage"] = (25, 4.0)  # Base's: the Turbo variant samples 8 steps at CFG 1 (ZIMAGE_VARIANT_DATA)
+ARCH_FULL_SAMPLE["zimage"] = (30, 4.0)  # Base's: the Turbo variant samples 8 steps at CFG 1 (ZIMAGE_VARIANT_DATA)
 # A Turbo fine-tune keeps it on too (since 4.86.0, as Fizgig trains it): "finetune" as for Ideogram 4.6, Turbo only
 # (Base has no adapter, and a file set on a Base fine-tune is left off, see training_adapter_in_finetune)
 ARCH_TRAINING_ADAPTER["zimage"] = {"repo": "ShootTheSound/Fizgig-Z-Image-Turbo-Training-Adapter",
@@ -1023,6 +1024,71 @@ def resolve_zimage_variant(variant: str, name: str) -> str:
     if v in ("base", "turbo"):
         return v
     return "turbo" if zimage_name_is_turbo(name) else "base"
+
+
+def _zimage_auto_is_int8_here(cfg) -> bool:
+    """Would transformer_quant auto resolve to int8_convrot on this PC's GPUs (zimage/loading.py resolve_quant: 10 GB up
+    to 22 GB of the GPU memory the model lives in, every GPU of a model split counted)? Only reads the devices' memory;
+    False without CUDA or when it cannot be read."""
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        if cfg.multi_gpu == "model_split":
+            from .multigpu import parse_devices
+
+            devices = parse_devices(cfg.devices, cfg.device)
+        else:
+            devices = [cfg.device]
+        gpus = [torch.device(d) for d in devices if torch.device(d).type == "cuda"]
+        if not gpus:
+            return False
+        total = sum(torch.cuda.get_device_properties(d.index or 0).total_memory / 2**30 for d in gpus)
+        return 10 <= total < 22
+    except Exception:  # noqa: BLE001  (a start check never fails on a device it cannot read)
+        return False
+
+
+def int8_zimage_base_warning(cfg) -> str | None:
+    """A pre-run warning (never a refusal) for a Z-Image Base run whose transformer is int8, else None. A OneTrainer
+    developer reported (2026-02-26) that Z-Image Base "completely breaks at tensorwise int8" (OneTrainer's
+    int8_tensorwise, the same row-wise symmetric int8 as our `int8`, see quant.py); fp8, float W8A8 and int8 with a
+    high-rank SVD correction worked. Turbo was not named. int8_convrot (rotated before quantizing, fewer outliers) is
+    untested on Z-Image. transformer_quant auto keeps the file's format, so a Comfy z_image_int8_convrot file counts as
+    int8_convrot; a bf16 source under auto is sized to the GPU at load (10 to 22 GB means int8_convrot), so a separate
+    conditional warning is made from this PC's GPU memory (_zimage_auto_is_int8_here)."""
+    try:
+        if cfg.arch_name() != "zimage" or cfg.zimage_variant_resolved() != "base":
+            return None
+    except (ValueError, NotImplementedError, AttributeError):
+        return None
+    quant = str(cfg.transformer_quant or "auto").lower()
+    auto_here = False
+    if quant == "auto":
+        fname = re.split(r"[\\/]", str(cfg.transformer_file or ""))[-1].lower() if cfg.model_source == "files" else ""
+        if re.search(r"int8[-_]?convrot", fname):
+            quant = "int8_convrot"
+        elif not fname or "bf16" in fname or "fp16" in fname or "fp32" in fname:
+            # a bf16 source: auto sizes the format to the GPU memory at load (zimage/loading.py resolve_quant: bf16 from
+            # 22 GB, int8_convrot from 10 GB, else nvfp4), by the same rule here for the GPUs of this PC. A prequantized
+            # file whose name does not say int8 stays as it is (its format is read at load, not known here); a run sent
+            # to vast.ai is sized there, so this PC's GPUs may not be the ones it uses
+            auto_here = _zimage_auto_is_int8_here(cfg)
+    if auto_here:
+        return ("Z-Image Base with transformer_quant auto may load as int8_convrot on this GPU (auto picks it below "
+                "22 GB of GPU memory), which is untested on Base: the plain int8 form is reported to break it (a "
+                "OneTrainer developer, tensorwise int8). Set transformer_quant to none (bf16) or nvfp4 if memory allows, "
+                "or check the first samples.")
+    if quant == "int8":
+        return ("Z-Image Base with int8 weights is reported to break: a OneTrainer developer found Base completely "
+                "broken at tensorwise int8 (the same int8 as here), while fp8, float W8A8 and int8 with a high-rank SVD "
+                "correction worked. Use bf16 or nvfp4 if memory allows.")
+    if quant == "int8_convrot":
+        return ("Z-Image Base with int8_convrot is untested: the plain int8 form is reported to break Base (a OneTrainer "
+                "developer, tensorwise int8); the rotation before quantizing may help but nothing has shown it. Check "
+                "the first samples, and use bf16 or nvfp4 if they come out broken.")
+    return None
 
 
 # Anima (CircleStone Labs, rulztrainer.anima): a 2B Cosmos-Predict2 DiT with an LLM adapter, Qwen3 0.6B text features and the

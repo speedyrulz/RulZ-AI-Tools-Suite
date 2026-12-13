@@ -456,6 +456,78 @@ def scan_dataset(cfg: TrainConfig) -> list[Item]:
     return items
 
 
+LTX_SILENT_WARNING = (
+    "No training item has sound (stills or clips without a sound stream). LTX-2.3 and LTX-2.5 cross-attend to audio, so "
+    "training on silent data still changes the audio side, and the LoRA may garble the sound when you generate with "
+    "sound (several users saw it). Skipping the audio layers in silent runs would be the cleaner fix and is not built "
+    "yet: the audio layers are trained as usual. Use clips with sound (train_frames above 1, train_video_mode fps), or "
+    "check the sound of the first samples.")
+
+
+LTX_SILENT_MAX_FILES, LTX_SILENT_MAX_PROBES, LTX_SILENT_MAX_SECONDS = 20000, 40, 8.0  # the start check's bound
+
+
+def ltx_silent_warning(cfg: TrainConfig, family: str | None = None) -> str | None:
+    """A warning for an LTX-2.3 / LTX-2.5 run whose items carry no sound, else None. AI Toolkit's author (2026-06-03):
+    training LTX on stills or silent clips still changes the audio side, because the model cross-attends to audio, so
+    the LoRA can garble audio at use; several users saw it. A clip trains with sound only by the scan's own rule
+    (_clip_item): clips on (train_frames above 1), the file's header readable, and clip_audio_window not None (real-time
+    mode fps, a sound stream, a clip long enough for the window), and not skipped; stills never do. Nothing is cached.
+    The files are walked lazily and the walk stops at the first clip with sound. It is bounded (the start check must
+    stay quick): at most LTX_SILENT_MAX_FILES files walked, LTX_SILENT_MAX_PROBES videos opened and
+    LTX_SILENT_MAX_SECONDS seconds; when a bound is hit before an answer, the answer is unknown and None is returned,
+    never a definite warning. None too: a dataset with no usable item at all (dataset validation says so), PyAV
+    missing, or a family that is not LTX. `family`: the arch name when the caller has it (else cfg's)."""
+    import time
+
+    try:
+        family = family or cfg.arch_name()
+    except (ValueError, NotImplementedError):
+        return None
+    if family not in ("ltx2", "ltx25"):
+        return None
+    clips_on = cfg.train_frames > 1
+    arch = None
+    if clips_on:
+        try:
+            import av  # noqa: F401
+
+            arch = get_arch(cfg)
+        except (ImportError, ValueError, NotImplementedError):
+            return None
+        clip_frames = arch.snap_frames(cfg.train_frames) if getattr(arch, "supports_video", False) else 1
+        clips_on = clip_frames > 1
+    from . import clips
+
+    started, walked, probed, usable = time.monotonic(), 0, 0, False
+    for sp in cfg.dataset_specs():
+        root = Path(sp.path) if sp.path else None
+        if root is None or not root.is_dir():
+            continue
+        for p in root.rglob("*"):
+            walked += 1
+            if walked > LTX_SILENT_MAX_FILES or time.monotonic() - started > LTX_SILENT_MAX_SECONDS:
+                return None
+            ext = p.suffix.lower()
+            if ext in IMAGE_EXTS:
+                if not skipped(p, root) and p.is_file():
+                    usable = True
+                    if not clips_on:
+                        return LTX_SILENT_WARNING  # stills only: a picture is enough to know
+            elif clips_on and ext in VIDEO_EXTS and not skipped(p, root) and p.is_file():
+                probed += 1
+                if probed > LTX_SILENT_MAX_PROBES:
+                    return None
+                try:
+                    _, _, n_frames, fps = clips.video_info(p)
+                except Exception:  # noqa: BLE001  (an unreadable video is skipped by the scan too)
+                    continue
+                usable = True
+                if clip_audio_window(p, n_frames, fps, clip_frames, cfg, arch) is not None:
+                    return None
+    return LTX_SILENT_WARNING if usable else None
+
+
 ID4_SHORT_WORDS = 20  # Ideogram 4: plain captions with a median under this many words get the warning
 
 

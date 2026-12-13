@@ -11013,7 +11013,7 @@ MODEL_NOTES = {
                     "not gated. Comfy-Org's bf16 file is 12.3 GB, plus the Qwen3-4B text encoder (8 GB) and the "
                     "FLUX.1 VAE. Fizgig's measured peaks (rank 16, 1 MP, checkpointing, previews): 17.2 GB bf16, "
                     "12.3 GB int8, 10.1 GB 4-bit. A 24 GB card trains bf16, 16 GB int8, 12 GB int8 with block swap. "
-                    "Samples 25 steps at CFG 4. LoRAs load in ComfyUI. Not yet run on the real model in RulZ AI "
+                    "Samples 30 steps at CFG 4. LoRAs load in ComfyUI. Not yet run on the real model in RulZ AI "
                     "Trainer."),
     "Z-Image-Turbo": ("", "Tongyi's Z-Image Turbo (6.15B), the 8-step distilled model. A LoRA trains on it with a "
                           "training adapter (default Fizgig's, downloaded; ostris' v2 by file) that is off for samples "
@@ -11343,6 +11343,16 @@ def start_warnings(cfg: TrainConfig) -> list[str]:
         low = element_boost_too_small_mp(row_cfg) if row_cfg.element_boost else None
         if low:
             out.append((f"{row_name}: " if row_name else "") + ELEMENT_BOOST_TOO_SMALL.format(mp=low))
+    from rulztrainer.config import int8_zimage_base_warning
+    from rulztrainer.dataset import ltx_silent_warning
+
+    for row_name, row_cfg, _ in rows:  # int8 on Z-Image Base (a warning only: the run still goes ahead)
+        int8_note = int8_zimage_base_warning(row_cfg)
+        if int8_note:
+            out.append((f"{row_name}: " if row_name else "") + int8_note)
+    silent = ltx_silent_warning(cfg, arch.name if arch is not None else None)  # LTX-2.3 / 2.5 with no sound anywhere
+    if silent:
+        out.append(silent)
     kind = "finetune" if cfg.finetune else "lora" if cfg.network_type == "lora" else None
     if kind and cfg.optimizer not in AUTOMAGIC + SCHEDULE_FREE and cfg.learning_rate > 0:
         lo, hi = LR_USUAL[kind]
@@ -23148,7 +23158,7 @@ def build_page(local: bool = True):
                              "black-forest-labs/FLUX.2-klein-9B as the sampling model takes 4 steps at CFG 1 and "
                              "needs no turbo LoRA.").bind_visibility_from(
                             model_view, "state", lambda m: m.family == "flux2_klein")
-                        hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 25 steps at CFG 4 with a negative prompt "
+                        hint("Z-Image: Turbo samples 8 steps at CFG 1, Base 30 steps at CFG 4 with a negative prompt "
                              "(the sampler's shift of 3 is built in). No turbo LoRA applies. Which one it is comes "
                              "from the model name (Z-Image variant, under Model and files); the training adapter is "
                              "on for Turbo only and off in samples."
