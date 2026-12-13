@@ -382,7 +382,11 @@ class Robots:
                         # Not resp.text(): it decodes strictly, and one Latin-1 comment ("# Café") would
                         # raise and end the whole run.
                         # Only the first 500 KiB is read, as RFC 9309 allows (and Google does).
-                        text = (await resp.body())[:ROBOTS_MAX_BYTES].decode("utf-8", "replace")
+                        body = await resp.body()
+                        if len(body) > ROBOTS_MAX_BYTES:  # and not the cut-off half of a rule
+                            end = body.rfind(b"\n", 0, ROBOTS_MAX_BYTES)
+                            body = body[: end + 1 if end >= 0 else ROBOTS_MAX_BYTES]
+                        text = body.decode("utf-8", "replace")
                         parser = RobotsRules(text)
                     elif resp.status >= 500:
                         parser = RobotsRules(disallow_all=True)

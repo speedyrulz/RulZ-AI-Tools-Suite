@@ -294,6 +294,8 @@ def test_an_svg_as_the_largest_srcset_entry_gives_way_to_a_raster_entry():
 
     assert best_from_srcsets(["https://s.com/p-400.jpg 400w, https://s.com/p.svg 2000w"]) == "https://s.com/p-400.jpg"
     assert best_from_srcsets(["https://s.com/only.svg 2x"]) is None
+    # A garbled address in a page's srcset must not throw (it would lose the whole page's images).
+    assert best_from_srcsets(["http://[bad/x.jpg 2x, https://s.com/ok.jpg 1x"]) in ("http://[bad/x.jpg", "https://s.com/ok.jpg")
 
 
 def test_stale_resume_with_a_failed_health_check_reports_no_error(tmp_path, fake_service):
