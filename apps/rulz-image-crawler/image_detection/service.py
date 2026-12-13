@@ -189,14 +189,22 @@ class DetectionService:
         hit = self.cache.get_expansion(key, model_id)
         if hit:
             return {"id": hit[0], "rubric": hit[1]}
+        async def call(c: LlamaClient) -> tuple[tuple[str, str], str | None]:
+            out = await c.expand_tag(text.strip())
+            try:
+                return out, await c.model_id()  # the server that really answered
+            except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
+                return out, None
+
         try:
-            raw_id, rubric = await self.pool.call(lambda c: c.expand_tag(text.strip()))
+            (raw_id, rubric), answered_by = await self.pool.call(call)
         except ModelServerDown:
             self._forget_model_id()
             raise
         tag_id = normalize_tag_id(raw_id)
         rubric = enforce_adult_subject(text, rubric)
-        self.cache.put_expansion(key, model_id, tag_id, rubric)
+        if answered_by is not None:  # stored under the model that wrote it (see _run_chunk)
+            self.cache.put_expansion(key, answered_by, tag_id, rubric)
         return {"id": tag_id, "rubric": rubric}
 
     async def health(self) -> dict[str, Any]:
@@ -272,17 +280,30 @@ class DetectionService:
 
     async def _run_chunk(self, prepared: PreparedImage, chunk: Sequence[Tag], model_id: str) -> dict[str, TagResult]:
         pairs = [(t.id, t.rubric) for t in chunk]
+        async def call(c: LlamaClient) -> tuple[tuple[dict[str, TagResult], set[str]], str | None]:
+            out = await c.classify(prepared, pairs)
+            try:
+                return out, await c.model_id()  # the server that really answered (cached per client)
+            except Exception:  # noqa: BLE001 - a good answer is never thrown away (or the server marked down) for this
+                return out, None
+
         self._busy += 1
         try:
-            results, missing = await self.pool.call(lambda c: c.classify(prepared, pairs))
+            (results, missing), answered_by = await self.pool.call(call)
         finally:
             self._busy -= 1
-        # Only fully answered tags are cached; a "missing" key is not a real answer.
-        self.cache.put_many(
-            prepared.sha256,
-            model_id,
-            {rubric_hash(t.rubric): results[t.id] for t in chunk if t.id not in missing},
-        )
+        # The servers may run different models (one was already running on its port when the app
+        # started), so the verdicts are stored under the model that gave them, not under the first
+        # server's. Lookups still use the first server's id: a miss only costs a call, never a wrong answer.
+        if answered_by is not None:
+            if self.s.confidence_from_logprobs:
+                answered_by = f"{answered_by}|{SCORING_VERSION}"
+            # Only fully answered tags are cached; a "missing" key is not a real answer.
+            self.cache.put_many(
+                prepared.sha256,
+                answered_by,
+                {rubric_hash(t.rubric): results[t.id] for t in chunk if t.id not in missing},
+            )
         return results
 
     async def _process_image(

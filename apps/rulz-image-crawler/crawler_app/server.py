@@ -27,11 +27,19 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .config import AppSettings
 from .folder import pick_folder
-from .runs import FINAL_STATUSES, Run, RunManager, RunOptions
-from .storage import RunStorage, sweep_zips
+from .runs import FINAL_STATUSES, Run, RunManager, RunOptions, close_quietly
+from .storage import RunStorage, json_bytes, sweep_zips
 from .urls import normalize_page_url
 
 log = logging.getLogger("crawler_app.server")
+
+class SafeJSONResponse(JSONResponse):
+    """JSONResponse that cannot fail on a lone surrogate (half an emoji in a Windows file name): it is
+    sent as a JSON escape instead of raising UnicodeEncodeError."""
+
+    def render(self, content: Any) -> bytes:
+        return json_bytes(content, allow_nan=False, indent=None, separators=(",", ":"))
+
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Zips being downloaded are built here (inside the output folder, so on the same drive) and deleted once sent.
@@ -126,8 +134,8 @@ def _summary(name: str, doc: dict[str, Any]) -> dict[str, Any]:
     tag = doc.get("tag") or {}
     return {
         "id": name,
-        "started": doc.get("started"),
-        "finished": doc.get("finished"),
+        "started": doc["started"] if isinstance(doc.get("started"), str) else None,
+        "finished": doc["finished"] if isinstance(doc.get("finished"), str) else None,
         "start_url": doc.get("start_url"),
         "source": doc.get("source", "web"),
         "tag": tag.get("id"),
@@ -189,11 +197,15 @@ class HistoryIndex:
                 if hit is None or hit[0] != stamp:
                     try:
                         doc = json.loads(manifest.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
+                        if not isinstance(doc, dict):
+                            continue
+                        summary = _summary(folder.name, doc)
+                    except (OSError, ValueError, TypeError, AttributeError) as e:
+                        # unreadable, or not shaped like a matches.json ("tag": "x"): that folder is left out
+                        if not isinstance(e, OSError):
+                            log.warning("history: skipping %s: %s: %s", folder.name, type(e).__name__, e)
                         continue
-                    if not isinstance(doc, dict):
-                        continue
-                    hit = (stamp, _summary(folder.name, doc))
+                    hit = (stamp, summary)
                     with self._lock:
                         self._summaries[folder.name] = hit
                 items.append(dict(hit[1]))  # a copy: callers add the live run's state to it
@@ -219,7 +231,7 @@ def _attachment(filename: str) -> str:
 
 
 def _sse(event: dict[str, Any]) -> str:
-    return f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+    return f"event: {event['type']}\ndata: {json_bytes(event).decode('utf-8')}\n\n"
 
 
 def create_app(
@@ -261,15 +273,12 @@ def create_app(
         finally:
             await app.state.manager.shutdown()
             if pw is not None:
-                try:
-                    await app.state.manager.browser.close()
-                except Exception:  # noqa: BLE001 - pragma: no cover - it crashed already
-                    pass
-                await pw.stop()
+                await close_quietly("browser", app.state.manager.browser.close)  # a hung Chromium must not hold up shutdown
+                await close_quietly("Playwright driver", pw.stop)
             if service is None:
                 await svc.aclose()
 
-    app = FastAPI(title="RulZ Image Crawler", lifespan=lifespan)
+    app = FastAPI(title="RulZ Image Crawler", lifespan=lifespan, default_response_class=SafeJSONResponse)
 
     @app.middleware("http")
     async def _this_pc_only(request: Request, call_next):
@@ -279,11 +288,11 @@ def create_app(
         if "*" not in hosts:
             host = request.headers.get("host", "")
             if _host_name(host) not in hosts:
-                return JSONResponse(status_code=403, content={"error": "unknown host"})
+                return SafeJSONResponse(status_code=403, content={"error": "unknown host"})
             origin = request.headers.get("origin")
             if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
                 if urlsplit(origin).netloc.lower() != host.lower():
-                    return JSONResponse(status_code=403, content={"error": "cross-site request refused"})
+                    return SafeJSONResponse(status_code=403, content={"error": "cross-site request refused"})
         return await call_next(request)
 
     def _manager(request: Request) -> RunManager:
@@ -298,7 +307,7 @@ def create_app(
     @app.exception_handler(ModelServerDown)
     async def _down(_: Request, exc: ModelServerDown):
         log.warning("model server down: %s", exc)
-        return JSONResponse(status_code=503, content={"error": "model server down"})
+        return SafeJSONResponse(status_code=503, content={"error": "model server down"})
 
     @app.get("/api/health")
     async def health(request: Request):
@@ -416,7 +425,7 @@ def create_app(
     async def cancel(run_id: str, request: Request):
         run = _run(request, run_id)
         run.cancel()
-        await run.wait()
+        await run.wait_bounded()  # not wait(): a hung browser must not hang this request (the run goes on ending by itself)
         return {"status": run.status}
 
     def _send_zip(st: RunStorage, min_confidence: float) -> StreamingResponse:
@@ -447,7 +456,7 @@ def create_app(
     # ---- history: every run folder on disk, including ones from before this app was started ----
 
     def _history_storage(name: str) -> RunStorage:
-        if not _FOLDER_RE.match(name) or name.strip(".") == "":
+        if not _FOLDER_RE.fullmatch(name) or name.strip(".") == "":
             raise HTTPException(404, "no such run folder")
         try:
             return history.storage(name)

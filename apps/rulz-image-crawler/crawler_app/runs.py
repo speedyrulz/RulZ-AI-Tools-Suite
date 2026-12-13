@@ -34,9 +34,25 @@ log = logging.getLogger("crawler_app.runs")
 FINAL_STATUSES = {"done", "cancelled", "failed"}
 ENGINE_DOWN_MESSAGE = "The model server is not responding. Start the model, then press Resume."
 DISK_FULL_MESSAGE = "The disk the matches are saved to is full. Free some space, then press Resume."
+TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites matches.json
+CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
+READ_AHEAD = 4  # folder scans: files read in worker threads ahead of the one being judged
 
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
+
+
+async def close_quietly(what: str, closer: Callable[[], Awaitable[Any]]) -> None:
+    """Awaits `closer()` for at most CLEANUP_TIMEOUT_S; a hung or failed close is logged, never raised, so
+    a stuck Chromium cannot hold up a run's end or the app's shutdown. (asyncio.timeout, not wait_for:
+    see the comment in crawler.py.)"""
+    try:
+        async with asyncio.timeout(CLEANUP_TIMEOUT_S):
+            await closer()
+    except TimeoutError:
+        log.warning("closing the %s did not finish within %.0f s; leaving it", what, CLEANUP_TIMEOUT_S)
+    except Exception as e:  # noqa: BLE001 - already gone
+        log.info("closing the %s failed: %s", what, e)
 
 
 def _read_local_image(path: Path, root: Path, max_bytes: int) -> FetchedImage:
@@ -135,6 +151,15 @@ class Run:
         if self._task:
             await asyncio.gather(self._task, return_exceptions=True)
 
+    async def wait_bounded(self) -> bool:
+        """Waits for the run to end, at most CLEANUP_TIMEOUT_S; False if it is still cleaning up. Never
+        wait_for(self.wait()): its timeout would cancel the run's task in the middle of its cleanup and
+        leave the run "running" for good (see cancel())."""
+        if self._task is None or self._task.done():
+            return True
+        done, _ = await asyncio.wait({self._task}, timeout=CLEANUP_TIMEOUT_S)
+        return bool(done)
+
     @property
     def finished(self) -> bool:
         return self.status in FINAL_STATUSES
@@ -198,19 +223,24 @@ class Run:
 
     async def _ticker(self) -> None:
         flush_error: str | None = None
+        next_flush = 0.0  # time.monotonic() before which matches.json is not rewritten
         while True:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(TICK_S)
             if self._dirty:
                 self._publish(self._stats_event())
-            if self.storage is not None and self.storage.dirty:
+            if self.storage is not None and self.storage.dirty and time.monotonic() >= next_flush:
+                began = time.monotonic()
                 try:
                     await asyncio.to_thread(self.storage.flush)
                     flush_error = None
-                except OSError as e:  # still dirty: retried on the next tick
+                    # The whole list is rewritten each time, so a big run's flush takes longer and longer
+                    # (0.2 s for 10,000 matches) while saves wait on it: leave ten times as long between them.
+                    next_flush = time.monotonic() + max(TICK_S, 10 * (time.monotonic() - began))
+                except Exception as e:  # noqa: BLE001 - still dirty: retried on the next tick
                     if str(e) != flush_error:  # logged once, not twice a second while the disk stays full
                         log.warning("run %s: could not write matches.json: %s", self.id, e)
                     flush_error = str(e)
-                    if e.errno == errno.ENOSPC:  # nothing more is saved until there is room again
+                    if isinstance(e, OSError) and e.errno == errno.ENOSPC:  # nothing more is saved until there is room again
                         self.pause(DISK_FULL_MESSAGE)
 
     # ---- pipeline --------------------------------------------------------------------
@@ -237,10 +267,7 @@ class Run:
             await self._finish(status, message)
         finally:
             if self._context is not None:
-                try:
-                    await self._context.close()
-                except Exception:  # pragma: no cover - browser already gone
-                    pass
+                await close_quietly("browser context", self._context.close)
 
     async def _pipeline(self) -> tuple[str, str]:
         """The run itself; returns its final (status, message)."""
@@ -293,23 +320,41 @@ class Run:
     async def _scan_folder(self, classify_q: asyncio.Queue) -> None:
         o, s = self.opts, self.s
         root = Path(o.folder)
+        # Files are read in worker threads up to READ_AHEAD ahead of the one being handled, but handled
+        # strictly in file order: a rescan whose verdicts are all cached is otherwise bound by reading
+        # one file at a time.
+        reading: deque[tuple[Path, asyncio.Future]] = deque()
         try:
-            files = await asyncio.to_thread(list_image_files, root, o.recursive, s.output_dir, o.max_images)
+            files = iter(await asyncio.to_thread(list_image_files, root, o.recursive, s.output_dir, o.max_images))
             self.stats["pages_queued"] = 0
-            for path in files:
-                if self.stats["images_found"] >= o.max_images:
+            more = True
+            while True:
+                await self._resume.wait()  # paused: no new reads (those already started finish)
+                while more and len(reading) < READ_AHEAD and self.stats["images_found"] + len(reading) < o.max_images:
+                    path = next(files, None)
+                    if path is None:
+                        more = False
+                        break
+                    read = asyncio.ensure_future(asyncio.to_thread(_read_local_image, path, root, s.max_image_bytes))
+                    reading.append((path, read))
+                if not reading:
                     break
-                await self._resume.wait()
+                path, read = reading.popleft()
                 self.current_page = str(path)
                 self._bump("images_found")
                 try:
-                    img = await asyncio.to_thread(_read_local_image, path, root, s.max_image_bytes)
+                    img = await read
                 except (OSError, FetchError) as e:
                     self._bump("fetch_errors")
                     self._error(f"file {path}: {e}")
                     continue
                 await self._accept(img, classify_q)
         finally:
+            # Cancelled or failed: reads not yet used are dropped (a thread can't be stopped, it just ends),
+            # and a failed one is looked at so asyncio doesn't warn about an exception nobody retrieved.
+            for _, read in reading:
+                read.cancel()
+            await asyncio.gather(*(read for _, read in reading), return_exceptions=True)
             self.current_page = None
             self._dirty = True
         await classify_q.put(None)
@@ -318,13 +363,16 @@ class Run:
         self.current_page = None
         self.finished_at = time.time()
         if self.storage is not None:  # recorded for the history list
+            # Saves that finished after a Cancel never reached _bump (the task waiting on them was cancelled).
+            self.stats["matches"] = len(self.storage.entries)
             self.storage.meta.update(
                 status=status, message=message, stats=dict(self.stats), finished=time.strftime("%Y-%m-%dT%H:%M:%S")
             )
             try:
                 # In a worker thread: it can wait out a reader holding the file (write_manifest's retries).
                 await asyncio.to_thread(self.storage.write_manifest)
-            except OSError as e:  # the matches are still listed on the page; say why Past searches won't have them
+            except Exception as e:  # noqa: BLE001 - whatever it is, the run must still reach its final status
+                # (an OSError: the matches are still listed on the page; say why Past searches won't have them)
                 log.warning("run %s: could not write matches.json: %s", self.id, e)
                 self._error(f"could not write matches.json: {e}")
                 message = f"{message} The list of matches (matches.json) could not be written: {e}".strip()
@@ -619,4 +667,7 @@ class RunManager:
     async def shutdown(self) -> None:
         for run in self.runs.values():
             run.cancel()
+        # No timeout: what is left of a run's cleanup is disk work (saves, the last matches.json), which must
+        # finish before the app goes on to close the browser and the engine. A hung Chromium can't hold it
+        # up: _main bounds the context close with close_quietly.
         await asyncio.gather(*(r.wait() for r in self.runs.values()), return_exceptions=True)
