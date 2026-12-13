@@ -311,6 +311,61 @@ class DraftTests(_Editor):
         self.assertIsNone(self.ed._draft_shown)
         self.wait_full()
 
+    def _hold_drafts(self):
+        """Every draft made from now on waits for the returned event."""
+        dg, real = threading.Event(), editor_page.process
+
+        def slow(*args, **kw):
+            dg.wait(20)
+            return real(*args, **kw)
+
+        patch = mock.patch.object(editor_page, "process", slow)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(dg.set)
+        return dg
+
+    def _settle(self, n=20):
+        for _ in range(n):
+            app.processEvents()
+            time.sleep(0.01)
+
+    def test_a_late_draft_does_not_drop_the_jpeg_clean_up_a_full_result_brought(self):
+        dg = self._hold_drafts()
+        self.open(jpeg=50)  # nothing to draft yet
+        _wait(lambda: self.ed._running)  # the full job of jpeg 50 alone is running (held back)
+        self.ed._on_slider("color", 50)  # a draft of this is asked for, and held back
+        _wait(lambda: self.ed._draft_asked is not None)
+        first, self.gate = self.gate, threading.Event()  # later full jobs wait on the new gate
+        first.set()
+        _wait(lambda: self.ed._basis is not None)  # the full result of jpeg 50 alone landed
+        shown = self.ed.view._proc
+        self.assertEqual(self.proc_size(), FULL)
+        dg.set()  # the draft of color 50 comes in now, without the JPEG clean-up on screen
+        self._settle(30)
+        self.assertIs(self.ed.view._proc, shown)
+        self.assertIsNone(self.ed._draft_shown)
+        self.gate.set()
+
+    def test_an_older_full_result_never_covers_a_newer_draft(self):
+        self.open(color=50)
+        self.wait_draft()  # A: draft on screen, its full job held back
+        self.ed._on_slider("color", 60)  # B
+        _wait(lambda: self.ed._draft_shown == self.ed._wanted())
+        b_draft, b_key = self.ed.view._proc, self.ed._draft_shown
+        dg = self._hold_drafts()
+        self.ed._on_slider("color", 70)  # C: its draft is held back
+        _wait(lambda: self.ed._draft_asked == self.ed._wanted())
+        first, self.gate = self.gate, threading.Event()
+        first.set()  # A's full result ends before C's draft
+        _wait(lambda: self.ed._basis is not None or self.ed._cache is not None)
+        self._settle(30)
+        self.assertIs(self.ed.view._proc, b_draft)  # the picture doesn't go back to A
+        self.assertEqual(self.ed._draft_shown, b_key)
+        dg.set()
+        self.wait_full()
+        self.assertEqual(self.proc_size(), FULL)
+
 
 def _marked(size):
     """A smooth picture with a bright square, so a draft that is out of place shows."""
