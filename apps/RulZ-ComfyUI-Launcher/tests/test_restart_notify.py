@@ -424,6 +424,21 @@ def test_notifier_each_setting_gates_its_messages(qapp, clock):
     assert len(tray.messages) == 3 and "1.0 GB of 16.0 GB" in tray.messages[-1][1]
 
 
+def test_notifier_not_responding_and_idle_follow_their_settings(qapp, clock):
+    n, tray, s = make_notifier(qapp, notify_crash=False, notify_stopped=False)
+    n.not_responding("A")
+    n.idle_stopping("A")
+    assert tray.messages == []
+    s.notify_crash = True
+    s.notify_stopped = True
+    n.not_responding("A")
+    n.idle_stopping("A")
+    warn, info = QSystemTrayIcon.MessageIcon.Warning, QSystemTrayIcon.MessageIcon.Information
+    assert [(m[1], m[2]) for m in tray.messages] == [
+        ("A is not answering. It may be loading a model, or stuck.", warn),
+        ("A is idle and stops in 1 minute unless a job starts.", info)]
+
+
 def test_notifier_icons(qapp, clock):
     n, tray, _ = make_notifier(qapp, notify_ready=True, notify_stopped=True, ram_notify=True)
     warn, info = QSystemTrayIcon.MessageIcon.Warning, QSystemTrayIcon.MessageIcon.Information

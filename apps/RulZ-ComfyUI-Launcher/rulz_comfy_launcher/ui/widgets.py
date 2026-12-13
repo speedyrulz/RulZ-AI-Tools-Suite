@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from ..gpus import GpuInfo
-from ..model import GPU_AUTO, GPU_CPU, GPU_SELECT, GpuRef, Profile
+from ..model import GPU_AUTO, GPU_CPU, GPU_LEAST, GPU_SELECT, GpuRef, Profile
 from ..textstream import TextStream
 from . import theme
 
@@ -477,6 +477,9 @@ class GpuSelector(QWidget):
             (GPU_SELECT, "Selected GPUs", "ComfyUI only sees the cards ticked below (--cuda-device)."),
             (GPU_AUTO, "All GPUs", "No GPU selection is passed. ComfyUI in WSL then sees every card."),
             (GPU_CPU, "CPU only", "Run everything on the CPU (--cpu). Slow."),
+            (GPU_LEAST, "Least used",
+             "Picks the card with the most free memory when the server starts, skipping cards other "
+             "servers of this launcher use. Tick cards below to limit the choice; none ticked means any card."),
         ):
             button = QRadioButton(text)
             button.setToolTip(tip)
@@ -576,11 +579,12 @@ class GpuSelector(QWidget):
     def _sync_enabled(self):
         profile = self._profile
         selecting = bool(profile) and profile.gpu_mode == GPU_SELECT
+        listing = bool(profile) and profile.gpu_mode in (GPU_SELECT, GPU_LEAST)
         chosen = [g.uuid for g in profile.gpus] if profile else []
         self._loading = True
         self._primary_group.setExclusive(False)
         for uuid, row in self._rows.items():
-            row["check"].setEnabled(selecting)
+            row["check"].setEnabled(listing)
             is_chosen = uuid in chosen
             row["primary"].setEnabled(selecting and is_chosen and len(chosen) > 1)
             row["primary"].setVisible(selecting and len(chosen) > 1)
@@ -600,6 +604,10 @@ class GpuSelector(QWidget):
                                    "inside ComfyUI. Multi-GPU nodes can use the others.")
             else:
                 self._hint.setText("ComfyUI will only see this card.")
+        elif profile.gpu_mode == GPU_LEAST:
+            self._hint.setText("The card with the most free memory is picked when the server starts, "
+                               "skipping cards other servers of this launcher use. "
+                               + ("Allowed cards: the ticked ones." if chosen else "No card is ticked, so any card is allowed."))
         elif profile.gpu_mode == GPU_AUTO:
             self._hint.setText("No GPU selection is passed, so ComfyUI sees every card and picks its own default.")
         else:
