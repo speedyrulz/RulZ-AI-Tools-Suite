@@ -99,9 +99,6 @@ namespace RulZ.ImageTournament
         //   once nothing is left to write (at once, or after the next real write of tournament.txt); a delete
         //   that fails is retried by the save timer. Otherwise every start would put them back.
         bool _launchesPending, _launchesDelete;
-        // _picksStale: a held save was replaced by a new tournament; its picks journal goes at the first real write
-        //   of the new one (deleting it earlier would lose it if the app ended while the old save was still there).
-        bool _picksStale;
         readonly SaveFailures _stateFailures = new SaveFailures();
         readonly SaveFailures _settingsFailures = new SaveFailures();
         PendingPick _pick; // the pick being carried out, while its losing file is handled
@@ -856,8 +853,7 @@ namespace RulZ.ImageTournament
             catch (UnauthorizedAccessException ex) { error = ex.Message; return false; }
             // Written: the journal's lines for picks it now has can go (never throws, and a failure there doesn't
             // make this save count as failed). So can launches.txt once its images were dealt with.
-            if (_picksStale) _picksStale = !PickJournal.Delete(PicksPath); // the replaced save's lines
-            else PickJournal.Prune(PicksPath, _t.MatchesPlayed);
+            PickJournal.Prune(PicksPath, _t.Id, _t.MatchesPlayed);
             if (_launchesDelete) DeleteLaunches();
             return true;
         }
@@ -1002,8 +998,8 @@ namespace RulZ.ImageTournament
                         AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
                 // The held save's picks journal belongs to the tournament being replaced.
-                // Not deleted yet: until the new tournament is written, the old save (and its journal) is still there.
-                if (_holdState) _picksStale = true;
+                // The held save's picks journal stays until the new tournament is written: its lines carry the old
+                // tournament's id, so they never apply to the new one, and the first save of it prunes them.
                 _history.Clear();
                 _holdState = false;
                 _heldNote = null;
@@ -1329,7 +1325,7 @@ namespace RulZ.ImageTournament
             // The journal line the worker writes before touching the loser (see PickJournal). None while
             // tournament.txt is held: this tournament isn't the one saved there.
             PickEntry journal = _holdState ? null
-                : new PickEntry { Played = _t.MatchesPlayed, KeepLeft = keepLeft, Left = pick.Left, Right = pick.Right };
+                : new PickEntry { Tournament = _t.Id, Played = _t.MatchesPlayed, KeepLeft = keepLeft, Left = pick.Left, Right = pick.Right };
             LoserFiles files;
             try
             {
@@ -1546,6 +1542,7 @@ namespace RulZ.ImageTournament
             _t = new Tournament();
             _history.Clear();
             _stateDue = false;
+            if (_launchesDelete) DeleteLaunches(); // launch images already dealt with don't come back next start
             if (!_settingsUnsaved) _saveTimer.Stop(); // a settings retry keeps the timer going
             if (!_holdState) // a saved tournament kept for later stays until a new one starts
             {

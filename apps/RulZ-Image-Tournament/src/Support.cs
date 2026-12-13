@@ -445,6 +445,7 @@ namespace RulZ.ImageTournament
     // One pick in picks.txt (see PickJournal).
     sealed class PickEntry
     {
+        public int Tournament;  // Tournament.Id of the tournament the pick was made in
         public int Played;      // Tournament.MatchesPlayed when the pick was made
         public bool KeepLeft;
         public string Left, Right;
@@ -456,7 +457,7 @@ namespace RulZ.ImageTournament
     // resuming would ask about a missing image. So each such pick writes a line here before touching the loser;
     // the line is pruned once tournament.txt has the pick, and resuming applies a line whose pick never got there
     // (Reconcile). tournament.txt itself is never changed by this.
-    // A line: played TAB keepLeft (0 or 1) TAB left TAB right TAB "." (the "." marks a complete line). Windows
+    // A line: tournament id TAB played TAB keepLeft (0 or 1) TAB left TAB right TAB "." (the "." marks a complete line). Windows
     // paths can't contain tabs or line breaks. A line that doesn't parse (one cut short) is ignored.
     static class PickJournal
     {
@@ -468,7 +469,7 @@ namespace RulZ.ImageTournament
         public static string Format(PickEntry e)
         {
             if (e == null || !IsField(e.Left) || !IsField(e.Right) || e.Played < 0) return null;
-            return e.Played.ToString(CultureInfo.InvariantCulture) + "\t" + (e.KeepLeft ? "1" : "0") + "\t" + e.Left + "\t" + e.Right + "\t.";
+            return e.Tournament.ToString(CultureInfo.InvariantCulture) + "\t" + e.Played.ToString(CultureInfo.InvariantCulture) + "\t" + (e.KeepLeft ? "1" : "0") + "\t" + e.Left + "\t" + e.Right + "\t.";
         }
 
         static bool IsField(string s)
@@ -496,11 +497,12 @@ namespace RulZ.ImageTournament
         {
             if (line == null) return null;
             string[] f = line.Split('\t');
-            int played;
-            if (f.Length != 5 || f[4] != "." || (f[1] != "0" && f[1] != "1") || f[2].Length == 0 || f[3].Length == 0
-                || !int.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out played))
+            int id, played;
+            if (f.Length != 6 || f[5] != "." || (f[2] != "0" && f[2] != "1") || f[3].Length == 0 || f[4].Length == 0
+                || !int.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out id)
+                || !int.TryParse(f[1], NumberStyles.None, CultureInfo.InvariantCulture, out played))
                 return null;
-            return new PickEntry { Played = played, KeepLeft = f[1] == "1", Left = f[2], Right = f[3] };
+            return new PickEntry { Tournament = id, Played = played, KeepLeft = f[2] == "1", Left = f[3], Right = f[4] };
         }
 
         // Written and flushed before the pick touches its loser. False if it couldn't be (the pick goes ahead).
@@ -531,7 +533,8 @@ namespace RulZ.ImageTournament
         // recorded yet (a Windows shutdown saves without a pick whose file work is still running, and the save
         // timer can write one pick while the next one's file work runs). Never throws: a failed prune only leaves
         // lines that resuming skips (their pick numbers no longer match).
-        public static void Prune(string path, int played)
+        // Lines of another tournament (one replaced or abandoned) go too.
+        public static void Prune(string path, int tournament, int played)
         {
             // Runs on the UI thread (from a save). A worker writing its line holds the gate (on a slow drive, for
             // a while): then this prune is skipped rather than freezing the window; the next save prunes.
@@ -543,7 +546,7 @@ namespace RulZ.ImageTournament
                     if (!File.Exists(path)) return;
                     List<string> lines = JournalFile.ReadLines(path);
                     if (lines == null) return;
-                    var keep = Parse(lines).Where(e => e.Played >= played).ToList();
+                    var keep = Parse(lines).Where(e => e.Tournament == tournament && e.Played >= played).ToList();
                     if (keep.Count == lines.Count) return; // nothing to drop
                     JournalFile.Rewrite(path, keep.Select(Format).ToList());
                 }
@@ -576,7 +579,7 @@ namespace RulZ.ImageTournament
             if (t == null || entries == null) return 0;
             foreach (var e in entries)
             {
-                if (e == null || !t.HasMatch || e.Played != t.MatchesPlayed
+                if (e == null || !t.HasMatch || e.Tournament != t.Id || e.Played != t.MatchesPlayed
                     || !string.Equals(e.Left, t.Left, StringComparison.OrdinalIgnoreCase)
                     || !string.Equals(e.Right, t.Right, StringComparison.OrdinalIgnoreCase))
                     continue;

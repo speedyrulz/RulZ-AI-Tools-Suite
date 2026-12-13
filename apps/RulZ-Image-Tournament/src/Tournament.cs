@@ -34,6 +34,22 @@ namespace RulZ.ImageTournament
         public int Round { get; private set; }
         public int MatchesPlayed { get; private set; }
 
+        // Tells this tournament apart from any other, so picks.txt lines (see PickJournal) written for another one
+        // are never applied to it. New for each tournament started; saved as "id=" (older versions skip that line,
+        // and a file saved without it gets a new one when loaded). Settable for tests.
+        internal int Id { get; set; }
+        static readonly Random IdSource = new Random();
+
+        public Tournament()
+        {
+            Id = NewId();
+        }
+
+        static int NewId()
+        {
+            lock (IdSource) return IdSource.Next(1, int.MaxValue);
+        }
+
         public bool HasMatch { get { return _round.Count - _pos >= 2; } }
         public string Left { get { return HasMatch ? _round[_pos] : null; } }
         public string Right { get { return HasMatch ? _round[_pos + 1] : null; } }
@@ -47,6 +63,7 @@ namespace RulZ.ImageTournament
 
         public void Start(IEnumerable<string> images)
         {
+            Id = NewId();
             _round = images.ToList();
             _winners = new List<string>();
             _pos = 0;
@@ -183,6 +200,7 @@ namespace RulZ.ImageTournament
                 _alive = new Dictionary<string, int>(_alive, _alive.Comparer),
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Id = Id,
             };
         }
 
@@ -241,6 +259,7 @@ namespace RulZ.ImageTournament
             w.WriteLine("round=" + Round);
             w.WriteLine("played=" + MatchesPlayed);
             w.WriteLine("pos=" + _pos);
+            w.WriteLine("id=" + Id);
             w.WriteLine("[round]");
             foreach (var p in _round) w.WriteLine(p);
             w.WriteLine("[winners]");
@@ -268,6 +287,7 @@ namespace RulZ.ImageTournament
                     case "round": t.Round = value; break;
                     case "played": t.MatchesPlayed = value; break;
                     case "pos": t._pos = value; break;
+                    case "id": if (value > 0) t.Id = value; break;
                 }
             }
             // The app only ever writes an even position (it steps two images per match), a round of at

@@ -732,12 +732,12 @@ static class TournamentTests
     {
         string file = Path.Combine(temp, "journal", "picks.txt");
         Func<int, bool, string, string, PickEntry> entry = (played, keepLeft, l, r) =>
-            new PickEntry { Played = played, KeepLeft = keepLeft, Left = l, Right = r };
+            new PickEntry { Tournament = 7, Played = played, KeepLeft = keepLeft, Left = l, Right = r };
 
         // Parsing: a line cut short (and one missing its final ".") is ignored.
         string l0 = PickJournal.Format(entry(0, true, @"C:\p\1.jpg", @"C:\p\2.jpg"));
         string l1 = PickJournal.Format(entry(1, false, @"C:\p\3.jpg", @"C:\p\4.jpg"));
-        Check(l0 == "0\t1\tC:\\p\\1.jpg\tC:\\p\\2.jpg\t.", "journal line format");
+        Check(l0 == "7\t0\t1\tC:\\p\\1.jpg\tC:\\p\\2.jpg\t.", "journal line format");
         var parsed = PickJournal.Parse(l0 + "\r\n" + l1 + "\r\n" + "2\t0\tC:\\p\\5.jpg\tC:\\p\\6.jpg\r\n" + l1.Substring(0, 12));
         Check(parsed.Count == 2 && parsed[0].Played == 0 && parsed[0].KeepLeft && parsed[0].Right == @"C:\p\2.jpg"
               && parsed[1].Played == 1 && !parsed[1].KeepLeft && parsed[1].Left == @"C:\p\3.jpg", "journal parse skips cut-off lines");
@@ -757,6 +757,7 @@ static class TournamentTests
         Check(unreachableThrew, "FileExists: a folder that can't be reached doesn't count as gone");
         var offline = new Tournament();
         offline.Start(new[] { present, Path.Combine(temp, "no-such-folder", "loser.jpg") });
+        offline.Id = 7;
         bool offlineKeepLeft = offline.Left == present; // the unreachable image is the loser
         Check(PickJournal.Reconcile(offline, new[] { entry(0, offlineKeepLeft, offline.Left, offline.Right) }, PickJournal.FileExists) == 0
               && offline.MatchesPlayed == 0, "a loser on an unreachable drive isn't treated as handled");
@@ -767,14 +768,14 @@ static class TournamentTests
         var read = PickJournal.Read(file);
         Check(read.Count == 2 && read[1].Played == 1 && read[1].Left == @"C:\p\3.jpg", "an append after a cut-off line is read back");
         foreach (int p in new[] { 2, 2, 3 }) PickJournal.Append(file, entry(p, true, "L" + p, "R" + p));
-        PickJournal.Prune(file, 2);
+        PickJournal.Prune(file, 7, 2);
         read = PickJournal.Read(file);
         Check(string.Join(",", read.Select(e => e.Played)) == "2,2,3", "pruning keeps the picks not yet saved (got " + string.Join(",", read.Select(e => e.Played)) + ")");
-        PickJournal.Prune(file, 2);
+        PickJournal.Prune(file, 7, 2);
         Check(PickJournal.Read(file).Count == 3, "pruning again changes nothing");
-        PickJournal.Prune(file, 4);
+        PickJournal.Prune(file, 7, 4);
         Check(!File.Exists(file) && PickJournal.Read(file).Count == 0, "pruning every pick deletes the journal");
-        PickJournal.Prune(file, 0); // no file: nothing happens
+        PickJournal.Prune(file, 7, 0); // no file: nothing happens
         Check(PickJournal.Append(file, entry(0, true, "a", "b")) && PickJournal.Delete(file) && !File.Exists(file) && PickJournal.Delete(file),
               "journal delete (twice is fine)");
 
@@ -785,7 +786,9 @@ static class TournamentTests
             s.Start(new[] { @"C:\p\1.jpg", @"C:\p\2.jpg", @"C:\p\3.jpg", @"C:\p\4.jpg" });
             var sw = new StringWriter();
             s.Save(sw);
-            return Tournament.Load(new StringReader(sw.ToString()));
+            var loaded = Tournament.Load(new StringReader(sw.ToString()));
+            loaded.Id = 7;
+            return loaded;
         };
         Func<string[], Func<string, bool>> existing = gone => p => !gone.Contains(p, StringComparer.OrdinalIgnoreCase);
         var pick0 = entry(0, true, @"C:\p\1.jpg", @"C:\p\2.jpg");   // 1 beats 2
@@ -815,6 +818,31 @@ static class TournamentTests
         Check(PickJournal.Reconcile(t, new[] { pick0, entry(0, false, @"C:\p\1.jpg", @"C:\p\2.jpg") }, existing(new[] { @"C:\p\1.jpg" })) == 1
               && t.MatchesPlayed == 1 && t.Contains(@"C:\p\2.jpg") && !t.Contains(@"C:\p\1.jpg"), "an undone pick then made the other way");
 
+        // Another tournament's lines (an abandoned or replaced one with the same first pair) never apply, and the
+        // first save of this one prunes them.
+        t = saved();
+        var other = new PickEntry { Tournament = 8, Played = 0, KeepLeft = true, Left = @"C:\p\1.jpg", Right = @"C:\p\2.jpg" };
+        Check(PickJournal.Reconcile(t, new[] { other }, existing(new[] { @"C:\p\2.jpg" })) == 0 && t.MatchesPlayed == 0,
+              "a line of another tournament isn't applied");
+        PickJournal.Append(file, other);
+        PickJournal.Append(file, entry(0, true, "a", "b"));
+        PickJournal.Prune(file, 7, 0);
+        read = PickJournal.Read(file);
+        Check(read.Count == 1 && read[0].Tournament == 7, "pruning drops another tournament's lines");
+        PickJournal.Delete(file);
+        // The id is saved and read back; a file without one (older versions) gets a fresh one; a new start, too.
+        var withId = new Tournament();
+        withId.Start(new[] { "a", "b", "c" });
+        var idText = new StringWriter();
+        withId.Save(idText);
+        Check(Tournament.Load(new StringReader(idText.ToString())).Id == withId.Id, "the tournament id survives a save and load");
+        string noId = string.Join("\r\n", idText.ToString().Split(new[] { "\r\n" }, StringSplitOptions.None).Where(x => !x.StartsWith("id=")));
+        var oldFile = Tournament.Load(new StringReader(noId));
+        Check(oldFile != null && oldFile.Id > 0 && oldFile.MatchesPlayed == 0, "a save without an id still loads");
+        int before = withId.Id;
+        withId.Start(new[] { "a", "b" });
+        Check(withId.Id != before && withId.Clone().Id == withId.Id, "a new start gets a new id; a clone keeps it");
+
         // Junk never throws.
         bool threw = false;
         try
@@ -838,7 +866,7 @@ static class TournamentTests
             PickJournal.Reconcile(empty, new[] { pick0 }, p => false);
             File.WriteAllBytes(file, new byte[] { 0, 255, 10, 9, 46, 13, 10 });
             PickJournal.Read(file);
-            PickJournal.Prune(file, 0);
+            PickJournal.Prune(file, 7, 0);
         }
         catch (Exception ex) { threw = true; Console.WriteLine("  " + ex.GetType().Name + ": " + ex.Message); }
         Check(!threw, "a junk journal never throws");
