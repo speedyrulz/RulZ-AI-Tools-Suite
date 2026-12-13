@@ -226,7 +226,8 @@ def build() -> None:
             heads: dict = {}
             ds_dir = root()  # this row belongs to the folder it was loaded from, whatever the field says later
             view: dict = {"current": lambda: {}, "editor": None, "stems_shown": None, "stems_box": None}
-            data["current_fns"][row["rel"]] = lambda: view["current"]()
+            mine = lambda: view["current"]()  # noqa: E731 (also this row's identity: a redraw puts a new one in place)
+            data["current_fns"][row["rel"]] = mine
             with ui.expansion().props("dense").classes("rz-song w-full") as exp:
                 with exp.add_slot("header"):
                     with ui.element("div").classes("rz-song-head").style(SONG_GRID_STYLE):
@@ -448,13 +449,18 @@ def build() -> None:
 
             async def fill() -> None:
                 built["done"] = True
+                pending = data["drafts"].pop(row["rel"], None)  # edits kept through a redraw come back
+                if pending:  # taken before the waveform loads: a redraw meanwhile stores them again (render_rows)
+                    view["current"] = lambda: dict(pending)
                 with body:
                     holder = ui.column().classes("w-full")
                     with holder:
                         await audio_player(ds_dir, row["path"])
+                    if data["current_fns"].get(row["rel"]) is not mine:
+                        return  # redrawn while the waveform loaded: the new row has the edits, this one is gone
                     view["stems_box"] = ui.column().classes("w-full gap-1")
                     view["editor"] = ui.column().classes("w-full gap-2")
-                render_editor(data["drafts"].pop(row["rel"], None))  # edits kept through a redraw come back
+                render_editor(pending)
                 await render_stems()
 
             exp.on_value_change(lambda e: fill() if e.value and not built["done"] else None)
