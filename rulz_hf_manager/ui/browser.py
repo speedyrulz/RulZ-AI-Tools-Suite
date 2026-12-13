@@ -691,9 +691,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         await refresh()
 
     def after_change(job: Job | None = None) -> None:
-        # Called inside this tab's context: timers give each reload its own UI context.
-        ui.timer(0.05, refresh, once=True)
-        ui.timer(0.3, load_summary, once=True)
+        # Called inside this tab's context: timers give each reload its own UI context. They are made in the table's
+        # slot, not in the caller's: that can be a preview dialog, which is deleted (with its timers) when it closes.
+        with table:
+            ui.timer(0.05, refresh, once=True)
+            ui.timer(0.3, load_summary, once=True)
 
     once = OnceGuard()  # a double click must open one preview / start one download
 
@@ -1057,20 +1059,20 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 go.disable()
         ok = await await_dialog(dialog)
         if not ok or not staged:
-            shutil.rmtree(tmp, ignore_errors=True)
+            await run.io_bound(shutil.rmtree, tmp, True)  # off the loop: the staged files can be gigabytes
             return
         # The browser gives no folder, so only the content says whether a card.json is a model card's helper file.
         helpers = await run.io_bound(hub.staged_card_helpers, list(staged.values()))
         pairs = [(p, hub.join(dest_folder, n)) for n, p in staged.items() if p not in helpers]
         if not pairs:
-            shutil.rmtree(tmp, ignore_errors=True)
+            await run.io_bound(shutil.rmtree, tmp, True)
             ui.notify('Nothing to upload: only model-card helper files were dropped, and those are never uploaded.',
                       type='warning')
             return
         ok, message, create_pr = await confirm_upload(pairs, 'the browser',
                                                       notes=[card_helpers_note(len(helpers))] if helpers else None)
         if not ok:
-            shutil.rmtree(tmp, ignore_errors=True)
+            await run.io_bound(shutil.rmtree, tmp, True)
             return
 
         def work(job: Job) -> None:
@@ -1096,7 +1098,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
                 async def browse_local() -> None:
                     r = await pick_local('folder', 'Choose the local folder', local.value or None)
-                    if r:
+                    if r and not dialog.is_deleted:  # the sync dialog may have been closed while the picker was open
                         local.value = r[0]
                 ui.button(icon='folder_open', on_click=browse_local).props('flat round')
             remote = ui.input('Bucket folder', value=state['folder']).props('outlined dense prefix="/"') \
@@ -1210,9 +1212,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             run_job(f'Sync {repo_id}', work, icon='sync', success='Sync finished', after=after_change)
         preview_btn.on_click(do_preview)
         run_btn.on_click(do_run)
-        await dialog
-        invalidate()  # also moves the ticket: a check or preview still running drops its result
-        discard_dialog(dialog)
+        try:
+            await dialog
+        finally:  # also when the wait is cancelled (the tab went away): the plan's temp folder goes either way
+            try:
+                invalidate()  # also moves the ticket: a check or preview still running drops its result
+            finally:
+                discard_dialog(dialog)
 
     async def push_folder_dialog() -> None:
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[680px] max-w-[95vw] gap-3'):
@@ -1226,7 +1232,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
                 async def browse_local() -> None:
                     r = await pick_local('folder', 'Choose the folder to push', local.value or None)
-                    if r:
+                    if r and not dialog.is_deleted:  # the push dialog may have been closed while the picker was open
                         local.value = r[0]
                 ui.button(icon='folder_open', on_click=browse_local).props('flat round')
             remote = ui.input('Into repo folder', value=state['folder']).props('outlined dense prefix="/"') \

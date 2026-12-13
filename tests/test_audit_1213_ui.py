@@ -141,6 +141,13 @@ def event(sender, args) -> events.GenericEventArguments:
 
 
 @pytest.fixture(autouse=True)
+def fresh_settings(monkeypatch, tmp_path):
+    """The tests change settings (look_chosen, download_dir, vast_conn, favorites): none of it may reach the next test."""
+    monkeypatch.setattr(config, '_settings', config.Settings())
+    monkeypatch.setattr(config, 'settings_path', lambda: tmp_path / 'settings.json')
+
+
+@pytest.fixture(autouse=True)
 def fresh_warnings():
     nicegui_warnings.reset()  # NiceGUI warns once per text: every test starts with a clean slate
     yield
@@ -774,3 +781,374 @@ def test_u10_a_failed_switch_to_another_namespace_does_not_show_the_old_rows(mon
         assert page.errors == ['Hub is down']
         assert table.rows == []  # me's repos are not shown under someone-else's name
     asyncio.run(main())
+
+
+# ================================================================ review round 2 (R1-R9)
+
+def inside_dialog(slot) -> bool:
+    """Whether ``slot`` belongs to an element inside a ``ui.dialog``: what is created there is deleted with it."""
+    element = slot.parent
+    while element is not None:
+        if isinstance(element, ui.dialog):
+            return True
+        parent_slot = getattr(element, 'parent_slot', None)
+        element = parent_slot.parent if parent_slot else None
+    return False
+
+
+async def press_in_slot(element) -> None:
+    """Run the callback of a button or menu item the way NiceGUI does: in the slot the element sits in (``Page.press``
+    runs it in the page's, which hides what a dialog's own buttons create)."""
+    fn = callback_of(element)
+    with element.parent_slot:
+        r = fn()
+        if inspect.isawaitable(r):
+            await r
+
+
+def item_with_text(page, text: str):
+    return next(m for m in page.find(ui.menu_item)
+                if any(isinstance(d, ui.label) and d.text.startswith(text) for d in m.descendants()))
+
+
+SEND_CONN = vast.Conn(host='1.1.1.1', port=40001, route='direct', instance_id=111, label='A 111 - RTX')
+
+
+def vast_harness(monkeypatch):
+    """The vast.ai page harness of the 1.8.3 tests (faked Remote and timers), with this file's finders."""
+    from test_vast_183 import PageHarness
+
+    class Harness(PageHarness):
+        def dialogs(self) -> list:
+            return self.find(ui.dialog)
+
+        def button(self, text: str):
+            found = self.find(ui.button, lambda e: e.text == text)
+            return found[0] if found else None
+    return Harness(monkeypatch)
+
+
+# ---- R1: the Send dialog's on_started runs outside the dialog
+
+def test_r1_send_calls_on_started_after_the_dialog_is_gone(monkeypatch, no_ui_warnings):
+    page = vast_harness(monkeypatch)
+    monkeypatch.setattr(vast, 'list_source_files', lambda s: [('w.bin', 10, 'w.bin', {})])
+    monkeypatch.setattr(vast, 'hf_token', lambda: '')
+    monkeypatch.setattr(vast, 'start_transfer', lambda plan, path, mode, title, conn, send_token: {'id': 'j1'})
+    seen: list = []
+
+    def started() -> None:  # what send_basket's does: a timer, made in whatever slot this runs in
+        seen.append((inside_dialog(ui.context.slot), dialog.is_deleted))
+
+    async def main():
+        nonlocal dialog
+        vast.save_attached(SEND_CONN)
+        page.client = Client(ui.page('/t-r1-send'))
+
+        async def send():
+            with page.client:
+                await vast_page.send_dialog([vast.Source('model', 'u/m')], on_started=started)
+        task = asyncio.ensure_future(send())
+        await asyncio.sleep(0.05)
+        await page.settle()
+        dialog = page.dialogs()[0]
+        send_btn = page.button('Send')
+        assert send_btn.enabled
+        await press_in_slot(send_btn)
+        await task
+        assert page.follows == ['j1'] and dialog.is_deleted
+        assert seen == [(False, True)], 'on_started ran inside the Send dialog, whose deletion kills what it makes'
+    dialog = None
+    asyncio.run(main())
+
+
+# ---- R2: the reload after a save is not scheduled from inside the preview dialog
+
+def test_r2_the_reload_after_a_save_is_made_outside_the_preview(monkeypatch, no_ui_warnings):
+    page = Browse(monkeypatch, [hub.Entry('notes.txt', False, size=5, raw=object())], files={'notes.txt': b'hello'})
+    made: list = []
+    page_timer = ui.timer
+
+    def timer(interval, cb, once=False, **kw):
+        made.append((interval, inside_dialog(ui.context.slot)))
+        return page_timer(interval, cb, once=once, **kw)
+    monkeypatch.setattr(ui, 'timer', timer)
+
+    async def main():
+        await page.open_browser()
+        with page.client:
+            await page.handler(page.table, 'row_action')(event(page.table, {'action': 'preview',
+                                                                             'row': {'path': 'notes.txt'}}))
+        await page.press(page.button('Edit'))
+        page.find(ui.codemirror)[0].value = 'hello world'
+        made.clear()
+        saving = asyncio.ensure_future(press_in_slot(page.button('Save')))
+        await asyncio.sleep(0.15)
+        commit = next(d for d in page.dialogs() if any(isinstance(c, ui.input) and c.props.get('label') == 'Commit message'
+                                                       for c in d.descendants()))
+        await page.close(commit, True)
+        await saving
+        assert [w[0] for w in page.fs.writes] == ['notes.txt']
+        reload = [inside for interval, inside in made if interval in (0.05, 0.3)]
+        assert reload == [False, False], 'the timers of the reload were made inside the preview dialog'
+        await page.settle()
+    asyncio.run(main())
+
+
+# ---- R3: the vast.ai folder picker does nothing once it is closed
+
+def test_r3_a_closed_vast_folder_picker_lists_nothing(monkeypatch, no_ui_warnings):
+    page = vast_harness(monkeypatch)
+
+    async def main():
+        page.client = Client(ui.page('/t-r3-picker'))
+
+        async def pick():
+            with page.client:
+                return await vast_page.pick_vast_folder('/workspace', conn=SEND_CONN)
+        task = asyncio.ensure_future(pick())
+        await asyncio.sleep(0.05)
+        page.dialogs()[0].submit(None)  # closed before the first listing (the timer) started
+        assert await task is None
+        await page.settle()
+        assert not [c for c in page.calls if c[0] == 'ls']
+    asyncio.run(main())
+
+
+def test_r3_a_folder_made_after_the_picker_was_closed_is_not_opened(monkeypatch, no_ui_warnings):
+    page = vast_harness(monkeypatch)
+
+    async def main():
+        page.client = Client(ui.page('/t-r3-new-folder'))
+
+        async def closes_the_picker(*args, **kw):
+            page.dialogs()[0].submit(None)
+            await asyncio.sleep(0.1)  # the picker is deleted meanwhile
+            return 'made'
+        monkeypatch.setattr(vast_page, 'prompt', closes_the_picker)
+
+        async def pick():
+            with page.client:
+                return await vast_page.pick_vast_folder('/workspace', conn=SEND_CONN)
+        task = asyncio.ensure_future(pick())
+        await asyncio.sleep(0.05)
+        await page.settle()
+        listings = len([c for c in page.calls if c[0] == 'ls'])
+        assert listings == 1
+        await press_in_slot(page.button('New folder'))
+        assert await task is None
+        await page.settle()
+        assert len([c for c in page.calls if c[0] == 'ls']) == listings
+    asyncio.run(main())
+
+
+# ---- R4: closing the Sync dialog by cancelling its task still cleans up
+
+def test_r4_a_sync_dialog_whose_wait_is_cancelled_is_cleaned_up(monkeypatch, no_ui_warnings):
+    page = Browse(monkeypatch, [], files={})
+    page.fs.is_bucket = True
+
+    async def main():
+        await page.open(browser.browse_page, 'bucket', 'u', 'r')
+        task = asyncio.ensure_future(press_in_slot(item_with_text(page, 'Sync a folder')))
+        await asyncio.sleep(0.1)
+        dialog = page.dialogs()[-1]
+        task.cancel()  # the tab went away
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert dialog.is_deleted
+    asyncio.run(main())
+
+
+# ---- R5: a folder picked after the dialog was closed is dropped
+
+@pytest.mark.parametrize('bucket', [True, False])
+def test_r5_a_local_folder_picked_after_the_dialog_was_closed_is_dropped(monkeypatch, no_ui_warnings, bucket):
+    page = Browse(monkeypatch, [], files={})
+    page.fs.is_bucket = bucket
+
+    async def closes_the_dialog(mode, title=None, start=None):
+        page.dialogs()[-1].submit(None)
+        await asyncio.sleep(0.1)  # the dialog is deleted meanwhile
+        return ['/picked']
+    monkeypatch.setattr(browser, 'pick_local', closes_the_dialog)
+
+    async def main():
+        await page.open(browser.browse_page, 'bucket' if bucket else 'model', 'u', 'r')
+        task = asyncio.ensure_future(press_in_slot(item_with_text(page, 'Sync a folder' if bucket
+                                                                  else 'Push a whole folder')))
+        await asyncio.sleep(0.1)
+        dialog = page.dialogs()[-1]
+        local = next(i for i in dialog.descendants() if isinstance(i, ui.input) and i.props.get('label') == 'Local folder')
+        browse = next(b for b in dialog.descendants() if isinstance(b, ui.button) and b.props.get('icon') == 'folder_open')
+        await press_in_slot(browse)
+        await task
+        assert dialog.is_deleted and local.value == ''
+    asyncio.run(main())
+
+
+def test_r5_a_folder_made_in_a_closed_remote_picker_is_not_opened(monkeypatch, no_ui_warnings):
+    from rulz_hf_manager.ui import pickers
+    page = Page(monkeypatch, '/t-r5-remote')
+    spinners: list = []
+    spinner = ui.spinner
+    monkeypatch.setattr(ui, 'spinner', lambda *a, **kw: spinners.append(1) or spinner(*a, **kw))  # one per show()
+
+    async def closes_the_picker(*args, **kw):
+        page.dialogs()[0].submit(None)
+        await asyncio.sleep(0.1)
+        return 'made'
+    monkeypatch.setattr(common, 'prompt', closes_the_picker)
+
+    async def main():
+        page.client = Client(ui.page(page.path))
+
+        async def pick():
+            with page.client:
+                return await pickers.pick_remote_folder(FakeFS([]), '')
+        task = asyncio.ensure_future(pick())
+        await asyncio.sleep(0.1)
+        assert len(spinners) == 1
+        await press_in_slot(page.button('New folder'))
+        assert await task is None
+        assert len(spinners) == 1  # the picker that is gone does not show the new folder
+    asyncio.run(main())
+
+
+def test_r5_a_late_scan_error_of_a_closed_local_picker_is_not_shown(monkeypatch):
+    from rulz_hf_manager.ui import pickers
+    gate = threading.Event()
+    scans: list = []
+    errors: list = []
+
+    def scan(path, folders_only, hidden):
+        scans.append(path)
+        if len(scans) >= 2:
+            gate.wait(5)
+            raise OSError('late error')
+        return []
+    monkeypatch.setattr(pickers, '_scan', scan)
+    monkeypatch.setattr(pickers, 'quick_locations', lambda: [])
+    monkeypatch.setattr(pickers, 'notify_error', lambda e, prefix='': errors.append(str(e)))
+    page = Page(monkeypatch, '/t-r5-late-error')
+
+    async def main():
+        page.client = Client(ui.page(page.path))
+
+        async def open_picker():
+            with page.client:
+                return await pickers.pick_local('folder', 'Pick', Path('.').resolve())
+        task = asyncio.ensure_future(open_picker())
+        await asyncio.sleep(0.2)
+        dialog = page.dialogs()[0]
+        refresh = [b for b in dialog.descendants() if isinstance(b, ui.button) and b.props.get('icon') == 'refresh'][0]
+        slow = asyncio.ensure_future(page.press(refresh))
+        await asyncio.sleep(0.1)
+        dialog.submit(None)
+        assert await task is None and dialog.is_deleted
+        gate.set()
+        await slow
+        assert errors == []
+    asyncio.run(main())
+
+
+# ---- R6: cancelling an upload through the browser removes its staging folder off the event loop
+
+def test_r6_the_staging_folder_of_a_cancelled_upload_is_removed_in_a_worker_thread(monkeypatch):
+    import shutil
+    page = Browse(monkeypatch, [], files={})
+    removed: list = []
+    real_rmtree = shutil.rmtree
+
+    def rmtree(path, *args, **kw):
+        if 'rulz-hf-up-' in str(path):
+            removed.append((str(path), threading.get_ident()))
+        return real_rmtree(path, *args, **kw)
+    monkeypatch.setattr(shutil, 'rmtree', rmtree)
+
+    async def main():
+        await page.open_browser()
+        loop_thread = threading.get_ident()
+        task = asyncio.ensure_future(press_in_slot(item_with_text(page, 'Drag & drop files')))
+        await asyncio.sleep(0.1)
+        page.dialogs()[-1].submit(False)  # Cancel
+        await task
+        assert len(removed) == 1 and not Path(removed[0][0]).exists()
+        assert removed[0][1] != loop_thread, 'the folder was removed on the event loop'
+    asyncio.run(main())
+
+
+# ---- R7 / R8: the My Hub table sends keys, and unticking is not quadratic
+
+def test_r7_the_my_hub_table_selects_by_row_keys(monkeypatch):
+    page = Hub(monkeypatch, repo_rows())
+
+    async def main():
+        await page.open_hub()
+        table = page.table
+        assert isinstance(table, common.KeySelectTable) and table.props['row-key'] == 'key'
+        listener = next(l for l in table._event_listeners.values() if l.type == 'selection')
+        assert 'rows' not in listener.args[0], 'select-all would send every row back (over the 1 MB limit)'
+        await page.send(table, 'selection', {'added': True, 'keys': [r['key'] for r in table.rows]})
+        assert len(table.selected) == 4
+    asyncio.run(main())
+
+
+def test_r8_unticking_select_all_is_linear_and_does_not_build_the_row_map(monkeypatch):
+    class CountingKeys(list):
+        contains = 0
+
+        def __contains__(self, item):
+            CountingKeys.contains += 1
+            return super().__contains__(item)
+
+    row_reads: list = []
+    rows_property = ui.table.rows
+    monkeypatch.setattr(common.KeySelectTable, 'rows',
+                        property(lambda self: (row_reads.append(1), rows_property.fget(self))[1], rows_property.fset))
+
+    async def main():
+        rows = [{'path': f'folder/shard_{i:05d}-of-10000.safetensors'} for i in range(10_000)]
+        with Client(ui.page('/t-r8')):
+            table = common.KeySelectTable(columns=[{'name': 'path', 'label': 'p', 'field': 'path'}], rows=rows,
+                                          row_key='path', selection='multiple')
+        listener = next(l for l in table._event_listeners.values() if l.type == 'selection')
+        keys = [r['path'] for r in rows]
+        table._handle_event({'listener_id': listener.id, 'args': {'added': True, 'keys': keys}})
+        assert len(table.selected) == 10_000
+        row_reads.clear()
+        started = time.perf_counter()
+        table._handle_event({'listener_id': listener.id, 'args': {'added': False, 'keys': CountingKeys(keys)}})
+        elapsed = time.perf_counter() - started
+        assert table.selected == []
+        assert CountingKeys.contains == 0, 'every selected row was searched for in the key list (O(n^2))'
+        assert not row_reads, 'the key -> row map was built for an unselect'
+        assert elapsed < 0.3
+    asyncio.run(main())
+
+
+# ---- R9: a huge paste does not flood the shared worker pool
+
+def test_r9_pasted_lines_are_looked_up_at_most_eight_at_a_time(monkeypatch):
+    state = {'now': 0, 'most': 0}
+
+    async def io_bound(fn, *args, **kw):
+        state['now'] += 1
+        state['most'] = max(state['most'], state['now'])
+        await asyncio.sleep(0.01)
+        try:
+            return fn(*args)
+        finally:
+            state['now'] -= 1
+
+    def source_from_text(line):
+        if line.startswith('bad'):
+            raise ValueError('not found')
+        return f'source:{line}'
+    monkeypatch.setattr(run, 'io_bound', io_bound)
+    monkeypatch.setattr(vast, 'source_from_text', source_from_text)
+    lines = [f'{"bad" if n % 7 == 3 else "ok"}/{n}' for n in range(60)]
+    added, bad = asyncio.run(vast_page.look_up_pasted(lines))
+    assert 2 <= state['most'] <= 8
+    assert added == [f'source:{l}' for l in lines if not l.startswith('bad')]
+    assert bad == [f'{l}: not found' for l in lines if l.startswith('bad')]

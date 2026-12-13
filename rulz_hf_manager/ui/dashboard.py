@@ -5,7 +5,7 @@ from __future__ import annotations
 from nicegui import run, ui
 
 from .. import config, hub, vast
-from .common import SIZE_FORMAT_JS, browse_url, fmt_ago, fmt_date, frame, notify_error, replace_rows
+from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_ago, fmt_date, frame, notify_error, replace_rows
 from .repo_actions import create_dialog, delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
 
@@ -54,8 +54,8 @@ async def dashboard_page() -> None:
             {'name': 'stats', 'label': '', 'field': 'stats', 'align': 'left'},
             {'name': 'actions', 'label': '', 'field': 'id', 'align': 'right'},
         ]
-        table = ui.table(columns=columns, rows=[], row_key='key', selection='multiple',
-                         pagination={'rowsPerPage': 50, 'sortBy': 'updated', 'descending': True}) \
+        table = KeySelectTable(columns=columns, rows=[], row_key='key', selection='multiple',
+                               pagination={'rowsPerPage': 50, 'sortBy': 'updated', 'descending': True}) \
             .props('flat bordered binary-state-sort :rows-per-page-options="[25,50,100,0]" '
                    'no-data-label="Nothing here yet." loading-label="Loading..." no-results-label="No match."') \
             .classes('w-full rulz-table')
