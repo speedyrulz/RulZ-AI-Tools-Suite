@@ -22,6 +22,9 @@ python -m venv .venv
 .venv\Scripts\python.exe image_detection\scripts\download_model.py   # about 9.7 GB; run again to resume
 ```
 
+The download script checks each finished file against the sha256 Hugging Face lists for it; a damaged file is
+renamed to `<name>.bad` and the script asks you to run it again.
+
 and put a [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) CUDA build's files in a `llama.cpp` folder
 here (or have LM Studio installed, or set `LLAMA_SERVER_EXE`).
 
@@ -83,6 +86,12 @@ but never `/gallery/dogs/` or the site's home page. Off, the crawler follows any
 Either way, a link that redirects off the site (or out of the folder) is skipped once the crawler sees where
 it landed, and so is a page **Respect robots.txt** rules out at its new address; they count as *pages skipped*.
 
+**Respect robots.txt** (off by default): skips pages the site's robots.txt asks robots not to visit, and
+(since 1.8.0) pictures too: each picture address is checked against the robots.txt of the site that serves it,
+which may be another site than the page's (an image CDN). A blocked full-size original falls back to the page's
+own copy; a picture with no allowed address is not downloaded and counts as *pictures skipped (robots.txt)*.
+Problems names each site that blocked a picture, once.
+
 **Confidence** is the model's own probability for its yes/no answer, so clear-cut images score ~1.00 and
 borderline ones lower; the slider is most useful for subtle prompts.
 
@@ -102,11 +111,30 @@ Expect roughly 1–2 s per new image; images checked before come from the cache 
 | `llama.cpp/` | the llama-server build the model runs in (optional: LM Studio's is used otherwise) |
 | `.venv/` | the app's Python environment |
 
+## Settings
+
+Most people never need these. They are environment variables, read when the app starts; a value that isn't a
+number falls back to the default. The detection engine's own knobs (model server, image size, cache) are in
+[image_detection/README.md](image_detection/README.md).
+
+| Variable | Default | |
+|---|---|---|
+| `CRAWLER_OUTPUT` | `output` here | where each run's folder is saved |
+| `CRAWLER_FETCH_CONCURRENCY` | `6` | image downloads at once (still at most two per site) |
+| `CRAWLER_FETCH_TIMEOUT_S` | `20` | seconds before one image download gives up |
+| `CRAWLER_MAX_IMAGE_BYTES` | `41943040` (40 MB) | larger images are skipped |
+| `CRAWLER_MAX_INFLIGHT_MB` | `512` | image data held at once between download and the model; downloads wait when it is full |
+| `CLASSIFY_IN_FLIGHT` | `0` (three per model slot) | images being prepared or judged at once |
+| `PAGE_TIMEOUT_S` | `30` | seconds before a page load gives up |
+| `MAX_SCROLL_STEPS` | `30` | scroll steps per page to load lazy images |
+| `CRAWLER_HEADLESS` | `1` | `0` shows the browser window while crawling |
+| `CRAWLER_ALLOWED_HOSTS` | (unset) | host names the app answers to besides this PC's own, comma-separated; `*` = any |
+
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 57 tests, real Chromium + a fake model; no GPU needed
-python -m pytest image_detection    # 55 engine tests, no GPU needed
+python -m pytest crawler_app        # 111 tests, real Chromium + a fake model; no GPU needed
+python -m pytest image_detection    # 120 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
 
