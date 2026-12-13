@@ -144,6 +144,45 @@ describe('workspace store (B4, B5, B6, P3)', () => {
     vi.advanceTimersByTime(50)
     expect(useWorkspace.getState().run?.output.length).toBe(100_000)
   })
+
+  it('review: a late open answer does not bring back a project the computer has left', async () => {
+    const d = deferred<unknown>()
+    invokeMock.mockImplementation((ch: string) => (ch === 'projects:open' ? d.promise : Promise.resolve(null)))
+    const p = useWorkspace.getState().open('C:\\p')
+    handlers.get('project:changed')!(stateOf(projP, 'p-opened'))
+    handlers.get('project:changed')!(stateOf(projQ, 'q-opened'))
+    d.resolve(stateOf(projP, 'p-answer'))
+    expect(await p).toBe(true)
+    expect(useWorkspace.getState().project?.path).toBe('C:\\q')
+    expect(useWorkspace.getState().memory).toBe('q-opened')
+  })
+
+  it('review: a run state answer that already holds a buffered chunk does not get it twice', async () => {
+    vi.useFakeTimers()
+    useWorkspace.setState({ run: { running: true, output: 'a' } as never })
+    const d = deferred<unknown>()
+    invokeMock.mockImplementation((ch: string) => (ch === 'run:start' ? d.promise : Promise.resolve(null)))
+    const p = useWorkspace.getState().startRun()
+    handlers.get('run:event')!({ type: 'output', projectPath: 'C:\\p', chunk: 'b' })
+    d.resolve({ running: true, output: 'ab' })
+    await p
+    vi.advanceTimersByTime(50)
+    expect(useWorkspace.getState().run?.output).toBe('ab')
+  })
+})
+
+describe('review: no PDF scope means no store updates', () => {
+  it('setScope(null) twice publishes once', () => {
+    const store = createPdfStore({ begin: vi.fn(), chunk: vi.fn(), end: vi.fn(), remove: vi.fn() } as never)
+    store.getState().setScope({ computer: 'c', project: 'p' })
+    let updates = 0
+    const off = store.subscribe(() => updates++)
+    store.getState().setScope(null)
+    store.getState().setScope(null)
+    store.getState().setScope(null)
+    off()
+    expect(updates).toBe(1)
+  })
 })
 
 describe('B7: a PDF saved on the computer after its chip was removed is removed there', () => {

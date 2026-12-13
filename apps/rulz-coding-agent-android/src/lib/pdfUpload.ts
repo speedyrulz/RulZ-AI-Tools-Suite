@@ -147,6 +147,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
         const attachment = await deps.end(uploadId)
         if (!alive()) {
           // The computer saved it while the chip was removed or the scope changed: drop that file there too.
+          // (The computer only removes PDFs of its open project, so after a project switch this is refused and the file stays.)
           try {
             void deps.remove(scope.project, attachment.id).catch(() => undefined)
           } catch {
@@ -191,7 +192,7 @@ export function createPdfStore(deps: PdfDeps): PdfStore {
 
       setScope: (scope) => {
         const cur = get().scope
-        if (cur && scope && cur.computer === scope.computer && cur.project === scope.project) return
+        if ((!cur && !scope) || (cur && scope && cur.computer === scope.computer && cur.project === scope.project)) return
         epoch++
         stopped.clear()
         sources.clear()

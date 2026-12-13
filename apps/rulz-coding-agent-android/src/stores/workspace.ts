@@ -123,7 +123,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       ...(same ? {} : { run: null })
     })
     const path = state.project.path
-    void invoke('run:state', path).then((run) => { if (isMine(path)) set({ run }) }, () => undefined)
+    void invoke('run:state', path).then((run) => { if (isMine(path)) setRun(run) }, () => undefined)
+  }
+
+  /** A run state from the computer already holds every output chunk it sent before answering: buffered chunks go on the old state first, so they are not added twice. */
+  const setRun = (run: RunState, extra: Partial<WorkspaceState> = {}): void => {
+    flushChunks()
+    set({ run, ...extra })
   }
 
   const isMine = (projectPath: string): boolean => get().project?.path.toLowerCase() === projectPath.toLowerCase()
@@ -257,9 +263,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const seq = changeSeq
       try {
         const state = await invoke('projects:open', path)
-        // A newer project:changed for this same project arrived while waiting: keep it.
-        if (seq === changeSeq || !isMine(path)) apply(state, isMine(path))
-        useUi.getState().go('workspace')
+        // The computer announces every open with project:changed before it answers: if one (or a later
+        // switch) arrived while waiting, that is newer than this answer, so only the answer of a quiet open applies.
+        if (seq === changeSeq) apply(state, isMine(path))
+        if (isMine(path)) useUi.getState().go('workspace')
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -325,8 +332,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         toast.success('Undone. Your project is back to how it was.')
       }),
 
-    startRun: () => withProject(async (p) => { const run = await invoke('run:start', p); if (isMine(p)) set({ run }) }),
-    stopRun: () => withProject(async (p) => { const run = await invoke('run:stop', p); if (isMine(p)) set({ run }) }),
+    startRun: () => withProject(async (p) => { const run = await invoke('run:start', p); if (isMine(p)) setRun(run) }),
+    stopRun: () => withProject(async (p) => { const run = await invoke('run:stop', p); if (isMine(p)) setRun(run) }),
     askHowToRun: () => withProject((p) => invoke('run:askAgent', p)),
     fixRun: () => withProject((p) => invoke('run:fix', p)),
     share: () => withProject((p) => invoke('run:share', p)),
@@ -347,7 +354,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     setRunCommand: (command) =>
       withProject(async (p) => {
         const run = await invoke('run:setCommand', p, command)
-        if (isMine(p)) set({ run, runCommand: command?.trim() || null })
+        if (isMine(p)) setRun(run, { runCommand: command?.trim() || null })
       }),
 
     selectTask: (selectedTaskId) => set({ selectedTaskId })

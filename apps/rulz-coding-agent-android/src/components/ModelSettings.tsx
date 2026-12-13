@@ -402,11 +402,12 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
   const [notice, setNotice] = useState('')
   const [saving, setSaving] = useState(false)
   const estimate = useEstimate(model, info, draft, mode)
-  // The model and mode shown now: a slow save for another pick must not fill in this one's settings.
-  const shownKey = useRef('')
-  shownKey.current = `${model}|${mode ?? ''}`
+  // Counts each pick of a model or mode (picking A, B, then A again is three): a slow save from an
+  // earlier pick must not fill in what is on screen now.
+  const visit = useRef(0)
 
   useEffect(() => {
+    visit.current++
     setInfo(null)
     setDraft(null)
     setError('')
@@ -445,7 +446,7 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
 
   /** Saves (a loaded model restarts), or with `null` removes the mode's own settings. A reload LLM Suite refuses still saves: it says why. */
   const save = async (config: Partial<LoadSettings> | null): Promise<void> => {
-    const askedKey = `${model}|${mode ?? ''}`
+    const asked = visit.current
     setSaving(true)
     setError('')
     setNotice('')
@@ -453,12 +454,12 @@ function Loading({ model, mode, readOnly }: { model: string; mode?: AgentMode; r
       const next = await invoke('models:setLoadSettings', model, config, mode)
       void useModes.getState().refresh(model, true)
       // Saved on the computer either way; but only show it if this model and mode are still the ones on screen.
-      if (shownKey.current !== askedKey) return
+      if (visit.current !== asked) return
       setInfo(next)
       setDraft(next.config)
       if (next.reloadBlocked) setNotice(`Saved, but the model was not reloaded: ${next.reloadBlocked}`)
     } catch (e) {
-      if (shownKey.current === askedKey) setError(errorMessage(e))
+      if (visit.current === asked) setError(errorMessage(e))
     } finally {
       setSaving(false)
     }
