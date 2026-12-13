@@ -1,0 +1,366 @@
+"""Regression tests for the 2026-12 audit of the core modules (B1-B7, B12, P1, P2)."""
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
+import yaml
+from PIL import Image
+
+from rulz_optimizer import advisor, dataset_scan, export, knowledge, runs, settings
+
+APP = Path(__file__).resolve().parents[1]
+IS_WINDOWS = sys.platform.startswith('win')
+
+
+# ---------------------------------------------------------------- B1: a timeout kills the whole process tree
+
+def _pid_alive(pid: int) -> bool:
+    if IS_WINDOWS:  # os.kill(pid, 0) on Windows sends CTRL_C_EVENT: ask tasklist instead
+        out = subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'], capture_output=True, text=True).stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _kill_pid(pid: int) -> None:
+    if IS_WINDOWS:
+        subprocess.run(['taskkill', '/T', '/F', '/PID', str(pid)], capture_output=True)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+def _fake_cli(tmp_path: Path) -> tuple[Path, Path]:
+    """A fake `claude` on PATH that, like the npm shims, starts a child process (sleeping 30 s) and waits for it."""
+    pidfile = tmp_path / 'child.pid'
+    child = tmp_path / 'child.py'
+    child.write_text('import os, sys, time\n'
+                     f'open(r"{pidfile}", "w").write(str(os.getpid()))\n'
+                     'print("partial", flush=True)\n'
+                     'time.sleep(30)\n', encoding='utf-8')
+    bindir = tmp_path / 'bin'
+    bindir.mkdir()
+    if IS_WINDOWS:
+        (bindir / 'claude.cmd').write_text(f'@echo off\r\n"{sys.executable}" "{child}"\r\n', encoding='ascii')
+    else:
+        shim = bindir / 'claude'
+        shim.write_text(f'#!/bin/sh\n"{sys.executable}" "{child}"\n', encoding='utf-8')
+        shim.chmod(0o755)
+    return bindir, pidfile
+
+
+def test_ask_timeout_kills_the_grandchild_and_returns_in_time(tmp_path, monkeypatch):
+    bindir, pidfile = _fake_cli(tmp_path)
+    monkeypatch.setenv('PATH', str(bindir) + os.pathsep + os.environ['PATH'])
+    started = time.time()
+    try:
+        res = advisor.ask('claude', 'ctx', 'q', timeout=3)
+        elapsed = time.time() - started
+        assert pidfile.exists(), 'the fake CLI never started its child'
+        pid = int(pidfile.read_text())
+        time.sleep(0.5)
+        alive = _pid_alive(pid)
+    finally:
+        if pidfile.exists():
+            _kill_pid(int(pidfile.read_text()))
+    assert not res.ok and 'did not finish' in res.text
+    assert elapsed < 15, f'ask() took {elapsed:.1f} s for a 3 s timeout'
+    assert not alive, 'the CLI\'s child process is still running after the timeout'
+    assert 'partial' in res.text  # what the CLI had printed is still shown
+
+
+def test_run_capture_normal_run_and_start_failure(tmp_path):
+    from rulz_optimizer import _proc
+    done = _proc.run_capture([sys.executable, '-c', 'import sys; print("out"); print("err", file=sys.stderr); sys.exit(3)'],
+                             cwd=tmp_path, timeout=30)
+    assert (done.returncode, done.stdout.strip(), done.stderr.strip(), done.timed_out) == (3, 'out', 'err', False)
+    with pytest.raises(OSError):
+        _proc.run_capture([str(tmp_path / 'no-such-program')], cwd=tmp_path, timeout=5)
+
+
+# ---------------------------------------------------------------- B2 / B6: settings.json is never lost
+
+@pytest.fixture
+def cfg_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv('RULZ_OPT_CONFIG_DIR', str(tmp_path / 'cfg'))
+    monkeypatch.setattr(settings.time, 'sleep', lambda s: None)
+    settings.reset()
+    yield tmp_path / 'cfg'
+    settings.reset()
+
+
+def _block_aside(monkeypatch, copy_too=True):
+    """Renaming settings.json to a .broken-/.unread- name fails (a file locked by another program)."""
+    real = Path.replace
+
+    def replace(self, target):
+        if '.broken-' in str(target) or '.unread-' in str(target):
+            raise PermissionError('locked')
+        return real(self, target)
+
+    monkeypatch.setattr(Path, 'replace', replace)
+    if copy_too:
+        def no_copy(*a, **k):
+            raise PermissionError('locked')
+        monkeypatch.setattr(shutil, 'copy2', no_copy)
+
+
+def test_damaged_file_that_cannot_be_renamed_is_copied_aside(cfg_dir, monkeypatch):
+    cfg_dir.mkdir(parents=True)
+    original = b'{"trainer_dir": "D:/trainer", broken'
+    (cfg_dir / 'settings.json').write_bytes(original)
+    _block_aside(monkeypatch, copy_too=False)
+    assert settings.get().trainer_dir == ''
+    assert settings.save() is True
+    kept = list(cfg_dir.glob('settings.json.broken-*'))
+    assert kept and kept[0].read_bytes() == original
+    assert json.loads((cfg_dir / 'settings.json').read_text(encoding='utf-8'))['port'] == 8775
+
+
+def test_damaged_file_that_cannot_be_set_aside_is_not_overwritten(cfg_dir, monkeypatch):
+    cfg_dir.mkdir(parents=True)
+    original = b'{"trainer_dir": "D:/trainer", broken'
+    path = cfg_dir / 'settings.json'
+    path.write_bytes(original)
+    _block_aside(monkeypatch)
+    settings.get()
+    settings.remember('model', 'krea2')  # called unguarded while pages build: must not raise
+    result = settings.save()
+    assert path.read_bytes() == original, 'the damaged settings.json was overwritten'
+    assert result is False and settings.is_protected()
+    monkeypatch.undo()  # the lock is gone: the next save keeps the old file aside and writes
+    monkeypatch.setenv('RULZ_OPT_CONFIG_DIR', str(cfg_dir))
+    assert settings.save() is True and not settings.is_protected()
+    assert [p.read_bytes() for p in cfg_dir.glob('settings.json.broken-*')] == [original]
+    assert json.loads(path.read_text(encoding='utf-8'))['last'] == {'model': 'krea2'}
+
+
+def test_unreadable_file_that_cannot_be_set_aside_is_not_overwritten(cfg_dir, monkeypatch):
+    cfg_dir.mkdir(parents=True)
+    original = b'{"trainer_dir": "D:/trainer"}'
+    path = cfg_dir / 'settings.json'
+    path.write_bytes(original)
+    real_read = Path.read_text
+
+    def read_text(self, *a, **k):
+        if self.name == 'settings.json':
+            raise PermissionError('locked')
+        return real_read(self, *a, **k)
+
+    monkeypatch.setattr(Path, 'read_text', read_text)
+    _block_aside(monkeypatch)
+    assert settings.get().trainer_dir == ''
+    result = settings.save()
+    assert path.read_bytes() == original, 'the unreadable settings.json was overwritten'
+    assert result is False
+
+
+def test_save_survives_a_leftover_settings_tmp(cfg_dir):
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / 'settings.tmp').mkdir()  # the old fixed temp name: a leftover (or a locked file) broke every save
+    settings.get().trainer_dir = 'T'
+    assert settings.save() is True
+    assert json.loads((cfg_dir / 'settings.json').read_text(encoding='utf-8'))['trainer_dir'] == 'T'
+
+
+def test_failed_save_leaves_no_temp_file(cfg_dir, monkeypatch):
+    settings.get()
+
+    def boom(*a, **k):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(settings.os, 'replace', boom)
+    with pytest.raises(OSError):
+        settings.save()
+    assert not list(cfg_dir.glob('*.tmp'))
+
+
+# ---------------------------------------------------------------- B3 / P1: dataset scan
+
+def test_missing_dataset_folder_gets_a_warning(tmp_path):
+    scan = dataset_scan.scan([tmp_path / 'no_such_folder'])
+    assert any('no_such_folder' in w for w in scan.warnings)
+
+
+def _noise(path: Path, seed: int, size=(640, 600)) -> None:
+    rnd = random.Random(seed)
+    im = Image.new('RGB', size)
+    im.putdata([(rnd.randrange(256),) * 3 for _ in range(size[0] * size[1])])
+    im.save(path)
+
+
+def _reference_scan(folders, caption_ext='.txt'):
+    """The scan of one image at a time, as the code did before the thread pool (images, duplicates, small, warnings)."""
+    images, duplicates, small, warnings, hashes, seen = [], [], [], [], {}, set()
+    for folder in folders:
+        paths = []
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not d.startswith('.') and d != 'excluded_by_look']
+            paths.extend(Path(root) / n for n in files if not n.startswith('.'))
+        for path in sorted(paths):
+            if path in seen:
+                continue
+            seen.add(path)
+            if path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}:
+                continue
+            try:
+                with Image.open(path) as im:
+                    width, height = im.size
+                    pixels = list(im.convert('L').resize((8, 8)).tobytes())
+                    avg = sum(pixels) / len(pixels)
+                    ahash = sum((p >= avg) << i for i, p in enumerate(pixels))
+                cap = path.with_suffix(caption_ext)
+                caption = (cap.read_text(encoding='utf-8', errors='replace').strip() or None) if cap.is_file() else None
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f'{path}: {exc}')
+                continue
+            images.append((path, width, height, caption))
+            if max(pixels) - min(pixels) > 2:
+                for other, value in hashes.values():
+                    if (ahash ^ value).bit_count() <= 4:
+                        duplicates.append((other, path))
+                hashes[len(hashes)] = (path, ahash)
+            if min(width, height) < 512:
+                small.append(path)
+    return images, duplicates, small, warnings
+
+
+def test_threaded_scan_equals_one_image_at_a_time(tmp_path):
+    one, two = tmp_path / 'one', tmp_path / 'two'
+    (one / 'sub').mkdir(parents=True)
+    two.mkdir()
+    for i in range(9):
+        _noise(one / f'img{i}.png', seed=i)
+    _noise(one / 'sub' / 'copy_of_3.png', seed=3)  # a duplicate pair across folders (one/img3.png)
+    _noise(two / 'zz_small.png', seed=50, size=(100, 80))
+    (one / 'broken.png').write_bytes(b'this is not a png')
+    (one / 'img1.txt').write_text('ohwx woman, portrait', encoding='utf-8')
+    (one / 'clip.mp4').write_bytes(b'x')
+    (one / '.hidden.png').write_bytes(b'x')
+    folders = [one, two, one]  # the repeated folder must not be read twice
+
+    scan = dataset_scan.scan(folders)
+    images, duplicates, small, warnings = _reference_scan(folders)
+    assert [(i.path, i.width, i.height, i.caption) for i in scan.images] == images
+    assert scan.duplicates == duplicates and duplicates  # the pair is really there
+    assert scan.small == small and len(small) == 1
+    assert scan.warnings[:len(warnings)] == warnings and any('broken.png' in w for w in warnings)
+    assert scan.videos == [one / 'clip.mp4']
+
+
+# ---------------------------------------------------------------- B4 / B5: runs
+
+def _write_run(path: Path, rows, status=None, probe_files=()):
+    path.mkdir(parents=True)
+    (path / 'config.yaml').write_text(yaml.safe_dump({'job_name': 'job', 'model_arch': 'krea2'}), encoding='utf-8')
+    (path / 'status.json').write_text(json.dumps(status or {}), encoding='utf-8')
+    (path / 'likeness.jsonl').write_text('\n'.join(json.dumps(r) for r in rows) + '\n', encoding='utf-8')
+    (path / 'probes').mkdir()
+    for name in probe_files:
+        (path / 'probes' / name).write_bytes(b'x')
+    return runs.load_run(path)
+
+
+def _race_row(name, step, face, comb=None):
+    """The shape of a likeness.jsonl row in a race (RulzTrainer tests/test_history.py, test_a_race_keeps_each_
+    configuration_s_probes_apart): scores in *_norm_ema / combined_ema, the racer named by its image prefix."""
+    prefix = f'{name}_' if name else ''
+    return {'step': step, 'face_norm_ema': face, 'body_norm_ema': face - 10, 'combined_ema': comb if comb is not None else face - 5,
+            'images': [f'out/probes/{prefix}step{step:06d}_face_0.png']}
+
+
+def test_best_points_name_the_winning_racer_not_the_best_scoring_row(tmp_path):
+    rows = [_race_row('a', 50, 30), _race_row('b', 50, 70), _race_row('a', 100, 40), _race_row('b', 100, 90)]
+    status = {'race': {'names': ['a', 'b'], 'winner': 'a', 'last': 'a', 'best_step': {'a': 100}}}
+    run = _write_run(tmp_path / 'race', rows, status)
+    best = runs.best_points(run)
+    assert {k: (p.racer, p.step) for k, p in best.items()} == {k: ('a', 100) for k in ('face', 'body', 'combined')}
+    assert [(p.racer, p.step) for p in runs.main_probes(run)] == [('a', 50), ('a', 100)]
+    assert runs.recorded_best_point(run).racer == 'a'  # unchanged behaviour
+
+
+def test_main_probes_include_the_winner_after_the_race(tmp_path):
+    rows = [_race_row('a', 50, 30), _race_row('b', 50, 70), _race_row('', 150, 50), _race_row('', 200, 55)]
+    status = {'race': {'names': ['a', 'b'], 'winner': 'a', 'last': 'a'}}
+    run = _write_run(tmp_path / 'race', rows, status)
+    assert [(p.racer, p.step) for p in runs.main_probes(run)] == [('a', 50), ('', 150), ('', 200)]
+
+
+def test_main_probes_prefer_normalised_rows(tmp_path):
+    rows = [{'step': 10, 'face_ema': 99.0, 'combined_ema': 99.0}, {'step': 20, 'face_norm_ema': 40.0, 'combined_norm_ema': 40.0}]
+    run = _write_run(tmp_path / 'mixed', rows)
+    assert [p.step for p in runs.main_probes(run)] == [20]
+    assert runs.best_points(run)['face'].step == 20
+
+
+def test_run_without_racers_is_unchanged(tmp_path):
+    rows = [_race_row('', 50, 30), _race_row('', 100, 60), _race_row('', 150, 45)]
+    run = _write_run(tmp_path / 'plain', rows, probe_files=['step000100_face_0.png', 'step000100_body_0.png'])
+    assert runs.main_probes(run) == run.probes
+    best = runs.best_points(run)
+    assert all(p.step == 100 for p in best.values())
+    assert sorted(run.probe_images) == [100] and runs.probe_images_of(run, '') == run.probe_images
+
+
+def test_probe_images_are_kept_apart_per_racer(tmp_path):
+    files = ['a_step000050_face_0.png', 'b_step000050_face_0.png', 'b_step000050_face_1.png', 'step000150_face_0.png']
+    run = _write_run(tmp_path / 'race', [_race_row('a', 50, 30)], probe_files=files)
+    assert {s: sorted(p.name for p in v) for s, v in run.probe_images.items()} == {
+        50: ['a_step000050_face_0.png', 'b_step000050_face_0.png', 'b_step000050_face_1.png'], 150: ['step000150_face_0.png']}
+    assert [p.name for p in runs.probe_images_of(run, 'a')[50]] == ['a_step000050_face_0.png']
+    assert len(runs.probe_images_of(run, 'b')[50]) == 2 and list(runs.probe_images_of(run, '')) == [150]
+    assert runs.probe_images_of(run, 'nobody') == {}
+
+
+def test_damaged_images_field_does_not_break_load_run(tmp_path):
+    rows = [{'step': 10, 'face_norm_ema': 30.0, 'images': [None]},
+            {'step': 20, 'face_norm_ema': 40.0, 'images': 'a_step000020_face_0.png'},
+            {'step': 30, 'face_norm_ema': 50.0, 'images': [3, None, 'x_step000030_face_0.png']},
+            {'step': 40, 'face_norm_ema': 60.0, 'images': {'a': 1}}]
+    run = _write_run(tmp_path / 'damaged', rows)
+    assert [p.step for p in run.probes] == [10, 20, 30, 40]
+    assert run.probes[2].racer == 'x'
+
+
+# ---------------------------------------------------------------- B12: export never replaces silently when asked
+
+def test_write_without_overwrite_keeps_an_existing_file(tmp_path):
+    target = tmp_path / 'job.yaml'
+    target.write_text('hand: made\n', encoding='utf-8')
+    with pytest.raises(FileExistsError, match='job.yaml'):
+        export.write({'job_name': 'job'}, target, 'header', overwrite=False)
+    assert target.read_text(encoding='utf-8') == 'hand: made\n'
+    assert not list(tmp_path.glob('*.tmp'))
+    export.write({'job_name': 'job'}, target, 'header')  # the default still replaces
+    assert 'job_name: job' in target.read_text(encoding='utf-8')
+    new = export.write({'job_name': 'x'}, tmp_path / 'new.yaml', 'h', overwrite=False)
+    assert new.is_file()
+
+
+# ---------------------------------------------------------------- P2: the faster YAML loader reads the same data
+
+def test_fast_yaml_loader_reads_the_real_knowledge_identically(monkeypatch):
+    assert knowledge._YAML_LOADER is getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    fast = repr(knowledge.load())
+    monkeypatch.setattr(knowledge, '_YAML_LOADER', yaml.SafeLoader)
+    assert fast == repr(knowledge.load())
+
+
+# ---------------------------------------------------------------- B7: shell scripts keep LF
+
+def test_shell_scripts_are_checked_out_with_lf():
+    text = (APP / '.gitattributes').read_text(encoding='utf-8')
+    assert '*.sh text eol=lf' in text.splitlines()

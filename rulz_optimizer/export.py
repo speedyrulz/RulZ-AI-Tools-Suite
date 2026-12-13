@@ -25,8 +25,13 @@ def to_yaml(cfg: dict, header: str) -> str:
     return comments + yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
 
 
-def write(cfg: dict, path: Path, header: str) -> Path:
+def write(cfg: dict, path: Path, header: str, overwrite: bool = True) -> Path:
+    """Write the config atomically. With overwrite=False an existing file is never replaced: FileExistsError (the
+    default job name repeats, and the default folder is the trainer's own configs folder, where a hand-made
+    <job>.yaml may already be)."""
     path = Path(path)
+    if not overwrite and path.exists():
+        raise FileExistsError(f'{path} already exists; it was not replaced.')
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = None
     try:

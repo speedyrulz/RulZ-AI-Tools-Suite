@@ -1,5 +1,5 @@
 """Read incomplete or damaged trainer run folders without interrupting the UI."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import json
 import math
@@ -50,6 +50,9 @@ class Run:
     errors: list[str]
     finished: bool
     race: dict | None
+    # The probe images of each racer: {(racer, step): images}; racer '' is a name without a prefix (no race, or the
+    # winner training on after it). probe_images above mixes the racers' images of the same step.
+    probe_images_by_racer: dict[tuple[str, int], list[Path]] = field(default_factory=dict)
 
 
 # A CUDA or system out-of-memory line in train.log (a traceback line carries no WARNING or ERROR word).
@@ -101,7 +104,10 @@ def _point(row):
     scale = 'norm' if any(_number(row.get(k)) is not None for k in ('combined_norm_ema', 'combined_norm')) else 'raw' if score('combined') is not None else 'missing'
     racer = str(row.get('racer') or '')
     if not racer:
-        for image in row.get('images') or []:
+        images = row.get('images')
+        for image in images if isinstance(images, list) else []:  # a damaged row may hold null or a string here
+            if not isinstance(image, str):
+                continue
             match = re.match(r'(.+)_step\d{6}_(?:face|body|check-)', Path(image).name)
             if match:
                 racer = match.group(1)
@@ -151,6 +157,7 @@ def load_run(path: Path) -> Run:
     probes = [p for r in rows if (p := _point(r)) is not None]
     job = str(cfg.get('job_name') or path.name)
     checkpoints, images, samples, lr, loss, errors = [], {}, [], [], [], []
+    images_by_racer: dict[tuple[str, int], list[Path]] = {}
     try:
         for p in path.glob('*.safetensors'):
             stem = p.stem
@@ -165,11 +172,12 @@ def load_run(path: Path) -> Run:
                 checkpoints.append(Checkpoint(p, None, stem[len(job) + 1:]))
             elif stem.startswith(job + '_') and stem.endswith(('_best', '_final', '_dropped')):
                 checkpoints.append(Checkpoint(p, None, 'racer'))
-        pattern = re.compile(r'^(?:.+_)?step(\d{6})_(?:face|body|check-[^_]+)_\d+\.(?:png|jpg|jpeg|webp)$', re.I)
+        pattern = re.compile(r'^(?:(.+)_)?step(\d{6})_(?:face|body|check-[^_]+)_\d+\.(?:png|jpg|jpeg|webp)$', re.I)
         for p in (path / 'probes').glob('*'):
             match = pattern.match(p.name)
             if match:
-                images.setdefault(int(match.group(1)), []).append(p)
+                images.setdefault(int(match.group(2)), []).append(p)
+                images_by_racer.setdefault((match.group(1) or '', int(match.group(2))), []).append(p)
         samples = sorted(p for p in (path / 'samples').glob('*') if p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp'))
     except OSError:
         pass
@@ -196,16 +204,13 @@ def load_run(path: Path) -> Run:
         pass
     race = status.get('race') if isinstance(status.get('race'), dict) else _read(path / 'race.json', json.loads, {})
     return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, images, samples, lr, loss,
-               errors, bool(status.get('done')), race or None)
+               errors, bool(status.get('done')), race or None, images_by_racer)
 
 
-def best_points(run: Run) -> dict[str, ProbePoint | None]:
-    return {key: max((p for p in run.probes if getattr(p, key) is not None),
-                     key=lambda p: getattr(p, key), default=None) for key in ('face', 'body', 'combined')}
-
-
-def recorded_best_point(run: Run) -> ProbePoint | None:
-    """Resolve the trainer's recorded best checkpoint, falling back to observed scores."""
+def _owner_probes(run: Run) -> tuple[str | None, list[ProbePoint]]:
+    """(the racer that owns the run's result, its probes). Outside a race: (None, all probes). In a race the winner
+    the trainer recorded, else the racer of the last probe; the winner's probes after the race (the one that trained
+    on, racer '') count too when it is the race's 'last'."""
     race = run.race or {}
     winner = race.get('winner')
     if not winner and any(p.racer for p in run.probes):
@@ -213,7 +218,34 @@ def recorded_best_point(run: Run) -> ProbePoint | None:
     if not any(p.racer for p in run.probes):
         winner = None
     owners = {winner, ''} if winner and race.get('last') == winner else {winner} if winner else {''}
-    candidates = [p for p in run.probes if p.racer in owners]
+    return winner, [p for p in run.probes if p.racer in owners]
+
+
+def main_probes(run: Run) -> list[ProbePoint]:
+    """The probes of the racer(s) that own the run's result, in file order. Racers of a race share step numbers and
+    one likeness.jsonl, so a best over run.probes could name another racer's step. When any of them carry normalised
+    scores only those are returned (raw and normalised scores are not comparable)."""
+    candidates = _owner_probes(run)[1]
+    norm = [p for p in candidates if p.scale == 'norm']
+    return norm or candidates
+
+
+def probe_images_of(run: Run, racer: str = '') -> dict[int, list[Path]]:
+    """The probe images of one racer grouped by step (racer '': names without a prefix, as in a run with no race).
+    Use it with ProbePoint.racer: probe_images_of(run, point.racer)."""
+    return {step: images for (name, step), images in sorted(run.probe_images_by_racer.items()) if name == racer}
+
+
+def best_points(run: Run) -> dict[str, ProbePoint | None]:
+    probes = main_probes(run)
+    return {key: max((p for p in probes if getattr(p, key) is not None),
+                     key=lambda p: getattr(p, key), default=None) for key in ('face', 'body', 'combined')}
+
+
+def recorded_best_point(run: Run) -> ProbePoint | None:
+    """Resolve the trainer's recorded best checkpoint, falling back to observed scores."""
+    race = run.race or {}
+    winner, candidates = _owner_probes(run)
     race_steps = race.get('best_step') if isinstance(race.get('best_step'), dict) else {}
     likeness = run.status.get('likeness') if isinstance(run.status.get('likeness'), dict) else {}
     step = race_steps.get(winner) if winner else None
