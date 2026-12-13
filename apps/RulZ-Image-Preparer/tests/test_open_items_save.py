@@ -38,6 +38,11 @@ except ImportError:  # Pillow comes with the Auto crop extras only
     Image = None
 
 HAVE_TORCH = importlib.util.find_spec("torch") is not None
+try:  # not in the app's requirements (nor on CI)
+    import tifffile  # noqa: F401
+    HAVE_TIFFFILE = True
+except ImportError:
+    HAVE_TIFFFILE = False
 ZERO = {"color": 0, "jpeg": 0, "detail": 0}
 COLOR = {"color": 40, "jpeg": 0, "detail": 0}  # forces a re-save of a color picture
 
@@ -364,7 +369,7 @@ class TiffProfileTests(_Dir):
                 with Image.open(dst) as im:
                     self.assertEqual(im.info.get("icc_profile"), icc, name)
 
-    @unittest.skipIf(Image is None, "needs Pillow to write a TIFF with a profile")
+    @unittest.skipIf(Image is None or not HAVE_TIFFFILE, "needs Pillow and tifffile to write TIFF sources")
     def test_profiles_of_tiff_sources_are_read_in_both_byte_orders(self):
         import tifffile
 
@@ -382,6 +387,7 @@ class TiffProfileTests(_Dir):
         tifffile.imwrite(src, img[:, :, ::-1], bigtiff=True, photometric="rgb", extratags=[(34675, 7, len(icc), icc, True)])
         self.assertIsNone(imageio.icc_profile(src))  # BigTIFF: not read
 
+    @unittest.skipUnless(HAVE_TIFFFILE, "needs tifffile to write BigTIFF and multi-page files")
     def test_bigtiff_and_several_pages_get_no_profile(self):
         import tifffile
 

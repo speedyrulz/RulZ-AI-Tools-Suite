@@ -31,8 +31,9 @@ JPEG artifact removal has two modes (switch next to its slider):
   still runs, on the CPU, but takes minutes per picture: the editor and Save all then say so.
 
 On a large photo the editor first shows a quick screen-sized **Draft** of Color noise removal and
-shadow changes, then the full-size result. JPEG artifact removal and Detail recovery only show in the
-full-size result (the note under the picture says so while the draft is up).
+shadow changes, then the full-size result. JPEG artifact removal and Detail recovery can't be shown
+on a shrunken picture, so once a full-size result with either of them is on screen, the editor keeps it
+until the next full-size result instead of showing a draft without them.
 
 ## Shadow areas
 
