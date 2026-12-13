@@ -159,6 +159,22 @@ describe('R2 catalog refetches once a server is online', () => {
       off()
     }
   })
+
+  it('a late empty answer of the first load does not wipe LoRAs a refresh filled meanwhile', async () => {
+    const studio = h.fake as unknown as { models: { loras: () => Promise<unknown> } }
+    const orig = studio.models.loras
+    let release: (v: unknown) => void = () => undefined
+    studio.models.loras = () => new Promise((r) => (release = r)) // the first load's answer comes late
+    useCatalog.setState(useCatalog.getInitialState(), true)
+    const first = useCatalog.getState().load()
+    studio.models.loras = orig
+    await useCatalog.getState().refreshLoras() // a server came online meanwhile
+    const filled = useCatalog.getState().loras.length
+    expect(filled).toBeGreaterThan(0)
+    release([]) // the first load still answers what main said while no server was up
+    await first
+    expect(useCatalog.getState().loras.length).toBe(filled)
+  })
 })
 
 describe('R3 gallery loading flag never sticks', () => {

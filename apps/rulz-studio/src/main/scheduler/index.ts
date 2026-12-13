@@ -766,6 +766,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           } catch (e) {
             // the output still sits on the server (timeout, reset, 5xx): stay collecting and try again, a few times
             if (TERMINAL.has(job.state) || stopped) return
+            // pictures of this job filed before the failure are announced now: a retry finds them filed and skips them
+            if (added.length > 0) deps.onLibraryAdded(added)
             const n = (fetchFails.get(job.id) ?? 0) + 1
             if (n >= FETCH_TRIES) {
               fetchFails.delete(job.id)
@@ -778,6 +780,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
             touch()
             return
           }
+          fetchFails.delete(job.id) // the tries count per picture: a fetch that worked starts the next one afresh
         }
         if (!bytes) {
           finish(job, 'failed', `The server no longer has ${pics[i].file.filename}`)

@@ -27,7 +27,8 @@ export const useCatalog = create<CatalogState>()((set, get) => ({
   loaded: false,
   load: async () => {
     const [recipes, loras] = await Promise.all([guard(() => api().recipes.list()), guard(() => api().models.loras())])
-    set((s) => ({ recipes: recipes ?? s.recipes, loras: loras ?? s.loras, loaded: true }))
+    // An empty answer (no server up yet) never replaces a list that a server coming online filled meanwhile.
+    set((s) => ({ recipes: recipes ?? s.recipes, loras: loras?.length ? loras : s.loras, loaded: true }))
   },
   ensureFolder: async (folder) => {
     // An empty list means no server answered yet: it is not cached, the next call asks again.

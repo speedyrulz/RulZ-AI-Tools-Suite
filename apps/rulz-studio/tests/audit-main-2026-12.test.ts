@@ -257,6 +257,39 @@ describe('B4: a picture fetch that throws is tried again', () => {
     expect(h.job(id).error).toMatch(/connection reset/)
   })
 
+  it('counts the tries per picture, and announces pictures filed before a retry', async () => {
+    const h = harness({ servers: [{ name: 'only' }] })
+    await h.scheduler.start()
+    const id = h.submit({ count: 1 }).jobIds[0]
+    await waitState(h, id, 'queued')
+    h.fakes[0].outputs = 2
+    const real = h.fakes[0].fetchFile.bind(h.fakes[0])
+    // each of the two pictures fails three times first: six failures in all, more than the five tries of one picture
+    const left = new Map<string, number>()
+    h.fakes[0].fetchFile = async (f) => {
+      const n = left.get(f.filename) ?? 3
+      if (n > 0) {
+        left.set(f.filename, n - 1)
+        throw new Error('connection reset')
+      }
+      return real(f)
+    }
+    h.fakes[0].startNext()
+    h.fakes[0].finishRunning()
+    await waitFor(() => !!h.job(id).waitReason || h.job(id).state === 'failed', 4000, 'a reason or a failure')
+    for (let i = 0; i < 12 && h.job(id).state === 'collecting'; i++) {
+      await h.scheduler.refresh()
+      // once the first picture is filed and the second is still being tried, the first is already announced
+      if (h.job(id).state === 'collecting' && h.library.get(`${id}-1`)) {
+        expect(h.added.flat().map((it) => it.id)).toContain(`${id}-1`)
+      }
+    }
+    await waitState(h, id, 'done')
+    const ids = h.added.flat().map((it) => it.id)
+    expect(ids.filter((x) => x === `${id}-1`)).toHaveLength(1)
+    expect(ids.filter((x) => x === `${id}-2`)).toHaveLength(1)
+  })
+
   it('still fails at once when the server no longer has the file (404)', async () => {
     const h = harness({ servers: [{ name: 'only' }] })
     await h.scheduler.start()
