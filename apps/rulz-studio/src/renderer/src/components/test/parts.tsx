@@ -6,6 +6,24 @@ import { splitFile } from '../../lib/format'
 import { addNumbers, parseNumberList } from '../../lib/test-spec'
 import { Badge, Button, Checkbox, Input } from '../ui'
 
+/** What typing numbers into a chip box does: the new list, or a short message that says why nothing was added. */
+export function numberAddResult(
+  text: string,
+  values: number[],
+  opts: { min?: number; max?: number; integer?: boolean } = {}
+): { values: number[] } | { message: string } {
+  const range =
+    opts.min !== undefined && opts.max !== undefined ? ` from ${opts.min} to ${opts.max}` : opts.min !== undefined ? ` of ${opts.min} or more` : opts.max !== undefined ? ` up to ${opts.max}` : ''
+  const message = `A ${opts.integer ? 'whole number' : 'number'}${range}`
+  const raw = text.split(/[\s,;]+/).filter(Boolean).map(Number).filter((n) => Number.isFinite(n))
+  // out of range is refused, not quietly moved to the limit
+  if (raw.length === 0 || raw.some((n) => (opts.min !== undefined && n < opts.min) || (opts.max !== undefined && n > opts.max))) return { message }
+  const nums = parseNumberList(text, opts)
+  const next = addNumbers(values, nums)
+  if (next.length === values.length) return { message: 'Already in the list' }
+  return { values: next }
+}
+
 /** Numbers as chips you can remove, with a box to add more (commas or spaces separate several). */
 export function NumberChips({
   values,
@@ -25,9 +43,15 @@ export function NumberChips({
   children?: ReactNode
 }) {
   const [text, setText] = useState('')
+  const [message, setMessage] = useState<string | null>(null)
   const add = (): void => {
-    const nums = parseNumberList(text, { min, max, integer })
-    if (nums.length > 0) onChange(addNumbers(values, nums))
+    const r = numberAddResult(text, values, { min, max, integer })
+    if ('message' in r) {
+      setMessage(r.message)
+      return
+    }
+    onChange(r.values)
+    setMessage(null)
     setText('')
   }
   return (
@@ -51,7 +75,10 @@ export function NumberChips({
           placeholder="Type a number, then Enter"
           className="w-56"
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value)
+            setMessage(null)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
@@ -64,6 +91,7 @@ export function NumberChips({
         </Button>
         {children}
       </div>
+      {message && <p className="text-xs text-danger-text">{message}</p>}
     </div>
   )
 }

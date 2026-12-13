@@ -73,7 +73,7 @@ export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serv
   return (
     <li className="flex items-center gap-3 rounded-lg border border-border bg-panel-2 p-2">
       <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-md bg-media">
-        {thumb ? <img src={thumb} alt="" className="size-full object-contain" /> : video && <Film size={20} className="text-faint" />}
+        {thumb ? <img src={thumb} alt="" loading="lazy" decoding="async" className="size-full object-contain" /> : video && <Film size={20} className="text-faint" />}
       </div>
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">

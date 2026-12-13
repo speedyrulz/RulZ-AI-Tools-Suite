@@ -532,7 +532,10 @@ export class ProjectSession {
   }
 
   canUndo(): TaskRecord | undefined {
-    return [...this.data.tasks].reverse().find((t) => !t.undone && t.snapshot && t.outcome !== 'running')
+    // The newest task that can still be undone; if it has no restore point there is nothing for this button
+    // (going back past it would also wipe its work). History can still go back to an older task.
+    const last = [...this.data.tasks].reverse().find((t) => !t.undone && t.outcome !== 'running')
+    return last?.snapshot ? last : undefined
   }
 
   /** "Undo last task" with no id; History's "Go back to before this" with one (that task and every later one are undone). */

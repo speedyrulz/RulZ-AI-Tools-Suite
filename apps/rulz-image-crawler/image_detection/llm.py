@@ -188,7 +188,7 @@ class LlamaClient:
     def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None, url: str | None = None):
         self.s = settings
         self.url = (url or settings.llama_url).rstrip("/")
-        self._client = client or httpx.AsyncClient(timeout=settings.request_timeout_s)
+        self._client = client or httpx.AsyncClient(timeout=settings.request_timeout_s, trust_env=False)
         self._owns_client = client is None
         self.stats = Stats()
         self._model_id: str | None = settings.model_id
@@ -283,8 +283,10 @@ class LlamaClient:
         if finish == "length":
             return "truncated"
         try:
-            parse_classify_output(content, tag_ids)
+            _, missing = parse_classify_output(content, tag_ids)
         except OutputParseError:
+            return "parse"
+        if tag_ids and len(missing) == len(tag_ids):  # every tag missing, e.g. {"results":{}}: no answer at all
             return "parse"
         return None
 

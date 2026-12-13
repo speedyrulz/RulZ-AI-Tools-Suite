@@ -6,7 +6,8 @@ import subprocess
 from datetime import datetime
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
+                           QShortcut)
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
 
 from .. import config
@@ -27,6 +28,14 @@ def button(text: str = "", icon: str | None = None, *, primary=False, flat=False
     if tooltip:
         b.setToolTip(tooltip)
     return b
+
+
+def menu_action(menu, icon_name: str, text: str, slot=None, token: str = "text", size: int = 20):
+    """A menu entry whose icon follows the theme: a plain theme.icon() keeps its colour after a Dark/Light switch."""
+    a = menu.addAction(theme.icon(icon_name, theme.C[token], size), text, slot) if slot is not None \
+        else menu.addAction(theme.icon(icon_name, theme.C[token], size), text)
+    a.setProperty("_rulzThemeIcon", f"{icon_name}|{token}|{size}")  # theme.retheme_widgets() reads this
+    return a
 
 
 def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
@@ -54,6 +63,10 @@ class SelectionBar(QFrame):
         self.close_btn.setToolTip("Clear selection (Esc)")
         self.close_btn.setCursor(Qt.PointingHandCursor)
         self.close_btn.clicked.connect(self.cleared.emit)
+        # Esc works wherever the focus is while the bar is shown (after a click on one of its buttons the
+        # focus is on that button, not the grid). A shortcut of a hidden widget never fires.
+        self._esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self._esc.activated.connect(self.cleared.emit)
         self.text = QLabel()
         lay.addWidget(self.close_btn)
         lay.addWidget(self.text)
@@ -142,7 +155,7 @@ def photo_tile(ph: Photo) -> Tile:
     return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph)
 
 
-def month_sections(photos: list[Photo]) -> list[Section]:
+def month_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
     sections: list[Section] = []
     current = None
     labels: dict[tuple[int, int], str] = {}  # strftime is slow; format each month once
@@ -160,7 +173,7 @@ def month_sections(photos: list[Photo]) -> list[Section]:
         if key != current:
             sections.append(Section(key))
             current = key
-        sections[-1].tiles.append(photo_tile(ph))
+        sections[-1].tiles.append(make_tile(ph))
     for s in sections:
         s.subtitle = f"{len(s.tiles):,} photo{'s' if len(s.tiles) != 1 else ''}"
     return sections

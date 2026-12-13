@@ -137,8 +137,12 @@ function createWindow(theme: 'dark' | 'light'): void {
       e.preventDefault()
     }
   })
-  if (isDev) void win.loadURL(process.env.ELECTRON_RENDERER_URL!)
-  else void win.loadFile(join(__dirname, '../renderer/index.html'))
+  // the page reads ?theme= for its first paint (index.html starts dark), so a light theme does not flash dark
+  if (isDev) {
+    const u = new URL(process.env.ELECTRON_RENDERER_URL!)
+    u.searchParams.set('theme', theme)
+    void win.loadURL(u.toString())
+  } else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
 }
 
 // ---- studio-media:// -----------------------------------------------------------------------------------------------------

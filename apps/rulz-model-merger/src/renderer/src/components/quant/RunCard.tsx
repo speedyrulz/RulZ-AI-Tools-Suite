@@ -1,4 +1,4 @@
-import { Copy, ShieldCheck, Square } from 'lucide-react'
+import { Copy, ShieldCheck } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { QuantJob } from '@shared/quant'
@@ -17,7 +17,7 @@ import {
 import { TerminalBuffer } from '../../lib/terminal'
 import { useQuant } from '../../stores/quant'
 import { useVerify } from '../../stores/quantVerify'
-import { Button, Card, IconButton, StatusChip } from '../ui'
+import { Button, CancelButton, Card, IconButton, StatusChip } from '../ui'
 
 export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now())
@@ -104,7 +104,7 @@ function Result({ job }: { job: QuantJob }) {
   )
 }
 
-function JobHead({ job, now, cancel }: { job: QuantJob; now: number; cancel?: (id: string) => void }) {
+function JobHead({ job, now, cancel }: { job: QuantJob; now: number; cancel?: (id: string) => Promise<boolean> }) {
   const st = QUANT_JOB_STATUS[job.status]
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -114,10 +114,7 @@ function JobHead({ job, now, cancel }: { job: QuantJob; now: number; cancel?: (i
         <span className="text-xs text-faint tabular-nums">{formatElapsed(jobElapsed(job, now))}</span>
       </div>
       {cancel && job.status === 'running' && (
-        <Button size="sm" variant="danger" onClick={() => cancel(job.id)}>
-          <Square size={12} />
-          Cancel
-        </Button>
+        <CancelButton onCancel={() => cancel(job.id)} />
       )}
     </div>
   )
@@ -132,7 +129,7 @@ function Current({ job, now }: { job: QuantJob; now: number }) {
   return (
     <div>
       <div className="rounded-lg border border-border bg-panel-2 p-4">
-        <JobHead job={job} now={now} cancel={(id) => void cancel(id)} />
+        <JobHead job={job} now={now} cancel={cancel} />
         <p className="mt-1 truncate text-xs text-muted" title={summary}>
           {summary}
         </p>

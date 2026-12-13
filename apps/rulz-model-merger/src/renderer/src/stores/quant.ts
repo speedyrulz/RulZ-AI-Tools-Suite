@@ -2,8 +2,9 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { QuantJob, QuantLpipsStatus, QuantProbe, QuantSourceInfo, QuickQuantFormat, QuickQuantRecipe } from '@shared/quant'
 import { call, errText, invoke } from '../lib/api'
+import { fileSavedInModels } from '../lib/capabilities'
 import { appendLog, buildQuantRecipe, defaultOutputName, mergeSnapshot, quantBlockReason, upsertQuantJob, type QuantBlockState } from '../lib/quant'
-import { useApp } from './app'
+import { refreshModelLists, useApp } from './app'
 
 /** The four parts of the Quantize page. */
 export type QuantSection = 'quick' | 'measure' | 'mixes' | 'verify'
@@ -55,7 +56,8 @@ interface QuantStore {
   /** Resolves when the engine check and the source check are not running (starting them when they never ran). */
   ensureReady: () => Promise<void>
   start: () => Promise<void>
-  cancel: (id: string) => Promise<void>
+  /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
+  cancel: (id: string) => Promise<boolean>
   init: () => () => void
 }
 
@@ -247,12 +249,18 @@ export const useQuant = create<QuantStore>((set, get) => ({
   cancel: async (id) => {
     const job = await call('quant:cancel', id)
     if (job) set({ jobs: upsertQuantJob(get().jobs, job) })
+    return !!job
   },
 
   init: () => {
     // Events that arrive while a log snapshot is fetched, per job (they may already be inside the snapshot).
     const fetching = new Map<string, string>()
-    const offJob = window.rulz.on('quant:job', (job) => set({ jobs: upsertQuantJob(get().jobs, job) }))
+    const offJob = window.rulz.on('quant:job', (job) => {
+      const prev = get().jobs.find((j) => j.id === job.id)
+      set({ jobs: upsertQuantJob(get().jobs, job) })
+      // The quantized file is in the models folder: the pickers list it.
+      if (fileSavedInModels(prev, job)) refreshModelLists()
+    })
     const offLog = window.rulz.on('quant:log', (e) => {
       const live = fetching.get(e.jobId)
       if (live !== undefined) fetching.set(e.jobId, live + e.text)

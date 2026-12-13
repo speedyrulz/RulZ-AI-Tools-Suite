@@ -32,7 +32,7 @@ export function VideoTile({ item }: { item: LibraryItem }) {
       {visible && (
         <video src={`${api().library.mediaUrl(item.id)}#t=0.1`} muted preload="metadata" playsInline tabIndex={-1} className="size-full object-contain" />
       )}
-      <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-scrim px-2 py-0.5 text-[11px] text-white tabular-nums">
+      <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[11px] text-white tabular-nums">
         <Film size={11} />
         {item.video ? `${item.video.durationS.toFixed(1)} s` : 'Video'}
       </span>
@@ -72,7 +72,7 @@ export const Tile = memo(function Tile({ item, isSelected, click }: { item: Libr
           </span>
         )}
         {item.rating > 0 && (
-          <span className="absolute right-2 bottom-2 rounded-full bg-scrim px-2 py-0.5 text-[11px] text-white tabular-nums">
+          <span className="absolute right-2 bottom-2 rounded-full bg-black/70 px-2 py-0.5 text-[11px] text-white tabular-nums">
             {item.rating} / 5
           </span>
         )}

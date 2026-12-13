@@ -397,7 +397,9 @@ export class CopySnapshots implements Snapshotter {
     if (m.files[rel]) return
     const src = join(this.workTree, rel)
     const exists = await fs.stat(src).then(() => true, () => false)
-    if (exists) await fs.cp(src, join(snapshot.dir, 'files', rel), { recursive: true })
+    // force: false keeps what is already there: a folder copied after one of its files was changed must not
+    // overwrite that file's older (first) copy in the backup.
+    if (exists) await fs.cp(src, join(snapshot.dir, 'files', rel), { recursive: true, force: false, errorOnExist: false })
     m.files[rel] = exists ? 'existed' : 'absent'
     await fs.writeFile(this.manifestPath(snapshot.dir), JSON.stringify(m), 'utf8')
   }
@@ -425,7 +427,9 @@ export class CopySnapshots implements Snapshotter {
   async restore(snapshot: Snapshot): Promise<void> {
     if (snapshot.kind !== 'copy') throw new Error('This restore point was not made by copying files.')
     const m = await this.manifest(snapshot.dir)
-    for (const [rel, before] of Object.entries(m.files)) {
+    // Newest entry first, so the oldest copy of a path goes back last and wins (a folder copied after
+    // one of its files was changed holds the changed file; that file's own, older copy must replace it).
+    for (const [rel, before] of Object.entries(m.files).reverse()) {
       const target = join(this.workTree, rel)
       const exists = await fs.stat(target).then(() => true, () => false)
       if (before === 'absent') {

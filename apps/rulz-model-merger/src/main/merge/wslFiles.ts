@@ -1,5 +1,6 @@
 // Small bash helpers that run inside WSL for merges: where the models folder is, which output files exist, free RAM,
-// and moving a finished file into the models folder without ever overwriting or deleting anything.
+// and moving a finished file into the models folder without ever overwriting anything (the source is deleted only after
+// a cross-filesystem copy is proven complete under its final name).
 // Every script is built by a pure function (testable), quotes every path with shellQuote and uses LF only.
 import type { OwnServerSettings } from '@shared/types'
 import { bashPath, modelsPath } from '../server/scripts'
@@ -42,6 +43,7 @@ export async function resolveModelsDir(wsl: WslRunner, distro: string, s: OwnSer
     .map((l) => l.trim())
     .filter((l) => l.startsWith('/'))
     .pop()
+  if (r.code === null) throw new Error(`WSL did not answer in time while looking for the models folder "${modelsPath(s)}". Try again.`)
   if (r.code !== 0 || !line) throw new Error(`The models folder "${modelsPath(s)}" was not found in WSL.`)
   return line
 }
@@ -121,9 +123,15 @@ export async function freeMemoryBytes(wsl: WslRunner, distro: string): Promise<n
 }
 
 /**
- * Moves `from` into `toDir` under a free name (`name.safetensors`, then `name-2.safetensors`, ...) with `mv -n`, checks
- * that the source is gone and the target exists, and moves `<from>.recipe.json` along under the matching name.
- * Prints RULZ_MOVED=<final path> and, when a sidecar moved, RULZ_SIDECAR=<path>. Never overwrites, never deletes.
+ * Moves `from` into `toDir` under a free name (`name.safetensors`, then `name-2.safetensors`, ...), and moves
+ * `<from>.recipe.json` along under the matching name. Prints RULZ_MOVED=<final path> and, when a sidecar moved,
+ * RULZ_SIDECAR=<path>. Never overwrites.
+ *
+ * On the same filesystem the file is renamed with `mv -n` (atomic). Across filesystems (ext4 -> /mnt/c) a killed `mv`
+ * leaves a truncated file under the real name, so the file is copied to a hidden part file in the target folder
+ * (`.<name>.rulz-part`, which ComfyUI does not list and the free-name loop never picks), its size checked, renamed with
+ * `mv -n`, and only when the target is proven to be a regular file of the source's size is the source deleted. A
+ * stopped copy removes its part file (trap); a leftover one from a killed earlier move is removed first.
  */
 export function buildMoveScript(from: string, toDir: string): string {
   return [
@@ -146,8 +154,35 @@ export function buildMoveScript(from: string, toDir: string): string {
     '  N=$((N+1))',
     '  TARGET="$DIRABS/$STEM-$N.safetensors"',
     'done',
-    'mv -n -- "$SRC" "$TARGET" || { echo "RULZ_ERR=The move failed."; exit 4; }',
-    'if [ -e "$SRC" ] || [ ! -f "$TARGET" ]; then echo "RULZ_ERR=The move could not be verified."; exit 4; fi',
+    'SRCDEV="$(stat -c %d -- "$SRCDIR" 2>/dev/null)"',
+    'DIRDEV="$(stat -c %d -- "$DIRABS" 2>/dev/null)"',
+    'if [ -n "$SRCDEV" ] && [ "$SRCDEV" = "$DIRDEV" ]; then',
+    '  mv -n -- "$SRC" "$TARGET" || { echo "RULZ_ERR=The move failed."; exit 4; }',
+    '  if [ -e "$SRC" ] || [ ! -f "$TARGET" ]; then echo "RULZ_ERR=The move could not be verified."; exit 4; fi',
+    'else',
+    '  PART="$DIRABS/.$BASE.rulz-part"',
+    '  rm -f -- "$PART"',
+    // cp runs in the background and the script waits on it: bash runs a trap only once its foreground command ends, so
+    // a foreground cp kept copying for minutes after the app stopped the move (seen 2026-12-13), and a retry then
+    // collided with it. `wait` returns at the signal, so the trap stops cp at once and removes the part file.
+    '  CPPID=""',
+    `  trap 'rm -f -- "$PART"' EXIT`,
+    `  trap '[ -n "$CPPID" ] && kill "$CPPID" 2>/dev/null; [ -n "$CPPID" ] && wait "$CPPID" 2>/dev/null; rm -f -- "$PART"; exit 5' HUP INT TERM`,
+    '  cp -- "$SRC" "$PART" &',
+    '  CPPID=$!',
+    '  wait "$CPPID" || { echo "RULZ_ERR=The copy into the models folder failed."; exit 4; }',
+    '  CPPID=""',
+    '  SRCSIZE="$(stat -c %s -- "$SRC" 2>/dev/null)"',
+    '  PARTSIZE="$(stat -c %s -- "$PART" 2>/dev/null)"',
+    '  if [ -z "$SRCSIZE" ] || [ "$SRCSIZE" != "$PARTSIZE" ]; then echo "RULZ_ERR=The copy is incomplete."; exit 4; fi',
+    '  mv -n -- "$PART" "$TARGET"',
+    '  if [ -e "$PART" ] || [ -L "$TARGET" ] || [ ! -f "$TARGET" ] || [ "$(stat -c %s -- "$TARGET" 2>/dev/null)" != "$SRCSIZE" ]; then',
+    '    echo "RULZ_ERR=The move could not be verified."',
+    '    exit 4',
+    '  fi',
+    '  trap - EXIT HUP INT TERM',
+    '  rm -f -- "$SRC"',
+    'fi',
     'if [ -f "$SRC.recipe.json" ] && [ ! -e "$TARGET.recipe.json" ]; then',
     '  mv -n -- "$SRC.recipe.json" "$TARGET.recipe.json" && echo "RULZ_SIDECAR=$TARGET.recipe.json"',
     'fi',
@@ -157,13 +192,30 @@ export function buildMoveScript(from: string, toDir: string): string {
   ].join('\n')
 }
 
+/** The move script was stopped (timeout) or WSL did not answer. The source file was kept: callers must not delete it. */
+export class MoveUnfinishedError extends Error {
+  readonly source: string
+  readonly targetDir: string
+  constructor(source: string, targetDir: string) {
+    super(
+      `The move into ${targetDir} did not finish in time, so it was stopped. The original file is still at ${source}; nothing under the final name was left half-written. Try again.`
+    )
+    this.name = 'MoveUnfinishedError'
+    this.source = source
+    this.targetDir = targetDir
+  }
+}
+
+export const MOVE_TIMEOUT_MS = 3_600_000
+
 export async function moveNoOverwrite(
   wsl: WslRunner,
   distro: string,
   from: string,
   toDir: string
 ): Promise<{ path: string; sidecar: string | null }> {
-  const r = await wsl.run(distro, buildMoveScript(from, toDir), { timeoutMs: 600000 })
+  const r = await wsl.run(distro, buildMoveScript(from, toDir), { timeoutMs: MOVE_TIMEOUT_MS })
+  if (r.code === null) throw new MoveUnfinishedError(from, toDir.replace(/\/+$/, ''))
   const err = /RULZ_ERR=([^\r\n]*)/.exec(r.stdout)
   if (err) throw new Error(err[1])
   const moved = /RULZ_MOVED=([^\r\n]+)/.exec(r.stdout)

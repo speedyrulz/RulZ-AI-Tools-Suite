@@ -8,7 +8,8 @@ from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushBu
 from .. import attributes
 from ..search import search
 from . import theme
-from .common import SelectionBar, button, label, month_sections, open_default, plural, show_in_explorer
+from .common import (SelectionBar, button, label, menu_action, month_sections, open_default, photo_tile, plural,
+                     show_in_explorer)
 from .tilegrid import TileGrid
 
 # (chip label, search phrase from attributes.SEARCH_TERMS)
@@ -21,12 +22,32 @@ POSE_CHIPS = [("Standing", "standing"), ("Sitting", "sitting"), ("Lying down", "
               ("Arms raised", "arms raised")]
 
 
+class _TermCompleter(QCompleter):
+    """Completes the comma-separated term being typed ("Mom smiling, Da" offers names for "Da") and keeps the
+    terms before it when a name is chosen."""
+
+    def splitPath(self, path: str) -> list[str]:
+        return [path.rsplit(",", 1)[-1].strip()]
+
+    def pathFromIndex(self, index) -> str:
+        name = super().pathFromIndex(index)
+        box = self.widget()
+        head = box.text().rpartition(",")[0].strip() if box is not None and hasattr(box, "text") else ""
+        return f"{head}, {name}" if head else name
+
+
 class PhotosPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.setObjectName("Page")
         self.dirty = True
+        # Photos and their tiles, built once per library data version: a search edit, an AI result or a chip
+        # only filters this (building 50,000 tiles took most of a second on the GUI thread, every time).
+        self._cache_version = -1
+        self._cache_photos: list = []
+        self._cache_tiles: dict = {}
+        self._cache_all = None  # the unfiltered month sections
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -50,7 +71,7 @@ class PhotosPage(QWidget):
         search_icon.setProperty("_rulzThemeIcon", "search|muted|16")
         self.search.setMinimumWidth(380)
         self.names = QStringListModel()
-        comp = QCompleter(self.names, self)
+        comp = _TermCompleter(self.names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setFilterMode(Qt.MatchContains)
         self.search.setCompleter(comp)
@@ -61,10 +82,10 @@ class PhotosPage(QWidget):
         top.addWidget(self.filter_btn)
         self.ai_btn = button("AI", "tag", tooltip="Tag photos with a vision AI model, or have it look for something")
         self.ai_menu = QMenu(self)
-        self.ai_menu.addAction(theme.icon("search"), "Look for something…", lambda: self._ai("look"))
-        self.ai_menu.addAction(theme.icon("tag"), "Tag photos with AI…", lambda: self._ai("tag"))
+        menu_action(self.ai_menu, "search", "Look for something…", lambda: self._ai("look"))
+        menu_action(self.ai_menu, "tag", "Tag photos with AI…", lambda: self._ai("tag"))
         self.ai_menu.addSeparator()
-        self.ai_menu.addAction(theme.icon("settings"), "AI settings…", self._ai_settings)
+        menu_action(self.ai_menu, "settings", "AI settings…", self._ai_settings)
         self.ai_btn.setMenu(self.ai_menu)
         top.addWidget(self.ai_btn)
         lay.addLayout(top)
@@ -133,7 +154,8 @@ class PhotosPage(QWidget):
 
     # ---- filters -------------------------------------------------------------
     def _show_filters(self, on: bool):
-        self.filters.setVisible(on or bool(self._active_phrases()))
+        # The button and the panel agree; active filters stay on, and the button says how many ("Filters (1)").
+        self.filters.setVisible(on)
 
     def _chip_clicked(self, chip: QPushButton, group: list[QPushButton]):
         for other in group:  # one choice per row; clicking the active chip turns it off
@@ -157,7 +179,7 @@ class PhotosPage(QWidget):
         names = {p.name for p in db.people(include_hidden=True) if p.name}
         names |= {s["text"] for s in db.ai_searches()}  # earlier Look for searches complete too
         self.names.setStringList(sorted(names, key=str.lower))
-        photos = db.photos()
+        photos, tiles = self._photos_and_tiles()
         text = self.search.text().strip()
         phrases = self._active_phrases()
         self.filter_btn.setText(f"Filters ({len(phrases)})" if phrases else "Filters")
@@ -168,7 +190,13 @@ class PhotosPage(QWidget):
         # A new search starts at the top; the same search refreshed (AI results coming in) stays where it was.
         same = (text, phrases) == getattr(self, "_shown_search", None)
         self._shown_search = (text, phrases)
-        self.grid.set_sections(month_sections(photos), keep_scroll=wanted is None or same)
+        if wanted is None:
+            if self._cache_all is None:
+                self._cache_all = month_sections(photos, tiles)
+            sections = self._cache_all
+        else:
+            sections = month_sections(photos, tiles)
+        self.grid.set_sections(sections, keep_scroll=wanted is None or same)
         self.count.setText(plural(len(photos), "photo") if photos else "")
         if not photos:
             if result.problem:
@@ -183,6 +211,24 @@ class PhotosPage(QWidget):
                                     "organize everyone in them automatically.")
             else:
                 self.grid.set_empty("Looking for photos…", "Photos will appear here as soon as they're found.")
+
+    def _photos_and_tiles(self):
+        """All photos (newest first) and a tile lookup for them, rebuilt only when the library data changed."""
+        version = self.ctx.data_version
+        if version != self._cache_version:
+            self._cache_photos = self.ctx.db.photos()
+            self._cache_tiles = {}
+            self._cache_all = None
+            self._cache_version = version
+        cache = self._cache_tiles
+
+        def tile(ph):
+            t = cache.get(ph.id)
+            if t is None:
+                t = cache[ph.id] = photo_tile(ph)
+            return t
+
+        return self._cache_photos, tile
 
     def _photo_ids(self) -> list[int]:
         return [t.key for t in self.grid.flat]

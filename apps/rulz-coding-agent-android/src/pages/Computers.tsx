@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
 import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
-import { cleanHost, DEFAULT_PORT, parsePairingLink, validPort, type Computer } from '../lib/computers'
+import { cleanHost, DEFAULT_PORT, parsePairingLink, validHost, validPort, type Computer } from '../lib/computers'
 import { cn } from '../lib/format'
 import { link } from '../lib/remote'
 import { useLink } from '../stores/link'
@@ -100,6 +100,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
     const h = cleanHost(host)
     const p = Number(port)
     if (!h) return setError('Type the computer’s Tailscale address, like 100.88.114.32.')
+    if (!validHost(h)) return setError('That doesn’t look like an address. Type the Tailscale address, like 100.88.114.32, or its name.')
     if (!validPort(p)) return setError('The port is a number, usually 7420.')
     if (!token.trim()) return setError('Type the pairing code shown on the computer.')
     void add({ name: name.trim() || h.split('.')[0], host: h, port: p, token: token.trim() })
@@ -114,7 +115,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
       <ol className="list-decimal space-y-1.5 pl-5 text-[15px] text-muted">
         <li>Make sure Tailscale is on, on this phone and on the computer.</li>
         <li>
-          On the computer, open RulZ Coding Agent, then <b className="text-text">Settings</b> and turn on <b className="text-text">Phone access</b>.
+          On the computer, open RulZ Coding Agent, then <b className="text-text">Settings</b>. Under <b className="text-text">Phone access</b>, turn on <b className="text-text">Let my phone connect</b>.
         </li>
         <li>Scan the QR code it shows with this phone's camera and tap the link.</li>
       </ol>
@@ -145,7 +146,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
           <Field label="Name" hint="Optional, e.g. Office PC">
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          {error && <p className="text-[14px] text-danger">{error}</p>}
+          {error && <p className="text-[14px] text-danger-text">{error}</p>}
           <Button variant="primary" size="lg" className="w-full" onClick={fromFields}>
             Connect
           </Button>

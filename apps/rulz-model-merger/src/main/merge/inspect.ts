@@ -114,9 +114,31 @@ function floatInputs(node: Record<string, unknown>): { required: Record<string, 
   return { required, floats }
 }
 
+/**
+ * The keys that start with `prefix` form one contiguous run in a sorted key list. Returns its [lo, hi) bounds
+ * (lo === hi when none match). Same startsWith meaning as before: "double_blocks.1" also covers "double_blocks.10.x".
+ */
+function prefixRange(sorted: string[], prefix: string): [number, number] {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (sorted[mid] < prefix) lo = mid + 1
+    else hi = mid
+  }
+  const start = lo
+  let end = sorted.length
+  while (lo < end) {
+    const mid = (lo + end) >>> 1
+    if (sorted[mid].startsWith(prefix)) lo = mid + 1
+    else end = mid
+  }
+  return [start, lo]
+}
+
 /** Block merge nodes on the server (two MODEL inputs plus FLOAT block inputs), scored against model A's keys. */
 export function blockNodeOptions(objectInfo: Record<string, unknown>, aHeader: SafetensorsHeader | null): BlockNodeOption[] {
-  const keyList = aHeader ? [...normalizeKeys(aHeader).keys.keys()] : null
+  const keyList = aHeader ? [...normalizeKeys(aHeader).keys.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) : null
   const out: BlockNodeOption[] = []
   for (const [name, raw] of Object.entries(objectInfo)) {
     if (!name.startsWith('ModelMerge') || EXCLUDED_BLOCK_NODES.has(name)) continue
@@ -129,10 +151,18 @@ export function blockNodeOptions(objectInfo: Record<string, unknown>, aHeader: S
     let match: number | null = null
     let activeInputs = floats
     if (keyList) {
-      activeInputs = floats.filter((f) => keyList.some((k) => k.startsWith(f)))
+      const ranges = floats.map((f) => prefixRange(keyList, f))
+      activeInputs = floats.filter((_, i) => ranges[i][1] > ranges[i][0])
       // Share of A's layers that some input controls. Counting matched inputs instead would rank a generic DiT node
       // above the model's own node when that node has inputs for more blocks than this model has.
-      const covered = keyList.filter((k) => floats.some((f) => k.startsWith(f))).length
+      // Covered = size of the union of the ranges (ranges of different inputs can overlap).
+      let covered = 0
+      let curEnd = 0
+      for (const [s, e] of ranges.filter((r) => r[1] > r[0]).sort((x, y) => x[0] - y[0])) {
+        const from = Math.max(s, curEnd)
+        if (e > from) covered += e - from
+        if (e > curEnd) curEnd = e
+      }
       match = keyList.length > 0 ? covered / keyList.length : 0
     }
     out.push({ node: name, inputs: floats, match, activeInputs })

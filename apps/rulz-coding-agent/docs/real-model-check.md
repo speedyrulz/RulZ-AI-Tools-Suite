@@ -26,7 +26,7 @@ Same model and server (Qwen3-Coder at 100K context), run with `-t "Share my app"
 | Scenario | Result |
 | --- | --- |
 | Settings instruction "End your final summary with the line "Have a sunny day!"" and project note "The app is called "Sunny Counter"" → "make a simple counter web page with + and - buttons" | Done in 34 s. The page is titled and headed "Sunny Counter", and the final message ended with "Have a sunny day!". |
-| Memory meter after that task | 6,775 of 100,352 tokens, counted by RulZ (`exact: true`); the meter read "Memory 7% full". |
+| Memory meter after that task | 6,775 of 100,352 tokens, counted by RulZ (`exact: true`); the meter read "Memory" with "7% of 100K". |
 | **Share my app** on the counter page | Done in 15 s. `dist/counter-app.zip` with `index.html`, `style.css` and `script.js`; the conversation showed "Your app is packaged" with **Show in folder**. |
 | **Share my app** on a seeded Python tkinter app (no tasks yet) | Done in 57 s. PyInstaller one-file `dist/main.exe` (10.7 MB); the agent started it in the background, checked it and stopped it. The test then ran the .exe itself: its window was still open after 8 s. |
 

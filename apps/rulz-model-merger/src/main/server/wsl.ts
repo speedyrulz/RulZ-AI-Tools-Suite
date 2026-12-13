@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { readdirSync, statSync, unlink, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 
 export interface WslResult {
   code: number | null
@@ -116,11 +117,15 @@ export function createWslRunner(): WslRunner {
         let out = ''
         let err = ''
         let done = false
+        const outDec = new StringDecoder('utf8')
+        const errDec = new StringDecoder('utf8')
         const finish = (code: number | null): void => {
           if (done) return
           done = true
           clearTimeout(timer)
           removeFile(file)
+          out += outDec.end()
+          err += errDec.end()
           resolve({ code, stdout: stripNul(out), stderr: stripNul(err) })
         }
         const child = spawn('wsl.exe', wslArgs(distro, file), { windowsHide: true, env: wslEnv(opts), stdio: ['ignore', 'pipe', 'pipe'] })
@@ -129,8 +134,8 @@ export function createWslRunner(): WslRunner {
           child.kill()
           finish(null)
         }, timeoutMs)
-        child.stdout?.on('data', (c: Buffer | string) => (out += c.toString()))
-        child.stderr?.on('data', (c: Buffer | string) => (err += c.toString()))
+        child.stdout?.on('data', (c: Buffer | string) => (out += typeof c === 'string' ? c : outDec.write(c)))
+        child.stderr?.on('data', (c: Buffer | string) => (err += typeof c === 'string' ? c : errDec.write(c)))
         child.on('error', (e) => {
           err += `\n${e.message}`
           finish(null)

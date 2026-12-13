@@ -116,7 +116,7 @@ export function Home() {
                     <IconButton
                       size="sm"
                       label="Remove from this list (the folder is kept)"
-                      className="opacity-0 group-hover:opacity-100"
+                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                       onClick={async () => setRecent(await invoke('projects:forget', p.path))}
                     >
                       <X size={14} />

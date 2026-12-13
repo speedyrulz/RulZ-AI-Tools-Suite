@@ -1,7 +1,7 @@
 import { Cpu, MemoryStick } from 'lucide-react'
 import type { GpuInfo, RunningServer, ServerDevice } from '@shared/types'
 import { cn, formatMiB } from '../../lib/format'
-import { Badge } from '../ui'
+import { Badge, radioGroupKeys, radioTabIndex } from '../ui'
 
 function sameDevice(a: ServerDevice, b: ServerDevice): boolean {
   return a.kind === 'cpu' ? b.kind === 'cpu' : b.kind === 'gpu' && a.index === b.index
@@ -27,8 +27,8 @@ export function DevicePicker({
   const portsFor = (index: number): number[] => servers.filter((s) => s.gpuIndexes.includes(index)).map((s) => s.port)
 
   return (
-    <div role="radiogroup" aria-label="Device" className="space-y-2">
-      {options.map((o) => {
+    <div role="radiogroup" aria-label="Device" className="space-y-2" onKeyDown={(e) => radioGroupKeys(e, (i) => onChange(options[i].device))}>
+      {options.map((o, i) => {
         const selected = sameDevice(o.device, device)
         const g = o.gpu
         const ports = g ? portsFor(g.index) : []
@@ -38,6 +38,10 @@ export function DevicePicker({
             type="button"
             role="radio"
             aria-checked={selected}
+            tabIndex={radioTabIndex(
+              options.map((x) => sameDevice(x.device, device)),
+              i
+            )}
             disabled={disabled}
             onClick={() => onChange(o.device)}
             className={cn(

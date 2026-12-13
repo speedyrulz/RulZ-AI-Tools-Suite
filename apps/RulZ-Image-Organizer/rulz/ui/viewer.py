@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import html
 import os
+import threading
 from datetime import datetime
 
 import numpy as np
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
@@ -47,6 +48,34 @@ class _LoadJob(QRunnable):
             self.sig.done.emit(self.gen, li.image, img, "")
         except Exception as e:
             self.sig.done.emit(self.gen, None, None, str(e))
+
+
+class _EmbedSignals(QObject):
+    done = Signal(int, object, str)  # generation, DetectedFace (or None), error
+
+
+# FaceEngine is not thread-safe: one drawn box is embedded at a time, and nothing else may use it meanwhile.
+ENGINE_LOCK = threading.Lock()
+
+
+class _EmbedJob(QRunnable):
+    """Embeds a drawn face box on a pool thread: loading the model and the first embed took seconds."""
+
+    def __init__(self, gen: int, ctx, bgr, box, sig: _EmbedSignals):
+        super().__init__()
+        self.gen, self.ctx, self.bgr, self.box, self.sig = gen, ctx, bgr, box, sig
+
+    def run(self):
+        try:
+            with ENGINE_LOCK:
+                found = self.ctx.face_engine().embed_region(self.bgr, self.box)
+            result = (found, "")
+        except Exception as e:  # noqa: BLE001
+            result = (None, str(e) or type(e).__name__)
+        try:
+            self.sig.done.emit(self.gen, *result)
+        except RuntimeError:  # the viewer was destroyed meanwhile
+            pass
 
 
 class ImageCanvas(QWidget):
@@ -216,6 +245,10 @@ class FaceRow(QFrame):
         self.face = face
         self.setObjectName("FaceRow")
         self.setCursor(Qt.PointingHandCursor)
+        # Reachable with Tab but not by a click: a click must leave the arrow keys with the viewer.
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        theme.set_style(self, "#FaceRow:focus { border: 2px solid %(accent)s; }")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
         av = QLabel()
@@ -247,6 +280,12 @@ class FaceRow(QFrame):
         if e.button() == Qt.LeftButton:
             self.clicked.emit(self.face, e.globalPosition().toPoint())
 
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space) and not e.modifiers():
+            self.clicked.emit(self.face, self.mapToGlobal(self.rect().center()))  # same as a click
+            return
+        super().keyPressEvent(e)
+
 
 class ViewerPage(QWidget):
     closed = Signal()
@@ -268,6 +307,14 @@ class ViewerPage(QWidget):
         self._pool.setMaxThreadCount(2)
         self._sig = _LoadSignals(self)
         self._sig.done.connect(self._loaded)
+        self._embed_pool = QThreadPool(self)
+        self._embed_pool.setMaxThreadCount(1)  # one embed at a time (the engine is not thread-safe)
+        self._embed_sig = _EmbedSignals(self)
+        self._embed_sig.done.connect(self._face_embedded)
+        self._embeds = 0       # drawn boxes still being embedded (busy cursor while > 0)
+        self._embed_ctx: dict[int, tuple] = {}
+        self._faces: list[Face] = []
+        self._ai_mode = "off"
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -297,8 +344,8 @@ class ViewerPage(QWidget):
         self.info_btn.setChecked(True)
         bl.addWidget(self.faces_btn)
         bl.addWidget(self.add_btn)
-        bl.addWidget(self._tool("open_folder", "Show in folder", lambda: show_in_explorer(self._photo().path)))
-        bl.addWidget(self._tool("photos", "Open with default app", lambda: open_default(self._photo().path)))
+        bl.addWidget(self._tool("open_folder", "Show in folder", self._show_in_folder))
+        bl.addWidget(self._tool("photos", "Open with default app", self._open_default))
         bl.addWidget(self.info_btn)
         left.addWidget(bar)
 
@@ -396,11 +443,24 @@ class ViewerPage(QWidget):
         self.canvas.highlight = highlight_face
         self.add_btn.setChecked(False)
         self.canvas.add_mode = False
+        self._ai_mode = ai_settings.load()["mode"]  # read once here, not on every photo step
         self._load()
         self.setFocus()
 
     def _photo(self):
+        if not self.ids:
+            return None
         return self.ctx.db.photo(self.ids[self.index])
+
+    def _show_in_folder(self):
+        ph = self._photo()
+        if ph is not None:  # the photo may be gone from the library
+            show_in_explorer(ph.path)
+
+    def _open_default(self):
+        ph = self._photo()
+        if ph is not None:
+            open_default(ph.path)
 
     def step(self, delta: int):
         n = self.index + delta
@@ -413,13 +473,22 @@ class ViewerPage(QWidget):
         ph = self._photo()
         self.canvas.set_nav(self.index > 0, self.index < len(self.ids) - 1)
         self._gen += 1
+        self._embed_ctx.clear()
         self.pil = None
         if ph is None:
             self._loading = False
             self.unsetCursor()
             self.canvas.message = "This photo is no longer in your library."
             self.canvas.faces = []
+            self._faces = []
             self.canvas.set_image(QPixmap())
+            # nothing of the previous photo may stay in the info panel
+            self.title.setText("")
+            self.position.setText("")
+            self.details.setText("")
+            self._clear_rows()
+            self.people_hint.setText("")
+            self.refresh_ai()
             return
         self.title.setText(os.path.basename(ph.path))
         self.position.setText(f"{self.index + 1:,} of {len(self.ids):,}" if len(self.ids) > 1 else "")
@@ -447,7 +516,8 @@ class ViewerPage(QWidget):
         else:
             self.canvas.message = ""
             self.canvas.set_image(QPixmap.fromImage(img))
-        self._load_faces()
+        self.canvas.faces = self._faces  # the rows are already built by _load: only the boxes show now
+        self.canvas.update()
 
     def _set_details(self, ph):
         try:
@@ -477,7 +547,7 @@ class ViewerPage(QWidget):
         ph = self._photo() if self.ids else None
         info = self.ctx.db.ai_photo(ph.id) if ph else None
         has = bool(info and (info["tags"] is not None or info["answers"]))
-        self.ai_section.setVisible(ph is not None and (has or ai_settings.load()["mode"] != "off"))
+        self.ai_section.setVisible(ph is not None and (has or self._ai_mode != "off"))
         if not self.ai_section.isVisibleTo(self.info):
             return
         accent, muted = theme.C["accent"], theme.C["muted"]
@@ -515,20 +585,18 @@ class ViewerPage(QWidget):
         tagged = kind == "tag" and self.ctx.db.ai_photo(ph.id)["tags"] is not None
         self.ctx.ai_dialog(kind, current=ph.id, shown=list(self.ids) if len(self.ids) > 1 else None,
                            force=tagged)  # "Tag again" means again
+        self._ai_mode = ai_settings.load()["mode"]
         if self.isVisible():
             self.setFocus()
 
     def _load_faces(self):
         ph = self._photo()
         faces = self.ctx.db.faces_in_photo(ph.id) if ph else []
+        self._faces = faces
         self.canvas.faces = [] if self._loading else faces  # boxes only over the photo they belong to
         self.canvas.hover = None
         self.canvas.update()
-        while self.rows.count() > 1:
-            w = self.rows.takeAt(0).widget()
-            if w:
-                w.setParent(None)
-                w.deleteLater()
+        self._clear_rows()
         for f in faces:
             row = FaceRow(f)
             row.clicked.connect(self._face_menu)
@@ -536,6 +604,13 @@ class ViewerPage(QWidget):
         self.people_hint.setText(
             "Click a face to correct who it is." if faces else
             "No faces found. Use the “Tag a face” button above to add one that was missed.")
+
+    def _clear_rows(self):
+        while self.rows.count() > 1:
+            w = self.rows.takeAt(0).widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
 
     # ---- corrections ----------------------------------------------------------
     def _face_menu(self, face: Face, pos: QPoint):
@@ -589,12 +664,32 @@ class ViewerPage(QWidget):
         ph = self._photo()
         if ph is None or self.pil is None:
             return
-        db = self.ctx.db
         bgr = np.ascontiguousarray(np.asarray(self.pil)[:, :, ::-1])
-        found = self.ctx.face_engine().embed_region(bgr, (box.x(), box.y(), box.width(), box.height()))
+        self._embeds += 1
+        QGuiApplication.setOverrideCursor(Qt.BusyCursor)
+        self._embed_ctx[self._gen] = (ph, self.pil)
+        self._embed_pool.start(_EmbedJob(self._gen, self.ctx, bgr, (box.x(), box.y(), box.width(), box.height()),
+                                         self._embed_sig))
+
+    def _face_embedded(self, gen: int, found, err: str):
+        self._embeds -= 1
+        QGuiApplication.restoreOverrideCursor()
+        if gen != self._gen:
+            return  # the user left that photo while the face was being read
+        ph, pil = self._embed_ctx.get(gen, (None, None))
+        if ph is None or found is None:
+            if err:
+                dialogs.info(self, "Couldn't read that face", f"The face in that box couldn't be read.\n{err}")
+            return
+        db = self.ctx.db
+        now = db.photo(ph.id)
+        if now is None or now.path != ph.path:  # a scan removed the photo (or gave its id to another) meanwhile
+            dialogs.info(self, "Photo removed", "This photo was removed from your library while the face was "
+                                                "being read, so the face wasn't added.")
+            return
         face_id = db.insert_face(ph.id, found, manual=True)
         try:
-            imaging.save_face_crop(self.pil, found.box, config.face_crop_path(face_id))
+            imaging.save_face_crop(pil, found.box, config.face_crop_path(face_id))
         except OSError:
             pass
         # SQLite may have handed out a just-removed face's id: its old crop must not stay cached.
@@ -622,7 +717,8 @@ class ViewerPage(QWidget):
         self.info.setVisible(self.info_btn.isChecked())
 
     def close_viewer(self):
-        self._gen += 1  # ignore a decode still in flight
+        self._gen += 1  # ignore a decode (and a face read) still in flight
+        self._embed_ctx.clear()
         self._loading = False
         self.unsetCursor()
         self.pil = None

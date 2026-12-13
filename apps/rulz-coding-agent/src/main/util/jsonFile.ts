@@ -27,7 +27,18 @@ export async function readJson<T>(path: string, fallback: T): Promise<T> {
   try {
     return JSON.parse(text.replace(/^﻿/, '')) as T
   } catch {
-    await fs.rename(path, `${path}.corrupt-${Date.now()}`).catch(() => undefined)
+    const aside = `${path}.corrupt-${Date.now()}`
+    try {
+      await fs.rename(path, aside)
+    } catch {
+      // Couldn't move it (locked?): keep a copy instead. If that fails too, keep the file and say so,
+      // so the next save can't overwrite the only copy.
+      try {
+        await fs.copyFile(path, aside)
+      } catch (err) {
+        throw new JsonReadError(`Couldn't read ${path}, and couldn't keep a copy of it: ${(err as Error).message}`)
+      }
+    }
     return fallback
   }
 }

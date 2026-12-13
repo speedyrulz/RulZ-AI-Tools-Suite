@@ -56,6 +56,8 @@ class TileGrid(QAbstractScrollArea):
         self.index_of: dict[Any, int] = {}
         self.selected: set[Any] = set()
         self.anchor: int | None = None
+        self.current: int | None = None   # the tile the keyboard is on
+        self._kb_active = False           # True once the keyboard moved it: only then is the focus mark drawn
         self.hover: int | None = None
         self._press: tuple[int, bool] | None = None
         # layout cache
@@ -63,6 +65,7 @@ class TileGrid(QAbstractScrollArea):
         self._tile = tile_size
         self._rows: list[tuple[int, int, int, int]] = []  # (y, section, first flat index, count)
         self._row_ys: list[int] = []
+        self._row_firsts: list[int] = []
         self._headers: list[tuple[int, int]] = []          # (y, section)
         self._height = 0
         self._layout_width = -1
@@ -77,13 +80,17 @@ class TileGrid(QAbstractScrollArea):
     # ---- data ---------------------------------------------------------------
     def set_sections(self, sections: list[Section], keep_scroll: bool = True) -> None:
         pos = self.verticalScrollBar().value() if keep_scroll else 0
+        # the shift-click anchor and the keyboard's tile survive a refresh (a scan refreshes every 10 s)
+        anchor_key = self.flat[self.anchor].key if self.anchor is not None and self.anchor < len(self.flat) else None
+        current_key = self.flat[self.current].key if self.current is not None and self.current < len(self.flat) else None
         self.sections = [s for s in sections if s.tiles]
         self.flat = [t for s in self.sections for t in s.tiles]
         self.index_of = {t.key: i for i, t in enumerate(self.flat)}
         before = set(self.selected)
         self.selected &= set(self.index_of)
         self.hover = None
-        self.anchor = None
+        self.anchor = self.index_of.get(anchor_key) if anchor_key is not None else None
+        self.current = self.index_of.get(current_key) if current_key is not None else None
         self._layout_width = -1
         self._relayout()
         self.verticalScrollBar().setValue(pos)
@@ -137,6 +144,7 @@ class TileGrid(QAbstractScrollArea):
             flat_i += len(sec.tiles)
             y += 12
         self._row_ys = [r[0] for r in self._rows]
+        self._row_firsts = [r[2] for r in self._rows]
         self._height = y + 24
         self._layout_width = width
         sb = self.verticalScrollBar()
@@ -187,9 +195,16 @@ class TileGrid(QAbstractScrollArea):
 
     def wheelEvent(self, e):
         if self.zoomable and e.modifiers() & Qt.ControlModifier:
-            step = 24 if e.angleDelta().y() > 0 else -24
-            self.tile_target = max(96, min(420, self.tile_target + step))
+            dy = e.angleDelta().y()
+            if dy == 0:  # a sideways tilt is not a zoom
+                return
+            ref = self._reference_row()
+            offset = self._rows[ref][0] - self.verticalScrollBar().value() if ref is not None else 0
+            self.tile_target = max(96, min(420, self.tile_target + (24 if dy > 0 else -24)))
+            first = self._rows[ref][2] if ref is not None else None
             self._relayout()
+            if first is not None:  # keep that row where it was on screen
+                self.verticalScrollBar().setValue(self._rows[self._row_of(first)][0] - offset)
             self.viewport().update()
             return
         super().wheelEvent(e)
@@ -207,8 +222,11 @@ class TileGrid(QAbstractScrollArea):
 
     def mousePressEvent(self, e):
         self.setFocus()
+        self._kb_active = False  # the focus mark belongs to the keyboard
         pos = e.position().toPoint()
         i = self._hit(pos)
+        if i is not None and e.button() == Qt.LeftButton:
+            self.current = i
         if e.button() == Qt.RightButton:
             if i is not None:
                 tile = self.flat[i]
@@ -248,13 +266,128 @@ class TileGrid(QAbstractScrollArea):
         if not handled and self._hit(e.position().toPoint()) == i:
             self.activated.emit(self.flat[i])
 
+    # ---- keyboard -----------------------------------------------------------
+    def _row_of(self, index: int) -> int:
+        return max(0, bisect.bisect_right(self._row_firsts, index) - 1)
+
+    def _reference_row(self) -> int | None:
+        """The row to keep in place when the layout changes: the keyboard's tile if it is on screen, else the top row."""
+        if not self._rows:
+            return None
+        top = self.verticalScrollBar().value()
+        if self.current is not None and self.current < len(self.flat):
+            r = self._row_of(self.current)
+            y = self._rows[r][0]
+            if top <= y and y + self._tile <= top + self.viewport().height():
+                return r
+        return max(0, bisect.bisect_right(self._row_ys, top) - 1)
+
+    def _scroll_to(self, index: int) -> None:
+        row = self._rows[self._row_of(index)]
+        sb = self.verticalScrollBar()
+        top, h = sb.value(), self.viewport().height()
+        bottom = row[0] + self._tile + self._caption_h()
+        if row[0] < top:
+            # a section's first row brings its title into view too
+            y = row[0] - 8
+            for hy, si in self._headers:
+                if si == row[1] and hy <= row[0] < hy + self.HEADER_H + 1 and row[2] == self._section_first(si):
+                    y = hy - 8
+            sb.setValue(max(0, y))
+        elif bottom > top + h:
+            sb.setValue(bottom - h + 8)
+
+    def _section_first(self, si: int) -> int:
+        return sum(len(s.tiles) for s in self.sections[:si])
+
+    def _set_current(self, index: int, extend: bool = False) -> None:
+        index = max(0, min(len(self.flat) - 1, index))
+        prev, self.current = self.current, index
+        self._kb_active = True
+        if self.selectable and extend:
+            if self.anchor is None:
+                self.anchor = prev if prev is not None else index
+            lo, hi = sorted((self.anchor, index))
+            self.selected = {self.flat[k].key for k in range(lo, hi + 1)}
+            self.selectionChanged.emit()
+        self._scroll_to(index)
+        self.viewport().update()
+
+    def _first_visible(self) -> int:
+        if not self._rows:
+            return 0
+        return self._rows[max(0, bisect.bisect_right(self._row_ys, self.verticalScrollBar().value()) - 1)][2]
+
+    def _move_vertical(self, cur: int, rows: int) -> int:
+        r = self._row_of(cur)
+        col = cur - self._rows[r][2]
+        t = max(0, min(len(self._rows) - 1, r + rows))
+        return self._rows[t][2] + min(col, self._rows[t][3] - 1)
+
+    def focusInEvent(self, e):
+        super().focusInEvent(e)
+        if e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason) and self.flat:
+            self._kb_active = True
+            if self.current is None or self.current >= len(self.flat):
+                self.current = self._first_visible()
+        self.viewport().update()
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.viewport().update()
+
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key_Escape and self.selected:
+        k, mods = e.key(), e.modifiers()
+        if k == Qt.Key_Escape and self.selected:
             self.clear_selection()
             return
-        if e.key() == Qt.Key_A and e.modifiers() & Qt.ControlModifier:
+        if k == Qt.Key_A and mods & Qt.ControlModifier:
             self.select_all()
             return
+        if self.flat and not mods & (Qt.ControlModifier | Qt.AltModifier):
+            shift = bool(mods & Qt.ShiftModifier)
+            cur = self.current if self.current is not None and self.current < len(self.flat) else None
+            page = max(1, self.viewport().height() // max(1, self._rows[1][0] - self._rows[0][0])
+                       if len(self._rows) > 1 else 1)
+            nav = {Qt.Key_Left: -1, Qt.Key_Right: 1}
+            if k in nav or k in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Home, Qt.Key_End):
+                if cur is None:
+                    self._set_current(self._first_visible(), shift)
+                elif k in nav:
+                    self._set_current(cur + nav[k], shift)
+                elif k == Qt.Key_Up:
+                    self._set_current(self._move_vertical(cur, -1), shift)
+                elif k == Qt.Key_Down:
+                    self._set_current(self._move_vertical(cur, 1), shift)
+                elif k == Qt.Key_PageUp:
+                    self._set_current(self._move_vertical(cur, -page), shift)
+                elif k == Qt.Key_PageDown:
+                    self._set_current(self._move_vertical(cur, page), shift)
+                elif k == Qt.Key_Home:
+                    self._set_current(0, shift)
+                else:
+                    self._set_current(len(self.flat) - 1, shift)
+                return
+            if cur is not None and k in (Qt.Key_Return, Qt.Key_Enter) and not shift:
+                self.activated.emit(self.flat[cur])
+                return
+            if cur is not None and k == Qt.Key_Space and not shift:
+                if self.selectable:
+                    self.selected ^= {self.flat[cur].key}
+                    self.anchor = cur
+                    self.viewport().update()
+                    self.selectionChanged.emit()
+                return
+            if cur is not None and (k == Qt.Key_Menu or (k == Qt.Key_F10 and shift)):
+                tile = self.flat[cur]
+                if self.selectable and tile.key not in self.selected:
+                    self.selected = {tile.key}
+                    self.anchor = cur
+                    self.selectionChanged.emit()
+                    self.viewport().update()
+                rect = self._rect_of(cur) or QRect(0, 0, 0, 0)
+                self.contextMenuRequested.emit(tile, self.viewport().mapToGlobal(rect.center()))
+                return
         super().keyPressEvent(e)
 
     # ---- painting -----------------------------------------------------------
@@ -306,6 +439,14 @@ class TileGrid(QAbstractScrollArea):
                 sel = tile.key in self.selected
                 hov = self.hover == i
                 self._paint_tile(p, loader, tile, rect, sel, hov, any_selected)
+                if i == self.current and self._kb_active and self.hasFocus():
+                    # large grids mark keyboard focus with a 1px border-strong outline, not the accent ring
+                    p.setPen(QPen(QColor(C["border_strong"]), 1))
+                    p.setBrush(Qt.NoBrush)
+                    if self.circle:
+                        p.drawEllipse(QRectF(rect).adjusted(-1.5, -1.5, 1.5, 1.5))
+                    else:
+                        p.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5))
                 if self.captions:
                     cr = QRect(rect.left() - 10, rect.bottom() + 8, rect.width() + 20, 20)
                     p.setFont(cap_font)

@@ -1,14 +1,14 @@
-import { FolderOpen, Image as ImageIcon, Images, Loader2, Save, Square } from 'lucide-react'
+import { FolderOpen, Image as ImageIcon, Images, Loader2, RefreshCw, Save } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { axisLabel, gridRowLabel, recipeForValue, type GridCell, type GridJob } from '@shared/grid'
 import { call, errText, invoke } from '../../lib/api'
 import { cn } from '../../lib/format'
-import { GRID_STATUS, cellAt, columnValueUnavailable, cellListText, doneCellsMissing, cellFraction, cellsDone, formatDate, gridDims, gridImageName, imageKey, missingImages, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
+import { GRID_STATUS, cellAt, columnValueUnavailable, cellListText, doneCellsMissing, cellFraction, cellsDone, formatDate, gridDims, gridImageName, hasFailedImages, imageKey, missingImages, pickShownGrid, promptHeader, seedText } from '../../lib/grid'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
 import { useMerge } from '../../stores/merge'
-import { Button, Card, StatusChip, Tooltip } from '../ui'
+import { Button, CancelButton, Card, StatusChip, Tooltip } from '../ui'
 import { composeGridPng } from './compose'
 
 function CellView({ job, cell }: { job: GridJob; cell: GridCell | undefined }) {
@@ -76,6 +76,8 @@ export function GridResultCard() {
   const images = useGrid((s) => s.images)
   const cancel = useGrid((s) => s.cancel)
   const ensureImage = useGrid((s) => s.ensureImage)
+  const failedImages = useGrid((s) => s.failedImages)
+  const retryImages = useGrid((s) => s.retryImages)
   const setPage = useApp((s) => s.setPage)
   const [saving, setSaving] = useState(false)
   const job = pickShownGrid(grids, selectedId)
@@ -121,9 +123,12 @@ export function GridResultCard() {
             {cellsDone(job)} / {total}
           </span>
           {running && (
-            <Button size="sm" variant="danger" onClick={() => void cancel(job.id)}>
-              <Square size={12} />
-              Cancel
+            <CancelButton onCancel={() => cancel(job.id)} />
+          )}
+          {hasFailedImages(failedImages, job.id) && (
+            <Button size="sm" onClick={() => retryImages(job.id)}>
+              <RefreshCw size={14} />
+              Retry images
             </Button>
           )}
           <Button

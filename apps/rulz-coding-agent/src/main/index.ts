@@ -34,7 +34,9 @@ const QUIT_WAIT_MS = 3000
 // Tests run with their own data folder.
 if (process.env.RULZ_AGENT_USER_DATA) app.setPath('userData', resolve(process.env.RULZ_AGENT_USER_DATA))
 
-if (!app.requestSingleInstanceLock()) app.quit()
+// A second copy only quits (the first one gets 'second-instance'): it must not set up its own stores and shells.
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) app.quit()
 
 let mainWindow: BrowserWindow | null = null
 
@@ -146,28 +148,47 @@ async function main(): Promise<void> {
     const extra = process.env.RULZ_AGENT_CANDIDATES?.split(',').map((u) => u.trim()) ?? CANDIDATE_URLS
     return [s.serverUrl, s.lastServerUrl, ...extra].filter(Boolean).map(normalizeUrl)
   }
+  /** The addresses the owner chose or that worked before: the only ones that get the API key before they say they are RulZ. */
+  const ownAddresses = (): string[] => {
+    const s = settings.get()
+    return [s.serverUrl, s.lastServerUrl].filter(Boolean).map(normalizeUrl)
+  }
   const setConnection = (next: ConnectionInfo): void => {
     if (next.url !== connection.url) client.reset()
     const changed = JSON.stringify(next) !== JSON.stringify(connection)
     connection = next
     if (changed) broadcast('server:changed', connection)
-    if (next.status === 'connected' && next.url !== settings.get().lastServerUrl) void settings.update({ lastServerUrl: next.url })
+    if (next.status === 'connected' && next.url !== settings.get().lastServerUrl) void settings.update({ lastServerUrl: next.url }).catch(() => undefined)
   }
-  let connecting: Promise<ConnectionInfo> | null = null
+  // A change of the address or key bumps the generation: an attempt started before it is dropped and made again.
+  let generation = 0
+  let failedAttempts = 0
+  let connecting: { gen: number; promise: Promise<ConnectionInfo> } | null = null
   const connect = (): Promise<ConnectionInfo> => {
-    connecting ??= findServer(candidates(), settings.get().apiKey)
+    if (connecting && connecting.gen === generation) return connecting.promise
+    const gen = generation
+    const promise: Promise<ConnectionInfo> = findServer(candidates(), settings.get().apiKey, ownAddresses())
       .then((info) => {
-        // One slow answer while a task runs (the server busy reading a long prompt, say) must not
-        // blank the address and reset the client under the task, whose next request would then
-        // fail. The last working address stays; the next model poll tries again.
-        if (info.status !== 'connected' && connection.status === 'connected' && session?.isRunning) return connection
+        if (gen !== generation) return connect()
+        if (info.status === 'connected') failedAttempts = 0
+        else if (connection.status === 'connected') {
+          // One slow answer while a task runs (the server busy reading a long prompt, say) must not
+          // blank the address and reset the client under the task, whose next request would then
+          // fail. The last working address stays; the next model poll tries again. The same when
+          // idle: only a second failed attempt in a row replaces the screen the owner is typing on.
+          // Failures while a task runs don't count, or the first failed poll after the task would drop it.
+          if (session?.isRunning) return connection
+          failedAttempts++
+          if (failedAttempts < 2) return connection
+        }
         setConnection(info)
         return info
       })
       .finally(() => {
-        connecting = null
+        if (connecting?.promise === promise) connecting = null
       })
-    return connecting
+    connecting = { gen, promise }
+    return promise
   }
   const refreshModels = async (): Promise<void> => {
     if (connection.status !== 'connected') {
@@ -175,7 +196,13 @@ async function main(): Promise<void> {
       return
     }
     try {
-      setConnection({ ...connection, models: await client.listModels() })
+      const url = connection.url
+      const gen = generation
+      const models = await client.listModels()
+      // The address or key changed while the list was coming in: it belongs to the old server.
+      if (connection.url !== url || gen !== generation) return
+      failedAttempts = 0
+      setConnection({ ...connection, models })
     } catch {
       await connect()
     }
@@ -333,11 +360,20 @@ async function main(): Promise<void> {
     const before = settings.get()
     // Whether the chosen model is a rental's is worked out here, from the model list, never taken from the caller.
     const { modelRental: _ignored, modelCloud: _ignoredCloud, ...patch } = rawPatch
+    // Before the save: settings.update() takes the new address or key at once and then waits for the disk, and a
+    // poll finishing meanwhile must not publish what the old address said.
+    const addressChange = (patch.serverUrl !== undefined && patch.serverUrl !== before.serverUrl) || (patch.apiKey !== undefined && patch.apiKey !== before.apiKey)
+    if (addressChange) generation++
     const next = await settings.update(
       patch.model !== undefined ? { ...patch, modelRental: !!connection.models.find((m) => m.id === patch.model)?.rental, modelCloud: !!connection.models.find((m) => m.id === patch.model)?.cloud } : patch
     )
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
-    if (next.serverUrl !== before.serverUrl || next.apiKey !== before.apiKey) void connect()
+    if (next.serverUrl !== before.serverUrl || next.apiKey !== before.apiKey) {
+      if (!addressChange) generation++
+      // The new address is tried at once: its first failure shows (the old one is no longer the one that worked).
+      failedAttempts = 1
+      void connect()
+    }
     if (next.model !== before.model) client.reset()
     return next
   })
@@ -593,4 +629,4 @@ async function main(): Promise<void> {
   })
 }
 
-void main()
+if (gotLock) void main()

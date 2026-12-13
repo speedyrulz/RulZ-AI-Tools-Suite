@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Toaster } from 'sonner'
 import { NotConnectedScreen } from './components/NotConnected'
 import { SettingsDialog } from './components/SettingsDialog'
-import { TooltipProvider } from './components/ui'
+import { Button, TooltipProvider } from './components/ui'
+import { errorMessage } from './lib/api'
 import { Home } from './pages/Home'
 import { Wizard } from './pages/Wizard'
 import { Workspace } from './pages/Workspace'
@@ -14,13 +15,25 @@ export function App() {
   const connection = useApp((s) => s.connection)
   const project = useWorkspace((s) => s.project)
   const [ready, setReady] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    void useApp
+    setStartError(null)
+    useApp
       .getState()
       .init()
-      .then(() => setReady(true))
-  }, [])
+      .then(() => setReady(true), (e) => setStartError(errorMessage(e)))
+  }, [attempt])
+
+  if (startError && (!ready || !settings)) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-sm">
+        <p className="text-danger">I could not start: {startError}</p>
+        <Button onClick={() => setAttempt((n) => n + 1)}>Try again</Button>
+      </div>
+    )
+  }
 
   if (!ready || !settings) {
     return <div className="flex h-full items-center justify-center text-sm text-faint">Starting RulZ Coding Agent…</div>

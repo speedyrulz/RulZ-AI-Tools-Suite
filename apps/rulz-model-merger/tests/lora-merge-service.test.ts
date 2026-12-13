@@ -294,7 +294,9 @@ describe('a merge', () => {
     await settle()
     const job = f.svc.jobs()[0]
     expect(job.status).toBe('error')
-    expect(job.error).toBe('The move failed.')
+    // Audit 2026-12-13: a failed move keeps the finished merge in the staging folder and says where it is.
+    expect(job.error).toBe(`The move failed. The merged LoRA was kept at ${STAGING}/job1/my merge.safetensors.`)
+    expect(f.unlinked).toEqual([])
   })
 
   it('cancel stops the worker and deletes only this job files', async () => {

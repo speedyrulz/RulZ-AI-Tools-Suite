@@ -390,7 +390,7 @@ const AssistantItem = memo(function AssistantItem({
   return (
     <div className="group flex gap-3">
       <span className="mt-1 w-6 shrink-0">
-        <LogoMark className="w-6" />
+        <LogoMark className="w-6" alt="" />
       </span>
       <div className="min-w-0 flex-1 space-y-2">
         {reasoning && <ThinkingBlock text={reasoning} live={live} />}
@@ -496,10 +496,10 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
     el.focus()
     el.setSelectionRange(el.value.length, el.value.length)
   }, [])
-  const submit = (): void => {
+  const submit = async (): Promise<void> => {
     if ((!text.trim() && !pdfCount) || running) return
-    onClose()
-    void redo(item.taskId, text)
+    // The editor stays open when the call fails (redo shows the error), so the edited text is not lost.
+    if (await redo(item.taskId, text)) onClose()
   }
   return (
     <div className="ml-auto w-[85%] space-y-2 rounded-xl border border-accent/40 bg-panel p-3">
@@ -510,7 +510,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') onClose()
-          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit()
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void submit()
         }}
         aria-label="Edit your request"
       />
@@ -522,7 +522,7 @@ function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'u
           <Button size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button size="sm" variant="primary" disabled={(!text.trim() && !pdfCount) || running} onClick={submit}>
+          <Button size="sm" variant="primary" disabled={(!text.trim() && !pdfCount) || running} onClick={() => void submit()}>
             <RotateCcw size={13} /> Run again
           </Button>
         </div>
@@ -822,6 +822,7 @@ function Composer() {
             draftFor.current = questionId
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               void submit(e.ctrlKey || e.metaKey)

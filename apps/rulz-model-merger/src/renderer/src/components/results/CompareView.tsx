@@ -2,7 +2,7 @@ import { Columns2, FlipHorizontal2, RotateCcw, X } from 'lucide-react'
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import type { GridCellRef, GridJob } from '@shared/grid'
 import { cn } from '../../lib/format'
-import { cellTitle, panBy, viewTransform, wheelFactor, zoomAt, type ZoomView } from '../../lib/results'
+import { cellTitle, panBy, viewTransform, wheelFactor, wheelZooms, zoomAt, zoomKey, type ZoomView } from '../../lib/results'
 import { useResults, type CompareMode } from '../../stores/results'
 import { Button, Card, Segmented } from '../ui'
 import { useCellUrl } from './parts'
@@ -34,6 +34,8 @@ function ZoomPane({
     const el = frame.current
     if (!el) return
     const onWheel = (e: WheelEvent): void => {
+      // Left alone, the wheel scrolls the page: zooming needs Ctrl or a picture that is zoomed in already.
+      if (!wheelZooms(latest.current.view.scale, e.ctrlKey)) return
       e.preventDefault()
       const r = el.getBoundingClientRect()
       if (r.width <= 0 || r.height <= 0) return
@@ -48,7 +50,21 @@ function ZoomPane({
   return (
     <div
       ref={frame}
-      className={cn('relative touch-none overflow-hidden rounded-md border border-border bg-panel-2', view.scale > 1 ? 'cursor-grab active:cursor-grabbing' : onTap && 'cursor-pointer')}
+      tabIndex={0}
+      role="group"
+      aria-label={`${alt}. Plus and minus zoom, 0 resets.`}
+      onKeyDown={(e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return
+        const next = zoomKey(latest.current.view, e.key)
+        if (next) {
+          e.preventDefault()
+          onView(next)
+        }
+      }}
+      className={cn(
+        'relative touch-none overflow-hidden rounded-md border border-border bg-panel-2 focus-visible:outline-1 focus-visible:outline-offset-0 focus-visible:outline-border-strong',
+        view.scale > 1 ? 'cursor-grab active:cursor-grabbing' : onTap && 'cursor-pointer'
+      )}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.currentTarget.setPointerCapture(e.pointerId)
@@ -128,7 +144,7 @@ export function CompareFrame({ urlA, urlB, titleA, titleB }: { urlA: string | un
   return (
     <Card
       title="Compare"
-      description="Wheel zooms, drag pans. Both pictures always show the same region."
+      description="Ctrl and wheel zoom (or plus and minus when a picture has focus), drag pans. Both pictures always show the same region."
       actions={
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Segmented label="Compare view" value={mode} options={MODES} onChange={setMode} />

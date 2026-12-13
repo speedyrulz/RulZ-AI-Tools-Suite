@@ -79,19 +79,32 @@ export function parseModels(json: unknown): { isRulz: boolean; models: ModelInfo
 
 type Probe = { kind: 'rulz'; models: ModelInfo[] } | { kind: 'other' } | { kind: 'needs-key' } | { kind: 'none' }
 
-export async function probe(url: string, apiKey: string, timeoutMs = 2500): Promise<Probe> {
+/**
+ * Looks at one address. `trusted`: the address is the owner's own (saved), so the API key goes with the first request.
+ * Any other address (a built-in guess, where LM Studio or something else may be) gets the key only after its
+ * /health says it is RulZ LLM Suite.
+ */
+export async function probe(url: string, apiKey: string, timeoutMs = 2500, trusted = true): Promise<Probe> {
   try {
-    const res = await fetch(`${url}/v1/models`, { headers: headers(apiKey), signal: AbortSignal.timeout(timeoutMs) })
+    const isRulz = (): Promise<boolean> =>
+      fetch(`${url}/health`, { signal: AbortSignal.timeout(timeoutMs) })
+        .then((r) => r.json() as Promise<{ app?: string }>)
+        .then((h) => h?.app === 'RulZ LLM Suite')
+        .catch(() => false)
+    let res = await fetch(`${url}/v1/models`, { headers: headers(trusted ? apiKey : ''), signal: AbortSignal.timeout(timeoutMs) })
+    if (!trusted && apiKey && (res.status === 401 || res.status === 403) && (await isRulz())) {
+      res = await fetch(`${url}/v1/models`, { headers: headers(apiKey), signal: AbortSignal.timeout(timeoutMs) })
+    }
     if (res.status === 401 || res.status === 403) {
       // Only RulZ says so in /health; anything else asking for a key is "another server".
-      const health = await fetch(`${url}/health`, { signal: AbortSignal.timeout(timeoutMs) })
-        .then((r) => r.json() as Promise<{ app?: string }>)
-        .catch(() => null)
-      return health?.app === 'RulZ LLM Suite' ? { kind: 'needs-key' } : { kind: 'other' }
+      return (await isRulz()) ? { kind: 'needs-key' } : { kind: 'other' }
     }
     if (!res.ok) return { kind: 'other' }
     const parsed = parseModels(await res.json())
-    if (parsed.isRulz) return { kind: 'rulz', models: parsed.models }
+    // A built-in guess must say in /health that it is RulZ LLM Suite before it counts (and so gets the key later):
+    // a model list that only looks like RulZ's is not enough.
+    if (parsed.isRulz && (trusted || (await isRulz()))) return { kind: 'rulz', models: parsed.models }
+    if (parsed.isRulz) return { kind: 'other' }
     // An empty RulZ library has no entries to tell by; ask /health.
     const health = await fetch(`${url}/health`, { signal: AbortSignal.timeout(timeoutMs) })
       .then((r) => r.json() as Promise<{ app?: string }>)
@@ -102,10 +115,14 @@ export async function probe(url: string, apiKey: string, timeoutMs = 2500): Prom
   }
 }
 
-/** Tries each address in order; the first RulZ server wins. */
-export async function findServer(candidates: string[], apiKey: string): Promise<ConnectionInfo> {
+/**
+ * Tries each address in order; the first RulZ server wins. `own`: the addresses that are the owner's (the saved
+ * one and the last working one): only they get the API key before they have said they are RulZ LLM Suite.
+ */
+export async function findServer(candidates: string[], apiKey: string, own: string[] = []): Promise<ConnectionInfo> {
   const urls = [...new Set(candidates.map(normalizeUrl).filter(Boolean))]
-  const results = await Promise.all(urls.map((u) => probe(u, apiKey)))
+  const trusted = new Set(own.map(normalizeUrl).filter(Boolean))
+  const results = await Promise.all(urls.map((u) => probe(u, apiKey, 2500, trusted.has(u))))
   const hit = results.findIndex((r) => r.kind === 'rulz')
   if (hit >= 0) return { status: 'connected', url: urls[hit], models: (results[hit] as { models: ModelInfo[] }).models }
   const key = results.findIndex((r) => r.kind === 'needs-key')
@@ -282,27 +299,13 @@ export class RulzClient {
     let usage: TurnResult['usage']
     let cost: number | undefined
     let gen: GenTimings | undefined
-    const reader = res.body.getReader()
-    try {
-      for (;;) {
-        let idle: NodeJS.Timeout | undefined
-        const stalled = new Promise<never>((_, reject) => {
-          idle = setTimeout(() => {
-            reject(new Error('The server stopped answering: nothing came in for a long time. Check that RulZ LLM Suite (or the rented GPU) is still running, then try again.'))
-            link.abort() // after the reject, so the race reports the timeout and not the abort
-          }, timeouts.streamIdleMs)
-        })
-        let chunk: Awaited<ReturnType<typeof reader.read>>
-        try {
-          chunk = await Promise.race([reader.read(), stalled])
-        } finally {
-          clearTimeout(idle)
-          stalled.catch(() => undefined)
+    let sawDone = false
+    const handle = (datas: string[]): void => {
+      for (const data of datas) {
+        if (data === '[DONE]') {
+          sawDone = true
+          continue
         }
-        const { done, value } = chunk
-        if (done) break
-      for (const data of parser.push(decoder.decode(value, { stream: true }))) {
-        if (data === '[DONE]') continue
         let json: unknown
         try {
           json = JSON.parse(data)
@@ -325,10 +328,38 @@ export class RulzClient {
         if (info.usage) usage = info.usage
         if (info.cost !== undefined) cost = info.cost
         if (info.gen) gen = info.gen
+        if (info.ended) sawDone = true
       }
     }
+    const reader = res.body.getReader()
+    try {
+      for (;;) {
+        let idle: NodeJS.Timeout | undefined
+        const stalled = new Promise<never>((_, reject) => {
+          idle = setTimeout(() => {
+            reject(new Error('The server stopped answering: nothing came in for a long time. Check that RulZ LLM Suite (or the rented GPU) is still running, then try again.'))
+            link.abort() // after the reject, so the race reports the timeout and not the abort
+          }, timeouts.streamIdleMs)
+        })
+        let chunk: Awaited<ReturnType<typeof reader.read>>
+        try {
+          chunk = await Promise.race([reader.read(), stalled])
+        } finally {
+          clearTimeout(idle)
+          stalled.catch(() => undefined)
+        }
+        const { done, value } = chunk
+        if (done) break
+        handle(parser.push(decoder.decode(value, { stream: true })))
+      }
+      handle(parser.push(decoder.decode()))
+      handle(parser.flush())
     } finally {
       reader.cancel().catch(() => undefined)
+    }
+    // A stream that ended with neither a finish reason nor [DONE] was cut off (a proxy or tunnel closed it): not a finished reply.
+    if (!finishReason && !sawDone) {
+      throw Object.assign(new Error('The connection closed before the reply was finished.'), { code: 'ECONNRESET' })
     }
     const baseline = gen && noDraftMsPerToken(gen)
     if (baseline) this.noDraftSpeed.set(body.model, baseline)

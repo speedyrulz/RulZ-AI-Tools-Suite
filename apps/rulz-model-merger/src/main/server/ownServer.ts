@@ -50,6 +50,7 @@ interface Launch {
 }
 
 const MAX_LOG_LINES = 2000
+const MAX_LOG_LINE_CHARS = 8192
 const EMPTY_STATE: ServerState = { status: 'stopped', port: null, url: null, pid: null, device: null, startedAt: null, error: null }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
@@ -111,8 +112,10 @@ export class OwnServer extends EventEmitter {
   private appendLog(text: string): void {
     if (!text) return
     const parts = (this.partial + text).split('\n')
-    this.partial = parts.pop() ?? ''
-    for (const p of parts) this.lines.push(p)
+    // ComfyUI's progress bars rewrite one line with \r, so a "line" can grow without end: keep only the last 8 KB of it.
+    const capLine = (s: string): string => (s.length > MAX_LOG_LINE_CHARS ? `…${s.slice(-MAX_LOG_LINE_CHARS)}` : s)
+    this.partial = capLine(parts.pop() ?? '')
+    for (const p of parts) this.lines.push(capLine(p))
     if (this.lines.length > MAX_LOG_LINES) this.lines.splice(0, this.lines.length - MAX_LOG_LINES)
     this.emit('log', text)
   }

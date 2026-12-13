@@ -345,7 +345,7 @@ function PriceBlock() {
           {offerBusy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
           Check price
         </Button>
-        {inputsReason && <span className="text-xs text-faint">Finish the form first.</span>}
+        {inputsReason && <span className="text-xs text-faint">{inputsReason}</span>}
       </div>
       {offerBusy && (
         <p className="inline-flex items-center gap-2 text-[13px] text-muted">

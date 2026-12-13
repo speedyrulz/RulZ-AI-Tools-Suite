@@ -4,9 +4,10 @@ A Windows desktop app that builds software from plain English. Describe an app (
 drag-and-drop window") and a local AI model creates the files, installs what is needed, runs it, reads the errors
 and fixes them, asking for your OK before risky steps.
 
-Everything runs on your computer. The model is served by
+Everything runs on your computer unless you choose otherwise. The model is served by
 [RulZ LLM Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/tree/main/apps/rulz-llm-suite); this app is the "hands" that edit files and run
-commands. No cloud services and no accounts.
+commands. It has no accounts of its own. A model on a rented computer or on OpenRouter is used only when you pick one
+(see below), and then your messages and files go there.
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent).
 
@@ -153,7 +154,7 @@ approvals, follow the steps and changed files, run your app and undo, while ever
 Settings lists the phones connected now, and this window follows what the phone opens, closes or undoes. The app
 listens only on this computer's Tailscale address (port 7420), so only your own devices can reach it; each connection
 needs the pairing code, 10 wrong codes lock a device out for 10 minutes (also when tried side by side), web
-pages from other sites are turned away, a device can't hold more than 8 connections waiting for the code, and
+pages from other sites are turned away, a device can't hold more than 8 connections waiting for the code (16 in all), and
 **Make a new code** disconnects every phone using the old one. The phone can do what this window does, except change phone access, the RulZ LLM Suite
 address and API key, open dialogs, the browser or Explorer here. Notes added during a task, the buttons on messages,
 the agent's Plan and expert offload (MoE) are also only in this window.
@@ -279,7 +280,7 @@ runs the suite's Apps workflow, which builds the installer and attaches it to a 
 
 ## Later
 
-Not in version 1: several agents at once, cloud models, web browsing, image input, a built-in code editor, git
+Not in version 1: several agents at once, models of your own in the cloud (only the ones RulZ LLM Suite lists), web browsing, image input, a built-in code editor, git
 branches, publishing apps, plug-ins.
 
 ## License

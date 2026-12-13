@@ -17,7 +17,6 @@ import {
   gpuOptions,
   groupAnyRecipes,
   loraNote,
-  parseSeed,
   promptTriggers,
   serverSummary,
   slotFiles,
@@ -30,6 +29,7 @@ import { cn, splitFile } from '../../lib/format'
 import { useCatalog } from '../../stores/catalog'
 import { useEdit } from '../../stores/edit'
 import { selectOnlineIds, useServers } from '../../stores/servers'
+import { seedCommit } from '../create/SeedBatchGpu'
 import { Badge, Button, Card, Chip, Field, IconButton, Input, NumberInput, Segmented, Select, Textarea } from '../ui'
 
 // The Edit page's own versions of the Create page's settings cards. The Create cards read the Create store directly, so
@@ -340,6 +340,7 @@ export function EditLoraStack() {
 function SeedField() {
   const seed = useEdit((s) => s.seed)
   const setSeed = useEdit((s) => s.setSeed)
+  const setSeedMode = useEdit((s) => s.setSeedMode)
   const rollSeed = useEdit((s) => s.rollSeed)
   const [draft, setDraft] = useState(String(seed))
   const [error, setError] = useState(false)
@@ -348,11 +349,12 @@ function SeedField() {
     setError(false)
   }, [seed])
   const commit = (): void => {
-    const n = parseSeed(draft)
-    if (n === null) setError(true)
+    const r = seedCommit(draft, seed, useEdit.getState().seedMode)
+    if (r.error) setError(true)
     else {
       setError(false)
-      setSeed(n)
+      if (r.toFixed) setSeedMode('fixed')
+      setSeed(r.seed)
     }
   }
   return (

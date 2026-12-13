@@ -61,7 +61,9 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
   const { data, error, loading, reload } = useReOverview(open, modelId)
   const { state: batch, supported: batchSupported, setState: setBatch } = useBatchState(open, reload)
   const batchActive = Boolean(batch?.activeId)
-  const busy = running || batchActive
+  // True while a start request is in flight, so a double tap can't send two starts.
+  const [starting, setStarting] = useState(false)
+  const busy = running || batchActive || starting
   const [tab, setTab] = useState<ReTab>(initialTab)
   const [record, setRecord] = useState(true)
   /** Practice tasks offer the model the skills only when this is on and the computer says skills are available. */
@@ -72,12 +74,15 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
   }, [open, initialTab])
 
   const start = async (req: ReStartRequest): Promise<void> => {
-    if (!project) return
+    if (!project || starting) return
+    setStarting(true)
     try {
       await invoke('re:start', project.path, { ...req, record })
       onOpenChange(false)
     } catch (e) {
       toast.error(friendly(e))
+    } finally {
+      setStarting(false)
     }
   }
 
@@ -105,7 +110,7 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
           <button
             key={value}
             onClick={() => setTab(value)}
-            className={cn('rounded-lg px-3 py-1.5 text-[14px]', tab === value ? 'bg-accent-soft text-accent' : 'text-muted active:bg-hover')}
+            className={cn('rounded-lg px-3 py-1.5 text-[14px]', tab === value ? 'bg-accent-soft text-accent-text' : 'text-muted active:bg-hover')}
           >
             {label}
           </button>
@@ -119,9 +124,9 @@ export function ReSheet({ open, onOpenChange, initialTab = 'start' }: { open: bo
         {/* The next task here is a reverse-engineering one, so the Reverse engineering settings are what it should run with. */}
         {open && <ReloadBar mode="re" busy={batchActive} className="mb-3" />}
         {batchActive ? (
-          <div className="mb-3 text-[13px] text-warn">A batch run is going; stop it before starting another task.</div>
+          <div className="mb-3 text-[13px] text-warn-text">A batch run is going; stop it before starting another task.</div>
         ) : (
-          running && <div className="mb-3 text-[13px] text-warn">A task is running; wait for it to finish before starting another.</div>
+          running && <div className="mb-3 text-[13px] text-warn-text">A task is running; wait for it to finish before starting another.</div>
         )}
         {error ? (
           <div className="rounded-xl border border-warn/40 bg-warn/10 p-3 text-[14px]">{error}</div>
@@ -159,7 +164,7 @@ function Chips({ items, value, onPick }: { items: { label: string; text: string 
         <button
           key={g.label}
           onClick={() => onPick(g.text)}
-          className={cn('rounded-lg border px-2.5 py-1 text-[13px]', value === g.text ? 'border-accent/50 bg-accent-soft text-accent' : 'border-border text-muted active:bg-hover')}
+          className={cn('rounded-lg border px-2.5 py-1 text-[13px]', value === g.text ? 'border-accent/50 bg-accent-soft text-accent-text' : 'border-border text-muted active:bg-hover')}
         >
           {g.label}
         </button>
@@ -198,14 +203,22 @@ function StartForm({ data, busy, onStart }: { data: ReOverview; busy: boolean; o
             ['clone', 'Clone']
           ] as const
         ).map(([v, l]) => (
-          <button key={v} onClick={() => setMode(v)} className={cn('flex-1 rounded-lg py-1.5', mode === v ? 'bg-accent-soft text-accent' : 'text-muted')}>
+          <button key={v} onClick={() => setMode(v)} className={cn('flex-1 rounded-lg py-1.5', mode === v ? 'bg-accent-soft text-accent-text' : 'text-muted')}>
             {l}
           </button>
         ))}
       </div>
       <Field label="Program or folder on the computer">
         <div className="flex gap-2">
-          <Input className="font-mono text-[13px]" value={target} placeholder="C:\path\to\program.exe" onChange={(e) => setTarget(e.target.value)} />
+          <Input
+            className="font-mono text-[13px]"
+            value={target}
+            placeholder="C:\path\to\program.exe"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            onChange={(e) => setTarget(e.target.value)}
+          />
           <Button aria-label="Browse folders" onClick={() => setBrowse(true)}>
             <Folder size={16} />
           </Button>
@@ -334,6 +347,9 @@ function PracticeList({
             value={kitDraft}
             placeholder="C:\path\to\re-training-kit"
             disabled={savingKit}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
             onChange={(e) => setKitDraft(e.target.value)}
             onBlur={() => void saveKit(kitDraft)}
             onKeyDown={(e) => {
@@ -374,7 +390,7 @@ function PracticeList({
                 onClick={() => setFamily(family === c.family ? '' : c.family)}
                 className={cn(
                   'rounded-xl border px-3 py-2 text-left transition-colors',
-                  family === c.family ? 'border-accent/60 bg-accent-soft text-accent' : 'border-border bg-panel-2/40 active:bg-hover'
+                  family === c.family ? 'border-accent/60 bg-accent-soft text-accent-text' : 'border-border bg-panel-2/40 active:bg-hover'
                 )}
               >
                 <div className="truncate text-[14px] font-medium">{c.family}</div>

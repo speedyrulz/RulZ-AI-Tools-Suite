@@ -1,5 +1,7 @@
-import { childrenOf, newestLeaf, siblingsOf, type Adventure, type AdventureNode, type AdventureSetup } from '@shared/adventure'
+import { useMemo } from 'react'
+import { newestLeaf, siblingsOf, type Adventure, type AdventureNode, type AdventureSetup } from '@shared/adventure'
 import type { PhoneModel } from '@shared/phone'
+import { mapRows } from '../../lib/adventureMap'
 import { Button, Sheet } from '../ui'
 import { SetupFields } from '../../pages/Adventures'
 
@@ -82,44 +84,42 @@ export function MapSheet({ open, adventure, path, onClose, onMove }: {
   onClose: () => void
   onMove: (id: string) => void
 }) {
-  const mapNode = (node: AdventureNode, depth: number): React.ReactNode => (
-    <div key={node.id}>
-      <button
-        className={`min-h-11 w-full rounded-lg px-3 text-left ${
-          path.some((item) => item.id === node.id) ? 'bg-accent-soft text-text' : 'text-muted'
-        }`}
-        style={{ paddingLeft: `${depth * 16 + 12}px` }}
-        onClick={() => {
-          onMove(node.id)
-          onClose()
-        }}
-      >
-        {node.input.kind === 'start' ? 'Opening' : node.input.text.slice(0, 65)}
-      </button>
-      {childrenOf(adventure, node.id).map((child) => mapNode(child, depth + 1))}
-    </div>
-  )
-  const root = adventure.rootId && adventure.nodes[adventure.rootId]
+  const rows = useMemo(() => open ? mapRows(adventure, path) : [], [open, adventure, path])
   return (
     <Sheet open={open} onOpenChange={(value) => !value && onClose()} title="Map">
-      <div className="space-y-4 px-4 pb-4">{root && mapNode(root, 0)}</div>
+      <div className="px-4 pb-4">
+        {rows.map(({ node, depth, inPath }) => (
+          <button
+            key={node.id}
+            className={`min-h-11 w-full rounded-lg px-3 text-left ${inPath ? 'bg-accent-soft text-text' : 'text-muted'}`}
+            style={{ paddingLeft: `${depth * 16 + 12}px` }}
+            onClick={() => {
+              onMove(node.id)
+              onClose()
+            }}
+          >
+            {node.input.kind === 'start' ? 'Opening' : node.input.text.slice(0, 65)}
+          </button>
+        ))}
+      </div>
     </Sheet>
   )
 }
 
-export function SettingsSheet({ setup, setSetup, models, onClose, onSave }: {
+export function SettingsSheet({ setup, setSetup, models, saving, onClose, onSave }: {
   setup: AdventureSetup
   setSetup: (setup: AdventureSetup) => void
   models: PhoneModel[]
+  saving: boolean
   onClose: () => void
   onSave: () => void
 }) {
   return (
     <Sheet open onOpenChange={(value) => !value && onClose()} title="Settings">
-      <div className="space-y-4 px-4 pb-4">
+      <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 px-4 pb-4">
         <SetupFields setup={setup} setSetup={setSetup} models={models} />
-        <Button variant="primary" className="w-full" onClick={onSave}>Save</Button>
-      </div>
+        <Button variant="primary" className="w-full" onClick={onSave}>{saving ? 'Saving…' : 'Save'}</Button>
+      </fieldset>
     </Sheet>
   )
 }

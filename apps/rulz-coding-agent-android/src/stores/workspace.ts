@@ -74,16 +74,23 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   // Streamed text, thoughts and command output are batched (50 ms), then applied in one update.
   const chunks = new Map<string, { text: string; reasoning: string }>()
   const outputs = new Map<string, string>()
+  /** The run's output chunks, by project path (lower case). */
+  const runOutputs = new Map<string, string>()
+  /** Bumped by every project:changed (a full, newer state): older snapshots still on their way are dropped. */
+  let changeSeq = 0
   let chunkTimer: ReturnType<typeof setTimeout> | null = null
   const flushChunks = (): void => {
     if (chunkTimer) clearTimeout(chunkTimer)
     chunkTimer = null
-    if (!chunks.size && !outputs.size) return
+    if (!chunks.size && !outputs.size && !runOutputs.size) return
     const pending = new Map(chunks)
     const output = new Map(outputs)
+    const runText = runOutputs.get(get().project?.path.toLowerCase() ?? '')
     chunks.clear()
     outputs.clear()
+    runOutputs.clear()
     set((s) => ({
+      run: runText && s.run ? { ...s.run, output: (s.run.output + runText).slice(-100_000) } : s.run,
       timeline: pending.size
         ? s.timeline.map((x) => {
             const chunk = pending.get(x.id)
@@ -111,10 +118,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       memory: state.memory,
       context: state.context,
       status: same && state.running ? get().status : ({ phase: state.running ? 'working' : 'idle', text: 'Working…' } as AgentStatus),
-      selectedTaskId: same ? get().selectedTaskId : null
+      selectedTaskId: same ? get().selectedTaskId : null,
+      // Another project: its run state is asked for below, the old one's output must not stay meanwhile.
+      ...(same ? {} : { run: null })
     })
     const path = state.project.path
-    void invoke('run:state', path).then((run) => { if (isMine(path)) set({ run }) }, () => undefined)
+    void invoke('run:state', path).then((run) => { if (isMine(path)) setRun(run) }, () => undefined)
+  }
+
+  /** A run state from the computer already holds every output chunk it sent before answering: buffered chunks go on the old state first, so they are not added twice. */
+  const setRun = (run: RunState, extra: Partial<WorkspaceState> = {}): void => {
+    flushChunks()
+    set({ run, ...extra })
   }
 
   const isMine = (projectPath: string): boolean => get().project?.path.toLowerCase() === projectPath.toLowerCase()
@@ -200,12 +215,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
   on('run:event', (e: RunEvent) => {
     if (!isMine(e.projectPath)) return
-    if (e.type === 'state') set({ run: e.state })
-    else set((s) => (s.run ? { run: { ...s.run, output: (s.run.output + e.chunk).slice(-100_000) } } : {}))
+    if (e.type === 'state') {
+      flushChunks()
+      set({ run: e.state })
+    } else {
+      runOutputs.set(e.projectPath.toLowerCase(), (runOutputs.get(e.projectPath.toLowerCase()) ?? '') + e.chunk)
+      if (!chunkTimer) chunkTimer = setTimeout(flushChunks, 50)
+    }
   })
 
   // Opening, closing or undoing on the computer (or another phone) shows up here too.
   on('project:changed', (state) => {
+    changeSeq++
     if (state) apply(state, isMine(state.project.path))
     else if (get().project) closed()
   })
@@ -226,8 +247,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     selectedTaskId: null,
 
     resync: async () => {
+      const seq = changeSeq
       try {
         const state = await invoke('projects:current')
+        // A project:changed arrived while waiting: it is newer than this answer.
+        if (seq !== changeSeq) return
         if (state) apply(state, isMine(state.project.path))
         else if (get().project) closed()
       } catch (e) {
@@ -236,9 +260,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     open: async (path) => {
+      const seq = changeSeq
       try {
-        apply(await invoke('projects:open', path), isMine(path))
-        useUi.getState().go('workspace')
+        const state = await invoke('projects:open', path)
+        // The computer announces every open with project:changed before it answers: if one (or a later
+        // switch) arrived while waiting, that is newer than this answer, so only the answer of a quiet open applies.
+        // The computer answers with its own spelling of the path (resolved), so that is what is compared.
+        if (seq === changeSeq) apply(state, isMine(state.project.path))
+        if (isMine(state.project.path)) useUi.getState().go('workspace')
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -299,12 +328,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     undo: (taskId) =>
       withProject(async (p) => {
-        apply(await invoke('task:undo', p, taskId), true)
+        const state = await invoke('task:undo', p, taskId)
+        if (isMine(p)) apply(state, true)
         toast.success('Undone. Your project is back to how it was.')
       }),
 
-    startRun: () => withProject(async (p) => { const run = await invoke('run:start', p); if (isMine(p)) set({ run }) }),
-    stopRun: () => withProject(async (p) => { const run = await invoke('run:stop', p); if (isMine(p)) set({ run }) }),
+    startRun: () => withProject(async (p) => { const run = await invoke('run:start', p); if (isMine(p)) setRun(run) }),
+    stopRun: () => withProject(async (p) => { const run = await invoke('run:stop', p); if (isMine(p)) setRun(run) }),
     askHowToRun: () => withProject((p) => invoke('run:askAgent', p)),
     fixRun: () => withProject((p) => invoke('run:fix', p)),
     share: () => withProject((p) => invoke('run:share', p)),
@@ -325,7 +355,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     setRunCommand: (command) =>
       withProject(async (p) => {
         const run = await invoke('run:setCommand', p, command)
-        if (isMine(p)) set({ run, runCommand: command?.trim() || null })
+        if (isMine(p)) setRun(run, { runCommand: command?.trim() || null })
       }),
 
     selectTask: (selectedTaskId) => set({ selectedTaskId })

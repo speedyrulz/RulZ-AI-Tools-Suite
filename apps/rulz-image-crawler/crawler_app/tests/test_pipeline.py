@@ -69,7 +69,7 @@ def test_full_crawl_finds_saves_and_filters(tmp_path, site_url, fake_service):
     assert s["pages_blocked"] == 1
     assert s["duplicates"] == 1  # dup-of-red.jpg has the same bytes as red-circle-lazy.jpg
     assert s["skipped"] == 1  # tiny.png, by its rendered size, before any fetch
-    assert s["fetch_errors"] == 1  # logo.svg
+    assert s["fetch_errors"] == 0  # logo.svg is a vector image: never a candidate, so no fetch and no error
     assert s["matches"] == 7
     assert s["originals"] == 2  # blue-only-300x225 has no original and fell back to itself
     # green square matched at 0.75, below this run's 0.8 threshold, so it was classified but not saved

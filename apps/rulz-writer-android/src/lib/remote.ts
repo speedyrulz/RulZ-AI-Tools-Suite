@@ -17,6 +17,12 @@ const OPEN_TIMEOUT_MS = 8000
 const REQUEST_TIMEOUT_MS = 120_000
 const MAX_BACKOFF_MS = 15_000
 
+/** The computer answered, but with an error: the link itself is fine. */
+export class RemoteError extends Error {}
+
+/** Asked by the heartbeat: the computer answers null for it from a map lookup, which is as cheap as a request gets. */
+const HEARTBEAT_JOB = 'rulz-heartbeat'
+
 interface Pending {
   resolve: (v: unknown) => void
   reject: (e: Error) => void
@@ -81,8 +87,10 @@ export class RemoteLink {
     if (!this.connected) return this.state.kind === 'denied' || this.state.kind === 'outdated' ? undefined : this.retryNow()
     const socket = this.ws
     try {
-      await this.request('novel:listProjects', [], 10000)
-    } catch {
+      await this.request('writing:job', [HEARTBEAT_JOB], 10000)
+    } catch (e) {
+      // An answer, even an error, means the connection works; only a timeout or a closed socket doesn't.
+      if (e instanceof RemoteError) return
       if (!this.computer || this.ws !== socket) return
       this.drop()
       this.open()
@@ -116,7 +124,14 @@ export class RemoteLink {
         reject(new Error('Your computer took too long to answer.'))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
-      ws.send(JSON.stringify({ t: 'invoke', id, channel, args }))
+      try {
+        ws.send(JSON.stringify({ t: 'invoke', id, channel, args }))
+      } catch {
+        // The socket is closing under us: nothing will ever answer this request.
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(new Error(`Lost the connection to ${this.computer?.name ?? 'your computer'}.`))
+      }
     })
   }
 
@@ -185,7 +200,7 @@ export class RemoteLink {
           this.pending.delete(String(msg.id))
           clearTimeout(p.timer)
           if (msg.ok) p.resolve(msg.value)
-          else p.reject(new Error(String(msg.error ?? 'Something went wrong on your computer.')))
+          else p.reject(new RemoteError(String(msg.error ?? 'Something went wrong on your computer.')))
           break
         }
         case 'event':

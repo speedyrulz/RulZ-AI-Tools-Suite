@@ -494,7 +494,8 @@ async function main(): Promise<void> {
     e.preventDefault()
     quitting = true
     // A run stopped by the quit records its final status; wait for those history writes before leaving.
-    void Promise.all([ownServer.dispose(), quant.dispose()])
+    // A running LoRA merge is cancelled so its partial file in the staging folder is removed (a move is waited for).
+    void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose()])
       .catch(() => undefined)
       .then(() => Promise.all([...pendingHistoryWrites]))
       .catch(() => undefined)

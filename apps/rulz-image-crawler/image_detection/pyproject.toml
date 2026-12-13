@@ -1,13 +1,18 @@
 [project]
 name = "image-detection"
-version = "1.7.0"
+version = "1.9.0"
 description = "Local Qwen3-VL service that matches images against tag rubrics"
 requires-python = ">=3.11"
+# Security floors: the launcher's Update runs `pip install -e` without --upgrade, so only a raised minimum
+# moves an existing .venv. Pillow 13.0.0 fixes decoder overflows (JPEG, TIFF, GIF...) on images from the web;
+# Starlette 1.3.1 and h11 0.16.0 fix request-handling advisories (CVE-2026-48710, CVE-2025-43859).
 dependencies = [
     "fastapi>=0.110",
+    "starlette>=1.3.1",
     "uvicorn>=0.29",
+    "h11>=0.16.0",
     "httpx>=0.27",
-    "pillow>=10.0",
+    "pillow>=13.0.0",
     "pydantic>=2.5",
 ]
 

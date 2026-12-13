@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, ChevronRight, Ellipsis, ListPlus, Plus, Sparkles, Trash2, Undo2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { NovelChapter, NovelScene, SceneStatus } from '@shared/novel'
 import { findChapter, findScene } from '@shared/novelOutline'
@@ -39,6 +39,8 @@ export function OutlineSheet() {
   const [menu, setMenu] = useState<Menu>(null)
   const [ask, setAsk] = useState<Ask>(null)
   const [trashOpen, setTrashOpen] = useState(false)
+  // One edit at a time: a second tap or Enter while the first is in flight would send the same change again.
+  const sending = useRef(false)
   if (!state) return null
   const { outline } = state
 
@@ -64,7 +66,7 @@ export function OutlineSheet() {
   /** Use mine: the same change, expected to start from what is on the computer now. */
   const useMine = async (): Promise<void> => {
     const a = ask
-    if (!a || (a.kind !== 'rename-scene' && a.kind !== 'rename-chapter' && a.kind !== 'beats')) return
+    if (sending.current || !a || (a.kind !== 'rename-scene' && a.kind !== 'rename-chapter' && a.kind !== 'beats')) return
     const latest = useProject.getState().state!.outline
     let edit: OutlineEdit | null = null
     if (a.kind === 'rename-chapter') {
@@ -79,12 +81,25 @@ export function OutlineSheet() {
       toast.error('This is no longer in the outline.')
       return setAsk(null)
     }
-    await sendEdit(a, edit)
+    sending.current = true
+    try {
+      await sendEdit(a, edit)
+    } finally {
+      sending.current = false
+    }
   }
 
   const submit = async (): Promise<void> => {
-    if (!ask) return
-    const a = ask
+    if (!ask || sending.current) return
+    sending.current = true
+    try {
+      await submitAsk(ask)
+    } finally {
+      sending.current = false
+    }
+  }
+
+  const submitAsk = async (a: NonNullable<Ask>): Promise<void> => {
     const edit = editOf(a)
     if (edit) return sendEdit(a, edit)
     setAsk(null)

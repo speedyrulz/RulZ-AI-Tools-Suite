@@ -1,7 +1,7 @@
-import { FolderOpen, Image as ImageIcon, Loader2, Save, Star } from 'lucide-react'
+import { FolderOpen, Image as ImageIcon, Loader2, RefreshCw, Save, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { call } from '../lib/api'
-import { GRID_STATUS, cellsDone, columnValueUnavailable, formatDate, missingImages, seedText } from '../lib/grid'
+import { GRID_STATUS, cellsDone, columnValueUnavailable, formatDate, hasFailedImages, missingImages, seedText } from '../lib/grid'
 import { viewableVerifications } from '../lib/quantVerify'
 import { defaultGridId, gridDimensions, pickerLabel, starredCells, validSelection, viewableGrids } from '../lib/results'
 import { saveGridImage, saveMix } from '../components/results/actions'
@@ -16,7 +16,7 @@ import { useVerify } from '../stores/quantVerify'
 import { usePendingStars, useResults, type ResultsKind } from '../stores/results'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** The Results page: sweep grids and quantization verifications, one list at a time. */
 export function ResultsPage() {
@@ -54,6 +54,8 @@ function GridResults() {
   const grids = useGrid((s) => s.grids)
   const selectedId = useGrid((s) => s.selectedId)
   const images = useGrid((s) => s.images)
+  const failedImages = useGrid((s) => s.failedImages)
+  const retryImages = useGrid((s) => s.retryImages)
   const select = useGrid((s) => s.select)
   const setPage = useApp((s) => s.setPage)
   const selection = useResults((s) => s.selection)
@@ -119,6 +121,12 @@ function GridResults() {
             <span className="text-xs text-faint tabular-nums">
               {done} / {job.cells.length} images
             </span>
+            {hasFailedImages(failedImages, job.id) && (
+              <Button size="sm" onClick={() => retryImages(job.id)}>
+                <RefreshCw size={14} />
+                Retry images
+              </Button>
+            )}
             <Button
               size="sm"
               disabled={saving || done === 0}

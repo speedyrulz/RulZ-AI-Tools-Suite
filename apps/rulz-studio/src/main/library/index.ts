@@ -64,10 +64,17 @@ export class IndexWriteError extends Error {
 }
 
 /** Reads one settings file; the picture path is re-derived from where the file is, so a moved library still works. */
-function readSidecar(file: string): { item: LibraryItem } | { reason: string } {
+function readSidecar(file: string): { item: LibraryItem } | { reason: string; unreadable?: true } {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (e) {
+    // the file is there but cannot be read right now (locked by a scanner, no access): not the same as damaged
+    return { reason: `Could not be read: ${msg(e)}`, unreadable: true }
+  }
   let raw: unknown
   try {
-    raw = JSON.parse(readFileSync(file, 'utf8'))
+    raw = JSON.parse(text)
   } catch (e) {
     return { reason: `Not readable JSON: ${msg(e)}` }
   }
@@ -155,10 +162,21 @@ export function createLibrary(opts: LibraryOptions): Library {
     const items: LibraryItem[] = []
     const skipped: Skipped[] = []
     const ids = new Set<string>()
+    let indexed: Map<string, LibraryItem> | undefined
     for (const f of files) {
       const r = readSidecar(f)
-      if ('reason' in r) skipped.push({ file: f, reason: r.reason })
-      else if (ids.has(r.item.id)) skipped.push({ file: f, reason: `Duplicate id ${r.item.id}` })
+      if ('reason' in r) {
+        skipped.push({ file: f, reason: r.reason })
+        if (r.unreadable) {
+          // a locked file must not make its picture vanish: the item the index already has stays
+          indexed ??= new Map(index.query({ limit: index.count() }).items.map((it) => [it.sidecar, it]))
+          const kept = indexed.get(f)
+          if (kept && !ids.has(kept.id)) {
+            ids.add(kept.id)
+            items.push(kept)
+          }
+        }
+      } else if (ids.has(r.item.id)) skipped.push({ file: f, reason: `Duplicate id ${r.item.id}` })
       else {
         ids.add(r.item.id)
         items.push(r.item)

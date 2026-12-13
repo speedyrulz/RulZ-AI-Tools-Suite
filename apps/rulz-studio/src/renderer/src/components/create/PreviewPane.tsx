@@ -9,10 +9,44 @@ import { useJobs } from '../../stores/jobs'
 import { useServers } from '../../stores/servers'
 import { Badge, EmptyState, ProgressBar } from '../ui'
 
+/** Structural equality of plain data (primitives, arrays, objects), without building strings. */
+function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameData(a[i], b[i])) return false
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  let n = 0
+  for (const k in x) {
+    n++
+    if (!(k in y) || !sameData(x[k], y[k])) return false
+  }
+  let m = 0
+  for (const _k in y) m++
+  return n === m
+}
+
 /** Two jobs with the same content. The main process sends fresh copies of every job on each update, so reference
- *  equality never holds; content equality lets a row or a pane skip a render when its own job did not change. */
+ *  equality never holds; content equality lets a row or a pane skip a render when its own job did not change. It
+ *  compares every field (the fields that change most first, so a changed job stops early), never a JSON string:
+ *  that cost about 44 ms per update at 4000 jobs. */
 export function sameJob(a: Job, b: Job): boolean {
-  return a === b || JSON.stringify(a) === JSON.stringify(b)
+  if (a === b) return true
+  return (
+    a.state === b.state &&
+    a.index === b.index &&
+    a.error === b.error &&
+    a.waitReason === b.waitReason &&
+    sameData(a.progress, b.progress) &&
+    sameData(a.sampling, b.sampling) &&
+    sameData(a.resultIds, b.resultIds) &&
+    sameData(a, b)
+  )
 }
 
 /** What a preview pane shows of one batch: the job it follows, how many jobs the batch has, and that job's latest

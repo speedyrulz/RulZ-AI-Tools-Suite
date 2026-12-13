@@ -221,7 +221,7 @@ export function BatchRunBox({
           <span>
             {s.solved} of {s.scored} solved{s.rate !== null ? ` (${pct(s)})` : ''}
           </span>
-          {stopping && <span className="text-warn">{stopping === 'now' ? 'Stopping…' : 'Stopping after this task…'}</span>}
+          {stopping && <span className="text-warn-text">{stopping === 'now' ? 'Stopping…' : 'Stopping after this task…'}</span>}
         </div>
         <div className="flex gap-2 pt-0.5">
           <Button size="sm" className="flex-1" disabled={!!stopping} onClick={() => void stop('after')}>
@@ -459,7 +459,7 @@ function RunCard({ run, active, onStateChange }: { run: BatchRun; active: boolea
                       {item.expected !== undefined ? ` · expected ${item.expected}` : ''}
                     </div>
                   )}
-                  {item.error && <div className="mt-0.5 text-[12px] text-danger">{item.error}</div>}
+                  {item.error && <div className="mt-0.5 text-[12px] text-danger-text">{item.error}</div>}
                 </div>
               )
             })}

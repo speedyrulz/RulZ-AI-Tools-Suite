@@ -16,6 +16,12 @@ interface ServersState {
   setEnabled: (id: string, enabled: boolean) => Promise<void>
 }
 
+/** The main process pushes every 2 s: `checkedAt` always moves, so it does not count as a change. */
+function sameStatuses(a: ServerStatus[], b: ServerStatus[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((x, i) => JSON.stringify({ ...x, checkedAt: 0 }) === JSON.stringify({ ...b[i], checkedAt: 0 }))
+}
+
 export const useServers = create<ServersState>()((set) => ({
   servers: [],
   statuses: [],
@@ -24,7 +30,8 @@ export const useServers = create<ServersState>()((set) => ({
     const [servers, statuses] = await Promise.all([guard(() => api().servers.list()), guard(() => api().servers.status())])
     set((s) => ({ servers: servers ?? s.servers, statuses: statuses ?? s.statuses, loaded: true }))
   },
-  setStatuses: (statuses) => set({ statuses }),
+  setStatuses: (statuses) =>
+    set((s) => (sameStatuses(s.statuses, statuses) ? s : { statuses })),
   refresh: async () => {
     const statuses = await guard(() => api().servers.refresh())
     if (statuses) set({ statuses })

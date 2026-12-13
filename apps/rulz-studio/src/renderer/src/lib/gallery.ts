@@ -75,6 +75,15 @@ export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PAGE_SIZE)
   return q
 }
 
+/** Applies a filter patch; Grids only and Videos only exclude each other: turning one on turns the other off. */
+export function exclusiveKinds(current: GalleryFilters, patch: Partial<GalleryFilters>): GalleryFilters {
+  const next = { ...current, ...patch }
+  if (patch.gridsOnly && patch.videosOnly) next.videosOnly = false
+  else if (patch.gridsOnly) next.videosOnly = false
+  else if (patch.videosOnly) next.gridsOnly = false
+  return next
+}
+
 /** Ctrl toggles one, Shift selects the range from the anchor, a plain click is handled by the caller. */
 export function nextSelection(
   order: string[],

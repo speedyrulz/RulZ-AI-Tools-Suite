@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { MAX_LORAS, type LoraEntry } from '@shared/merge'
 import type { ServerCapabilities } from '@shared/types'
 import { LORA_STRENGTH_LIMIT, addLora, moveLora, removeLora, setLora } from '../../lib/merge'
+import { rowKey } from '../../lib/rowKeys'
 import { useMerge } from '../../stores/merge'
 import { Button, Card, IconButton, NumberInput } from '../ui'
 import { ModelSelect } from './controls'
@@ -98,7 +99,7 @@ export function LorasCard({ caps }: { caps: ServerCapabilities }) {
       ) : (
         <ul className="space-y-3">
           {recipe.loras.map((l, i) => (
-            <LoraRow key={i} lora={l} index={i} count={recipe.loras.length} list={caps.loras} checkpoint={recipe.kind === 'checkpoint'} />
+            <LoraRow key={rowKey(l)} lora={l} index={i} count={recipe.loras.length} list={caps.loras} checkpoint={recipe.kind === 'checkpoint'} />
           ))}
         </ul>
       )}
