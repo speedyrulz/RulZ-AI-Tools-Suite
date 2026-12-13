@@ -44,11 +44,25 @@ def make_edit(action, find="", text="", case=False, words=False, regex=False):
     def add(caption):
         if not caption.strip():
             return caption, 0
-        # "OHWX,a man" already has "ohwx, ": case and spaces don't make it new
+        # "OHWX,a man" already has "ohwx, ": case and spaces don't make it new. But "a " is not found
+        # at the start of "apple on table", nor " cat" at the end of "a tomcat": when the added text
+        # ends (starts) with a letter and the caption goes on with one, it is the middle of a word.
+        want = text.strip().lower()
+
+        def word(c):  # one character (or none) that belongs to a word: letters, digits, "_" ("cat_woman")
+            return c.isalnum() or c == "_"
         if action == START:
-            return (caption, 0) if caption.lstrip().lower().startswith(text.strip().lower()) else (text + caption, 1)
+            head = caption.lstrip().lower()
+            have = head.startswith(want)
+            if have and word(want[-1:]) and word(head[len(want):len(want) + 1]):
+                have = False
+            return (caption, 0) if have else (text + caption, 1)
         body = caption.rstrip()
-        return (caption, 0) if body.lower().endswith(text.strip().lower()) else (body + text, 1)
+        low = body.lower()
+        have = low.endswith(want)
+        if have and word(want[:1]) and word(low[:len(low) - len(want)][-1:]):
+            have = False
+        return (caption, 0) if have else (body + text, 1)
     return add
 
 

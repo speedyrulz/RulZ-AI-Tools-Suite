@@ -37,9 +37,11 @@ def no_network(monkeypatch):
     vast.runs_file().unlink(missing_ok=True)
     yield
     for reaper in REAPERS:  # end the test's reaper threads before their folders go (the next test reuses names)
-        vast_reaper.write(reaper.marker, "done")
-        reaper.thread.join(5)
+        reaper.stop.set()
+        reaper.thread.join(10)
+    alive = [r for r in REAPERS if r.thread.is_alive()]
     REAPERS.clear()
+    assert not alive, "a reaper thread outlived its test"
     shutil.rmtree(vast.run_dir("x").parent, ignore_errors=True)
     vast.runs_file().unlink(missing_ok=True)
 
@@ -481,7 +483,7 @@ class FakeRemote:
         self.results, self.status, self.fail_polls, self.on_ssh = results, status, fail_polls, on_ssh
         self.commands, self.uploaded, self.manifest, self.setup = [], [], None, None
 
-    def ssh(self, command, timeout=60):
+    def ssh(self, command, timeout=60, cancel=None):
         self.commands.append(command)
         if self.on_ssh:
             self.on_ssh(command)
@@ -496,7 +498,7 @@ class FakeRemote:
             return 0, head + body, b""
         return 0, b"", b""
 
-    def put(self, local, remote_path, timeout=0):
+    def put(self, local, remote_path, timeout=0, cancel=None):
         import tarfile
         if remote_path.endswith("setup.sh"):
             self.setup = open(local, encoding="utf-8").read()
@@ -507,17 +509,32 @@ class FakeRemote:
         return 0, b"", b""
 
 
+class _ReaperStopped(Exception):
+    pass
+
+
 class ThreadReaper:
-    """The real vast_reaper.watch in a thread, standing in for the detached process."""
+    """The real vast_reaper.watch in a thread, standing in for the detached process. Its deadline is far off (a
+    slow test must not reach it), and the test's end stops it (so it never writes to the next test's marker)."""
 
     def __init__(self, iid, key, marker, deadline, log_path, api=None):
         self.api = api or FakeApi()
         self.marker = marker
+        self.stop = threading.Event()
         REAPERS.append(self)
-        self.thread = threading.Thread(target=vast_reaper.watch, daemon=True, args=(
-            iid, self.api, 0, marker, time.time() + 20), kwargs=dict(
-            poll=0.02, alive=lambda p: True, log=lambda m: None))
+        self.thread = threading.Thread(target=self._run, args=(iid,), daemon=True)
         self.thread.start()
+
+    def _sleep(self, s):
+        if self.stop.wait(s):
+            raise _ReaperStopped()
+
+    def _run(self, iid):
+        try:
+            vast_reaper.watch(iid, self.api, 0, self.marker, time.time() + 3600, poll=0.02, sleep=self._sleep,
+                              alive=lambda p: True, log=lambda m: None)
+        except _ReaperStopped:
+            pass
 
     def poll(self):
         return None if self.thread.is_alive() else 0
@@ -1081,6 +1098,7 @@ def test_a_reaper_already_destroying_stops_the_run(tmp_path, monkeypatch):
         def __init__(self, iid, key, marker, deadline, log_path):
             vast_reaper.write(marker, "watching")
             self.marker = marker
+            self.stop = threading.Event()
             REAPERS.append(self)
             self.thread = threading.Thread(target=self.run, daemon=True)
             self.thread.start()
@@ -1088,9 +1106,11 @@ def test_a_reaper_already_destroying_stops_the_run(tmp_path, monkeypatch):
         def run(self):
             end = time.time() + 5
             while vast_reaper.state(self.marker) != "armed" and time.time() < end:
-                time.sleep(0.01)
+                if self.stop.wait(0.01):
+                    return
             vast_reaper.write(self.marker, "destroying")
-            time.sleep(0.3)
+            if self.stop.wait(0.3):
+                return
             vast_reaper.write(self.marker, "destroyed")
 
         def poll(self):
