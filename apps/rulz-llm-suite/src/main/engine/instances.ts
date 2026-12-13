@@ -331,6 +331,22 @@ export class InstanceManager {
     }
   }
 
+  /**
+   * What loading modelId on this PC with its saved settings for mode would do to memory while the kept models stay
+   * loaded: the estimate's verdict, or 'unknown' when it cannot be told (no estimate, a cloud or rental model, an error).
+   * Guided writing uses it to decide whether its two models fit together.
+   */
+  estimateLoad(modelId: string, mode: AppMode | undefined, kept: readonly string[]): MemoryEstimate['verdict'] {
+    const found = this.deps.getModel(modelId)
+    if (!found || found.cloud || found.remote) return 'unknown'
+    try {
+      const cfg = this.deps.getDefaults(modelId, mode)
+      return this.deps.estimate({ ...found, draft: this.deps.draftFor(found, cfg) }, cfg, kept.filter((id) => id !== modelId))?.verdict ?? 'unknown'
+    } catch {
+      return 'unknown'
+    }
+  }
+
   /** How many requests or chats use an instance right now (acquire without release); 0 when it is gone. */
   usersOf(instanceId: string): number {
     return this.running.get(instanceId)?.users ?? 0

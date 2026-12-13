@@ -100,6 +100,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   minimizeToTray: false,
   closeToTray: false,
   writingRoot: '',
+  guidedModels: { planModelId: '', writingModelId: '' },
   phoneEnabled: false,
   phonePort: 7421,
   phoneToken: '',

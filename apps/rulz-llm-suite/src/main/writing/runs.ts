@@ -95,8 +95,20 @@ export interface WritingModels {
   list(): { id: string; name: string; remote?: boolean; cloud?: { free: boolean } }[]
   /** The ready instance of a model; with null, any ready instance (the desktop's "active model"). */
   ready(modelId: string | null): WritingModel | undefined
-  /** Loads the model as the desktop does (instances:ensure) and resolves when it is ready. */
-  ensure(modelId: string, mode?: AppMode): Promise<WritingModel>
+  /**
+   * Loads the model as the desktop does (instances:ensure) and resolves when it is ready. opts.keep = model ids that stay
+   * loaded whatever Unload the previous model says (guided writing keeps its other model when both fit).
+   */
+  ensure(modelId: string, mode?: AppMode, opts?: { keep?: readonly string[] }): Promise<WritingModel>
+  /**
+   * 0.61.0 (guided writing, two models): the memory verdict for loading modelId with its saved mode settings while the
+   * kept models stay loaded; 'unknown' when it cannot be told. Without it, guided writing reads every answer as 'unknown'.
+   */
+  fit?(modelId: string, mode: AppMode, kept: readonly string[]): 'fits' | 'partial' | 'tight' | 'unknown'
+  /** How many requests use an instance right now (0 = idle or gone). Without it, guided writing reads 0. */
+  usersOf?(instanceId: string): number
+  /** Unloads an instance on this PC. Without it, guided writing cannot make room and loads as before. */
+  unload?(instanceId: string): Promise<void>
 }
 
 export interface WritingRunsDeps {

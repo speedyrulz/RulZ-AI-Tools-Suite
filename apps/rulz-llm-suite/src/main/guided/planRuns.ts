@@ -122,7 +122,7 @@ export interface PlanCtx {
   /** Sends the job now (progress, proposalIds, failed changed). */
   touch: () => void
   /** The project's model, loaded if needed. */
-  model: (project: NovelProject) => Promise<{ modelId: string; contextLength: number }>
+  model: (project: NovelProject) => Promise<{ modelId: string; contextLength: number; ownAdapters?: true }>
   counters: (modelId: string) => PlanCounters
   /** One request (streams into job.text). */
   generate: (input: Omit<GenInput, 'onDelta' | 'onProgress'>) => Promise<GenResult>
@@ -290,6 +290,8 @@ interface Session {
   contextLength: number
   counters: PlanCounters
   project: NovelProject
+  /** 0.61.0: the model is a separate Planning model; the project's adapter strengths are not sent to it. */
+  ownAdapters?: true
   /** Text the context could not hold, as warnings (once each). */
 }
 
@@ -327,7 +329,8 @@ async function ask(ctx: PlanCtx, s: Session, build: (context: string) => PlanPro
     ] as GenInput['messages'],
     // Schema sampling as in S1: nothing may bend or cut the JSON.
     sampling: { ...base, stop: [], avoidWords: [], dryMultiplier: 0, xtcProbability: 0 },
-    adapters: s.project.adapters,
+    // 0.61.0: a Planning model that is not the project's loaded its own adapters; the project's strengths are for the Writing model.
+    adapters: s.ownAdapters ? null : s.project.adapters,
     action: 'interview',
     prose: true,
     seed: seedsFor(base.seed, 1)[0],
@@ -365,7 +368,7 @@ async function session(ctx: PlanCtx, folder: string): Promise<{ st: NovelProject
   if (st.blocked) throw new Error(`The project is read-only: ${st.blocked}`)
   const m = await ctx.model(st.project)
   ctx.checkStop()
-  return { st, s: { modelId: m.modelId, contextLength: m.contextLength, counters: ctx.counters(m.modelId), project: st.project } }
+  return { st, s: { modelId: m.modelId, contextLength: m.contextLength, counters: ctx.counters(m.modelId), project: st.project, ...(m.ownAdapters ? { ownAdapters: true as const } : {}) } }
 }
 
 /** Stores a proposal or check: refused once the job was stopped (nothing is stored then). */

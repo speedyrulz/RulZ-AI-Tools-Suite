@@ -34,8 +34,15 @@ export interface GuidedSetup {
   /** chapters = plan chapters up front, scenes one chapter at a time; full = everything up front. */
   planning: GuidedPlanning
   length: GuidedLength
-  /** Model id, or null for the project's model. */
+  /** Model id, or null for the planning model (setup.planModelId, else the project's model). */
   continuityModelId: string | null
+  /**
+   * 0.61.0: the story's Planning model (bible wizards, act/chapter/scene planning, scene questions and plan, Story check,
+   * continuity). null = the Planning model is the Writing model (project.modelId), as before 0.61.0. The Writing model
+   * (scene prose) stays the project's modelId. Missing in a file stays missing (a story without a Planning model keeps its
+   * file as it was); a patch of null removes the key. Read it with setup.planModelId ?? null.
+   */
+  planModelId?: string | null
   /** S2 story size. null (or missing in the file) = the length's default (guidedPlan.ts storySize). Whole number, 1-40. */
   chapters: number | null
   /** Whole number, 1-12; null = the length's default. */
@@ -258,6 +265,11 @@ export function applySetupPatch<T extends GuidedSetup>(setup: T, patch: Partial<
       delete (next as Record<string, unknown>)[key]
       continue
     }
+    // 0.61.0: no Planning model = no key (a story with one model keeps its file as it was).
+    if (key === 'planModelId' && value === null) {
+      delete (next as Record<string, unknown>)[key]
+      continue
+    }
     ;(next as Record<string, unknown>)[key] = Array.isArray(value) ? [...value] : value
   }
   const range: GuidedSceneRange | null | undefined =
@@ -325,6 +337,8 @@ export function cleanSetup(raw: unknown): GuidedSetup & Record<string, unknown> 
     chapters: inSizeRange('chapters', o.chapters) ? o.chapters : null,
     scenesPerChapter: inSizeRange('scenesPerChapter', o.scenesPerChapter) ? o.scenesPerChapter : null,
     wordsPerScene: inSizeRange('wordsPerScene', o.wordsPerScene) ? o.wordsPerScene : null,
+    // 0.61.0: the same rule as the S3 keys; a blank or wrong value reads as null.
+    ...('planModelId' in o ? { planModelId: typeof o.planModelId === 'string' && o.planModelId.trim() ? o.planModelId : null } : {}),
     // 0.58.0 (13): the same rule as the S3 keys; a stored range needs min < max.
     ...('sceneRange' in o ? { sceneRange: isSceneRange(o.sceneRange, true) ? sceneRangeOf(o.sceneRange) : null } : {}),
     ...('autoQuestions' in o ? { autoQuestions: typeof o.autoQuestions === 'boolean' ? o.autoQuestions : null } : {}),
@@ -341,7 +355,7 @@ const SETUP_PLANNING: readonly GuidedPlanning[] = ['chapters', 'full']
 const SETUP_LENGTHS: readonly GuidedLength[] = ['short', 'novella', 'novel']
 
 /**
- * Checks a setup patch from a client: only the known keys (planning, length, continuityModelId, the S2 story-size
+ * Checks a setup patch from a client: only the known keys (planning, length, continuityModelId, planModelId, the S2 story-size
  * numbers and the S3 autoQuestions and draftMethod), each with an allowed value. Throws with a sentence (a wrong value
  * is refused, never quietly replaced by the default or clamped). The pure copy of main's guided/store.ts
  * checkSetupPatch, with the S3 keys (guided-writing-design.md 11.1, Migration).
@@ -364,6 +378,9 @@ export function checkSetupPatch(raw: unknown): Partial<GuidedSetup> {
     } else if (key === 'continuityModelId') {
       if (value !== null && (typeof value !== 'string' || value.length > 500)) throw new Error('The continuity model must be a model id or none.')
       out.continuityModelId = typeof value === 'string' && value.trim() ? value : null
+    } else if (key === 'planModelId') {
+      if (value !== null && (typeof value !== 'string' || value.length > 500)) throw new Error('The planning model must be a model id or none.')
+      out.planModelId = typeof value === 'string' && value.trim() ? value : null
     } else if ((GUIDED_SIZE_KEYS as readonly string[]).includes(key)) {
       const problem = guidedSizeProblem(key as GuidedSizeKey, value)
       if (problem) throw new Error(problem)
@@ -651,6 +668,11 @@ export interface GuidedGetResult {
    * computer: a phone then hides those controls, shows GUIDED_ACTS_CANON_UNSUPPORTED_MESSAGE and never sends them.
    */
   actsCanon?: true
+  /**
+   * 0.61.0: the computer knows the story's Planning model (the setup key planModelId). Missing = an older computer, which
+   * refuses the unknown key: a phone then shows no Planning model picker and never sends the key.
+   */
+  twoModels?: true
 }
 
 /** A phone whose computer does not send `actsCanon` (an older RulZ LLM Suite). */
