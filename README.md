@@ -3063,6 +3063,55 @@ python -m rulztrainer.score_folders --face-refs <folder> --body-refs <folder> --
 Five 2,000-step runs (10 checkpoints each, one face and one body picture per checkpoint) take about a minute and a
 half on an RTX 5060 Ti once the models are downloaded.
 
+## Clarity: how sharp the probe pictures are (since 4.106.0)
+
+The face and body scores say who is in a picture, not how good it looks. A LoRA that makes the pictures soft can score
+like one that keeps them crisp. **Clarity** is a second number per probe: how sharp the face and body probe pictures
+are. It is logged and shown only; it never feeds the combined score, the best checkpoint, a race drop or winner, the lr
+control or any other decision.
+
+**What it measures.** One number per saved probe picture, on the CPU in about 20 ms: the variance of the picture's
+Laplacian (edges and fine detail) divided by the variance of its grayscale (contrast), times 1000. Higher is crisper.
+The whole picture is measured, not a face box. A picture larger than 1024 x 1024 pixels in area is shrunk to that area
+(Lanczos), never enlarged, so a run that saves its probes at 1024 and one that saves them at 2048 read alike; the
+measured area is stored with the number. Areas within 5% of each other count as the same size (a body probe at its
+own size and the same probe shrunk to the cap differ by about 1%); runs measured at more different areas are marked
+"not comparable" instead of compared. Prompt-check pictures are left out. It is computed whether or not the face or body score of that probe was
+skipped.
+
+**Where it is kept.** Each probe record in `likeness.jsonl` gains `face_clarity` and `body_clarity` (the mean over that
+probe's pictures), `clarity_seeds` (the number per picture, in seed order) and `clarity_detail` (the raw Laplacian
+variance, the contrast and the area per picture). There is no combined clarity: face and body pictures are on different
+scales. With per-person likeness each person's record has its own, and the run's row carries the mean over people.
+Rows from older runs and from older rentals have none and show "-".
+
+**Where it shows.** The run page (a Clarity chart with the step-0 value, the base model without the LoRA, dashed as a
+reference line; Clarity face and body on the score cards and the probe line), Compare and the race table (a Clarity
+column per run or row at matching steps), the run report (a chart and table columns), the likeness spreadsheet and Fleet
+(the same two numbers in a run's last probe and in watches).
+
+**The "softer" marker.** An amber "Softer: Clarity is N% below the crispest" appears on a face or body Clarity that is
+under 70% of the best in its comparison set (race rows at one step, Compare runs at matching steps, a run's own
+checkpoints), only between pictures measured at the same size. Within one run step 0 is never compared: it is the base
+model without the LoRA, the reference line, not a checkpoint. Why 30%: identical twin runs (same settings, trained
+twice) differed in Clarity by up to about 20%, so 30% sits above that noise. The one real pair behind it is a Krea 2
+LoRA on blocks 6-13 that looked soft against the all-blocks run that scored the same: it read 0.28 (face) and 0.52
+(body) of the all-blocks run. So the 30% rests on one real pair of runs and six twin pairs; treat the marker as a prompt
+to look at the pictures, not as a verdict.
+
+**Old runs: Measure clarity.** `POST /api/v1/runs/{id}/clarity` (the Measure clarity action on a finished run) measures
+the probe pictures that are still in the run's `probes` folder and writes `clarity.jsonl` beside `likeness.jsonl` (one
+row per probe). `likeness.jsonl` is never rewritten, history thumbnails are not used (they are smaller and not
+comparable), and a picture that is gone shows "-". Measuring again never loses a number: a picture deleted since the
+last measure keeps the value it had. It works for runs trained on this PC and for vast.ai runs downloaded to it (the
+Fleet's download folder); not for a run still training, a run on a rental, or one configuration of a race (measure the
+race itself). Every reader merges the two files.
+
+**Limits.** No real training run has produced the fields yet (they were checked on generated pictures only). A video model measures the selected still, which is not comparable with an image run. Test LoRAs,
+Score folders, the model card and the Optimizer app do not show Clarity yet. A run brought in with Import old runs has
+a new id, so its folder is not taken as its own and it cannot be measured. A race measured afterwards shows Clarity in
+its chart and Softer list; the race table's Clarity column is filled only while the race trains.
+
 ## Likeness-filtered self-training (`selftrain`)
 
 Partway through the steps the LoRA renders the subject over varied prompts; the pictures that pass a quality filter

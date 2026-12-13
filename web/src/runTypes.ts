@@ -149,7 +149,48 @@ export interface ProbeRec {
   gold_norm_ema?: number | null
   gold_select?: boolean
   images?: string[]
+  /** Clarity (4.106.0, logged only): the mean index of the probe's measured face / body pictures; null when not measured. */
+  face_clarity?: number | null
+  body_clarity?: number | null
+  clarity_seeds?: ClaritySeeds | null
+  clarity_detail?: ClarityDetail | null
   [k: string]: unknown
+}
+
+/** One index per picture, in seed order (null: unreadable or missing). */
+export interface ClaritySeeds {
+  face?: (number | null)[]
+  body?: (number | null)[]
+}
+
+/** [raw, contrast, area] per picture (area = pixels measured). */
+export interface ClarityDetail {
+  face?: ([number, number, number] | null)[]
+  body?: ([number, number, number] | null)[]
+}
+
+/** A clarity series of the run's record or of Compare: [step, value]. */
+export type ClaritySeries = [number, number][]
+
+/** What Compare / the run's record keep of one run's clarity. */
+export interface ClarityRunSeries {
+  face_clarity?: ClaritySeries
+  body_clarity?: ClaritySeries
+  clarity_area?: { face?: ClaritySeries; body?: ClaritySeries }
+}
+
+/** The clarity block of GET /compare/scale (and the race table's `status.race.clarity`): percent below the crispest, by kind, step and run. */
+export interface ClarityCompare {
+  runs: Record<string, ClarityRunSeries>
+  soft: Partial<Record<'face' | 'body', Record<string, Record<string, number>>>>
+  mixed: Partial<Record<'face' | 'body', number[]>>
+}
+
+/** `status.race.clarity`: the latest clarity per configuration, with the softer / not-comparable marks. */
+export interface RaceClarity {
+  rows?: Record<string, { face?: number | null; body?: number | null; step?: number | null }>
+  soft?: Partial<Record<'face' | 'body', Record<string, Record<string, number>>>>
+  mixed?: Partial<Record<'face' | 'body', number[]>>
 }
 
 export interface LikenessState {
@@ -188,6 +229,7 @@ export interface RaceState {
   face?: Record<string, [number | null, number | null]>
   body?: Record<string, [number | null, number | null]>
   prompt_drift?: Record<string, number | null>
+  clarity?: RaceClarity | null
   settings?: Record<string, string>
   estimate?: { total?: number } & Record<string, unknown>
   history?: { round?: number; final?: boolean; scores: Record<string, number | null>; spared?: Record<string, number> }[]
@@ -225,7 +267,13 @@ export interface RecordSeries {
   face?: [number, number][]
   body?: [number, number][]
   combined?: [number, number][]
-  racers?: Record<string, { face?: [number, number][]; body?: [number, number][]; combined?: [number, number][] }>
+  face_clarity?: ClaritySeries
+  body_clarity?: ClaritySeries
+  clarity_area?: { face?: ClaritySeries; body?: ClaritySeries }
+  racers?: Record<string, {
+    face?: [number, number][]; body?: [number, number][]; combined?: [number, number][]
+    face_clarity?: ClaritySeries; body_clarity?: ClaritySeries; clarity_area?: { face?: ClaritySeries; body?: ClaritySeries }
+  }>
 }
 
 export interface RunRecord {
@@ -302,6 +350,9 @@ export interface PictureImage {
   body?: number | null
   combined?: number | null
   score?: number | null
+  /** Clarity index of this picture (1 decimal) and the area it was measured at; absent when not measured. */
+  clarity?: number | null
+  clarity_area?: number | null
 }
 
 export interface PictureStep {

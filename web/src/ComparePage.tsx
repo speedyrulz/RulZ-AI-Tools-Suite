@@ -4,7 +4,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chart } from './Chart'
 import { useKept } from './kept'
 import { compareOption, tableData } from './compareChart'
-import { ChartKind, KINDS, KindInfo, LineInput, RunLine, chartLines } from './compareLines'
+import { ChartKind, CLARITY_INFO, KINDS, KindInfo, LineInput, RunLine, chartLines } from './compareLines'
+import { CompareMarks, compareMarks, hasClarity, NOT_COMPARABLE, canMeasureInCompare, softerList } from './clarityModel'
+import { MeasureClarity, NotComparable, Softer } from './ClarityParts'
 import {
   addEntry, compareAddress, configLabel, configStateText, defaultStep, DASH_SVG, DASH_WORDS, Entry, expandRace, isRaceAnswer, joinedName,
   lastStep, MAX_RUNS, neighbourStep, notAddedText, parsePartsOf, parseRuns, probeSteps, raceConfigOf, removeEntry, sliderMax, slotLook, splitConfigId, StepRun, voteKey
@@ -22,7 +24,7 @@ import { readSmooth } from './ChartsView'
 import { groupInt } from './format'
 import * as I from './icons'
 import { replaceAddress, useSearch } from './nav'
-import { liveSignature, useCompareRuns, useRaceConfigs, useRaceParts, useScale } from './useCompare'
+import { liveSignature, reloadCompareRun, useCompareRuns, useRaceConfigs, useRaceParts, useScale } from './useCompare'
 import { useMedia } from './useMedia'
 import { useRunsList } from './useRuns'
 
@@ -37,7 +39,15 @@ function Swatch({ slot }: { slot: number }) {
   )
 }
 
-function ChartCard({ kind, lines, step, maxStep }: { kind: KindInfo; lines: RunLine[]; step: number; maxStep: number }) {
+/** A Clarity chart's extras: the softer checkpoints, the steps that are not comparable, and the runs that can be measured now. */
+export interface ClarityExtra {
+  marks: CompareMarks
+  kind: 'face' | 'body'
+  measurable: Set<string>
+  onMeasured: (id: string) => void
+}
+
+function ChartCard({ kind, lines, step, maxStep, clarity }: { kind: KindInfo; lines: RunLine[]; step: number; maxStep: number; clarity?: ClarityExtra }) {
   const [table, setTable] = useKept(`compare:table:${kind.id}`, false)
   const drawn = lines.filter((l) => l.data.length)
   const missing = lines.filter((l) => !l.data.length && l.missing)
@@ -73,7 +83,31 @@ function ChartCard({ kind, lines, step, maxStep }: { kind: KindInfo; lines: RunL
       {missing.length > 0 && drawn.length > 0 && (
         <ul className="cp-misses">{missing.map((m) => <li key={m.id}>{m.name}: {m.missing}</li>)}</ul>
       )}
+      {clarity && <ClarityNotes lines={lines} extra={clarity} />}
     </section>
+  )
+}
+
+function ClarityNotes({ lines, extra }: { lines: RunLine[]; extra: ClarityExtra }) {
+  const softer = softerList(extra.marks, extra.kind).filter((s) => lines.some((l) => l.id === s.id))
+  const mixed = extra.marks.mixed[extra.kind]
+  const measure = lines.filter((l) => !l.data.length && extra.measurable.has(l.id))
+  const nameOf = (id: string): string => lines.find((l) => l.id === id)?.name ?? id
+  if (!softer.length && !mixed.length && !measure.length) return null
+  return (
+    <div className="cp-clarity">
+      {softer.length > 0 && (
+        <ul className="cl-softlist" aria-label="Softer checkpoints">
+          {softer.map((s) => (
+            <li key={`${s.id}:${s.step}`}><Softer pct={s.pct} where={`${nameOf(s.id)} at step ${s.step}`} /><span className="rp-small">{nameOf(s.id)} at step {groupInt(s.step)}: {s.pct}% below the crispest</span></li>
+          ))}
+        </ul>
+      )}
+      {mixed.length > 0 && <p className="cp-mixed rp-small"><NotComparable text={NOT_COMPARABLE} /> at step {mixed.map((s) => groupInt(s)).join(', ')}</p>}
+      {measure.map((l) => (
+        <p key={l.id} className="cp-measure rp-small"><span className="rz-faint">{l.name}: no clarity numbers.</span> <MeasureClarity id={l.id} small onDone={() => extra.onMeasured(l.id)} /></p>
+      ))}
+    </div>
   )
 }
 
@@ -114,7 +148,9 @@ export function ComparePage() {
   const [notAdded, setNotAdded] = useState(0)
   // the common-scale switch, the step looked at and the open Your votes come back with the page (kept for these runs)
   const [scaleOn, setScaleOn] = useKept(`compare:${search}:scale`, false)
-  const scale = useScale(active.map((e) => e.id), scaleOn, liveSignature(slices, active.map((e) => e.id)))
+  // the scale answer also carries the clarity marks (softer, not comparable): it is read whenever a compared run has clarity
+  const wantClarity = active.some((e) => hasClarity(slices[e.id]?.answer?.status ?? null, slices[e.id]?.answer?.record ?? null))
+  const scale = useScale(active.map((e) => e.id), scaleOn || wantClarity, liveSignature(slices, active.map((e) => e.id)))
   const [userStep, setUserStep] = useKept<number | null>(`compare:${search}:step`, null)
   const [pick, setPick] = useState<string | null>(null)
   // Blind compare: the chooser, then the blind view; Your votes is read again when a session closes
@@ -184,14 +220,17 @@ export function ComparePage() {
 
   const inputs: LineInput[] = useMemo(() => runs.map((r) => ({
     id: r.entry.id, name: r.name, slot: r.entry.slot, answer: r.slice?.answer ?? null,
-    rescored: scaleOn ? scale.data?.runs[r.entry.id]?.probes ?? null : null
+    rescored: scaleOn ? scale.data?.runs[r.entry.id]?.probes ?? null : null,
+    clarity: scale.data?.clarity ?? null
   })), [runs, scaleOn, scale.data])
+  const marks = useMemo(() => compareMarks(scale.data?.clarity), [scale.data])
+  const measurable = useMemo(() => new Set(runs.filter((r) => canMeasureInCompare(r.slice?.answer ?? null)).map((r) => r.entry.id)), [runs])
 
   const lineSets = useMemo(() => {
     const out: Record<string, RunLine[]>[] = [{}, {}]
     for (const row of [0, 1] as const) {
       const part = inputs.filter((i) => slotLook(i.slot).row === row)
-      for (const k of KINDS) out[row][k.id] = chartLines(k.id as ChartKind, part, smoothing)
+      for (const k of [...KINDS, ...CLARITY_INFO]) out[row][k.id] = chartLines(k.id as ChartKind, part, smoothing)
     }
     return out
   }, [inputs, smoothing])
@@ -314,6 +353,14 @@ export function ComparePage() {
               <div className="cp-charts">
                 {KINDS.map((k) => <ChartCard key={k.id} kind={k} lines={lineSets[n][k.id]} step={step} maxStep={max} />)}
               </div>
+              {lineSets[n].clarity_face.some((l) => l.data.length) || lineSets[n].clarity_body.some((l) => l.data.length) || measurable.size > 0 ? (
+                <div className="cp-charts cp-charts--two">
+                  {CLARITY_INFO.map((k) => (
+                    <ChartCard key={k.id} kind={k} lines={lineSets[n][k.id]} step={step} maxStep={max}
+                      clarity={{ marks, kind: k.id === 'clarity_face' ? 'face' : 'body', measurable, onMeasured: reloadCompareRun }} />
+                  ))}
+                </div>
+              ) : null}
             </div>
           ))}
 

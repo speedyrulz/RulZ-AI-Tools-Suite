@@ -74,11 +74,14 @@ export function buildOption(o: ChartSpec, c: ChartColors): EChartsCoreOption {
       lineStyle: { color, width: s.width ?? 1.5, type: dashType(s.dash) },
       itemStyle: { color }
     }
-    const markPoint = s.ring
+    const softRings = s.soft?.length
+      ? { symbol: 'circle', symbolSize: 12, silent: true, itemStyle: { color: c.panel, borderColor: c.warn, borderWidth: 2.5 }, label: { show: false }, data: s.soft.map((p) => ({ coord: [p[0], p[1]] })) }
+      : undefined
+    const markPoint = softRings ?? (s.ring
       ? { symbol: 'circle', symbolSize: 11, silent: true, itemStyle: { color: c.panel, borderColor: c.ok, borderWidth: 2.5 }, label: { show: false }, data: [{ coord: [s.ring[0], s.ring[1]] }] }
       : s.pin
         ? { symbol: 'pin', symbolSize: 34, silent: true, itemStyle: { color: c.warn }, label: { formatter: 'best', color: c.panel, fontSize: 9 }, data: [{ coord: [s.pin[0], s.pin[1]] }] }
-        : undefined
+        : undefined)
     return markPoint ? { ...line, markPoint } : line
   })
   const axisX = {
