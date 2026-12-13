@@ -41,8 +41,7 @@ You need Python 3.12 and an NVIDIA GPU. Setup downloads about 4 GB. Git is optio
 for a llama.cpp folder you name in **Settings**, or the one RulZ LLM Suite already has. Base models come from Hugging
 Face the first time a run needs them (Qwen3-8B is about 16 GB), or from a folder on your disk.
 
-The WebUI opens at `http://localhost:7890`. Closing its console window stops the WebUI; a training run keeps going in
-its own process, and the WebUI picks it up again when you start it.
+The WebUI opens at `http://localhost:7890`. It runs with a system tray icon and no console window: right-click the icon for Open in browser, Open log and Quit. Quit asks first while a job is running, because it ends that job. To run it in a console window as before, start it with `run_webui.bat --console` or turn on **Show console window** for it in the launcher. The log is in `logs\webui.log`.
 
 ## A first LoRA
 

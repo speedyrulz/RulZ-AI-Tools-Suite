@@ -13,6 +13,24 @@ DEFAULT_PORT = 7890
 PING_PATH = "/api/rulz-ping"
 
 
+def rulz_status() -> dict:
+    """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = a
+    process this WebUI started that ending it would kill: a training run, a fit check, an export, a data check, a fit
+    plan, a task-scores run. A job found again from its record after a restart is not a child of this process, so it
+    is not counted. Cheap and never raises: whatever cannot be read counts as not busy."""
+    what: list[str] = []
+    try:
+        st = state.get()
+        for job, label in ((st.jobs, "A training run"), (st.fit, "A fit check"), (st.export, "An export"),
+                           (st.prep, "A data check"), (st.plan, "A fit plan"), (st.taskscores, "A task-scores run")):
+            proc = getattr(job, "_proc", None)
+            if proc is not None and proc.poll() is None:
+                what.append(label)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"busy": bool(what), "what": " and ".join(what), "urls": []}
+
+
 def register_pages() -> None:
     """Register the pages and routes with NiceGUI. Safe to call again after NiceGUI's globals were reset (the tests)."""
     from nicegui import app, ui
@@ -41,6 +59,10 @@ def register_pages() -> None:
     @app.get(PING_PATH)
     def ping() -> dict:
         return {"app": APP_NAME, "version": WEBUI_VERSION}
+
+    @app.get("/_rulz/status")
+    def status() -> dict:
+        return rulz_status()
 
 
 def favicon() -> Path | None:
