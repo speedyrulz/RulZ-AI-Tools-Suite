@@ -489,12 +489,16 @@ namespace RulZ.ImageTournament
         // Windows asked to shut down and closing started (OnFormClosing saved everything), but another program
         // cancelled the shutdown, so the window would stay open. A pick or undo under way may have been left half
         // applied, so rather than carry on, the app finishes closing; the next start resumes the saved tournament.
+        // One still under way is waited for: it records itself (see ChooseNow) and then closes the window.
         protected override void WndProc(ref Message m)
         {
             const int WM_ENDSESSION = 0x16;
             base.WndProc(ref m);
             if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero && _closing && !IsDisposed)
-                BeginInvoke(new Action(Close));
+            {
+                _closeWhenDone = true;
+                if (!_busy) BeginInvoke(new Action(Close));
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -503,8 +507,7 @@ namespace RulZ.ImageTournament
             // A pick still being carried out (the Recycle Bin keeps the window responsive meanwhile) finishes
             // first and the window closes after it; otherwise its loser could be gone while the saved
             // tournament still lists it.
-            // (Not when a cancelled shutdown already saved and is finishing the close: see WndProc.)
-            if (_busy && e.CloseReason == CloseReason.UserClosing && !_closing)
+            if (_busy && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
                 _closeWhenDone = true;
@@ -1227,8 +1230,8 @@ namespace RulZ.ImageTournament
             {
                 _busy = false;
                 _pick = null;
-                // The window was closed during the pick (not when Windows already closed it meanwhile).
-                if (_closeWhenDone && !_closing && !IsDisposed) BeginInvoke(new Action(Close));
+                // The window was closed during the pick, or a cancelled shutdown is finishing the close (see WndProc).
+                if (_closeWhenDone && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close));
             }
         }
 
@@ -1392,7 +1395,7 @@ namespace RulZ.ImageTournament
                 _busy = false;
                 _undoing = null;
                 _undoMove = null;
-                if (_closeWhenDone && !_closing && !IsDisposed) BeginInvoke(new Action(Close)); // closed during the undo
+                if (_closeWhenDone && !IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close)); // closed during the undo
             }
         }
 
