@@ -46,6 +46,10 @@ for **Open in browser**, **Open log** and **Quit**; Quit asks first while an AI 
 sent. The log is `logs\optimizer.log`. To run it in a console window as before (closing the window stops it), start it with
 `start-windows.bat --console` (or set `RULZ_CONSOLE=1`); in the launcher, turn on **Show console window**.
 
+Security: by default the app listens on `127.0.0.1` only and answers only requests addressed to `localhost`,
+`127.0.0.1` or `[::1]`, so a web page cannot reach it through a look-alike host name (DNS rebinding). With `--host`
+(or `host` in the settings file) set to a network address that check is off and anyone who can reach the port can use the app.
+
 Under Settings, give the folder of your RulZ AI Trainer install. If the trainer sits next to this app (as in the RulZ AI
 Tools suite) it is found by itself.
 
