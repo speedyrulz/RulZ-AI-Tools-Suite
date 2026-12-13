@@ -53,6 +53,7 @@ export function ChapterScenesSheet({ chapterId, title, onClose }: { chapterId: s
               inputMode="numeric"
               placeholder={String(story_.min)}
               value={text.from}
+              disabled={saving}
               onChange={(e) => setText({ ...text, from: e.target.value })}
             />
             <label className="text-[12.5px] text-faint" htmlFor="chapter-scenes-to">
@@ -65,6 +66,7 @@ export function ChapterScenesSheet({ chapterId, title, onClose }: { chapterId: s
               inputMode="numeric"
               placeholder={String(story_.max)}
               value={text.to}
+              disabled={saving}
               onChange={(e) => setText({ ...text, to: e.target.value })}
             />
           </div>

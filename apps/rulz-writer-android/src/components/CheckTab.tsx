@@ -14,6 +14,9 @@ import { useUi } from '../stores/ui'
 import { JobShell } from './JobCards'
 import { Badge, Button, Spinner } from './ui'
 
+/** One shared empty list: a selector that returns a new [] each time makes React re-render forever. */
+const NO_KEYS: readonly string[] = Object.freeze([])
+
 const TYPE_LABEL: Record<CheckFinding['type'], string> = {
   continuity: 'Continuity',
   character: 'Character',
@@ -60,7 +63,7 @@ export function CheckTab() {
 
 function Findings({ job }: { job: WritingJob }) {
   const result = job.result?.kind === 'check' ? job.result : null
-  const dismissedKeys = useProject((s) => (result ? (s.state?.dismissed[result.sceneId] ?? []) : []))
+  const dismissedKeys = useProject((s) => (result ? (s.state?.dismissed[result.sceneId] ?? NO_KEYS) : NO_KEYS))
   const dismissFinding = useProject((s) => s.dismissFinding)
   const dismiss = useJobs((s) => s.dismiss)
   const setTab = useUi((s) => s.setTab)

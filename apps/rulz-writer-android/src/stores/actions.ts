@@ -24,7 +24,8 @@ async function sceneText(sceneId: string): Promise<{ text: string; baseHash: str
   if (b && b.path === path) {
     await useScene.getState().saveNow()
     const now = useScene.getState().buffer
-    return now ? { text: now.text, baseHash: now.baseHash } : null
+    // Another scene may have been opened while the save was in flight; its text isn't this scene's.
+    return now && now.path === path && now.folder === project.folder ? { text: now.text, baseHash: now.baseHash } : null
   }
   try {
     const file = await link.invoke('novel:readFile', project.folder, path)
