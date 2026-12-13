@@ -166,7 +166,7 @@ function FiltersPanel(props: { schema: FiltersAnswer; values: FilterValues; onCh
       </div>
       <div className="gp-filters__f">
         <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={() => props.onChange({ ...schema.defaults })}>Reset</button>
-        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={props.onSave} title="Keep these filters as your search (shared with the classic Fleet tab)">Save as my search</button>
+        <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={props.onSave} title="Keep these filters as your search">Save as my search</button>
         <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" disabled={props.disabled} onClick={() => { props.onSearch(); props.onClose() }}>Search</button>
       </div>
     </aside>

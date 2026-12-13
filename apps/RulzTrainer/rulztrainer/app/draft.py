@@ -492,6 +492,7 @@ class Draft:
         self.gpu_stats = gpu_stats
         self.scan = scan
         self._smi: list[dict] = []
+        self._smi_applied = False  # a reading (even one with no GPU) has been put in: a later change is news
         self._data: dict | None = None  # the last scan
         self._data_paths: tuple | None = None  # the ticked folders it was made for
         self._guide_force = False  # the Guide writes whoever set the key (an explicit request: set-up, Use ...)
@@ -689,7 +690,10 @@ class Draft:
         g.restore_model_auto(rec["model_auto"])
         g.focus_loads = getattr(form, "loads", 0)
         if g.set_up and not self._smi_read:  # (a set-up draft's app values depend on the rows: read them once)
-            self._smi = self._read_gpus() or self._smi
+            rows = self._read_gpus()
+            if rows is not None:
+                self._smi_applied = True
+            self._smi = rows or self._smi
         g.smi, g.data = list(self._smi), self._data
         try:
             cfg = form.to_config()
@@ -1583,9 +1587,12 @@ class Draft:
         ticked now; a dataset list that changed since forgets the last scan). {"gpus": changed, "scan": changed}."""
         g = self.guide
         out = {"gpus": False, "scan": False}
-        if smi is not None and gpu_totals(smi) != gpu_totals(self._smi):
-            self._smi = list(smi)
-            out["gpus"] = True
+        if smi is not None:
+            # (news only when a reading was applied before, even an empty one: the first reading after start is not)
+            if gpu_totals(smi) != gpu_totals(self._smi):
+                out["gpus"] = self._smi_applied
+                self._smi = list(smi)
+            self._smi_applied = True
         g.smi = list(self._smi)
         ticked = self._ticked()
         if scan is not None and same_folders(scan[0], ticked):
@@ -2238,7 +2245,7 @@ class Draft:
                 if got["scan"]:
                     self._late_scan()
                 if got["gpus"]:
-                    self._notify("The GPU rows changed: the recommendations follow them (Use takes one).",
+                    self._notify("This PC's GPUs changed, so the recommendations changed too. Press Use on one to take it.",
                                  type="info")
             return self._guide_op(run, force=False, what="", undo=False)
 

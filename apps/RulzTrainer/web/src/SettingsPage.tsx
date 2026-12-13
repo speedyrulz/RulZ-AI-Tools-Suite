@@ -249,7 +249,7 @@ export function SettingsPage() {
   })
   const applyPlan = (mode: 'move' | 'fresh') => guard(async () => {
     await sendJson('PUT', '/api/v1/settings/history', { folder, mode })
-    toast(mode === 'move' ? 'The Previous Runs records are moved.' : 'The Previous Runs folder is changed; the old records stay where they were.')
+    toast(mode === 'move' ? 'The run records are moved.' : 'The run records folder is changed; the old records stay where they were.')
     setPlan(null)
     setFolder('')
     load()
@@ -277,7 +277,7 @@ export function SettingsPage() {
   return (
     <div className="rz-page st">
       <h1 className="rz-h1">Settings</h1>
-      <p className="rz-lede">Notifications, what happens when the queue ends, and where the Previous Runs are kept.</p>
+      <p className="rz-lede">Notifications, what happens when the queue ends, and where the run records are kept.</p>
       {error && <p className="st-err" role="alert"><I.Error className="rz-icon" aria-hidden />{error}</p>}
       <div className="st-grid">
         <Card title="Notifications" icon="Bell" off={!local} note="Get a message on your phone or in a chat when a run finishes, fails or the queue empties.">
@@ -323,7 +323,7 @@ export function SettingsPage() {
         )}
         <ModelsCard />
         <KeysSection />
-        <Card title="Previous Runs folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
+        <Card title="Run records folder" icon="Folder" note="Where the records of finished runs (and their kept pictures) are saved.">
           <p className="cv-sum st-path">{data.history.folder}{data.history.missing ? ' (not found)' : ''}</p>
           {data.history.moving && (
             <div className="st-count" role="status">

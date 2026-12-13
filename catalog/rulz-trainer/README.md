@@ -241,6 +241,8 @@ Training settings show the classic readouts and shortcuts (epochs, alpha, clean-
 has **Suggest prompts** and the race editor has **Fill a grid** and the race-length line. A bar under the top bar
 shows the GPUs and memory on every page, and switching tabs keeps what each page showed (an open run or dataset,
 filters, the list) instead of loading it again.
+Since 4.109.0 a dataset warns when its `control` folder is not set as its control folder, Train shows the
+edit-training note under the datasets, and on a phone the GPU bar shows every GPU without scrolling sideways.
 For everything else, use the classic UI at `/`, which works
 exactly as before (**Back to the classic UI** is in the gear menu). The new UI answers only to `localhost`, IP addresses, this PC's name and its Tailscale name; if you reach the
 Trainer through another name (a reverse proxy, say), add that name to the environment variable `RULZ_ALLOWED_HOSTS`

@@ -415,6 +415,7 @@ export function DatasetPage({ id, panel, onClose }: { id: string; panel?: boolea
                 )}
               </div>
               {pics.data?.control_note && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />{pics.data.control_note}</p>}
+              {pics.data?.control_hint && <p className="ds-note ds-note--warn" data-testid="control-hint"><I.Warn className="rz-icon" aria-hidden />{pics.data.control_hint}</p>}
               {pics.data?.pairs && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />Control folder {pics.data.pairs.control_dir}: {plural(countOf(pics.data.pairs.missing), 'picture')} without a pair, {plural(countOf(pics.data.pairs.duplicates), 'duplicate')}.</p>}
               {pics.data?.json_captions && <p className="ds-note"><I.Info className="rz-icon" aria-hidden />This model reads JSON captions: the boxes below are .json files.</p>}
               {pics.error && <p className="ds-err" role="alert"><I.Error className="rz-icon" aria-hidden />{pics.error} <button type="button" className="rz-btn rz-btn--secondary rz-btn--sm" onClick={pics.reload}>Try again</button></p>}

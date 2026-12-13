@@ -32,10 +32,10 @@ SESSION_MAX = 20  # sessions kept; the oldest (by last use) is dropped for a new
 CHOICES = ("x", "y", "same", "bad", "skip")
 COMPARE_MAX = 12
 IMG_PATH = "/api/v1/compare/blind/img/"
-NO_RECORD = "Blind compare needs the run's kept pictures in Previous Runs"
+NO_RECORD = "Blind compare needs the run's kept pictures in its run record"
 NO_PAIRS = "These two have no probe pictures in common"
 NO_TEST_PAIRS = "These two columns have no picture of the same prompt and seed in common."
-MOVED_GONE = ("This blind compare ended because the Previous Runs folder was changed. Votes already cast are kept.")
+MOVED_GONE = ("This blind compare ended because the run records folder was changed. Votes already cast are kept.")
 BUSY_TEXT = votes.VotesBusy.BUSY
 SESSION_GONE = ("This blind compare ended (the Trainer restarted or it sat unused). Votes already cast are kept.")
 

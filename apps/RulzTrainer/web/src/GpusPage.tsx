@@ -4,8 +4,8 @@ import { useEffect, useState } from 'react'
 import * as I from './icons'
 import { useSnapshot } from './store'
 import { useGpus as useLiveGpus, useRunStatus } from './useRuns'
-import { gpuLines } from './statusModel'
 import { oneDecimal } from './format'
+import { gpuBarModel } from './GpuBar'
 import { diskLines, errorText, hoursText, perHour, usd } from './gpusModel'
 import type { AccountAnswer } from './gpusModel'
 import { AppLink } from './components'
@@ -39,38 +39,25 @@ function SecondGpu({ id }: { id: string }) {
   )
 }
 
-/** This PC (or this instance, on one): each GPU's memory and load, the second-GPU job, memory and disk. */
-function ThisPc() {
+/**
+ * This PC (or this instance, on one): the disk, a model download and the second-GPU job. Each GPU's memory and load and
+ * the PC's memory are in the bar under the top bar on every page (GpuBar), so they are not repeated here.
+ */
+export function ThisPc() {
   const snap = useSnapshot()
   const gpus = useLiveGpus(true)
-  const lines = gpuLines(gpus)
   const disks = diskLines(snap.state?.machine?.rows)
-  const ram = gpus?.ram
   const run = snap.state?.run
   const here = snap.state?.instance ? 'This vast.ai instance' : 'This PC'
+  const secondGpu = run?.state === 'running' && run.id
   return (
     <section className="rp-card gp-sec gp-pc" aria-label={here}>
       <div className="rp-card__h"><I.Pc className="rz-icon" aria-hidden /><h2>{here}</h2></div>
       {!gpus && <p className="gp-small rz-muted">Reading the GPUs.</p>}
-      {gpus && lines.length === 0 && <p className="gp-small rz-muted">No GPU was found.</p>}
-      <ul className="gp-gpus">
-        {lines.map((g) => (
-          <li key={g.key} className="gp-gpu">
-            <span className="gp-gpu__n"><I.Cpu className="rz-icon" aria-hidden /><b>{g.label}</b></span>
-            <span className="gp-meter" title={`Video memory ${g.vram}`}>
-              <span className="rz-muted gp-small">Memory {g.vram}</span>
-              <span className="rz-progress" role="progressbar" aria-label={`${g.label} video memory`} aria-valuenow={Math.round((g.vramFrac ?? 0) * 100)}><span className="rz-progress__fill" style={{ width: `${Math.round((g.vramFrac ?? 0) * 100)}%` }} /></span>
-            </span>
-            <span className="gp-meter" title={`Load ${g.load}`}>
-              <span className="rz-muted gp-small">Load {g.load}</span>
-              <span className="rz-progress" role="progressbar" aria-label={`${g.label} load`} aria-valuenow={Math.round((g.loadFrac ?? 0) * 100)}><span className="rz-progress__fill" style={{ width: `${Math.round((g.loadFrac ?? 0) * 100)}%` }} /></span>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {run?.state === 'running' && run.id && <SecondGpu id={run.id} />}
+      {gpus && gpuBarModel(gpus).empty && <p className="gp-small rz-muted">No GPU was found.</p>}
+      {gpus && !gpuBarModel(gpus).empty && <p className="gp-small rz-muted">The GPUs and memory are in the bar under the top bar.</p>}
+      {secondGpu && <SecondGpu id={run.id as string} />}
       <div className="gp-pcrow">
-        {ram && ram.total ? <span className="gp-small"><span className="rz-faint">Memory</span> {oneDecimal(ram.used ?? 0)} / {Math.round(ram.total)} GB</span> : null}
         {disks.map((d) => (
           <span key={d.label} className="gp-small gp-disk" title={d.text}>
             <span className="rz-faint">{d.label}</span> {d.text}
@@ -154,7 +141,6 @@ export function GpusPage() {
           {tab === 'auto' && <AutomationPanel />}
         </>
       )}
-      <p><a className="rz-btn rz-btn--secondary" href="/">Back to the classic UI</a></p>
     </div>
   )
 }

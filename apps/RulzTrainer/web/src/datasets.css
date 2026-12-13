@@ -8,12 +8,14 @@
 .ds-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-2); }
 .ds-bar--top { margin: 0; }
 .ds-bar__title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ds-wrap { overflow-wrap: anywhere; }
 .ds-lede { margin: 0 0 var(--space-3); max-width: 70ch; font: var(--text-body); }
 .ds-h3 { margin: var(--space-3) 0 var(--space-1); font: var(--text-card-title); }
 .ds-err, .ds-ok, .ds-note { display: flex; align-items: flex-start; gap: var(--space-1\.5); margin: var(--space-1) 0; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .ds-err { color: var(--danger-text); }
 .ds-ok { color: var(--ok); }
 .ds-note { color: var(--muted); }
+.ds-note--warn { color: var(--warn-text); }
 .ds-err .rz-icon, .ds-ok .rz-icon, .ds-note .rz-icon { margin-top: 1px; }
 .ds-note-box { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .ds-f { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; font-size: 12.5px; color: var(--muted); }

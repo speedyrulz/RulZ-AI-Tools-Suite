@@ -3589,3 +3589,20 @@ or a race configuration (sub-run id). 404 for an unknown run. Measures pictures 
 - `clarity.merged_records(folder, probes)` for a run folder's probes; `clarity.series_of(records)`; `clarity.compare_sets(...)`
   for the softer marker; `clarity.soft_below`; `clarity.measure_run(folder)` (or the route) for "Measure clarity";
   `runroutes.clarity_records(run)` / `runroutes.clarity_answer({id: records})` build the Compare block from Run objects.
+
+## 4.109.0: the audit fixes
+
+- **Dataset answer `control_hint`** (GET /api/v1/datasets/{id}/pictures): the warning text when the dataset has a
+  `control` folder that is not its configured control folder (its pictures would train as ordinary pictures), from
+  `webui.unset_control_hint(folder, control_dir)`; absent otherwise. The dataset page shows it as a warning.
+- **Train extras part `edit`** (GET /api/v1/train/extras?parts=...,edit): `{text, warn}` from
+  `webui.edit_training_note(ticked datasets, family)` when a ticked dataset has a control folder (warn: the model is not
+  FIBO 2.0), `null` when none has, `{error}` when it could not be worked out (logged; the other parts still answer).
+  Shown under the datasets on Train and refetched on every draft revision.
+- **Guided GPU notice:** only when a GPU reading was applied before (an empty reading counts) and the totals differ:
+  "This PC's GPUs changed, so the recommendations changed too. Press Use on one to take it."
+- **Wording:** "Previous Runs" is "run records" / Runs in the new UI and the server's messages; "Fleet tab" is gone.
+- **GPUs page:** the This PC card leaves GPU rows and memory to the GPU bar (it says "Reading the GPUs." or "No GPU was
+  found." when the bar has nothing); no "Back to the classic UI" button on the page. Guided's GPU list says
+  "Recommendations are for:". A run's Settings view titles the summary group "Job and output folder".
+- **Phone:** the GPU bar wraps with short GPU names; the Datasets folder path wraps.
