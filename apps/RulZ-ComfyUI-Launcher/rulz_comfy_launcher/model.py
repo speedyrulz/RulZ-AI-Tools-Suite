@@ -36,6 +36,25 @@ def _new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+def _flag(data: dict, key: str, default: bool) -> bool:
+    """A saved on/off value; anything that is not a real boolean gives the default."""
+    value = data.get(key, default)
+    return value if isinstance(value, bool) else default
+
+
+def _clamped_int(data: dict, key: str, default: int, lo: int, hi: int) -> int:
+    """A saved whole number kept inside lo..hi; a missing or wrong-type value gives the default."""
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    try:
+        if not math.isfinite(value):
+            return default
+        return max(lo, min(hi, int(value)))
+    except (OverflowError, ValueError):
+        return default
+
+
 @dataclass
 class OptionState:
     """One ComfyUI command line option as stored in a profile."""
@@ -94,6 +113,10 @@ class Profile:
     auto_open: bool = False           # open the browser when the server is ready
     open_rulzflow: bool = False
     checked: bool = False             # part of the "start checked" set
+    restart_on_crash: bool = False    # start again by itself when the server crashes
+    restart_max_tries: int = 3        # automatic restarts allowed within the window (1..20)
+    restart_window_minutes: int = 10  # length of that window in minutes (1..1440)
+    log_to_file: bool = False         # also write the server output to a log file
 
     def to_dict(self) -> dict:
         return {
@@ -115,6 +138,10 @@ class Profile:
             "auto_open": self.auto_open,
             "open_rulzflow": self.open_rulzflow,
             "checked": self.checked,
+            "restart_on_crash": self.restart_on_crash,
+            "restart_max_tries": self.restart_max_tries,
+            "restart_window_minutes": self.restart_window_minutes,
+            "log_to_file": self.log_to_file,
         }
 
     @staticmethod
@@ -156,6 +183,10 @@ class Profile:
         p.auto_open = bool(data.get("auto_open", False))
         p.open_rulzflow = data.get("open_rulzflow") is True
         p.checked = bool(data.get("checked", False))
+        p.restart_on_crash = _flag(data, "restart_on_crash", False)
+        p.restart_max_tries = _clamped_int(data, "restart_max_tries", 3, 1, 20)
+        p.restart_window_minutes = _clamped_int(data, "restart_window_minutes", 10, 1, 1440)
+        p.log_to_file = _flag(data, "log_to_file", False)
         return p
 
     def clone(self, name: str) -> "Profile":
@@ -179,6 +210,13 @@ class Settings:
     splitter: list[int] = field(default_factory=list)
     close_to_tray: bool = False    # closing the window hides it to the tray instead of exiting
     theme: str = THEME_DARK        # "dark" (default) or "light"
+    notify_ready: bool = False     # tray message when a server is ready
+    notify_crash: bool = True      # tray message when a server crashes or is restarted
+    notify_stopped: bool = False   # tray message when a server stops
+    ram_warn_percent: int = 10     # warn when free RAM is below this share of the total (1..50)
+    ram_notify: bool = False       # also send a tray message for the low-RAM warning
+    log_file_max_mb: int = 20      # size of one log file before a new one is started (1..500)
+    log_files_keep: int = 10       # how many log files are kept per configuration (1..100)
 
     def to_dict(self) -> dict:
         return {
@@ -187,6 +225,13 @@ class Settings:
             "log_max_lines": self.log_max_lines,
             "close_to_tray": self.close_to_tray,
             "theme": self.theme,
+            "notify_ready": self.notify_ready,
+            "notify_crash": self.notify_crash,
+            "notify_stopped": self.notify_stopped,
+            "ram_warn_percent": self.ram_warn_percent,
+            "ram_notify": self.ram_notify,
+            "log_file_max_mb": self.log_file_max_mb,
+            "log_files_keep": self.log_files_keep,
             "last_profile": self.last_profile,
             "geometry": self.geometry,
             "splitter": list(self.splitter),
@@ -213,6 +258,13 @@ class Settings:
         s.close_to_tray = data.get("close_to_tray") is True
         theme = data.get("theme")
         s.theme = theme if theme in THEMES else THEME_DARK
+        s.notify_ready = _flag(data, "notify_ready", False)
+        s.notify_crash = _flag(data, "notify_crash", True)
+        s.notify_stopped = _flag(data, "notify_stopped", False)
+        s.ram_warn_percent = _clamped_int(data, "ram_warn_percent", 10, 1, 50)
+        s.ram_notify = _flag(data, "ram_notify", False)
+        s.log_file_max_mb = _clamped_int(data, "log_file_max_mb", 20, 1, 500)
+        s.log_files_keep = _clamped_int(data, "log_files_keep", 10, 1, 100)
         s.last_profile = str(data.get("last_profile") or "")
         s.geometry = str(data.get("geometry") or "")
         splitter = data.get("splitter") or []

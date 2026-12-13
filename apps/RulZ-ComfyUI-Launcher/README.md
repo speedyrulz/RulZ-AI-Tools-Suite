@@ -31,6 +31,24 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   and the like) and adds them, because a server started from the launcher does not read
   `~/.bashrc`.
 - **Log per instance,** shown the way a terminal shows it (progress bars update in place).
+  Error lines are drawn in red. Search the log with **Ctrl+F** (Enter and Shift+Enter move to
+  the next and previous match), **Save log...** writes what it shows to a text file, and a
+  configuration can also write each run to a log file on its own (see below).
+- **Restart if it crashes.** A configuration can start its server again by itself when the
+  server ends with an error, up to a number of times within a time window you set. It never
+  restarts after a Stop you pressed, after a clean exit, or when a start check failed (folder,
+  Python, port, GPU). A restart uses the settings the server was started with, and it is
+  refused (with the reason in the log) when a normal start would have asked a question: a
+  conflict on a port or GPU, an option error, or low WSL RAM.
+- **Notifications.** Messages in the notification area when a server is ready, crashes or is
+  restarted, stops, or when WSL RAM runs low. Each kind can be switched on or off in
+  Preferences; they need the notification area.
+- **WSL RAM.** The status bar shows how much RAM WSL has available while a server is active,
+  and turns red with the word "low" under the limit set in Preferences. Before a start, the
+  launcher also warns when WSL is low on RAM.
+- **Log files.** With **Save the log of each run to a file** ticked, each run of a configuration
+  is written to a file in the `logs` folder, split by size, with the newest files kept.
+  **Open log folder** on the Log tab opens it.
 - **Checks before starting:** a port used twice, a port that another program already
   uses, options that conflict, missing values, and two configurations on the same GPU
   (a warning you can accept).
@@ -83,9 +101,20 @@ GitHub Actions, where a failing test stops the release). To run the tests on the
 | Environment | `NAME` and value pairs, applied from top to bottom. `$NAME` and `${NAME}` are replaced by bash, so `$CUDA_HOME/bin:$PATH` works. Everything else is literal; write `\$` for a dollar sign. |
 | Commands to run first | Bash lines run in the ComfyUI folder after the environment is set. |
 | Extra arguments | Added at the end of the command, as you would type them in a terminal. |
+| Restart if it crashes | Starts the server again when it ends with an error: at most the number of restarts you set within the minutes you set. Off by default. |
+| Save the log of each run to a file | Writes each run's output to `logs\<configuration name>\` next to `config.json`. Off by default. |
 | Open the RulZFlow page instead of ComfyUI's | Opens `<server address>/rulzflow/` instead of ComfyUI's own page, both when the server is ready and from **Open in browser**. Takes effect at once, without a restart. If the server has no RulZFlow extension, ComfyUI's normal page opens and the status bar says why. |
 
 The **Command** box always shows what will run.
+
+## Preferences
+
+| Setting | Meaning |
+| --- | --- |
+| Notify when a server is ready, crashes or is restarted, stops, or when WSL RAM runs low | Which tray messages to show. Only the crash message is on by default. |
+| Warn when WSL RAM available is below | A percentage of WSL's RAM (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
+| Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
+| Pause between simultaneous starts | Also the pause between automatic restarts of several servers that crashed together. |
 
 ## How GPU selection works
 
@@ -125,6 +154,7 @@ from the number you would type by hand for the same card.
 | `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences, including the theme. |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs. |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. |
+| `%APPDATA%\RulZ ComfyUI Launcher\logs\` | Log files of the configurations that have **Save the log of each run to a file** on, one folder for each. It sits next to the config file, so a launcher started with `--config` has its own. |
 
 ## Code layout
 
@@ -136,6 +166,7 @@ from the number you would type by hand for the same card.
 | `rulz_comfy_launcher/instance.py` | Running instances: start, stop, restart, the start queue. |
 | `rulz_comfy_launcher/wsl.py`, `gpus.py`, `winjob.py` | `wsl.exe` helpers, GPU monitor, Windows job object. |
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
+| `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
 | `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`). |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |
 | `rulz_comfy_launcher/scripts/introspect_args.py` | Runs inside WSL and lists ComfyUI's options. |
@@ -147,5 +178,7 @@ from the number you would type by hand for the same card.
 - Instances do not survive the launcher: there is no "detach and re-attach later".
 - All WSL distros share one set of network ports, so two instances cannot use the same
   port even in different distros.
-- The launcher does not watch free RAM. Two instances that each load large models can use
-  more memory than WSL has (`memory=` in `.wslconfig`), which stops the whole WSL machine.
+- The launcher warns about low WSL RAM but cannot stop WSL from running out. Two instances that
+  each load large models can use more memory than WSL has (`memory=` in `.wslconfig`), which
+  stops the whole WSL machine and every server in it.
+- A crash restart brings the server back, not the work it was doing.
