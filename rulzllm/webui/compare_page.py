@@ -378,11 +378,15 @@ def build() -> None:
             job_dir = current_run_dir()
             if job_dir is None or view["voted"] or not view["probe_ids"] or not blind_sw.value:
                 return
-            view["voted"] = True
             sa, sb = int(step_a_sel.value), int(step_b_sel.value)
             left_step, right_step = view["slots"]
             pid = view["probe_ids"][view["index"]]
-            saved = votes.record(job_dir, sa, sb, pid, left_step, right_step, choice, blind=True)
+            try:
+                saved = votes.record(job_dir, sa, sb, pid, left_step, right_step, choice, blind=True)
+            except Exception as e:  # noqa: BLE001  (the probe stays open for another try)
+                notify_error(f"Could not save the vote: {e}")
+                return
+            view["voted"] = True
             with view["reveal"]:
                 ui.label(f"X was {step_label(left_step)}; Y was {step_label(right_step)}") \
                     .classes("text-sm rulz-mono").mark("vote-reveal")
@@ -399,7 +403,11 @@ def build() -> None:
             job_dir = current_run_dir()
             if job_dir is None:
                 return
-            removed = votes.undo_last(job_dir)
+            try:
+                removed = votes.undo_last(job_dir)
+            except Exception as e:  # noqa: BLE001
+                notify_error(f"Could not undo the vote: {e}")
+                return
             if removed is None:
                 notify_error("No votes to undo.")
                 return

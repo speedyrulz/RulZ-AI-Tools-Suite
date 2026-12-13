@@ -169,7 +169,8 @@ def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: in
         enc = _finish(ids, label_turns(r, ids), MIDDLE_DROPPED, len(full), total, total - kept_turns)
         if isinstance(enc, Encoded):
             return enc
-        refusal = enc
+        if kept_turns:  # a count with no assistant turn left says nothing about why the long one did not fit
+            refusal = enc
     return refusal
 
 

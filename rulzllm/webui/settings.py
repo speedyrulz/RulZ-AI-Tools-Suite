@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 SETTINGS_FILE = ".webui_settings.json"
 LOOKS = ("dark", "light")
@@ -55,14 +59,37 @@ class Settings:
 _lock = threading.Lock()
 
 
+def _move_aside(path: Path) -> None:
+    """Keep a damaged settings file as `<name>.corrupt-<timestamp>` (so the next Save cannot overwrite it) and say so."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.corrupt-{stamp}")
+    n = 1
+    while target.exists():
+        n += 1
+        target = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+    try:
+        os.replace(path, target)
+    except OSError as e:
+        log.warning("The settings file %s is damaged and could not be moved aside (%s); defaults are used.", path, e)
+        return
+    log.warning("The settings file %s is damaged; it was kept as %s and the defaults are used.", path, target.name)
+
+
 def load(folder: Path | None = None) -> Settings:
-    """The saved settings; a missing, damaged or half-written file gives the defaults, unknown keys are ignored."""
+    """The saved settings; a missing or unreadable file gives the defaults, unknown keys are ignored. A damaged file
+    (not JSON, or not an object) also gives the defaults and is moved aside as `.corrupt-<timestamp>`, so the next
+    Save does not overwrite it."""
     path = (folder or app_dir()) / SETTINGS_FILE
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError:
         return Settings()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
     if not isinstance(data, dict):
+        _move_aside(path)
         return Settings()
     known = {f.name for f in dataclasses.fields(Settings)}
     values = {k: v for k, v in data.items() if k in known and isinstance(v, str)}
@@ -72,21 +99,56 @@ def load(folder: Path | None = None) -> Settings:
     return s
 
 
+def _replace_retrying(tmp: Path, path: Path) -> None:
+    """`os.replace`, tried again a few times: on Windows another process (a scanner, a reader) can hold the target."""
+    for attempt in range(15):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 14:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
+def _stored_output_dir(text: str) -> str:
+    """The output folder as it is saved: empty stays empty, an absolute path stays as typed, a relative one is made
+    absolute against this process's working folder (the trainer runs with another one)."""
+    text = text.strip()
+    if not text:
+        return ""
+    expanded = os.path.expanduser(text)
+    return expanded if os.path.isabs(expanded) and expanded == text else os.path.abspath(expanded)
+
+
 def save(settings: Settings, folder: Path | None = None) -> Path:
-    """Write the settings atomically (temp file, then rename)."""
+    """Write the settings atomically (temp file, then rename). A typed relative output folder is stored absolute (the
+    trainer runs with another working folder); empty stays empty. The WebUI's live settings object is updated in place,
+    so a page that holds it keeps seeing (and saving) the current values."""
     root = folder or app_dir()
     root.mkdir(parents=True, exist_ok=True)
     path = root / SETTINGS_FILE
     tmp = path.with_name(path.name + ".tmp")
+    out = dataclasses.replace(settings)
+    out.output_dir = _stored_output_dir(out.output_dir)
     with _lock:
-        tmp.write_bytes(json.dumps(dataclasses.asdict(settings), indent=2).encode("utf-8"))
-        os.replace(tmp, path)
+        try:
+            tmp.write_bytes(json.dumps(dataclasses.asdict(out), indent=2).encode("utf-8"))
+            _replace_retrying(tmp, path)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
     if folder is None or Path(folder) == app_dir():
         try:
             from . import state as state_mod
 
-            if state_mod._state is not None:  # noqa: SLF001
-                state_mod._state.settings = dataclasses.replace(settings)  # noqa: SLF001
+            live = state_mod._state.settings if state_mod._state is not None else None  # noqa: SLF001
+            if live is not None:
+                for f in dataclasses.fields(Settings):
+                    setattr(live, f.name, getattr(out, f.name))
         except Exception:  # noqa: BLE001
             pass
     return path

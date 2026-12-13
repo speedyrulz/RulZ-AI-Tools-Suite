@@ -221,5 +221,10 @@ def test_middle_mode_and_text_window_capped(tmp_path, tiny_tokenizer):
     (s,) = build.train
     assert s.cut == "middle_dropped" and len(s.input_ids) <= 900
     assert build.report["sources"][0]["middle_dropped"] == 1
+    # the text window is capped at max_tokens, so an overlap above the cap is refused when a text source is built
+    # (a chat-only source has no text window: audit B13)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.txt").write_text("The river ran past the mill. " * 20, encoding="utf-8")
     with pytest.raises(DataError, match="text_overlap"):
-        build_dataset(_cfg([{"path": str(path)}], text_window=4096, text_overlap=600), tiny_tokenizer, max_tokens=512)
+        build_dataset(_cfg([{"path": str(path)}, {"path": str(tmp_path / "docs")}], text_window=4096,
+                           text_overlap=600), tiny_tokenizer, max_tokens=512)
