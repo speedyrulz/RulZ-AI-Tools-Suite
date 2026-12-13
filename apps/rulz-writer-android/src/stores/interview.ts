@@ -81,17 +81,20 @@ export const useInterview = create<InterviewStore>((set, get) => {
 
     ask: async (folder, sceneId, characterId, question) => {
       const key = chatKey(folder, characterId)
-      const turns: Turn[] = [...(get().chats[key] ?? []).filter((t) => !t.failed), { role: 'user', text: question.trim() }]
-      // Marked before the request, so a second tap can't start a second job while the first is being sent.
-      set((s) => ({ waiting: { ...s.waiting, [key]: PENDING } }))
+      const before = get().chats[key]
+      const turns: Turn[] = [...(before ?? []).filter((t) => !t.failed), { role: 'user', text: question.trim() }]
+      // Marked before the request, so a second tap can't start a second job while the first is being sent. The
+      // question goes into the chat now too: the job may finish (and be adopted) before run() returns.
+      set((s) => ({ chats: { ...s.chats, [key]: turns.slice(-MAX_TURNS) }, waiting: { ...s.waiting, [key]: PENDING } }))
       const job = await useJobs.getState().run(
         cardRequest(folder, 'interview', null, { sceneId, interview: { characterId, turns: turns.map((t) => ({ role: t.role, text: t.text })) } })
       )
       if (!job) {
-        set((s) => ({ waiting: omit(s.waiting, key) }))
+        set((s) => ({ chats: before ? { ...s.chats, [key]: before } : omit(s.chats, key), waiting: omit(s.waiting, key) }))
         return false
       }
-      set((s) => ({ chats: { ...s.chats, [key]: turns.slice(-MAX_TURNS) }, waiting: { ...s.waiting, [key]: job.id } }))
+      // A job that was already finished was adopted (its answer is in the chat) while run() was still returning.
+      set((s) => ({ waiting: adopted.has(job.id) ? omit(s.waiting, key) : { ...s.waiting, [key]: job.id } }))
       persist()
       return true
     },

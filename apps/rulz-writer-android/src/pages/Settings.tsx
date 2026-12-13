@@ -34,11 +34,13 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 /** The model the open project writes with (the same setting as in the Writing page on the computer). */
 function ProjectModel() {
   const project = useProject((s) => s.state?.project)
+  // The project object is new on every event from the computer; only opening another project needs the list again.
+  const folder = useProject((s) => s.state?.folder)
   const setModel = useProject((s) => s.setModel)
   const [models, setModels] = useState<PhoneModel[] | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
-    if (!project) return
+    if (!folder) return
     let live = true
     link.invoke('writing:models').then(
       (m) => live && setModels(m),
@@ -47,7 +49,7 @@ function ProjectModel() {
     return () => {
       live = false
     }
-  }, [project])
+  }, [folder])
 
   if (!project) return <p className="text-[14px] text-muted">Open a project to choose the model it writes with.</p>
   if (error) return <p className="text-[14px] text-danger">{error}</p>
@@ -80,7 +82,7 @@ function Notifications() {
         <Switch checked={prefs.finished} onCheckedChange={(finished) => void setPrefs({ finished })} label="When a writing job finishes" />
       </Field>
       {isNative && (
-        <Field label="Stay connected in the background" hint="Needed for notifications while the app is closed. Android shows a small ongoing notification for it." inline>
+        <Field label="Stay connected in the background" hint="Needed for notifications while the app is in the background. Android shows a small ongoing notification for it. Swiping the app away from your recent apps ends it." inline>
           <Switch checked={prefs.background} disabled={!prefs.finished} onCheckedChange={(background) => void setPrefs({ background })} label="Stay connected in the background" />
         </Field>
       )}

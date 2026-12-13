@@ -13,7 +13,8 @@ Design and the message contract: `apps/rulz-llm-suite/docs/phone-access-design.m
 ## Getting started
 
 1. Install Tailscale on the computer and on the phone, and sign in to the same account on both.
-2. On the computer, update RulZ LLM Suite to **0.26.0** or later, open **Settings**, and under **Phone access** turn on
+2. On the computer, update RulZ LLM Suite (**0.26.0** is the oldest that connects; this version of the app needs
+   **0.61.0** or later for everything in Guided mode), open **Settings**, and under **Phone access** turn on
    **Let my phone connect**. The first time, Windows may ask whether RulZ LLM Suite may use your networks: allow it.
    RulZ LLM Suite has to be running on the computer; its window may be in the tray.
 3. Install this app on the phone: scan the **Phone app** QR code on LLM Suite's page in the RulZ AI Tools Suite
@@ -56,6 +57,10 @@ choose a path or type an action, and use the map to return to earlier passages. 
   end or remove facts by hand.
 - **Check**: the consistency check of the scene; tap **Show in the text** to select the passage, or dismiss a finding.
 - **Interview**: talk to a character; **Add to voice notes** adds a line to the character's Voice section.
+- **Guided** (0.5.0 and later; needs RulZ LLM Suite 0.52.0, all of it 0.61.0): the guided writing of the desktop app,
+  step by step: the story bible wizards, the act guide and canon rules, the chapter guide with its proposals and
+  scene ranges, and the scene loop (plan, draft, review and continuity of each scene), with separate Planning and
+  Writing models. A computer that is too old for a step says so on that screen.
 - **The model's settings** (0.3.0, RulZ LLM Suite 0.35.0): a line under the title names the model that writes and which
   of its Writing (or Adventure) settings apply. When it runs with other load settings, **Reload** loads it again with
   them; **Keep as is** hides the bar. Nothing reloads by itself, and the settings are changed on the computer.
@@ -125,8 +130,9 @@ Set `ANDROID_HOME` to the SDK folder, or create `android/local.properties` with
 
 ## Releasing
 
-Bump `version` in `package.json` and `versionName` (and `versionCode`, by one) in `android/app/build.gradle`; the two
-must agree. Pushing the tag `writer-android-v<version>` makes the suite's Apps workflow build the APK and publish it
+Bump `version` in `package.json` and `package-lock.json` (both places) and `versionName` (and `versionCode`, by one)
+in `android/app/build.gradle`; they must agree. (`npm run android:release` makes an unsigned release build; the
+published APK is the signed debug build.) Pushing the tag `writer-android-v<version>` makes the suite's Apps workflow build the APK and publish it
 as `RulZ-Writer-<version>.apk` on a release; the launcher's QR code then points to it.
 
 ## Development

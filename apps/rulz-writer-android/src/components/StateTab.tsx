@@ -15,6 +15,9 @@ import { useUi } from '../stores/ui'
 import { JobShell } from './JobCards'
 import { Button, Field, Input, Select, Sheet, Spinner } from './ui'
 
+/** One shared empty list: a selector that returns a new [] each time makes React re-render forever. */
+const NO_ENTRIES = Object.freeze([]) as unknown as BibleEntry[]
+
 /** Tracked state for the scene being written: what is true there, Update state proposals, manual edits. */
 export function StateTab() {
   const state = useProject((s) => s.state)
@@ -66,7 +69,7 @@ export function StateTab() {
 }
 
 function FactSection({ title, empty, facts, sceneId, canEnd }: { title: string; empty: string; facts: StateFact[]; sceneId: string; canEnd: boolean }) {
-  const bible = useProject((s) => s.state?.bible ?? [])
+  const bible = useProject((s) => s.state?.bible ?? NO_ENTRIES)
   const statePatch = useProject((s) => s.statePatch)
   return (
     <section className="rounded-2xl border border-border bg-panel p-3">
@@ -103,7 +106,7 @@ function itemText(item: WritingStateItem, bible: BibleEntry[]): string {
 /** A finished Update state result: tick the changes to apply. */
 function StateProposal({ job }: { job: WritingJob }) {
   const result = job.result?.kind === 'state' ? job.result : null
-  const bible = useProject((s) => s.state?.bible ?? [])
+  const bible = useProject((s) => s.state?.bible ?? NO_ENTRIES)
   const dismiss = useJobs((s) => s.dismiss)
   const [picked, setPicked] = useState<Set<string>>(() => new Set(result?.items.map((i) => i.key) ?? []))
   const [busy, setBusy] = useState(false)
@@ -194,7 +197,7 @@ function StateProposal({ job }: { job: WritingJob }) {
 }
 
 function AddFactSheet({ open, onOpenChange, sceneId }: { open: boolean; onOpenChange: (o: boolean) => void; sceneId: string }) {
-  const bible = useProject((s) => s.state?.bible ?? [])
+  const bible = useProject((s) => s.state?.bible ?? NO_ENTRIES)
   const statePatch = useProject((s) => s.statePatch)
   const [entity, setEntity] = useState('')
   const [kind, setKind] = useState<StateKind>('location')

@@ -116,6 +116,10 @@ export const useAdventure = create<AdventureStore>((set, get) => {
         const latest = get().jobs
         set({ jobs: {} })
         for (const job of jobs) get().job((jobVersions.get(job.id) ?? 0) > version ? latest[job.id] ?? job : job)
+        // A job that started after the snapshot was taken is not in it; its event already arrived.
+        for (const job of Object.values(latest)) {
+          if (!jobs.some((item) => item.id === job.id) && (jobVersions.get(job.id) ?? 0) > version) get().job(job)
+        }
       } catch (e) {
         if (seq !== openSeq || get().adventure?.id !== id) return
         if (missing) get().change({ id, rev: null })
@@ -184,7 +188,7 @@ export const useAdventure = create<AdventureStore>((set, get) => {
       catch (e) {
         if (/conflict|changed somewhere else/i.test(errorMessage(e))) {
           await get().refresh()
-          toast.error('This passage was changed somewhere else. Open Edit again to see the latest version.')
+          toast.error('This passage was changed somewhere else.')
           return 'conflict'
         }
         report(e)

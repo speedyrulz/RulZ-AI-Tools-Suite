@@ -207,6 +207,9 @@ const FRESH = {
 export const useGuided = create<GuidedStore>((set, get) => {
   let seq = 0
   let formSeq = 0
+  /** Counts guided:changed events applied; a load compares it with the count when it was sent. */
+  let storyEvents = 0
+  let startSeq = 0
   const dismissed = new Set<string>()
 
   /** The computer knows scene ranges (0.58.0); an older one keeps the single scenes-per-chapter number. */
@@ -262,6 +265,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
   const startJob = async (req: GuidedAssistRequest, formKey: string | null): Promise<GuidedJob | null> => {
     if (get().starting || get().ownJobs.some((id) => get().jobs[id] && isJobRunning(get().jobs[id]))) return null
     set({ starting: true, lastRequest: req })
+    // Only this request clears the flag: an answer for an older project that settles late must not clear a newer one's.
+    const token = ++startSeq
     try {
       const job = await link.invoke('guided:assist', req)
       if (get().folder !== req.folder) return null
@@ -272,7 +277,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
       failed(e)
       return null
     } finally {
-      set({ starting: false })
+      if (token === startSeq) set({ starting: false })
     }
   }
 
@@ -283,6 +288,8 @@ export const useGuided = create<GuidedStore>((set, get) => {
     load: async (folder) => {
       if (get().folder !== null && !sameFolder(get().folder!, folder)) get().reset()
       const mine = ++seq
+      const storyMark = storyEvents
+      const planMark = useGuidedPlan.getState().planEventMark()
       set({ folder, loading: true })
       try {
         const [got, jobs, planJobs] = await Promise.all([
@@ -293,8 +300,13 @@ export const useGuided = create<GuidedStore>((set, get) => {
         ])
         if (mine !== seq) return
         // The plan store (with the capability flags) is set first, so no screen shows "update the computer" before the answer is read.
-        useGuidedPlan.getState().applyGet(folder, got)
-        set((s) => ({ story: got.story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '', canon: s.canon ? rebaseCanon(s.canon, got.story) : null }))
+        useGuidedPlan.getState().applyGet(folder, got, planMark)
+        // A guided:changed event that came while the answer was on its way is newer than the answer: the older story is not
+        // installed. Only then: without such an event the answer is the truth, even with a lower rev (the story was made anew).
+        set((s) => {
+          const story = storyEvents !== storyMark && s.story && got.story && got.story.rev < s.story.rev ? s.story : got.story
+          return { story, damaged: got.damaged, docs: got.docs, loaded: true, unsupported: false, error: '', canon: s.canon ? rebaseCanon(s.canon, story) : null }
+        })
         useGuidedPlan.getState().loadJobs(planJobs)
         // S3: the scene rows (step marks, next scene) and the open scene after a reconnect. A 0.53.0 computer refuses the
         // channel; the scene store then says so and everything from S1 and S2 keeps working (11.8).
@@ -658,6 +670,9 @@ export const useGuided = create<GuidedStore>((set, get) => {
     job: (job) => {
       const folder = get().folder
       if (!folder || !sameFolder(folder, job.folder)) return
+      // An ended job stays ended: an older snapshot (guided:jobs, the answer of a start) must not make it run again.
+      const had = get().jobs[job.id]
+      if (had && !isJobRunning(had) && isJobRunning(job)) return
       set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }))
       const own = get().ownJobs.includes(job.id)
       if (own && job.status === 'done' && job.result && 'questions' in job.result && get().shownJobId === job.id) {
@@ -721,6 +736,7 @@ export const useGuided = create<GuidedStore>((set, get) => {
     change: (change) => {
       const folder = get().folder
       if (!folder || !sameFolder(folder, change.folder)) return
+      storyEvents++
       const story = change.story
       // Canon rules typed here stay the author's; the rules they did not change follow the other screen.
       set((s) => ({ story, canon: s.canon ? rebaseCanon(s.canon, story) : null }))

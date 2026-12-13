@@ -208,7 +208,8 @@ describe('RemoteLink', () => {
     link.connect(computer, 'Pixel')
     last().welcome()
     await vi.advanceTimersByTimeAsync(40_000)
-    expect(last().sent.at(-1)).toMatchObject({ channel: 'novel:listProjects' })
+    // A cheap request (the computer answers null from a map lookup), not the project list, which reads every scene.
+    expect(last().sent.at(-1)).toMatchObject({ channel: 'writing:job' })
     await vi.advanceTimersByTimeAsync(10_000)
     expect(FakeSocket.all).toHaveLength(2)
     expect(link.state.kind).toBe('connecting')

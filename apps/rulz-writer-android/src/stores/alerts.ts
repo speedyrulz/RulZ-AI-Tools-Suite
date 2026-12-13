@@ -2,7 +2,7 @@ import { App } from '@capacitor/app'
 import { registerPlugin } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
-import { alertForJob, DEFAULT_ALERT_PREFS, statusLine, type Alert, type AlertPrefs } from '../lib/alerts'
+import { alertForJob, DEFAULT_ALERT_PREFS, projectTitleFor, statusLine, type Alert, type AlertPrefs } from '../lib/alerts'
 import { isRunning, jobLine, newlyFinished } from '../lib/jobs'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
@@ -150,7 +150,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
         // While the app is open the job card shows it already; only notify when it is in the background.
         if (!active && get().prefs.finished) {
           for (const job of newlyFinished(prev.jobs, s.jobs)) {
-            const alert = alertForJob(job, useProject.getState().state?.project.title ?? 'your project', finishedCount)
+            const open = useProject.getState().state
+            const alert = alertForJob(job, projectTitleFor(job.folder, open ? { folder: open.folder, title: open.project.title } : undefined, useProject.getState().projects), finishedCount)
             if (alert) void show(alert)
           }
         }

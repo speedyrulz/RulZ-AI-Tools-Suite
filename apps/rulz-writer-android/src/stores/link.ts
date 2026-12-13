@@ -1,3 +1,4 @@
+import { toast } from 'sonner'
 import { create } from 'zustand'
 import { sameComputer, type Computer } from '../lib/computers'
 import { deviceName, loadPref, savePref } from '../lib/native'
@@ -23,8 +24,9 @@ export const useLink = create<LinkStore>((set, get) => {
   link.onState((state) => set({ state }))
 
   const persist = async (): Promise<void> => {
-    await savePref('computers', get().computers)
-    await savePref('currentComputer', get().currentId)
+    const saved = [await savePref('computers', get().computers), await savePref('currentComputer', get().currentId)]
+    // Only an explicit false is a failure.
+    if (saved.includes(false)) toast.error('Couldn’t save the list of computers on this phone. It will be forgotten when the app closes.')
   }
 
   return {

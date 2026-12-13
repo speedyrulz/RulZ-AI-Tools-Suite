@@ -17,6 +17,7 @@ import {
   type GuidedSceneJob,
   type GuidedSceneJobRequest,
   type GuidedSceneList,
+  type GuidedSceneSummary,
   type GuidedScenePlan,
   type GuidedSceneView,
   type GuidedSupersededRecord
@@ -268,6 +269,10 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
   let bookSeq = 0
   let earlierSeq = 0
   let catching = ''
+  // Which call owns `busy`: an answer that settles late must not clear the flag of a newer call.
+  let busySeq = 0
+  // Scene rows an event changed (null = removed) since the newest list request was sent: its older answer must not undo them.
+  const listEvents = new Map<string, GuidedSceneSummary | null>()
   const dismissed = new Set<string>()
 
   const here = (folder: string, sceneId: string): boolean => isHere({ folder: get().folder, sceneId: get().openId }, folder, sceneId)
@@ -286,6 +291,20 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     if (!folder || !openId) return null
     const live = Object.values(jobs).filter((j) => j.sceneId === openId && sameFolder(j.folder, folder) && isSceneJobLive(j)).sort((a, b) => b.startedAt - a.startedAt)[0]
     return live ?? (view?.job && isSceneJobLive(view.job) ? view.job : null)
+  }
+
+  /** The list an answer brought, with the rows events changed or removed since it was asked for (an event is newer than the answer). */
+  const withListEvents = (list: GuidedSceneList): GuidedSceneList => {
+    if (listEvents.size === 0) return list
+    const scenes = { ...list.scenes }
+    for (const [id, seen] of listEvents) {
+      const row = scenes[id]
+      if (seen === null) delete scenes[id]
+      else if (!row || seen.rev > row.rev || (seen.rev === row.rev && seen.continuityRev > row.continuityRev)) {
+        scenes[id] = seen.writtenBefore === undefined && row?.writtenBefore ? { ...seen, writtenBefore: row.writtenBefore } : seen
+      }
+    }
+    return { ...list, scenes }
   }
 
   const refreshList = async (): Promise<void> => {
@@ -371,8 +390,11 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       // The next event or the end of the job brings the text; nothing is lost on the computer.
       void e
     } finally {
-      catching = ''
-      buffered = []
+      // Only the catch-up that owns the buffer clears it: another scene's catch-up may have started meanwhile.
+      if (catching === versionId) {
+        catching = ''
+        buffered = []
+      }
     }
   }
   const consume = (sent: Sent[]): void => {
@@ -411,6 +433,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     const promise = build(view)
     if (!promise) return false
     set({ busy: true })
+    const token = ++busySeq
     try {
       const res = await promise
       if (!here(folder, openId)) {
@@ -462,7 +485,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       failed(e, opts.s4)
       return false
     } finally {
-      set({ busy: false })
+      if (token === busySeq) set({ busy: false })
     }
   }
 
@@ -483,6 +506,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       textSeq++
       bookSeq++
       earlierSeq++
+      listEvents.clear()
       dismissed.clear()
       catching = ''
       // Typed texts are kept (they are keyed by project and scene): leaving a project must not lose them.
@@ -493,11 +517,12 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       // Another project: everything of the old one goes (typed texts of the old project are kept only by the old store state).
       if (get().folder !== null && !sameFolder(get().folder!, folder)) get().reset()
       const mine = ++listSeq
+      listEvents.clear()
       set({ folder })
       try {
         const [list, jobs] = await Promise.all([link.invoke('guided:scenes', folder), link.invoke('guided:sceneJobs', folder).catch(() => [] as GuidedSceneJob[])])
         if (mine !== listSeq || !sameProject(folder)) return
-        set({ list, listLoaded: true, supported: true })
+        set({ list: withListEvents(list), listLoaded: true, supported: true })
         for (const j of jobs) get().job(j)
       } catch (e) {
         if (mine !== listSeq || !sameProject(folder)) return
@@ -586,6 +611,9 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
       const openHere = get().openId === job.sceneId
       const own = get().ownJobs.includes(job.id)
       if (!openHere && !own) return
+      // An ended job stays ended: an older snapshot (guided:sceneJobs, the answer of a start) must not make it run again.
+      const had = get().jobs[job.id]
+      if (had && !isSceneJobLive(had) && isSceneJobLive(job)) return
       set((s) => ({ jobs: { ...s.jobs, [job.id]: job } }))
       if (openHere && isSceneJobLive(job)) void followStream(job)
       if (!isSceneJobLive(job) && !dismissed.has(job.id)) {
@@ -594,7 +622,8 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
         if (openHere) {
           // The result is in the scene's files: read the scene again, then the text.
           void get().loadView().then(() => {
-            if (job.kind === 'change' && job.result?.changeId && own && job.status === 'done') set({ changeOpen: true })
+            // The change sheet belongs to the scene the job was for: not to the one the author moved to meanwhile.
+            if (job.kind === 'change' && job.result?.changeId && own && job.status === 'done' && here(job.folder, job.sceneId)) set({ changeOpen: true })
             const live = get().live
             if (live && !shownJob() && live.versionId !== get().view?.index?.activeVersion) set({ live: null })
           })
@@ -607,6 +636,7 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     changed: (change) => {
       const folder = get().folder
       if (!folder || !sameFolder(folder, change.folder)) return
+      listEvents.set(change.sceneId, change.summary)
       const list = get().list
       if (list) {
         if (change.summary === null) {
@@ -809,7 +839,10 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
               return
             }
             // Both values: what the plan would write, and what the outline holds now (read again from the computer).
+            const at = { folder: get().folder, sceneId: get().openId }
             await useProject.getState().reopen()
+            // The author may have moved to another scene or project while the outline was read.
+            if (!at.folder || !at.sceneId || !here(at.folder, at.sceneId)) return
             const view = get().view
             const found = view ? findScene(useProject.getState().state?.outline ?? { format: 1, chapters: [] }, view.sceneId) : null
             const plan = get().view?.plan

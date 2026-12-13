@@ -28,6 +28,7 @@ export function parsePairingLink(link: string): Omit<Computer, 'id'> | null {
   const port = Number(q.get('port') ?? DEFAULT_PORT)
   if (!host || !token || !validPort(port)) return null
   const dns = q.get('dns')?.trim() || undefined
+  if (!validHost(host) || (dns && !validHost(dns))) return null
   return { name: q.get('name')?.trim() || dns?.split('.')[0] || host, host, dns: dns !== host ? dns : undefined, port, token }
 }
 
@@ -37,12 +38,19 @@ export function validPort(port: number): boolean {
 
 /** Cleans a typed address: no scheme, no path, no port (the port has its own field). */
 export function cleanHost(input: string): string {
-  return input
+  const h = input
     .trim()
     .replace(/^[a-z]+:\/\//i, '')
     .replace(/\/.*$/, '')
-    .replace(/:\d+$/, '')
+  // [v6]:port → v6. A bare IPv6 address has several colons and no port, so its last group stays.
+  const bracketed = /^\[([^\]]*)\](?::\d+)?$/.exec(h)
+  if (bracketed) return bracketed[1]
+  return h.split(':').length === 2 ? h.replace(/:\d+$/, '') : h
 }
+
+/** A host name or IP address: letters, digits, dots, dashes and underscores, or an IPv6 address. */
+const HOST_PATTERN = /^(?:[A-Za-z0-9._-]+|[0-9A-Fa-f:.]+)$/
+const validHost = (h: string): boolean => HOST_PATTERN.test(h)
 
 /** The WebSocket address for a host (IPv6 addresses need brackets). */
 export function socketUrl(host: string, port: number): string {
