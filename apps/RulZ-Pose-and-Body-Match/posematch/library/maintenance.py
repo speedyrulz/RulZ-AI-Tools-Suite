@@ -19,6 +19,7 @@ class PruneResult:
     analyses: int = 0
     people: int = 0
     thumbnails: int = 0  # thumbnail files (or leftover temporary files) deleted
+    thumbnails_failed: int = 0  # ones that could not be deleted (e.g. open in another program)
 
 
 @dataclass
@@ -123,17 +124,23 @@ def _prune(conn: sqlite3.Connection, data_dir: Path) -> PruneResult:
         }
     folder = thumbs_dir(data_dir)
     if folder.is_dir():
-        with os.scandir(folder) as entries:
-            doomed = [
-                e.path for e in entries
-                if e.name not in keep and e.is_file(follow_symlinks=False)
-            ]
+        try:
+            with os.scandir(folder) as entries:
+                doomed = [
+                    e.path for e in entries
+                    if e.name not in keep and e.is_file(follow_symlinks=False)
+                ]
+        except OSError:
+            doomed = []
+            result.thumbnails_failed += 1
         for path in doomed:
             try:
                 os.unlink(path)
                 result.thumbnails += 1
             except FileNotFoundError:
                 pass
+            except OSError:
+                result.thumbnails_failed += 1  # e.g. open in another program on Windows
     return result
 
 
