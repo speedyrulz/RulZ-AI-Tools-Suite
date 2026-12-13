@@ -248,6 +248,9 @@ class Library:
         self._pv_cache_lock = threading.Lock()
         # the pickle check: one background thread, only while nothing else works on the files
         self._pickle_thread: threading.Thread | None = None
+        # every pickle thread until it has really ended: _pickle_thread is cleared when the check decides to stop
+        # (so a new one can start at once), before the thread closes its index connection; close() waits for these
+        self._pickle_threads: list[threading.Thread] = []
         self._pickle_again = False  # asked to start while the check was still running: it looks once more
         self._pickle_idle = threading.Event()  # set while the pickle check holds no file open
         self._pickle_idle.set()
@@ -1640,6 +1643,7 @@ class Library:
                 log.exception('could not start the pickle check')
                 return
             self._pickle_thread = t
+            self._pickle_threads = [x for x in self._pickle_threads if x.is_alive()] + [t]
 
     def _pickle_turn(self) -> bool:
         """The pickle check may open one file now: nothing else scans, hashes or acts. On True the check holds the
@@ -2954,9 +2958,11 @@ class Library:
         if act is not None and act is not threading.current_thread():
             act.join(10)
         self._hash.close()
-        pickle_t = self._pickle_thread
-        if pickle_t is not None and pickle_t is not threading.current_thread() and pickle_t.ident is not None:
-            pickle_t.join(10)  # it writes to the index: let it end before the index closes
+        with self._lock:  # _closed is set: no new pickle thread starts after this list is taken
+            pickle_ts = [t for t in self._pickle_threads if t is not threading.current_thread()]
+        deadline = time.monotonic() + 10
+        for pickle_t in pickle_ts:  # it writes to the index: let it end (connection closed too) before the index closes
+            pickle_t.join(max(0.0, deadline - time.monotonic()))
         pv_t = self._pv_thread
         if pv_t is not None and pv_t is not threading.current_thread() and pv_t.ident is not None:
             pv_t.join(2)  # a picture download in flight is not waited for long
