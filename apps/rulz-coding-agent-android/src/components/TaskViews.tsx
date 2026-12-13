@@ -6,6 +6,7 @@ import type { ChangedFile, FileDiff, PlanItem, Step, TaskRecord } from '@shared/
 import { errorMessage, invoke } from '../lib/api'
 import { draftSummary } from '../lib/drafts'
 import { cn } from '../lib/format'
+import { nearBottom } from '../lib/uiLogic'
 import { shownTask, useWorkspace } from '../stores/workspace'
 import { Badge, Button, Select, Sheet } from './ui'
 
@@ -158,14 +159,19 @@ export function StepList() {
 function StepRow({ step }: { step: Step }) {
   const [open, setOpen] = useState(false)
   const outRef = useRef<HTMLPreElement>(null)
+  // Follow the output only if the reader was at the end before this update; a box that was just opened starts at the end.
+  const stick = useRef(true)
   useEffect(() => {
-    if (open && outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight
+    if (open && outRef.current && stick.current) outRef.current.scrollTop = outRef.current.scrollHeight
   }, [open, step.output])
   const note = step.note ?? STATUS_WORD[step.status]
 
   return (
     <div className={cn('rounded-lg', open && 'bg-panel-2')}>
-      <button className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2.5 text-left active:bg-hover" onClick={() => setOpen(!open)}>
+      <button className="flex w-full items-start gap-2.5 rounded-lg px-2 py-2.5 text-left active:bg-hover" onClick={() => {
+          stick.current = true
+          setOpen(!open)
+        }}>
         <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
           <StepIcon status={step.status} />
         </span>
@@ -179,7 +185,13 @@ function StepRow({ step }: { step: Step }) {
         <div className="space-y-1.5 px-2 pb-2">
           {step.detail && <pre className="overflow-x-auto rounded border border-border bg-code px-2 py-1.5 font-mono text-[12px] whitespace-pre-wrap">{step.detail}</pre>}
           {step.output ? (
-            <pre ref={outRef} className="max-h-72 overflow-auto rounded border border-border bg-code px-2 py-1.5 font-mono text-[12px] whitespace-pre-wrap text-muted">
+            <pre
+              ref={outRef}
+              onScroll={(e) => {
+                const el = e.currentTarget
+                stick.current = nearBottom(el.scrollTop, el.clientHeight, el.scrollHeight)
+              }}
+              className="max-h-72 overflow-auto rounded border border-border bg-code px-2 py-1.5 font-mono text-[12px] whitespace-pre-wrap text-muted">
               {step.output}
             </pre>
           ) : (
@@ -254,7 +266,7 @@ function DiffSheet({ task, file, onClose }: { task: TaskRecord; file: ChangedFil
       description={file?.change === 'created' ? 'New file' : file?.change === 'deleted' ? 'Deleted file' : 'Green lines were added, red lines removed'}
     >
       <div className="px-2 pb-4">
-        {error && <p className="px-2 text-sm text-danger">{error}</p>}
+        {error && <p className="px-2 text-sm text-danger-text">{error}</p>}
         {!diff && !error && <p className="px-2 text-sm text-faint">Loading…</p>}
         {diff?.binary && <p className="px-2 text-sm text-muted">This isn't a text file, so there's nothing to show here.</p>}
         {diff?.tooLarge && <p className="px-2 text-sm text-muted">This file is too large to show here.</p>}

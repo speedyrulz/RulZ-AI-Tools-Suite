@@ -50,8 +50,10 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   saved; tap it for the counts (needs RulZ Coding Agent 0.10.0).
 - **App**: **Run my app** on the computer and watch its output; **Fix this** when it crashes. For web apps, **Open on
   this phone** opens the address with the computer's Tailscale address (the dev server must accept outside visits:
-  `--host` for Vite).
-- **⋮ menu**: Share my app, Undo last task, History (go back to before any task), Notes, Settings.
+  `--host` for Vite). When the agent doesn't know how to start the app, **Ask the AI to work it out** or **I know the
+  command** (type a PowerShell command such as `npm start`; **Save and run** saves it and starts the app).
+- **⋮ menu**: Run my app (**Stop my app** while it runs), Share my app, Undo last task, Reverse engineering, History (go
+  back to before any task), Notes, Settings.
 - **Notifications** (Settings > Notifications): when a task finishes (with the agent's last words), and when it waits
   for you: a permission request, a question or a pause. Tap one to go to the project. They come only while the app
   isn't on screen, and a waiting notification disappears once it's answered, here or on the computer. To get them
@@ -76,21 +78,30 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   every RE session with its grade. **Record for training** records them in RulZ LLM Suite. Needs RulZ Coding Agent
   0.18.0 and RulZ LLM Suite 0.15.0 on the computer. A **Skills** switch offers the model the RE skills from RulZ LLM
   Suite for practice tasks and batch runs (off by default, so results stay comparable); it needs RulZ Coding Agent 0.26.0.
+  The **Kit folder** on the Practice tab can be typed or browsed to, and is saved on the computer when you leave the box.
+- **Batch runs** (Practice tab; needs RulZ Coding Agent 0.22.0): **Start batch run** runs the practice tasks one after
+  another without you, grades each and keeps a score per run. Set **At most tasks**, **Tries per task**, **Minutes /
+  task** and **Only unsolved**, and give the run a label such as `base` or `lora-v2` to tell runs apart later. Tools that
+  ask for approval are approved automatically in a batch run. While it runs, the card shows the task, the progress and
+  how many were solved; **Stop after this task** lets the current task finish, **Stop now** ends it at once. The
+  **Scoreboard** lists the saved runs with their counts per outcome and each task's result.
 - **Settings**: the AI model, keeping thinking open, approval level, instructions, extra tools and, under **Show
   details**, the folder for new projects, the step limit and the command time limit (these change the computer's
   settings); notifications; this phone's look and name; switch or forget computers. The RulZ LLM Suite address and
   API key, phone access itself and recording tasks for reverse-engineering training can only be changed on the
   computer.
 - **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs (50 MB each) from the phone to the next
-  task. They are sent to the computer in pieces, with progress, cancel and **Try again**.
+  task. They are sent to the computer in pieces, with progress, cancel and **Try again**. This needs RulZ Coding Agent
+  0.23.0 on the computer; with an older one the paperclip stays hidden.
 - **Settings per mode** (0.10.0): Model settings shows the Coding and Reverse engineering settings from RulZ LLM Suite,
   with **Settings for** to change each one's load settings, and a bar offers to reload a model that runs with others.
+  This needs RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
 - **Models on a rented computer** are marked **On a rental** and only used when you choose one. A batch run there needs
-  its switch on, for every run. Practice counts are those of the model in use.
+  its switch on, for every run. Practice counts are those of the model in use. This needs RulZ Coding Agent 0.23.0 and
+  RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
 - **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
   **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
   what it cost.
-- These need RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones they stay hidden.
 - **Only on the computer**: adding a note while a task runs, and the Copy, Edit, Run again and Delete buttons on
   messages.
 

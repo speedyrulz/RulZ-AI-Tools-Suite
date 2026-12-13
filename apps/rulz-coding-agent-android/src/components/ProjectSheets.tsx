@@ -1,5 +1,5 @@
 import { Undo2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MAX_INSTRUCTION_CHARS as MAX_CHARS } from '@shared/defaults'
 import type { TaskRecord } from '@shared/types'
 import { cn } from '../lib/format'
@@ -113,9 +113,12 @@ export function NotesSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   const memory = useWorkspace((s) => s.memory)
   const setMemory = useWorkspace((s) => s.setMemory)
   const [text, setText] = useState(memory)
+  // Fill the box from the saved notes only when the sheet opens: a change on the computer while typing must not wipe the text.
+  const latest = useRef(memory)
+  latest.current = memory
   useEffect(() => {
-    if (open) setText(memory)
-  }, [open, memory])
+    if (open) setText(latest.current)
+  }, [open])
 
   return (
     <Sheet

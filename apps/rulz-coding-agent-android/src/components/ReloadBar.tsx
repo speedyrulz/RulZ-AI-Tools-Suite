@@ -48,7 +48,7 @@ export function ReloadBar({ mode, busy: otherBusy, className }: { mode: AgentMod
             The model is loaded with other settings than your {MODE_LABEL[mode]} settings in RulZ LLM Suite.
             {waiting && <span className="text-faint"> You can reload it when the task has finished.</span>}
           </p>
-          {error && <p className="text-danger">{error}</p>}
+          {error && <p className="text-danger-text">{error}</p>}
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" disabled={waiting || loading} onClick={() => void go()}>
               {loading ? <Spinner /> : <RotateCw size={15} aria-hidden />} {offer.label}

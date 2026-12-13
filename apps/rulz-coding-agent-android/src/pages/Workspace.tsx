@@ -171,7 +171,7 @@ function ModelLine() {
         )}
         <ChevronDown size={12} className="shrink-0" />
         {pct !== null && (
-          <span className={cn('shrink-0', pct >= 85 ? 'text-danger' : pct >= 60 && 'text-warn')}>
+          <span className={cn('shrink-0', pct >= 85 ? 'text-danger-text' : pct >= 60 && 'text-warn-text')}>
             · memory {pct}% of {formatTokens(context!.size)}
           </span>
         )}
@@ -185,9 +185,9 @@ function ModelLine() {
 function LlmBanner() {
   const reconnect = useApp((s) => s.reconnect)
   return (
-    <div className="flex items-center gap-2 border-b border-danger/30 bg-danger/10 px-3 py-2 text-[13px] text-danger">
+    <div className="flex items-center gap-2 border-b border-danger/30 bg-danger/10 px-3 py-2 text-[13px] text-danger-text">
       <span className="min-w-0 flex-1">The computer can't reach RulZ LLM Suite. Start its server there.</span>
-      <Button size="sm" variant="ghost" className="h-8 text-danger" onClick={() => void reconnect()}>
+      <Button size="sm" variant="ghost" className="h-8 text-danger-text" onClick={() => void reconnect()}>
         Try again
       </Button>
     </div>
@@ -409,8 +409,8 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
     <div
       className={cn(
         'rounded-lg border px-3 py-2 text-center text-[13px]',
-        item.tone === 'error' && 'border-danger/30 bg-danger/10 text-danger',
-        item.tone === 'warn' && 'border-warn/30 bg-warn/10 text-warn',
+        item.tone === 'error' && 'border-danger/30 bg-danger/10 text-danger-text',
+        item.tone === 'warn' && 'border-warn/30 bg-warn/10 text-warn-text',
         item.tone === 'ok' && 'border-ok/30 bg-ok/10 text-ok',
         item.tone === 'info' && 'border-border bg-panel-2 text-muted'
       )}
@@ -640,7 +640,7 @@ function Composer() {
           rows={1}
           placeholder={answering ? 'Type your answer…' : running ? 'I’m working on it…' : 'What should I build or change?'}
           className={cn(
-            'max-h-42 min-h-11 flex-1 resize-none rounded-2xl border bg-panel-2 px-3.5 py-2.5 text-[16px] leading-snug placeholder:text-faint focus:outline-none',
+            'max-h-42 min-h-11 flex-1 resize-none rounded-2xl border bg-panel-2 px-3.5 py-2.5 text-[16px] leading-snug placeholder:text-faint',
             answering ? 'border-accent/60' : 'border-border focus:border-accent'
           )}
           aria-label="What should I build or change?"

@@ -4,6 +4,7 @@ import { outputLooksLikeError } from '@shared/runOutput'
 import { urlOnComputer } from '../lib/computers'
 import { cn } from '../lib/format'
 import { openInBrowser } from '../lib/native'
+import { nearBottom } from '../lib/uiLogic'
 import { currentComputer } from '../stores/link'
 import { useWorkspace } from '../stores/workspace'
 import { Button, Input } from './ui'
@@ -20,10 +21,13 @@ export function RunView() {
   const [details, setDetails] = useState(false)
   const [typing, setTyping] = useState(false)
   const [command, setCommand] = useState('')
+  const [starting, setStarting] = useState(false)
   const outRef = useRef<HTMLPreElement>(null)
+  // Follow the output only if the reader was at the end before this update; scrolling up leaves it alone.
+  const stick = useRef(true)
 
   useLayoutEffect(() => {
-    if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight
+    if (outRef.current && stick.current) outRef.current.scrollTop = outRef.current.scrollHeight
   }, [run?.output])
 
   const startStop = run?.running ? (
@@ -42,15 +46,28 @@ export function RunView() {
         <p className="text-[15px]">I don't know how to start this app yet.</p>
         {typing ? (
           <div className="space-y-2">
-            <Input autoFocus placeholder="PowerShell command, e.g. npm start" value={command} onChange={(e) => setCommand(e.target.value)} />
+            <Input
+              autoFocus
+              placeholder="PowerShell command, e.g. npm start"
+              value={command}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              onChange={(e) => setCommand(e.target.value)}
+            />
             <Button
               variant="primary"
               className="w-full"
-              disabled={!command.trim()}
+              disabled={!command.trim() || starting}
               onClick={async () => {
-                await setRunCommand(command)
-                setTyping(false)
-                await startRun()
+                setStarting(true)
+                try {
+                  await setRunCommand(command)
+                  setTyping(false)
+                  await startRun()
+                } finally {
+                  setStarting(false)
+                }
               }}
             >
               Save and run
@@ -117,7 +134,13 @@ export function RunView() {
         </p>
       )}
       {!run.opened && (
-        <pre ref={outRef} className="max-h-[55dvh] min-h-24 overflow-auto rounded-lg border border-border bg-code px-3 py-2 font-mono text-[12px] whitespace-pre-wrap text-muted">
+        <pre
+          ref={outRef}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            stick.current = nearBottom(el.scrollTop, el.clientHeight, el.scrollHeight)
+          }}
+          className="max-h-[55dvh] min-h-24 overflow-auto rounded-lg border border-border bg-code px-3 py-2 font-mono text-[12px] whitespace-pre-wrap text-muted">
           {run.output || 'Starting…'}
         </pre>
       )}

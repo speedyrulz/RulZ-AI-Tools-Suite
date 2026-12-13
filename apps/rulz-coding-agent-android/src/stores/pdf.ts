@@ -20,6 +20,16 @@ export const sourceOf = (f: File): PdfSource => ({
   slice: async (start, end) => new Uint8Array(await f.slice(start, end).arrayBuffer())
 })
 
+/** Keeps the scope current whatever tab is showing (a project or computer switch stops uploads for the old one). */
+const syncScope = (): void => {
+  const computer = useLink.getState().currentId
+  const project = useWorkspace.getState().project?.path ?? null
+  usePdf.getState().setScope(computer && project ? { computer, project } : null)
+}
+useLink.subscribe(syncScope)
+useWorkspace.subscribe(syncScope)
+syncScope()
+
 /** Computers that answered the PDF channels (in memory): they are not asked again. */
 const known = new Set<string>()
 
@@ -32,9 +42,6 @@ export function usePdfScope(): void {
   const computer = useLink((s) => s.currentId)
   const project = useWorkspace((s) => s.project?.path ?? null)
   const linked = useLink((s) => s.state.kind === 'connected')
-  useEffect(() => {
-    usePdf.getState().setScope(computer && project ? { computer, project } : null)
-  }, [computer, project])
   useEffect(() => {
     if (!computer || !project || !linked || known.has(computer)) return
     invoke('pdf:remove', project, '0000000000000000').then(
