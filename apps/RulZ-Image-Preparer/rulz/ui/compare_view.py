@@ -293,9 +293,12 @@ class CompareView(QWidget):
         visible = target.intersected(clip)
         if not visible.isEmpty():
             s = self.scale()
+            # A pixmap smaller than the original (the editor's quick draft of a big photo) covers the same
+            # picture: its source rectangle is the original's, shrunk by the size ratio, so it lines up.
+            fx, fy = pm.width() / self._orig.width(), pm.height() / self._orig.height()
             src = QRectF(
-                (visible.left() - target.left()) / s, (visible.top() - target.top()) / s,
-                visible.width() / s, visible.height() / s,
+                (visible.left() - target.left()) / s * fx, (visible.top() - target.top()) / s * fy,
+                visible.width() / s * fx, visible.height() / s * fy,
             )
             p.drawPixmap(visible, pm, src)
         p.restore()
