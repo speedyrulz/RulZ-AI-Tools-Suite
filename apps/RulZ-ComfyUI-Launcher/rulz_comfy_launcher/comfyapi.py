@@ -125,10 +125,12 @@ class StatusPoller(QObject):
     ``status(profile_id, ServerStatus)`` fires when both replies of a round arrived and parsed.
     ``responding(profile_id, bool)`` fires False once after ``fail_limit`` failed rounds in a row,
     and True once when a round succeeds again; never for a server that has not answered yet
-    (it is still loading).
+    (it is still loading). ``round_failed(profile_id)`` fires for every failed round, so a caller
+    can treat the gap as unknown even before ``responding(False)``.
     """
     status = Signal(str, object)
     responding = Signal(str, bool)
+    round_failed = Signal(str)
 
     _PATHS = {"queue": "/queue", "stats": "/system_stats"}
 
@@ -222,6 +224,7 @@ class StatusPoller(QObject):
         queue, devices = w.results.get("queue"), w.results.get("stats")
         if queue is None or devices is None:
             w.fails += 1
+            self.round_failed.emit(w.profile_id)
             if w.answered and w.responding and w.fails >= self._fail_limit:
                 w.responding = False
                 self.responding.emit(w.profile_id, False)

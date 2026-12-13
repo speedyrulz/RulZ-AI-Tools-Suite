@@ -24,6 +24,7 @@ class FakePoller(QObject):
     """Stands in for StatusPoller: records what the window asks of it; tests emit its signals."""
     status = Signal(str, object)
     responding = Signal(str, bool)
+    round_failed = Signal(str)
 
     def __init__(self, interval_ms=5000, timeout_ms=3000, fail_limit=3, parent=None):
         super().__init__(parent)
@@ -325,6 +326,7 @@ def test_idle_server_gets_a_warning_and_then_a_stop(make, stops):
     calls = stops(window)
     activate(window, profile)
     assert window.idle.tracked(profile.id)
+    tick(window, profile, 0)                        # the first reading starts the idle clock
     tick(window, profile, 10)
     tick(window, profile, 19)                       # 29 minutes: one minute left
     assert "Idle for 29 minutes: stopping in 1 minute unless a job starts." in log_text(window, profile)
@@ -416,8 +418,32 @@ def test_idle_stop_is_a_normal_stop_the_notifier_calls_a_stop(make):
     window.manager.stop = lambda pid: seen.append(("stop", pid))
     window.manager.force_stop = lambda pid: seen.append(("force", pid))
     activate(window, profile)
+    tick(window, profile, 0)
     tick(window, profile, 2)
     assert seen == [("stop", profile.id)]
+
+
+def test_a_missed_reading_restarts_the_idle_time(make, stops):
+    profile = Profile(name="A", port=8188, idle_stop_minutes=30)
+    window = make([profile])
+    calls = stops(window)
+    activate(window, profile)
+    tick(window, profile, 0)
+    tick(window, profile, 29.9)
+    window.status_poller.round_failed.emit(profile.id)    # one failed round, not yet "not responding"
+    tick(window, profile, 0.5)
+    assert calls == []                              # 30.4 minutes since start, but only 0.5 since the gap
+    tick(window, profile, 30)
+    assert calls == [profile.id]
+
+
+def test_idle_time_before_the_first_reading_never_counts(make, stops):
+    profile = Profile(name="A", port=8188, idle_stop_minutes=30)
+    window = make([profile])
+    calls = stops(window)
+    activate(window, profile)
+    tick(window, profile, 45)                       # first answer only after 45 minutes
+    assert calls == []
 
 
 # ---------------------------------------------------------------- editor
@@ -479,6 +505,18 @@ def test_a_batch_of_least_profiles_spreads_over_the_cards(make, starts):
     assert all(p.gpu_mode == GPU_SELECT for p, _catalog in items)
     assert [p.id for p, _c in items] == [a.id, b.id]
     assert a.gpu_mode == GPU_LEAST                  # the saved configuration is untouched
+
+
+def test_a_fixed_card_later_in_the_batch_counts_as_taken(make, starts):
+    """A least-used configuration listed first must not take the card a later fixed one needs."""
+    new = least("New", 8188)
+    fixed = Profile(name="Fixed", port=8190, gpu_mode=GPU_SELECT, gpus=[GpuRef("GPU-aaaa")])
+    window = make([new, fixed], gpus=two_cards())
+    rec = starts(window)
+    window._start_profiles([new, fixed])
+    assert rec["warned"] == []
+    (items,) = rec["many"]
+    assert [p.gpus[0].uuid for p, _catalog in items] == ["GPU-bbbb", "GPU-aaaa"]
 
 
 def test_a_running_server_makes_its_card_count_as_taken(make, starts):

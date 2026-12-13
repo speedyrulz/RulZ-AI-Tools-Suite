@@ -149,6 +149,8 @@ class Recorder:
         self.resp: list[tuple[str, bool]] = []
         poller.status.connect(lambda pid, st: self.statuses.append((pid, st)))
         poller.responding.connect(lambda pid, ok: self.resp.append((pid, ok)))
+        self.failed: list[str] = []
+        poller.round_failed.connect(self.failed.append)
 
 
 def make_poller(**kw):
@@ -225,6 +227,7 @@ def test_two_failures_do_not_trigger(fake):
     fake.mode = "ok"
     pump_for(0.3)
     assert rec.resp == []
+    assert rec.failed and set(rec.failed) == {"a"}  # each failed round is signalled
     p.unwatched_all()
 
 
@@ -335,13 +338,15 @@ def test_idle_warn_then_stop_once():
     assert tr.idle_seconds("a") == 300.0
 
 
-def test_idle_clock_starts_at_start():
+def test_idle_clock_starts_at_the_first_reading():
+    """Time before the first reading is unknown, so it never counts as idle, however long."""
     c = Clock()
     tr = IdleTracker(c)
     tr.start("a", 2)
-    c.advance(30)
-    assert tr.idle_seconds("a") == 30.0
-    c.advance(30)
+    c.advance(10_000)
+    assert tr.update("a", idle(), True) is None
+    assert tr.idle_seconds("a") == 0.0
+    c.advance(60)
     assert tr.update("a", idle(), True) == "warn"
     c.advance(60)
     assert tr.update("a", idle(), True) == "stop"
@@ -351,6 +356,7 @@ def test_busy_resets_and_rearms_warning():
     c = Clock()
     tr = IdleTracker(c)
     tr.start("a", 3)
+    assert tr.update("a", idle(), True) is None   # the first reading starts the idle clock
     c.advance(120)
     assert tr.update("a", idle(), True) == "warn"
     c.advance(10)
@@ -392,6 +398,7 @@ def test_one_minute_has_no_warning():
     c = Clock()
     tr = IdleTracker(c)
     tr.start("a", 1)
+    assert tr.update("a", idle(), True) is None   # the first reading starts the idle clock
     c.advance(30)
     assert tr.update("a", idle(), True) is None
     c.advance(30)
@@ -411,6 +418,7 @@ def test_stop_forgets_and_untracked_is_ignored():
     assert tr.idle_seconds("a") is None
     tr.stop("a")                                     # harmless twice
     tr.start("a", 1)                                 # a fresh start works again
+    assert tr.update("a", idle(), True) is None   # the first reading starts the idle clock
     c.advance(60)
     assert tr.update("a", idle(), True) == "stop"
 
@@ -420,6 +428,22 @@ def test_servers_tracked_independently():
     tr = IdleTracker(c)
     tr.start("a", 1)
     tr.start("b", 10)
+    assert tr.update("a", idle(), True) is None and tr.update("b", idle(), True) is None
     c.advance(60)
     assert tr.update("a", idle(), True) == "stop"
     assert tr.update("b", idle(), True) is None
+
+
+def test_a_missed_reading_restarts_the_idle_time():
+    """One failed round (no status) is unknown time: the idle time starts again after it."""
+    c = Clock()
+    tr = IdleTracker(c)
+    tr.start("a", 30)
+    assert tr.update("a", idle(), True) is None   # the first reading starts the idle clock
+    c.advance(29 * 60)
+    assert tr.update("a", idle(), True) == "warn"
+    c.advance(5)
+    assert tr.update("a", None, True) is None        # a failed round
+    c.advance(60)
+    assert tr.update("a", idle(), True) is None      # not stopped: only 60 s idle since the gap
+    assert tr.idle_seconds("a") == 60.0

@@ -15,7 +15,8 @@ WARN_LEAD_SECONDS = 60.0
 class _Track:
     def __init__(self, minutes: int, now: float):
         self.limit = max(1, int(minutes)) * 60.0
-        self.idle_since = now   # counts as busy at the start: the idle clock starts now
+        self.idle_since = now
+        self.seen = False       # no reading yet: the idle clock starts at the first one
         self.warned = False
         self.stopped = False
 
@@ -47,9 +48,12 @@ class IdleTracker:
         if t is None or t.stopped:
             return None
         now = self._clock()
-        if status is None or not responding or status.busy:
+        if status is None or not responding or status.busy or not t.seen:
+            # Busy, unknown, or the first reading: the idle time starts again from here, so time
+            # without readings (before the first one, or a failed round) never counts as idle.
             t.idle_since = now
             t.warned = False
+            t.seen = t.seen or (status is not None and responding)
             return None
         idle = now - t.idle_since
         if idle >= t.limit:

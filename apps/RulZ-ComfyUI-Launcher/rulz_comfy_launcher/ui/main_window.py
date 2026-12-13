@@ -326,6 +326,7 @@ class MainWindow(QMainWindow):
         self.gpu_monitor.updated.connect(self._on_gpus)
         self.status_poller.status.connect(self._on_status)
         self.status_poller.responding.connect(self._on_responding)
+        self.status_poller.round_failed.connect(self._on_round_failed)
         self.watcher.changed.connect(self._on_port_changed)
         # Logoff / shutdown: must run before the app quits, so a direct connection.
         QGuiApplication.instance().commitDataRequest.connect(
@@ -979,15 +980,20 @@ class MainWindow(QMainWindow):
         resolved: list[Profile] = []
         reasons: dict[str, str] = {}
         errors: list[str] = []
+        # Cards the batch's fixed-GPU configurations will use count as taken from the start, wherever
+        # they are in the list; least-used ones picked earlier in the list are added as they go.
+        fixed = [p for p in profiles if p.gpu_mode != GPU_LEAST]
+        picked: list[Profile] = []
         for profile in profiles:
             if profile.gpu_mode != GPU_LEAST:
                 resolved.append(profile)
                 continue
-            snapshot, reason = resolve_least_gpu(profile, gpus, taken_gpu_uuids(others + resolved, gpus))
+            snapshot, reason = resolve_least_gpu(profile, gpus, taken_gpu_uuids(others + fixed + picked, gpus))
             if snapshot is None:
                 errors.append(f"{profile.name}: {reason}")
                 continue
             resolved.append(snapshot)
+            picked.append(snapshot)
             reasons[profile.id] = reason
         return resolved, reasons, errors
 
@@ -1206,6 +1212,11 @@ class MainWindow(QMainWindow):
         self._responding[profile_id] = True
         self._apply_idle(profile_id, status, True)
         self._refresh_status_views(profile_id)
+
+    def _on_round_failed(self, profile_id: str):
+        # A missed reading: the queue was unknown for that time, so it does not count as idle.
+        if self._is_running(profile_id):
+            self._apply_idle(profile_id, None, self._responding.get(profile_id, True))
 
     def _on_responding(self, profile_id: str, responding: bool):
         if not self._is_running(profile_id):
