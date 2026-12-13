@@ -14,7 +14,7 @@ import logging
 import time
 import uuid
 from collections import deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -28,7 +28,7 @@ from .crawler import ImageCandidate, PageError, Robots, load_page
 from .fetcher import FetchedImage, FetchError, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
 from .storage import RunStorage, make_run_dir
-from .urls import in_path_scope, looks_like_page, normalize_page_url, page_key, path_scope, site_key
+from .urls import in_path_scope, link_allowed, looks_like_page, normalize_page_url, page_key, path_scope, site_key
 
 log = logging.getLogger("crawler_app.runs")
 
@@ -112,7 +112,7 @@ def _read_local_image(path: Path, root: Path, max_bytes: int) -> FetchedImage:
 STAT_KEYS = (
     "pages_crawled", "pages_queued", "pages_failed", "pages_blocked", "images_blocked",
     "images_found", "images_fetched", "fetch_errors", "duplicates",
-    "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches",
+    "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches", "links_filtered",
 )
 
 
@@ -133,6 +133,10 @@ class RunOptions:
     folder: str | None = None  # scan this local folder instead of crawling `url`
     recursive: bool = True  # include subfolders of `folder`
     scheme_guessed: bool = False  # `url` got "https://" added because none was typed: only then fall back to http
+    # Link patterns for a website crawl (see urls.link_allowed): follow only links matching one of
+    # `follow_include` (when it has any), never one matching `follow_exclude`. Folder scans ignore them.
+    follow_include: list[str] = field(default_factory=list)
+    follow_exclude: list[str] = field(default_factory=list)
 
 
 class Run:
@@ -456,6 +460,8 @@ class Run:
         # Every page that loads counts toward Max pages, kept or not: a gallery of 200 links that all
         # redirect to other sites must not mean 200 page loads on a 10-page search.
         loaded = 0
+        links_followed = 0  # links that passed the link patterns and were queued
+        filtered_links: set[str] = set()  # links the link patterns left out
 
         def in_crawl(u: str) -> bool:
             """Inside the site (and the folder, with Stay in this folder); anything before the start page
@@ -556,9 +562,18 @@ class Run:
                             and in_path_scope(link, scope)
                             and looks_like_page(link)
                         ):
-                            seen_pages.add(key)
-                            queue.append((link, depth + 1))
+                            if link_allowed(link, o.follow_include, o.follow_exclude):
+                                seen_pages.add(key)
+                                queue.append((link, depth + 1))
+                                links_followed += 1
+                            elif link not in filtered_links:
+                                # Not in seen_pages: another form of the same page (http/https, www) may
+                                # still pass the patterns. Each distinct link is counted once.
+                                filtered_links.add(link)
+                                self._bump("links_filtered")
                 self.stats["pages_queued"] = len(queue)
+            if self.stats["pages_crawled"] == 1 and self.stats["links_filtered"] > 0 and links_followed == 0:
+                self._error("No links on the start page matched your link patterns, so only the start page was read.")
         finally:
             self.current_page = None
             self._dirty = True
