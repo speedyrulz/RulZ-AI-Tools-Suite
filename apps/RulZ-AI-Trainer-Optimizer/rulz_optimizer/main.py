@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import socket
 import sys
 import urllib.request
@@ -24,6 +25,13 @@ def _port_free(host: str, port: int) -> bool:
             return True
         except OSError:
             return False
+
+
+def strict_port_message(port: int, environ=None) -> str | None:
+    """Set RULZ_STRICT_PORT=1 (the tray launcher does) and a busy port is an error, not a move to the next free one:
+    the tray icon watches one port. The message to print, or None when the app may move on."""
+    env = os.environ if environ is None else environ
+    return f"Port {port} is in use by another program." if env.get("RULZ_STRICT_PORT") == "1" else None
 
 
 def _already_running(port: int) -> bool:
@@ -61,6 +69,10 @@ def main(argv: list[str] | None = None) -> None:
                 import webbrowser
                 webbrowser.open(url)
             return
+        message = strict_port_message(port)
+        if message:
+            print(message, file=sys.stderr, flush=True)
+            sys.exit(1)
         for candidate in range(port + 1, port + 30):
             if _port_free(host, candidate):
                 print(f"Port {port} is busy, using {candidate} instead.")

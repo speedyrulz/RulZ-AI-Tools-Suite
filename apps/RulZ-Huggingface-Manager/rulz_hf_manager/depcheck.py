@@ -16,6 +16,10 @@ REQUIREMENTS = Path(__file__).resolve().parent.parent / 'requirements.txt'
 _NAME = re.compile(r'^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$')
 _SPEC = re.compile(r'^(>=|<=|==|!=|>|<)\s*(\d+(?:\.\d+)*)(?:(?:a|b|c|rc|dev|post|\+)\S*)?$')  # 2.5.0rc1 -> 2.5.0: only the leading digits count
 _PRE = re.compile(r'[._-]?(?:alpha|beta|preview|pre|rc|dev|a|b|c)', re.IGNORECASE)  # after the numbers: pre-release
+_PLATFORM_MARKER = re.compile(r'''sys_platform\s*==\s*["']([A-Za-z0-9]+)["']''')  # the only environment marker used
+# The tray icon's packages: wanted on Windows but never a reason to refuse to start (the launcher installs them when it
+# can and falls back to a console window when it cannot).
+OPTIONAL_PACKAGES = {'pystray', 'pillow'}
 _VERSION =re.compile(r'^\s*(\d+(?:\.\d+)*)')
 
 
@@ -46,6 +50,13 @@ def read_requirements(path: Path = REQUIREMENTS) -> list[str]:
     return path.read_text(encoding='utf-8-sig').splitlines()
 
 
+def applies_here(marker: str) -> bool:
+    """False for a requirement whose marker names another platform (pystray; sys_platform == "win32" is skipped on
+    Linux). Any marker this check does not understand counts as applying: pip decides."""
+    m = _PLATFORM_MARKER.search(marker)
+    return m is None or m.group(1) == sys.platform
+
+
 def installed_version(name: str) -> str | None:
     for candidate in (name, name.replace('_', '-'), name.replace('-', '_')):
         try:
@@ -67,13 +78,16 @@ def problem(lines: list[str], version_of: Callable[[str], str | None] = installe
             imports_ok: Callable[[], bool] = _imports_work) -> str | None:
     """None when everything is fine, else one line saying what is wrong."""
     for raw in lines:
-        line = raw.split('#', 1)[0].strip()
-        if not line:
+        line, _, marker = raw.split('#', 1)[0].partition(';')
+        line = line.strip()
+        if not line or not applies_here(marker):
             continue
         m = _NAME.match(line)
         if m is None:
             return f'cannot read the requirement "{line}"'
         name, rest = m.group(1), m.group(2).strip()
+        if name.lower() in OPTIONAL_PACKAGES:
+            continue
         have = version_of(name)
         if have is None:
             return f'{name} is not installed'

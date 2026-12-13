@@ -27,7 +27,9 @@ through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/Ru
 ### With the RulZ AI Tools Suite launcher
 
 Open *RulZ Model Library* in the launcher and click **Install**. It sets up a Python environment (`.venv`) and installs
-NiceGUI. Then click **Launch**: a console window opens and the app opens in your browser. Closing the console stops it.
+NiceGUI. Then click **Launch**: the app starts with an icon in the notification area (system tray) and opens in your
+browser. Right-click the icon and choose **Quit** to stop it. In the launcher, **Show console window** runs it in a console
+window instead.
 
 ### Windows
 
@@ -36,6 +38,11 @@ Double-click **`start-windows.bat`**.
 The first run creates a virtual environment (`.venv`) and installs the dependencies. After that the app opens in your
 browser at <http://localhost:8785>. You need Python 3.11 or newer (<https://www.python.org/downloads/>, tick "Add
 python.exe to PATH" during install).
+
+On Windows the app runs with an icon in the notification area (system tray) and no console window. Right-click the icon for
+**Open in browser**, **Open log** and **Quit**; Quit asks first while a file action (move, copy, rename, delete) is running; a scan or hashing is simply redone next time. The log is
+`logs\model-library.log`. To run it in a console window as before (closing the window stops it), start it with
+`start-windows.bat --console` (or set `RULZ_CONSOLE=1`).
 
 ### WSL / Ubuntu
 
@@ -59,12 +66,15 @@ sudo apt update && sudo apt install -y python3 python3-venv
 --port 8785       use another port
 --host 0.0.0.0    listen on the network (not recommended)
 --no-browser      do not open a browser window
+--console         (start-windows.bat only) run in a console window instead of the tray icon
 --version         print the version and exit
 ```
 
 Starting the app a second time opens the already-running copy in your browser and does nothing else: it does not scan,
 hash or remove anything. If the first copy is still starting, the second one waits up to 10 seconds for it. If another
-program is using the port, the app picks the next free port and prints it in the console.
+program is using the port: with the tray icon the app does not start and says so ("Port N is in use by another program."
+in an error box and in `logs\model-library.log`), so free the port or start it on another one; in a console window
+(`--console`) it picks the next free port and prints it in the console.
 
 ## What it scans
 

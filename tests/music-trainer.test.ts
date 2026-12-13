@@ -17,7 +17,7 @@ describe('RulZ Music Trainer', () => {
     if (app.install.kind !== 'source') throw new Error('not a source app')
     expect(app.install.setup[0].run).toEqual(['install.bat'])
     expect(app.launch.target).toBe('run_webui.bat')
-    expect(app.launch.options ?? []).toEqual([])
+    expect((app.launch.options ?? []).map((o) => o.id)).toEqual(['console'])
     for (const file of ['install.bat', 'run_webui.bat']) expect(existsSync(join(root, app.path, file))).toBe(true)
     for (const file of ['README.md', 'icon.png', 'icon.ico']) expect(existsSync(join(root, 'catalog/music-trainer', file))).toBe(true)
   })

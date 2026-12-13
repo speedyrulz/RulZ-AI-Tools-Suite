@@ -12,6 +12,7 @@ dependencies = [
     "nicegui>=4.0,<5",
     "pyyaml>=6",
     "pillow>=10",
+    "pystray>=0.19; sys_platform == 'win32'",
 ]
 
 [project.scripts]
