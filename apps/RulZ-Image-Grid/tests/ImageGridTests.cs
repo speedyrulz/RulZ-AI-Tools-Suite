@@ -39,6 +39,11 @@ static class ImageGridTests
             Compositing(dir);
             Formats();
             Framework();
+            StoppingASave(dir, files);
+            PreparingASave(dir, files);
+            SourceImageAsTarget(dir, files);
+            SettingsFile(dir);
+            WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
         }
         finally
         {
@@ -338,6 +343,124 @@ static class ImageGridTests
         }
         Check(Encodes(ExportWindow.JpegMaxSide), "a JPG as wide as the export allows can be saved");
         Check(!Encodes(ExportWindow.JpegMaxSide + 1), "the JPG limit is the encoder's real limit");
+    }
+
+    static List<string> Names(string folder) => Directory.GetFiles(folder).Select(Path.GetFileName).OrderBy(n => n).ToList();
+
+    // A save can be stopped: nothing new at the target, the old file untouched, no temporary files left.
+    static void StoppingASave(string dir, List<string> files)
+    {
+        string folder = Path.Combine(dir, "stop");
+        Directory.CreateDirectory(folder);
+        var items = files.Take(2).Select(ImageLoader.ReadInfo).ToList();
+        var bmp = Renderer.Render(new GridSettings().ForExport(items.Count), items, 0.25, false, null);
+        string target = Path.Combine(folder, "grid.png");
+        Renderer.Save(bmp, target, false, 90, false);
+        var original = File.ReadAllBytes(target);
+
+        bool Stops(Action<CancellationTokenSource> save, Action<CancellationTokenSource> arm = null)
+        {
+            var cts = new CancellationTokenSource();
+            arm?.Invoke(cts);
+            try { save(cts); }
+            catch (OperationCanceledException) { return true; }
+            finally { Renderer.EncodeWriteHook = null; }
+            return false;
+        }
+
+        Check(Stops(c => Renderer.Save(bmp, target, false, 90, false, c.Token), c => c.Cancel()), "a save with a stop already asked for throws OperationCanceledException");
+        Check(File.ReadAllBytes(target).SequenceEqual(original), "a stopped save leaves the old file byte for byte as it was");
+        Check(Names(folder).SequenceEqual(new[] { "grid.png" }), "a stopped save leaves no other files: " + string.Join(", ", Names(folder)));
+
+        int writes = 0;
+        Check(Stops(c => Renderer.Save(bmp, target, true, 90, false, c.Token),
+                    c => Renderer.EncodeWriteHook = () => { writes++; c.Cancel(); }), "a save stopped while it is encoding throws OperationCanceledException");
+        Check(writes > 0, "the stop really came during the encode");
+        Check(File.ReadAllBytes(target).SequenceEqual(original), "a save stopped mid-encode leaves the old file as it was");
+        Check(Names(folder).SequenceEqual(new[] { "grid.png" }), "a save stopped mid-encode leaves no other files: " + string.Join(", ", Names(folder)));
+
+        string fresh = Path.Combine(folder, "new.png");
+        writes = 0;
+        Check(Stops(c => Renderer.Save(bmp, fresh, false, 90, false, c.Token),
+                    c => Renderer.EncodeWriteHook = () => { writes++; c.Cancel(); }), "a new file's save can be stopped mid-encode");
+        Check(!File.Exists(fresh) && Names(folder).SequenceEqual(new[] { "grid.png" }), "a stopped save of a new file leaves nothing: " + string.Join(", ", Names(folder)));
+
+        Renderer.Save(bmp, target, false, 90, false, new CancellationTokenSource().Token); // a token not cancelled changes nothing
+        Check(Decode(target).PixelWidth == bmp.PixelWidth && Names(folder).SequenceEqual(new[] { "grid.png" }), "a save with a live token still works");
+        Directory.Delete(folder, true);
+    }
+
+    // The target folder is checked before the render, not after it.
+    static void PreparingASave(string dir, List<string> files)
+    {
+        string folder = Path.Combine(dir, "prepare");
+        Directory.CreateDirectory(folder);
+        string gone = Path.Combine(dir, "no such folder", "grid.png");
+        bool threw = false;
+        try { Renderer.Prepare(gone).Dispose(); }
+        catch (IOException ex) { threw = ex.Message.Contains("grid.png"); }
+        Check(threw, "preparing a save into a folder that doesn't exist fails at once, naming the file");
+
+        string target = Path.Combine(folder, "grid.png");
+        var items = files.Take(2).Select(ImageLoader.ReadInfo).ToList();
+        using (var pending = Renderer.Prepare(target))
+        {
+            Check(Names(folder).Count == 1 && !File.Exists(target), "preparing creates only the temporary file");
+            var bmp = Renderer.Render(new GridSettings().ForExport(items.Count), items, 0.25, false, null);
+            pending.Complete(bmp, false, 90, false);
+        }
+        Check(Names(folder).SequenceEqual(new[] { "grid.png" }) && Decode(target).PixelWidth > 0, "a prepared save completes into the target and leaves nothing else");
+
+        using (Renderer.Prepare(target)) { }
+        Check(Names(folder).SequenceEqual(new[] { "grid.png" }), "a prepared save that is dropped removes its temporary file and leaves the target");
+        Directory.Delete(folder, true);
+    }
+
+    // Saving over one of the grid's own images is refused.
+    static void SourceImageAsTarget(string dir, List<string> files)
+    {
+        var items = files.Take(3).Select(ImageLoader.ReadInfo).ToList();
+        string first = files[0], folder = Path.GetDirectoryName(first);
+        Check(ExportWindow.IsSourceImage(first, items), "the exact path of a source image is found");
+        Check(ExportWindow.IsSourceImage(first.ToUpperInvariant(), items), "a source image is found whatever the case");
+        Check(ExportWindow.IsSourceImage(Path.Combine(folder, "sub", "..", Path.GetFileName(first)), items), "a source image is found through a .. path");
+        Check(!ExportWindow.IsSourceImage(Path.Combine(folder, "other.png"), items), "a file next to a source image is not a match");
+        Check(!ExportWindow.IsSourceImage(files[5], items), "an image that is not in the grid is not a match");
+        Check(!ExportWindow.IsSourceImage("a|b<c>.png", items), "an invalid path is not a match");
+    }
+
+    // settings.ini is replaced as a whole file, never written in place.
+    static void SettingsFile(string dir)
+    {
+        string folder = Path.Combine(dir, "ini");
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, "settings.ini");
+        var s = new Settings();
+        s.Set("theme", "dark");
+        s.Set("size", 5);
+        s.SaveTo(file);
+        var bytes = File.ReadAllBytes(file);
+        Check(File.ReadAllLines(file).SequenceEqual(new[] { "theme=dark", "size=5" }), "the settings file holds what was set");
+        Check(bytes.Length > 0 && bytes[0] == (byte)'t', "the settings file has no byte order mark");
+        Check(Names(folder).SequenceEqual(new[] { "settings.ini" }), "saving settings the first time leaves no temporary file: " + string.Join(", ", Names(folder)));
+
+        s.Set("theme", "light");
+        s.SaveTo(file);
+        Check(File.ReadAllLines(file).SequenceEqual(new[] { "theme=light", "size=5" }), "saving again replaces the file's content");
+        Check(Names(folder).SequenceEqual(new[] { "settings.ini" }), "replacing the settings file leaves no temporary or backup file: " + string.Join(", ", Names(folder)));
+
+        // A failed swap (the file is held open by another program) leaves the old file whole and no temporary file.
+        bool threw = false;
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            try { s.Set("theme", "dark"); s.SaveTo(file); }
+            catch (IOException) { threw = true; }
+            catch (UnauthorizedAccessException) { threw = true; }
+        }
+        Check(threw, "saving over a settings file another program holds open fails");
+        Check(File.ReadAllLines(file).SequenceEqual(new[] { "theme=light", "size=5" }), "a failed settings save leaves the old file whole");
+        Check(Names(folder).SequenceEqual(new[] { "settings.ini" }), "a failed settings save leaves no temporary file: " + string.Join(", ", Names(folder)));
+        Directory.Delete(folder, true);
     }
 
     // Without TargetFrameworkAttribute .NET falls back to pre-4.6.2 behaviour (no per-monitor DPI, no long paths).

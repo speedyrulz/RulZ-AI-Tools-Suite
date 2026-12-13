@@ -43,6 +43,10 @@ namespace RulZImageGrid
         readonly Dictionary<ImageItem, BitmapSource> sharp = new Dictionary<ImageItem, BitmapSource>();
         readonly DispatcherTimer sharpenTimer;
         CancellationTokenSource sharpenCancel;
+        bool sharpenBusy, sharpenRefreshNeeded, closed; // at most one worker; a refresh asked for while it runs
+        Dictionary<ImageItem, int> wanted = new Dictionary<ImageItem, int>(); // latest view: tile → width it needs
+        // Loads the full-size copies for the worker; a test swaps in a slow stand-in.
+        internal static Func<string, int, int, BitmapSource> SharpenLoad = ImageLoader.Load;
 
         // settings controls
         IntBox columnsBox, paddingBox, captionFontBox, labelFontBox;
@@ -213,6 +217,7 @@ namespace RulZImageGrid
             Closed += (s, e) =>
             {
                 Theme.Changed -= OnThemeChanged;
+                closed = true;
                 sharpenTimer.Stop();
                 sharpenCancel?.Cancel();
             };
@@ -593,6 +598,7 @@ namespace RulZImageGrid
                 }
             }
 
+            wanted = want;
             foreach (var it in sharp.Keys.Where(k => !want.ContainsKey(k)).ToList())
             {
                 sharp.Remove(it);
@@ -605,28 +611,51 @@ namespace RulZImageGrid
                 .Where(kv => !sharp.TryGetValue(kv.Key, out var b) || b.PixelWidth < kv.Value || b.PixelWidth > kv.Value * 4)
                 .Select(kv => (item: kv.Key, width: Math.Min(kv.Key.PixelW, (int)Math.Ceiling(kv.Value * 1.5))))
                 .ToList();
-            sharpenCancel?.Cancel();
+            sharpenCancel?.Cancel(); // a running batch stops before its next image
             sharpenCancel = null;
-            if (jobs.Count == 0) return;
+            if (sharpenBusy)
+            {
+                // Never a second worker alongside the first (each decodes whole photos, so they pile up in memory and
+                // decode the same image again and again): start again when the running one ends.
+                sharpenRefreshNeeded = true;
+                return;
+            }
+            if (jobs.Count == 0 || closed) return;
             var cts = sharpenCancel = new CancellationTokenSource();
             var cancel = cts.Token;
+            sharpenBusy = true;
             Renderer.RunSta(() =>
             {
-                foreach (var (item, width) in jobs)
+                try
                 {
-                    if (cancel.IsCancellationRequested) break;
-                    BitmapSource bmp;
-                    try { bmp = ImageLoader.Load(item.Path, item.Orientation, width >= item.PixelW ? 0 : width); }
-                    catch (Exception) { continue; } // moved or unreadable since it was added: keep the preview
-                    Dispatcher.BeginInvoke(new Action(() =>
+                    foreach (var (item, width) in jobs)
                     {
-                        if (cancel.IsCancellationRequested || !items.Contains(item)) return;
-                        sharp[item] = bmp;
-                        SetTileSource(item, bmp);
-                    }));
+                        if (cancel.IsCancellationRequested) break;
+                        BitmapSource bmp;
+                        try { bmp = SharpenLoad(item.Path, item.Orientation, width >= item.PixelW ? 0 : width); }
+                        catch (Exception) { continue; } // moved or unreadable since it was added: keep the preview
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            // A decode that was cancelled while it ran is still good if the latest view wants this tile
+                            // at about this size; otherwise it's dropped.
+                            if (closed || !items.Contains(item)) return;
+                            if (!wanted.TryGetValue(item, out int need) || bmp.PixelWidth < need || bmp.PixelWidth > need * 4) return;
+                            sharp[item] = bmp;
+                            SetTileSource(item, bmp);
+                        }));
+                    }
                 }
+                finally { Dispatcher.BeginInvoke(new Action(SharpenEnded)); } // after the results above, which queue first
                 return true;
             });
+        }
+
+        void SharpenEnded()
+        {
+            sharpenBusy = false;
+            if (!sharpenRefreshNeeded || closed) return;
+            sharpenRefreshNeeded = false;
+            RefreshSharpness();
         }
 
         // ───────────────────────── selection ─────────────────────────
@@ -856,12 +885,14 @@ namespace RulZImageGrid
             // The tile the new images go in front of (null: the end), so they still land there if the grid changes
             // while they load.
             ImageItem before = insertAt >= 0 && insertAt < items.Count ? items[insertAt] : null;
+            int generation = loadGeneration; // Clear All while this loads must not let the images come back
             LoadingStarted();
             try
             {
                 statusText.Text = "Looking for images…";
                 // Off the UI thread: listing a big or network folder can take a while.
                 var (files, failed) = await Task.Run(() => ImageLoader.FindImages(dropped));
+                if (generation != loadGeneration) return; // cleared meanwhile: don't read the files either
                 var ok = new List<ImageItem>();
                 if (files.Count > 0)
                 {
@@ -870,11 +901,17 @@ namespace RulZImageGrid
                     var result = await ImageLoader.ReadInfoMany(files, done =>
                     {
                         if (done % step == 0 && done < files.Count)
-                            Dispatcher.BeginInvoke(new Action(() => statusText.Text = $"Loading images… {done} of {files.Count}"));
+                            Dispatcher.BeginInvoke(new Action(() =>
+                            {
+                                if (generation == loadGeneration) statusText.Text = $"Loading images… {done} of {files.Count}";
+                            }));
                     });
                     ok = result.ok;
                     failed.AddRange(result.failed);
                 }
+
+                AfterFilesRead?.Invoke();
+                if (generation != loadGeneration) return; // the grid was cleared meanwhile: add nothing, say nothing
 
                 if (ok.Count > 0)
                 {
@@ -905,6 +942,8 @@ namespace RulZImageGrid
         }
 
         int loading; // AddFiles calls still reading files; they can overlap
+        internal static Action AfterFilesRead = null; // test seam: runs when a load has read its files, before they are added
+        int loadGeneration; // bumped by Clear All; a load that started before it is stale and adds nothing
 
         void LoadingStarted()
         {
@@ -938,9 +977,21 @@ namespace RulZImageGrid
 
         void ClearAll()
         {
-            if (items.Count == 0) return;
+            if (items.Count == 0)
+            {
+                // Nothing to confirm, but a first load may still be running: stop it from filling the grid.
+                if (loading > 0) ClearAllNow();
+                return;
+            }
             if (MessageBox.Show(this, "Remove all images from the grid?", "RulZ Image Grid",
                     MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+            ClearAllNow();
+        }
+
+        /// <summary>Empties the grid and cancels any load that is still running (its images are dropped when it ends).</summary>
+        internal void ClearAllNow()
+        {
+            loadGeneration++;
             items.Clear();
             selected = -1;
             Rebuild();

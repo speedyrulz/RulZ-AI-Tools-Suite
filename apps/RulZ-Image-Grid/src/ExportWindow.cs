@@ -40,6 +40,7 @@ namespace RulZImageGrid
         string previewKey;               // what the preview shows, or is being rendered to show
         bool previewPending;
         CancellationTokenSource previewCancel;
+        CancellationTokenSource saveCancel;  // the running save's stop switch
 
         public string SavedPath { get; private set; }
         public string SavedSize { get; private set; }
@@ -166,7 +167,7 @@ namespace RulZImageGrid
             var btns = new StackPanel { Orientation = Orientation.Horizontal };
             saveBtn = Ui.Button("Save…", (s, e) => Save(), true);
             saveBtn.IsDefault = true;
-            cancelBtn = Ui.Button("Cancel", (s, e) => Close());
+            cancelBtn = Ui.Button("Cancel", (s, e) => { if (busy) StopSave(); else Close(); }); // "Stop" while saving
             cancelBtn.IsCancel = true;
             cancelBtn.Margin = new Thickness(0);
             btns.Children.Add(saveBtn);
@@ -204,8 +205,9 @@ namespace RulZImageGrid
             FormatChanged();
             UpdateResolution();
             Loaded += (s, e) => RenderPreview();
-            // Closing mid-save would leave the save running with nowhere to report back to.
-            Closing += (s, e) => { if (busy) e.Cancel = true; };
+            // Closing mid-save would leave the save running with nowhere to report back to: ask it to stop instead, and
+            // the window stays open until it has.
+            Closing += (s, e) => { if (busy) { e.Cancel = true; StopSave(); } };
             Closed += (s, e) => { previewTimer.Stop(); previewCancel?.Cancel(); };
         }
 
@@ -365,6 +367,13 @@ namespace RulZImageGrid
             if (dlg.ShowDialog(this) != true) return;
 
             string path = dlg.FileName;
+            if (IsSourceImage(path, items))
+            {
+                MessageBox.Show(this,
+                    "That file is one of the grid's images, so saving over it would replace the photo. Choose another name.",
+                    "Export", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             // The name decides the format, so typing "grid.png" while JPG is picked saves a real PNG. Any other ending
             // (grid.bmp, grid.webp) is refused rather than writing PNG data under that name.
             bool? named = FormatOf(path);
@@ -390,20 +399,32 @@ namespace RulZImageGrid
             string size = $"{OutW:N0} × {OutH:N0}";
             int quality = (int)qualitySlider.Value;
             bool keepAlpha = S.Transparent && !jpg;
+            var cts = saveCancel = new CancellationTokenSource();
+            var cancel = cts.Token;
             SetBusy(true);
             try
             {
                 await Renderer.RunSta(() =>
                 {
-                    var bmp = Renderer.Render(S, items, scale, jpg, msg => Report(msg));
-                    Report("Encoding and writing file…");
-                    Renderer.Save(bmp, path, jpg, quality, keepAlpha);
+                    // The temporary file first: a folder that can't be written to fails now, not after the render.
+                    using (var pending = Renderer.Prepare(path))
+                    {
+                        var bmp = Renderer.Render(S, items, scale, jpg, msg => { if (!cancel.IsCancellationRequested) Report(msg); }, cancel: cancel);
+                        if (!cancel.IsCancellationRequested) Report("Encoding and writing file…");
+                        pending.Complete(bmp, jpg, quality, keepAlpha, cancel);
+                    }
                     return true;
                 });
                 SavedPath = path;
                 SavedSize = size;
                 busy = false; // let the window close
                 DialogResult = true;
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+            {
+                // Stopped by the user: nothing was written at the target, and the window stays open.
+                SetBusy(false);
+                statusText.Text = "Save stopped.";
             }
             catch (Exception ex)
             {
@@ -414,6 +435,28 @@ namespace RulZImageGrid
                     "Couldn't save the image:\n\n" + ex.Message + (memory ? "\n\nTry a lower scale." : ""),
                     "Export failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
+        }
+
+        /// <summary>True when <paramref name="path"/> is one of the grid's own source images (saving there would replace the photo).</summary>
+        internal static bool IsSourceImage(string path, IEnumerable<ImageItem> items)
+        {
+            string full;
+            try { full = Path.GetFullPath(path); }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { return false; }
+            foreach (var it in items)
+            {
+                try { if (string.Equals(Path.GetFullPath(it.Path), full, StringComparison.OrdinalIgnoreCase)) return true; }
+                catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException) { }
+            }
+            return false;
+        }
+
+        /// <summary>Asks the running save to stop (the Stop button, Esc or the window's close button).</summary>
+        void StopSave()
+        {
+            if (!busy || saveCancel == null || saveCancel.IsCancellationRequested) return;
+            saveCancel.Cancel();
+            statusText.Text = "Stopping…";
         }
 
         /// <summary>True for a JPEG file name, false for PNG, null for anything else (the picked format is kept).</summary>
@@ -427,13 +470,17 @@ namespace RulZImageGrid
             }
         }
 
-        void Report(string msg) => Dispatcher.BeginInvoke(new Action(() => statusText.Text = msg));
+        // Checked again when it runs: a message queued just before Stop was pressed mustn't replace "Stopping…".
+        void Report(string msg) => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (saveCancel == null || !saveCancel.IsCancellationRequested) statusText.Text = msg;
+        }));
 
         void SetBusy(bool on)
         {
             busy = on;
             Cursor = on ? System.Windows.Input.Cursors.Wait : null;
-            cancelBtn.IsEnabled = !on;
+            cancelBtn.Content = on ? "Stop" : "Cancel"; // stays enabled: a long save can be stopped
             scaleSlider.IsEnabled = scaleBox.IsEnabled = pngRadio.IsEnabled = jpgRadio.IsEnabled = !on;
             presets.IsEnabled = qualitySlider.IsEnabled = !on;
             // No preview renders alongside a save (switching the format from the file name would start one): stop any
