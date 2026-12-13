@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Markup;
@@ -222,10 +223,32 @@ namespace RulZImageGrid
             try
             {
                 Directory.CreateDirectory(Folder);
-                File.WriteAllLines(FilePath, values.Select(kv => kv.Key + "=" + kv.Value));
+                SaveTo(FilePath);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+        }
+
+        /// <summary>
+        /// Writes the settings to a temporary file next to <paramref name="file"/> and swaps it in, so a crash while
+        /// writing never leaves the real file empty or cut short.
+        /// </summary>
+        internal void SaveTo(string file)
+        {
+            string tmp = file + "." + Path.GetRandomFileName() + ".tmp";
+            try
+            {
+                File.WriteAllLines(tmp, values.Select(kv => kv.Key + "=" + kv.Value), new UTF8Encoding(false));
+                if (File.Exists(file)) File.Replace(tmp, file, null);
+                else File.Move(tmp, file);
+            }
+            finally
+            {
+                // Gone already after a successful swap; left over only if something failed.
+                try { if (File.Exists(tmp)) File.Delete(tmp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         public bool Has(string key) => values.ContainsKey(key);
