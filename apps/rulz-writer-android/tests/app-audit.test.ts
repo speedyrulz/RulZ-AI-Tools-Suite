@@ -181,8 +181,10 @@ describe('A5: Preferences report failures and keep a corrupt value', () => {
     const leaving = store.getState().leave()
     await flush()
     take('novel:saveFile').reject(new Error('Lost the connection.'))
-    await leaving
+    expect(await leaving).toBe(false)
     expect(toastError).toHaveBeenCalledWith(expect.stringContaining('couldn’t be kept'))
+    // Kept nowhere else: the file stays open with the owner's text.
+    expect(store.getState().buffer?.text).toBe('Mine.')
   })
 
   it('saving the computers list tells the owner when it fails', async () => {
@@ -233,6 +235,22 @@ describe('A6: an interview job that is already finished when run() returns', () 
       { role: 'assistant', text: 'At home.' }
     ])
     expect(useInterview.getState().waiting[key]).toBeUndefined()
+  })
+
+  it('a finished job adopted from its event is not brought back as running by the later run() answer', async () => {
+    const { useInterview } = await import('../src/stores/interview')
+    const { useJobs } = await import('../src/stores/jobs')
+    useJobs.setState({ jobs: {}, memos: {}, receivedAt: {}, removedAt: {} })
+    useInterview.setState({ chats: {}, waiting: {} })
+    await useInterview.getState().init()
+    const asked = useInterview.getState().ask('F', null, 'mara', 'Where were you?')
+    await flush()
+    // The done event comes first (as the writing:job listener would put it in the store); it is adopted and dismissed.
+    useJobs.setState((s) => ({ jobs: { ...s.jobs, j2: job('j2', { status: 'done', result: { kind: 'interview', characterId: 'mara', reply: 'At home.' } }) } }))
+    await flush()
+    take('writing:run').resolve(job('j2', { status: 'preparing' }))
+    expect(await asked).toBe(true)
+    expect(useJobs.getState().jobs.j2).toBeUndefined()
   })
 })
 
@@ -305,6 +323,8 @@ describe('A12: typed addresses and pairing links', () => {
     expect(parsePairingLink('rulzwriter://pair?host=a%2Fb&token=t')).toBeNull()
     expect(parsePairingLink('rulzwriter://pair?host=100.1.1.1&token=t&dns=bad%20name')).toBeNull()
     expect(parsePairingLink('rulzwriter://pair?host=fd7a:115c::1&token=t')).toMatchObject({ host: 'fd7a:115c::1' })
+    expect(parsePairingLink('rulzwriter://pair?host=::::&token=t')).toBeNull()
+    expect(parsePairingLink('rulzwriter://pair?host=fd7a::1::2&token=t')).toBeNull()
   })
 })
 

@@ -300,7 +300,8 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
     for (const [id, seen] of listEvents) {
       const row = scenes[id]
       if (seen === null) delete scenes[id]
-      else if (!row || seen.rev > row.rev || (seen.rev === row.rev && seen.continuityRev > row.continuityRev)) {
+      // Same rule as a live event: an equal rev still wins (the file hash and "changed since approval" can move without it).
+      else if (newerSummary(row, seen)) {
         scenes[id] = seen.writtenBefore === undefined && row?.writtenBefore ? { ...seen, writtenBefore: row.writtenBefore } : seen
       }
     }
@@ -370,6 +371,8 @@ export const useGuidedScene = create<SceneStore>((set, get) => {
         const held = get().live?.versionId === versionId ? get().live!.text : ''
         const got = await link.invoke('guided:versionText', folder, sceneId, versionId, attempt === 0 ? held.length : 0)
         if (!here(folder, sceneId)) return
+        // Another version's catch-up took over while this one waited: its buffer and live text are not this one's.
+        if (catching !== versionId) return
         const joined = catchUpText(attempt === 0 ? held : '', got)
         if (joined === null) continue
         let text = joined

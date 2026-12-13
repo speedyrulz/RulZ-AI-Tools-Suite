@@ -50,7 +50,13 @@ export function cleanHost(input: string): string {
 
 /** A host name or IP address: letters, digits, dots, dashes and underscores, or an IPv6 address. */
 const HOST_PATTERN = /^(?:[A-Za-z0-9._-]+|[0-9A-Fa-f:.]+)$/
-const validHost = (h: string): boolean => HOST_PATTERN.test(h)
+const validHost = (h: string): boolean => {
+  if (!HOST_PATTERN.test(h)) return false
+  if (!h.includes(':')) return true
+  // IPv6: two to eight groups, at most one "::", no ":::".
+  const groups = h.split(':').length
+  return groups >= 3 && groups <= 9 && !h.includes(':::') && h.split('::').length <= 2
+}
 
 /** The WebSocket address for a host (IPv6 addresses need brackets). */
 export function socketUrl(host: string, port: number): string {

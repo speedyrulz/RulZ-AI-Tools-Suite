@@ -42,6 +42,7 @@ function ProjectModel() {
   useEffect(() => {
     if (!folder) return
     let live = true
+    setError('')
     link.invoke('writing:models').then(
       (m) => live && setModels(m),
       (e) => live && setError(e instanceof Error ? e.message : String(e))

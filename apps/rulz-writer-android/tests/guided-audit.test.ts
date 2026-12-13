@@ -338,6 +338,20 @@ describe('G5/G6: scene list and job answers against newer events', () => {
     expect(rows.s2).toBeUndefined()
   })
 
+  it('G5: an event row with the same rev (the manuscript changed after approval) also wins over the older answer', async () => {
+    handlers['guided:sceneJobs'] = () => []
+    handlers['guided:scenes'] = () => list({ s1: summary() })
+    await useGuidedScene.getState().loadList(FOLDER)
+    const d = deferred<GuidedSceneList>()
+    handlers['guided:scenes'] = () => d.promise
+    const loading = useGuidedScene.getState().loadList(FOLDER)
+    await flush()
+    useGuidedScene.getState().changed({ folder: FOLDER, sceneId: 's1', summary: summary({ changedSinceApproval: true }) })
+    d.resolve(list({ s1: summary() }))
+    await loading
+    expect(useGuidedScene.getState().list!.scenes.s1.changedSinceApproval).toBe(true)
+  })
+
   it('G6: an older running snapshot from guided:sceneJobs does not undo a job that ended meanwhile', async () => {
     handlers['guided:scenes'] = () => list({ s1: summary() })
     handlers['guided:sceneJobs'] = () => []

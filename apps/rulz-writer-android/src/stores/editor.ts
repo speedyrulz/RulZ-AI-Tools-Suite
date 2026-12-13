@@ -256,7 +256,9 @@ export function createEditor(): EditorStore {
               await storeDraft(after)
               await flushDrafts()
             } catch (e) {
-              toast.error(`Your unsaved text couldn’t be kept: ${errorMessage(e)}`)
+              // Neither the computer nor the phone holds it: the file stays open, so the text is not lost.
+              toast.error(`Your unsaved text couldn’t be kept: ${errorMessage(e)} It stays open here; try again when your computer is reachable.`)
+              return false
             }
           }
         } finally {

@@ -55,6 +55,9 @@ export const useJobs = create<JobsStore>((set, get) => {
     run: async (req) => {
       try {
         const job = await link.invoke('writing:run', req)
+        // Already finished and dismissed (an interview answer adopted from its event) before this answer came: its
+        // older "preparing" snapshot must not bring it back as a running job.
+        if (get().removedAt[job.id]) return job
         set((s) => ({
           jobs: reduceJobs(s.jobs, { type: 'update', job }),
           receivedAt: { ...s.receivedAt, [job.id]: Date.now() },
