@@ -269,7 +269,133 @@ static class TournamentTests
         Check(!KeyRouting.IsInputControl(new System.Windows.Forms.CheckBox()), "check box doesn't keep keys");
         Check(!KeyRouting.IsInputControl(null), "no focused control");
 
+        string temp = Path.Combine(Path.GetTempPath(), "RulZTournamentTests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+        try
+        {
+            SameFileTests(temp);
+            SavedStateTests(temp);
+        }
+        finally
+        {
+            try { Directory.Delete(temp, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        DecodeBudgetTests();
+
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool CreateHardLink(string link, string existing, IntPtr security);
+
+    static string WriteFile(string folder, string name, int size, DateTime written)
+    {
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, name);
+        File.WriteAllBytes(path, new byte[size]);
+        File.SetLastWriteTimeUtc(path, written);
+        return path;
+    }
+
+    // Two spellings of one file must be recognised even where the file system gives no file IDs (some NAS and
+    // WebDAV shares), or moving the loser of such a match takes the winner's file with it.
+    static void SameFileTests(string temp)
+    {
+        var when = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        string a = WriteFile(Path.Combine(temp, "share"), "photo.jpg", 1000, when);
+        string b = WriteFile(Path.Combine(temp, "mapped"), "PHOTO.JPG", 1000, when);
+        Check(NativeMethods.LooksLikeSameFile(a, b), "no IDs: same name, size and time count as the same file");
+        string bigger = WriteFile(Path.Combine(temp, "other"), "photo.jpg", 1001, when);
+        Check(!NativeMethods.LooksLikeSameFile(a, bigger), "no IDs: a different size is another file");
+        string newer = WriteFile(Path.Combine(temp, "newer"), "photo.jpg", 1000, when.AddSeconds(2));
+        Check(!NativeMethods.LooksLikeSameFile(a, newer), "no IDs: a different write time is another file");
+        string renamed = WriteFile(Path.Combine(temp, "renamed"), "photo2.jpg", 1000, when);
+        Check(!NativeMethods.LooksLikeSameFile(a, renamed), "no IDs: a different name is another file");
+
+        // A missing or unusable path is "not the same" and never throws (the pick then goes ahead as before).
+        string missing = Path.Combine(temp, "gone", "photo.jpg");
+        bool threw = false, same = true;
+        try
+        {
+            same = NativeMethods.LooksLikeSameFile(a, missing) || NativeMethods.LooksLikeSameFile(missing, a)
+                || NativeMethods.LooksLikeSameFile(missing, missing + "x") || NativeMethods.LooksLikeSameFile(a, "bad|<name>.jpg")
+                || NativeMethods.LooksLikeSameFile(null, a) || NativeMethods.LooksLikeSameFile(a, "")
+                || NativeMethods.IsSameFile(a, missing) || NativeMethods.IsSameFile(missing, Path.Combine(temp, "gone2", "photo.jpg"));
+        }
+        catch (Exception ex) { threw = true; Console.WriteLine("  " + ex.GetType().Name + ": " + ex.Message); }
+        Check(!threw, "a missing or bad path doesn't throw");
+        Check(!same, "a missing file is not the same file");
+
+        // Where file IDs work, two real copies with the same name, size and time stay two files (losing backup
+        // copies are still moved), and a hard link is the same file.
+        if (NativeMethods.FileKey(a) != null)
+        {
+            Check(!NativeMethods.IsSameFile(a, b), "with IDs: copies with the same name, size and time are different files");
+            string link = Path.Combine(temp, "link", "photo.jpg");
+            Directory.CreateDirectory(Path.GetDirectoryName(link));
+            if (CreateHardLink(link, a, IntPtr.Zero)) Check(NativeMethods.IsSameFile(a, link), "with IDs: a hard link is the same file");
+        }
+    }
+
+    // The saved tournament is never deleted unless it was read fine and is finished.
+    static void SavedStateTests(string temp)
+    {
+        string folder = Path.Combine(temp, "state");
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "tournament.txt");
+        var now = new DateTime(2026, 12, 13, 10, 15, 0);
+        Tournament saved;
+        string keptAs;
+
+        Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.None && saved == null, "no saved file");
+
+        var t = new Tournament();
+        t.Start(Images(4));
+        t.Choose(true);
+        var sw = new StringWriter();
+        t.Save(sw);
+        File.WriteAllText(path, sw.ToString());
+        Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Resumable && saved != null && saved.MatchesPlayed == 1
+              && File.Exists(path), "a saved tournament with matches left is resumable");
+
+        // Held open by another program (a backup tool): left exactly as it is.
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Unreadable && saved == null,
+                  "a file another program holds is unreadable");
+        Check(File.Exists(path) && File.ReadAllText(path) == sw.ToString(), "an unreadable file is left alone");
+
+        while (t.HasMatch) t.Choose(true);
+        sw = new StringWriter();
+        t.Save(sw);
+        File.WriteAllText(path, sw.ToString());
+        Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Finished, "a finished tournament has nothing to resume");
+
+        // Damaged, or written by a newer version: moved aside, never deleted.
+        File.WriteAllText(path, "garbage\n");
+        string expected = path + ".unreadable-20261213-101500";
+        Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Damaged && saved == null
+              && keptAs == expected && !File.Exists(path) && File.Exists(expected) && File.ReadAllText(expected) == "garbage\n",
+              "a damaged file is moved aside");
+        File.WriteAllText(path, "RulZImageTournament/2\nround=1\n");
+        Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Damaged && keptAs == expected + "-2"
+              && File.Exists(expected) && File.ReadAllText(expected + "-2") == "RulZImageTournament/2\nround=1\n",
+              "a newer version's file is moved aside next to an earlier one");
+    }
+
+    // Preloads stop once the cached decodes reach the budget; the arithmetic must not overflow for huge images.
+    static void DecodeBudgetTests()
+    {
+        Check(DecodeBudget.Limit(true) == 1536L * 1024 * 1024 && DecodeBudget.Limit(false) == 400L * 1024 * 1024, "decode budgets");
+        var mips = new List<System.Drawing.Size>();
+        for (int s = 8192; s >= 1024; s /= 2) mips.Add(new System.Drawing.Size(s, s));
+        long big = DecodeBudget.Bytes(mips);
+        Check(big > 350000000L && big < 360000000L, "an 8192 x 8192 image with its halved copies is ~350 MB (got " + big + ")");
+        Check(DecodeBudget.Bytes(new[] { new System.Drawing.Size(70000, 70000) }) == 19600000000L, "no overflow on huge images");
+        Check(DecodeBudget.MayPreload(2 * big, true) && !DecodeBudget.MayPreload(5 * big, true), "64-bit: two big images leave room, five don't");
+        Check(!DecodeBudget.MayPreload(2 * big, false), "32-bit: two big images fill the budget");
+        Check(DecodeBudget.MayPreload(0, false) && !DecodeBudget.MayPreload(DecodeBudget.Limit(true), true), "budget edges");
     }
 }

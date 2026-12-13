@@ -57,12 +57,13 @@ namespace RulZ.ImageTournament
         Tournament _t = new Tournament();
         int _showToken, _lastActionIndex, _pairShownAt;
         bool _ready, _syncingMode, _collecting, _closing, _settingsLoaded;
-        // _resuming: the saved tournament's files are being checked; adds wait for it.
-        // _holdState: leave tournament.txt alone (while resuming, or after "not now" on missing images)
-        //   until a new tournament is started.
+        // _resuming: the saved tournament is being offered or its files checked; adds wait for it.
+        // _holdState: leave tournament.txt alone (while resuming, after "not now" on missing images, or when it
+        //   couldn't be read at startup) until a new tournament is started.
+        // _heldUnreadable: _holdState is set because tournament.txt couldn't be read, not kept for later.
         // _deleteConfirmed: "Delete permanently" was confirmed in this session.
         // _busy: a pick is being carried out (see Choose); _closeWhenDone: the window was closed meanwhile.
-        bool _resuming, _holdState, _deleteConfirmed, _busy, _closeWhenDone;
+        bool _resuming, _holdState, _heldUnreadable, _deleteConfirmed, _busy, _closeWhenDone;
         string _shownLeft, _shownRight;
         string[] _onScreen = new string[0]; // the images the view is drawing right now
 
@@ -507,58 +508,91 @@ namespace RulZ.ImageTournament
 
         async Task OfferResume()
         {
-            Tournament saved = null;
+            Tournament saved;
+            string keptAs;
+            switch (SavedState.Read(StatePath, DateTime.Now, out saved, out keptAs))
+            {
+                case SavedStateKind.Resumable:
+                    break;
+                case SavedStateKind.Finished:
+                    DeleteState(); // the champion was decided: nothing left to resume
+                    return;
+                case SavedStateKind.Unreadable:
+                    // Usually another program (a backup or sync tool) has it open. Leave it alone, and don't write
+                    // over it until a new tournament is started, so the next start can still resume it.
+                    _holdState = _heldUnreadable = true;
+                    return;
+                case SavedStateKind.Damaged:
+                    // Moved aside before this message opens: the message pumps messages, and images handed in
+                    // meanwhile start a new tournament that gets saved. If it couldn't be moved, it is held instead.
+                    if (string.Equals(keptAs, StatePath, StringComparison.OrdinalIgnoreCase)) _holdState = _heldUnreadable = true;
+                    MessageBox.Show(this,
+                        "Your saved tournament couldn't be read (it is damaged, or was saved by a newer version of the app), "
+                            + "so it can't be resumed.\n\nThe file was kept as:\n" + keptAs,
+                        AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                default:
+                    return;
+            }
+
+            // From here until every question is answered, tournament.txt is left alone (closing now must not
+            // delete it) and images handed in meanwhile wait in _pendingPaths. The questions pump messages, so a
+            // drop or another launch arriving over the pipe used to start a new tournament that was saved over
+            // the one being offered.
+            _holdState = _resuming = true;
             try
             {
-                if (File.Exists(StatePath))
-                    using (var r = new StreamReader(StatePath)) saved = Tournament.Load(r);
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            if (saved == null || !saved.HasMatch) { DeleteState(); return; }
-
-            var answer = MessageBox.Show(this,
-                string.Format("Resume your previous tournament?\n\nRound {0}, {1} images still in the running, {2} of {3} matches decided.",
-                    saved.Round, saved.Remaining, saved.MatchesPlayed, saved.TotalMatches),
-                AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (answer != DialogResult.Yes) { DeleteState(); return; }
-
-            // Checking thousands of files takes a while (much longer on a network drive), so do it off the UI
-            // thread. Until it's settled the saved file is left alone (closing now must not delete it), and
-            // images added meanwhile wait so they join the resumed tournament.
-            _holdState = _resuming = true;
-            List<string> alive = saved.AliveImages().ToList(), missing;
-            _view.Loading = true;
-            try { missing = await Task.Run(() => alive.Where(p => !File.Exists(p)).ToList()); }
-            finally { _resuming = false; }
-            if (IsDisposed || _closing) return;
-            _view.Loading = false;
-
-            if (missing.Count > 0)
-            {
-                // Usually a drive that isn't connected yet: don't quietly drop those images and save.
-                var keepGoing = MessageBox.Show(this,
-                    string.Format("{0} of {1} images in your saved tournament can't be found.\n\n"
-                        + "If they are on a drive that isn't connected, choose No, connect the drive and start the app again. "
-                        + "The saved tournament is kept until you start a new one.\n\nResume without them?", missing.Count, alive.Count),
-                    AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-                if (keepGoing != DialogResult.Yes)
+                var answer = MessageBox.Show(this,
+                    string.Format("Resume your previous tournament?\n\nRound {0}, {1} images still in the running, {2} of {3} matches decided.",
+                        saved.Round, saved.Remaining, saved.MatchesPlayed, saved.TotalMatches),
+                    AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (IsDisposed || _closing) return; // closed (or logged off) while asking: the file stays for next time
+                if (answer != DialogResult.Yes)
                 {
-                    // Kept for later, unless images dropped during the questions already started a new one.
-                    _holdState = _t.IsEmpty;
+                    _resuming = _holdState = false;
+                    DeleteState();
                     AddPendingPaths();
                     return;
                 }
-                saved.RemoveAll(missing);
+
+                // Checking thousands of files takes a while (much longer on a network drive), so do it off the UI
+                // thread.
+                List<string> alive = saved.AliveImages().ToList(), missing;
+                _view.Loading = true;
+                missing = await Task.Run(() => alive.Where(p => !File.Exists(p)).ToList());
+                if (IsDisposed || _closing) return;
+                _view.Loading = false;
+
+                if (missing.Count > 0)
+                {
+                    // Usually a drive that isn't connected yet: don't quietly drop those images and save.
+                    var keepGoing = MessageBox.Show(this,
+                        string.Format("{0} of {1} images in your saved tournament can't be found.\n\n"
+                            + "If they are on a drive that isn't connected, choose No, connect the drive and start the app again. "
+                            + "The saved tournament is kept until you start a new one.\n\nResume without them?", missing.Count, alive.Count),
+                        AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                    if (IsDisposed || _closing) return;
+                    if (keepGoing != DialogResult.Yes)
+                    {
+                        // Kept for later: _holdState stays set, so images handed in during the questions only start
+                        // a new tournament after AddFound has asked whether to replace the saved one.
+                        _resuming = false;
+                        AddPendingPaths();
+                        return;
+                    }
+                    saved.RemoveAll(missing);
+                }
+                _resuming = false;
+                // Adds waited, so normally nothing is in _t yet; anything that did get in joins the resumed tournament.
+                if (!_t.IsEmpty) saved.Add(_t.AliveImages().Where(p => !saved.Contains(p)).ToList());
+                _t = saved;
+                _history.Clear();
+                _holdState = false;
+                SaveStateSoon();
+                ShowCurrent();
+                AddPendingPaths(); // images handed in during the questions join the resumed tournament
             }
-            // Images dropped while the resume question was open join the resumed tournament.
-            if (!_t.IsEmpty) saved.Add(_t.AliveImages().Where(p => !saved.Contains(p)).ToList());
-            _t = saved;
-            _history.Clear();
-            _holdState = false;
-            if (missing.Count > 0) SaveStateSoon();
-            ShowCurrent();
-            AddPendingPaths();
+            finally { _resuming = false; } // never left set by an early return, or adds and New Tournament would stay blocked
         }
 
         void AddPendingPaths()
@@ -704,13 +738,17 @@ namespace RulZ.ImageTournament
             if (_t.IsEmpty)
             {
                 // A new tournament replaces a saved one that was kept for later (its images couldn't be found
-                // when resuming): ask first, so images arriving with the launch don't quietly overwrite it.
+                // when resuming) or that couldn't be read at startup: ask first, so images arriving with the
+                // launch don't quietly overwrite it.
                 if (_holdState && MessageBox.Show(this,
-                        "Start a new tournament with these images?\n\nThe saved tournament you kept for later will be replaced.",
+                        "Start a new tournament with these images?\n\n" + (_heldUnreadable
+                            ? "Your saved tournament couldn't be read when the app started. It will be replaced. "
+                              + "If another program was using it, choose No and start the app again to resume it."
+                            : "The saved tournament you kept for later will be replaced."),
                         AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
                 _history.Clear();
-                _holdState = false;
+                _holdState = _heldUnreadable = false;
             }
             _t.Add(fresh);
             SaveStateSoon();
@@ -731,22 +769,27 @@ namespace RulZ.ImageTournament
                 catch (NotSupportedException) { continue; }
                 catch (IOException) { continue; }   // e.g. a path that is too long
                 catch (System.Security.SecurityException) { continue; }
-                if (Directory.Exists(path)) CollectFolder(path, subfolders, losersSetting, result, seen, folders);
+                if (Directory.Exists(path)) CollectFolder(path, subfolders, losersSetting, result, seen, folders, 0);
                 else if (File.Exists(path) && LoadedImage.IsImageFile(path) && seen.Add(path)) result.Add(path);
             }
             result.Sort(NativeMethods.StrCmpLogicalW); // natural order: 2.jpg before 10.jpg
             return result;
         }
 
+        // Deeper than this is a loop that slipped through, not real folders: stop there rather than overflow the stack.
+        const int MaxFolderDepth = 64;
+
         static void CollectFolder(string folder, bool subfolders, string losersSetting, List<string> result, HashSet<string> seen,
-            HashSet<string> folders)
+            HashSet<string> folders, int depth)
         {
             try
             {
                 // A junction or symbolic link can lead back to a folder already scanned (even to a parent,
-                // which loops): every folder is scanned once, recognised by its volume and file ID.
+                // which loops): every folder is scanned once, recognised by its volume and file ID. Where the
+                // file system has no usable IDs, links aren't followed at all, since a loop couldn't be seen.
                 string id = NativeMethods.FileKey(folder);
                 if (id != null && !folders.Add(id)) return;
+                bool followLinks = id != null;
                 // FileInfo attributes come with the directory listing, so no extra call per file.
                 // "._name.jpg" files are macOS resource forks, not images.
                 var dir = new DirectoryInfo(folder);
@@ -754,7 +797,7 @@ namespace RulZ.ImageTournament
                     if (LoadedImage.IsImageFile(f.Name) && (f.Attributes & FileAttributes.Hidden) == 0 && !f.Name.StartsWith("._")
                         && seen.Add(f.FullName))
                         result.Add(f.FullName);
-                if (!subfolders) return;
+                if (!subfolders || depth >= MaxFolderDepth) return;
                 string losers = null;
                 try { losers = LosersFolderFor(Path.Combine(folder, "x"), losersSetting); }
                 catch (ArgumentException) { }   // an invalid Losers setting shouldn't hide the subfolders
@@ -766,8 +809,9 @@ namespace RulZ.ImageTournament
                 // that loop back on themselves. (Only Hidden: customized folders can carry the System flag.)
                 foreach (var sub in dir.EnumerateDirectories())
                     if ((sub.Attributes & FileAttributes.Hidden) == 0
+                        && (followLinks || (sub.Attributes & FileAttributes.ReparsePoint) == 0)
                         && !string.Equals(sub.FullName, losers, StringComparison.OrdinalIgnoreCase))
-                        CollectFolder(sub.FullName, subfolders, losersSetting, result, seen, folders);
+                        CollectFolder(sub.FullName, subfolders, losersSetting, result, seen, folders, depth + 1);
             }
             catch (UnauthorizedAccessException) { }
             catch (IOException) { }
@@ -798,10 +842,41 @@ namespace RulZ.ImageTournament
             finally { DecodeSlots.Release(); }
         }
 
-        // Starts decoding the next match's images in the background.
-        void Preload(string path)
+        // Starts decoding the next match's images in the background, while the decoded images already cached stay
+        // under DecodeBudget: a few very large images (an 8192 x 8192 one is ~350 MB) would otherwise fill memory.
+        // Those that don't fit are decoded when their pair comes up.
+        void Preload(IEnumerable<string> paths)
         {
-            GetImage(path);
+            foreach (var path in paths)
+            {
+                if (_cache.ContainsKey(path)) continue;
+                if (!DecodeBudget.MayPreload(CachedBytes(), Environment.Is64BitProcess)) return;
+                GetImage(path);
+            }
+        }
+
+        // The memory taken by the finished decodes in the cache (decodes still running aren't known yet).
+        long CachedBytes()
+        {
+            long total = 0;
+            foreach (var entry in _cache.Values)
+                if (entry.Task.Status == TaskStatus.RanToCompletion && entry.Task.Result != null)
+                    total += DecodeBudget.Bytes(entry.Task.Result.Mips.Select(m => m.Size));
+            return total;
+        }
+
+        // A decode that failed (for example a file still being written when it was preloaded) is dropped so it is
+        // tried again, unless the view is showing it right now.
+        void DropFailedDecode(string path)
+        {
+            CacheEntry entry;
+            if (path == null || !_cache.TryGetValue(path, out entry) || entry.Task.Status != TaskStatus.RanToCompletion) return;
+            LoadedImage image = entry.Task.Result;
+            if (image != null && image.Bitmap != null) return;
+            if (_onScreen.Contains(path, StringComparer.OrdinalIgnoreCase)) return;
+            _cache.Remove(path);
+            entry.Cancel.Dispose();
+            if (image != null) image.Dispose();
         }
 
         // Frees decoded images that are not in keep, and cancels decodes of them that haven't started.
@@ -843,6 +918,7 @@ namespace RulZ.ImageTournament
                 // loading, so the double-click guard starts now too.
                 _pairShownAt = Environment.TickCount;
                 TrimCache(_onScreen.Concat(new[] { champion }));
+                DropFailedDecode(champion);
                 var task = GetImage(champion);
                 if (!task.IsCompleted) _view.Loading = true;
                 LoadedImage image = await task;
@@ -857,14 +933,17 @@ namespace RulZ.ImageTournament
             }
 
             string left = _t.Left, right = _t.Right;
+            var upcoming = _t.Upcoming(2).ToList();
             var keep = new List<string> { left, right };
-            keep.AddRange(_t.Upcoming(2));
+            keep.AddRange(upcoming);
             // Before starting new decodes, drop (or cancel) everything not needed now or still on screen, so a
-            // quick run of undos or picks doesn't pile up decodes of pairs that were never shown.
+            // quick run of undos or picks doesn't pile up decodes of pairs that were never shown. Earlier
+            // preloads of this pair (and of the next) stay.
             TrimCache(keep.Concat(_onScreen));
+            DropFailedDecode(left);
+            DropFailedDecode(right);
             var tl = GetImage(left);
             var tr = GetImage(right);
-            foreach (var p in keep.Skip(2)) Preload(p);
             if (!tl.IsCompleted || !tr.IsCompleted) _view.Loading = true;
             await Task.WhenAll(tl, tr);
             if (token != _showToken) return;
@@ -877,6 +956,8 @@ namespace RulZ.ImageTournament
             _shownRight = right;
             _onScreen = new[] { left, right };
             TrimCache(keep); // only after the view stops showing the previous pair
+            // Preloads start only now, once the previous pair's images are freed, and only within the budget.
+            Preload(upcoming);
             _ready = true;
             UpdateStatus();
         }
@@ -1179,6 +1260,8 @@ namespace RulZ.ImageTournament
                     return true;
                 case Keys.Oemplus:
                 case Keys.Add:
+                case Keys.Shift | Keys.Oemplus: // "+" on a US keyboard is Shift and the "=" key
+                case Keys.Shift | Keys.Add:
                     _view.ZoomBy(1.25f);
                     return true;
                 case Keys.OemMinus:
