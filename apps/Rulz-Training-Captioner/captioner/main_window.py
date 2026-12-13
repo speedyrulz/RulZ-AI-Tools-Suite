@@ -13,12 +13,14 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
 from . import check, config, edits, ignore_ui, placeholders, theme, vast
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
+from .preview_window import PreviewWindow
 from .prompt_dialogs import PreviewDialog, RecaptionDialog
 from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
 from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
                     caption_path, collect_images, load_entries, read_caption, tidy, unique_new, write_caption)
 from .settings_dialog import SettingsDialog
+from .terms_panel import TermsPanel
 from .vast_dialog import VastDialog
 from .vast_engine import VastEngine
 
@@ -78,7 +80,9 @@ class MainWindow(QMainWindow):
         self.grid.set_thumb_size(self.s["thumb_size"])
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self._context_menu)
-        self.grid.error.connect(lambda m: QMessageBox.warning(self, "Save failed", m))
+        self.grid.error.connect(self._save_failed)
+        self.grid.preview_requested.connect(self._open_preview)
+        self._preview = None
         # after a fast scroll, don't decode every thumbnail scrolled past before the visible ones
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.model.drop_queued_thumbs())
         self.setCentralWidget(self.grid)
@@ -109,6 +113,7 @@ class MainWindow(QMainWindow):
         self.adder.progress.connect(lambda n: self.statusBar().showMessage(f"Adding images… {n:,} read"))
         self.adder.done.connect(self._added)
         self.model.stats_changed.connect(self._update_stats)
+        self.model.stats_changed.connect(self._terms_timer.start)  # every caption change ends in this signal
         self.model.history_changed.connect(self._update_undo)
         self.suffix.editingFinished.connect(self._apply_review_options)
         self.prefix.editingFinished.connect(self._apply_review_options)
@@ -274,7 +279,23 @@ class MainWindow(QMainWindow):
         self.log_dock.setWidget(self.log_view)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.log_dock)
         self.log_dock.hide()
+        # the tags and words in the captions: count, filter the grid, rename, delete (hidden until asked for)
+        self.terms_panel = TermsPanel(lambda: [(r, it["caption"]) for r, it in enumerate(self.model.items)],
+                                      self._apply_changes, self)
+        self.terms_panel.filter_requested.connect(self._term_filter)
+        self.terms_dock = QDockWidget("Tags and words", self)
+        self.terms_dock.setObjectName("terms_dock")
+        self.terms_dock.setWidget(self.terms_panel)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.terms_dock)
+        self.terms_dock.hide()
+        self._terms_timer = QTimer(self, singleShot=True, interval=400)  # recount after captions settle
+        self._terms_timer.timeout.connect(self.terms_panel.refresh)
         view = self.menuBar().addMenu("&View")
+        self.a_preview = QAction("Preview", self)  # no shortcut: Space belongs to the grid
+        self.a_preview.triggered.connect(lambda: self._open_preview())
+        view.addAction(self.a_preview)
+        view.addAction(self.terms_dock.toggleViewAction())
+        view.addSeparator()
         view.addAction(self.log_dock.toggleViewAction())
         view.addSeparator()
         self.a_light = QAction("Light mode", self, checkable=True)
@@ -436,6 +457,7 @@ class MainWindow(QMainWindow):
     def remove_selected(self):
         rows = self._selected_rows()
         if rows:
+            self._commit_preview()
             # don't spend GPU time on images that are off the list
             gone = {self.model.items[r]["path"] for r in rows}
             if self.job_engine.active:
@@ -445,6 +467,8 @@ class MainWindow(QMainWindow):
                 paths = [p for p in paths if p not in gone]
                 self.pending_job = (paths, *rest) if paths else None
             self.model.remove_rows(rows)
+            if self.terms_panel.active and not self.proxy.rowCount():
+                self.terms_panel.clear_filter()  # nothing is left with that tag
 
     def clear_list(self):
         if (self.model.items or self.adding) and QMessageBox.question(self, "Clear list", "Remove all images from the list?\n(Files on disk are not touched.)") == QMessageBox.Yes:
@@ -455,7 +479,39 @@ class MainWindow(QMainWindow):
             if self.vast.active:  # the rented instance finishes; its results are ignored
                 self.vast.drop(list(self.model.index_of))
             self.pending_job = None  # nor for a job waiting for the model (which goes on loading)
+            self._commit_preview()
             self.model.clear()
+            self.terms_panel.clear_filter()
+            self.proxy.set_term("")  # also when the panel never knew of a term
+            self._update_stats()
+
+    def _save_failed(self, msg):
+        self._log(msg)
+        QMessageBox.warning(self, "Save failed", msg)
+
+    def _term_filter(self, term, mode):
+        self.proxy.set_term(term, mode)
+        self._update_stats()
+
+    def _open_preview(self, idx=None):
+        """The large preview of the current (or given) image; a new one replaces the old."""
+        if idx is None or not idx.isValid():
+            idx = self.grid.currentIndex()
+            if not idx.isValid():
+                sel = self.grid.selectionModel().selectedIndexes()
+                idx = sel[0] if sel else self.proxy.index(0, 0)
+        if not idx.isValid():
+            return
+        if self._preview is not None:
+            old, self._preview = self._preview, None
+            try:
+                old.close()
+            except RuntimeError:  # already deleted
+                pass
+        w = PreviewWindow(self.model, self.proxy, idx.row(), on_error=self._save_failed, parent=self)
+        w.setAttribute(Qt.WA_DeleteOnClose)
+        self._preview = w
+        w.show()
 
     def _filter_changed(self, i):
         mode = FILTERS[i][0]
@@ -488,6 +544,7 @@ class MainWindow(QMainWindow):
         if not self.grid.selectionModel().isSelected(idx):
             self.grid.setCurrentIndex(idx)
         m = QMenu(self)
+        m.addAction("Preview", lambda: self._open_preview(idx))
         m.addAction("Caption selected", lambda: self.caption("selected"))
         m.addAction("Clear caption(s)", self._clear_selected_captions)
         if any(self.model.items[r].get("issues") for r in self._selected_rows()):
@@ -759,11 +816,22 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ captioning
     def _commit_open_editors(self):
         """Save what is typed in an open caption box and close it (Ctrl+Return works from inside one),
-        so the job sees it as the image's caption."""
+        so the job sees it as the image's caption. Text typed in the large preview counts the same."""
+        self._commit_preview()
         for ed in self.grid.viewport().findChildren(CaptionEditor):
             if not ed.isHidden():  # closed editors are hidden until they are deleted
                 self.grid.commitData(ed)
                 self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+
+    def _commit_preview(self):
+        """Save what is typed in the preview window through the model, as a commit of a grid box does."""
+        w = self._preview
+        if w is None:
+            return
+        try:
+            w.save_typed()
+        except RuntimeError:  # the window is already deleted
+            self._preview = None
 
     def _busy(self):
         return self.engine.active or self.starting or self.vast.active
@@ -920,6 +988,7 @@ class MainWindow(QMainWindow):
         row = self.model.index_of.get(path)
         if row is None or self.job_engine.is_dropped(path):  # removed during the job (maybe added again)
             return True
+        self._commit_preview()
         # an inline editor open on this card holds the old text: commit it now, so it can't
         # overwrite the model's caption later and any typing in it counts as an edit below
         ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))
@@ -1237,6 +1306,7 @@ class MainWindow(QMainWindow):
         text = tidy(text)  # as set_caption saves it, so "already written" compares like with like
         if self.vast.is_dropped(path):
             return True
+        self._commit_preview()
         row = self.model.index_of.get(path)
         if row is not None:  # an open caption box holds what is being typed: that counts as the caption now
             ed = self.grid.indexWidget(self.proxy.mapFromSource(self.model.index(row)))

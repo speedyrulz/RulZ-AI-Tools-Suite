@@ -11,7 +11,7 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, QTimer, Signal)
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-from . import check, placeholders
+from . import check, placeholders, terms
 from .config import IMAGE_EXTS
 
 PathRole = Qt.UserRole + 1
@@ -768,6 +768,7 @@ class FilterProxy(QSortFilterProxyModel):
     def __init__(self):
         super().__init__()
         self.mode, self.text = "all", ""
+        self.term, self.term_mode, self._term_match = "", terms.TAGS, None  # a tag or word the caption must have
         # images whose caption box is open: kept in the grid even when the filter would drop them now
         # (a recheck after another caption changed), because Qt throws a hidden row's editor away
         # unsaved. They go when the box closes.
@@ -791,10 +792,18 @@ class FilterProxy(QSortFilterProxyModel):
             self.text = text.lower()
         self.invalidateFilter()
 
+    def set_term(self, term, mode=terms.TAGS):
+        """Show only the images whose caption has this tag (or word); "" shows all again."""
+        self.term, self.term_mode = term, mode
+        self._term_match = terms.make_matcher(term, mode) if term.strip() else None  # built once, not per row
+        self.invalidateFilter()
+
     def filterAcceptsRow(self, row, parent):
         it = self.sourceModel().items[row]
         if self.held and it["path"] in self.held:
             return True
+        if self._term_match is not None and not self._term_match(it["caption"]):
+            return False
         has = bool(it["caption"].strip())
         if self.mode == "missing" and has:
             return False
