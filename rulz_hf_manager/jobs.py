@@ -34,6 +34,7 @@ class Job:
     started: float | None = None
     finished: float | None = None
     result: Any = None
+    limited: bool = True  # False: a follow that only watches work on an instance (ending the app does not stop that work)
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
         if progress is not None:
@@ -104,7 +105,7 @@ class JobManager:
                on_success: Callable[[Job], Any] | None = None,
                on_error: Callable[[Job], Any] | None = None, limited: bool = True) -> Job:
         """Run ``fn(job)`` in a worker thread. Callbacks run on the event loop afterwards."""
-        job = Job(id=self._next_id, title=title, icon=icon)
+        job = Job(id=self._next_id, title=title, icon=icon, limited=limited)
         self._next_id += 1
         self.jobs.insert(0, job)
         del self.jobs[200:]
