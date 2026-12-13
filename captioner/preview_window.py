@@ -156,7 +156,7 @@ class PreviewWindow(QDialog):
         model.rowsAboutToBeRemoved.connect(self._rows_going, Qt.DirectConnection)
         model.modelAboutToBeReset.connect(self._reset_coming, Qt.DirectConnection)
         for sig in (proxy.rowsInserted, proxy.rowsRemoved, proxy.modelReset, proxy.layoutChanged):
-            sig.connect(lambda *a: self._sync_timer.start())
+            sig.connect(self._schedule_sync)
 
         n = proxy.rowCount()
         if n == 0:
@@ -358,8 +358,22 @@ class PreviewWindow(QDialog):
                     "The caption you typed could not be saved. Close without saving it?") != QMessageBox.Yes:
                 return
             self.edit.document().setModified(False)
-        try:
-            self.model.dataChanged.disconnect(self._data_changed)
-        except (RuntimeError, TypeError):
-            pass
+        self._disconnect()
         super().done(result)
+
+    def _schedule_sync(self, *args):
+        self._sync_timer.start()
+
+    def _disconnect(self):
+        """Stop listening to the grid's models: the closed window is deleted, they live on."""
+        for sig, slot in ((self.model.dataChanged, self._data_changed),
+                          (self.model.rowsAboutToBeRemoved, self._rows_going),
+                          (self.model.modelAboutToBeReset, self._reset_coming),
+                          (self.proxy.rowsInserted, self._schedule_sync),
+                          (self.proxy.rowsRemoved, self._schedule_sync),
+                          (self.proxy.modelReset, self._schedule_sync),
+                          (self.proxy.layoutChanged, self._schedule_sync)):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
