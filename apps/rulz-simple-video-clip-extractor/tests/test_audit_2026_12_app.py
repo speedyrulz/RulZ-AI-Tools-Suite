@@ -251,19 +251,20 @@ def test_start_up_clean_ups_run_in_the_background(monkeypatch):
 
     def slow(*a, **k):
         release.wait(2.0)        # a stale entry on an unreachable network share
-        called.append("temp")
+        called.append("store")
 
-    monkeypatch.setattr(appmod, "clean_temp", slow)
-    for name in ("clean_store", "clean_scores", "clean_envelopes"):
+    monkeypatch.setattr(appmod, "clean_store", slow)
+    for name in ("clean_temp", "clean_scores", "clean_envelopes"):
         monkeypatch.setattr(appmod, name, lambda *a, _n=name, **k: called.append(_n))
     t0 = time.perf_counter()
     w = appmod.MainWindow()
     took = time.perf_counter() - t0
     try:
         assert took < 1.0                                    # was 2 s: it waited for the share
+        assert "clean_temp" in called     # (local temp files: done before the window opens, see app.py)
         release.set()
         w._cleanup_thread.join(5)
-        assert sorted(called) == ["clean_envelopes", "clean_scores", "clean_store", "temp"]
+        assert sorted(called) == ["clean_envelopes", "clean_scores", "clean_temp", "store"]
     finally:
         release.set()
         w.close()
@@ -273,11 +274,11 @@ def test_start_up_clean_ups_run_in_the_background(monkeypatch):
 
 def test_one_failing_clean_up_does_not_stop_the_others(monkeypatch):
     called = []
-    monkeypatch.setattr(appmod, "clean_temp", lambda *a, **k: 1 / 0)
-    for name in ("clean_store", "clean_scores", "clean_envelopes"):
+    monkeypatch.setattr(appmod, "clean_store", lambda *a, **k: 1 / 0)
+    for name in ("clean_scores", "clean_envelopes"):
         monkeypatch.setattr(appmod, name, lambda *a, _n=name, **k: called.append(_n))
     appmod.clean_stale_files()
-    assert called == ["clean_store", "clean_scores", "clean_envelopes"]
+    assert called == ["clean_scores", "clean_envelopes"]
 
 
 # ------------------------------------------------------------------ P11: one render on open

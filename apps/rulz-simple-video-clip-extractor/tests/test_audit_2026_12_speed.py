@@ -244,6 +244,68 @@ def test_a_file_that_is_not_there_or_not_a_video_is_not_trusted(tmp_path):
         probe.scan_keyframes(str(tmp_path / "gone.mp4"))
 
 
+def test_a_seek_that_fails_mid_file_does_not_give_a_cut_short_list(kf_files, monkeypatch):
+    path = kf_files["bframes.mp4"]
+    ref = probe._scan_keyframes_ffprobe(path)
+    assert len(ref[0]) > 5
+    real_open = av.open
+
+    class Flaky:
+        def __init__(self, c):
+            self._c, self.n = c, 0
+
+        def seek(self, *a, **k):
+            self.n += 1
+            if self.n == 9:     # (well before the last keyframe)
+                raise av.error.PermissionError(1, "injected")
+            return self._c.seek(*a, **k)
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self._c.close()
+
+    monkeypatch.setattr(av, "open", lambda *a, **k: Flaky(real_open(*a, **k)))
+    assert probe._keyframes_from_index(path) is None
+    assert probe.scan_keyframes(path) == ref
+
+
+def test_the_walk_can_be_cancelled_and_ffprobe_is_not_started(kf_files, monkeypatch):
+    path = kf_files["short_gop_b.mp4"]
+    ran = []
+    monkeypatch.setattr(probe, "_run", lambda *a, **k: ran.append(a) or "")
+    calls = []
+
+    def cancelled():
+        calls.append(1)
+        return len(calls) > 6
+
+    with pytest.raises(probe.KeyframeScanCancelled):
+        probe.scan_keyframes(path, None, cancelled)
+    assert len(calls) == 7 and not ran
+    with pytest.raises(probe.KeyframeScanCancelled):      # cancelled before any fallback
+        monkeypatch.setattr(probe, "_keyframes_from_index", lambda _p, _c=None: None)
+        probe.scan_keyframes(path, None, lambda: True)
+    assert not ran
+
+
+def test_a_dense_index_is_left_to_ffprobe_but_a_normal_one_is_not(kf_files, tmp_path, monkeypatch):
+    dense = str(tmp_path / "intra.mov")
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=20", "-c:v", "mjpeg", "-q:v", "8", "-pix_fmt", "yuvj420p", dense)
+    ref = probe._scan_keyframes_ffprobe(dense)
+    assert len(ref[0]) == 600
+    assert probe._keyframes_from_index(dense) == ref      # (under the real budget it is walked)
+    monkeypatch.setattr(probe, "WALK_BUDGET", 1e-6)
+    assert probe._keyframes_from_index(dense) is None
+    assert probe.scan_keyframes(dense) == ref
+    # a normal GOP file has fewer keyframes than one look, so the budget never stops it
+    assert probe._keyframes_from_index(kf_files["bframes.mp4"]) is not None
+
+
 # ------------------------------------------------------------------ P10: the ruler
 def _old_paint_ruler(self, p, a, span, left, right, top, bottom, x):
     """_paint_ruler as it was before the audit."""

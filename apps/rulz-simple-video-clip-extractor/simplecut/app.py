@@ -92,11 +92,13 @@ def replace_file(src: str, dst: str, tries: int = 5, pause: float = 0.15) -> boo
 
 
 def clean_stale_files():
-    """Start-up clean-up: colour-match temp files, and the clip lists, scene scans and sound
-    envelopes of videos gone for months. Runs in a background thread: checking whether a video
-    on an unreachable network share still exists takes about 21 s per entry. Each one on its
-    own, so one that fails does not stop the others; they only delete stale files."""
-    for clean in (clean_temp, clean_store, clean_scores, clean_envelopes):
+    """Start-up clean-up: the clip lists, scene scans and sound envelopes of videos gone for
+    months. Runs in a background thread: checking whether a video on an unreachable network
+    share still exists takes about 21 s per entry. Each one on its own, so one that fails does
+    not stop the others; they only delete stale files. (The colour-match temp files are cleaned
+    before the window opens instead: they are local, and a LUT taken into use again while a
+    background clean-up looked at its old date could be deleted under an export.)"""
+    for clean in (clean_store, clean_scores, clean_envelopes):
         try:
             clean()
         except Exception:  # noqa: BLE001
@@ -168,7 +170,7 @@ class ProbeThread(QThread):
         if self._cancelled:
             return
         try:
-            kfs, dts = scan_keyframes(self.path, self._started)
+            kfs, dts = scan_keyframes(self.path, self._started, lambda: self._cancelled)
         except Exception as e:  # noqa: BLE001
             if not self._cancelled:
                 self.keyframes_failed.emit(str(e), self.token)
@@ -484,9 +486,13 @@ class MainWindow(QMainWindow):
         self._probe_threads: list[ProbeThread] = []    # every one still running, kept referenced
         self._probe_token = 0                          # bumped per open/close; stale probe results are dropped
         self._video_token: int | None = None           # the token of the video on screen (its keyframes)
-        # Colour-match temp files left by earlier sessions, and the clip lists, scene scans and
-        # sound envelopes of videos gone for months: in the background (an entry of a video on
-        # an unreachable network share held the window up for ~21 s).
+        try:
+            clean_temp()  # colour-match LUTs / reference images left by earlier sessions (local, quick)
+        except Exception:  # noqa: BLE001 - only stale temp files
+            pass
+        # The clip lists, scene scans and sound envelopes of videos gone for months: in the
+        # background (an entry of a video on an unreachable network share held the window up
+        # for ~21 s).
         self._cleanup_thread = threading.Thread(target=clean_stale_files, name="clean-up", daemon=True)
         self._cleanup_thread.start()
         # Scene cuts of the open video: the scan's scores (stored per video) and the cuts picked
