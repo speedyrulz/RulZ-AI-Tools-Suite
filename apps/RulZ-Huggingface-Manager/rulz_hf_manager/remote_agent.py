@@ -300,7 +300,8 @@ def list_jobs() -> list:
         names = sorted(os.listdir(JOBS), reverse=True)
     except OSError:
         return []
-    return [job_status(n) for n in names if os.path.isdir(os.path.join(JOBS, n))]
+    # Not a forgotten job's folder that is still being deleted (".forgotten-..."): not a job, and not a valid id.
+    return [job_status(n) for n in names if not n.startswith('.') and os.path.isdir(os.path.join(JOBS, n))]
 
 
 def spawn(folder: str, token: str, source: str) -> int:
@@ -436,7 +437,15 @@ def cmd_forget(p: dict) -> dict:
         staging = job.get('staging')
         if staging and os.path.basename(staging).startswith('.rulz-hf-partial-'):
             shutil.rmtree(staging, ignore_errors=True)
-        shutil.rmtree(folder, ignore_errors=True)
+        # Moved out of the way in one step before the slow delete: the lock file is inside the folder, and a Retry
+        # that came while it was half deleted would make a new lock file and run beside this. Now a waiting Retry
+        # finds the folder gone, and a later one cannot open a lock file there at all.
+        gone = os.path.join(os.path.dirname(folder), f'.forgotten-{p["id"]}-{os.getpid()}')
+        try:
+            os.rename(folder, gone)
+        except OSError:
+            gone = folder
+    shutil.rmtree(gone, ignore_errors=True)
     return {'forgotten': p['id']}
 
 

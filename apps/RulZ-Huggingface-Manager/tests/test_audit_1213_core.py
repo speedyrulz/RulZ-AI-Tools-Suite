@@ -479,3 +479,27 @@ def test_b1_a_retry_after_forget_starts_nothing(tmp_path, monkeypatch):
     assert locks == [str(folder)]
     out = remote_agent.cmd_retry({'id': 'j1', 'token': '', 'source': ''})
     assert 'forgotten' in out['error'] and not spawned
+
+
+def test_b1_forget_moves_the_job_away_before_the_slow_delete(tmp_path, monkeypatch):
+    # Codex re-review: the lock file is inside the job folder. While the delete runs, the folder must already be gone
+    # from its name, so a Retry at that moment cannot make a fresh lock file there and start a runner.
+    monkeypatch.setattr(remote_agent, 'JOBS', str(tmp_path))
+    folder = tmp_path / 'j1'
+    folder.mkdir()
+    (folder / 'job.json').write_text(json.dumps({'id': 'j1', 'dest': str(tmp_path), 'items': []}))
+    (folder / 'status.json').write_text(json.dumps({'id': 'j1', 'state': 'error', 'finished': 1}))
+    seen: list = []
+    real_rmtree = remote_agent.shutil.rmtree
+
+    def rmtree(path, *a, **kw):
+        seen.append((str(path), folder.exists(), sorted(n for n in os.listdir(tmp_path))))
+        # A list of transfers asked for while the delete runs shows no half-deleted job.
+        seen.append(remote_agent.list_jobs())
+        return real_rmtree(path, *a, **kw)
+    monkeypatch.setattr(remote_agent.shutil, 'rmtree', rmtree)
+    assert remote_agent.cmd_forget({'id': 'j1'}) == {'forgotten': 'j1'}
+    (path, still_there, names), listed = seen
+    assert not still_there and path != str(folder) and os.path.basename(path).startswith('.forgotten-j1-')
+    assert listed == []
+    assert os.listdir(tmp_path) == []
