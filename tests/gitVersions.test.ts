@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest'
+import { gitRollback, gitUpdate, type GitTools } from '../src/main/gitVersions'
+
+const URL = 'https://github.com/o/r.git'
+
+/**
+ * Records every command. `codes` gives the exit code of a command by its text (default 0); `answers` what `git -C
+ * <folder> <args>` prints, by the arguments' text (null for a failure).
+ */
+function tools(codes: Record<string, number> = {}, answers: Record<string, string | null> = {}): { t: GitTools; ran: string[]; asked: string[]; logs: string[] } {
+  const ran: string[] = []
+  const asked: string[] = []
+  const logs: string[] = []
+  const t: GitTools = {
+    run: async (step) => {
+      const text = step.join(' ')
+      ran.push(text)
+      return codes[text] ?? 0
+    },
+    capture: async (args) => {
+      const text = args.join(' ')
+      asked.push(text)
+      return text in answers ? answers[text] : ''
+    },
+    log: (line) => logs.push(line)
+  }
+  return { t, ran, asked, logs }
+}
+
+const FETCH = ['git remote set-url origin ' + URL, 'git remote set-branches origin app/x', 'git fetch --progress origin']
+const MERGE = 'git merge --ff-only origin/app/x'
+const ANCESTOR = 'git merge-base --is-ancestor HEAD origin/app/x'
+const UPSTREAM = 'git branch --set-upstream-to=origin/app/x'
+const SHALLOW = 'rev-parse --is-shallow-repository'
+const STATUS = 'status --porcelain --untracked-files=no'
+
+describe('gitUpdate', () => {
+  it('fast-forwards a full clone, as it always has', async () => {
+    const { t, ran } = tools({}, { [SHALLOW]: 'false' })
+    await gitUpdate(t, 'C:\\app', URL, 'app/x')
+    expect(ran).toEqual([...FETCH, MERGE, UPSTREAM])
+  })
+
+  it('fails a full clone that cannot fast-forward, and never resets it (its commits may be the owner\'s)', async () => {
+    const { t, ran } = tools({ [MERGE]: 128 }, { [SHALLOW]: 'false' })
+    await expect(gitUpdate(t, 'C:\\app', URL, 'app/x')).rejects.toThrow('git merge failed (local changes in the folder?)')
+    expect(ran.some((c) => c.includes('reset'))).toBe(false)
+  })
+
+  it('fast-forwards a shallow clone that is behind the branch', async () => {
+    const { t, ran } = tools({}, { [SHALLOW]: 'true' })
+    await gitUpdate(t, 'C:\\app', URL, 'app/x')
+    expect(ran).toEqual([...FETCH, ANCESTOR, MERGE, UPSTREAM])
+  })
+
+  it('moves a shallow clone that is not behind the branch (a rolled-back folder) with fetch --depth 1 and reset --keep', async () => {
+    const { t, ran, asked } = tools({ [ANCESTOR]: 1 }, { [SHALLOW]: 'true' })
+    await gitUpdate(t, 'C:\\app', URL, 'app/x')
+    expect(ran).toEqual([...FETCH, ANCESTOR, 'git fetch --progress --depth 1 origin app/x', 'git reset --keep origin/app/x', UPSTREAM])
+    expect(asked).toContain(STATUS)
+  })
+
+  it('does the same when the fast-forward of a shallow clone is refused', async () => {
+    const { t, ran } = tools({ [MERGE]: 128 }, { [SHALLOW]: 'true' })
+    await gitUpdate(t, 'C:\\app', URL, 'app/x')
+    expect(ran).toEqual([...FETCH, ANCESTOR, MERGE, 'git fetch --progress --depth 1 origin app/x', 'git reset --keep origin/app/x', UPSTREAM])
+  })
+
+  it('refuses to move a shallow clone with local changes to tracked files', async () => {
+    const { t, ran } = tools({ [ANCESTOR]: 1 }, { [SHALLOW]: 'true', [STATUS]: ' M run_webui.bat' })
+    await expect(gitUpdate(t, 'C:\\app', URL, 'app/x')).rejects.toThrow('Local changes in C:\\app')
+    expect(ran.some((c) => c.includes('reset') || c.includes('--depth'))).toBe(false)
+  })
+
+  it('stops at a failed fetch', async () => {
+    const { t, ran } = tools({ [FETCH[2]]: 1 }, { [SHALLOW]: 'true' })
+    await expect(gitUpdate(t, 'C:\\app', URL, 'app/x')).rejects.toThrow('git fetch failed')
+    expect(ran).toEqual(FETCH)
+  })
+
+  it('treats git that cannot say whether the clone is shallow like a full clone', async () => {
+    const { t, ran } = tools({}, { [SHALLOW]: null })
+    await gitUpdate(t, 'C:\\app', URL, 'app/x')
+    expect(ran).toEqual([...FETCH, MERGE, UPSTREAM])
+  })
+})
+
+describe('gitRollback', () => {
+  it('fetches the source tag at depth 1 and resets to it with --keep', async () => {
+    const { t, ran, asked } = tools()
+    await gitRollback(t, 'C:\\app', URL, 'app-src-v1.2.0')
+    expect(asked).toEqual([STATUS])
+    expect(ran).toEqual([
+      'git remote set-url origin ' + URL,
+      'git fetch --progress --depth 1 origin tag app-src-v1.2.0',
+      'git reset --keep app-src-v1.2.0'
+    ])
+  })
+
+  it('refuses before any change when tracked files have local changes', async () => {
+    const { t, ran } = tools({}, { [STATUS]: ' M install.bat\nM  README.md' })
+    await expect(gitRollback(t, 'C:\\app', URL, 'app-src-v1.2.0')).rejects.toThrow(/^Local changes in C:\\app;/)
+    expect(ran).toEqual([])
+  })
+
+  it("refuses when git can't say whether there are local changes", async () => {
+    const { t, ran } = tools({}, { [STATUS]: null })
+    await expect(gitRollback(t, 'C:\\app', URL, 'app-src-v1.2.0')).rejects.toThrow(/Couldn't check C:\\app/)
+    expect(ran).toEqual([])
+  })
+
+  it('stops when the tag cannot be fetched (not reset to anything)', async () => {
+    const { t, ran } = tools({ 'git fetch --progress --depth 1 origin tag app-src-v1.2.0': 128 })
+    await expect(gitRollback(t, 'C:\\app', URL, 'app-src-v1.2.0')).rejects.toThrow('git fetch failed')
+    expect(ran.some((c) => c.includes('reset'))).toBe(false)
+  })
+})

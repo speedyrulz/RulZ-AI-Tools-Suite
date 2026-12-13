@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Sparkles, Wrench } from 'lucide-react'
+import { AlertTriangle, ArrowUpCircle, CheckCircle2, FolderSearch, Pin, Sparkles, Wrench } from 'lucide-react'
 import type { KeyboardEvent } from 'react'
 import type { AppView } from '@shared/types'
 import { cn, formatVersion } from '../lib/format'
@@ -38,6 +38,12 @@ export function StatusBadge({ view, showNew = true }: { view: AppView; showNew?:
     return (
       <Badge tone="accent">
         <ArrowUpCircle className="size-3" /> Update {view.latest ? formatVersion(view.latest.version) : ''}
+      </Badge>
+    )
+  if (view.held)
+    return (
+      <Badge>
+        <Pin className="size-3" /> Held
       </Badge>
     )
   if (!i.managed)

@@ -12,7 +12,8 @@ import type {
   RequirementStatus,
   Settings,
   ShortcutOptions,
-  ThemeName
+  ThemeName,
+  VersionOffer
 } from './types'
 
 export interface AppInfo {
@@ -82,6 +83,12 @@ export interface IpcInvoke {
   'apps:install': (appId: string, opts: InstallOptions) => void
   'apps:update': (appId: string) => void
   'apps:repair': (appId: string) => void
+  /** The app's "Other versions": up to 10 releases, newest first. Asks GitHub when called (the page's list is opened). Throws a plain error text. */
+  'apps:versions': (appId: string) => VersionOffer[]
+  /** Installs one release (a tag from 'apps:versions') through the update job; any but the newest turns Hold on. */
+  'apps:installVersion': (appId: string, tag: string) => void
+  /** Holds the app at its version (no updates offered), or releases the hold. */
+  'apps:setHold': (appId: string, held: boolean) => void
   'apps:cancel': (appId: string) => void
   'apps:launch': (appId: string) => void
   /** Removes the app; files go to the Recycle Bin. For installs the launcher didn't make, only forgets them. */

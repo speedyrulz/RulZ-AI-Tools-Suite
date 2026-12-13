@@ -441,6 +441,76 @@ async function releaseByTags(repo: string, prefix: string, accept: (r: Release) 
   return null
 }
 
+/** One full release by its tag; null when the tag has no published (non-draft, non-pre-release) release. */
+export async function releaseByTag(repo: string, tag: string): Promise<Release | null> {
+  const raw = await api(`/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, (r: RawRelease) => slimReleases([r])[0]).catch(
+    (e: unknown) => {
+      if (e instanceof GitHubError && e.status === 404) return null
+      throw e
+    }
+  )
+  return raw && !raw.draft && !raw.prerelease ? toRelease(raw) : null
+}
+
+/**
+ * The app's full releases for the "Other versions" list, from the release pages the version checks already read (they
+ * are shared for a minute and come back as short answers while nothing changed). At least `want` of them when the
+ * app has that many, one page more than needed because a day's releases can straddle a page boundary; the caller
+ * orders them. An app whose releases are buried under other apps' (more than RELEASE_PAGES pages) is found through
+ * its tags instead, a request each for the newest few.
+ */
+export async function appReleases(
+  repo: string,
+  prefix: string,
+  accept: (r: Release) => boolean = () => true,
+  want = 40
+): Promise<Release[]> {
+  const found = new Map<string, Release>()
+  let extra = false
+  for (let page = 1; page <= RELEASE_PAGES; page++) {
+    const list = await releasePage(repo, page)
+    for (const r of list) {
+      if (r.draft || r.prerelease || !hasPrefix(r.tag_name, prefix) || found.has(r.tag_name)) continue
+      const release = toRelease(r)
+      if (accept(release)) found.set(r.tag_name, release)
+    }
+    // A short page is the last one: every release has been seen.
+    if (list.length < RELEASE_PAGE || extra) return [...found.values()]
+    if (found.size >= want) extra = true
+  }
+  if (found.size >= want) return [...found.values()]
+  const tags = await api(`/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}`, (refs: { ref: string }[]) =>
+    refs.map((r) => r.ref.replace(/^refs\/tags\//, ''))
+  )
+  const newest = tags
+    .filter((t) => hasPrefix(t, prefix) && !found.has(t))
+    .sort((a, b) => compareVersions(b.slice(prefix.length), a.slice(prefix.length)))
+  for (const tag of newest.slice(0, TAG_TRIES)) {
+    const release = await releaseByTag(repo, tag)
+    if (release && accept(release)) found.set(tag, release)
+  }
+  return [...found.values()]
+}
+
+/**
+ * The tags of a repository that start with `prefix`, with the commit each names: how the source tags of the source
+ * apps are looked up (one or two requests, kept like the other answers). The commit is the tag's own object, which for
+ * the lightweight tags the workflow makes is the commit; an annotated tag would give the tag object's id instead.
+ */
+export async function matchingTags(repo: string, prefix: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const per = 100
+  for (let page = 1; page <= RELEASE_PAGES; page++) {
+    const refs = await api(
+      `/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}?per_page=${per}&page=${page}`,
+      (list: { ref: string; object: { sha: string } }[]) => list.map((r): [string, string] => [r.ref.replace(/^refs\/tags\//, ''), r.object.sha])
+    )
+    for (const [name, sha] of refs) out.set(name, sha)
+    if (refs.length < per) break
+  }
+  return out
+}
+
 /** "image-organizer-v1.2.0" → "v1.2.0", the form installed versions are kept in. */
 export function releaseVersion(tag: string, prefix: string): string {
   return tag.startsWith(prefix) ? `v${tag.slice(prefix.length)}` : tag
