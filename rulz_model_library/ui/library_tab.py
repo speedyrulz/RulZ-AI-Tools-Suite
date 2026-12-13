@@ -30,6 +30,10 @@ from .common import (
 
 log = logging.getLogger(__name__)
 
+CHECK_MAX_BYTES = 32 * 1024 * 1024  # "Check a workflow": the largest file that is taken
+USED_BY_SHOWN = 20  # the detail panel names at most this many workflows
+CHECK_STATUS = {'have': ('Have', 'rz-ok'), 'possible': ('Possible match', 'rz-warn'), 'missing': ('Missing', 'rz-err')}
+
 TABLE_COLUMNS: list[dict[str, Any]] = [
     {'name': 'fav', 'label': 'Fav', 'field': 'fav_sort', 'align': 'center', 'sortable': True},
     {'name': 'name', 'label': 'Name', 'field': 'name', 'align': 'left', 'sortable': True},
@@ -84,6 +88,7 @@ class LibraryTab:
         self.flag: str = ''
         self.linked_only: bool = False
         self.favourites_only: bool = False
+        self.never_used: bool = False  # files no workflow in the workflow folders names (0.7.0)
         self.tag: str = ''
         self.selected_key: str | None = None
 
@@ -101,6 +106,9 @@ class LibraryTab:
         self._big_dialog: Any = None
         self._big_parent: Any = None
         self._big_box: Any = None
+        self._check_dialog: Any = None  # "Check a workflow"
+        self._check_box: Any = None
+        self._check_busy = False
         self._flags_box: Any = None  # flag chips, "From a RulZ run", "Clear filters"
         self._totals_label: Any = None
         self._export_btn: Any = None
@@ -133,6 +141,11 @@ class LibraryTab:
                     self._flags_box = ui.row().classes('items-center flex-wrap gap-2')
             with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
                 self._totals_label = ui.label('').classes('text-xs rulz-muted')
+                if callable(getattr(self.library, 'check_workflow', None)):
+                    ui.button('Check a workflow', icon='fact_check', on_click=self._open_check, color=None) \
+                        .props('outline dense no-caps size=sm').classes('ml-auto') \
+                        .tooltip('Pick a ComfyUI workflow (.json) or picture (.png) and see which of its models '
+                                 'you have. The file is only read, never saved.')
                 self._export_btn = ui.button('Export CSV', icon='download', on_click=self._export_csv, color=None) \
                     .props('outline dense no-caps size=sm')
                 self._export_btn.tooltip('Download the list as it is filtered now, as a spreadsheet file (CSV)')
@@ -201,7 +214,7 @@ class LibraryTab:
 
     def _has_filters(self) -> bool:
         return bool(self.search or self.root_id or self.kind or self.base_model or self.flag or self.linked_only
-                    or self.favourites_only or self.tag)
+                    or self.favourites_only or self.tag or self.never_used)
 
     def _clear_filters(self) -> None:
         self.search = ''
@@ -211,6 +224,7 @@ class LibraryTab:
         self.flag = ''
         self.linked_only = False
         self.favourites_only = False
+        self.never_used = False
         self.tag = ''
         if self.clear_search_box is not None:
             self.clear_search_box()  # the top bar box shows what is searched: it goes empty too
@@ -229,6 +243,10 @@ class LibraryTab:
         self.favourites_only = not self.favourites_only
         self.refresh()
 
+    def _toggle_never_used(self) -> None:
+        self.never_used = not self.never_used
+        self.refresh()
+
     def _filter_args(self) -> dict[str, Any]:
         """The notes filters, only when set (a Library without notes is never asked for them)."""
         extra: dict[str, Any] = {}
@@ -236,6 +254,8 @@ class LibraryTab:
             extra['favourites_only'] = True
         if self.tag:
             extra['tag'] = self.tag
+        if self.never_used:
+            extra['never_used'] = True
         return extra
 
     def _set_tag(self, value: str | None) -> None:
@@ -353,8 +373,10 @@ class LibraryTab:
                     self._tag_select.set_value(want)
 
         fav_count = facets.get('favourites')
+        wf_facet = facets.get('workflows')  # present only when a workflow folder is on and has been read
+        never_count = int(wf_facet.get('never_used') or 0) if isinstance(wf_facet, dict) else None
         flags_sig = (tuple(sorted(flag_counts.items())), self.flag, self.linked_only, self._has_filters(),
-                     self.favourites_only, fav_count)
+                     self.favourites_only, fav_count, never_count, self.never_used)
         if force or flags_sig != self._flags_sig:
             self._flags_sig = flags_sig
             self._flags_box.clear()
@@ -389,6 +411,19 @@ class LibraryTab:
                     ).props('flat dense no-caps').classes('rz-chip')
                     if self.favourites_only:
                         fav_btn.classes('rz-on')
+
+                if never_count is not None or self.never_used:
+                    never_btn = ui.button(
+                        f'Never used ({int(never_count or 0)})',
+                        icon='block',
+                        on_click=self._toggle_never_used,
+                        color=None,
+                    ).props('flat dense no-caps').classes('rz-chip')
+                    never_btn.tooltip('Files no workflow in your workflow folders names. It only knows the workflow '
+                                      'folders listed in Settings, not models named only in prompt text or loaded '
+                                      'by custom nodes that use other file names.')
+                    if self.never_used:
+                        never_btn.classes('rz-on')
 
                 if self._has_filters():
                     ui.button('Clear filters', icon='close', on_click=self._clear_filters, color=None) \
@@ -646,6 +681,8 @@ class LibraryTab:
                 ui.label(rec['sha256']).classes('text-xs rulz-mono break-all')
                 self._recheck_lines(rec)
 
+            self._used_by_lines(rec)
+
             ui.separator()
 
             # Civitai
@@ -767,6 +804,119 @@ class LibraryTab:
                 .classes('text-xs rz-warn')
         else:
             ui.label(f'Last re-checked: {when}').classes('text-xs rulz-muted')
+
+    @staticmethod
+    def _used_by_lines(rec: dict[str, Any]) -> None:
+        """Which workflows in the workflow folders name this file. Nothing when no workflow folder is read."""
+        used = rec.get('used_by')
+        if used is None:
+            return
+        ui.label('Used by').classes('text-xs font-semibold rulz-muted uppercase mt-1')
+        if not used:
+            ui.label('Not used by any workflow in your workflow folders').classes('text-xs rulz-muted')
+            return
+        n = len(used)
+        ui.label(f'Used by {n} workflow{"" if n == 1 else "s"}').classes('text-sm font-medium')
+        with ui.column().classes('w-full gap-0'):
+            for w in used[:USED_BY_SHOWN]:
+                with ui.row().classes('items-center gap-1 no-wrap'):
+                    ui.label(str(w.get('workflow') or '')).classes('text-xs break-all')
+                    if w.get('match') != 'yes':
+                        ui.label('possible').classes('rz-badge rz-warn')
+            if n > USED_BY_SHOWN:
+                ui.label(f'... and {n - USED_BY_SHOWN} more').classes('text-xs rulz-muted')
+
+    # ---- Check a workflow (0.7.0)
+
+    def _open_check(self) -> None:
+        """The dialog: a file picker, then the answer. The file is read in memory, never saved."""
+        if self._check_dialog is None:
+            parent = self._big_parent if self._big_parent is not None else ui.context.slot.parent
+            with parent:
+                with ui.dialog() as self._check_dialog, ui.card().classes('rulz-card p-4 gap-3 w-[760px] max-w-[94vw]'):
+                    ui.label('Check a workflow').classes('rz-title')
+                    ui.label('Pick a ComfyUI workflow (.json) or a picture made by ComfyUI (.png), up to 32 MB. It is '
+                             'read here and not saved, and nothing is sent anywhere.').classes('text-xs rulz-muted')
+                    ui.upload(on_upload=self._on_check_upload, auto_upload=True, max_file_size=CHECK_MAX_BYTES,
+                              label='Choose a .json or .png file',
+                              on_rejected=lambda _=None: self._show_check_message(
+                                  'That file was not taken: it is over 32 MB or not a .json or .png file.', True)) \
+                        .props('flat bordered accept=".json,.png"').classes('w-full')
+                    self._check_box = ui.column().classes('w-full gap-2')
+                    with ui.row().classes('w-full justify-end'):
+                        ui.button('Close', color=None, on_click=self._check_dialog.close).props('flat dense no-caps')
+        self._check_box.clear()
+        self._check_dialog.open()
+
+    def _show_check_message(self, text: str, error: bool = False) -> None:
+        if self._check_box is None:
+            return
+        self._check_box.clear()
+        with self._check_box:
+            ui.label(text).classes('text-sm ' + ('rz-err' if error else 'rulz-muted'))
+
+    async def _on_check_upload(self, e: Any) -> None:
+        file = e.file
+        name = str(getattr(file, 'name', '') or '')
+        if self._check_busy:
+            return
+        try:
+            if file.size() > CHECK_MAX_BYTES:
+                self._show_check_message('That file is over 32 MB, so it was not read.', True)
+                return
+            self._check_busy = True
+            self._show_check_message(f'Reading {name}...')
+            data = await file.read()
+            result = await run.io_bound(self.library.check_workflow, data, name)
+        except Exception as exc:
+            log.exception('checking the workflow failed')
+            self._show_check_message(f'Could not check that file: {exc}', True)
+            return
+        finally:
+            self._check_busy = False
+        self._render_check(name, result or {})
+
+    def _render_check(self, name: str, result: dict[str, Any]) -> None:
+        if self._check_box is None:
+            return
+        self._check_box.clear()
+        items = result.get('items') or []
+        with self._check_box:
+            ui.label(name or 'Workflow').classes('text-sm font-semibold break-all')
+            if result.get('error'):
+                with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+                    ui.icon('warning')
+                    ui.label(str(result['error'])).classes('text-sm')
+            if not items:
+                if not result.get('error'):
+                    ui.label('This workflow names no model files.').classes('text-sm rulz-muted')
+                return
+            have, missing = int(result.get('have') or 0), int(result.get('missing') or 0)
+            ui.label(f'{len(items)} model name{"" if len(items) == 1 else "s"}: {have} found, {missing} missing') \
+                .classes('text-xs rulz-muted')
+            with ui.scroll_area().classes('w-full max-h-[55vh]'):
+                with ui.column().classes('w-full gap-2'):
+                    for item in items:
+                        self._check_item(item)
+
+    @staticmethod
+    def _check_item(item: dict[str, Any]) -> None:
+        word, tone = CHECK_STATUS.get(item.get('status'), CHECK_STATUS['missing'])
+        with ui.column().classes('w-full gap-1 rz-box p-2'):
+            with ui.row().classes('w-full items-center justify-between gap-2 no-wrap'):
+                ui.label(str(item.get('name') or '')).classes('text-xs rulz-mono break-all min-w-0')
+                ui.label(word).classes(f'rz-badge {tone}')
+            if item.get('node'):
+                ui.label(f"Node: {item['node']}").classes('text-xs rulz-faint')
+            for h in item.get('have') or []:
+                maybe = ' (possible match)' if h.get('match') != 'yes' else ''
+                where = 'WSL' if h.get('side') == 'wsl' else 'Windows'
+                ui.label(f"{where}: {h.get('path', '')}{maybe}").classes('text-xs rulz-mono break-all')
+            if item.get('not_same_place'):
+                ui.label('Not in the same place as ComfyUI').classes('text-xs rz-warn')
+            for link in item.get('links') or []:
+                ui.link(str(link.get('label') or ''), str(link.get('url') or ''), new_tab=True) \
+                    .classes('text-xs rz-link')
 
     # ---- pickle check (F8)
 

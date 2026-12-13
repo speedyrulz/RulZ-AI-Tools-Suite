@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
+import posixpath
 from pathlib import Path
 
 from . import wsl
-from .config import Root, Settings
+from .config import Root, Settings, WorkflowFolder
 
 log = logging.getLogger(__name__)
 
@@ -151,3 +153,55 @@ def detect_roots(settings: Settings, wsl: bool = True, cancel=None) -> list[Root
         except Exception:
             log.exception('a folder source failed')
     return roots
+
+
+# ------------------------------------------------------------------ workflow folders (0.7.0)
+
+WORKFLOW_SUBFOLDERS = (('workflows', 'workflows'), ('subgraphs', 'subgraphs'))
+
+
+def _comfy_base(root: Root) -> str:
+    """The ComfyUI folder above a detected models folder ('' when the folder is not called models)."""
+    if root.side == 'wsl':
+        path = root.path.rstrip('/')
+        return posixpath.dirname(path) if posixpath.basename(path).lower() == 'models' else ''
+    path = root.path.rstrip('\\/')
+    return ntpath.dirname(path) if ntpath.basename(path).lower() == 'models' else ''
+
+
+def detect_workflow_folders(roots, distro: str = '') -> list[WorkflowFolder]:
+    """For each ComfyUI folder in `roots` (kind comfyui): the user/<name>/workflows and user/<name>/subgraphs folders
+    that exist. Nothing else is looked at (no drive search). A WSL folder is looked at through its \\\\wsl.localhost
+    path, so `distro` is needed for those. Ids are placeholders: the Library gives the real ones when it adds them."""
+    found: list[WorkflowFolder] = []
+    for root in roots:
+        if root.kind != 'comfyui':
+            continue
+        base = _comfy_base(root)
+        if not base:
+            continue
+        if root.side == 'wsl':
+            if not distro:
+                continue
+            user_dir = wsl.unc_path(distro, base.rstrip('/') + '/user')
+        else:
+            if _forbidden(base):
+                continue
+            user_dir = os.path.join(base, 'user')
+        try:
+            names = sorted(n for n in os.listdir(user_dir) if os.path.isdir(os.path.join(user_dir, n)))
+        except OSError:
+            continue
+        where = 'WSL' if root.side == 'wsl' else 'Windows'
+        for name in names:
+            for sub, word in WORKFLOW_SUBFOLDERS:
+                local = os.path.join(user_dir, name, sub)
+                if not os.path.isdir(local):
+                    continue
+                path = base.rstrip('/') + '/user/%s/%s' % (name, sub) if root.side == 'wsl' \
+                    else os.path.join(base, 'user', name, sub)
+                label = 'ComfyUI %s (%s)' % (word, where) if name == 'default' \
+                    else 'ComfyUI %s, %s (%s)' % (word, name, where)
+                found.append(WorkflowFolder(id='wf-found-%d' % (len(found) + 1), label=label, side=root.side,
+                                            path=path))
+    return found

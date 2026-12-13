@@ -1630,3 +1630,101 @@ CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, s
 - **Meta keys:** `verify_last_start` (as above) and `verify_last` (JSON: `started`, `files`, `bytes`, `changed`,
   `errors` of the last finished run).
 - A run that only re-checked does not run the after-hashing hook (relink, Civitai, pickle check).
+
+# 0.7.0: "Used by" workflows and Check a workflow (read-only)
+
+The app reads ComfyUI workflow files to show which workflows use each model, and checks a workflow you give it for
+models you have or are missing. **Read-only:** no workflow file and no model file is ever changed; the app makes no
+network request for this feature (links are only shown).
+
+## Workflow folders (`config.py`, `sources.py`, settings UI)
+
+- `Settings.workflow_folders: list[WorkflowFolder]`, a list of its own (not `roots`: the model scan never walks these).
+  `WorkflowFolder(id: str, label: str, side: Side, path: str, enabled: bool = True, detected: bool = True)`, ids
+  `wf-<n>` stable like root ids. Read like `roots`: a damaged entry is skipped and reported the same way; an unknown
+  key is kept out.
+- Detected on the first start that has none (and by a **Find workflow folders** button): for each ComfyUI install
+  the app already detects (WSL `find-comfyui`, and any ComfyUI root on Windows), its `user/<name>/workflows` folders
+  and `user/<name>/subgraphs` folders that exist. Nothing else is detected (no drive search).
+- Settings, new section **Workflow folders**: the list (label, side, path, on/off switch, **Rescan**, **Remove**),
+  **Add a folder** (side + path, like adding a model folder), **Find workflow folders**. Removing only forgets the
+  folder.
+
+## Reading workflows (`workflows.py`, stdlib only, Python 3.8 compatible: imported by `wsl_agent.py`)
+
+`parse(data: bytes, name: str) -> {'kind': 'ui' | 'api' | 'png' | 'unknown', 'refs': [ref], 'error': str}`, never
+raises. A ref is `{'name': str, 'node': str, 'directory': str, 'url': str}`.
+
+- **UI format** (`nodes`, `links`, ...): every node in `nodes` and in `definitions.subgraphs[*].nodes`. From each node:
+  - every string in `widgets_values` (a list, or the values of a dict) that ends with a model extension (`.safetensors`,
+    `.sft`, `.gguf`, `.ckpt`, `.pt`, `.pth`, `.bin`, `.onnx`, case-insensitive): `name` = that string, `node` = the
+    node's `type`, `directory` = '' unless known from the node type (table below);
+  - every entry of `properties.models` (a list of dicts with `name`, `directory`, `url`): taken as a ref too, with its
+    `directory` and `url`.
+  Muted and bypassed nodes count like the others.
+- **API format** (a dict of `{id: {'class_type', 'inputs'}}`): every string input value with a model extension.
+- **PNG** (ComfyUI output pictures): the `tEXt`, `iTXt` and `zTXt` chunks named `workflow` (UI format) or `prompt`
+  (API format), read with `zlib`/`struct` only, stopping at `IEND`; `workflow` wins when both are there.
+- Limits: files over 32 MB are not read (`error`); JSON nested deeper than Python's limit gives `error`, not a crash;
+  at most 2,000 refs per file. Duplicate refs in one file (same name and directory) are listed once.
+- Node type to directory (used only as a hint): `CheckpointLoaderSimple`/`CheckpointLoader`/`ImageOnlyCheckpointLoader`
+  -> `checkpoints`; `LoraLoader`/`LoraLoaderModelOnly` -> `loras`; `VAELoader` -> `vae`; `CLIPLoader`/
+  `DualCLIPLoader`/`TripleCLIPLoader` -> `text_encoders`; `UNETLoader` -> `diffusion_models`; `ControlNetLoader` ->
+  `controlnet`; `UpscaleModelLoader` -> `upscale_models`; `CLIPVisionLoader` -> `clip_vision`; `StyleModelLoader` ->
+  `style_models`. Anything else: ''.
+
+## Workflow index (`index.py`, `wsl_agent.py`, `service.py`)
+
+- New table, added like `pickle_scans` (only with repair):
+  `CREATE TABLE IF NOT EXISTS workflows (side TEXT, path TEXT, folder_id TEXT, name TEXT, size INTEGER, mtime REAL,
+  kind TEXT, refs TEXT, error TEXT, seen INTEGER, PRIMARY KEY (side, path));` (`refs` is JSON).
+- **Scanning** a workflow folder lists its `*.json` files (recursive, links not followed, at most 10,000 files per
+  folder) and parses only the files whose size or mtime changed (`same_stat`); files gone are removed from the table.
+  Windows folders are read directly; WSL folders by a new agent command `workflows <folder>...` that walks, stats and
+  parses inside WSL and prints one line per file (`{"type": "workflow", "path", "size", "mtime", "kind", "refs",
+  "error"}`; files known unchanged are passed on stdin as `{"path", "size", "mtime"}` lines and answered with
+  `{"type": "same", "path"}`, so they are not parsed again).
+- Workflow folders are scanned at each scan (start-up, **Rescan all**, the automatic rescan) after the model folders,
+  and by their own **Rescan**. A folder that is off or removed has its rows dropped. A scan of workflow folders never
+  blocks file actions longer than a model scan does (same scan slot).
+
+## Matching refs to model files (`workflows.py` pure functions, `service.py`)
+
+A ref's `name` is cleaned: `\` -> `/`, leading `./` and `/` removed, compared case-sensitively on WSL files and
+case-insensitively on Windows files. For each model record:
+
+1. **Match:** the record's path ends with `/<model-type folder>/<name>` where `<model-type folder>` is one of
+   `workflows.MODEL_DIRS`: the keys of `headers.FOLDER_KINDS` plus ComfyUI's other model folders (`style_models`,
+   `gligen`, `hypernetworks`, `photomaker`, `ipadapter`, `instantid`, `pulid`, `insightface`, `sams`, `ultralytics`,
+   `model_patches`, `audio_encoders`, `latent_upscale_models`, `vae_approx`, `diffusers`, `configs`). So
+   `flux/x.safetensors` under `loras` matches `.../loras/flux/x.safetensors`. When the ref has a `directory`, the
+   model-type folder must be that directory, or one that `FOLDER_KINDS` maps to the same kind (`clip` and
+   `text_encoders`, `unet` and `diffusion_models`, `lora` and `loras`).
+2. **Possible match:** no record matched by rule 1 for this ref, and the bare file name equals the record's name.
+   Marked as possible.
+
+A record's `used_by` is `[{'workflow': <file name without .json>, 'side', 'path', 'folder_id', 'match': 'yes' |
+'possible'}]`, sorted by workflow name, from the workflow folders that are on. It is worked out in `_assemble` from
+the table (cached on the index revision like the rest), not by reading files.
+
+## What the user sees
+
+- **Library detail panel:** "Used by N workflows" with the names (and "possible" for possible matches), or "Not used by
+  any workflow in your workflow folders", or nothing when no workflow folder is on.
+- **Library filter:** a chip **Never used** (files with no match and no possible match), shown only when at least one
+  workflow folder is on and has been scanned. Its tooltip says it only knows the workflow folders listed in
+  Settings, and not models named only in prompt text or loaded by custom nodes that use other file names.
+- **CSV export:** a new column `used_by` (the number of workflows).
+- **Rename, Move and Delete plans:** when the file has matches or possible matches, the warning names up to 10
+  workflows ("These workflows use this file and will not find it after the rename: A, B, C (and 3 more).");
+  otherwise the general line stays as before.
+- **Check a workflow** (a button on the Library tab): pick a `.json` or `.png` file (at most 32 MB, read in memory,
+  never saved, parsed off the UI loop). A dialog lists each ref: name, node, and either
+  - **Have:** each matching file with its side and path, and "possible" where it applies. When ComfyUI is detected
+    only in WSL and the model is only on Windows (or the other way round), the line says "Not in the same place as
+    ComfyUI".
+  - **Missing:** a link to the ref's `url` when it is `https` on `huggingface.co`, `civitai.com` or `github.com`;
+    otherwise a Civitai search link for the file name (`https://civitai.com/search/models?query=<stem>`) and a Hugging
+    Face search link (`https://huggingface.co/models?search=<stem>`). Links open in a new tab; the app itself sends
+    nothing.
+  A file that cannot be read says why. Nothing is changed.
