@@ -3590,7 +3590,7 @@ or a race configuration (sub-run id). 404 for an unknown run. Measures pictures 
   for the softer marker; `clarity.soft_below`; `clarity.measure_run(folder)` (or the route) for "Measure clarity";
   `runroutes.clarity_records(run)` / `runroutes.clarity_answer({id: records})` build the Compare block from Run objects.
 
-## 4.107.0: the audit fixes
+## 4.109.0: the audit fixes
 
 - **Dataset answer `control_hint`** (GET /api/v1/datasets/{id}/pictures): the warning text when the dataset has a
   `control` folder that is not its configured control folder (its pictures would train as ordinary pictures), from
