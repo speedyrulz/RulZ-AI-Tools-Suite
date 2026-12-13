@@ -71,7 +71,8 @@ interface VerifyStore {
   scheduleCheck: (delay?: number) => void
   runCheck: () => Promise<void>
   start: () => Promise<void>
-  cancel: (id: string) => Promise<void>
+  /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
+  cancel: (id: string) => Promise<boolean>
   deleteReference: (id: string) => Promise<void>
   /** Removes a stored verification (the quantized file stays). */
   deleteVerification: (id: string) => Promise<boolean>
@@ -308,6 +309,7 @@ export const useVerify = create<VerifyStore>((set, get) => ({
   cancel: async (id) => {
     const job = await call('quant:cancelVerify', id)
     if (job) set({ jobs: upsertVerifyJob(get().jobs, job) })
+    return !!job
   },
 
   deleteReference: async (id) => {

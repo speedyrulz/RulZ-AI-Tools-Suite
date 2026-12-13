@@ -14,10 +14,10 @@ import { quantBlockReason } from '../lib/quant'
 import { measureJobIsActive } from '../lib/quantMeasure'
 import { verifyJobIsActive } from '../lib/quantVerify'
 import { blockState, useQuant, type QuantSection } from '../stores/quant'
-import { useKeys } from '../stores/keys'
 import { useMeasure } from '../stores/quantMeasure'
 import { useMix } from '../stores/quantMix'
 import { useVerify } from '../stores/quantVerify'
+import { useMeasureStartReason, useVerifyStartReason } from '../stores/startReason'
 
 const SECTIONS: Array<{ value: QuantSection; label: string }> = [
   { value: 'quick', label: 'Quick' },
@@ -76,31 +76,9 @@ function QuickSection() {
 
 function MeasureSection() {
   useMeasureSection()
-  // Worked out again whenever any of its inputs change.
-  const q = useQuant(useShallow((s) => ({ probe: s.probe, probing: s.probing, probeError: s.probeError, source: s.source, info: s.info, inspecting: s.inspecting, inspectError: s.inspectError, jobs: s.jobs })))
-  void q
-  const keysStatus = useKeys((s) => s.status)
-  const keysError = useKeys((s) => s.error)
-  void keysStatus
-  void keysError
   const where = useMeasure((s) => s.form.target)
-  const reason = useMeasure((s) => {
-    void s.loadingWorkflow
-    void s.form
-    void s.workflow
-    void s.check
-    void s.checking
-    void s.checkError
-    void s.confirmed
-    void s.jobs
-    void s.starting
-    void s.offer
-    void s.offerKey
-    void s.offerBusy
-    void s.offerError
-    void s.confirmedCapUsd
-    return s.startReason()
-  })
+  // Worked out again whenever any store it reads changes (the Quantize, Measure, Verify and keys stores).
+  const reason = useMeasureStartReason()
   const start = useMeasure((s) => s.start)
   const renting = where === 'vast'
   return (
@@ -125,23 +103,8 @@ function MeasureSection() {
 
 function VerifySection() {
   useVerifySection()
-  // Worked out again whenever any of its inputs change.
-  const q = useQuant(useShallow((s) => ({ probe: s.probe, probing: s.probing, probeError: s.probeError, jobs: s.jobs })))
-  void q
-  void useMeasure((s) => s.jobs)
-  const reason = useVerify((s) => {
-    void s.loadingWorkflow
-    void s.target
-    void s.form
-    void s.workflow
-    void s.check
-    void s.checking
-    void s.checkError
-    void s.confirmed
-    void s.jobs
-    void s.starting
-    return s.startReason()
-  })
+  // Worked out again whenever any store it reads changes (the Quantize, Measure, Verify and keys stores).
+  const reason = useVerifyStartReason()
   const start = useVerify((s) => s.start)
   return (
     <>

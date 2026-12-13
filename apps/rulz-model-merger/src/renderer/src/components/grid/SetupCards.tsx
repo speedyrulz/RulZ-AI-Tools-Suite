@@ -14,7 +14,8 @@ import {
   seedsError,
   templateFit,
   valuesError,
-  validSeed
+  validSeed,
+  valuesAreGenerated
 } from '../../lib/grid'
 import { useApp } from '../../stores/app'
 import { useGrid } from '../../stores/grid'
@@ -23,7 +24,7 @@ import { ModelFilesEditor } from './ModelFilesEditor'
 import { Badge, Button, Card, Field, IconButton, Input, NumberInput, Segmented } from '../ui'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 export function TemplateCard() {
   const template = useGrid((s) => s.template)
@@ -140,6 +141,10 @@ export function ValuesCard() {
   const setAxisKey = useGrid((s) => s.setAxisKey)
   const setRange = useGrid((s) => s.setRange)
   const setValuesText = useGrid((s) => s.setValuesText)
+  const fillFromRange = useGrid((s) => s.fillFromRange)
+  const models = useGrid((s) => s.models)
+  // The user's own values are kept when the range changes; this offers to replace them.
+  const ownValues = !valuesAreGenerated({ axisKey, models, from, to, steps, valuesText })
 
   const options = axisPickerOptions(recipe)
   const opt = resolveAxisOption(recipe, axisKey)
@@ -229,6 +234,14 @@ export function ValuesCard() {
           ) : (
             <p className="text-xs text-faint tabular-nums">{parseValues(valuesText).values.length} columns</p>
           )}
+          {ownValues && (
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-xs text-muted">Your own values are kept. Use Fill from range to replace them.</p>
+              <Button size="sm" onClick={fillFromRange}>
+                Fill from range
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </Card>
@@ -241,7 +254,7 @@ const ROW_OPTIONS: Array<{ value: GridRowKind; label: string }> = [
 ]
 
 const PROMPT_AREA =
-  'min-h-20 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none'
+  'min-h-20 w-full resize-y rounded-lg border border-border bg-panel px-3 py-2 text-[13px] placeholder:text-faint focus:border-accent'
 
 export function PromptsCard() {
   const rowKind = useGrid((s) => s.rowKind)

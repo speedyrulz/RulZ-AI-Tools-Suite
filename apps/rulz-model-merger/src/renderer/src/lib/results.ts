@@ -200,6 +200,20 @@ export function wheelFactor(deltaY: number): number {
   return Math.exp(-clamp(deltaY, -400, 400) * 0.0018)
 }
 
+/** Whether the wheel zooms the picture: with Ctrl held (also what a trackpad pinch sends) or when it is already zoomed in.
+ *  Otherwise the wheel scrolls the page as usual. */
+export function wheelZooms(scale: number, ctrlKey: boolean): boolean {
+  return ctrlKey || scale > 1
+}
+
+/** The view after a key on a focused picture: + and = zoom in, - zooms out, 0 resets; null for other keys. */
+export function zoomKey(v: ZoomView, key: string): ZoomView | null {
+  if (key === '+' || key === '=') return zoomAt(v, 1.25, 0.5, 0.5)
+  if (key === '-' || key === '_') return zoomAt(v, 1 / 1.25, 0.5, 0.5)
+  if (key === '0') return { scale: 1, x: 0, y: 0 }
+  return null
+}
+
 /** CSS transform of the picture for a view. */
 export function viewTransform(v: ZoomView): string {
   const c = clampView(v)

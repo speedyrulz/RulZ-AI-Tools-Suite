@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import * as SwitchPrimitive from '@radix-ui/react-switch'
 import * as TooltipPrimitive from '@radix-ui/react-tooltip'
-import { AlertTriangle, CheckCircle2, Circle, Loader2, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Circle, Loader2, Square, X } from 'lucide-react'
 import {
   forwardRef,
   useEffect,
@@ -9,16 +9,18 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
+  type KeyboardEvent,
   type MutableRefObject,
   type ReactNode
 } from 'react'
 import { cn } from '../lib/format'
+import { radioTarget, tabbableRadio } from '../lib/radio'
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
 
 const VARIANTS: Record<Variant, string> = {
   primary:
-    'bg-accent text-accent-fg hover:bg-accent-hover font-medium shadow-[0_6px_20px_-8px_rgba(237,0,13,0.8)] disabled:shadow-none',
+    'bg-accent text-accent-fg hover:bg-accent-hover font-medium [box-shadow:var(--shadow-accent-glow)] disabled:[box-shadow:none]',
   secondary: 'bg-panel-2 text-text border border-border hover:bg-hover hover:border-border-strong',
   ghost: 'hover:bg-hover text-muted hover:text-text',
   danger: 'bg-danger-bg text-danger-text border border-danger-border hover:bg-danger-hover'
@@ -56,7 +58,7 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
           type={type}
           aria-label={label}
           className={cn(
-            'inline-flex size-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-not-allowed disabled:opacity-45',
+            'inline-flex size-9 items-center justify-center rounded-lg text-muted transition-colors hover:bg-hover hover:text-text disabled:cursor-not-allowed disabled:opacity-40',
             className
           )}
           {...props}
@@ -76,7 +78,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
     <input
       ref={ref}
       className={cn(
-        'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] placeholder:text-faint focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45',
+        'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] placeholder:text-faint focus:border-accent disabled:cursor-not-allowed disabled:opacity-45',
         className
       )}
       {...props}
@@ -92,6 +94,7 @@ export function DebouncedInput({
   flushRef,
   delay = 400,
   mono,
+  onBlur,
   ...props
 }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
   value: string
@@ -151,7 +154,10 @@ export function DebouncedInput({
         window.clearTimeout(timer.current)
         timer.current = window.setTimeout(flush, delay)
       }}
-      onBlur={flush}
+      onBlur={(e) => {
+        flush()
+        onBlur?.(e)
+      }}
     />
   )
 }
@@ -230,7 +236,7 @@ export function Switch({
       checked={checked}
       onCheckedChange={onCheckedChange}
       disabled={disabled}
-      className="relative h-5 w-9 shrink-0 rounded-full bg-border-strong transition-colors data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-45"
+      className="relative h-5 w-9 shrink-0 rounded-full bg-border-strong transition-colors data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-40"
     >
       <SwitchPrimitive.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[18px]" />
     </SwitchPrimitive.Root>
@@ -251,6 +257,24 @@ export function Checkbox({ checked, onChange, children }: { checked: boolean; on
   )
 }
 
+/** Arrow, Home and End keys of a radio group: moves to the radio the key points at, picks it and focuses it. Put it on the
+ *  element with role="radiogroup"; the radios inside carry role="radio" and tabIndex 0 on the checked one only. */
+export function radioGroupKeys(e: KeyboardEvent<HTMLElement>, pick: (index: number) => void): void {
+  const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'))
+  const at = items.findIndex((el) => el === e.target || el.contains(e.target as Node))
+  if (at < 0) return
+  const to = radioTarget(e.key, at, items.length)
+  if (to === null) return
+  e.preventDefault()
+  pick(to)
+  items[to].focus()
+}
+
+/** The tabIndex of radio `index`: only the checked radio (the first one when none is checked) is reached with Tab. */
+export function radioTabIndex(checked: readonly boolean[], index: number): 0 | -1 {
+  return tabbableRadio(checked) === index ? 0 : -1
+}
+
 export function Segmented<T extends string>({
   value,
   options,
@@ -263,13 +287,22 @@ export function Segmented<T extends string>({
   label: string
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex gap-1 rounded-lg border border-border bg-panel p-1">
-      {options.map((o) => (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className="inline-flex gap-1 rounded-lg border border-border bg-panel p-1"
+      onKeyDown={(e) => radioGroupKeys(e, (i) => onChange(options[i].value))}
+    >
+      {options.map((o, i) => (
         <button
           key={o.value}
           type="button"
           role="radio"
           aria-checked={value === o.value}
+          tabIndex={radioTabIndex(
+            options.map((x) => x.value === value),
+            i
+          )}
           onClick={() => onChange(o.value)}
           className={cn(
             'inline-flex h-8 items-center gap-1.5 rounded-md px-4 text-[13px] font-medium transition-colors',
@@ -281,6 +314,30 @@ export function Segmented<T extends string>({
         </button>
       ))}
     </div>
+  )
+}
+
+/** Cancel button of a running job. After the first press it shows "Cancelling" and stays off until the job leaves its running
+ *  state (the button is then removed by its parent) or the request fails (`onCancel` resolves false). */
+export function CancelButton({ onCancel }: { onCancel: () => Promise<boolean> }) {
+  const [cancelling, setCancelling] = useState(false)
+  return (
+    <Button
+      size="sm"
+      variant="danger"
+      disabled={cancelling}
+      onClick={() => {
+        setCancelling(true)
+        // A failed request has already shown its error; the button is usable again.
+        void onCancel().then(
+          (ok) => !ok && setCancelling(false),
+          () => setCancelling(false)
+        )
+      }}
+    >
+      {cancelling ? <Loader2 size={12} className="animate-spin" /> : <Square size={12} />}
+      {cancelling ? 'Cancelling\u2026' : 'Cancel'}
+    </Button>
   )
 }
 

@@ -93,6 +93,8 @@ interface Fake {
   sourceAnswers: Record<string, { status?: string; detail?: string }>
   sourceOut: { code: number; stdout: string; stderr: string } | null
   rentalOut: string
+  /** Whether a rental check prints its RULZ_RENTAL_END line (a finished check does). */
+  rentalEnd: boolean
   openOut: string
   sshOut: string
   reportText: string | null
@@ -129,6 +131,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
   f.sourceAnswers = {}
   f.sourceOut = null
   f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [], instance: 555, cost: 0.4321 })}\n`
+  f.rentalEnd = true
   f.openOut = ''
   f.sshOut = `RULZ_SSH_PUB=${PUB}\nRULZ_SSH_FP=256 SHA256:abc rulz-model-merger (ED25519)\n`
   f.reportText = JSON.stringify(reportObj())
@@ -154,7 +157,7 @@ function setup(over: { disposeWaitMs?: number; openRetryMs?: number } = {}): Fak
       }
       if (script.includes('node-packs')) return f.nodePacksOut
       if (script.includes('RULZ_VCHK_')) return { code: 0, stdout: f.vchk, stderr: '' }
-      if (script.includes('RULZ_RENTAL|')) return { code: 0, stdout: f.rentalOut, stderr: '' }
+      if (script.includes('RULZ_RENTAL|')) return { code: 0, stdout: f.rentalOut + (f.rentalEnd ? `${f.rentalOut && !f.rentalOut.endsWith('\n') ? '\n' : ''}RULZ_RENTAL_END\n` : ''), stderr: '' }
       if (script.includes('RULZ_OPEN|')) {
         if (f.openFail === 'throw') throw new Error(`open failed ${VAST_KEY}`)
         if (f.openFail === 'code') return { code: 1, stdout: `RULZ_OPEN|${RUNDIR}\n`, stderr: 'wsl died' }
@@ -1185,6 +1188,20 @@ describe('rental checks', () => {
     expect(f.svc.measureJobs()[0]).toMatchObject({ runDir: RUNDIR, rental: { label: 'mqo-pending', destroyed: false } })
     expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(false)
     f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, state: 'pending', label: 'mqo-pending', listed: [8], alive: [] })}\n`
+    expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(true)
+  })
+  it('a rental check that printed rows but no end line is not an answer', async () => {
+    const f = setup()
+    f.rentalOut = `RULZ_RENTAL|${JSON.stringify({ dir: RUNDIR, run: 'ab12cd34', state: 'destroyed', label: 'mqo-measure-x-ab12cd34', listed: [], alive: [] })}\n`
+    const p = await startRun(f)
+    p.out('Offer 77: RTX 5090, $0.620/hour; estimate 1.40 hours, $0.87 (limit $3.00)\nVast instance 555 created (mqo-measure-x-ab12cd34)\n')
+    f.rentalEnd = false
+    p.close(2)
+    await until(() => last(f).status !== 'running', 'end')
+    // The rows alone say "destroyed", but the check was cut off: the destroy is not confirmed.
+    expect(last(f).rental?.destroyed).toBe(false)
+    expect(last(f).error).toMatch(/not confirmed destroyed/i)
+    f.rentalEnd = true
     expect((await f.svc.checkRental('q-vast-1')).destroyed).toBe(true)
   })
   it('checkRental asks again for a finished run and updates the job', async () => {

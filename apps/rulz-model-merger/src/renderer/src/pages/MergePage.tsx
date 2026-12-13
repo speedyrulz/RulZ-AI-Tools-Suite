@@ -1,4 +1,4 @@
-import { GitMerge } from 'lucide-react'
+import { GitMerge, RefreshCw } from 'lucide-react'
 import { useEffect } from 'react'
 import { CheckPanel } from '../components/merge/CheckPanel'
 import { JobsCard } from '../components/merge/JobsCard'
@@ -12,6 +12,8 @@ import { useMerge } from '../stores/merge'
 export function MergePage() {
   const status = useApp((s) => s.status)
   const caps = useApp((s) => s.capabilities)
+  const capsError = useApp((s) => s.capabilitiesError)
+  const refreshCapabilities = useApp((s) => s.refreshCapabilities)
   const setPage = useApp((s) => s.setPage)
   const recipe = useMerge((s) => s.recipe)
   const check = useMerge((s) => s.check)
@@ -39,11 +41,19 @@ export function MergePage() {
             {sharedNotAccepted
               ? 'Merges run in the queue of the connected ComfyUI. This server was not started by this app, so you need to agree to share its queue on the Server page.'
               : status?.reachable
-                ? 'Loading the models of the server.'
+                ? capsError
+                  ? `The models of the server could not be read: ${capsError}`
+                  : 'Loading the models of the server.'
                 : "Merges are run by ComfyUI, so they need a connection. Start the app's own server or connect to a URL on the Server page."}
           </p>
-          <div className="mt-4">
-            <Button variant="primary" onClick={() => setPage('server')}>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            {status?.reachable && capsError && (
+              <Button variant="primary" onClick={() => void refreshCapabilities()}>
+                <RefreshCw size={16} />
+                Refresh models
+              </Button>
+            )}
+            <Button variant={status?.reachable && capsError ? 'secondary' : 'primary'} onClick={() => setPage('server')}>
               Go to the Server page
             </Button>
           </div>

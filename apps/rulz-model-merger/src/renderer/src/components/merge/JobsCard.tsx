@@ -1,4 +1,4 @@
-import { Copy, FolderInput, Shrink, Square } from 'lucide-react'
+import { Copy, FolderInput, Shrink } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { MergeJob } from '@shared/merge'
@@ -19,7 +19,7 @@ import {
 import { quantizeThisState } from '../../lib/quant'
 import { useMerge } from '../../stores/merge'
 import { useQuant } from '../../stores/quant'
-import { Button, Card, IconButton, StatusChip } from '../ui'
+import { Button, CancelButton, Card, IconButton, StatusChip } from '../ui'
 
 /** Current time, ticking every second while `active`. */
 function useNow(active: boolean): number {
@@ -86,10 +86,7 @@ function JobRow({ job, now }: { job: MergeJob; now: number }) {
           <span className="text-xs text-faint tabular-nums">{formatElapsed(jobElapsed(job, now))}</span>
         </div>
         {(job.status === 'queued' || job.status === 'running') && (
-          <Button size="sm" variant="danger" onClick={() => void cancel(job.id)}>
-            <Square size={12} />
-            Cancel
-          </Button>
+          <CancelButton onCancel={() => cancel(job.id)} />
         )}
       </div>
       <p className="mt-1 truncate text-xs text-muted" title={summary(job)}>
