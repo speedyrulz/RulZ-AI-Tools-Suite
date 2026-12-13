@@ -5,9 +5,10 @@
 import {
   identitySpecs, likenessSpecs, lossSpecs, Metric, Spec, sweepRegionSpecs, SweepSource
 } from './chartsModel'
-import type { StatusAnswer } from './runTypes'
+import { compareSeries, softerList, compareMarks } from './clarityModel'
+import type { ClarityCompare, StatusAnswer } from './runTypes'
 
-export type ChartKind = 'likeness' | 'loss' | 'identity' | 'regions'
+export type ChartKind = 'likeness' | 'loss' | 'identity' | 'regions' | 'clarity_face' | 'clarity_body'
 
 export interface KindInfo {
   id: ChartKind
@@ -24,6 +25,12 @@ export const KINDS: KindInfo[] = [
   { id: 'regions', title: 'Regions', hint: 'Share of the starting error gone on the held-out photos (face, hair and skin), higher is better', y: { min: 0, decimals: 0, suffix: '%' } }
 ]
 
+/** The two Clarity charts (4.106.0), drawn beside the others but not in KINDS (their marks come from the scale route). */
+export const CLARITY_INFO: KindInfo[] = [
+  { id: 'clarity_face', title: 'Clarity (face)', hint: 'How crisp the face probe pictures are, higher is crisper. Logged only: nothing is chosen by it', y: { decimals: 1 } },
+  { id: 'clarity_body', title: 'Clarity (body)', hint: 'How crisp the body probe pictures are, higher is crisper. Logged only: nothing is chosen by it', y: { decimals: 1 } }
+]
+
 export interface LineInput {
   id: string
   name: string
@@ -31,6 +38,8 @@ export interface LineInput {
   answer: StatusAnswer | null
   /** The run's likeness rebuilt on the common scale (the scale route), when "On one scale" is on and the run has one. */
   rescored?: { combined?: [number, number][] } | null
+  /** The `clarity` block of the scale answer (its series are the fallback when the run's own answer has none). */
+  clarity?: ClarityCompare | null
 }
 
 export interface RunLine {
@@ -40,6 +49,8 @@ export interface RunLine {
   data: number[][]
   /** Why this run has no line in this chart (shown as a note), else ''. */
   missing: string
+  /** Points to ring in amber (Clarity: the checkpoints softer than the crispest). */
+  soft?: [number, number][]
 }
 
 const SHOWN = new Set<Metric>(['combined'])
@@ -75,6 +86,13 @@ export function runLine(kind: ChartKind, i: LineInput, smoothing: number): RunLi
     case 'identity': {
       if (!st) return { ...base, data: [], missing: 'No identity line: its folder is gone and the sample scores were not kept' }
       return done(byName(identitySpecs(st), 'mean combined')?.data, 'No sample pictures scored yet')
+    }
+    case 'clarity_face':
+    case 'clarity_body': {
+      const data = compareSeries(a, i.clarity, i.id, kind === 'clarity_face' ? 'face' : 'body')
+      const marks = compareMarks(i.clarity)
+      const mine = new Set(softerList(marks, kind === 'clarity_face' ? 'face' : 'body').filter((s) => s.id === i.id).map((s) => s.step))
+      return { ...done(data, 'No clarity numbers'), soft: data.filter((p) => mine.has(p[0])).map((p) => [p[0], p[1]] as [number, number]) }
     }
     case 'regions': {
       const { history, best } = sweepHistory(a)

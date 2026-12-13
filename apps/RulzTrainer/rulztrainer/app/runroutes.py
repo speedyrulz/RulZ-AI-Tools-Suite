@@ -10,12 +10,37 @@ from fastapi import Depends
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from rulztrainer import clarity
+
 from . import actions, runview, security, settings
 from .runs import Run
 from .security import ApiError, is_local_viewer, local_only
 
 ZIP_KINDS = ("loras", "logs", "probes", "samples")
 COMPARE_MAX = 12  # runs one Compare page shows (and the scale route takes)
+
+
+def clarity_records(run) -> list[dict]:
+    """The probe rows of a run that carry clarity (clarity.py), for Compare: its status.json's probes with the sidecar's
+    numbers merged in (a finished run measured later), else the record's raw probe rows (a run whose folder is gone).
+    [] for a race (its configurations are runs of their own) and for a run that was never measured."""
+    rec = run.record if isinstance(run.record, dict) else None
+    raw = (rec or {}).get("probe_raw") if isinstance((rec or {}).get("probe_raw"), dict) else {}
+    if raw.get("names") and not getattr(run, "subrun", False):
+        return []
+    try:
+        folder = run.disk_folder()
+        status = run.status() if folder is not None else None
+    except Exception:  # noqa: BLE001  (a run whose files cannot be read: its record's numbers)
+        folder = status = None
+    if folder is not None and isinstance(status, dict) and (rec is None or clarity.record_holds(rec, status)):
+        if (status.get("race") or {}).get("names") and not getattr(run, "subrun", False):
+            return []  # (a race the record does not know yet: its configurations are runs of their own)
+        probes = [p for p in status.get("probes") or [] if isinstance(p, dict)]
+        merged = clarity.merged_records(folder, probes)
+        if any(p.get("face_clarity") is not None or p.get("body_clarity") is not None for p in merged):
+            return merged
+    return [r for r in raw.get("records") or [] if isinstance(r, dict)]
 
 
 def comparescale_answer(resolver, runs: str) -> dict:
@@ -35,11 +60,15 @@ def comparescale_answer(resolver, runs: str) -> dict:
     out: dict = {}
     own: list[dict] = []
     unknown: list[str] = []
+    sharp: dict[str, list] = {}
     for rid in ids:
         run = resolver.resolve_any(rid)  # (a race configuration: its own raw scores, subruns.py)
         if run is None:
             unknown.append(rid)
             continue
+        found = clarity_records(run)
+        if found:
+            sharp[rid] = found
         rec = run.record
         series = None
         if rec is not None:
@@ -53,7 +82,21 @@ def comparescale_answer(resolver, runs: str) -> dict:
             own.append({"id": rid, "label": label})
         else:
             out[rid] = {"probes": series}
-    return {"scale": scale, "runs": out, "own": own, "unknown": unknown}
+    return {"scale": scale, "runs": out, "own": own, "unknown": unknown, "clarity": clarity_answer(sharp)}
+
+
+def clarity_answer(per_run: dict) -> dict:
+    """The clarity part of the Compare answers: {"runs": {id: {"face_clarity": [[step, index]], "body_clarity": [...],
+    "clarity_area": {"face": [[step, area]], "body": [...]}}}, "soft": {kind: {"<step>": {id: percent below the
+    crispest}}}, "mixed": {kind: [steps whose runs were measured at different areas: not comparable]}}. Only runs that
+    have a measured value are in "runs"; "soft" and "mixed" look at steps two or more runs share."""
+    runs = {}
+    for rid, recs in per_run.items():
+        series = clarity.series_of(recs)
+        if series["face_clarity"] or series["body_clarity"]:
+            runs[rid] = series
+    sets = clarity.compare_sets({rid: per_run[rid] for rid in runs})
+    return {"runs": runs, "soft": sets["soft"], "mixed": sets["mixed"]}
 
 
 def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_headers: dict, no_store: dict) -> None:
@@ -221,6 +264,10 @@ def register(api, ui, *, json_body, error, send_file, inline_types: dict, file_h
     @api.post("/runs/{run_id}/report")
     def api_run_report(run_id: str) -> Response:
         return reply(actions.report(get_run(run_id), hooks))
+
+    @api.post("/runs/{run_id}/clarity")
+    def api_run_clarity(run_id: str) -> Response:
+        return reply(actions.clarity(get_run(run_id), hooks))
 
     @api.post("/runs/{run_id}/comfyui")
     def api_run_comfyui(run_id: str, body=Depends(json_body)) -> Response:

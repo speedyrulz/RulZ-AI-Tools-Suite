@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
+from datetime import datetime, timezone
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -126,16 +128,50 @@ def load(data_dir: str | os.PathLike) -> tuple[Settings, list[str]]:
     """Read ``settings.json`` from ``data_dir``. Never raises."""
     path = settings_path(data_dir)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read_with_retry(path)  # a BOM (Notepad adds one) is fine
     except FileNotFoundError:
         return Settings(), []
-    except (OSError, UnicodeDecodeError) as exc:
+    except UnicodeDecodeError as exc:
+        return Settings(), [f"could not read {SETTINGS_NAME} ({exc}); using the defaults"
+                            + _set_aside(path)]
+    except OSError as exc:  # e.g. briefly locked: the file may be fine, so it is not moved
         return Settings(), [f"could not read {SETTINGS_NAME} ({exc}); using the defaults"]
     try:
         raw = json.loads(text)
     except ValueError as exc:
-        return Settings(), [f"{SETTINGS_NAME} is not valid JSON ({exc}); using the defaults"]
+        return Settings(), [f"{SETTINGS_NAME} is not valid JSON ({exc}); using the defaults"
+                            + _set_aside(path)]
     return from_mapping(raw)
+
+
+def _read_with_retry(path: Path, tries: int = 6, delay: float = 0.1) -> str:
+    """Read the file as UTF-8 (BOM allowed), tried again for about half a second on
+    PermissionError: an antivirus scanner may hold it open for a moment, and giving up at once
+    would start the app on the defaults and let the next save replace the user's file."""
+    for attempt in range(tries):
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+def _set_aside(path: Path) -> str:
+    """Move a settings file that cannot be read to ``settings.json.corrupt-<UTC time>`` so the next
+    save does not overwrite it. Returns the sentence for the warning. Never raises."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    try:
+        n = 0
+        while True:
+            target = path.with_name(f"{path.name}.corrupt-{stamp}" + (f"-{n}" if n else ""))
+            if not target.exists():  # never overwrite an earlier copy
+                os.rename(path, target)
+                return f"; the unreadable file was kept as {target}"
+            n += 1
+    except OSError as exc:
+        return f"; it could not be set aside ({exc}) and the next save will replace it"
 
 
 def to_mapping(settings: Settings) -> dict[str, Any]:
@@ -143,6 +179,19 @@ def to_mapping(settings: Settings) -> dict[str, Any]:
     for name in _KNOWN:
         data[name] = getattr(settings, name)
     return data
+
+
+def _replace_with_retry(src: str, dst: Path, tries: int = 6, delay: float = 0.1) -> None:
+    """``os.replace``, tried again for about half a second on PermissionError: on Windows an
+    antivirus scanner or another program may briefly hold the file open."""
+    for attempt in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(delay)
 
 
 def save(settings: Settings, data_dir: str | os.PathLike) -> Path:
@@ -158,7 +207,7 @@ def save(settings: Settings, data_dir: str | os.PathLike) -> Path:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
+        _replace_with_retry(tmp_name, path)
     except BaseException:
         try:
             os.unlink(tmp_name)

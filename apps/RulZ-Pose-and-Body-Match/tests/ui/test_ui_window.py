@@ -111,7 +111,10 @@ def test_broken_settings_file_still_opens_with_a_warning(qapp, tmp_path):
     window = _window(tmp_path)
     assert window.warnings and window.mode == "dark"
     window.close()
-    assert (tmp_path / "settings.json").read_text(encoding="utf-8") == "{oops"  # never overwritten by opening
+    # The broken file is kept under another name (so no later save overwrites it), never lost.
+    copies = list(tmp_path.glob("settings.json.corrupt-*"))
+    assert len(copies) == 1 and copies[0].read_text(encoding="utf-8") == "{oops"
+    assert copies[0].name in " ".join(window.warnings)
 
 
 def test_bad_theme_argument_is_refused(qapp, tmp_path):

@@ -167,6 +167,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   const inflight = new Set<string>()
   /** Per job: how often it was sent again, and the last error its POST got. */
   const resends = new Map<string, { n: number; error?: string }>()
+  /** Per collecting job: how often fetching a picture from the server threw (an error, not a missing file). */
+  const fetchFails = new Map<string, number>()
+  const FETCH_TRIES = 5
   const usedIds = new Set<string>()
   const usedBatchIds = new Set<string>()
   /** Per server: sha256 of the inputs uploaded to it in this run of Studio (never saved). Forgotten when the server
@@ -183,6 +186,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let requestTimer: ReturnType<typeof setTimeout> | undefined
   let saveTimer: ReturnType<typeof setTimeout> | undefined
+  /** The longer debounce for progress-only updates (see touchProgress). */
+  let progressTimer: ReturnType<typeof setTimeout> | undefined
   let emitTimer: ReturnType<typeof setTimeout> | undefined
   let lastEmit = 0
   let pollChain: Promise<unknown> = Promise.resolve()
@@ -217,14 +222,23 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     return { version: 1, jobs, speeds, built, unconfirmed: open, stops: stops.map((st) => ({ ...st })), reserve: res }
   }
 
-  function writeNow(): void {
-    if (flushed) return // after stop()'s final write: the file stays as it was flushed
+  /** Why the last writeNow failed (when it returned false). */
+  let lastSaveError = ''
+
+  /** Writes jobs.json now. True when it is on disk; false when the write failed (logged, and the reason is kept). */
+  function writeNow(): boolean {
+    if (flushed) return true // after stop()'s final write: the file stays as it was flushed
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = undefined
+    if (progressTimer) clearTimeout(progressTimer)
+    progressTimer = undefined
     try {
       saveState(jobsFile, persistedState())
+      return true
     } catch (e) {
-      console.warn(`RulZ Studio: could not save jobs.json: ${errMsg(e)}`)
+      lastSaveError = errMsg(e)
+      console.warn(`RulZ Studio: could not save jobs.json: ${lastSaveError}`)
+      return false
     }
   }
 
@@ -254,6 +268,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   function touch(): void {
     if (!saveTimer) saveTimer = unref(setTimeout(writeNow, 250))
+    emitJobs()
+  }
+
+  /** Progress (job.progress, job.sampling) is transient: the file is written at most every 2 s for it, while the
+   *  window still gets its notices as before. Any other write (touch, writeNow) takes the pending one over. */
+  function touchProgress(): void {
+    if (!saveTimer && !progressTimer) progressTimer = unref(setTimeout(writeNow, 2000))
     emitJobs()
   }
 
@@ -583,7 +604,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         // for the time-left estimate: when sampling began and ended (a video then decodes for about a minute in silence)
         if (!job.sampling) job.sampling = { startedAt: now() }
         if (e.max > 0 && e.value >= e.max && job.sampling.doneAt === undefined) job.sampling.doneAt = now()
-        touch()
+        touchProgress()
         break
       case 'execution_success':
         toCollecting(job)
@@ -610,6 +631,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (state !== 'done') job.progress = undefined
     unconfirmed.delete(job.id)
     resends.delete(job.id)
+    fetchFails.delete(job.id)
     reserve.delete(job.id)
     cold.delete(job.id)
     queuedSeq.delete(job.id)
@@ -748,7 +770,29 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
           items.push(have)
           continue
         }
-        const bytes = pics[i].bytes ?? (await client.fetchFile(pics[i].file))
+        let bytes: Uint8Array | null | undefined = pics[i].bytes
+        if (!bytes) {
+          try {
+            bytes = await client.fetchFile(pics[i].file)
+          } catch (e) {
+            // the output still sits on the server (timeout, reset, 5xx): stay collecting and try again, a few times
+            if (TERMINAL.has(job.state) || stopped) return
+            // pictures of this job filed before the failure are announced now: a retry finds them filed and skips them
+            if (added.length > 0) deps.onLibraryAdded(added)
+            const n = (fetchFails.get(job.id) ?? 0) + 1
+            if (n >= FETCH_TRIES) {
+              fetchFails.delete(job.id)
+              finish(job, 'failed', errMsg(e))
+              return
+            }
+            fetchFails.set(job.id, n)
+            job.waitReason = `Could not fetch ${pics[i].file.filename} (try ${n} of ${FETCH_TRIES}): ${errMsg(e)}; trying again soon`
+            rt.needsReconcile = true
+            touch()
+            return
+          }
+          fetchFails.delete(job.id) // the tries count per picture: a fetch that worked starts the next one afresh
+        }
         if (!bytes) {
           finish(job, 'failed', `The server no longer has ${pics[i].file.filename}`)
           return
@@ -1312,7 +1356,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     job.promptId = promptId
     unconfirmed.add(job.id)
     inflight.add(job.id)
-    writeNow() // the intent with its prompt id is on disk before the server can have it
+    if (!writeNow()) {
+      // the intent could not be saved: a crash now would lose the prompt id and the RAM reservation. Nothing is sent;
+      // the job goes back to waiting and is tried again after a pause.
+      uploadRollback(job, rt, `The queue file (jobs.json) could not be saved: ${lastSaveError}; trying again`, true)
+      return
+    }
+    // the intent with its prompt id is on disk before the server can have it
     emitJobs()
     const extra: { previewMethod?: string; promptId?: string } = { previewMethod: recipe.previewMethod, promptId }
     let res: { promptId: string; number: number }
@@ -1739,7 +1789,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   async function stopNow(): Promise<void> {
     stopped = true
-    for (const t of [pollTimer, requestTimer, emitTimer, saveTimer]) if (t) clearTimeout(t)
+    for (const t of [pollTimer, requestTimer, emitTimer, saveTimer, progressTimer]) if (t) clearTimeout(t)
     for (const rt of rts.values()) rt.disconnect?.()
     writeNow()
     flushed = true

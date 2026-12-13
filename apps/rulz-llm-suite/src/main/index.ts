@@ -63,6 +63,7 @@ import { AdventureStore } from './adventure/store'
 import { ModelGate } from './modelGate'
 import { PHONE_GUIDED_CHANNELS } from '@shared/guided'
 import { guidedHandlers } from './guided/ipc'
+import { LastGuidedModels } from './guided/lastModels'
 import { GuidedRuns } from './guided/runs'
 import { SceneBusy } from './guided/scenes'
 import { GuidedStore, guidedSceneFiles, guidedWorkOf } from './guided/store'
@@ -1155,7 +1156,13 @@ async function main(): Promise<void> {
     // S3: every scene-folder write runs inside the novel store's chain, on a scene that is in the outline.
     withScene: (folder, sceneId, fn) => novel.withScene(folder, sceneId, fn)
   })
+  // 0.61.0: the last Planning and Writing model pair (settings.guidedModels), the last pair USED (every guided job notes its pair) and the start of every new guided story.
+  const lastGuidedModels = new LastGuidedModels(
+    { get: () => settings.get().guidedModels, set: async (guidedModels) => void (await settings.update({ guidedModels })) },
+    (id) => catalog.get(id) !== undefined
+  )
   const guidedRuns = new GuidedRuns({
+    lastModels: lastGuidedModels,
     store: storeAdapter(novel),
     chat: chatAdapter(chat, chatTap),
     // The window's own jobs run as the window; a phone's calls are wrapped in asPhone below (cloud-model rule).
@@ -1178,6 +1185,7 @@ async function main(): Promise<void> {
     novel,
     store: guidedStore,
     runs: guidedRuns,
+    lastModels: lastGuidedModels,
     emitScene: (change) => {
       broadcast('guided:sceneChanged', change)
       phone.emit('guided:sceneChanged', change, change.folder)

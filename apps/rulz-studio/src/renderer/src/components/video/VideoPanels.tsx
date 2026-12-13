@@ -24,7 +24,8 @@ import {
   type LoraEntry
 } from '../../lib/create'
 import { cn, splitFile } from '../../lib/format'
-import { STATE_LABELS, jobFraction, previewJob, stateTone } from '../../lib/jobs'
+import { STATE_LABELS, jobFraction, stateTone } from '../../lib/jobs'
+import { useBatchPreview } from '../create/PreviewPane'
 import {
   DEFAULT_VIDEO_SIZES,
   VIDEO_MODE_LABELS,
@@ -42,7 +43,6 @@ import { useApp } from '../../stores/app'
 import { useCatalog } from '../../stores/catalog'
 import { batchResults, useCreate } from '../../stores/create'
 import { openPicture } from '../../stores/events'
-import { useJobs } from '../../stores/jobs'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { useVideo } from '../../stores/video'
 import { usePromptHelperBusy } from '../../stores/promptHelper'
@@ -460,11 +460,9 @@ export function VideoBar() {
 export function VideoPreview() {
   const batchId = useVideo((s) => s.batchId)
   const recent = useCreate((s) => s.recent)
-  const jobs = useJobs((s) => s.jobs)
-  const previews = useJobs((s) => s.previews)
   const servers = useServers((s) => s.servers)
   const [now, setNow] = useState(() => Date.now())
-  const job = previewJob(jobs, batchId)
+  const { job, frame } = useBatchPreview(batchId)
   const active = job?.state === 'running' || job?.state === 'collecting'
   useEffect(() => {
     if (!active) return
@@ -473,7 +471,6 @@ export function VideoPreview() {
   }, [active])
   const results = batchResults(recent, batchId).filter((i) => i.kind === 'video')
   const clip = results[results.length - 1]
-  const frame = job ? previews[job.id] : undefined
   const serverName = servers.find((s) => s.id === job?.serverId)?.name
   const left = job ? videoTimeLeft(job, now) : null
 

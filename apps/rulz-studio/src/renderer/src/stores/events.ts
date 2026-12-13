@@ -24,7 +24,10 @@ export function startEvents(): () => void {
     on.jobs((jobs) => useJobs.getState().setJobs(jobs)),
     on.preview((frame) => useJobs.getState().setPreview(frame)),
     on.servers((statuses) => {
+      const before = new Set(useServers.getState().statuses.filter((s) => s.online).map((s) => s.id))
       useServers.getState().setStatuses(statuses)
+      // A server that was not online before: the model lists and LoRAs main answered [] to may be filled now.
+      if (statuses.some((s) => s.online && !before.has(s.id))) void useCatalog.getState().reloadForServers()
       useCreate.getState().scheduleCheck()
     }),
     on.tests((tests) => useTests.getState().setTests(tests)),

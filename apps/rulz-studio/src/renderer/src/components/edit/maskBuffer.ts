@@ -3,7 +3,22 @@
 
 export const MASK_UNDO_LIMIT = 50
 
-type Op = { kind: 'flip'; indices: number[] } | { kind: 'invert' }
+/**
+ * The undo history may hold at most this many bytes. A step is the smaller of its changed indexes (4 bytes each) and a
+ * byte copy of the mask (1 byte a pixel), so one step is at most 64 MiB at the largest mask (8192 x 8192). 256 MiB keeps
+ * the last four full-size steps at that size and all 50 steps of a 2048 x 2048 mask (4 MiB each at most).
+ */
+export const MASK_UNDO_MAX_BYTES = 256 * 1024 * 1024
+
+/**
+ * One undo step. 'flip': the pixels at these indexes were changed (each is flipped back). 'snapshot': the whole mask as it
+ * was before the step (used when that is smaller than the indexes). 'invert' needs no data.
+ */
+type Op = { kind: 'flip'; indices: Uint32Array } | { kind: 'snapshot'; data: Uint8Array } | { kind: 'invert' }
+
+function opBytes(op: Op): number {
+  return op.kind === 'flip' ? op.indices.byteLength : op.kind === 'snapshot' ? op.data.byteLength : 0
+}
 
 export class MaskBuffer {
   readonly width: number
@@ -12,13 +27,23 @@ export class MaskBuffer {
   /** Goes up on every change of the paint (stamp, undo, invert, clear, load): a snapshot can tell the mask moved on. */
   version = 0
   private undoStack: Op[] = []
-  private stroke: number[] | null = null
+  private undoSize = 0
+  private readonly undoMaxBytes: number
+  /** The pixels the running stroke changed: a growing Uint32Array, `strokeLen` of it in use. */
+  private stroke: Uint32Array | null = null
+  private strokeLen = 0
 
-  constructor(width: number, height: number) {
+  constructor(width: number, height: number, undoMaxBytes: number = MASK_UNDO_MAX_BYTES) {
     if (!(width > 0) || !(height > 0)) throw new Error('A mask needs a size')
     this.width = Math.round(width)
     this.height = Math.round(height)
     this.data = new Uint8Array(this.width * this.height)
+    this.undoMaxBytes = undoMaxBytes
+  }
+
+  /** Bytes the undo history holds right now (for the cap, and for tests). */
+  get undoBytes(): number {
+    return this.undoSize
   }
 
   get canUndo(): boolean {
@@ -31,14 +56,25 @@ export class MaskBuffer {
 
   /** Starts one brush stroke (one undo step). */
   beginStroke(): void {
-    this.stroke = []
+    this.stroke = new Uint32Array(1024)
+    this.strokeLen = 0
   }
 
   /** Ends the stroke; a stroke that changed nothing is not an undo step. */
   endStroke(): void {
     const changed = this.stroke
+    const n = this.strokeLen
     this.stroke = null
-    if (changed && changed.length > 0) this.push({ kind: 'flip', indices: changed })
+    this.strokeLen = 0
+    if (!changed || n === 0) return
+    if (n * 4 <= this.data.length) {
+      this.push({ kind: 'flip', indices: changed.slice(0, n) })
+    } else {
+      // More changed pixels than a byte copy of the mask takes: keep the mask as it was before the stroke.
+      const before = this.data.slice()
+      for (let k = 0; k < n; k++) before[changed[k]] = 255 - before[changed[k]]
+      this.push({ kind: 'snapshot', data: before })
+    }
   }
 
   /** A round dab. Paints (255) or erases (0). Pixels already in that state are left alone. */
@@ -58,7 +94,7 @@ export class MaskBuffer {
         if (this.data[i] !== value) {
           this.data[i] = value
           this.version++
-          this.stroke?.push(i)
+          this.recordChange(i)
         }
       }
     }
@@ -82,22 +118,37 @@ export class MaskBuffer {
   }
 
   clear(): void {
-    const painted: number[] = []
-    for (let i = this.data.indexOf(255); i >= 0; i = this.data.indexOf(255, i + 1)) {
-      painted.push(i)
-      this.data[i] = 0
+    let count = 0
+    for (let i = this.data.indexOf(255); i >= 0; i = this.data.indexOf(255, i + 1)) count++
+    if (count > 0) {
+      if (count * 4 <= this.data.length) {
+        const painted = new Uint32Array(count)
+        let k = 0
+        for (let i = this.data.indexOf(255); i >= 0; i = this.data.indexOf(255, i + 1)) painted[k++] = i
+        this.data.fill(0)
+        this.version++
+        this.push({ kind: 'flip', indices: painted })
+      } else {
+        const before = this.data.slice()
+        this.data.fill(0)
+        this.version++
+        this.push({ kind: 'snapshot', data: before })
+      }
+    } else {
+      this.version++
     }
-    this.version++
-    if (painted.length > 0) this.push({ kind: 'flip', indices: painted })
   }
 
   /** Takes back the last stroke, invert or clear. */
   undo(): boolean {
     const op = this.undoStack.pop()
     if (!op) return false
+    this.undoSize -= opBytes(op)
     this.version++
     if (op.kind === 'invert') {
       for (let i = 0; i < this.data.length; i++) this.data[i] = 255 - this.data[i]
+    } else if (op.kind === 'snapshot') {
+      this.data.set(op.data)
     } else {
       for (const i of op.indices) this.data[i] = 255 - this.data[i]
     }
@@ -110,11 +161,27 @@ export class MaskBuffer {
     for (let i = 0; i < values.length; i++) this.data[i] = values[i] >= 128 ? 255 : 0
     this.version++
     this.undoStack = []
+    this.undoSize = 0
   }
 
+  private recordChange(i: number): void {
+    const s = this.stroke
+    if (!s) return
+    if (this.strokeLen === s.length) {
+      const bigger = new Uint32Array(s.length * 2)
+      bigger.set(s)
+      this.stroke = bigger
+    }
+    this.stroke![this.strokeLen++] = i
+  }
+
+  /** Adds a step; the oldest steps go when there are more than MASK_UNDO_LIMIT or more bytes than the cap (the newest stays). */
   private push(op: Op): void {
     this.undoStack.push(op)
-    if (this.undoStack.length > MASK_UNDO_LIMIT) this.undoStack.shift()
+    this.undoSize += opBytes(op)
+    while (this.undoStack.length > MASK_UNDO_LIMIT || (this.undoSize > this.undoMaxBytes && this.undoStack.length > 1)) {
+      this.undoSize -= opBytes(this.undoStack.shift()!)
+    }
   }
 }
 

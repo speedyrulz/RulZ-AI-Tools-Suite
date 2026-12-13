@@ -129,7 +129,10 @@ while the gate is held by someone else.**
 - `planning`: `chapters` (plan chapters up front, scenes one chapter at a time) or `full` (everything up front).
   Can be changed until the first scene is written.
 - `length`: `short` | `novella` | `novel`; S2 derives chapter count and words per scene from it.
-- `continuityModelId`: model id, or null for the project's model.
+- `continuityModelId`: model id, or null for the Planning model (see `planModelId`; the project's model without one).
+- `planModelId` (0.61.0, optional): the story's Planning model, a model id. Missing or null = no Planning model: the
+  Planning model is the Writing model (the project's `modelId`) and the story runs exactly as before 0.61.0. The key is
+  never written for such a story; a patch of null removes it. See 11.4 "Models".
 - `rev` rises by one on every write. Every changing call carries the `rev` it was based on; a stale `rev` is
   refused with "This guided story was changed on another screen. It has been reloaded."
 - Unknown keys are kept on write (later stages add keys).
@@ -686,6 +689,8 @@ export interface GuidedSetup {
   planning: GuidedPlanning
   length: GuidedLength
   continuityModelId: string | null
+  /** 0.61.0: the Planning model. null or missing = the Writing model (the project's modelId). */
+  planModelId?: string | null
   /** S2. null or missing = the length's default. */
   chapters: number | null // whole number, 1-100 (1-40 before 0.57.0)
   scenesPerChapter: number | null // whole number, 1-12 (0.58.0: the min of sceneRange when one is stored)
@@ -1674,19 +1679,51 @@ Scene jobs run in main on the S1/S2 engine. `GuidedRuns` keeps the bookkeeping; 
 - sends thinking off (every `startGeneration` call already does), with the project's adapters and sampling, and with
   the schema sampling of S1 for structured replies.
 
-**Models.**
-- Continuity runs on the continuity model: `setup.continuityModelId`, or the project's model when that is null.
-- Everything else runs on the project's model.
-- Both are loaded with `models.ensure(id, 'writing')`. S3 adds no swap code of its own: `startLoad` already unloads
-  the previous model on the same host when the app's "Unload the previous model" setting is on. With that setting
-  on, the models take turns per scene (the owner's choice): the writing model, then the continuity model after
-  each Approve, then the writing model again at the next Q&A. With it off, both stay loaded if they fit.
+**Models.** (0.61.0: two models.) A story has a **Planning model** (`setup.planModelId`) and a **Writing model** (the
+project's `modelId`, which plain Writing mode uses too). Each guided job loads the model its slot names by itself; the
+owner never visits the load page.
+- **Writing model: scene prose only.** Drafting and writing a scene again, and the tracked-change jobs that rewrite
+  scene text. The writing sample of the style wizard is prose in the story's voice, so it also uses the Writing model.
+- **Planning model: everything else.** The bible wizards, act, chapter and scene planning, the scene questions and
+  the scene plan, Story check and Check before approve, and continuity.
+- **Continuity** runs on `setup.continuityModelId`, else the Planning model, else the project's model.
+- **No Planning model** (`planModelId` null or missing, or equal to the Writing model): one model for everything,
+  exactly as before 0.61.0, with no keep or unload logic.
+- **No Writing model chosen.** With a Planning model set and a project that has no model, a Writing-model job is refused
+  with "Choose a Writing model for this story. With a separate Planning model, the active model could be the Planning
+  model." (the newest loaded model is never used for prose then). A Planning job always names its model.
+- **Adapters and sampling.** The project's sampling goes to every request. The project's adapters (strengths for the
+  Writing model) go to the Writing model's requests only; the Planning model's requests carry none. (A request that
+  names an adapter the model did not load would be ignored by the server, not fail; this keeps the Planning model's own
+  adapters at their own strengths.)
+- **Loading.** Models are loaded with `models.ensure(id, 'writing')`, with that model's saved Writing load settings.
+  One helper (`src/main/guided/twoModels.ts`) is used by all three load sites (the assist jobs, the plan jobs and the
+  scene jobs). When the other model of the pair (the partner) is ready on this PC and the one to load is not:
+  - the helper asks for a memory estimate of the new model with the partner counted as staying loaded;
+  - only the verdict "fits" keeps the partner (`ensure` gets `keep: [partner]`, so "Unload the previous model" leaves
+    it loaded). "Tight", "partial" and "unknown" unload the partner first, whatever the setting says;
+  - a partner that is in use right now is never unloaded: it is kept and the job gets a warning naming it;
+  - a partner on a vast.ai rental or at OpenRouter is never unloaded and never counted, and a job never starts a model
+    on a rental;
+  - every other loaded model is treated as before: the "Unload the previous model" setting decides.
+- **Last pair.** The app remembers the pair of models that was last **used** (a setting): every guided job, right after
+  it has read the story's setup and the project it runs with, notes that story's Planning model and the project's
+  Writing model, in the order the jobs run (they take turns at the model gate). Nothing else writes it: changing a
+  setup or a project's model, or starting a story, does not. A story with one model (no Planning model, or the same
+  one) is remembered as having no Planning model; a project with no Writing model is remembered as having none. The
+  note is made at once with the values in hand and never delays or fails the job. A new guided story starts from the
+  remembered pair: when the project has no model, main sets the remembered Writing model, and only if the project
+  still has none at the moment of the write (a model chosen meanwhile is never replaced). Then it reads the project
+  again and fills the remembered Planning model only when the start request gave none, the project now has a Writing
+  model, and the remembered Planning model is a different model still in the library. If setting the Writing model
+  fails, the story starts without a Planning model and the failure is logged.- **Phone.** A computer that knows two models says `twoModels: true` in `guided:get`; a phone shows the Planning model
+  choice only then, because an older computer refuses the unknown setup key.
 - **A load that fails, or Stop during a load.** `startLoad` unloads the previous model **before** the new one is
   ready, and the plan-job code checks Stop only after `ensure` returns. S3 defines the outcome:
 
   | Case | Job ends | Scene and continuity | Gate, holds, `then` |
   | --- | --- | --- | --- |
-  | The writing model fails to load (questions, plan, draft, change) | `error`: "The project's model could not be loaded: <reason>. Load it in LLM Suite, then Retry." | Nothing stored; the step is unchanged; the screen shows **Retry** (submitted answers stay submitted) | The gate and the NovelStore hold are released, and the busy mark cleared, in `finally`. No `then` |
+  | The writing model fails to load (questions, plan, draft, change) | `error`: "The project's model could not be loaded: <reason>. Load it in LLM Suite, then Retry." (with two models: "The story's planning model ..." or "The story's writing model ...") | Nothing stored; the step is unchanged; the screen shows **Retry** (submitted answers stay submitted) | The gate and the NovelStore hold are released, and the busy mark cleared, in `finally`. No `then` |
   | The continuity model fails to load | `error` with the same sentence for the continuity model | Continuity stays `waiting` with the reason and **Save continuity now**. The scene stays approved, and nothing was generated or written | Released. `then` (the next scene's questions) is **not** started; the screen offers **Start questions** |
   | Stop arrives while a model loads | `stopped` as soon as `ensure` returns or fails; the request is never sent | As the load-failure rows: nothing stored; continuity stays `waiting` | Released. No `then`. The newly loaded model stays loaded |
 
@@ -3287,7 +3324,8 @@ existing one already reads the bible, the story so far and the state before the 
 | --- | --- | --- | --- | --- | --- |
 | **Check** | `checkScene`, the scene, `text` = the version text (not the file), cursor at the end, no selection, no note; `fitRequest` as `WritingRuns` builds it; `wholeSceneProblem` refuses a scene too long for the model | the existing check task | `max(1024, project replyTokens)`, as `WritingRuns` | `CHECK_SCHEMA`, `parseCheckReplyResult`, `dedupeFindings`; each finding gets `key = findingKey(f)` | `index.json` `check` |
 
-- **Model.** The project's model (as the Editor's Check), with 11.4's load rules, gate, hold and busy mark.
+- **Model.** The Planning model (the project's model when the story has no separate Planning model), with 11.4's load
+  rules, gate, hold and busy mark.
 - **Storing.** When the job ends `done`, one `withScene` write sets `check` (12.3), bound to `versionId` and
   `textHash`. A newer check replaces the older one. Approve does not read it.
 - **Failure.** Stop, a reply that does not parse, a refusal or a cut reply stores nothing, by 11.4's rules (**Show

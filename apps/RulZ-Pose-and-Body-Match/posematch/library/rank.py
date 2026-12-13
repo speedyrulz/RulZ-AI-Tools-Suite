@@ -24,7 +24,7 @@ from .store import (
     connect_readonly,
     person_from_row,
 )
-from .thumbs import thumb_path
+from .thumbs import thumb_name, thumbs_dir
 
 GROUP_ORDER = (
     "missing", "not_analysed", "engine_error", "unreadable", "no_person", "not_enough_body",
@@ -252,14 +252,21 @@ def load_reference_set(
         [person_from_row(people_rows[fid]) for fid, _, _ in to_score]
     )
     faces = facing_batch(ref_joints, ref_conf, has_joint_conf=has_joint_conf)
+    # One listing of the thumbnails folder instead of one stat per reference.
+    thumb_folder = thumbs_dir(data_dir)
+    try:
+        with os.scandir(thumb_folder) as entries:
+            thumb_files = {e.name for e in entries if e.is_file()}
+    except OSError:
+        thumb_files = set()
     rows = []
     for i, (file_id, key, path) in enumerate(to_score):
         face = faces.facing(i)
         a = analyses[file_id]
-        thumb = thumb_path(data_dir, key, a["size"], a["mtime_ns"])
+        name = thumb_name(key, a["size"], a["mtime_ns"])
         rows.append(ReferenceRow(
             file_id=int(file_id), key=key, path=path,
-            thumbnail=None if thumb is None else str(thumb),
+            thumbnail=str(thumb_folder / name) if name in thumb_files else None,
             people_in_reference=counts.get(file_id, 1),
             reference_facing=None if face is None else face.label,
             reference_yaw_deg=None if face is None else face.yaw_deg,

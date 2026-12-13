@@ -183,6 +183,11 @@ export interface AppSettings {
   closeToTray: boolean
   /** Writing mode: folder holding the novel projects; '' = <Documents>\RulZ Novels. */
   writingRoot: string
+  /**
+   * Guided writing (0.61.0): the last Planning and Writing model pair a guided story used. A new guided story starts from it
+   * (main fills it in at guided:start). '' = none.
+   */
+  guidedModels: { planModelId: string; writingModelId: string }
   /** Phone access (RulZ Writer for Android): listen on the Tailscale address so the phone can connect. */
   phoneEnabled: boolean
   /** Port the phone connects to. */

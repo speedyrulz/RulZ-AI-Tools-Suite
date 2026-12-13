@@ -25,6 +25,7 @@ from . import atomic
 from . import attention
 from . import capabilities
 from . import checkpointing as ckpt
+from . import clarity as clarity_mod
 from . import compiling
 from . import delora as delora_mod
 from . import eva
@@ -1174,6 +1175,15 @@ def _thin_patch(trainer) -> int:
     (capabilities.BACKGROUND_KEPT, keyed by the arch's name, which cfg.model_arch is set to; 1 where a token is one
     cell, and for a family that is not in the table)."""
     return int(capabilities.BACKGROUND_KEPT.get(getattr(getattr(trainer, "arch", None), "name", None), 1))
+
+
+def _race_clarity(variants) -> dict | None:
+    """A race table's Clarity (clarity.race_table); None when it cannot be made: it never breaks a race."""
+    try:
+        return clarity_mod.race_table(variants)
+    except Exception as e:  # noqa: BLE001
+        log.debug("Clarity: %s", e)
+        return None
 
 
 class Trainer(RaceParallelMixin):
@@ -5344,11 +5354,13 @@ class Trainer(RaceParallelMixin):
         out["prompt_drift"] = {v.name: getattr(v.state.get("controller"), "last_drift", None) for v in rr.variants}
         out["settings"] = {v.name: race_mod.format_overrides(v.overrides) for v in rr.variants}
         out["estimate"] = rr.estimate
+        out["clarity"] = _race_clarity(rr.variants)  # logged only (clarity.py)
         return out
 
     def _race_report(self) -> None:
         rr = self.race
-        race_mod.write_report(self.job_dir / "race.json", rr.schedule, rr.variants, {"estimate": rr.estimate})
+        race_mod.write_report(self.job_dir / "race.json", rr.schedule, rr.variants,
+                              {"estimate": rr.estimate, "clarity": _race_clarity(rr.variants)})
         self.status.update(race=self._race_status())
 
     def _race_running(self) -> bool:
@@ -7887,7 +7899,9 @@ class Trainer(RaceParallelMixin):
                 lora_mod.set_extras_enabled(sl.model, False)
         if check is None:
             check = not tag and n_seeds is None
-        face, body, seeds = self._score_probe(jobs, images, step, check=check)
+        # (clarity only for a plain probe: a tagged or counted one - the noise check, the soup's base, the block audit -
+        # discards what it would measure)
+        face, body, seeds = self._score_probe(jobs, images, step, check=check, clarity=not tag and n_seeds is None)
         return face, body, images, seeds
 
     def _probe_jobs(self, step: int, tag: str = "", n_seeds: int | None = None, n_slots: int = 1) -> list:
@@ -7967,16 +7981,31 @@ class Trainer(RaceParallelMixin):
                             "unclear. This warning shows once", type(e).__name__, e)
             return None
 
-    def _score_probe(self, jobs: list, images: list[str], step: int, check: bool = True):
+    def _measure_clarity(self, into: dict, kind: str, path) -> None:
+        """Clarity of one face or body probe picture, appended to into[kind] (clarity.measure; None when it cannot be
+        read). Logged only; never raises into a probe."""
+        got = None
+        try:
+            from . import clarity
+
+            got = clarity.measure(path)
+        except Exception as e:  # noqa: BLE001  (a None keeps the pictures in step with the seeds)
+            log.debug("Clarity: %s", e)
+        into.setdefault(kind, []).append(got)
+
+    def _score_probe(self, jobs: list, images: list[str], step: int, check: bool = True, clarity: bool = True):
         """Score a probe's rendered images: (face, body, seeds) as _probe_with returns them. check: also read each
-        checked prompt's renders for the prompt check, into seeds["frames"] ({prompt name: [frame per seed]})."""
+        checked prompt's renders for the prompt check, into seeds["frames"] ({prompt name: [frame per seed]}).
+        clarity: also measure each face and body picture's sharpness (clarity.py), into seeds["clarity"] ({kind:
+        [measure per picture]}), whether or not its likeness score was skipped."""
         from . import promptcheck
 
         if getattr(self, "person_likeness", None) is not None:
-            return self._score_person_probe(jobs, images, step, check)
+            return self._score_person_probe(jobs, images, step, check, clarity)
         specs = {c.name: c for c in promptcheck.checks(self.cfg)} if check else {}
         frames: dict[str, list] = {}
         seeds: dict[str, list] = {"face": [], "body": []}
+        sharp: dict[str, list] = {}
         gold = self.face_scorer is not None and getattr(self.face_scorer, "gold", None) is not None
         if gold:
             seeds["gold"] = []
@@ -7984,6 +8013,8 @@ class Trainer(RaceParallelMixin):
             self._set_body_strangers([p for job, p in zip(jobs, images) if job.kind == "body"])
         self.status.update(stage=f"scoring probes (step {step})")
         for job, p in zip(jobs, images):  # scoring stays in this thread: the scorers are not shared across threads
+            if clarity and job.kind in ("face", "body"):
+                self._measure_clarity(sharp, job.kind, p)
             if job.kind == "face":
                 sc = self.face_scorer.score(p, step, 0, gold=gold, qc=True)
                 if sc.skipped:
@@ -7998,6 +8029,8 @@ class Trainer(RaceParallelMixin):
                 frames.setdefault(spec.name, []).append(self._probe_frame(p, spec.expect))
         if any(f is not None for group in frames.values() for f in group):
             seeds["frames"] = frames
+        if sharp:
+            seeds["clarity"] = sharp
         face_scores = [v for v in seeds["face"] if v is not None]
         body_scores = [v for v in seeds["body"] if v is not None]
         face = sum(face_scores) / len(face_scores) if face_scores else None
@@ -8045,7 +8078,7 @@ class Trainer(RaceParallelMixin):
                                           person=key))
         return jobs
 
-    def _score_person_probe(self, jobs: list, images: list[str], step: int, check: bool = True):
+    def _score_person_probe(self, jobs: list, images: list[str], step: int, check: bool = True, clarity: bool = True):
         """Per-person likeness: score each render with its own person's scorers (and its framing for that person's
         prompt check), and each face render with every other person's face scorer (bleed, logged only). Returns (None,
         None, {"people": {person: (face, body, images, seeds)}, "bleed": {"A>B": mean raw percent}})."""
@@ -8062,6 +8095,7 @@ class Trainer(RaceParallelMixin):
             specs = {c.name: c for c in promptcheck.checks(pl.controllers[key].cfg)} if check else {}
             frames: dict[str, list] = {}
             seeds: dict[str, list] = {"face": [], "body": []}
+            sharp: dict[str, list] = {}
             # gold only with this person's own gold references (the shared model alone scores nothing)
             gold = (face_sc is not None and getattr(face_sc, "gold", None) is not None
                     and getattr(face_sc, "gold_refs", None) is not None)
@@ -8069,6 +8103,8 @@ class Trainer(RaceParallelMixin):
                 seeds["gold"] = []
             framing = (face_sc or self.face_scorer, body_sc or self.body_scorer)  # (the run's detect, never score)
             for job, p in mine:  # scoring stays in this thread: the scorers are not shared across threads
+                if clarity and job.kind in ("face", "body"):
+                    self._measure_clarity(sharp, job.kind, p)
                 if job.kind == "face" and face_sc is not None:
                     sc = face_sc.score(p, step, 0, gold=gold, qc=True)
                     if sc.skipped:
@@ -8087,6 +8123,8 @@ class Trainer(RaceParallelMixin):
                     frames.setdefault(spec.name, []).append(self._probe_frame(p, spec.expect, framing))
             if any(f is not None for group in frames.values() for f in group):
                 seeds["frames"] = frames
+            if sharp:
+                seeds["clarity"] = sharp
             face_scores = [v for v in seeds["face"] if v is not None]
             body_scores = [v for v in seeds["body"] if v is not None]
             out[key] = (sum(face_scores) / len(face_scores) if face_scores else None,
@@ -9143,7 +9181,7 @@ class Trainer(RaceParallelMixin):
             log.warning("Remote render: the shadow probe of step %d did not come back (%s); the next probe is a "
                         "shadow round again", r.step, why)
             return
-        face, body, _ = self._score_probe(r.jobs, got.images, r.step, check=False)
+        face, body, _ = self._score_probe(r.jobs, got.images, r.step, check=False, clarity=False)
         self.status.update(stage="training")
         kind, mine, theirs = next(((k, a, b) for k, a, b in (("face", sh["face"], face), ("body", sh["body"], body))
                                    if a is not None and b is not None), (None, None, None))

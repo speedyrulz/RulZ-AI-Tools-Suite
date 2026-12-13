@@ -992,6 +992,7 @@ def follow_leader(win: Variant, v: Variant) -> list[str]:
     if wc is not None and vc is not None:
         c = copy.deepcopy(wc, {id(wc.cfg): vc.cfg})
         c.lr_factor, c.face_bias = vc.lr_factor, vc.face_bias
+        c.last_clarity = copy.deepcopy(getattr(vc, "last_clarity", None))  # (its own latest probe's, for the race table; not the leader's)
         v.state["controller"] = c
     return notes
 
@@ -1125,6 +1126,16 @@ def noise_note(margin: float) -> str:
 def write_report(path, schedule: RaceSchedule, variants: list[Variant], extra: dict | None = None) -> None:
     rows = [{"name": v.name, "settings": format_overrides(v.overrides), "dropped_after_round":
              schedule.dropped.get(v.idx)} for v in variants]
+    sharp = (extra or {}).get("clarity")  # clarity.py (logged only): each row's latest Clarity and a "softer" mark
+    if isinstance(sharp, dict):
+        for row in rows:
+            mine = (sharp.get("rows") or {}).get(row["name"])
+            if mine:
+                row["clarity_face"], row["clarity_body"], row["clarity_step"] = mine["face"], mine["body"], mine["step"]
+            softer = {kind: (by_step.get(str(mine["step"])) or {}).get(row["name"]) for kind, by_step in
+                      (sharp.get("soft") or {}).items()} if mine else {}
+            if any(softer.values()):
+                row["softer"] = {kind: pct for kind, pct in softer.items() if pct}  # percent below the crispest row
     from .atomic import writing
 
     note = {"noise_note": noise_note(schedule.margin)} if schedule.drop_lowest else {}

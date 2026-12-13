@@ -1,9 +1,10 @@
 import type { Job, ServerConfig, ServerStatus } from '@shared/types'
 import { isVideoTask } from '@shared/video'
 import { AlertTriangle, Film, ListOrdered, Trash2, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { videoTimeLeft } from '../lib/video'
 import { useCatalog } from '../stores/catalog'
+import { sameJob } from '../components/create/PreviewPane'
 import { Badge, Button, Card, ConfirmDialog, EmptyState, PageTitle, ProgressBar, StatusChip } from '../components/ui'
 import { api } from '../lib/api'
 import { serverLabel } from '../lib/create'
@@ -53,7 +54,9 @@ function ServerCard({ server, status }: { server: ServerConfig; status: ServerSt
   )
 }
 
-function JobRow({ job, serverName }: { job: Job; serverName: string | undefined }) {
+/** One row of the queue. Memoised on the job's content (the main process sends new copies of every job on each update),
+ *  so a progress step of one job does not re-render the other rows. */
+export const JobRow = memo(function JobRow({ job, serverName }: { job: Job; serverName: string | undefined }) {
   const preview = useJobs((s) => s.previews[job.id])
   const cancel = useJobs((s) => s.cancel)
   const video = useCatalog((s) => isVideoTask(s.recipes.find((r) => r.id === job.settings.recipeId)?.task))
@@ -98,7 +101,7 @@ function JobRow({ job, serverName }: { job: Job; serverName: string | undefined 
       )}
     </li>
   )
-}
+}, (a, b) => a.serverName === b.serverName && sameJob(a.job, b.job))
 
 export function QueuePage() {
   const servers = useServers((s) => s.servers)

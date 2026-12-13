@@ -1,15 +1,9 @@
 import { PROMPT_VARIATIONS_MAX, PROMPT_VARIATIONS_MIN, type PromptHelperAction } from '@shared/types'
 import { Layers, PenLine, Sparkles, Undo2, X } from 'lucide-react'
-import { useRef, useState } from 'react'
-import { api } from '../lib/api'
+import { useEffect, useState } from 'react'
 import { usePromptHelperBusy } from '../stores/promptHelper'
-import { clampVariations, helperErrorText, isCancelled, newRequestId } from '../lib/promptHelper'
+import { clampVariations } from '../lib/promptHelper'
 import { Button, Checkbox, NumberInput, Spinner } from './ui'
-
-interface Variation {
-  text: string
-  on: boolean
-}
 
 /** The prompt helper's buttons for a prompt box: Expand, Rewrite for this model, Variations (LLM Suite, main process).
  *  All three are secondary buttons; the page keeps its one red button. */
@@ -31,55 +25,40 @@ export function PromptHelperBar({
   /** Queues one job per prompt; true when it worked. */
   onGenerate: (prompts: string[]) => Promise<boolean>
 }) {
-  const [busy, setBusy] = useState<PromptHelperAction | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [undo, setUndo] = useState<{ before: string; after: string } | null>(null)
+  // Busy state, the request id and the Variations answer live in the store, so the bar can be mounted again (Queue page
+  // and back) and still shows Cancel and the result.
+  // Everything of this box is kept per kind (image or video), so the other page's request, answer or Undo never shows
+  // here. One request runs at a time: while the other box's runs, the buttons here are disabled.
+  const running = usePromptHelperBusy((s) => s.action)
+  const owner = usePromptHelperBusy((s) => s.owner)
+  const error = usePromptHelperBusy((s) => s.error[kind])
+  const list = usePromptHelperBusy((s) => s.variations[kind])
+  const undo = usePromptHelperBusy((s) => s.undo[kind])
+  const busy = owner === kind ? running : null
+  const otherBusy = running !== null && owner !== kind
   const [count, setCount] = useState(() => clampVariations(defaultCount))
-  const [list, setList] = useState<Variation[] | null>(null)
   const [queuing, setQueuing] = useState(false)
-  const current = useRef<string | null>(null)
-  const latest = useRef(prompt)
-  latest.current = prompt
+  useEffect(() => {
+    usePromptHelperBusy.getState().setLatestPrompt(kind, prompt)
+  }, [kind, prompt])
 
   const empty = !prompt.trim()
-  const run = async (action: PromptHelperAction): Promise<void> => {
-    if (busy || empty) return
-    const id = newRequestId()
-    current.current = id
-    setBusy(action)
-    usePromptHelperBusy.getState().setBusy(true) // the prompt box is read-only until the answer is in
-    setError(null)
-    try {
-      const res = await api().promptHelper.run({
-        id,
-        action,
-        prompt,
-        kind,
-        ...(style ? { style } : {}),
-        ...(action === 'variations' ? { count } : {})
-      })
-      if (action === 'variations') {
-        setList(res.prompts.map((text) => ({ text, on: true })))
-      } else if (res.prompts[0]) {
-        // The box is read-only meanwhile, but the prompt can still change from outside (Use these settings): then the
-        // answer belongs to a prompt that is gone, and is dropped.
-        if (latest.current !== prompt) setError('The prompt changed while LLM Suite worked, so its answer was not used.')
-        else {
-          setUndo({ before: prompt, after: res.prompts[0] })
-          setPrompt(res.prompts[0])
-        }
-      }
-    } catch (e) {
-      if (!isCancelled(e)) setError(helperErrorText(e))
-    } finally {
-      current.current = null
-      usePromptHelperBusy.getState().setBusy(false)
-      setBusy(null)
-    }
+  const run = (action: PromptHelperAction): Promise<void> => {
+    if (running !== null || empty) return Promise.resolve()
+    usePromptHelperBusy.getState().setLatestPrompt(kind, prompt)
+    return usePromptHelperBusy.getState().run({
+      action,
+      prompt,
+      kind,
+      ...(style ? { style } : {}),
+      count,
+      // the page's own prompt store: it lands even when this bar was unmounted meanwhile (the store keeps the Undo)
+      onPrompt: (_before, after) => setPrompt(after)
+    })
   }
-  const cancel = (): void => {
-    if (current.current) void api().promptHelper.cancel(current.current)
-  }
+  const cancel = (): void => usePromptHelperBusy.getState().cancel()
+  const setList = (next: typeof list): void => usePromptHelperBusy.getState().setVariations(kind, next)
+  const setUndo = (next: typeof undo): void => usePromptHelperBusy.getState().setUndo(kind, next)
   const picked = list?.filter((v) => v.on) ?? []
   const generate = async (): Promise<void> => {
     if (queuing || picked.length === 0) return
@@ -96,15 +75,15 @@ export function PromptHelperBar({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={busy !== null || empty} onClick={() => void run('expand')} title="Add detail to the prompt with LLM Suite">
+        <Button size="sm" disabled={running !== null || empty} onClick={() => void run('expand')} title="Add detail to the prompt with LLM Suite">
           {busy === 'expand' ? <Spinner size={14} /> : <Sparkles size={14} />}
           Expand
         </Button>
-        <Button size="sm" disabled={busy !== null || empty} onClick={() => void run('rewrite')} title="Write the prompt the way this model likes it">
+        <Button size="sm" disabled={running !== null || empty} onClick={() => void run('rewrite')} title="Write the prompt the way this model likes it">
           {busy === 'rewrite' ? <Spinner size={14} /> : <PenLine size={14} />}
           Rewrite for this model
         </Button>
-        <Button size="sm" disabled={busy !== null || empty} onClick={() => void run('variations')} title="Ask LLM Suite for different wordings">
+        <Button size="sm" disabled={running !== null || empty} onClick={() => void run('variations')} title="Ask LLM Suite for different wordings">
           {busy === 'variations' ? <Spinner size={14} /> : <Layers size={14} />}
           Variations
         </Button>
@@ -115,7 +94,7 @@ export function PromptHelperBar({
           min={PROMPT_VARIATIONS_MIN}
           max={PROMPT_VARIATIONS_MAX}
           step={1}
-          disabled={busy !== null}
+          disabled={running !== null}
           onCommit={(n) => setCount(clampVariations(n))}
         />
         {busy !== null && (
@@ -141,6 +120,11 @@ export function PromptHelperBar({
       {busy !== null && (
         <p role="status" className="text-xs text-muted">
           Asking LLM Suite. This can take a minute.
+        </p>
+      )}
+      {otherBusy && (
+        <p role="status" className="text-xs text-muted">
+          LLM Suite is working on the {owner === 'video' ? 'video' : 'image'} prompt. Wait for it or cancel it there.
         </p>
       )}
       {error && (

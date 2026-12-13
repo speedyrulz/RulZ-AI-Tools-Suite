@@ -67,6 +67,12 @@ export interface GridLayout {
   gap: number
   /** Factor the cells were scaled by (1 = native). */
   scale: number
+  /** Height of one row slot: the cell, or the row label block when that is taller (never above the side limit). */
+  rowH: number
+  /** Lines a row label may take, the line height and the font size it is drawn at (smaller than the usual ones when the rows are crowded). */
+  rowLabelLines: number
+  rowLabelLine: number
+  rowLabelSize: number
 }
 
 export function layoutGrid(input: GridLayoutInput): GridLayout {
@@ -89,11 +95,25 @@ export function layoutGrid(input: GridLayoutInput): GridLayout {
 
   const cellW = Math.max(GRID_CELL_MIN, Math.floor(nativeW * k))
   const cellH = Math.max(GRID_CELL_MIN, Math.floor(nativeH * k))
+
+  // A row is at least as tall as its label block, as far as the side limit allows; when even that is too much the
+  // label gets fewer lines, and then a smaller font, rather than running into the next row's label.
+  const slotCap = Math.max(cellH, Math.floor(maxCellH))
+  const block = m.rowLabelLines * m.labelLine
+  const rowH = Math.max(cellH, Math.min(block, slotCap))
+  const rowLabelLines = Math.max(1, Math.min(m.rowLabelLines, Math.floor(rowH / m.labelLine)))
+  const squeeze = rowH < m.labelLine
+  const rowLabelLine = squeeze ? rowH : m.labelLine
+  const rowLabelSize = squeeze ? Math.max(6, Math.floor((m.labelSize * rowH) / m.labelLine)) : m.labelSize
   return {
     width: fixedW + cols * cellW + (cols - 1) * m.gap,
-    height: fixedH + rows * cellH + (rows - 1) * m.gap,
+    height: fixedH + rows * rowH + (rows - 1) * m.gap,
     cellW,
     cellH,
+    rowH,
+    rowLabelLines,
+    rowLabelLine,
+    rowLabelSize,
     originX: m.pad + m.rowLabelW,
     originY: headerH + colLabelH,
     headerH,
@@ -109,8 +129,14 @@ export function cellX(layout: GridLayout, col: number): number {
   return layout.originX + col * (layout.cellW + layout.gap)
 }
 
+/** Top of a row's slot (its label block is centred in it). */
+export function rowY(layout: GridLayout, row: number): number {
+  return layout.originY + row * (layout.rowH + layout.gap)
+}
+
+/** Top of a cell: centred in its row slot (the slot is the cell's height unless the row label needs more). */
 export function cellY(layout: GridLayout, row: number): number {
-  return layout.originY + row * (layout.cellH + layout.gap)
+  return rowY(layout, row) + Math.floor((layout.rowH - layout.cellH) / 2)
 }
 
 type Measure = (text: string) => number

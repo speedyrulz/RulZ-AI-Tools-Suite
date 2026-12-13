@@ -246,10 +246,13 @@ const projectKey = (folder: string): string => (process.platform === 'win32' ? l
 const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** projectPatch's compare-and-set values: each key must still hold that value (modelId: null = still no model). */
+export type ProjectExpect = Partial<{ title: string; povTense: string; modelId: string | null }>
+
 /** projectPatch's compare-and-set found another value than expected (changed elsewhere meanwhile). */
 export class ProjectConflictError extends Error {
-  constructor(readonly key: 'title' | 'povTense') {
-    super(`The project's ${key === 'title' ? 'title' : 'point of view and tense'} was changed elsewhere meanwhile.`)
+  constructor(readonly key: 'title' | 'povTense' | 'modelId') {
+    super(`The project's ${key === 'title' ? 'title' : key === 'modelId' ? 'model' : 'point of view and tense'} was changed elsewhere meanwhile.`)
     this.name = 'ProjectConflictError'
   }
 }
@@ -798,10 +801,10 @@ export class NovelStore {
    * `expect` (optional) is compare-and-set: each key must still hold that value inside the same exclusive section as
    * the write, else ProjectConflictError is thrown and nothing is written.
    */
-  async projectPatch(folder: string, patch: ProjectPatch, expect?: Partial<Record<'title' | 'povTense', string>>): Promise<NovelProject> {
+  async projectPatch(folder: string, patch: ProjectPatch, expect?: ProjectExpect): Promise<NovelProject> {
     const p = this.get(folder)
     const saved = await this.mutate(p, async () => {
-      for (const [k, v] of Object.entries(expect ?? {}) as ['title' | 'povTense', string | undefined][]) {
+      for (const [k, v] of Object.entries(expect ?? {}) as ['title' | 'povTense' | 'modelId', string | null | undefined][]) {
         if (v !== undefined && p.project[k] !== v) throw new ProjectConflictError(k)
       }
       const next: NovelProject = { ...p.project }

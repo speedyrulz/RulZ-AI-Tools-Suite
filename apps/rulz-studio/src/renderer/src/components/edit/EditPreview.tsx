@@ -1,10 +1,10 @@
 import { ImageIcon } from 'lucide-react'
 import { api } from '../../lib/api'
-import { STATE_LABELS, jobFraction, previewJob, stateTone } from '../../lib/jobs'
+import { STATE_LABELS, jobFraction, stateTone } from '../../lib/jobs'
 import { batchResults, useCreate } from '../../stores/create'
 import { useEdit } from '../../stores/edit'
 import { openPicture } from '../../stores/events'
-import { useJobs } from '../../stores/jobs'
+import { useBatchPreview } from '../create/PreviewPane'
 import { useServers } from '../../stores/servers'
 import { TAB_ACTIONS } from '../../lib/edit'
 import { Badge, EmptyState, ProgressBar } from '../ui'
@@ -14,14 +14,10 @@ export function EditPreview() {
   const batchId = useEdit((s) => s.batchId)
   const tab = useEdit((s) => s.tab)
   const recent = useCreate((s) => s.recent)
-  const jobs = useJobs((s) => s.jobs)
-  const previews = useJobs((s) => s.previews)
   const servers = useServers((s) => s.servers)
-  const job = previewJob(jobs, batchId)
+  const { job, batchCount, frame } = useBatchPreview(batchId)
   const results = batchResults(recent, batchId)
-  const batchJobs = batchId ? jobs.filter((j) => j.batchId === batchId) : []
   const serverName = servers.find((s) => s.id === job?.serverId)?.name
-  const frame = job ? previews[job.id] : undefined
 
   if (!batchId) {
     return (
@@ -37,9 +33,9 @@ export function EditPreview() {
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">Live preview</h2>
           {job && <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>}
-          {job && batchJobs.length > 1 && (
+          {job && batchCount > 1 && (
             <span className="text-xs text-faint tabular-nums">
-              Picture {job.index + 1} of {batchJobs.length}
+              Picture {job.index + 1} of {batchCount}
             </span>
           )}
           {serverName && <span className="text-xs text-faint">{serverName}</span>}

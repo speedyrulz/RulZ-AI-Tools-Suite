@@ -130,6 +130,9 @@ export const settingsSchema = z.object({
   minimizeToTray: z.boolean().catch(D.minimizeToTray),
   closeToTray: z.boolean().catch(D.closeToTray),
   writingRoot: z.string().catch(D.writingRoot),
+  guidedModels: z
+    .object({ planModelId: z.string().catch(''), writingModelId: z.string().catch('') })
+    .catch(D.guidedModels),
   phoneEnabled: z.boolean().catch(D.phoneEnabled),
   phonePort: z.number().int().min(1).max(65535).catch(D.phonePort),
   phoneToken: z.string().catch(D.phoneToken),

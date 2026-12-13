@@ -108,8 +108,10 @@ class _PreviewJobs:
                 result = (token, None, 0, 0)
             try:
                 self._emit(*result)
-            except RuntimeError:
-                return  # the panel was deleted while this ran
+            except (RuntimeError, TypeError):
+                # The panel was deleted while this ran (PySide raises either, depending on how far
+                # the teardown got: "Internal C++ object already deleted" or "only accepts 0 argument(s)").
+                return
 
 
 class ImageView(QWidget):

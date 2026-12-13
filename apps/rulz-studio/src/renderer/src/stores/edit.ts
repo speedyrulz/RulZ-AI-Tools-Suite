@@ -47,6 +47,9 @@ import { selectOnlineIds, useServers } from './servers'
 
 type Values = Partial<Record<ParamKey, string | number>>
 
+/** Start found the picture or mask changed while it checked or uploaded: nothing was queued. */
+export const CHANGED_WHILE_SENDING_MESSAGE = 'The picture or mask changed while it was being sent. Press Start again.'
+
 /** Values the Edit page sets itself (from the source picture and the mask), never carried over from a recipe or item. */
 const MANAGED: ParamKey[] = ['image', 'mask', 'width', 'height', 'seed']
 
@@ -118,6 +121,11 @@ interface EditState {
 }
 
 let checkTimer: ReturnType<typeof setTimeout> | undefined
+/** Only the newest check may set `checks`: an older one (another model file) can answer last. */
+let checkTicket = 0
+/** What a check is about: recipe, variant and model files. A check answer is good while this is unchanged. */
+const choiceKey = (s: { recipeId: string; variantId: string; models: Record<string, string> }): string =>
+  JSON.stringify([s.recipeId, s.variantId, Object.entries(s.models).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))])
 let exportMask: (mask: MaskBuffer) => Promise<Uint8Array> = maskToPng
 
 /** For tests: the PNG of a mask is made with a canvas, which the test runner does not have. */
@@ -412,9 +420,10 @@ export const useEdit = create<EditState>()((set, get) => {
       const s = get()
       const recipe = editRecipe(s.recipeId)
       if (!recipe) return null
+      const ticket = ++checkTicket
       const checks = await guard(() => api().recipes.check(recipe.id, s.variantId, s.models))
-      if (!checks || get().recipeId !== recipe.id || get().variantId !== s.variantId) return null
-      set({ checks })
+      if (!checks || choiceKey(get()) !== choiceKey(s)) return null
+      if (ticket === checkTicket) set({ checks })
       return checks
     },
     scheduleCheck: () => {
@@ -457,6 +466,10 @@ export const useEdit = create<EditState>()((set, get) => {
         const c = get()
         return c.source?.ref === snap.source.ref && c.source === snap.source && c.tab === snap.tab && c.recipeId === snap.recipeId && c.variantId === snap.variantId && c.mask === snap.mask && (c.mask?.version ?? 0) === snap.maskVersion
       }
+      const changedWhileSending = (): false => {
+        notifyError(new Error(CHANGED_WHILE_SENDING_MESSAGE))
+        return false
+      }
       // Fails early (before any upload) when the size cannot be made.
       const early = buildEditRequest({ ...snap, recipe, maskRef: snap.tab === 'inpaint' ? 'input:' + '0'.repeat(64) : null, sourceItemId: snap.source.itemId ?? undefined })
       if (!early.ok) {
@@ -465,8 +478,15 @@ export const useEdit = create<EditState>()((set, get) => {
       }
       set({ submitting: true })
       try {
-        const checks = (await get().runCheck()) ?? get().checks
-        if (!unchanged()) return false
+        const key = choiceKey(get())
+        const result = await get().runCheck()
+        // null with a changed choice: the check was about something else. Say so instead of doing nothing.
+        if (!result && choiceKey(get()) !== key) {
+          notifyError(new Error('The model choice changed while it was being checked. Press Start again.'))
+          return false
+        }
+        const checks = result ?? get().checks
+        if (!unchanged()) return changedWhileSending()
         const online = selectOnlineIds(useServers.getState())
         const gpu = effectiveGpu(snap.gpu, online)
         if (!canGenerate(checks, gpu)) {
@@ -477,7 +497,7 @@ export const useEdit = create<EditState>()((set, get) => {
         if (snap.tab === 'inpaint' && snap.mask) {
           const info = await api().inputs.add(await exportMask(snap.mask), 'mask')
           maskRef = info.ref
-          if (!unchanged()) return false
+          if (!unchanged()) return changedWhileSending()
         }
         const seed = seedForBatch(snap.seedMode, snap.seed)
         const built = buildEditRequest({ ...snap, recipe, maskRef, seed, gpu, sourceItemId: snap.source.itemId ?? undefined })

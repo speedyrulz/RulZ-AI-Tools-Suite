@@ -66,6 +66,29 @@ function hashOf(text: string): string {
 const COUNT_CACHE_SIZE = 4000
 /** /tokenize requests in flight at once per instance; a long chat would otherwise send hundreds together. */
 const TOKENIZE_CONCURRENCY = 4
+
+/**
+ * How long a count may take: 15 s, plus 5 s for every 20,000 characters, at most 2 minutes. A long prompt (a guided
+ * scene draft fills the context) can take the server longer than 15 s to template and tokenize.
+ */
+export const countTimeoutMs = (chars: number): number => Math.min(120_000, 15_000 + Math.ceil(Math.max(0, chars) / 20_000) * 5_000)
+
+/** Tokens a message costs in the template beyond its text (role markers, separators); generous on purpose. */
+const TEMPLATE_TOKENS_PER_MESSAGE = 16
+
+/**
+ * A count without the template: each message's text counted by the model's tokenizer, plus a margin per message,
+ * images and tool definitions. Null when even the text cannot be counted.
+ */
+export async function roughConversationTokens(messages: WireMessage[], api: ContextApi): Promise<number | null> {
+  let total = 64
+  for (const m of messages) {
+    const n = await api.countText(textOf(m)).catch(() => null)
+    if (n === null) return null
+    total += n + TEMPLATE_TOKENS_PER_MESSAGE + imageCount(m) * IMAGE_TOKENS
+  }
+  return total + ((await api.countTools?.().catch(() => 0)) ?? 0)
+}
 /** Longest a model stays held between tool rounds without hearing from the renderer. */
 const TURN_HOLD_MAX_MS = 30 * 60_000
 
@@ -378,7 +401,7 @@ export class ChatService {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ content, add_special: true }),
-          signal: AbortSignal.timeout(15000)
+          signal: AbortSignal.timeout(countTimeoutMs(content.length))
         }, by)
         if (!res.ok) return null
         const j = (await res.json()) as { tokens?: unknown[] }
@@ -409,7 +432,7 @@ export class ChatService {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ messages: textOnly }),
-            signal: AbortSignal.timeout(15000)
+            signal: AbortSignal.timeout(countTimeoutMs(textOnly.reduce((a, m) => a + m.content.length, 0)))
           }, by)
           if (!res.ok) return null
           const { prompt } = (await res.json()) as { prompt?: string }
@@ -516,8 +539,10 @@ export class ChatService {
         if (req.prefitted) {
           // The caller assembled the request to fit (Writing mode): never trim it, fail clearly instead.
           const max = req.sampling.maxTokens ?? reserve
-          const used = await api.countConversation(messages)
-          if (used === null) throw new Error("Could not count the request's tokens, so it was not sent.")
+          // The exact count (template applied); when the server cannot give it (a large prompt can be slow to template,
+          // or the template refuses the counting request), the messages' own text plus a margin for the template.
+          const used = (await api.countConversation(messages)) ?? (await roughConversationTokens(messages, api))
+          if (used === null) throw new Error("Could not count the request's tokens (the model's server did not answer the count), so it was not sent.")
           if (used + max > inst.contextLength) {
             throw new Error(`The request is larger than the model's context (${(used + max).toLocaleString()} of ${inst.contextLength.toLocaleString()} tokens).`)
           }

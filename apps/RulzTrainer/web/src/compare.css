@@ -24,6 +24,10 @@
 .cp-rowtitle { margin: 0 0 var(--space-2); font: var(--text-card-title); }
 .cp-charts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
 .cp-chart { display: flex; flex-direction: column; min-width: 0; }
+.cp-charts--two { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: var(--space-3); }
+.cp-clarity { padding: 0 var(--space-3) var(--space-2); }
+.cp-clarity .cl-softlist { margin-top: 0; }
+.cp-mixed, .cp-measure { margin: var(--space-1) 0 0; }
 .cp-hint { margin: 0 var(--space-3) var(--space-1); color: var(--faint); font-size: 12px; }
 .cp-plot { height: 210px; width: 100%; }
 .cp-empty { margin: var(--space-3); color: var(--faint); font-size: 13px; }
@@ -110,7 +114,7 @@
 @media (max-width: 1399.98px) { .cp-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 767.98px) {
   .cp-body { padding: var(--space-3); }
-  .cp-charts { grid-template-columns: minmax(0, 1fr); }
+  .cp-charts, .cp-charts.cp-charts--two { grid-template-columns: minmax(0, 1fr); }
   .cp-bar { gap: var(--space-2); }
   .cp-chips { flex-basis: 100%; order: 3; }
   .rn-bar .rz-select.cp-add { width: 100%; order: 4; }

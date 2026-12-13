@@ -674,6 +674,7 @@ class MainWindow(QMainWindow):
             self.save_error = None
         except OSError as exc:
             self.save_error = str(exc)
+            self.show_note("error", f"Your settings could not be saved, so this change is lost when the app closes. {exc}")
 
     def set_theme(self, mode: str, *, save: bool = True) -> None:
         """Switch the theme live; with ``save`` the choice is written to settings.json."""
