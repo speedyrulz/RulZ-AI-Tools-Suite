@@ -79,7 +79,7 @@ def load_runs(dirs: list[Path]) -> list[dict]:
 
 def _norm(side: str, path: str) -> str:
     if side == 'wsl':
-        return path.replace('\\', '/').rstrip('/').lower()
+        return path.replace('\\', '/').rstrip('/')  # WSL paths are case-sensitive
     return ntpath.normcase(ntpath.normpath(path)).rstrip('\\')
 
 

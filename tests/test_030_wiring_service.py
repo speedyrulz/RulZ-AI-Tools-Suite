@@ -515,7 +515,7 @@ def test_a_known_address_is_downloaded_when_asked_for(libs, tmp_path, make_st, m
 
 def test_a_mature_picture_is_marked_and_the_level_rules(libs, tmp_path, make_st, monkeypatch):
     assert [Library._mature(v) for v in (None, False, True, 0, 1, 2, 4, 16, 'x')] == \
-        [False, False, True, False, False, True, True, True, False]
+        [True, False, True, False, False, True, True, True, True]  # unknown level: blurred (audit B19)
     lib = hashed_lib(libs, tmp_path, make_st, civitai_previews=True)
     fake_lookup(monkeypatch, nsfw=4)
     fake_download(monkeypatch)

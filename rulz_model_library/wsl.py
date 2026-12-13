@@ -52,7 +52,17 @@ def _list_cancellable(cancel: threading.Event, timeout: float) -> tuple[int, byt
     finally:
         if proc.poll() is None:
             _kill(proc)
-            proc.wait()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                log.warning('wsl.exe -l did not end after it was killed')
+        # Windows: communicate() reads in a thread that keeps the pipe locked while wsl.exe runs, so close only once
+        # the process has ended (a wsl.exe that outlived the kill would make close() wait for it).
+        if proc.stdout is not None and proc.poll() is not None:
+            try:
+                proc.stdout.close()
+            except (OSError, ValueError):
+                pass
 
 
 def distros(cancel: threading.Event | None = None, raise_timeout: bool = False) -> list[str]:
@@ -242,6 +252,12 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
             except (OSError, ValueError):
                 pass
         drainer.join(2)
+        if not drainer.is_alive() and proc.stderr is not None:  # (a read still blocked in it would block the close)
+            try:
+                proc.stderr.close()
+            except (OSError, ValueError):
+                pass
+        watcher.join(2)  # it may be setting a flag right now: read stalled / timed_out / killed after it is done
     if stalled.is_set() and not killed.is_set():
         log.warning('WSL agent %s made no progress for %s s: killed', args[:1], stall_timeout)
         on_line({'type': 'error', 'path': '',
@@ -252,7 +268,7 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
         on_line({'type': 'error', 'path': '', 'message': 'the WSL helper stopped responding'})
         return -1
     if not killed.is_set() and proc.returncode not in (0, None):
-        tail = b''.join(err_tail).decode('utf-8', errors='replace').strip().splitlines()[-3:]
+        tail = _decode(b''.join(err_tail)).strip().splitlines()[-3:]
         log.warning('WSL agent %s exited with %s: %s', args[:1], proc.returncode, ' | '.join(tail))
         on_line({'type': 'stderr', 'code': proc.returncode, 'message': ' '.join(tail)[-300:]})
     return -1 if killed.is_set() else proc.returncode

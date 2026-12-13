@@ -68,6 +68,7 @@ PREVIEW_SAMPLES = previews.MAX_RUN_SAMPLES  # the linked run's pictures shown un
 RUNS_CACHE_SECONDS = 30.0  # the Trainer's run records are read again after this long (a preview asks for them)
 PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let go of its file
 PICKLE_KEEP = 200  # at most this many references of each kind are kept in the index per file
+PREVIEW_CACHE_SECONDS = 3.0  # one open file asks for its picture list ~13 times: they share one listing this long
 PREVIEW_QUEUE_MAX = 5000
 _PREVIEW_NAME = re.compile(r'^[0-9a-f]{64}\.(?:png|jpg|webp|gif)$')
 
@@ -118,6 +119,18 @@ class PlanChanged(ValueError):
                                       'again.') -> None:
         super().__init__(message)
         self.message = message
+
+
+def _dir_stamp(path: str):
+    try:
+        return os.stat(path).st_mtime_ns if path else None
+    except OSError:
+        return None
+
+
+def _pickle_rules():
+    """The version of the pickle scanner's rules: a stored verdict made by other rules is checked again."""
+    return getattr(picklescan, 'RULES_VERSION', 1)
 
 
 class Library:
@@ -230,6 +243,9 @@ class Library:
         self._pv_save_lock = threading.Lock()  # held while a downloaded picture is saved, and while the gen is bumped
         self._runs_cache: tuple[float, dict[str, dict]] = (0.0, {})
         self._runs_lock = threading.Lock()
+        self._relink_lock = threading.Lock()  # one run-link calculation at a time (scan end and hash-queue end)
+        self._pv_cache: dict[str, tuple[float, tuple, list]] = {}  # key -> (when, record signature, entries)
+        self._pv_cache_lock = threading.Lock()
         # the pickle check: one background thread, only while nothing else works on the files
         self._pickle_thread: threading.Thread | None = None
         self._pickle_again = False  # asked to start while the check was still running: it looks once more
@@ -1107,14 +1123,16 @@ class Library:
     def _relink(self) -> None:
         """Match files to RulZ AI Trainer runs (by folder, then by hash) and store the result."""
         try:
-            all_runs = runs.load_runs(runs.history_dirs(self._trainer_outputs()))
-            rows = self._index.all_files()
-            files = [{'key': r['key'], 'side': r['side'], 'path': r['path'], 'mtime': r['mtime'],
-                      'sha256': r['sha256'] if r['hash_state'] == 'done' else None} for r in rows]
-            linked = runs.link(files, all_runs)
-            changed = {r['key']: linked.get(r['key']) for r in rows if (r.get('run') or None) != linked.get(r['key'])}
-            if changed:
-                self._index.set_runs(changed)
+            with self._relink_lock:  # an older calculation must not write after a newer one: the later run reads newer rows
+                all_runs = runs.load_runs(runs.history_dirs(self._trainer_outputs()))
+                rows = self._index.all_files()
+                files = [{'key': r['key'], 'side': r['side'], 'path': r['path'], 'mtime': r['mtime'],
+                          'sha256': r['sha256'] if r['hash_state'] == 'done' else None} for r in rows]
+                linked = runs.link(files, all_runs)
+                changed = {r['key']: linked.get(r['key']) for r in rows
+                           if (r.get('run') or None) != linked.get(r['key'])}
+                if changed:
+                    self._index.set_runs(changed)
         except Exception:
             log.exception('linking runs failed')
 
@@ -1306,15 +1324,71 @@ class Library:
     @staticmethod
     def _mature(value) -> bool:
         """Civitai's nsfwLevel (1 = none, 2 and up = soft, mature, X, XXX) or its older true/false flag."""
+        if value is False:
+            return False  # the older flag: not mature
         if value is True:
             return True
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return False
-        return value > 1
+        if isinstance(value, (int, float)):
+            return value > 1
+        return True  # a level this code does not know, or none at all: shown blurred
 
     def _preview_entries(self, rec: dict) -> list[dict]:
         """[{'source': 'local'|'run'|'civitai', 'path', 'mature', 'rev'}]: the main picture first, then the other
-        pictures of the linked run (at most PREVIEW_SAMPLES). Empty while the settings have a problem."""
+        pictures of the linked run (at most PREVIEW_SAMPLES). Empty while the settings have a problem.
+
+        One open file asks for this list about 13 times (the list, then each picture), so the answer is kept for
+        PREVIEW_CACHE_SECONDS per file key. It is tied to what the list is made from (the record's path, size,
+        mtime, run, hash and Civitai answer, and the preview-download counter), so a list is never used for another
+        file or after the file, its run or the downloaded pictures changed. It holds paths only: preview_file
+        still checks every picture again when it is asked for it."""
+        if self._inert:
+            return []
+        key = rec.get('key')
+        run = rec.get('run') if isinstance(rec.get('run'), dict) else {}
+        civ = rec.get('civitai') if isinstance(rec.get('civitai'), dict) else {}
+        try:
+            model_path = self._local_path(rec['side'], rec['path'])
+            jd = self._run_dir(run) if run else ''
+        except Exception:
+            model_path, jd = '', ''
+        # the folders the pictures come from: a picture added or removed there changes their mtime
+        stamps = tuple(_dir_stamp(d) for d in ((os.path.dirname(model_path) if model_path else ''),
+                                               os.path.join(jd, 'samples') if jd else '',
+                                               os.path.join(jd, 'probes') if jd else ''))
+        sig = (rec.get('side'), rec.get('path'), rec.get('size'), rec.get('mtime'), run.get('run_id'), jd, stamps,
+               rec.get('sha256'), rec.get('hash_state'), repr(civ.get('preview_nsfw')), self._extra_rev)
+        now = time.monotonic()
+        if key:
+            with self._pv_cache_lock:
+                hit = self._pv_cache.get(key)
+            if hit and hit[1] == sig and now - hit[0] < PREVIEW_CACHE_SECONDS:
+                again = self._revalidate_entries(hit[2])  # every picture is still there and still a picture
+                if again is not None:
+                    return again
+        out = self._build_preview_entries(rec)
+        if key and out:  # an empty answer is cheap to make again and is never kept
+            with self._pv_cache_lock:
+                if len(self._pv_cache) >= 64:
+                    self._pv_cache = {k: v for k, v in self._pv_cache.items() if now - v[0] < PREVIEW_CACHE_SECONDS}
+                self._pv_cache[key] = (now, sig, [dict(e) for e in out])
+        return out
+
+    @staticmethod
+    def _revalidate_entries(entries: list[dict]) -> list[dict] | None:
+        """Copies of the kept entries with their 'rev' read again, or None when one of the pictures is gone, has
+        changed into something that is not a picture, or is too large now (the list is then made again)."""
+        out = []
+        for e in entries:
+            try:
+                rev = int(os.stat(e['path']).st_mtime)
+            except OSError:
+                return None
+            if not previews.servable(e['path']):
+                return None
+            out.append(dict(e, rev=rev))
+        return out
+
+    def _build_preview_entries(self, rec: dict) -> list[dict]:
         if self._inert:
             return []
         try:
@@ -1537,7 +1611,8 @@ class Library:
             return None
         out = {'state': 'pending', 'verdict': '', 'format': '', 'dangerous': [], 'unknown': [], 'expected': [],
                'unresolved': 0, 'reduce': 0, 'error': ''}
-        if entry and same_stat(entry['size'], entry['mtime'], row['size'], row['mtime']):
+        if entry and same_stat(entry['size'], entry['mtime'], row['size'], row['mtime']) \
+                and entry.get('rules') == _pickle_rules():
             res = entry['result']
             out.update(format=str(res.get('format') or ''), dangerous=list(res.get('dangerous') or []),
                        unknown=list(res.get('unknown') or []), expected=list(res.get('expected') or []),
@@ -1600,14 +1675,15 @@ class Library:
     def _pickle_candidates(self, skip: set) -> list[dict]:
         enabled = set(self._enabled_ids())
         known = self._index.pickle_map()
+        rules = _pickle_rules()
         out = []
         for r in self._index.all_files():
             if r['root_id'] not in enabled or r['key'] in skip or _broken_link(r) \
                     or not picklescan.is_pickle_name(r['path']):
                 continue
             e = known.get(r['key'])
-            if e and same_stat(e['size'], e['mtime'], r['size'], r['mtime']):
-                continue
+            if e and same_stat(e['size'], e['mtime'], r['size'], r['mtime']) and e.get('rules') == rules:
+                continue  # checked at this size and time by the current scanner rules
             out.append(r)
         return out
 
@@ -1641,12 +1717,18 @@ class Library:
         if not same_stat(st.st_size, st.st_mtime, row['size'], row['mtime']):
             return  # changed since it was listed: the next scan updates the row, then it is checked
         res = picklescan.scan(path)
+        try:
+            st = os.stat(path)
+        except OSError:
+            return  # gone while it was read
+        if not same_stat(st.st_size, st.st_mtime, row['size'], row['mtime']):
+            return  # changed while it was read: the verdict belongs to bytes that are gone; the next scan decides
         for field in ('expected', 'dangerous', 'unknown'):
             res[field] = list(res.get(field) or [])[:PICKLE_KEEP]
         verdict = 'unchecked' if res.get('format') == 'unreadable' else picklescan.verdict(res)
         if verdict == 'unchecked':
             log.warning('the pickle check of %s could not read it: %s', row['key'], res.get('error'))
-        self._index.put_pickle(row['key'], row['size'], row['mtime'], verdict, res)
+        self._index.put_pickle(row['key'], row['size'], row['mtime'], verdict, res, rules=_pickle_rules())
 
     # ------------------------------------------------------------------ file actions (0.2.0)
     #
@@ -1752,15 +1834,28 @@ class Library:
             raise ValueError('Only files on a drive letter can be moved between Windows and WSL.')
         return p
 
-    def _row_fields(self, side: str, path: str, root: Root, row: dict) -> dict:
+    def _row_fields(self, side: str, path: str, root: Root, row: dict, real: str | None = None) -> dict:
+        """The index fields of a file after an action moved it to path. real_path as the scan stores it: a link
+        keeps its target's; any other file gets the real path of its folder + its name (headers.model_file_item),
+        given by the operation that ran on the file's own side (real), else worked out here when this process
+        is on that side. A WSL file seen from Windows without one keeps the row's previous real_path (never the
+        unresolved path: the next scan sets it right)."""
         pm = posixpath if side == 'wsl' else ntpath
         if side == 'wsl':
             rel = posixpath.relpath(path, root.path)
         else:
             rel = ntpath.relpath(path, root.path).replace('\\', '/')
+        if row.get('is_link'):
+            real_path = row['real_path']
+        elif isinstance(real, str) and real:
+            real_path = real
+        elif side == 'win' or not fsops.IS_WINDOWS:
+            real_path = fsops.resolved_path(path)
+        else:
+            real_path = row.get('real_path') or path
         return {'key': '%s:%s' % (side, path), 'side': side, 'path': path, 'name': pm.basename(path),
                 'folder': pm.dirname(path), 'root_id': root.id, 'root_label': root.label, 'rel': rel,
-                'real_path': row['real_path'] if row.get('is_link') else path}
+                'real_path': real_path}
 
     def _hash_ok(self, row: dict) -> bool:
         """The stored hash can stand in for an independent hash: state done and made at the row's size and mtime."""
@@ -1865,6 +1960,9 @@ class Library:
         if op == 'empty':
             e = self._fresh_entry(self._parse_entry(entry), listings)
             self._entry_usable(e)
+            if not self._entry_finished(e):
+                raise ValueError('The move into the holding folder did not finish for this entry, so Empty is '
+                                 'switched off for it. Restore puts back the files that are there.')
             return {'op': op, 'kind': 'empty', 'side': e['side'], 'entries': [e], 'cross': False,
                     'needs_hash': False, 'name': e['id'], 'target': e['holding'],
                     'files': [{'path': self._join(e['side'], e['holding'], e['id'], f['name']), 'size': f['size'],
@@ -2128,7 +2226,7 @@ class Library:
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
         res = self._op(info['side'], self._bound(info))
-        fields = self._row_fields(info['side'], res['path'], info['root'], row)
+        fields = self._row_fields(info['side'], res['path'], info['root'], row, res.get('real_path'))
         self._index.move_row(row['key'], fields)
         return {'path': res['path'], 'key': fields['key']}, \
             'Renamed to %s.' % posixpath.basename(res['path'].replace('\\', '/'))
@@ -2136,7 +2234,7 @@ class Library:
     def _do_move(self, info: dict) -> tuple:
         row = info['row']
         res = self._op(info['side'], self._bound(info))
-        fields = self._row_fields(info['side'], res['path'], info['dest'], row)
+        fields = self._row_fields(info['side'], res['path'], info['dest'], row, res.get('real_path'))
         self._index.move_row(row['key'], fields)
         return {'path': res['path'], 'key': fields['key']}, 'Moved to %s.' % info['dest_dir']
 
@@ -2145,8 +2243,19 @@ class Library:
         req = self._ready_holding(info['side'], self._bound(info), info.get('holding_planned'))
         res = self._op(info['side'], req)
         self._index.delete_key(row['key'])
-        return {'id': res.get('id'), 'holding': res.get('holding')}, \
-            'Moved to the holding folder (%s).' % res.get('holding')
+        result = {'id': res.get('id'), 'holding': res.get('holding')}
+        msg = 'Moved to the holding folder (%s).' % res.get('holding')
+        if res.get('warning'):
+            result['warning'] = res['warning']
+            msg += self._hold_warning(res)
+        return result, msg
+
+    @staticmethod
+    def _hold_warning(res: dict) -> str:
+        """The hold moved the files in but its final journal update failed: the entry stays 'moving' (incomplete:
+        never emptied, never removed automatically). Said in the action's message, naming the entry."""
+        return (' But %s, so the holding entry %s shows as unfinished in Holding: use Restore there to put the files '
+                'back; it is not removed automatically and cannot be emptied.' % (res['warning'], res.get('id')))
 
     def _hash_source(self, row: dict) -> str:
         """A separate hash pass over the source, made before the copy, so the copy is checked against a hash that
@@ -2226,7 +2335,10 @@ class Library:
             raise OpFailed('changed', 'The copy at %s changed size right after it was verified. The original is '
                                       'kept, and so is that copy (it is not in the library: check it, then rescan).'
                            % target)
-        fields = self._row_fields(dest.side, target, dest, dict(row, is_link=False))
+        # the copy's own real path only when it ran on the destination's side (a WSL copy into a Windows folder
+        # reports a /mnt path: that one is worked out here instead). Not the source's real path as a fallback.
+        fields = self._row_fields(dest.side, target, dest, dict(row, is_link=False, real_path=target),
+                                  res.get('real_path') if runner == dest.side else None)
         fields.update(is_link=False, size=size, mtime=mtime, sha256=expected, hash_state='done', hash_error=None,
                       sha_size=size, sha_mtime=mtime)
         with self._lock:
@@ -2248,8 +2360,12 @@ class Library:
             raise OpFailed(e.code, 'Copied and verified, but the original could not be moved to the holding folder '
                                    '(%s). Both copies are there now.' % e.message)
         self._index.move_row(row['key'], fields)
-        return {'path': target, 'key': fields['key'], 'sha256': expected, 'held': held.get('id')}, \
-            'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
+        result = {'path': target, 'key': fields['key'], 'sha256': expected, 'held': held.get('id')}
+        msg = 'Copied, verified and moved to %s; the original is in the holding folder.' % info['dest_dir']
+        if held.get('warning'):
+            result['warning'] = held['warning']
+            msg += self._hold_warning(held)
+        return result, msg
 
     def _cleanup_after_copy(self, req: dict, made: dict) -> str:
         """After a failed WSL copy: remove only the partials and folders this copy reported creating and not
@@ -2326,6 +2442,13 @@ class Library:
         problem = self._win_holding_problem(e['holding'], create=False) if e['side'] == 'wsl' else ''
         if problem:
             raise ValueError(problem)
+
+    @staticmethod
+    def _entry_finished(e: dict) -> bool:
+        """Empty (and Empty all) only for an entry whose move into the holding folder finished (state 'held'). One
+        stuck in 'moving' can still be restored; the operation refuses to empty it too. An entry with files missing
+        can be emptied by hand (what is there, then the journal); the auto-empty leaves it alone."""
+        return e.get('state') == 'held'
 
     def _bound(self, info: dict, key: str = 'path') -> dict:
         """The operation request with 'verify': exactly the files the plan listed, with the identity they had then
@@ -2471,9 +2594,9 @@ class Library:
                 out.append({'entry': ent, 'side': side, 'id': e['id'], 'reason': e.get('reason') or '',
                             'note': note,
                             'state': e.get('state') or '',
-                            # the rule of _entry_usable, which Empty and Empty all apply (the Holding tab adds up the
-                            # size of the entries Empty all would remove)
-                            'emptiable': e.get('state') not in ('damaged', 'orphan') and not e.get('unsafe_holding'),
+                            # the rules of _entry_usable and _entry_finished, which Empty and Empty all apply (the
+                            # Holding tab adds up the size of the entries Empty all would remove)
+                            'emptiable': self._entry_finished(e) and not e.get('unsafe_holding'),
                             'held_at': held_at, 'root_id': e.get('root_id') or '',
                             'expires_at': (held_at + days * DAY) if (held_at and days > 0) else None,
                             'size': sum(int(f.get('size') or 0) for f in e['files'] if f.get('present')),

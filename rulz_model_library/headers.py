@@ -8,8 +8,12 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import logging
 import os
+import stat
 import struct
+
+log = logging.getLogger(__name__)
 
 MAX_SAFETENSORS_HEADER = 100 * 1024 * 1024  # a header length past this is refused
 GGUF_BUDGET = 16 * 1024 * 1024  # bytes of key/value pairs read from a GGUF file
@@ -84,6 +88,8 @@ def read_safetensors(path) -> dict:
         data = json.loads(raw.decode('utf-8'))
     except (ValueError, UnicodeDecodeError) as e:
         raise HeaderError('header is not valid JSON: %s' % e)
+    except RecursionError:
+        raise HeaderError('header is not valid JSON: nested too deeply')
     if not isinstance(data, dict):
         raise HeaderError('header is not a JSON object')
     metadata = {}
@@ -203,6 +209,8 @@ def _gguf_skip_strings(f, count: int) -> None:
             if len(buf) < 8:
                 raise HeaderError('GGUF header is cut off')
         (n,) = struct.unpack_from('<Q', buf, off)
+        if n > MAX_GGUF_STRING:
+            raise HeaderError('GGUF string length is not sane')
         pos += 8 + n
         if pos > size:
             raise HeaderError('GGUF header is cut off')
@@ -283,15 +291,18 @@ def inspect_file(path, fmt: str, size: int = -1):
         if fmt == 'gguf':
             return compact(read_gguf(path), 'gguf'), ''
         if fmt in ('ckpt', 'pt', 'pth'):
+            # Only that the file can be opened and read. Whether it is a safe pickle is picklescan's call, and a
+            # protocol 0/1 pickle starts with neither "PK" (zip) nor 0x80 (protocol 2+).
             with open(path, 'rb') as f:
-                head = f.read(4)
-            if not (head.startswith(b'PK') or head[:1] == b'\x80'):
-                return None, 'not a PyTorch file (unexpected first bytes)'
+                f.read(4)
         return None, ''
     except HeaderError as e:
         return None, str(e)
     except OSError as e:
         return None, 'cannot read the file: %s' % e
+    except Exception as e:  # noqa: BLE001 - RecursionError, MemoryError, anything odd: one bad file never aborts a scan
+        log.warning('reading the header of %r failed: %r', path, e)
+        return None, 'cannot read the header: %s' % (type(e).__name__ if not str(e) else '%s: %s' % (type(e).__name__, str(e)[:200]))
 
 
 # ------------------------------------------------------------------ classify
@@ -336,6 +347,7 @@ def classify(rel_path: str, fmt: str, header):
 # ------------------------------------------------------------------ walking folders
 
 BROKEN_LINK = 'the link points to a file that is missing (an unfinished download?)'
+_BROKEN_LINK_ERRNOS = {errno.ENOENT, errno.ENOTDIR, getattr(errno, 'ELOOP', errno.ENOENT)}
 
 
 def iter_model_files(root: str, kind: str = 'custom', on_error=None):
@@ -349,22 +361,69 @@ def iter_model_files(root: str, kind: str = 'custom', on_error=None):
 
     root = str(root)
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=lambda e: err(root, e)):
-        dirnames[:] = sorted(d for d in dirnames if not _skip_dir(d, kind))
+        keep = []
+        for d in sorted(d for d in dirnames if not _skip_dir(d, kind)):
+            if _bad_name(d):  # a folder name that is not valid UTF-8 (WSL): nothing under it can be stored
+                err(_printable(os.path.join(dirpath, d)),
+                    'the folder name is not valid UTF-8: rename it (the files in it are not listed)')
+                continue
+            keep.append(d)
+        dirnames[:] = keep
         if kind == 'hf_cache':
             rel_parts = os.path.relpath(dirpath, root).replace('\\', '/').split('/')
             if 'snapshots' not in rel_parts:
                 continue  # descend, but list nothing outside snapshots/
+        real_dir = None  # realpath of this folder, resolved once for all its files
         for name in sorted(filenames):
-            item = model_file_item(os.path.join(dirpath, name), on_error)
+            if _bad_name(name):
+                if FORMATS.get(os.path.splitext(name)[1].lower()):
+                    err(_printable(os.path.join(dirpath, name)),
+                        'the file name is not valid UTF-8: rename it')
+                continue
+            if real_dir is None:
+                real_dir = _real_dir(dirpath)
+            item = model_file_item(os.path.join(dirpath, name), on_error, real_dir=real_dir)
             if item is not None:
                 yield item
 
 
-def model_file_item(path: str, on_error=None, missing_ok: bool = False):
+def _bad_name(name: str) -> bool:
+    """True for a name with a lone surrogate (a POSIX name that is not valid UTF-8 comes through os.walk like that):
+    it cannot be written to the index or sent as UTF-8."""
+    if name.isascii():
+        return False
+    try:
+        name.encode('utf-8')
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _printable(path: str) -> str:
+    """A path with the bytes that are not valid UTF-8 written as \\xNN, for a message (never a name to act on)."""
+    try:
+        return path.encode('utf-8', errors='surrogateescape').decode('utf-8', errors='backslashreplace')
+    except UnicodeEncodeError:  # a lone surrogate that is not from an undecodable byte
+        return path.encode('utf-8', errors='backslashreplace').decode('utf-8')
+
+
+def _real_dir(dirpath: str) -> str:
+    try:
+        return os.path.realpath(dirpath)
+    except (OSError, ValueError):
+        return dirpath
+
+
+def model_file_item(path: str, on_error=None, missing_ok: bool = False, real_dir: str | None = None):
     """What iter_model_files yields for the file at path, looked at now, or None when it would not list it: not a
-    model format, a small .bin/.pt, or a file that cannot be stat'ed (reported through on_error; with missing_ok a
-    file that is gone is not reported). A link whose target is missing is listed with error BROKEN_LINK. The WSL
-    helper's scan-headers uses it too, so a two-pass rescan lists exactly what one walk would."""
+    model format, a small .bin/.pt, not a regular file (a FIFO or device named x.safetensors: reading it could
+    block), or a file that cannot be stat'ed (reported through on_error; with missing_ok a file that is gone is not
+    reported). A link whose target is missing (ENOENT, ENOTDIR, ELOOP) is listed with error BROKEN_LINK. The WSL
+    helper's scan-headers uses it too, so a two-pass rescan lists exactly what one walk would.
+
+    real_path is the fully resolved path for every file: for a link realpath(path), for any other file the resolved
+    folder + the name. `real_dir` is that resolved folder when the caller has it already (iter_model_files resolves
+    it once per folder); without it the folder of `path` is resolved here."""
     fmt = FORMATS.get(os.path.splitext(path)[1].lower())
     if not fmt:
         return None
@@ -373,8 +432,10 @@ def model_file_item(path: str, on_error=None, missing_ok: bool = False):
     try:
         st = os.stat(path)
         size, mtime = st.st_size, st.st_mtime
+        if not stat.S_ISREG(st.st_mode):
+            return None
     except OSError as e:
-        if not is_link:
+        if not is_link or e.errno not in _BROKEN_LINK_ERRNOS:
             if on_error and not (missing_ok and e.errno in (errno.ENOENT, errno.ENOTDIR)):
                 on_error(path, str(e))
             return None
@@ -382,8 +443,15 @@ def model_file_item(path: str, on_error=None, missing_ok: bool = False):
     if fmt in SMALL_SKIPPED and size < SMALL_FILE and not error:
         return None
     try:
-        real = os.path.realpath(path) if is_link else path
-    except OSError:
+        if is_link:
+            real = os.path.realpath(path)
+        else:
+            if real_dir is None:
+                real_dir = _real_dir(os.path.dirname(path) or '.')
+            real = os.path.join(real_dir, os.path.basename(path))
+    except (OSError, ValueError):
+        real = path
+    if _bad_name(real):  # the resolved path is not valid UTF-8 (a link or folder outside the root): not storable
         real = path
     return {'path': path, 'size': size, 'mtime': mtime, 'fmt': fmt, 'is_link': is_link, 'real_path': real,
             'error': error}

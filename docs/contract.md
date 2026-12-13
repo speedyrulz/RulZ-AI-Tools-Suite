@@ -109,8 +109,10 @@ Flags:
 - `duplicate`: the same SHA-256 on two or more different real files (`(side, real_path)`); a link and its target are
   one file, not a duplicate.
 - `hash mismatch`: an HF cache file whose SHA-256 differs from its `expected_sha256`.
-- `copies differ`: two hashed files that look like copies of one file (same HF repo and file, or same lower-cased name,
-  size and header signature `sig`) but have different SHA-256, and are either in different sources (roots) or in
+- `copies differ`: two hashed files that look like copies of one file but have different SHA-256. Candidates are grouped by
+  Hugging Face repo, file name, size and header signature `sig` for files in an HF cache, and by lower-cased name,
+  size and `sig` for all others (the HF cache keeps several revisions of one file, so repo and file alone would pair
+  different revisions; the size and `sig` tell them apart). Two files of a group are flagged when they are in different sources (roots) or in
   folders with the same parent-folder name. Same-named files in different folders of one source are not copies (the
   Trainer's `state_000200/lora.safetensors` and `state_000805/lora.safetensors`).
 
@@ -504,7 +506,8 @@ Layout of one entry (`<id>` = `YYYYMMDDTHHMMSSZ-<8 hex>`, pattern `^\d{8}T\d{6}Z
 
 Journal: `{"version": 1, "id", "side": "win"|"wsl", "state": "moving"|"held", "reason": "delete"|"move-source",
 "held_at": <unix time>, "root_id", "files": [{"orig_path", "name", "size", "mtime", "sha256": str|null, "is_link",
-"model": bool}]}`. State goes `moving` -> `held` after every file is in. Each side lists, restores and empties only
+"model": bool, "ident": {"size", "mtime_ns", "ino", "dev"}}]}`. `ident` is the file's `lstat` at hold time (a hold is
+a rename on one filesystem, so it stays); the auto-empty binds to it (see "Holding entries" in `# 0.3.0`). State goes `moving` -> `held` after every file is in. Each side lists, restores and empties only
 entries with its own `side`; WSL ignores `/mnt/*` entries made by Windows and the other way round.
 
 - **List** (`held-list`): every entry of this side with its files present/missing; an entry stuck in `moving` or with
@@ -529,7 +532,8 @@ entries with its own `side`; WSL ignores `/mnt/*` entries made by Windows and th
   `holding_days` days are emptied the same way; each is logged to `actions.log`. Entries with a `problem` are skipped.
   The listing is only the first filter: the `empty` op gets `older_than` (the cutoff) and checks the journal again at
   the moment of deleting (still `held`, `held_at` before the cutoff and not in the future, every file present), else
-  leaves the entry alone (code `changed`). Times must be finite, non-negative numbers: a journal with `NaN` or
+  leaves the entry alone (code `changed`). (Changed in 0.3.0: each file must also be the very file that was held,
+  journal size, mtime_ns and inode; see "Holding entries" in `# 0.3.0`.) Times must be finite, non-negative numbers: a journal with `NaN` or
   `Infinity` cannot be read (listed as `damaged`), and a non-finite `older_than` is refused. A journal that lists one
   name twice (on Windows in any case) is not valid either.
 
@@ -599,6 +603,8 @@ def held(self) -> list[dict]   # [{'entry': '<side>|<holding>|<id>', 'side', 'id
                                #   'expires_at'|None, 'root_id', 'size', 'files': [{'name','orig_path','size','present'}],
                                #   'problem': str}]  newest first; 'size' counts the files present; state is 'held',
                                #   'moving', or 'damaged'/'orphan' (no usable journal: listed, never restorable/emptiable)
+                               #   0.3.0: 'emptiable' (state 'held' and a private holding folder); 'moving' entries
+                               #   can be restored, never emptied (see "Holding entries" in # 0.3.0)
 def restore(self, entry: str, new_name: str = '', fingerprint: str | None = None) -> None
 def empty(self, entries: list[str], fingerprint: list[str] | str | None = None) -> None
     # entries must be ones the latest held() listing returned; fingerprint: one per entry, in order
@@ -972,7 +978,9 @@ plan['fingerprint'])`, never the list the dialog was opened with. `PlanDialog.re
 the plan, and a "Left as they are (n)" list of the skipped names and reasons. Every count shown is the number that will
 really be removed.
 
-Holding tab rows: for `state` `damaged` or `orphan`, *Restore* and *Empty* are off with `problem` as the tooltip. The
+Holding tab rows: for `state` `damaged` or `orphan`, *Restore* and *Empty* are off with `problem` as the tooltip.
+(0.3.0: *Empty* is also off, *Restore* on, for any entry with `emptiable` false, such as one stuck in `moving`: tooltip
+"The move into holding did not finish: use Restore.", or the `problem` text otherwise.) The
 date line says "Not removed automatically" when the state is not `held` or there is a `problem` (the automatic emptying
 skips it), else "Removed for good on <date>" or "Kept until you empty it".
 
@@ -1202,7 +1210,9 @@ What is removed, and every check before it, is unchanged; only the number of hel
   error, and the next batch still runs; an id the operation did not answer for counts as not emptied ("No result came
   back for this entry: refresh the Holding tab."). Such a batch is not tried again id by id: a dead or stuck helper
   would only fail again, each time after its own timeout. Nothing is removed that was not confirmed: an entry not
-  emptied stays held, and the next Empty or auto-empty tries it again. An entry the helper removed just before it
+  emptied stays held, and the next Empty or auto-empty tries it again. (0.3.0: an Empty by hand of a `held` entry
+  with files missing removes what is there, then the journal, so a half-finished Empty can be retried; the
+  auto-empty leaves an entry with files missing alone. An entry stuck in `moving` is never emptied.) An entry the helper removed just before it
   died is reported as not emptied; the Holding tab's next listing shows it gone. Shutdown is checked between batches.
 - **Helper starts** (counted around `wsl.run_agent`) for N entries of one WSL holding folder: plan, confirm and
   removal once each (3) instead of 3N, plus one removal run per further 25 ids or 8,000 characters. Measured: N = 10,
@@ -1452,3 +1462,28 @@ styles (the design guide could not be read).
   line now carries `entries`.
 - `export_csv()`: UTF-8 with BOM, every field quoted, CRLF; a value starting with `=`, `+`, `-`, `@`, tab or CR gets a
   leading `'`.
+
+## Holding entries (0.3.0 audit: `fsops.py`, `service.py`, `ui/holding_tab.py`)
+
+- **Empty refuses an entry stuck in `moving`** (the move into the holding folder did not finish): `fsops.empty`
+  raises code `incomplete`, `held()` reports `emptiable` false, `plan_action('empty')` refuses ("The move into the
+  holding folder did not finish for this entry, so Empty is switched off for it. Restore puts back the files that are
+  there."), and Empty all skips it. *Restore* stays on: it puts back the files present and skips missing ones.
+- **An entry in state `held` with files missing** (or with no files or no entry folder left) can be emptied by hand:
+  Empty removes what is there, then the journal. The auto-empty leaves it alone.
+- **The auto-empty binds each file to its journal identity**: size, mtime_ns and inode must match the journal's
+  `ident` (not the device: on WSL2 the distro disk can come back as another device after a restart). The check
+  right before each delete then uses the journal's size, mtime_ns and inode with the device of the file as found
+  now, so it still binds to that very file. A file that does not match, or a journal without a complete `ident`,
+  leaves the entry alone (code `changed`). `held-list` gives such entries a `problem` ("Files in this entry changed
+  since they were held: ..." / "This entry was held by an older version, ..."), so they say "Not removed
+  automatically". Empty by hand stays bound to the identity the user confirmed (`expect`), as before.
+- **A hold whose final journal update failed** (the entry stays `moving`) still counts as done, but the action's
+  message says so and names the entry (Delete and the cross-drive Move); the result carries `warning`.
+- **A cross-drive copy** checks each side file against the identity the user confirmed (`verify`) before, during
+  (the opened handle) and after its own hash pass (`sha256_file(want=...)`); a swapped file refuses the copy
+  (`changed`) and nothing is copied.
+- **real_path after a file action**: rename, move and copy return `real_path` (the real path of the new folder + the
+  name, worked out on the file's own side, as `headers.model_file_item` stores it). A non-link row gets that; a
+  Windows file without one is resolved locally; a WSL file seen from Windows without one keeps the row's previous
+  real_path (the next scan sets it right). A link row keeps its target's.

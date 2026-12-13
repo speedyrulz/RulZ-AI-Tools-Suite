@@ -238,9 +238,15 @@ class HoldingTab:
                         for btn in (restore, empty):
                             btn.disable()
                             btn.tooltip(why)
-                    elif self.busy:
-                        restore.disable()
-                        empty.disable()
+                    else:
+                        if not emptiable(e):  # the Library refuses Empty for it (Restore still works)
+                            empty.disable()
+                            empty.tooltip('The move into holding did not finish: use Restore.'
+                                          if (e.get('state') or 'held') != 'held'
+                                          else str(e.get('problem') or 'This entry cannot be emptied.'))
+                        if self.busy:
+                            restore.disable()
+                            empty.disable()
 
     # ---- search (the same wait as the Library tab's search)
 
@@ -310,6 +316,7 @@ class HoldingTab:
             with ui.row().classes('w-full justify-end'):
                 ui.button('Close', color=None, on_click=dialog.close).props('flat dense no-caps')
         self._history_dialog = dialog
+        dialog.on('hide', lambda _=None: dialog.delete())  # made on each click: removed when it closes
         dialog.open()
 
     def _restore(self, entry: dict[str, Any]) -> None:

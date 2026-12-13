@@ -159,8 +159,10 @@ looked, the app shows the new plan and asks again.
   until you empty them) are removed for good, but only when the settings file was read without a problem at that start.
   On a first start nothing is removed. If the file was damaged, missing while a backup of it exists, in use by another
   program, or had a value the app could not read, nothing is removed either, and a message at the top of the page says
-  so. Damaged or incomplete entries are shown in **Holding**
-  (with **Restore** and **Empty** switched off, and "Not removed automatically") and are never removed automatically.
+  so. Damaged entries are shown in **Holding** with **Restore** and **Empty** switched off. Entries whose move into
+  the holding folder did not finish keep **Restore**, which puts back the files that are there, and have **Empty**
+  switched off; entries with files missing can still be emptied by hand. Neither kind is ever removed automatically
+  (they say "Not removed automatically").
 - **Empty all** removes the entries that can be removed and leaves the others where they are. The dialog lists the
   ones it leaves, and counts only what it will really remove.
 - Every action is written to `actions.log` in the data folder.

@@ -356,7 +356,7 @@ def test_the_note_goes_at_once_after_a_save_on_the_settings_tab(how):
             elif how == 'field':
                 await tab._save_fields({'holding_days': 9})
             elif how == 'theme':  # the theme is saved by PageLook.set_dark, which then tells the tab
-                tab._on_theme_toggle('light')
+                await tab._on_theme_toggle('light')  # returns the save coroutine (audit B18)
             else:
                 await tab._save_bool('hash_auto', False)
             assert lib.notes == []  # the save went through

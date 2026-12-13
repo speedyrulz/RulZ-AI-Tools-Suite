@@ -8,7 +8,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from nicegui import run, ui
+from nicegui import background_tasks, run, ui
 
 from .actions import BUSY_TEXT, ActionDialogs, action_block_reason
 from .common import (
@@ -113,6 +113,12 @@ class LibraryTab:
         self._base_select: Any = None
         self._drawn_rows: list[dict[str, Any]] | None = None
         self._detail_sig: Any = None
+        # the pictures of the selected file are listed off the event loop (a LoRA linked to a Trainer run can have
+        # many sample pictures): (token, list) of the last answer, and the token that was asked for last
+        self._pics_cache: tuple[Any, list[dict[str, Any]]] | None = None
+        self._pics_want: Any = None
+        self._note_saving: set[str] = set()  # files whose note is being written
+        self._lookups: set[str] = set()  # files whose Civitai lookup is running
         # set by the page: empties the top bar search box (the page owns that input)
         self.clear_search_box: Callable[[], None] | None = None
 
@@ -179,7 +185,7 @@ class LibraryTab:
         """An action or a scan is running: file actions stay off until it ends."""
         if busy != self.busy:
             self.busy = busy
-            self.refresh_detail()
+            self._redraw_detail()  # not over a note or tag the user is typing
 
     def set_search(self, text: str) -> None:
         text = (text or '').strip()
@@ -468,10 +474,49 @@ class LibraryTab:
     def _detail_state(self, key: str | None) -> tuple:
         rec = self.library.file(key) if key else None
         reason = (action_block_reason(self.library, rec) or (BUSY_TEXT if self.busy else '')) if rec else ''
-        pics = (self._lib('preview_list', key, default=[]) or []) if rec else []
+        pics = self._cached_pics(key) if rec else []
         hint = (self._lib('preview_hint', key, default={}) or {}) if rec else {}
         notes = (self._lib('notes_status', default={}) or {}) if rec else {}
         return rec, reason, pics, hint, notes
+
+    def _pics_token(self, key: str, rec: dict[str, Any]) -> Any:
+        """What the picture list depends on: the file and the Library's change counter (its record when it has none)."""
+        version = self._lib('view_version')
+        return (key, version if version is not None else repr(rec))
+
+    def _cached_pics(self, key: str | None) -> list[dict[str, Any]]:
+        cache = self._pics_cache
+        return list(cache[1]) if cache is not None and cache[0][0] == key else []
+
+    def _ensure_pics(self, key: str, rec: dict[str, Any]) -> None:
+        """Ask for the picture list when the file or the Library's view version is not the one the cache has. The
+        answer comes back through `_load_pics` (off the event loop); nothing is asked twice for the same token."""
+        token = self._pics_token(key, rec)
+        if token == self._pics_want:
+            return  # cached or already being listed
+        self._pics_want = token
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # no event loop (a plain call): nothing to block
+            self._pics_cache = (token, list(self._lib('preview_list', key, default=[]) or []))
+            return
+        background_tasks.create(self._load_pics(key, token), name='preview-list')
+
+    async def _load_pics(self, key: str, token: Any) -> None:
+        try:
+            pics = await run.io_bound(lambda: self._lib('preview_list', key, default=[]))
+        except Exception:
+            log.exception('listing the pictures failed')
+            if self._pics_want == token:
+                self._pics_want = None
+            return
+        if token != self._pics_want:
+            return  # the user selected another file (or the Library changed) meanwhile: this answer is stale
+        self._pics_cache = (token, list(pics or []))
+        drawn = self._detail_sig
+        if isinstance(drawn, tuple) and drawn[0] == key and drawn[3] == self._pics_cache[1]:
+            return  # the panel already shows these pictures: nothing to draw (and no rebuild under a typing user)
+        self.refresh_detail(force=False)
 
     @staticmethod
     def _same_but_note(new: Any, old: Any) -> bool:
@@ -487,6 +532,8 @@ class LibraryTab:
     def _has_unsaved_text(self, key: str | None, rec: dict[str, Any] | None) -> bool:
         if not key:
             return False
+        if key in self._note_saving:
+            return True
         if self._tag_drafts.get(key, '').strip():
             return True
         draft = self._note_drafts.get(key)
@@ -495,6 +542,9 @@ class LibraryTab:
     def refresh_detail(self, force: bool = True) -> None:
         if self._detail_box is None:
             return
+        first = self.library.file(self.selected_key) if self.selected_key else None
+        if first:
+            self._ensure_pics(self.selected_key, first)
         rec, reason, pics, hint, notes_st = self._detail_state(self.selected_key)
         sig = (self.selected_key, rec, reason, pics, hint, notes_st, self.selected_key in self._revealed)
         if not force and sig == self._detail_sig:
@@ -529,6 +579,10 @@ class LibraryTab:
                 ui.label(hash_state_label(h_state)).classes(f'rz-badge {hash_state_tone(h_state)}')
                 for fl in rec.get('flags') or []:
                     ui.label(flag_label(fl)).classes(f'rz-badge {flag_tone(fl)}')
+            if h_state == 'error' and rec.get('hash_error'):
+                with ui.row().classes('w-full items-start gap-2 rz-banner info'):
+                    ui.icon('warning')
+                    ui.label(f"Hashing failed: {rec['hash_error']}").classes('text-xs rz-err break-all')
 
             # Summary facts
             facts = [
@@ -778,7 +832,7 @@ class LibraryTab:
 
     def _set_revealed(self, key: str, show: bool) -> None:
         (self._revealed.add if show else self._revealed.discard)(key)
-        self.refresh_detail()
+        self._redraw_detail()
 
     def _open_big(self, key: str, n: int, rev: Any) -> None:
         if self._big_dialog is None:
@@ -800,7 +854,7 @@ class LibraryTab:
             notify_ok('Downloading the picture in the background.')
         except Exception as exc:
             notify_error(str(exc))
-        self.refresh_detail()
+        self._redraw_detail()
 
     # ---- notes, tags, favourites (F6)
 
@@ -928,26 +982,30 @@ class LibraryTab:
             if loud:
                 notify_ok('Note saved.')
             return
+        self._note_saving.add(key)  # until the panel's drawn state is updated below, the text counts as unsaved
         try:
-            await run.io_bound(lambda: self.library.set_notes(key, note=text))
-        except ValueError as exc:
-            notify_error(str(exc))
-            return
-        except Exception as exc:
-            log.exception('set_notes failed')
-            notify_error(f'Could not save: {exc}')
-            return
-        if (self._note_drafts.get(key) or '').strip() == text:  # typing went on during the write: keep the newer text
-            self._note_drafts.pop(key, None)
-        if key == self.selected_key:
-            # The panel already shows the saved note, so a poll must not rebuild it for the note alone. Anything else
-            # that changed meanwhile (a hash, a picture, a pickle check) is left for the poll to draw.
-            new = (self.selected_key, *self._detail_state(self.selected_key), self.selected_key in self._revealed)
-            if self._same_but_note(new, self._detail_sig):
-                self._detail_sig = copy.deepcopy(new)
-        self.refresh_table()
-        if loud:
-            notify_ok('Note saved.')
+            try:
+                await run.io_bound(lambda: self.library.set_notes(key, note=text))
+            except ValueError as exc:
+                notify_error(str(exc))
+                return
+            except Exception as exc:
+                log.exception('set_notes failed')
+                notify_error(f'Could not save: {exc}')
+                return
+            if (self._note_drafts.get(key) or '').strip() == text:  # typing went on meanwhile: keep the newer text
+                self._note_drafts.pop(key, None)
+            if key == self.selected_key:
+                # The panel already shows the saved note, so a poll must not rebuild it for the note alone. Anything else
+                # that changed meanwhile (a hash, a picture, a pickle check) is left for the poll to draw.
+                new = (self.selected_key, *self._detail_state(self.selected_key), self.selected_key in self._revealed)
+                if self._same_but_note(new, self._detail_sig):
+                    self._detail_sig = copy.deepcopy(new)
+            self.refresh_table()
+            if loud:
+                notify_ok('Note saved.')
+        finally:
+            self._note_saving.discard(key)
 
     def _hash_one(self, key: str) -> None:
         try:
@@ -957,13 +1015,18 @@ class LibraryTab:
             notify_error(f'Could not start hashing: {exc}')
 
     async def _lookup_civitai(self, key: str) -> None:
+        if key in self._lookups:
+            return  # a double click: one request is enough
+        self._lookups.add(key)
         try:
             res = await run.io_bound(self.library.civitai_lookup, key)
             if isinstance(res, dict) and res.get('model'):
                 notify_ok(f"Found on Civitai: {res['model']}")
             else:
                 notify_ok('No match found on Civitai.')
-            self.refresh_detail()
+            self._redraw_detail()
             self.refresh_table()
         except Exception as exc:
             notify_error(f'Civitai lookup failed: {exc}')
+        finally:
+            self._lookups.discard(key)

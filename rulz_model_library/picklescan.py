@@ -15,11 +15,12 @@ Public API:
     scan(path) -> dict
         {'format': 'zip' | 'pickle' | 'not-pickle' | 'unreadable',
          'expected': [str], 'dangerous': [str], 'unknown': [str]   (sorted `module.name`, no duplicates),
-         'unresolved': int   (STACK_GLOBALs whose two names could not be worked out),
+         'unresolved': int   (STACK_GLOBALs whose two names could not be worked out, EXT1/EXT2/EXT4 opcodes),
          'reduce': int, 'build': int   (REDUCE/OBJ/NEWOBJ/NEWOBJ_EX/INST calls and BUILDs seen, for information),
          'error': str   ('' when the whole file was checked; else a short sentence for the user),
          'checked_bytes': int}
-        'zip': PyTorch 1.6+ format, every *.pkl entry (usually archive/data.pkl) is walked.
+        'zip': PyTorch 1.6+ format, every *.pkl entry (usually archive/data.pkl) is walked, data.pkl and
+               constants.pkl first so that the byte budget and the part cap always cover them.
         'pickle': raw pickle stream of any protocol (0 and 1 have no PROTO byte, so every file is walked whatever its
                   first byte is; it is a pickle when the walk reaches a STOP). Old PyTorch files hold several pickles
                   in a row, then raw tensor storage: pickles are walked until the data ends or the bytes stop being a
@@ -28,17 +29,33 @@ Public API:
                   after a dangerous reference is still 'pickle' with `error` set, and so is any damaged file that
                   starts with PROTO. If the 64 MiB limit or the stream cap stops the walk, `error` says coverage is
                   incomplete.
-        'not-pickle': neither (also safetensors, GGUF, random bytes): nothing else is reported.
+        'not-pickle': neither (also safetensors, GGUF, random bytes): nothing else is reported. Decided only by the
+                  walk (no header shortcut: a file can be a valid safetensors/GGUF header AND a pickle): the walk broke
+                  before a STOP having recorded no reference, unresolved global, EXT, call or BUILD (for a file
+                  shaped like a safetensors/GGUF header: no reference or unresolved global; with no global a call
+                  has nothing to run). The opcode
+                  arguments are read at least as leniently as CPython's unpickler reads them, so a break means a loader
+                  would stop there too.
     verdict(result) -> 'ok' | 'warn' | 'danger' | 'unknown'
-        danger: any dangerous reference. unknown: the file could not be fully checked (error, unreadable) and no
-        dangerous reference was seen. warn: references that are neither expected nor dangerous, or unresolved ones.
-        ok: only expected references, or not a pickle file.
+        danger: any dangerous reference. unknown: the file could not be fully checked (error, unreadable, a walk
+        limit hit) and no dangerous reference was seen. warn: references that are neither expected nor dangerous, or
+        unresolved ones (a STACK_GLOBAL whose names are not known strings, EXT1/EXT2/EXT4). ok: every reference is
+        an expected name (fail closed), or not a pickle file.
     is_pickle_name(path) -> bool    True for .ckpt, .pt, .pth, .bin (the files worth scanning).
     EXPECTED_EXACT, EXPECTED_PATTERNS, DANGEROUS_MODULES, DANGEROUS_EXACT: the one place the lists live.
-    classify(ref) -> 'expected' | 'dangerous' | 'unknown'
+    classify(ref) -> 'expected' | 'dangerous' | 'unknown';  classify_pair(module, attr) the same for a (module, attr)
+        reference as the loader resolves it (attr may be dotted: CPython walks it with getattr).
+    RULES_VERSION: bumped whenever the rules change so that verdicts stored by older rules are checked again.
+        2: walk-only not-pickle, a real stack model, (module, attr) classification, fail closed, bounded memo/stack.
+
+The walk keeps a stack model (pickletools stack_before/stack_after metadata, marks included) and knows for each slot
+whether it is a known string, so STACK_GLOBAL resolves from the two real top slots. Memo: only strings are kept, at
+most MAX_MEMO_STRINGS, with at most MAX_MEMO distinct keys; the stack holds at most MAX_STACK slots. Past a limit the
+result's `error` is set (verdict unknown), never ok.
 """
 from __future__ import annotations
 
+import codecs
 import io
 import logging
 import os
@@ -53,6 +70,11 @@ MAX_ZIP_PICKLES = 32
 MAX_RAW_STREAMS = 1000  # old PyTorch files hold about 5 pickles in a row; this is only a guard against endless loops
 PROBE_BYTES = 64 * 1024  # a file with an unknown first byte is first tried on this much, so non-pickles stay cheap
 SCAN_SUFFIXES = ('.ckpt', '.pt', '.pth', '.bin')
+RULES_VERSION = 2
+MAX_MEMO = 1_000_000  # distinct memo keys per pickle stream (a model pickle uses thousands)
+MAX_MEMO_STRINGS = 200_000  # memo entries that hold a string
+MAX_SPARSE_MEMO = 100_000  # memo keys set out of order (by PUT) that are kept to number MEMOIZE exactly
+MAX_STACK = 1_000_000  # stack slots
 
 # Usual tensor-rebuild names. A match here is "expected": a plain checkpoint needs exactly these.
 EXPECTED_EXACT = frozenset({
@@ -88,77 +110,253 @@ _STR_PUSH = frozenset({'STRING', 'BINSTRING', 'SHORT_BINSTRING', 'UNICODE', 'BIN
                        'BINUNICODE8'})
 _GET = frozenset({'GET', 'BINGET', 'LONG_BINGET'})
 _PUT = frozenset({'PUT', 'BINPUT', 'LONG_BINPUT'})
-_NO_PUSH = frozenset({'PROTO', 'FRAME', 'STOP'})
+_EXT = frozenset({'EXT1', 'EXT2', 'EXT4'})
 _CALLS = frozenset({'REDUCE', 'OBJ', 'NEWOBJ', 'NEWOBJ_EX', 'INST'})
+_BUILTIN_MODULES = ('builtins', '__builtin__')
 
 
 def is_pickle_name(path: str) -> bool:
     return str(path).lower().endswith(SCAN_SUFFIXES)
 
 
-def classify(ref: str) -> str:
-    """'expected', 'dangerous' or 'unknown' for a `module.name` reference."""
-    if ref in DANGEROUS_EXACT:
+def classify_pair(module: str, attr: str) -> str:
+    """'expected', 'dangerous' or 'unknown' for a (module, attr) reference; attr may be dotted (getattr chain)."""
+    full = '%s.%s' % (module, attr)
+    if full.split('.', 1)[0] in DANGEROUS_MODULES:
         return 'dangerous'
-    module, _, name = ref.rpartition('.')
-    if module in ('builtins', '__builtin__') and name in DANGEROUS_BUILTINS:
+    if module in _BUILTIN_MODULES and attr.split('.', 1)[0] in DANGEROUS_BUILTINS:
         return 'dangerous'
-    if ref.split('.', 1)[0] in DANGEROUS_MODULES:
+    if any(full == e or full.startswith(e + '.') for e in DANGEROUS_EXACT):
         return 'dangerous'
-    if ref in EXPECTED_EXACT or any(p.match(ref) for p in EXPECTED_PATTERNS):
+    if full in EXPECTED_EXACT or any(p.fullmatch(full) for p in EXPECTED_PATTERNS):
         return 'expected'
     return 'unknown'
 
 
+def classify(ref: str) -> str:
+    """'expected', 'dangerous' or 'unknown' for a `module.name` reference string.
+
+    The string does not say where the module ends, so the split that can only make it stricter is used: a reference
+    starting with builtins/__builtin__ takes that as the module (builtins.exec.__call__ is exec); otherwise the last
+    dot. Prefix rules (DANGEROUS_MODULES, DANGEROUS_EXACT) look at the whole string and do not depend on the split."""
+    first, dot, rest = ref.partition('.')
+    if first in _BUILTIN_MODULES and dot:
+        return classify_pair(first, rest)
+    module, _, name = ref.rpartition('.')
+    return classify_pair(module, name)
+
+
 class _Acc:
     def __init__(self) -> None:
-        self.refs: set[str] = set()
+        self.refs: set[tuple[str, str]] = set()  # (module, attr) exactly as the loader would get them
         self.unresolved = 0
         self.reduce = 0
         self.build = 0
         self.checked = 0
 
 
+class _Limit(Exception):
+    """A walk limit was hit: the rest of the stream was not checked. Never a 'not a pickle' or 'raw data' break."""
+
+
+class _BadOpcode(ValueError):
+    """A byte that is no opcode: every unpickler stops here too."""
+
+
+def _readline(f) -> bytes:
+    data = f.readline()
+    if not data.endswith(b'\n'):
+        raise ValueError('no newline found')
+    return data[:-1]
+
+
+def _read_line_any(f):
+    """INT, LONG, FLOAT, PERSID: the value does not matter here, and CPython's C unpickler accepts more than
+    pickletools does (INT is read with strtol base 0, so 0x10 and 010 pass, and anything after a NUL is ignored)."""
+    _readline(f)
+    return None
+
+
+def _read_global_pair(f):
+    """GLOBAL / INST: two lines decoded like CPython (UTF-8, no escape processing; pickletools escape-decodes)."""
+    module = _readline(f).decode('utf-8')
+    name = _readline(f).decode('utf-8')
+    return module, name
+
+
+def _read_memo_key(f):
+    # CPython's C unpickler parses GET / PUT keys as a C string in base 10: a NUL ends the key and the rest of the
+    # line is ignored. Otherwise like int() (spaces, sign and underscores accepted).
+    return int(_readline(f).split(b'\0', 1)[0])
+
+
+def _read_string_nl(f):
+    """STRING: quoted like the C unpickler checks it, escapes undone. pickletools before Python 3.12.4 or so also
+    decoded the result as ASCII and raised on any other byte, where a loader (encoding='latin1', 'utf-8', ...) goes
+    on; so decode here without failing: UTF-8 when it is valid, else Latin-1 (a superset of names is fine)."""
+    data = _readline(f)
+    if len(data) < 2 or data[:1] not in (b'"', b"'") or data[-1:] != data[:1]:
+        raise ValueError('the STRING opcode argument must be quoted')
+    raw = codecs.escape_decode(data[1:-1])[0]
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return raw.decode('latin-1')
+
+
+_LENIENT_READERS = {'STRING': _read_string_nl, 'INT': _read_line_any, 'LONG': _read_line_any, 'FLOAT': _read_line_any,
+                    'PERSID': _read_line_any, 'GLOBAL': _read_global_pair, 'INST': _read_global_pair,
+                    'GET': _read_memo_key, 'PUT': _read_memo_key}
+_CODE2OP = {op.code.encode('latin-1'): op for op in pickletools.opcodes}
+
+
+def _genops(f):
+    """pickletools.genops, but with the argument readers above, so that the walk never breaks where a loader would
+    carry on. Raises _BadOpcode on a byte that is no opcode and ValueError on a broken argument or the end of data."""
+    while True:
+        pos = f.tell()
+        code = f.read(1)
+        if not code:
+            raise ValueError('pickle exhausted before seeing STOP')
+        op = _CODE2OP.get(code)
+        if op is None:
+            raise _BadOpcode('no opcode %r at %d' % (code, pos))
+        reader = _LENIENT_READERS.get(op.name)
+        if reader is not None:
+            arg = reader(f)
+        elif op.arg is not None:
+            arg = op.arg.reader(f)
+        else:
+            arg = None
+        yield op, arg, pos
+        if op.name == 'STOP':
+            return
+
+
+_MARK = object()  # a MARK on the model stack; any other slot is a str (known string) or None (anything else)
+
+
+def _plan(op) -> tuple:
+    """(pops below the mark or -1 when there is no mark, plain pops, pushes) from the pickletools metadata."""
+    before = op.stack_before
+    if pickletools.markobject in before:
+        i = before.index(pickletools.markobject)
+        return i, 0, op.stack_after
+    return -1, len(before), op.stack_after
+
+
+_PLANS = {op.name: _plan(op) for op in pickletools.opcodes}
+
+
+class _Memo:
+    """The keys a loader's memo holds, numbered exactly (MEMOIZE stores at len(memo), which counts PUT keys too),
+    and the string values only. Bounded: past a limit _Limit is raised."""
+
+    def __init__(self) -> None:
+        self.dense = 0  # keys 0 .. dense-1 are all set
+        self.sparse: set[int] = set()  # other set keys, all >= dense
+        self.count = 0  # distinct keys set: what len(memo) is in the loader
+        self.strings: dict[int, str] = {}
+
+    def store(self, key, value) -> None:
+        if not isinstance(key, int) or key < 0:
+            return  # a loader rejects it (or stores it out of reach of BINGET): nothing to number
+        if key >= self.dense:
+            if key == self.dense:
+                self.dense += 1
+                if self.sparse:
+                    while self.dense in self.sparse:
+                        self.sparse.discard(self.dense)
+                        self.dense += 1
+                self.count += 1
+            elif key not in self.sparse:
+                if len(self.sparse) >= MAX_SPARSE_MEMO:
+                    raise _Limit('memo keys out of order')
+                self.sparse.add(key)
+                self.count += 1
+            if self.count > MAX_MEMO:
+                raise _Limit('memo')
+        if isinstance(value, str):
+            if key not in self.strings and len(self.strings) >= MAX_MEMO_STRINGS:
+                raise _Limit('memo strings')
+            self.strings[key] = value
+        else:
+            self.strings.pop(key, None)
+
+
 def _walk_one(stream: io.BytesIO, acc: _Acc) -> None:
-    """Walk one pickle in stream (up to its STOP). Raises on anything that is not a clean pickle."""
-    recent: list = []  # what the last opcodes pushed: a string or None (anything else)
-    memo: dict[int, object] = {}
-    for op, arg, _pos in pickletools.genops(stream):
+    """Walk one pickle in stream (up to its STOP), keeping a model of the unpickler's stack and memo.
+
+    Raises _BadOpcode / ValueError on anything that is not a clean pickle, _Limit when a walk limit is hit. Where a
+    real unpickler would fail on an empty stack, the model carries on (it only walks further, never less)."""
+    stack: list = []
+    memo = _Memo()
+
+    def pop():
+        return stack.pop() if stack else None
+
+    def pop_to_mark():
+        while stack:
+            if stack.pop() is _MARK:
+                return
+
+    for op, arg, _pos in _genops(stream):
         name = op.name
         if name in _STR_PUSH:
-            recent.append(arg if isinstance(arg, str) else None)
+            stack.append(arg if isinstance(arg, str) else None)
         elif name in _GET:
-            recent.append(memo.get(arg))
+            stack.append(memo.strings.get(arg) if isinstance(arg, int) else None)
         elif name in _PUT:
-            memo[arg] = recent[-1] if recent else None
-            continue
+            memo.store(arg, stack[-1] if stack else None)
         elif name == 'MEMOIZE':
-            memo[len(memo)] = recent[-1] if recent else None
-            continue
-        elif name in ('GLOBAL', 'INST'):
-            if isinstance(arg, str) and ' ' in arg:
-                mod, _, attr = arg.partition(' ')
-                acc.refs.add('%s.%s' % (mod, attr))
-            else:
-                acc.unresolved += 1
-            recent.append(None)
+            memo.store(memo.count, stack[-1] if stack else None)
+        elif name == 'POP':
+            pop()  # removes a MARK too when it is on top, as CPython does
+        elif name == 'DUP':
+            top = stack[-1] if stack else None
+            stack.append(None if top is _MARK else top)
         elif name == 'STACK_GLOBAL':
-            if len(recent) >= 2 and isinstance(recent[-1], str) and isinstance(recent[-2], str):
-                acc.refs.add('%s.%s' % (recent[-2], recent[-1]))
+            attr, module = pop(), pop()
+            if isinstance(module, str) and isinstance(attr, str):
+                acc.refs.add((module, attr))
             else:
                 acc.unresolved += 1
-            recent.append(None)
-        elif name in _NO_PUSH:
-            continue
+            stack.append(None)
+        elif name in ('GLOBAL', 'INST'):
+            acc.refs.add(arg)
+            if name == 'INST':
+                pop_to_mark()
+            stack.append(None)
+        elif name in _EXT:
+            if not isinstance(arg, int) or arg <= 0:
+                raise ValueError('EXT code <= 0')  # CPython refuses it before any lookup
+            acc.unresolved += 1  # a name from the copyreg extension registry: it cannot be known from the bytes
+            stack.append(None)
+        elif name == 'STOP':
+            if not stack or stack[-1] is _MARK:
+                raise ValueError('STOP with nothing to return')  # CPython fails here: no pickle ends like this
+            stack.pop()
         else:
-            recent.append(None)
+            below, plain, after = _PLANS[name]
+            if below >= 0:
+                pop_to_mark()
+                plain = below
+            for _ in range(plain):
+                pop()
+            for s in after:
+                stack.append(_MARK if s is pickletools.markobject else None)
         if name in _CALLS:
             acc.reduce += 1
         elif name == 'BUILD':
             acc.build += 1
-        if len(recent) > 8:
-            del recent[:-4]
-    # genops ends at STOP; one without it raises "pickle exhausted before seeing STOP"
+        if len(stack) > MAX_STACK:
+            raise _Limit('stack')
+    # _genops ends at STOP; one without it raises "pickle exhausted before seeing STOP"
+
+
+def _limit_error(e: _Limit) -> str:
+    log.debug('pickle walk limit: %s', e)
+    return 'The pickle is too complex to check in full (%s limit), so only part of it was checked.' % e
 
 
 def _too_large() -> str:
@@ -202,6 +400,10 @@ def _walk_part(data: bytes, acc: _Acc, multi: bool, truncated: bool = False) -> 
         sub = _Acc()
         try:
             _walk_one(stream, sub)
+        except _Limit as e:  # never "raw data": the rest of this stream was not looked at
+            _merge(acc, sub)
+            err, end = _limit_error(e), stream.tell()
+            break
         except Exception as e:  # noqa: BLE001  genops raises ValueError and friends on damage
             log.debug('pickle walk stopped: %s', e)
             if truncated and stream.tell() >= len(data):
@@ -230,11 +432,14 @@ def _walk_part(data: bytes, acc: _Acc, multi: bool, truncated: bool = False) -> 
 
 
 def _probe(data: bytes) -> tuple[str, _Acc]:
-    """Try the first pickle of data. 'ok' (it reaches a STOP), 'more' (the data ended first) or 'bad' (it is not one)."""
+    """Try the first pickle of data. 'ok' (it reaches a STOP, or a walk limit was hit: a pickle that the full walk
+    reports as not fully checked), 'more' (the data ended first) or 'bad' (it is not one)."""
     stream = io.BytesIO(data)
     sub = _Acc()
     try:
         _walk_one(stream, sub)
+    except _Limit:
+        return 'ok', sub
     except Exception:  # noqa: BLE001
         return ('more' if stream.tell() >= len(data) else 'bad'), sub
     return 'ok', sub
@@ -246,8 +451,11 @@ def _result(fmt: str) -> dict:
 
 
 def _finish(res: dict, acc: _Acc) -> dict:
-    for ref in sorted(acc.refs):
-        res[{'expected': 'expected', 'dangerous': 'dangerous', 'unknown': 'unknown'}[classify(ref)]].append(ref)
+    kinds: dict[str, set] = {'expected': set(), 'dangerous': set(), 'unknown': set()}
+    for module, attr in acc.refs:
+        kinds[classify_pair(module, attr)].add('%s.%s' % (module, attr))
+    for kind, names in kinds.items():
+        res[kind].extend(sorted(names))
     res['unresolved'], res['reduce'], res['build'], res['checked_bytes'] = (acc.unresolved, acc.reduce, acc.build,
                                                                            acc.checked)
     return res
@@ -257,7 +465,12 @@ def _has_proto(head: bytes) -> bool:
     return len(head) >= 2 and head[0] == 0x80 and 1 <= head[1] <= 5  # PROTO, protocol 2 to 5 (1 is accepted too)
 
 
-def _safetensors_like(head: bytes, size: int) -> bool:
+def _container_header(head: bytes, size: int) -> bool:
+    """Shaped like a safetensors or GGUF header. Only used AFTER a walk that broke before a STOP having recorded no
+    reference and no unresolved global: a loader stops there too, and with no global there is nothing a call or BUILD
+    could run, so the header's bytes (a length that reads as PROTO, BUILD or REDUCE) are no sign of a damaged pickle."""
+    if head[:4] == b'GGUF':
+        return True
     if len(head) < 9 or head[8:9] != b'{':
         return False
     return int.from_bytes(head[:8], 'little') < size
@@ -281,21 +494,24 @@ def _scan(path: str) -> dict:
             size = os.fstat(f.fileno()).st_size
             if head[:4] == b'PK\x03\x04' or head[:4] == b'PK\x05\x06':
                 return _scan_zip(path)
-            if len(head) < 2 or head[:4] == b'GGUF' or _safetensors_like(head, size):
-                return _result('not-pickle')
-            # Protocol 0 and 1 pickles have no PROTO opcode, so whatever the first byte is, the file is walked.
+            # No header shortcut (safetensors, GGUF, ...): a file can carry such a header AND be a loadable pickle, so
+            # only the walk decides. Protocol 0 and 1 pickles have no PROTO opcode, so whatever the first byte is, the
+            # file is walked.
             f.seek(0)
             data = f.read(PROBE_BYTES)
             state, probe = _probe(data)
             # Not decided on the first 64 KiB (a long first value can hide what follows it): look again with the full
             # budget. Random bytes whose first byte is no opcode stay cheap: they are not read further.
-            if (state != 'ok' and size > len(data) and (state == 'more' or head[0] in _FIRST_BYTES)):
+            if (state != 'ok' and size > len(data) and head
+                    and (state == 'more' or head[0] in _FIRST_BYTES)):
                 data += f.read(MAX_BYTES + 1 - len(data))
                 state, probe = _probe(data[:MAX_BYTES])
-            # A pickle: it reaches a STOP. A file that starts with PROTO, or whose walk met any reference or call
-            # before it broke, is reported as a damaged pickle. Anything else (random bytes) is not a pickle.
-            if (state != 'ok' and not (state == 'more' and size > MAX_BYTES) and not _has_proto(head)
-                    and not _saw_anything(probe)):
+            # A pickle: it reaches a STOP. A file whose walk met any reference, EXT, call or BUILD before it broke is
+            # reported as a damaged pickle, and so is one that starts with PROTO. Anything else (random bytes) is not
+            # a pickle; so is a safetensors/GGUF-shaped file whose walk broke having met no global at all.
+            if (state != 'ok' and not (state == 'more' and size > MAX_BYTES)
+                    and ((not _has_proto(head) and not _saw_anything(probe))
+                         or (_container_header(head, size) and not probe.refs and not probe.unresolved))):
                 return _result('not-pickle')
             if len(data) <min(size, MAX_BYTES + 1):
                 data += f.read(MAX_BYTES + 1 - len(data))
@@ -319,6 +535,9 @@ def _scan_zip(path: str) -> dict:
             parts = [zi for zi in zf.infolist() if zi.filename.lower().endswith('.pkl') and not zi.is_dir()]
             if not parts:
                 return _result('not-pickle')
+            # the parts a loader reads first go first, so neither the part cap nor the byte budget can skip them
+            parts.sort(key=lambda zi: zi.filename.replace('\\', '/').rsplit('/', 1)[-1].lower()
+                       not in ('data.pkl', 'constants.pkl'))
             if len(parts) > MAX_ZIP_PICKLES:
                 errors.append('The zip holds %d pickle parts; only the first %d were checked.'
                               % (len(parts), MAX_ZIP_PICKLES))
@@ -327,7 +546,7 @@ def _scan_zip(path: str) -> dict:
             for zi in parts:
                 if zi.file_size > budget:
                     errors.append(_too_large())
-                    break  # the budget is gone: the rest is not read
+                    continue  # this part is not read; the budget left still covers the smaller parts
                 try:
                     with zf.open(zi) as part:
                         data = part.read(budget + 1)
@@ -337,7 +556,7 @@ def _scan_zip(path: str) -> dict:
                     continue
                 if len(data) > budget:
                     errors.append(_too_large())
-                    break
+                    break  # the part lied about its size and used up the budget: the rest is not read
                 budget -= len(data)
                 err = _walk_part(data, acc, multi=False)
                 if err:
