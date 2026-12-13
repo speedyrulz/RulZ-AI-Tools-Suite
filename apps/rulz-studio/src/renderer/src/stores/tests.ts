@@ -121,12 +121,50 @@ function setGridError(id: string, error: string | null): void {
   })
 }
 
-async function ensureGrid(status: TestStatus): Promise<void> {
+// One grid is drawn at a time: a big one is a canvas of hundreds of MB, and several at once (several unsaved tests
+// after a restart) would stall the renderer. A test waits in the queue with its drawing flag set.
+const gridQueue: Array<() => Promise<void>> = []
+let gridBusy = false
+/** Bumped by resetTestsModule: a drawing from before the reset must not release the queue of the one after it. */
+let gridEpoch = 0
+
+function pumpGrids(): void {
+  if (gridBusy) return
+  const job = gridQueue.shift()
+  if (!job) return
+  gridBusy = true
+  const epoch = gridEpoch
+  void job()
+    .catch(() => undefined)
+    .finally(() => {
+      if (epoch !== gridEpoch) return
+      gridBusy = false
+      pumpGrids()
+    })
+}
+
+function ensureGrid(status: TestStatus): Promise<void> {
   const id = status.run.id
-  if (gridHandled.has(id) || gridDrawing.has(id)) return
+  if (gridHandled.has(id) || gridDrawing.has(id)) return Promise.resolve()
   gridHandled.add(id)
   setDrawing(id, true)
   setGridError(id, null)
+  return new Promise<void>((resolve) => {
+    gridQueue.push(() => drawGrid(status).finally(resolve))
+    pumpGrids()
+  })
+}
+
+async function drawGrid(queued: TestStatus): Promise<void> {
+  const id = queued.run.id
+  // the list may have changed while this waited: the test can be gone, or already have its grid
+  const status = useTests.getState().tests.find((t) => t.run.id === id)
+  if (!status?.needsGrid) {
+    // nothing was drawn or saved here: if the test needs a grid again later (its picture trashed), it is drawn then
+    gridHandled.delete(id)
+    setDrawing(id, false)
+    return
+  }
   try {
     const recipe = useCatalog.getState().recipes.find((r) => r.id === status.run.spec.base.recipeId)
     const png = await gridRenderer(status, {
@@ -151,6 +189,9 @@ export function resetTestsModule(): void {
   gridHandled.clear()
   gridSaved.clear()
   gridDrawing.clear()
+  gridQueue.length = 0
+  gridBusy = false
+  gridEpoch++
   useTests.setState({ gridDrawing: {} })
   gridRenderer = renderGridPng
 }

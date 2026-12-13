@@ -1,3 +1,4 @@
+import type { GpuChoice, Job, LoraInfo, PromptSet, RecipeSummary } from '@shared/types'
 import { FlaskConical, Loader2 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../lib/api'
@@ -12,7 +13,9 @@ import {
   needsConfirm,
   runBlocker,
   subjectFor,
+  dateStamp,
   defaultTestName,
+  type AxisDraft,
   type PreviewState,
   type SpecInput,
   type SpecResult
@@ -23,32 +26,117 @@ import { useServers } from '../../stores/servers'
 import { useTests } from '../../stores/tests'
 import { Button, Card, ConfirmDialog, Field, Input, Select } from '../ui'
 
+/** What the spec is built from; the same values (by identity) give the same spec, so it is built once. */
+export interface SpecDeps {
+  mode: SpecInput['mode']
+  base: SpecInput['base']
+  strengthSlot: number
+  strengthValues: number[]
+  ckptSlot: number
+  ckptFiles: string[]
+  ckptNone: boolean
+  x: AxisDraft | null
+  y: AxisDraft | null
+  promptSets: PromptSet[]
+  promptSetId: string
+  seeds: number[]
+  gpu: GpuChoice
+  name: string | null
+  loras: LoraInfo[]
+  recipes: RecipeSummary[]
+  /** The default name carries the date, so a new day is a new spec. */
+  day: string
+}
+
+let specCache: { deps: SpecDeps; value: { input: SpecInput; result: SpecResult } } | null = null
+
+/** buildSpec, run again only when one of its real inputs changed (a job event or a server ping does not change any). */
+export function buildSpecCached(deps: SpecDeps): { input: SpecInput; result: SpecResult } {
+  const prev = specCache
+  if (prev && (Object.keys(deps) as (keyof SpecDeps)[]).every((k) => Object.is(prev.deps[k], deps[k]))) return prev.value
+  const input: SpecInput = {
+    mode: deps.mode,
+    base: deps.base,
+    strength: { slot: deps.strengthSlot, values: deps.strengthValues },
+    checkpoints: { slot: deps.ckptSlot, files: deps.ckptFiles, includeNone: deps.ckptNone },
+    xy: { x: deps.x, y: deps.y },
+    prompts: deps.promptSets.find((p) => p.id === deps.promptSetId)?.prompts ?? [],
+    seeds: deps.seeds,
+    gpu: deps.gpu,
+    name: deps.name,
+    loras: deps.loras,
+    recipes: deps.recipes
+  }
+  const value = { input, result: buildSpec(input) }
+  specCache = { deps, value }
+  return value
+}
+
+const specKeys = new WeakMap<object, string>()
+
+/** The spec as text, to tell whether it changed; made once per spec object. */
+export function specKeyOf(result: SpecResult): string | null {
+  if (!('spec' in result)) return null
+  let key = specKeys.get(result)
+  if (key === undefined) {
+    key = JSON.stringify(result.spec)
+    specKeys.set(result, key)
+  }
+  return key
+}
+
+let speedCache: { key: string; value: number | null } | null = null
+
+/** measuredSecondsPerPicture, sorted again only when a job finished or was removed: other job events do not change it. */
+export function measuredSpeedCached(jobs: Job[]): number | null {
+  let n = 0
+  let latest = 0
+  let sum = 0
+  let ends = 0
+  for (const j of jobs) {
+    if (j.state !== 'done' || j.startedAt === undefined || j.finishedAt === undefined) continue
+    n++
+    sum += j.finishedAt - j.startedAt
+    ends += j.finishedAt
+    if (j.finishedAt > latest) latest = j.finishedAt
+  }
+  // which jobs are the newest 30 depends on their finish times: their sum is in the key too
+  const key = `${n}:${latest}:${sum}:${ends}`
+  if (speedCache?.key === key) return speedCache.value
+  const value = measuredSecondsPerPicture(jobs)
+  speedCache = { key, value }
+  return value
+}
+
 /** The spec the page's choices make, and its picture count from the main process (asked a moment after the last change). */
 export function useTestSpec(): { input: SpecInput; result: SpecResult; preview: PreviewState; gpu: string; onlineCount: number } {
-  const t = useTests()
+  // one field at a time: grid drawing and test progress change the tests store often and must not redraw this panel
+  const mode = useTests((s) => s.mode)
+  const base = useTests((s) => s.base)
+  const strengthSlot = useTests((s) => s.strengthSlot)
+  const strengthValues = useTests((s) => s.strengthValues)
+  const ckptSlot = useTests((s) => s.ckptSlot)
+  const ckptFiles = useTests((s) => s.ckptFiles)
+  const ckptNone = useTests((s) => s.ckptNone)
+  const x = useTests((s) => s.x)
+  const y = useTests((s) => s.y)
+  const promptSets = useTests((s) => s.promptSets)
+  const promptSetId = useTests((s) => s.promptSetId)
+  const seeds = useTests((s) => s.seeds)
+  const card = useTests((s) => s.card)
+  const name = useTests((s) => s.name)
   const recipes = useCatalog((s) => s.recipes)
   const loras = useCatalog((s) => s.loras)
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
-  const gpu = effectiveCard(t.card, servers, statuses)
+  const gpu = effectiveCard(card, servers, statuses)
   const onlineCount = onlineServerIds(servers, statuses).length
-  const prompts = t.promptSets.find((p) => p.id === t.promptSetId)?.prompts ?? []
 
-  const input: SpecInput = {
-    mode: t.mode,
-    base: t.base,
-    strength: { slot: t.strengthSlot, values: t.strengthValues },
-    checkpoints: { slot: t.ckptSlot, files: t.ckptFiles, includeNone: t.ckptNone },
-    xy: { x: t.x, y: t.y },
-    prompts,
-    seeds: t.seeds,
-    gpu,
-    name: t.name,
-    loras,
-    recipes
-  }
-  const result = buildSpec(input)
-  const key = 'spec' in result ? JSON.stringify(result.spec) : null
+  const { input, result } = buildSpecCached({
+    mode, base, strengthSlot, strengthValues, ckptSlot, ckptFiles, ckptNone, x, y, promptSets, promptSetId, seeds, gpu, name, loras, recipes,
+    day: dateStamp(new Date())
+  })
+  const key = specKeyOf(result)
   const [preview, setPreview] = useState<PreviewState>({ status: 'idle' })
 
   useEffect(() => {
@@ -107,17 +195,27 @@ function CountLine({ preview }: { preview: PreviewState }) {
 
 /** Card, name, the count, and the Run button. */
 export function RunPanel() {
-  const t = useTests()
+  // only what this panel shows: the tests list and the grid state change a lot and are not needed here
+  const t = {
+    running: useTests((s) => s.running),
+    base: useTests((s) => s.base),
+    mode: useTests((s) => s.mode),
+    name: useTests((s) => s.name),
+    setCard: useTests((s) => s.setCard),
+    setName: useTests((s) => s.setName),
+    run: useTests((s) => s.run)
+  }
   const { input, result, preview, gpu, onlineCount } = useTestSpec()
   const servers = useServers((s) => s.servers)
   const statuses = useServers((s) => s.statuses)
-  const jobs = useJobs((s) => s.jobs)
+  // a number: a job event that does not change the speed does not draw this panel again
+  const secondsPerPicture = useJobs((s) => measuredSpeedCached(s.jobs))
   const [confirm, setConfirm] = useState(false)
   const options = useMemo(() => gpuOptions(servers, statuses), [servers, statuses])
   const blocker = runBlocker({ result, preview, onlineServers: onlineCount, running: t.running })
   const cells = preview.status === 'ok' ? preview.cells : 0
   const parallel = gpu === 'both' ? Math.max(1, onlineCount) : 1
-  const estimate = formatEstimate(estimateSeconds(cells, measuredSecondsPerPicture(jobs), parallel))
+  const estimate = formatEstimate(estimateSeconds(cells, secondsPerPicture, parallel))
   const suggested = t.base ? defaultTestName(t.mode, subjectFor(input), new Date()) : ''
 
   const go = (): void => {
