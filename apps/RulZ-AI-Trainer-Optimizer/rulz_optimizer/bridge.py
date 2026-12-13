@@ -92,7 +92,8 @@ def _run(args: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
     except OSError as e:
         return -2, f"Could not start {args[0]}: {e}"
     if done.timed_out:
-        return -1, f"Timed out after {timeout} s."
+        partial = "\n".join(x for x in ((done.stdout or "").strip(), (done.stderr or "").strip()) if x)
+        return -1, f"Timed out after {timeout} s." + (f"\n{partial}" if partial else "")
     out = (done.stdout or "").strip()
     err = (done.stderr or "").strip()
     return done.returncode, "\n".join(x for x in (out, err) if x)

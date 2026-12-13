@@ -364,3 +364,81 @@ def test_fast_yaml_loader_reads_the_real_knowledge_identically(monkeypatch):
 def test_shell_scripts_are_checked_out_with_lf():
     text = (APP / '.gitattributes').read_text(encoding='utf-8')
     assert '*.sh text eol=lf' in text.splitlines()
+
+
+# ---------------------------------------------------------------- B20: the trainer's normalised rows count as 'norm'
+
+def _trainer_row(step, combined, **extra):
+    row = {'step': step, 'face': 0.4, 'body': 0.3, 'combined': combined, 'face_ema': 0.4, 'body_ema': 0.3,
+           'combined_ema': combined, 'face_norm': combined, 'body_norm': combined, 'face_norm_ema': combined,
+           'body_norm_ema': combined, 'scale': {'face': [0.1, 0.7], 'body': [0.1, 0.6]}}
+    row.update(extra)
+    return row
+
+
+def test_trainer_shaped_normalised_rows_are_norm_scale():
+    assert runs._point(_trainer_row(10, 5.0)).scale == 'norm'
+    assert runs._point({'step': 1, 'combined': 5.0, 'body_norm': 3.0}).scale == 'norm'
+    assert runs._point({'step': 1, 'combined': 5.0, 'scale': {'face': [0.1, 0.7]}}).scale == 'norm'
+    assert runs._point({'step': 1, 'combined_norm': 5.0}).scale == 'norm'  # the older format
+    raw = runs._point({'step': 1, 'face': 0.4, 'combined': 0.35, 'scale': {}})
+    assert raw.scale == 'raw' and raw.combined == 0.35
+    assert runs._point({'step': 1}).scale == 'missing'
+
+
+def test_detect_reports_no_likeness_on_trainer_shaped_normalised_run():
+    from rulz_optimizer.diagnose import detect
+    run = runs.load_run(APP / 'tests' / 'fixtures' / 'run')
+    run.probes = [p for p in (runs._point(_trainer_row(s, c)) for s, c in ((10, 4.0), (20, 6.0), (30, 8.0))) if p]
+    symptoms = {f.symptom for f in detect(run)}
+    assert 'no_likeness' in symptoms and 'raw_score_scale' not in symptoms
+    run.probes = [runs._point({'step': s, 'face': 0.4, 'combined': c / 100}) for s, c in ((10, 4.0), (20, 6.0), (30, 8.0))]
+    symptoms = {f.symptom for f in detect(run)}
+    assert 'raw_score_scale' in symptoms and 'no_likeness' not in symptoms
+
+
+# ---------------------------------------------------------------- B21: output of a grandchild that outlives its parent
+
+def test_run_capture_waits_for_a_grandchild_that_still_writes(tmp_path):
+    from rulz_optimizer import _proc
+    child = "import time; time.sleep(11); print('late line', flush=True)"
+    parent = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', %r]); print('parent done', flush=True)"
+              % child)
+    done = _proc.run_capture([sys.executable, '-c', parent], cwd=tmp_path, timeout=30)  # later than the old grace (5 s per reader)
+    assert not done.timed_out and done.returncode == 0
+    assert 'parent done' in done.stdout and 'late line' in done.stdout
+
+
+def test_run_capture_reports_a_timeout_when_a_grandchild_keeps_the_pipe(tmp_path):
+    from rulz_optimizer import _proc
+    child = "import time; time.sleep(20)"
+    parent = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', %r]); print('hi', flush=True)" % child
+    start = time.time()
+    done = _proc.run_capture([sys.executable, '-c', parent], cwd=tmp_path, timeout=3)
+    assert done.timed_out and done.returncode is None and 'hi' in done.stdout
+    assert time.time() - start < 15
+
+
+# ---------------------------------------------------------------- B22: a timeout keeps the partial output
+
+def test_bridge_run_keeps_partial_output_on_timeout(monkeypatch, tmp_path):
+    from rulz_optimizer import _proc, bridge
+    monkeypatch.setattr(_proc, 'run_capture', lambda *a, **k: _proc.RunResult(None, 'half done\n', 'warn\n', True))
+    code, text = bridge._run(['x'], tmp_path, 7)
+    assert code == -1 and text.startswith('Timed out after 7 s.') and 'half done' in text and 'warn' in text
+
+
+# ---------------------------------------------------------------- B23: overwrite=False never clobbers a late file
+
+def test_write_without_overwrite_does_not_replace_a_file_created_in_between(monkeypatch, tmp_path):
+    target = tmp_path / 'job.yaml'
+    real_to_yaml = export.to_yaml
+
+    def appear(cfg, header):  # runs after the early exists() check, before the file is published
+        target.write_text('hand: made\n', encoding='utf-8')
+        return real_to_yaml(cfg, header)
+    monkeypatch.setattr(export, 'to_yaml', appear)
+    with pytest.raises(FileExistsError, match='already exists; it was not replaced'):
+        export.write({'job_name': 'job'}, target, 'header', overwrite=False)
+    assert target.read_text(encoding='utf-8') == 'hand: made\n'
+    assert not list(tmp_path.glob('*.tmp'))
