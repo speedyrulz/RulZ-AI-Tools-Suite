@@ -267,7 +267,9 @@ export class MergeRunner extends EventEmitter {
     }
     let objectInfo = await this.objectInfo(url, client)
     let checked = validate(objectInfo)
-    if (checked.problems.length && missingFile(checked.caps)) {
+    // An empty LoRA list skips the LoRA check, so a first LoRA added to an empty folder would never be looked for: ask again then too.
+    const lorasUnlisted = checked.caps.loras.length === 0 && (recipe.loras ?? []).some((l) => !!l.name)
+    if ((checked.problems.length && missingFile(checked.caps)) || lorasUnlisted) {
       // The node lists are cached for a minute: a file added to the server just now may not be in them yet. Ask again.
       objectInfo = await this.objectInfo(url, client, true)
       checked = validate(objectInfo)

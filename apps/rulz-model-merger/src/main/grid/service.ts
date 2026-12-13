@@ -405,7 +405,10 @@ export class GridService extends EventEmitter {
     let checkedInfo = await check(objectInfo)
     // A model file added to the server less than a minute ago is missing from the cached node list: look again without
     // the cache before reporting a missing file.
-    if (checkedInfo.error !== null && checkedInfo.onlyMissingFiles && wasCached) {
+    // An empty LoRA list skips the LoRA check, so a first LoRA added to an empty folder would never be looked for.
+    const lorasUnlisted =
+      !modelFile && (checked.loras ?? []).some((l) => !!l.name) && parseCapabilities(objectInfo).loras.length === 0
+    if (wasCached && ((checkedInfo.error !== null && checkedInfo.onlyMissingFiles) || lorasUnlisted)) {
       objectInfo = await this.objectInfo(url, client, true)
       checkedInfo = await check(objectInfo)
     }

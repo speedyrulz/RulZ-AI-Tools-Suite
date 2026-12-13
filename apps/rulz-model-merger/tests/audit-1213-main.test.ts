@@ -335,6 +335,20 @@ describe('B12 a model file added less than 60 s ago', () => {
     expect((await waitDone(svc, job.id)).status).toBe('done')
   })
 
+  it('looks again when the LoRA list was empty and the recipe names a LoRA (Grok review)', async () => {
+    const svc = service({ objectInfoTtlMs: 600_000 })
+    await waitDone(svc, (await svc.start(req())).id)
+    const calls = fake.client.objectInfoCalls
+    const lora = { name: 'first.safetensors', strength: 1, clipStrength: 1 }
+    fake.client.info = {
+      ...OBJECT_INFO(['a.safetensors', 'b.safetensors']),
+      LoraLoader: { input: { required: { lora_name: [['first.safetensors'], {}] } } },
+      LoraLoaderModelOnly: { input: { required: { lora_name: [['first.safetensors'], {}] } } }
+    }
+    await svc.start(req({ recipe: { ...recipe, loras: [lora] } })).catch(() => undefined)
+    expect(fake.client.objectInfoCalls).toBe(calls + 1)
+  })
+
   it('still reports a file that really is missing, after one refetch only', async () => {
     const svc = service({ objectInfoTtlMs: 600_000 })
     await waitDone(svc, (await svc.start(req())).id)
