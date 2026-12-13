@@ -350,6 +350,34 @@ describe('review fixes', () => {
     expect(readFileSync(lock, 'utf8')).toBe('someone-elses-token')
   })
 
+  it('a fresh lock that replaced the stale one just before our rename is put back, and we wait instead of writing', async () => {
+    seed({ version: 1, ignored: {} })
+    const before = readFileSync(file, 'utf8')
+    const lock = `${file}.lock`
+    writeFileSync(lock, 'dead-app')
+    const old = new Date(Date.now() - 60_000)
+    utimesSync(lock, old, old)
+    let raced = false
+    const real = fsPromises.rename
+    const spy = vi.spyOn(fsPromises, 'rename').mockImplementation(async (a, b) => {
+      if (!raced && String(b).includes('.stale-')) {
+        raced = true
+        rmSync(String(a)) // another program took the stale lock over first ...
+        writeFileSync(String(a), 'other-app') // ... and made its own fresh lock
+      }
+      return real(a, b)
+    })
+    try {
+      await expect(addIgnored({ machineId: 56 }, file, { lockWaitMs: 250, lockRetryMs: 20 })).rejects.toThrow(/in use by another program/)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(raced).toBe(true)
+    expect(readFileSync(lock, 'utf8')).toBe('other-app')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(readdirSync(join(dir, 'sub')).filter((n) => n.includes('.stale-'))).toEqual([])
+  })
+
   it('release leaves a lock alone when it holds another token', async () => {
     const lock = `${file}.lock`
     await addIgnored({ machineId: 52 }, file, {

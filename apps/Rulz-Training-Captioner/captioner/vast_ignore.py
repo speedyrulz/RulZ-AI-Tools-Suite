@@ -126,6 +126,29 @@ def _newest(d):
 
 
 # --------------------------------------------------------------------------- writing
+def _put_back_live_lock(lock, gone):
+    """After a stale takeover rename: True when the renamed file is a live lock (another program replaced the stale
+    lock just before our rename); it is put back with an exclusive hard link (fails if a new lock exists already)
+    and the caller waits. False when it really was stale. The renamed name is always removed. Without a stat or hard
+    links, the renamed file is deleted as before."""
+    try:
+        live = time.time() - gone.stat().st_mtime <= LOCK_STALE
+    except OSError:  # cannot tell: treat it as the stale lock
+        live = False
+    if live:
+        try:
+            os.link(gone, lock)
+        except FileExistsError:  # a new lock is there already: leave it, wait
+            pass
+        except (OSError, AttributeError):  # no hard links here: delete it as before
+            live = False
+    try:
+        gone.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return live
+
+
 def _take_lock(lock):
     """Create the lock exclusively with a random token in it; returns the token. A stale lock is taken over by
     renaming it away (only one program's rename can succeed), never deleted by its own name."""
@@ -146,10 +169,8 @@ def _take_lock(lock):
                     except OSError:
                         time.sleep(RETRY)
                         continue
-                    try:
-                        gone.unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    if _put_back_live_lock(lock, gone):
+                        time.sleep(RETRY)
                     continue
             except OSError:
                 pass
