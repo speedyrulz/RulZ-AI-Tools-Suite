@@ -154,7 +154,8 @@ class VastDialog(QDialog):
         lay.addLayout(buttons)
         self._model_changed()
         # the fit and the disk size depend on these: an offer listed for other values may not fit
-        for sig in (self.which.currentIndexChanged, self.slots.valueChanged, self.ctx.valueChanged):
+        for sig in (self.which.currentIndexChanged, self.slots.valueChanged, self.ctx.valueChanged,
+                    self.c_repo.textChanged, self.c_file.textChanged, self.c_mmproj.textChanged):
             sig.connect(lambda *_: self._clear_offers())
         self._show_key()
 
