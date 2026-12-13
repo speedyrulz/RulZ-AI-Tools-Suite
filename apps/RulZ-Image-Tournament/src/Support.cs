@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 namespace RulZ.ImageTournament
@@ -329,6 +330,265 @@ namespace RulZ.ImageTournament
         public static bool MayPreload(long cachedBytes, bool is64BitProcess)
         {
             return cachedBytes < Limit(is64BitProcess);
+        }
+    }
+
+    // Small journal files that must survive the app ending at any moment (a crash, a kill, Windows shutting down).
+    static class JournalFile
+    {
+        // Appends a line (or several, joined by line breaks) and flushes it to disk before returning. If the file
+        // ends in a line cut short (the app ended mid-write), that piece is cut off first: the new line would
+        // otherwise be glued to it and ignored with it, and ending it with a line break instead would turn a cut
+        // "C:\Pictures\a.jpg" into a complete "C:\Pictures". Throws IOException or UnauthorizedAccessException.
+        public static void AppendLine(string path, string text)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            byte[] bytes = Encoding.UTF8.GetBytes(text + "\r\n");
+            using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read))
+            {
+                long whole = fs.Length;
+                for (; whole > 0; whole--)
+                {
+                    fs.Seek(whole - 1, SeekOrigin.Begin);
+                    if (fs.ReadByte() == '\n') break;
+                }
+                if (whole < fs.Length) fs.SetLength(whole);
+                fs.Seek(0, SeekOrigin.End);
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
+        }
+
+        // The file's complete lines, or null when there is no file or it can't be read.
+        public static List<string> ReadLines(string path)
+        {
+            try { return CompleteLines(File.ReadAllText(path, Encoding.UTF8)); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
+
+        // What comes after the last line break is a line cut short (or nothing), so it is left out. A cut-off
+        // line that still ended in a line break can't happen: lines are written whole, break last.
+        internal static List<string> CompleteLines(string text)
+        {
+            var lines = new List<string>();
+            int end = text == null ? -1 : text.LastIndexOf('\n');
+            if (end < 0) return lines;
+            foreach (var line in text.Substring(0, end).Split('\n'))
+            {
+                string l = line.TrimEnd('\r');
+                if (l.Length > 0) lines.Add(l);
+            }
+            return lines;
+        }
+
+        // Writes the lines to a temporary file that then replaces the old one, or deletes the file when there
+        // are none, so a crash mid-write leaves the old file whole. Throws like AppendLine.
+        public static void Rewrite(string path, IList<string> lines)
+        {
+            if (lines.Count == 0) { File.Delete(path); return; }
+            string tmp = path + ".tmp";
+            byte[] bytes = Encoding.UTF8.GetBytes(string.Join("\r\n", lines) + "\r\n");
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(tmp, path, null);
+            else File.Move(tmp, path);
+        }
+    }
+
+    // launches.txt in the data folder: the paths of launches queued before the window was shown (see
+    // LaunchInbox). Those launches were told their paths were taken and have ended, so if this copy is killed or
+    // crashes before its window is up, the paths would be lost; the next start reads them back from here. The
+    // window deletes the file once a saved tournament.txt has the images (or the user turned them down).
+    // One absolute path per line.
+    static class QueuedLaunches
+    {
+        // False if they couldn't be written (the launch is still answered: this is a safety net).
+        public static bool Append(string path, IEnumerable<string> paths)
+        {
+            var lines = paths.Where(IsUsable).ToList();
+            if (lines.Count == 0) return true;
+            try { JournalFile.AppendLine(path, string.Join("\r\n", lines)); return true; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        // Null when there is no file (or it can't be read). A line that can't be an absolute path a launch sent
+        // (damaged) is left out: a cut-off "C:\Pictures" would otherwise add that whole folder.
+        public static string[] Read(string path)
+        {
+            List<string> lines = JournalFile.ReadLines(path);
+            return lines == null ? null : lines.Where(IsUsable).ToArray();
+        }
+
+        public static bool Delete(string path)
+        {
+            try { File.Delete(path); return true; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        static bool IsUsable(string path)
+        {
+            if (string.IsNullOrEmpty(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return false;
+            try { return Path.IsPathRooted(path) && string.Equals(Path.GetFullPath(path), path, StringComparison.OrdinalIgnoreCase); }
+            catch (ArgumentException) { return false; }
+            catch (NotSupportedException) { return false; }
+            catch (IOException) { return false; }
+            catch (System.Security.SecurityException) { return false; }
+        }
+    }
+
+    // One pick in picks.txt (see PickJournal).
+    sealed class PickEntry
+    {
+        public int Played;      // Tournament.MatchesPlayed when the pick was made
+        public bool KeepLeft;
+        public string Left, Right;
+    }
+
+    // picks.txt in the data folder: picks written ahead of their file work. A pick moves, recycles or deletes its
+    // loser first and is saved to tournament.txt afterwards, so if the app ends in between (Windows shutting down
+    // stops waiting for it, a crash, a kill) the saved tournament still lists a loser whose file is gone, and
+    // resuming would ask about a missing image. So each such pick writes a line here before touching the loser;
+    // the line is pruned once tournament.txt has the pick, and resuming applies a line whose pick never got there
+    // (Reconcile). tournament.txt itself is never changed by this.
+    // A line: played TAB keepLeft (0 or 1) TAB left TAB right TAB "." (the "." marks a complete line). Windows
+    // paths can't contain tabs or line breaks. A line that doesn't parse (one cut short) is ignored.
+    static class PickJournal
+    {
+        // A pick writes on a worker thread while the save timer may be pruning on the UI thread: one at a time, or
+        // a prune's rewrite could drop a line written in the meantime.
+        static readonly object Gate = new object();
+
+        // Null if the line couldn't be read back (a path with a tab or line break: not a Windows path).
+        public static string Format(PickEntry e)
+        {
+            if (e == null || !IsField(e.Left) || !IsField(e.Right) || e.Played < 0) return null;
+            return e.Played.ToString(CultureInfo.InvariantCulture) + "\t" + (e.KeepLeft ? "1" : "0") + "\t" + e.Left + "\t" + e.Right + "\t.";
+        }
+
+        static bool IsField(string s)
+        {
+            return !string.IsNullOrEmpty(s) && s.IndexOfAny(new[] { '\t', '\r', '\n' }) < 0;
+        }
+
+        public static List<PickEntry> Parse(string text)
+        {
+            return Parse(JournalFile.CompleteLines(text));
+        }
+
+        public static List<PickEntry> Parse(IEnumerable<string> lines)
+        {
+            var entries = new List<PickEntry>();
+            foreach (var line in lines)
+            {
+                PickEntry e = ParseLine(line);
+                if (e != null) entries.Add(e);
+            }
+            return entries;
+        }
+
+        static PickEntry ParseLine(string line)
+        {
+            if (line == null) return null;
+            string[] f = line.Split('\t');
+            int played;
+            if (f.Length != 5 || f[4] != "." || (f[1] != "0" && f[1] != "1") || f[2].Length == 0 || f[3].Length == 0
+                || !int.TryParse(f[0], NumberStyles.None, CultureInfo.InvariantCulture, out played))
+                return null;
+            return new PickEntry { Played = played, KeepLeft = f[1] == "1", Left = f[2], Right = f[3] };
+        }
+
+        // Written and flushed before the pick touches its loser. False if it couldn't be (the pick goes ahead).
+        public static bool Append(string path, PickEntry e)
+        {
+            string line = Format(e);
+            if (line == null) return false;
+            lock (Gate)
+            {
+                try { JournalFile.AppendLine(path, line); return true; }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
+        }
+
+        // The journal's picks in the order they were made; none if there is no file or it can't be read.
+        public static List<PickEntry> Read(string path)
+        {
+            lock (Gate)
+            {
+                List<string> lines = JournalFile.ReadLines(path);
+                return lines == null ? new List<PickEntry>() : Parse(lines);
+            }
+        }
+
+        // tournament.txt was just written with `played` matches decided: lines of earlier picks are dropped (the
+        // file goes when none are left). Lines of this pick number and later stay: their picks may not be
+        // recorded yet (a Windows shutdown saves without a pick whose file work is still running, and the save
+        // timer can write one pick while the next one's file work runs). Never throws: a failed prune only leaves
+        // lines that resuming skips (their pick numbers no longer match).
+        public static void Prune(string path, int played)
+        {
+            lock (Gate)
+            {
+                try
+                {
+                    if (!File.Exists(path)) return;
+                    List<string> lines = JournalFile.ReadLines(path);
+                    if (lines == null) return;
+                    var keep = Parse(lines).Where(e => e.Played >= played).ToList();
+                    if (keep.Count == lines.Count) return; // nothing to drop
+                    JournalFile.Rewrite(path, keep.Select(Format).ToList());
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        // With the saved tournament it belongs to. False if it is still there.
+        public static bool Delete(string path)
+        {
+            lock (Gate)
+            {
+                try { File.Delete(path); return true; }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
+        }
+
+        // Applies to a resumed tournament, in order, the journal's picks that its save doesn't have yet. A pick
+        // is applied only when it was made on the tournament's current match (same pick number and pair), its
+        // loser's file is gone (so the file work happened: a pick that failed, or was undone and its image moved
+        // back, leaves the loser in place) and its winner's file is still there (when both are gone the drive is
+        // probably not connected: the missing-files question handles that). Returns how many were applied.
+        // Never throws: exists failing counts as "can't tell" and skips the line.
+        public static int Reconcile(Tournament t, IEnumerable<PickEntry> entries, Func<string, bool> exists)
+        {
+            int applied = 0;
+            if (t == null || entries == null) return 0;
+            foreach (var e in entries)
+            {
+                if (e == null || !t.HasMatch || e.Played != t.MatchesPlayed
+                    || !string.Equals(e.Left, t.Left, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(e.Right, t.Right, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string loser = e.KeepLeft ? e.Right : e.Left, winner = e.KeepLeft ? e.Left : e.Right;
+                if (Exists(exists, loser) != 0 || Exists(exists, winner) != 1) continue;
+                t.Choose(e.KeepLeft);
+                applied++;
+            }
+            return applied;
+        }
+
+        // 1 there, 0 gone, -1 can't tell.
+        static int Exists(Func<string, bool> exists, string path)
+        {
+            try { return exists(path) ? 1 : 0; }
+            catch (Exception) { return -1; }
         }
     }
 

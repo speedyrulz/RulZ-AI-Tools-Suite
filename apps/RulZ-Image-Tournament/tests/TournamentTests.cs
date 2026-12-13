@@ -276,6 +276,8 @@ static class TournamentTests
             SameFileTests(temp);
             SavedStateTests(temp);
             SettingsSaveTests(temp);
+            QueuedLaunchTests(temp);
+            PickJournalTests(temp);
         }
         finally
         {
@@ -287,6 +289,7 @@ static class TournamentTests
         HalvingTests();
         LaunchInboxTests();
         BecomeFirstTests();
+        LockSecurityTests();
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;
@@ -573,6 +576,257 @@ static class TournamentTests
             Check(later.TryBecomeFirst(0) && later.IsFirst, "a launch runs once the first copy is gone");
         }
         GC.KeepAlive(leaked);
+    }
+
+    // Holds a lock with the given security on its own thread (the lock belongs to the thread that took it) until
+    // release is set; created says whether it made the lock itself.
+    static System.Threading.Thread HoldLock(string mutexName, System.Security.AccessControl.MutexSecurity security,
+        System.Threading.ManualResetEventSlim release, out bool created)
+    {
+        var taken = new System.Threading.ManualResetEventSlim(false);
+        bool made = false;
+        var holder = new System.Threading.Thread(() =>
+        {
+            using (var m = new System.Threading.Mutex(true, mutexName, out made, security))
+            {
+                taken.Set();
+                release.Wait();
+                if (made) m.ReleaseMutex();
+            }
+        });
+        holder.Start();
+        taken.Wait();
+        created = made;
+        return holder;
+    }
+
+    // A copy running as administrator created the lock with a security that left the normal user out: a normal
+    // launch couldn't wait for it and ran a second window when the hand-off failed. The lock now lets the user
+    // wait on it and release it, and one this copy can't open at all counts as taken.
+    static void LockSecurityTests()
+    {
+        var me = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+        const System.Security.AccessControl.MutexRights syncModify =
+            System.Security.AccessControl.MutexRights.Synchronize | System.Security.AccessControl.MutexRights.Modify;
+
+        // (a) The lock grants this user Synchronize and Modify.
+        string name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        using (var first = new SingleInstance(@"Local\" + name, name))
+        {
+            bool granted = false;
+            if (first.IsFirst && first.Lock != null)
+                foreach (System.Security.AccessControl.MutexAccessRule rule in first.Lock.GetAccessControl()
+                             .GetAccessRules(true, false, typeof(System.Security.Principal.SecurityIdentifier)))
+                    if (rule.AccessControlType == System.Security.AccessControl.AccessControlType.Allow && rule.IdentityReference.Equals(me)
+                        && (rule.MutexRights & syncModify) == syncModify)
+                        granted = true;
+            Check(first.IsFirst && granted, "the lock grants the current user Synchronize and Modify");
+        }
+
+        // (b) Held by a copy whose lock has no rule for this user (as an administrator's used to): taken, and
+        // waiting gives up after the time given.
+        name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        string full = @"Local\" + name;
+        var others = new System.Security.AccessControl.MutexSecurity();
+        others.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(
+            new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null),
+            System.Security.AccessControl.MutexRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+        var release = new System.Threading.ManualResetEventSlim(false);
+        bool created;
+        var holder = HoldLock(full, others, release, out created);
+        bool denied = false;
+        try { System.Threading.Mutex.OpenExisting(full, System.Security.AccessControl.MutexRights.Synchronize).Dispose(); }
+        catch (UnauthorizedAccessException) { denied = true; }
+        Check(created && denied, "test setup: a lock this user may not open");
+        var later = new SingleInstance(full, name);
+        try
+        {
+            Check(!later.IsFirst, "an unreachable lock counts as taken");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            bool became = later.TryBecomeFirst(300);
+            long ms = watch.ElapsedMilliseconds;
+            Check(!became && ms >= 250 && ms < 1500, "an unreachable lock: waiting gives up after the time given (" + ms + " ms)");
+            Check(!later.TryBecomeFirst(0) && !later.IsFirst, "an unreachable lock: a single try fails");
+            release.Set();
+            holder.Join();
+            Check(later.TryBecomeFirst(2000) && later.IsFirst, "an unreachable lock: taken over once its holder has ended");
+        }
+        finally { release.Set(); later.Dispose(); }
+
+        // (c) Held by a copy whose lock lets this user only wait (Synchronize): opened and waited on; Dispose
+        // can't release it and mustn't throw.
+        name = "RulZTournamentTest." + Guid.NewGuid().ToString("N");
+        full = @"Local\" + name;
+        var waitOnly = new System.Security.AccessControl.MutexSecurity();
+        waitOnly.AddAccessRule(new System.Security.AccessControl.MutexAccessRule(me,
+            System.Security.AccessControl.MutexRights.Synchronize, System.Security.AccessControl.AccessControlType.Allow));
+        release = new System.Threading.ManualResetEventSlim(false);
+        holder = HoldLock(full, waitOnly, release, out created);
+        later = new SingleInstance(full, name);
+        try
+        {
+            Check(created && !later.IsFirst && later.Lock != null, "a lock this user may only wait on is opened");
+            Check(!later.TryBecomeFirst(300), "a wait-only lock: no run while it is held");
+            release.Set();
+            Check(later.TryBecomeFirst(5000) && later.IsFirst, "a wait-only lock: taken once the holder releases it");
+            holder.Join();
+        }
+        finally { release.Set(); }
+        bool threw = false;
+        try { later.Dispose(); }
+        catch (Exception ex) { threw = true; Console.WriteLine("  " + ex.GetType().Name + ": " + ex.Message); }
+        Check(!threw, "a wait-only lock: Dispose doesn't throw");
+    }
+
+    // launches.txt: launches queued before the window is shown survive the app ending before it is.
+    static void QueuedLaunchTests(string temp)
+    {
+        string folder = Path.Combine(temp, "launches");
+        string file = Path.Combine(folder, "launches.txt");
+        string a = Path.Combine(temp, "pics", "a.jpg"), b = Path.Combine(temp, "pics", "b.jpg"), c = Path.Combine(temp, "pics");
+
+        Check(QueuedLaunches.Read(file) == null, "no launches file: nothing to preload");
+
+        // Queued launches are written (before they are answered) and read back in order.
+        var inbox = new LaunchInbox(200, file);
+        Check(inbox.Receive(new[] { a }) && inbox.Receive(new[] { b, c }) && inbox.Receive(new string[0]), "queued launches are answered");
+        string[] back = QueuedLaunches.Read(file);
+        Check(back != null && string.Join("|", back) == string.Join("|", new[] { a, b, c }), "queued launches are on disk");
+        var later = new List<string>();
+        var queued = new List<string>();
+        inbox.SetReady(run => { run(); return true; }, p => { later.AddRange(p); return true; }, p => { queued.AddRange(p); return true; });
+        Check(string.Join("|", queued) == string.Join("|", new[] { a, b, c }) && later.Count == 0, "queued launches go to addQueued");
+        Check(inbox.Receive(new[] { a }) && later.Count == 1 && string.Join("|", QueuedLaunches.Read(file)) == string.Join("|", new[] { a, b, c }),
+              "launches after the window is shown aren't written");
+
+        // A line cut short, damaged or relative lines are left out; a write after a cut-off line starts a new line.
+        File.WriteAllText(file, a + "\r\nrelative\\x.jpg\r\nC:\r\nC:\\bad\0name.jpg\r\nC:\\bad|name.jpg\r\n" + c.Substring(0, c.Length - 2));
+        back = QueuedLaunches.Read(file);
+        Check(back != null && back.Length == 1 && back[0] == a, "only usable, complete lines are read (got " + (back == null ? "null" : string.Join("|", back)) + ")");
+        Check(QueuedLaunches.Append(file, new[] { b }), "append after a cut-off line");
+        back = QueuedLaunches.Read(file);
+        Check(back != null && string.Join("|", back) == a + "|" + b, "an append after a cut-off line isn't glued to it");
+
+        // Preloaded paths reach the window like queued launches; a file with nothing usable still does (so it is deleted).
+        inbox = new LaunchInbox(200);
+        inbox.Preload(QueuedLaunches.Read(file));
+        queued.Clear();
+        inbox.SetReady(run => { run(); return true; }, p => true, p => { queued.AddRange(p); return true; });
+        Check(string.Join("|", queued) == a + "|" + b, "preloaded launches reach the window");
+        inbox = new LaunchInbox(200);
+        inbox.Preload(new string[0]);
+        int calls = 0;
+        inbox.SetReady(run => { run(); return true; }, p => true, p => { calls++; return true; });
+        Check(calls == 1, "a launches file with nothing usable still reaches the window");
+        inbox = new LaunchInbox(200);
+        inbox.Preload(null);
+        calls = 0;
+        inbox.SetReady(run => { run(); return true; }, p => true, p => { calls++; return true; });
+        Check(calls == 0, "no launches file: nothing reaches the window");
+
+        Check(QueuedLaunches.Delete(file) && !File.Exists(file) && QueuedLaunches.Delete(file), "launches file deleted (twice is fine)");
+    }
+
+    // picks.txt: picks written ahead of their file work, pruned once saved, applied on resume if they weren't.
+    static void PickJournalTests(string temp)
+    {
+        string file = Path.Combine(temp, "journal", "picks.txt");
+        Func<int, bool, string, string, PickEntry> entry = (played, keepLeft, l, r) =>
+            new PickEntry { Played = played, KeepLeft = keepLeft, Left = l, Right = r };
+
+        // Parsing: a line cut short (and one missing its final ".") is ignored.
+        string l0 = PickJournal.Format(entry(0, true, @"C:\p\1.jpg", @"C:\p\2.jpg"));
+        string l1 = PickJournal.Format(entry(1, false, @"C:\p\3.jpg", @"C:\p\4.jpg"));
+        Check(l0 == "0\t1\tC:\\p\\1.jpg\tC:\\p\\2.jpg\t.", "journal line format");
+        var parsed = PickJournal.Parse(l0 + "\r\n" + l1 + "\r\n" + "2\t0\tC:\\p\\5.jpg\tC:\\p\\6.jpg\r\n" + l1.Substring(0, 12));
+        Check(parsed.Count == 2 && parsed[0].Played == 0 && parsed[0].KeepLeft && parsed[0].Right == @"C:\p\2.jpg"
+              && parsed[1].Played == 1 && !parsed[1].KeepLeft && parsed[1].Left == @"C:\p\3.jpg", "journal parse skips cut-off lines");
+        Check(PickJournal.Parse(l1 + "\r\n" + l0).Count == 1, "a last line without a line break is ignored");
+        Check(PickJournal.Format(entry(0, true, "C:\\a\tb.jpg", "C:\\c.jpg")) == null && !PickJournal.Append(file, entry(0, true, "a\nb", "c")),
+              "a path with a tab or line break isn't written");
+
+        // Appending after a cut-off line, reading back, pruning.
+        Directory.CreateDirectory(Path.GetDirectoryName(file));
+        File.WriteAllText(file, l0 + "\r\n" + l1.Substring(0, 9));
+        Check(PickJournal.Append(file, entry(1, false, @"C:\p\3.jpg", @"C:\p\4.jpg")), "journal append");
+        var read = PickJournal.Read(file);
+        Check(read.Count == 2 && read[1].Played == 1 && read[1].Left == @"C:\p\3.jpg", "an append after a cut-off line is read back");
+        foreach (int p in new[] { 2, 2, 3 }) PickJournal.Append(file, entry(p, true, "L" + p, "R" + p));
+        PickJournal.Prune(file, 2);
+        read = PickJournal.Read(file);
+        Check(string.Join(",", read.Select(e => e.Played)) == "2,2,3", "pruning keeps the picks not yet saved (got " + string.Join(",", read.Select(e => e.Played)) + ")");
+        PickJournal.Prune(file, 2);
+        Check(PickJournal.Read(file).Count == 3, "pruning again changes nothing");
+        PickJournal.Prune(file, 4);
+        Check(!File.Exists(file) && PickJournal.Read(file).Count == 0, "pruning every pick deletes the journal");
+        PickJournal.Prune(file, 0); // no file: nothing happens
+        Check(PickJournal.Append(file, entry(0, true, "a", "b")) && PickJournal.Delete(file) && !File.Exists(file) && PickJournal.Delete(file),
+              "journal delete (twice is fine)");
+
+        // Reconcile, on a tournament loaded the way resuming loads it.
+        Func<Tournament> saved = () =>
+        {
+            var s = new Tournament();
+            s.Start(new[] { @"C:\p\1.jpg", @"C:\p\2.jpg", @"C:\p\3.jpg", @"C:\p\4.jpg" });
+            var sw = new StringWriter();
+            s.Save(sw);
+            return Tournament.Load(new StringReader(sw.ToString()));
+        };
+        Func<string[], Func<string, bool>> existing = gone => p => !gone.Contains(p, StringComparer.OrdinalIgnoreCase);
+        var pick0 = entry(0, true, @"C:\p\1.jpg", @"C:\p\2.jpg");   // 1 beats 2
+        var pick1 = entry(1, false, @"C:\p\3.jpg", @"C:\p\4.jpg");  // 4 beats 3
+
+        var t = saved();
+        Check(PickJournal.Reconcile(t, new[] { pick0 }, existing(new[] { @"C:\p\2.jpg" })) == 1 && t.MatchesPlayed == 1
+              && t.Left == @"C:\p\3.jpg" && !t.Contains(@"C:\p\2.jpg"), "a pick whose loser is gone and winner there is applied");
+        t = saved();
+        Check(PickJournal.Reconcile(t, new[] { pick0 }, existing(new string[0])) == 0 && t.MatchesPlayed == 0,
+              "a pick whose loser is still there (undone, or never done) isn't applied");
+        t = saved();
+        Check(PickJournal.Reconcile(t, new[] { pick0 }, existing(new[] { @"C:\p\1.jpg", @"C:\p\2.jpg" })) == 0 && t.MatchesPlayed == 0,
+              "a pick whose winner is gone too (drive offline) is skipped");
+        t = saved();
+        Check(PickJournal.Reconcile(t, new[] { entry(1, true, @"C:\p\1.jpg", @"C:\p\2.jpg"), entry(0, true, @"C:\p\1.jpg", @"C:\p\3.jpg") },
+                  existing(new[] { @"C:\p\2.jpg", @"C:\p\3.jpg" })) == 0 && t.MatchesPlayed == 0,
+              "a pick whose number or pair doesn't match is skipped");
+        t = saved();
+        Check(PickJournal.Reconcile(t, new[] { entry(0, true, @"c:\P\1.JPG", @"C:\p\2.jpg") }, existing(new[] { @"C:\p\2.jpg" })) == 1,
+              "the pair is compared ignoring case");
+        t = saved();
+        Check(PickJournal.Reconcile(t, new[] { pick0, pick1 }, existing(new[] { @"C:\p\2.jpg", @"C:\p\3.jpg" })) == 2 && t.MatchesPlayed == 2
+              && t.Left == @"C:\p\1.jpg" && t.Right == @"C:\p\4.jpg", "two picks in a row are both applied");
+        // A pick undone (its image moved back) and then made the other way: only the second applies.
+        t = saved();
+        Check(PickJournal.Reconcile(t, new[] { pick0, entry(0, false, @"C:\p\1.jpg", @"C:\p\2.jpg") }, existing(new[] { @"C:\p\1.jpg" })) == 1
+              && t.MatchesPlayed == 1 && t.Contains(@"C:\p\2.jpg") && !t.Contains(@"C:\p\1.jpg"), "an undone pick then made the other way");
+
+        // Junk never throws.
+        bool threw = false;
+        try
+        {
+            var rnd = new Random(5);
+            for (int i = 0; i < 200; i++)
+            {
+                const string alphabet = "0123456789\t\r\n.ab\\:|\0";
+                var chars = new char[rnd.Next(0, 80)];
+                for (int k = 0; k < chars.Length; k++) chars[k] = alphabet[rnd.Next(alphabet.Length)];
+                var junk = PickJournal.Parse(new string(chars));
+                PickJournal.Reconcile(saved(), junk, p => rnd.Next(2) == 0);
+            }
+            PickJournal.Parse((string)null);
+            PickJournal.Parse("-1\t1\ta\tb\t.\r\n99999999999\t1\ta\tb\t.\r\n0\t2\ta\tb\t.\r\n0\t1\t\tb\t.\r\n");
+            Check(PickJournal.Parse("-1\t1\ta\tb\t.\r\n99999999999\t1\ta\tb\t.\r\n0\t2\ta\tb\t.\r\n0\t1\t\tb\t.\r\n").Count == 0, "bad journal lines are ignored");
+            PickJournal.Reconcile(null, new[] { pick0 }, p => true);
+            PickJournal.Reconcile(saved(), null, p => true);
+            PickJournal.Reconcile(saved(), new PickEntry[] { null, pick0 }, p => { throw new IOException("offline"); });
+            var empty = new Tournament();
+            PickJournal.Reconcile(empty, new[] { pick0 }, p => false);
+            File.WriteAllBytes(file, new byte[] { 0, 255, 10, 9, 46, 13, 10 });
+            PickJournal.Read(file);
+            PickJournal.Prune(file, 0);
+        }
+        catch (Exception ex) { threw = true; Console.WriteLine("  " + ex.GetType().Name + ": " + ex.Message); }
+        Check(!threw, "a junk journal never throws");
     }
 
     // Paths from later launches: either the window adds them and the launch is told so, or the launch hears
