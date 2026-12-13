@@ -102,6 +102,10 @@ class EditorPage(QWidget):
         self._draft_shown = None  # the key of the draft on screen, or None
         self._draft_asked = None  # the key a draft was last asked for
         self._basis = None  # the key of the last full-size result shown for this picture
+        # The order settings were asked for in: a result never covers one for settings asked for later.
+        self._order = {}
+        self._order_n = 0
+        self._order_last = None
         self._screen = {}  # the screen-sized copy of this picture, made by the first draft
         self._draft_note = self._ai_note = ""  # the two parts of the message line
         # Bumped whenever the picture changes: results of work for a picture left since are dropped.
@@ -409,6 +413,7 @@ class EditorPage(QWidget):
         self._running = False
         self._full = self._cache = None
         self._draft_shown = self._draft_asked = self._basis = None
+        self._order, self._order_n, self._order_last = {}, 0, None
         self._screen = {}  # a job still running writes into the old one
         self._draft_note = self._ai_note = ""
         self._loader.clear()
@@ -472,6 +477,10 @@ class EditorPage(QWidget):
         if self.item is None or self._full is None:
             return
         key = self._wanted()
+        if key != self._order_last:  # asked for again after others counts as new
+            self._order_n += 1
+            self._order[key] = self._order_n
+            self._order_last = key
         self._request_draft(key)  # also while the full-size job runs: the latest values show soonest
         if self._running:
             return  # _on_done asks again with the latest values
@@ -546,6 +555,8 @@ class EditorPage(QWidget):
             return  # a picture left since; or no draft: the full-size result comes anyway
         if drafted != self._wanted() or drafted == self._shown_key:
             return  # the settings moved on, or its full-size result is already on screen
+        if not self._truer(dict(drafted[0]), drafted):
+            return  # a full-size result with JPEG clean-up or Detail came in since: a draft would lose them
         self._shown_key = None  # what's on screen is not the full-size result of any settings
         self._draft_shown = drafted
         self.view.set_processed(QPixmap.fromImage(result[0]))
@@ -567,8 +578,8 @@ class EditorPage(QWidget):
             else:
                 image, self._cache = result
                 if self._draft_shown is not None and self._draft_shown != wanted \
-                        and self._draft_shown == self._wanted():
-                    self._show_message()  # the draft on screen is for newer settings than this result
+                        and self._order.get(self._draft_shown, 0) > self._order.get(wanted, 0):
+                    self._show_message()  # the draft on screen is for settings asked for after this result's
                 else:
                     self._draft_shown = None
                     self._draft_note = ""

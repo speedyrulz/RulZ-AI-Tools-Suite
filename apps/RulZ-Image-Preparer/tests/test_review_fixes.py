@@ -162,5 +162,26 @@ class BlankCardTests(unittest.TestCase):
         self.assertEqual(self._blank_on_screen(), [])
 
 
+class ExitWaitTests(unittest.TestCase):
+    def test_exit_waits_for_every_cancelled_download_to_end(self):
+        log = []
+
+        class Orphan:
+            def __init__(self, name):
+                self.name = name
+
+            def cancel(self):
+                log.append(("cancel", self.name))
+
+            def wait(self, *ms):
+                log.append(("wait", self.name, ms))  # no time limit: a checksum may outlast one
+                return True
+
+        ai_setup._orphans[:] = [Orphan("a"), Orphan("b")]
+        self.addCleanup(ai_setup._orphans.clear)
+        ai_setup.finish_downloads()
+        self.assertEqual(log, [("cancel", "a"), ("cancel", "b"), ("wait", "a", ()), ("wait", "b", ())])
+
+
 if __name__ == "__main__":
     unittest.main()

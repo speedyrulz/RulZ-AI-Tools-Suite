@@ -30,6 +30,10 @@ JPEG artifact removal has two modes (switch next to its slider):
   verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`. Without a usable NVIDIA GPU it
   still runs, on the CPU, but takes minutes per picture: the editor and Save all then say so.
 
+On a large photo the editor first shows a quick screen-sized **Draft** of Color noise removal and
+shadow changes, then the full-size result. JPEG artifact removal and Detail recovery only show in the
+full-size result (the note under the picture says so while the draft is up).
+
 ## Shadow areas
 
 Open a photo and paint over a shadow to brighten it to the light level around it:

@@ -165,11 +165,13 @@ _orphans: list[_Download] = []
 
 
 def finish_downloads():
-    """Before the app exits: wait for cancelled downloads still ending (a few seconds at most), so no running
-    thread is destroyed."""
-    for dl in list(_orphans):
+    """Before the app exits: wait for cancelled downloads still ending, so no running thread is destroyed. A read
+    lets go within SOCKET_TIMEOUT; one that was checking a finished file's checksum ends once that is done."""
+    orphans = list(_orphans)
+    for dl in orphans:
         dl.cancel()
-        dl.wait(int((_Download.SOCKET_TIMEOUT + 2) * 1000))
+    for dl in orphans:
+        dl.wait()
 
 
 def _python_exe() -> str:
