@@ -719,7 +719,7 @@ def sweep_parts(paths) -> None:
         try:
             if os.path.islink(p):
                 target = Path(os.path.realpath(p))
-                linked.setdefault(target.parent, set()).add(target.stem[:40])
+                linked.setdefault(target.parent, set()).add(_name_key(target.stem[:40]))
         except OSError:
             pass
     for folder in folders:
@@ -734,16 +734,22 @@ _PART_NAME = re.compile(r"\..{0,40}\.[0-9a-f]{32}\.part", re.S)
 PART_MAX_AGE = 3600  # seconds; a younger one may belong to another copy of the app saving right now
 
 
+def _name_key(name: str) -> str:
+    """A file name as the file system compares it: Windows ignores upper and lower case."""
+    return name.casefold() if sys.platform == "win32" else name
+
+
 def remove_stale_parts(folder: str | Path, stems: set[str] | None = None) -> None:
     """Delete the side files write_atomic() left in `folder` (not its subfolders) when the app was killed
     mid-save. Only regular files with exactly that kind of name, over an hour old, and with `stems`, only those
-    of files with these names (cut to 40 characters as write_atomic() does). Errors are ignored."""
+    of files with these names (cut to 40 characters as write_atomic() does, and as _name_key() gives them).
+    Errors are ignored."""
     try:
         old = time.time() - PART_MAX_AGE
         with os.scandir(folder) as entries:
             for e in entries:
                 try:
-                    if _PART_NAME.fullmatch(e.name) and (stems is None or e.name[1:-38] in stems) \
+                    if _PART_NAME.fullmatch(e.name) and (stems is None or _name_key(e.name[1:-38]) in stems) \
                             and e.is_file(follow_symlinks=False) \
                             and e.stat(follow_symlinks=False).st_mtime < old:
                         os.unlink(e.path)

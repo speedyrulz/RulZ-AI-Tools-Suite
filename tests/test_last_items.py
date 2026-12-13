@@ -77,6 +77,15 @@ class LinkTargetSweepTests(unittest.TestCase):
         imageio.remove_stale_parts(self.real, {stem[:40]})
         self.assertFalse(left.exists())
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows ignores case in names")
+    def test_a_renamed_case_still_matches_on_windows(self):
+        link, target = self.out / "a.png", self.real / "Pic.png"
+        target.write_bytes(b"old")
+        self._fake_link(link, target)
+        mine = self._stale(self.real / (".pic." + "b" * 32 + ".part"))  # saved before the rename to Pic
+        imageio.sweep_parts([link])
+        self.assertFalse(mine.exists())
+
     def test_real_symlink_target_folder_is_swept(self):
         link, target = self.out / "a.png", self.real / "pic.png"
         target.write_bytes(b"old")
