@@ -431,6 +431,10 @@ class PortWatcher(QObject):
     def stop(self):
         self._timer.stop()
 
+    def set_interval(self, interval_ms: int) -> None:
+        """Change how often the ports are checked (slower while the window is in the tray)."""
+        self._timer.setInterval(int(interval_ms))
+
     def set_ports(self, ports) -> None:
         old = self._ports
         self._ports = {int(p) for p in ports if 1 <= int(p) <= 65535}
