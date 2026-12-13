@@ -773,6 +773,28 @@ class _UncachedReader:
     def fileno(self):
         return self._f.fileno() if self._f is not None else -1
 
+    def identity(self):
+        """(st_dev, st_ino) of the file this reader has open, as os.stat reports them on Windows (volume serial number
+        and 64-bit file index). On the native handle: GetFileInformationByHandle; after a fallback to a normal read:
+        os.fstat of that file. None when it cannot be told."""
+        if self._f is not None:
+            st = os.fstat(self._f.fileno())
+            return (st.st_dev, st.st_ino)
+        if self._h is None:
+            return None
+        from ctypes import wintypes
+
+        class _FileId(ctypes.Structure):  # FILE_ID_INFO
+            _fields_ = [('volume', ctypes.c_ulonglong), ('file_id', ctypes.c_ubyte * 16)]
+
+        info = _FileId()
+        fn = self._k32.GetFileInformationByHandleEx
+        fn.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        fn.restype = wintypes.BOOL
+        if not fn(self._h, 18, ctypes.byref(info), ctypes.sizeof(info)):  # FileIdInfo
+            return None  # a file system without it: the check is skipped, the stat checks remain
+        return (info.volume, int.from_bytes(bytes(info.file_id)[:8], 'little'))
+
     def _close_handle(self) -> None:
         if self._h is not None:
             self._k32.CloseHandle(self._h)

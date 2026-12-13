@@ -6,6 +6,7 @@ file actions (rename, move, verified copy, holding folder) there.
     python3 wsl_agent.py scan-list [kind=]<root>...   the same walk and lines, without reading any header
     python3 wsl_agent.py scan-headers                 stdin: one JSON line per file {"root": ..., "path": ...}
     python3 wsl_agent.py hash [--nocache] <path>
+    python3 wsl_agent.py stat <path>
     python3 wsl_agent.py find-comfyui
     python3 wsl_agent.py find-hf-cache
     python3 wsl_agent.py fileop '<json>'
@@ -249,6 +250,23 @@ def cmd_hash(args) -> int:
     return 0
 
 
+def cmd_stat(args) -> int:
+    """One line with the size and mtime of one path ({"type": "stat", "size", "mtime"}), or an error line."""
+    if len(args) != 1:
+        sys.stderr.write('stat needs exactly one path\n')
+        return 2
+    try:
+        st = os.stat(args[0])
+    except OSError as e:
+        emit({'type': 'error', 'path': args[0], 'message': str(e)})
+        return 0
+    if not stat.S_ISREG(st.st_mode):
+        emit({'type': 'error', 'path': args[0], 'message': 'not a regular file'})
+        return 0
+    emit({'type': 'stat', 'size': st.st_size, 'mtime': st.st_mtime})
+    return 0
+
+
 def cmd_find_comfyui(_args) -> int:
     seen = set()
     candidates = [os.path.expanduser('~/ComfyUI')] + sorted(glob.glob('/home/*/ComfyUI'))
@@ -381,7 +399,7 @@ def cmd_fileop(args) -> int:
 
 
 COMMANDS = {'ping': cmd_ping, 'scan': cmd_scan, 'scan-list': cmd_scan_list, 'scan-headers': cmd_scan_headers,
-            'hash': cmd_hash, 'find-comfyui': cmd_find_comfyui, 'find-hf-cache': cmd_find_hf_cache,
+            'hash': cmd_hash, 'stat': cmd_stat, 'find-comfyui': cmd_find_comfyui, 'find-hf-cache': cmd_find_hf_cache,
             'fileop': cmd_fileop}
 
 
