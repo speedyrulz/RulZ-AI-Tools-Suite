@@ -110,6 +110,14 @@ APPS = {
         rect(5, 2, 14, 20, 2, W),
         # a small pen-line centred in the phone: red pen body, white writing line
         p("M13.5 7.5a1.5 1.5 0 0 1 2.12 2.12L10.5 14.75l-2.5.5.5-2.5Z", R), p("M12 16.5h3.5", W)], (0, 0)),
+    "studio-android": ("RulZ Studio for Android", "smartphone", [
+        rect(5, 2, 14, 20, 2, W)] + tf([
+        # RulZ Studio's palette, small and centred in the phone: white board, red paint spots
+        p("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4"
+          "a1.75 1.75 0 0 1-1.4 2.8z", W)], "translate(12 12) scale(0.5) translate(-12 -12)", 3.6) + tf([
+        # its paint spots, placed where the half-size palette has them, as round dots 1.9 units wide
+        p("M12.75 9.25h.01", R), p("M14.75 11.25h.01", R), p("M9.25 12.25h.01", R), p("M10.25 9.75h.01", R)],
+        "scale(1)", 1.9), (0, 0)),
     "training-captioner": ("Rulz Training Captioner", "captions", [
         rect(3, 5, 18, 14, 2, W),
         p("M7 15h4", R), p("M15 15h2", R), p("M7 11h2", R), p("M13 11h4", R)], (0, 0)),
@@ -267,6 +275,7 @@ APPS_DIR = ROOT / "apps"
 ICO9 = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 RES = "rulz-coding-agent-android/android/app/src/main/res"
 WRITER_RES = "rulz-writer-android/android/app/src/main/res"
+STUDIO_RES = "rulz-studio-android/android/app/src/main/res"
 DENSITY = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}   # launcher px; foreground = x 2.25
 
 # (app id, path under apps/, kind, size or frame list); kind: png | ico | favicon (no badge) | round | fg
@@ -320,6 +329,10 @@ INSTALL = [
   + [("writer-android", f"{WRITER_RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
   + [("writer-android", f"{WRITER_RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
   + [("writer-android", f"{WRITER_RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))
+     for d, px in DENSITY.items()] \
+  + [("studio-android", f"{STUDIO_RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
+  + [("studio-android", f"{STUDIO_RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
+  + [("studio-android", f"{STUDIO_RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))
      for d, px in DENSITY.items()]
 
 

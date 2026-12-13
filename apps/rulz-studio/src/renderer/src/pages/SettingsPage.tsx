@@ -1,6 +1,7 @@
 import { ExternalLink, FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { PromptHelperStatus } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
+import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, Select, StatusChip, Switch } from '../components/ui'
 import { api } from '../lib/api'
 import { modelOptions } from '../lib/promptHelper'
@@ -283,6 +284,7 @@ export function SettingsPage() {
       <LibraryCard />
       <MemoryCard />
       <PromptHelperCard />
+      <PhoneAccessSection />
       <DefaultsCard />
       <p className="text-xs text-faint tabular-nums">RulZ Studio {version}</p>
     </div>

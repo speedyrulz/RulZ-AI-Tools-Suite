@@ -101,6 +101,7 @@ Two phone apps go with them. They are not installed by the launcher: press **Cod
 | --- | --- | --- |
 | [RulZ Coding Agent for Android](apps/rulz-coding-agent-android) | Follow and steer RulZ Coding Agent from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent-Android-App) |
 | [RulZ Writer for Android](apps/rulz-writer-android) | Write in RulZ LLM Suite's Writing mode from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Writer-Android-App) |
+| [RulZ Studio for Android](apps/rulz-studio-android) | Start renders and browse your gallery in RulZ Studio from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Studio-Android-App) |
 
 Every app builds and runs on its own from its folder in [`apps/`](apps).
 
@@ -119,7 +120,8 @@ npm run build:win    # installer in dist/
 Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
 `trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
 `image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
-`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `coding-agent-android-v` or `writer-android-v`, then the version. The
+`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `coding-agent-android-v`, `writer-android-v` or `studio-android-v`, then
+the version. The
 launcher itself uses plain `v<version>` tags.
 
 Building, the code layout, releasing and adding a new app are explained in

@@ -28,6 +28,11 @@ const PHONE_META: Record<PhoneAppId, { name: string; buttonLabel: string; descri
     name: 'RulZ Writer for Android',
     buttonLabel: 'Writer for Android',
     description: "Write in RulZ LLM Suite's Writing mode from your phone."
+  },
+  'studio-android': {
+    name: 'RulZ Studio for Android',
+    buttonLabel: 'Studio for Android',
+    description: 'Start renders and browse your gallery in RulZ Studio from your phone.'
   }
 }
 
@@ -60,7 +65,8 @@ const usePhone = create<PhoneStore>((set, get) => ({
   // The last known release shows straight away, also when the launcher starts offline.
   byId: {
     'coding-agent-android': { phone: saved('coding-agent-android'), error: null },
-    'writer-android': { phone: saved('writer-android'), error: null }
+    'writer-android': { phone: saved('writer-android'), error: null },
+    'studio-android': { phone: saved('studio-android'), error: null }
   },
   check: async () => {
     await Promise.all(

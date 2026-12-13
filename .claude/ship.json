@@ -235,6 +235,22 @@
       "wiki": { "pages": ["Writer-Android-App.md", "LLM-Suite.md"] }
     },
     {
+      "id": "studio-android",
+      "name": "RulZ Studio for Android",
+      "paths": ["apps/rulz-studio-android/**"],
+      "version": {
+        "source": "files",
+        "files": [
+          { "path": "apps/rulz-studio-android/package.json", "json": "version" },
+          { "path": "apps/rulz-studio-android/package-lock.json", "json": "version" },
+          { "path": "apps/rulz-studio-android/package-lock.json", "json": ["packages", "", "version"] },
+          { "path": "apps/rulz-studio-android/android/app/build.gradle", "regex": "versionName\\s+\"([^\"]+)\"" }
+        ]
+      },
+      "release": { "expectAssets": ["RulZ-Studio-*.apk", "SHA256SUMS"] },
+      "wiki": { "pages": ["Studio-Android-App.md", "RulZ-Studio.md"] }
+    },
+    {
       "id": "clip-extractor",
       "name": "RulZ Simple Video Clip Extractor",
       "paths": ["apps/rulz-simple-video-clip-extractor/**"],
