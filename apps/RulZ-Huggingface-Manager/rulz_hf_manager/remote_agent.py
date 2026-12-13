@@ -373,6 +373,8 @@ def job_lock(folder: str):
 def cmd_retry(p: dict) -> dict:
     folder = job_dir(p['id'])
     with job_lock(folder):
+        if not os.path.isdir(folder):  # Forgotten (by another tab) while this waited for the lock
+            return {'error': 'This transfer was forgotten: send the files again.'}
         st = job_status(p['id'])
         if st.get('state') not in FINAL:
             return st
@@ -426,14 +428,15 @@ def _cancel(p: dict, folder: str) -> dict:
 
 def cmd_forget(p: dict) -> dict:
     folder = job_dir(p['id'])
-    st = job_status(p['id'])
-    if st.get('state') not in FINAL:
-        return {'error': 'The transfer is still running: cancel it first.'}
-    job = read_json(os.path.join(folder, 'job.json'), {}) or {}
-    staging = job.get('staging')
-    if staging and os.path.basename(staging).startswith('.rulz-hf-partial-'):
-        shutil.rmtree(staging, ignore_errors=True)
-    shutil.rmtree(folder, ignore_errors=True)
+    with job_lock(folder):  # a Retry that holds the lock has spawned a runner: the state below says so
+        st = job_status(p['id'])
+        if st.get('state') not in FINAL:
+            return {'error': 'The transfer is still running: cancel it first.'}
+        job = read_json(os.path.join(folder, 'job.json'), {}) or {}
+        staging = job.get('staging')
+        if staging and os.path.basename(staging).startswith('.rulz-hf-partial-'):
+            shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
     return {'forgotten': p['id']}
 
 

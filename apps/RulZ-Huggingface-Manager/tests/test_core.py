@@ -25,6 +25,12 @@ def fresh_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(config, 'settings_path', lambda: tmp_path / 'settings.json')
 
 
+@pytest.fixture(autouse=True)
+def mirror_head_unchanged(monkeypatch):
+    # The mirror's last look at the Hub (tested in test_audit_1213_core): here every planned file is still there.
+    monkeypatch.setattr(hub.RepoFS, '_look_at_head', lambda self, paths: (None, {p: (None, None, None) for p in paths}))
+
+
 # ---------------------------------------------------------------- hub: moves, paths, links
 
 def entry(path: str) -> hub.Entry:
@@ -41,7 +47,7 @@ def test_move_keeps_a_source_that_is_also_a_destination():
 def test_repo_move_commit_has_no_delete_for_a_destination(monkeypatch):
     fs = hub.RepoFS('model', 'u/r')
     seen = {}
-    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr: seen.setdefault('ops', ops))
+    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr, parent_commit=None: seen.setdefault('ops', ops))
     fs.move([(entry('x/x/a'), 'x/a'), (entry('x/x/x/a'), 'x/x/a')], 'm')
     deletes = [op.path_in_repo for op in seen['ops'] if isinstance(op, hub.CommitOperationDelete)]
     copies = [op.path_in_repo for op in seen['ops'] if isinstance(op, hub.CommitOperationCopy)]
@@ -386,7 +392,7 @@ def test_mirror_push_deletes_last_in_its_own_commit(monkeypatch, tmp_path):
     remote = ['dst/keep.bin', 'dst/gone.bin', 'dst/sub/old.bin', 'dst/.gitattributes']
     monkeypatch.setattr(hub.RepoFS, 'list_files', lambda self, folder='': [hub.Entry(p, False) for p in remote])
     commits = []
-    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr: commits.append(ops))
+    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr, parent_commit=None: commits.append(ops))
     hub.RepoFS('model', 'a/m').upload_folder(local, 'dst', 'msg', mirror=True)
     assert api.calls[0][0] == 'upload_folder' and 'delete_patterns' not in api.calls[0][2]
     # dst/.gitattributes is not the repo's root one, so it goes like any other file gone locally
@@ -399,7 +405,7 @@ def test_root_gitattributes_survives_a_mirror(monkeypatch, tmp_path):
     monkeypatch.setattr(hub.RepoFS, 'list_files', lambda self, folder='': [hub.Entry('.gitattributes', False),
                                                                            hub.Entry('b.txt', False)])
     commits = []
-    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr: commits.append(ops))
+    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr, parent_commit=None: commits.append(ops))
     hub.RepoFS('model', 'a/m').upload_folder(tmp_path, '', 'msg', mirror=True)
     assert [op.path_in_repo for op in commits[0]] == ['b.txt']
 
@@ -465,7 +471,7 @@ def test_mirror_plans_deletions_before_the_upload(monkeypatch, tmp_path):
         return [hub.Entry('b.txt', False)]
 
     monkeypatch.setattr(hub.RepoFS, 'list_files', list_files)
-    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr: order.append(('delete', self.revision)))
+    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr, parent_commit=None: order.append(('delete', self.revision)))
     hub.RepoFS('model', 'a/m', 'dev').upload_folder(tmp_path, '', 'msg', mirror=True)
     # a file someone adds while the upload runs is not in the plan, so it is not deleted
     assert order == [('list', 'dev'), 'upload', ('delete', 'dev')]
@@ -481,7 +487,7 @@ def test_mirror_into_a_new_folder_deletes_nothing(monkeypatch, tmp_path):
 
     monkeypatch.setattr(hub.RepoFS, 'list_files', missing)
     commits = []
-    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr: commits.append(ops))
+    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr, parent_commit=None: commits.append(ops))
     hub.RepoFS('model', 'a/m').upload_folder(tmp_path, 'new', 'msg', mirror=True)
     assert api.calls[0][0] == 'upload_folder' and not commits
 
@@ -524,7 +530,7 @@ def test_mirror_with_pr_never_deletes_on_the_branch(monkeypatch, tmp_path):
     (tmp_path / 'a.txt').write_text('x')
     monkeypatch.setattr(hub.RepoFS, 'list_files', lambda self, folder='': [hub.Entry('gone.txt', False)])
     seen = []
-    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr: seen.append(create_pr))
+    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr, parent_commit=None: seen.append(create_pr))
     hub.RepoFS('model', 'a/m').upload_folder(tmp_path, '', 'msg', mirror=True, create_pr=True)
     assert seen == [True]
 

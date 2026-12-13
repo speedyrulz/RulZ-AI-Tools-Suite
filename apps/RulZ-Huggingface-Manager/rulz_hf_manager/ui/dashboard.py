@@ -198,11 +198,16 @@ async def dashboard_page() -> None:
         if state['loading'] != ticket:
             return  # a newer load was started meanwhile (another namespace, a refresh): it shows its own rows
         table.props(remove='loading')
-        if failed:  # a failed refresh keeps what the table shows now, instead of emptying it
-            if not state['rows']:
+        if failed:
+            # A failed refresh of the namespace on show keeps its rows. Another namespace's rows are not kept: the
+            # picker would name one namespace and the table list (and act on) another.
+            if state.get('rows_ns') != ns:
+                state['rows'], state['rows_ns'] = [], None
+                apply_filter()
+            elif not state['rows']:
                 apply_filter()  # nothing was loaded yet: draw the empty tiles as before
             return
-        state['rows'] = rows
+        state['rows'], state['rows_ns'] = rows, ns
         apply_filter()
 
     ns_select.on_value_change(lambda: load())
