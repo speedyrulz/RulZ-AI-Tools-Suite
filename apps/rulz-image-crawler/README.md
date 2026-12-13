@@ -22,6 +22,9 @@ python -m venv .venv
 .venv\Scripts\python.exe image_detection\scripts\download_model.py   # about 9.7 GB; run again to resume
 ```
 
+The download script checks each finished file against the sha256 Hugging Face lists for it; a damaged file is
+renamed to `<name>.bad` and the script asks you to run it again.
+
 and put a [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) CUDA build's files in a `llama.cpp` folder
 here (or have LM Studio installed, or set `LLAMA_SERVER_EXE`).
 
@@ -121,8 +124,8 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 57 tests, real Chromium + a fake model; no GPU needed
-python -m pytest image_detection    # 55 engine tests, no GPU needed
+python -m pytest crawler_app        # 107 tests, real Chromium + a fake model; no GPU needed
+python -m pytest image_detection    # 120 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
 

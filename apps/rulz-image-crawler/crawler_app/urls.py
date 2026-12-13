@@ -190,13 +190,23 @@ def parse_srcset(srcset: str) -> list[tuple[str, float]]:
     return out
 
 
+def _is_svg(url: str) -> bool:
+    """A data:image/svg URL or a path ending .svg/.svgz. A malformed address (e.g. "http://[bad/x") is not."""
+    if url[:15].lower() == "data:image/svg+":
+        return True
+    try:
+        return urlsplit(url).path.lower().endswith((".svg", ".svgz"))
+    except ValueError:
+        return False
+
+
 def best_from_srcsets(srcsets: list[str]) -> str | None:
     """The largest candidate across several srcset strings (an <img> plus its <picture> sources). SVG
     entries are passed over: they are never fetched, and a raster entry of the same picture may follow."""
     best: tuple[str, float] | None = None
     for s in srcsets:
         for url, score in parse_srcset(s):
-            if url[:15].lower() == "data:image/svg+" or urlsplit(url).path.lower().endswith((".svg", ".svgz")):
+            if _is_svg(url):
                 continue
             if best is None or score > best[1]:
                 best = (url, score)
