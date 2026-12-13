@@ -762,7 +762,7 @@ namespace RulZ.ImageTournament
             if (_holdState) return true;
             try
             {
-                if (_t.IsEmpty) { DeleteState(); return true; }
+                if (_t.IsEmpty) return DeleteState(out error);
                 Directory.CreateDirectory(Settings.Folder);
                 string tmp = StatePath + ".tmp";
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
@@ -783,9 +783,18 @@ namespace RulZ.ImageTournament
 
         static void DeleteState()
         {
-            try { File.Delete(StatePath); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            string error;
+            DeleteState(out error);
+        }
+
+        // False (with the reason) if the file is still there: then the old tournament would be offered again.
+        static bool DeleteState(out string error)
+        {
+            error = null;
+            try { File.Delete(StatePath); return true; }
+            catch (IOException ex) { error = ex.Message; }
+            catch (UnauthorizedAccessException ex) { error = ex.Message; }
+            return false;
         }
 
         // ---------- Adding images ----------

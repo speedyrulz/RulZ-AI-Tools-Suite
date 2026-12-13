@@ -286,6 +286,7 @@ static class TournamentTests
         DecodeBudgetTests();
         HalvingTests();
         LaunchInboxTests();
+        BecomeFirstTests();
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;
@@ -521,6 +522,54 @@ static class TournamentTests
     {
         System.Threading.ThreadPool.QueueUserWorkItem(delegate { run(); });
         return true;
+    }
+
+    // A launch the running copy didn't answer runs only if that copy is gone: while it still holds the lock (its
+    // window busy), a second window would write the same tournament.txt. Each "copy" is a thread here, since
+    // the lock belongs to the thread that took it.
+    static void BecomeFirstTests()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "tourney-first-" + Guid.NewGuid().ToString("N"));
+
+        var release = new System.Threading.ManualResetEventSlim(false);
+        var taken = new System.Threading.ManualResetEventSlim(false);
+        bool firstWasFirst = false;
+        var running = new System.Threading.Thread(() =>
+        {
+            using (var first = new SingleInstance(folder))
+            {
+                firstWasFirst = first.IsFirst;
+                taken.Set();
+                release.Wait();
+            }
+        });
+        running.Start();
+        taken.Wait();
+        using (var later = new SingleInstance(folder))
+        {
+            Check(firstWasFirst && !later.IsFirst, "the first copy holds the lock");
+            Check(!later.TryBecomeFirst(), "a launch doesn't run while the first copy is still running");
+        }
+        release.Set();
+        running.Join();
+
+        // The first copy ends without releasing the lock (a crash): the launch takes over.
+        taken.Reset();
+        SingleInstance leaked = null; // kept referenced, so its lock isn't closed by the finalizer
+        var crashed = new System.Threading.Thread(() =>
+        {
+            leaked = new SingleInstance(folder); // never disposed: the thread ends holding it
+            taken.Set();
+        });
+        crashed.Start();
+        taken.Wait();
+        crashed.Join();
+        using (var later = new SingleInstance(folder))
+        {
+            Check(!later.IsFirst, "the crashed copy's lock still exists");
+            Check(later.TryBecomeFirst() && later.IsFirst, "a launch runs once the first copy is gone");
+        }
+        GC.KeepAlive(leaked);
     }
 
     // Paths from later launches: either the window adds them and the launch is told so, or the launch hears

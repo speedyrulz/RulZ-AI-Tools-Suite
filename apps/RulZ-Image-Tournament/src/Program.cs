@@ -39,7 +39,19 @@ namespace RulZ.ImageTournament
             using (var instance = new SingleInstance(Settings.Folder))
             {
                 // Already running: hand it these paths (it comes to the front) instead of opening a second window.
-                if (!instance.IsFirst && instance.SendToFirst(args)) return;
+                if (!instance.IsFirst)
+                {
+                    if (instance.SendToFirst(args)) return;
+                    if (!instance.TryBecomeFirst())
+                    {
+                        // Two windows would both write the saved tournament, so this launch stops instead.
+                        MessageBox.Show("RulZ Image Tournament is already open, but its window isn't responding (it may "
+                                + "still be moving a large file). Try again in a moment.\n\nIf it stays stuck, end it in "
+                                + "Task Manager and start it again: your picks up to the last save are kept.",
+                            "RulZ Image Tournament", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                }
 
                 // Listen before the window is built: the first-run question opens from its constructor, and a
                 // launch during it used to wait 10 seconds and then open a second copy. Until the window is shown

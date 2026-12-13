@@ -69,14 +69,28 @@ namespace RulZ.ImageTournament
             var paths = args.Select(Absolute).Where(p => p != null).ToArray();
             try
             {
-                using (var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut))
+                // Asynchronous, so a write or read that never completes can be given up on (and the pipe closed).
+                using (var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
                 {
-                    pipe.Connect(ConnectTimeoutMs);
+                    // In short steps: if the running copy has ended meanwhile (a crash), there is nobody to wait
+                    // for, and this copy takes over at once instead of after the whole timeout.
+                    var waited = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        try { pipe.Connect(1000); break; }
+                        catch (TimeoutException)
+                        {
+                            if (TryBecomeFirst() || waited.ElapsedMilliseconds >= ConnectTimeoutMs) return false;
+                        }
+                    }
                     AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
                     byte[] data = Encoding.UTF8.GetBytes(string.Join("\n", paths));
-                    pipe.Write(BitConverter.GetBytes(data.Length), 0, 4);
-                    pipe.Write(data, 0, data.Length);
-                    pipe.Flush();
+                    var message = new byte[4 + data.Length];
+                    BitConverter.GetBytes(data.Length).CopyTo(message, 0);
+                    data.CopyTo(message, 4);
+                    // The pipe has no buffer: the write waits until the running copy reads it, which a frozen copy
+                    // never does. Without a time limit this launch hung, invisibly, for good.
+                    if (!pipe.WriteAsync(message, 0, message.Length).Wait(AnswerTimeoutMs)) return false;
                     var answer = new byte[1];
                     var read = pipe.ReadAsync(answer, 0, 1);
                     return read.Wait(AnswerTimeoutMs) && read.Result == 1 && answer[0] == Accepted;
@@ -146,6 +160,19 @@ namespace RulZ.ImageTournament
             catch (NotSupportedException) { return null; }
             catch (IOException) { return null; }
             catch (System.Security.SecurityException) { return null; }
+        }
+
+        // Called when the running copy didn't take this launch's paths. If it has exited or crashed meanwhile
+        // (Windows frees its lock when the process ends), this copy takes the lock and runs. If it is still
+        // running, only not answering (its window busy for a minute), this copy must not open a second window
+        // writing the same tournament.txt: false. A copy that couldn't open the lock (one running as
+        // administrator holds it) runs as before.
+        public bool TryBecomeFirst()
+        {
+            if (_mutex == null || IsFirst) return true;
+            try { IsFirst = _mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { IsFirst = true; } // the running copy ended without releasing it
+            return IsFirst;
         }
 
         public void Dispose()
