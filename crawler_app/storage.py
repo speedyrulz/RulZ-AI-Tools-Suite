@@ -18,6 +18,13 @@ from .urls import file_stem, site_key, slug
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
 
 
+def json_bytes(doc: Any, **kwargs: Any) -> bytes:
+    """`doc` as UTF-8 JSON that cannot fail on a lone surrogate. A Windows file name can end in half an
+    emoji, and such text has no UTF-8 form: it is written as the JSON escape (\\ud83d), which is valid
+    JSON and reads back as the same text. Everything else stays readable UTF-8."""
+    return json.dumps(doc, ensure_ascii=False, **kwargs).encode("utf-8", "backslashreplace")
+
+
 def _plain_name(name: object) -> bool:
     return isinstance(name, str) and name not in ("", ".", "..") and Path(name).name == name and "\\" not in name and ":" not in name
 
@@ -117,7 +124,7 @@ class RunStorage:
         flush has to try again rather than believe it was written."""
         with self._lock:
             tmp = self.folder / "matches.json.part"
-            tmp.write_text(json.dumps(self._doc(), indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.write_bytes(json_bytes(self._doc(), indent=2))
             target = self.folder / "matches.json"
             for attempt in range(REPLACE_TRIES):
                 try:
@@ -167,7 +174,7 @@ class RunStorage:
                 except OSError:  # deleted (or locked) by hand since it was saved
                     continue
                 yield out.take()
-            zf.writestr("matches.json", json.dumps(doc, indent=2, ensure_ascii=False))
+            zf.writestr("matches.json", json_bytes(doc, indent=2))
         yield out.take()
 
 
