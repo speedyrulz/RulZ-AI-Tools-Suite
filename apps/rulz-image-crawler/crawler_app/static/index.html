@@ -301,10 +301,11 @@
     ["skipped", "too small"], ["duplicates", "duplicates"],
     ["fetch_errors", "download errors"], ["errors", "model or save errors"], ["pages_failed", "pages failed"],
     ["pages_blocked", "pages skipped (robots.txt or redirected away)"],
+    ["images_blocked", "pictures skipped (robots.txt)"],
   ];
   // Shown only when non-zero.
   const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "skipped",
-                                  "originals", "too_small_mp", "pages_blocked"]);
+                                  "originals", "too_small_mp", "pages_blocked", "images_blocked"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
