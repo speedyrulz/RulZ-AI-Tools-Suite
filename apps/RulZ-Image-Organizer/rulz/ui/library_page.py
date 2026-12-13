@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import os
+import threading
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar,
                                QScrollArea, QSlider, QVBoxLayout, QWidget)
 
@@ -26,10 +27,18 @@ class Card(QFrame):
 
 
 class LibraryPage(QWidget):
+    _folders_checked = Signal(dict)  # {path: exists}, sent from the checking thread
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.dirty = True
+        # Whether each folder exists, as last checked on a background thread: an offline network share can
+        # make os.path.isdir wait for seconds, and refresh() runs every few seconds during a scan.
+        self._exists: dict[str, bool] = {}
+        self._checking = False
+        self._recheck = False
+        self._folders_checked.connect(self._apply_checked)
         self.setObjectName("Page")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -171,11 +180,11 @@ class LibraryPage(QWidget):
                 it.setFlags(Qt.NoItemFlags)
                 self.list.addItem(it)
                 continue
-            exists = os.path.isdir(f["path"])
-            it = QListWidgetItem(theme.icon("folder", theme.C["accent"] if exists else theme.C["muted"], 22),
-                                 f"{f['path']}\n{plural(f['n'], 'photo')}" + ("" if exists else " · folder not found"))
+            it = QListWidgetItem()
             it.setData(Qt.UserRole, f["id"])
             it.setData(Qt.UserRole + 1, f["path"])
+            it.setData(Qt.UserRole + 2, plural(f["n"], "photo"))
+            self._style_folder(it, self._exists.get(f["path"], True))  # not known yet: assume it is there
             self.list.addItem(it)
             if f["id"] == cur:
                 self.list.setCurrentItem(it)
@@ -184,6 +193,7 @@ class LibraryPage(QWidget):
             it.setFlags(Qt.NoItemFlags)
             self.list.addItem(it)
         self._sel()
+        self._check_folders([f["path"] for f in db.folders() if f["id"] not in removing])
         self.flush_settings()  # don't let the refresh below undo a change that hasn't been saved yet
         s = db.stats()
         self.stats.setText(f"{plural(s['photos'], 'photo')} · {plural(s['faces'], 'face')} · "
@@ -195,6 +205,41 @@ class LibraryPage(QWidget):
         self.ai_card.refresh()
         if not self.ctx.scanner.running:
             self.status.setText(self.ctx.scanner.last_message or "Up to date.")
+
+    def _style_folder(self, it: QListWidgetItem, exists: bool) -> None:
+        it.setIcon(theme.icon("folder", theme.C["accent"] if exists else theme.C["muted"], 22))
+        it.setText(f"{it.data(Qt.UserRole + 1)}\n{it.data(Qt.UserRole + 2)}" + ("" if exists else " · folder not found"))
+
+    def _check_folders(self, paths: list[str]) -> None:
+        """Ask a background thread which folders exist; the answer arrives as _folders_checked."""
+        if not paths:
+            return
+        if self._checking:
+            self._recheck = True  # check again once this round is back
+            return
+        self._checking = True
+
+        def work():
+            found = {p: os.path.isdir(p) for p in paths}
+            try:
+                self._folders_checked.emit(found)
+            except RuntimeError:
+                pass  # the page is gone
+
+        threading.Thread(target=work, name="folder-check", daemon=True).start()
+
+    def _apply_checked(self, found: dict) -> None:
+        self._checking = False
+        self._exists.update(found)
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            path = it.data(Qt.UserRole + 1)
+            if path in found and it.data(Qt.UserRole) is not None:
+                self._style_folder(it, found[path])
+        if self._recheck:
+            self._recheck = False
+            self._check_folders([self.list.item(i).data(Qt.UserRole + 1) for i in range(self.list.count())
+                                 if self.list.item(i).data(Qt.UserRole + 1)])
 
     def show_ai_card(self):
         """Scroll to the AI card (after the layout has settled, so its position is known)."""
@@ -267,7 +312,10 @@ class LibraryPage(QWidget):
     def _scan_state(self):
         running = self.ctx.scanner.running
         self.scan_btn.setEnabled(not running)
-        self.stop_btn.setVisible(running)
+        # Pause only does something for a scan: a regroup can't be paused, and pausing during a folder removal
+        # would drop the scan that follows it.
+        thread = self.ctx.scanner.thread
+        self.stop_btn.setVisible(running and thread is not None and thread.job == "scan")
         self.regroup_btn.setEnabled(not running)
         self.progress.setVisible(running)
         if running:

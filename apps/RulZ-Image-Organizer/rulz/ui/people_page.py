@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButto
 
 from .. import clustering
 from . import dialogs, theme
-from .common import SelectionBar, Segmented, button, circle_pixmap, face_image, label, month_sections, plural
+from .common import (SelectionBar, Segmented, button, circle_pixmap, face_image, label, menu_action, month_sections,
+                     plural)
 from .tilegrid import Section, Tile, TileGrid
 
 
@@ -245,9 +246,9 @@ class PersonPage(QWidget):
         self.hide_btn.clicked.connect(self._toggle_hidden)
         more = button("", "more", tooltip="More")
         mm = QMenu(more)
-        mm.addAction(theme.icon("photos"), "Show in timeline", lambda: self.ctx.search_photos(self._p().name)
-                     if self._p() and self._p().name else None)
-        mm.addAction(theme.icon("block"), "Ungroup this person…", self._ungroup)
+        menu_action(mm, "photos", "Show in timeline", lambda: self.ctx.search_photos(self._p().name)
+                    if self._p() and self._p().name else None)
+        menu_action(mm, "block", "Ungroup this person…", self._ungroup)
         more.setMenu(mm)
         for b in (self.rename_btn, self.merge_btn, self.hide_btn, more):
             head.addWidget(b)
@@ -309,12 +310,17 @@ class PersonPage(QWidget):
         data = self._cache.get(person_id)
         if data is None or data.version != version:
             db = self.ctx.db
+            old = data
             data = _PersonData(
                 version,
                 month_sections(db.photos([person_id])),
                 [Tile(key=f.id, image=face_image(f.id), data=f) for f, _ in db.faces_of_person(person_id)])
             if self._carry_sug is not None and self._carry_sug[0] == person_id:
                 data.suggestion_tiles = self._carry_sug[1]
+            elif old is not None and old.suggestion_tiles is not None and self.ctx.scanner.running:
+                # The scan changes the data every few seconds; working out the suggestions again each time
+                # froze the window for about a second. They are worked out again when the scan has ended.
+                data.suggestion_tiles = old.suggestion_tiles
             self._cache[person_id] = data
         self._carry_sug = None
         self._cache.move_to_end(person_id)

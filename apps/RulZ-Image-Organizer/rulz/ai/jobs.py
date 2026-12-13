@@ -49,6 +49,8 @@ class Job:
     photo_ids: list[int] | None = None   # None = every photo in the library
     queries: list[str] = field(default_factory=list)  # look: what to look for (normalized)
     force: bool = False                  # redo photos that already have a current result
+    settings: dict | None = None         # the settings the UI checked (and asked consent for); None = load now
+    conn: object | None = None           # the ai_settings.Connection the UI checked
 
     def title(self) -> str:
         if self.kind == "tag":
@@ -147,8 +149,8 @@ class AIController(QObject):
         msg, ok = "", False
         db = None
         try:
-            s = ai_settings.load()
-            conn = ai_settings.resolve(s)
+            s = job.settings if job.settings is not None else ai_settings.load()
+            conn = job.conn if job.conn is not None else ai_settings.resolve(s)
             if conn.problem:
                 raise AIError(conn.problem)
 
@@ -309,6 +311,9 @@ class AIController(QObject):
             except Exception as e:  # noqa: BLE001 - unreadable or vanished file
                 slots.put(ep)
                 return it, None, AIError(f"Couldn't read the photo: {e}")
+            if give_up():  # Stop was pressed while the photo was being prepared
+                slots.put(ep)
+                return None
             try:
                 system, user = prompts(it)
                 reply, finish = client.chat_with_retry(

@@ -222,11 +222,14 @@ class MainWindow(QMainWindow):
         self._update_theme_button()
         self._update_nav_icons()
         self.library.update_theme()
-        for p in (self.photos, self.people, self.library):
+        # The timeline's grid paints from the palette, so retheme_widgets() above already repainted it: no
+        # rebuild (50,000 photos took about a second). The other pages build colored icons and pictures.
+        for p in (self.people, self.library):
             p.dirty = True
         if self.root.currentWidget() is self.viewer:
+            self.photos.dirty = True
             self.viewer.retheme()
-        else:
+        elif self.pages.currentWidget() is not self.photos:
             self.pages.currentWidget().refresh()
 
     def _update_nav_icons(self):
@@ -235,16 +238,17 @@ class MainWindow(QMainWindow):
             btn.setIcon(theme.icon(btn.property("glyph"), color, 20))
 
     # ---- navigation ----------------------------------------------------------
-    def navigate(self, index: int):
+    def navigate(self, index: int, *, refresh: bool = True):
+        """Show a page. ``refresh=False`` leaves the page as it is: the caller is about to fill it itself."""
         if self.root.currentWidget() is self.viewer:
             self.viewer.close_viewer()
         self.nav_buttons[index].setChecked(True)
         self._update_nav_icons()
         page = self.pages.widget(index)
-        if index == self.PEOPLE and self.pages.currentWidget() is self.people:
+        if refresh and index == self.PEOPLE and self.pages.currentWidget() is self.people:
             self.people.back()  # clicking People again returns to the overview
         self.pages.setCurrentWidget(page)
-        if page.dirty or index == self.LIBRARY:
+        if refresh and (page.dirty or index == self.LIBRARY):
             page.refresh()
 
     def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None):
@@ -260,14 +264,23 @@ class MainWindow(QMainWindow):
             page.refresh()
 
     def open_person(self, person_id: int):
-        self.navigate(self.PEOPLE)
+        self.navigate(self.PEOPLE, refresh=False)  # the overview would be rebuilt just before the person opens
         self.people.open_person(person_id)
+
+    def show_search(self, text: str):
+        """Open the timeline on this search: one refresh, not one for the old search and one for the new."""
+        box = self.photos.search
+        box.blockSignals(True)
+        box.setText(text)
+        box.blockSignals(False)
+        self.photos._search_timer.stop()
+        self.photos.dirty = True
+        self.navigate(self.PHOTOS)  # refreshes the page (it is dirty) with the new text
 
     def search_photos(self, name: str | None):
         if not name:
             return
-        self.navigate(self.PHOTOS)
-        self.photos.search.setText(name)
+        self.show_search(name)
 
     def face_engine(self) -> FaceEngine:
         if self._engine is None:
@@ -275,15 +288,17 @@ class MainWindow(QMainWindow):
         return self._engine
 
     # ---- AI tagging and Look for -------------------------------------------------
-    def _ai_ready(self) -> ai_settings.Connection | None:
-        """The AI connection if it is set up; otherwise says what's missing and shows Library."""
-        conn = ai_settings.resolve(ai_settings.load())
+    def _ai_ready(self) -> tuple[dict, ai_settings.Connection] | None:
+        """The AI settings and the connection resolved from them if it is set up; otherwise says what's
+        missing and shows Library."""
+        s = ai_settings.load()
+        conn = ai_settings.resolve(s)
         if conn.problem:
             dialogs.info(self, "Set up AI first", conn.problem)
             self.navigate(self.LIBRARY)
             self.library.show_ai_card()
             return None
-        return conn
+        return s, conn
 
     def run_ai(self, job: Job) -> bool:
         """Start an AI job after the checks: one job at a time, set up, and OK to send photos off this PC."""
@@ -291,9 +306,10 @@ class MainWindow(QMainWindow):
             dialogs.info(self, "AI is busy", f"{self.ai.job.title()} is still running. Stop it in the sidebar, or "
                                              "wait until it's done.")
             return False
-        conn = self._ai_ready()
-        if conn is None:
+        ready = self._ai_ready()
+        if ready is None:
             return False
+        s, conn = ready
         # Asked per server, so a server address that changes (in the Training Captioner too) is asked again.
         # A connection test sends only a red square, never a photo.
         hosts = sorted({urlsplit(ep["url"]).hostname or ep["url"] for ep in conn.endpoints
@@ -305,6 +321,10 @@ class MainWindow(QMainWindow):
                                    "each time it starts.", ok_text="Send photos", danger=True):
                 return False
             self._remote_ok |= set(hosts)
+        # The job uses exactly what the check above looked at: it must not load the settings again, or a
+        # change made since (the Captioner's too) could send photos to a server the user never agreed to.
+        job.settings = s
+        job.conn = conn
         return self.ai.start(job)
 
     def ai_dialog(self, kind: str, *, current: int | None = None, selected: list[int] | None = None,
@@ -338,8 +358,7 @@ class MainWindow(QMainWindow):
             q = search.quote(job.queries[0])
             if combine_with and on_shown:
                 q = f"{combine_with}, {q}"
-            self.navigate(self.PHOTOS)
-            self.photos.search.setText(q)
+            self.show_search(q)
 
     def ai_settings_changed(self):
         self._remote_ok = set()  # another server: ask again before sending photos to it
@@ -404,8 +423,7 @@ class MainWindow(QMainWindow):
         job = self._ai_job
         if job is None or not job.queries:
             return
-        self.navigate(self.PHOTOS)
-        self.photos.search.setText(search.quote(job.queries[0]))
+        self.show_search(search.quote(job.queries[0]))
 
     # ---- refresh -------------------------------------------------------------
     def data_changed(self, quiet: bool = False):
