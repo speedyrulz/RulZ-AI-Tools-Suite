@@ -1259,8 +1259,9 @@ class Library:
         if row is None or vrow is None or vrow.get('state') != 'changed':
             raise ValueError('This file has no changed contents to accept.')
         size, mtime = self._disk_stat(row)  # the file as it is now, not as the index last saw it
-        # exact, not same_stat's 2 ms: a same-size rewrite a millisecond later must not take the old re-check's hash
-        if int(size) != int(vrow['size']) or float(mtime) != float(vrow['mtime']):
+        # same_stat (2 ms), like every other disk-versus-index check: the verify row holds the INDEX row's mtime, which
+        # a rescan leaves as it was when the disk differs by less than that, so an exact compare could refuse forever
+        if not same_stat(size, mtime, vrow['size'], vrow['mtime']):
             raise ValueError('The file changed since the re-check: use Hash again first.')
         old = row['sha256']
         taken = self._index.set_hash(row['side'], row['real_path'], vrow['found'], vrow['size'], vrow['mtime'])

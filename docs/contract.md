@@ -1606,3 +1606,27 @@ CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, s
   'last': {'started', 'files', 'bytes', 'changed', 'errors'} | None, 'next_due': float | None}`.
 - `Library.start_verify()`, `Library.verify_again(key)`, `Library.accept_new_contents(key)`; all refuse while inert
   (`_refuse_if_inert`).
+
+## As built (0.6.0 reviews and 0.6.1): where the code differs from the text above
+
+- **The automatic rescan is not held back by a re-check** (it can run for hours): while the worker is re-checking,
+  `_auto_rescan_busy` counts only queued hash jobs (`hash_status()['hash_queue']`, reported in verify mode) and an
+  index rebuild request. A hash job queued during a re-check still runs first at the next file.
+- **Accept the new contents checks the file on the disk first**: Windows `os.stat`, WSL a new agent command
+  `stat <path>` (one line `{"type": "stat", "size", "mtime"}` or an error line; standard library only). It refuses
+  ("The file changed since the re-check: use Hash again first.") unless size and mtime match the verify row by
+  `same_stat` (2 ms, like every other disk-versus-index check). 0.6.0 compared the mtime exactly; 0.6.1 went back to
+  `same_stat`, because the verify row holds the index row's mtime, which a rescan keeps when the disk differs by less
+  than 2 ms, so an exact compare could refuse Accept forever for such a file. Left as is: a change in the moment
+  between that stat and the hash being stored is not caught (a change that moves the mtime is seen by the next scan).
+- **The Windows re-check checks the opened file's identity**: `fsops._UncachedReader.identity()` gives the open file's
+  (volume, file index), from `GetFileInformationByHandleEx(FileIdInfo)`, else `GetFileInformationByHandle` (FAT/exFAT:
+  32-bit volume serial), else `os.fstat` after a fallback to a normal read; `hashing.same_identity` compares it with
+  `os.stat`'s `(st_dev, st_ino)` on the low 32/64 bits, after opening and again after the read loop. A mismatch is an
+  error result.
+- **Nothing of a re-check touches the index once `HashQueue.close()` has started** (`_store_guard`), and
+  `Library._verify_done` writes nothing once the Library is closing. A result stored during `Library.close()`'s wait
+  for a file action, before the queue is closed, is allowed (the index is still open).
+- **Meta keys:** `verify_last_start` (as above) and `verify_last` (JSON: `started`, `files`, `bytes`, `changed`,
+  `errors` of the last finished run).
+- A run that only re-checked does not run the after-hashing hook (relink, Civitai, pickle check).
