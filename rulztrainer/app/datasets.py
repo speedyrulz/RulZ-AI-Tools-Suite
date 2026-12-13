@@ -668,6 +668,12 @@ class Datasets:
                "videos": len(vids), "json_captions": wins, "family": side["family"]}
         if note:
             out["control_note"] = note
+        # a folder named `control` that is not the control folder set on the row (none, or another folder): its
+        # pictures would train as ordinary ones (webui.unset_control_hint)
+        hint = getattr(api, "unset_control_hint", None)
+        text = hint(folder, cdir) if callable(hint) else ""
+        if text:
+            out["control_hint"] = text
         return out
 
     def picture(self, ident: str, name, fresh: bool = False) -> tuple[dict, Path]:

@@ -3,7 +3,9 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it } from 'vitest'
-import { GpuBarView, gpuBarModel } from './GpuBar'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { GpuBarView, gpuBarModel, shortGpuLabel } from './GpuBar'
 import type { GpusData } from './runTypes'
 
 const reading = {
@@ -42,5 +44,25 @@ describe('GpuBarView', () => {
     expect(host.textContent).toContain('Memory 40.5 / 96 GB')
     act(() => root.unmount())
     host.remove()
+  })
+  it('gives each GPU a short name for a phone, so the bar can wrap instead of scrolling sideways', async () => {
+    expect(shortGpuLabel('GPU 0 NVIDIA GeForce RTX 5060 Ti')).toBe('GPU 0 RTX 5060 Ti')
+    expect(shortGpuLabel('GPU 1 AMD Radeon RX 7900')).toBe('GPU 1 RX 7900')
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(GpuBarView, { gpus: reading })) })
+    expect([...host.querySelectorAll('.rz-gpubar__short')].map((n) => n.textContent)).toEqual(['GPU 0 RTX 5060 Ti', 'GPU 1 RTX 4060 Ti'])
+    expect([...host.querySelectorAll('.rz-gpubar__long')].map((n) => n.textContent)[0]).toBe('GPU 0 NVIDIA GeForce RTX 5060 Ti')
+    act(() => root.unmount())
+    host.remove()
+  })
+  it('the phone rule wraps the bar and does not scroll it sideways', () => {
+    const css = readFileSync(join(__dirname, 'styles.css'), 'utf8')
+    const phone = css.slice(css.indexOf('@media (max-width: 767px)', css.indexOf('.rz-gpubar {')))
+    const rule = phone.slice(0, phone.search(/\}\s*\}/) + 1)
+    expect(rule).toMatch(/\.rz-gpubar \{[^}]*flex-wrap: wrap/)
+    expect(rule).not.toMatch(/overflow-x/)
+    expect(rule).not.toMatch(/nowrap/)
   })
 })

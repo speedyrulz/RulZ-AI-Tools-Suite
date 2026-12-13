@@ -156,6 +156,7 @@ describe('the Guided / All settings switch', () => {
     expect(s.posted('/api/v1/draft/guide/refresh')).toHaveLength(1)
     expect(s.posted('/api/v1/draft/guide/refresh')[0].body).toMatchObject({ id: s.draft.id })
     expect(document.body.textContent).toContain('GPU 0: RTX 5090, 32 GB')
+    expect(document.body.textContent).toContain('Recommendations are for:')
   })
   it('opens All settings on a set-up draft, and keeps what the person picked', async () => {
     const s = fresh({ set_up: true })

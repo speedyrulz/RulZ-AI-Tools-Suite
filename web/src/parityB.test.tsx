@@ -15,7 +15,8 @@ vi.mock('./trainData', () => ({
 }))
 vi.mock('./TrainConfigMenu', () => ({ ConfigMenu: () => null }))
 vi.mock('./store', async (orig) => ({ ...(await orig<typeof import('./store')>()), useSnapshot: () => ({ state: {} }) }))
-vi.mock('./useRuns', () => ({ useGpus: () => null, useRunStatus: () => ({ data: null }) }))
+const live = vi.hoisted(() => ({ gpus: null as unknown }))
+vi.mock('./useRuns', () => ({ useGpus: () => live.gpus, useRunStatus: () => ({ data: null }) }))
 vi.mock('./GpusRent', () => ({ IntentsBar: () => null, RentPanel: () => null, OfferRow: () => null }))
 vi.mock('./GpusMore', () => ({ AutomationPanel: () => null, SpendPanel: () => null }))
 vi.mock('./GpusInstances', async (orig) => ({ ...(await orig<typeof import('./GpusInstances')>()), InstancesPanel: () => null }))
@@ -240,6 +241,33 @@ describe('GPUs page: no vast.ai key', () => {
   it('shows nothing when the key is there', () => {
     acct.data = { available: true, local: true, key: true, intents: [] }
     expect(renderToStaticMarkup(createElement(GpusPage))).not.toContain('no vast.ai key')
+  })
+  it('has no leftover Back to the classic UI button, and does not repeat the GPU rows the bar shows', () => {
+    acct.data = { available: true, local: true, key: true, intents: [] }
+    const html = renderToStaticMarkup(createElement(GpusPage))
+    expect(html).not.toContain('classic UI')
+    expect(html).not.toContain('gp-gpu')
+    expect(html).toContain('This PC')
+  })
+  it('keeps the reading and no-GPU states in the card while the bar has nothing to show, and points to the bar otherwise', () => {
+    acct.data = { available: true, local: true, key: true, intents: [] }
+    try {
+      live.gpus = null
+      let html = renderToStaticMarkup(createElement(GpusPage))
+      expect(html).toContain('Reading the GPUs.')
+      expect(html).not.toContain('are in the bar')
+      live.gpus = { gpus: [] }
+      html = renderToStaticMarkup(createElement(GpusPage))
+      expect(html).toContain('No GPU was found.')
+      expect(html).not.toContain('are in the bar')
+      live.gpus = { gpus: [{ index: 0, name: 'RTX 5090', vram_used: 1024, vram_total: 32768, load: 5 }], ram: { used: 1, total: 32 } }
+      html = renderToStaticMarkup(createElement(GpusPage))
+      expect(html).toContain('are in the bar under the top bar')
+      expect(html).not.toContain('Reading the GPUs')
+      expect(html).not.toContain('No GPU was found')
+    } finally {
+      live.gpus = null
+    }
   })
 })
 

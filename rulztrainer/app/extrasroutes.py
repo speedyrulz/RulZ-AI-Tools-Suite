@@ -7,11 +7,12 @@ The classic functions do the work, through Hooks.classic (fixed names; none = th
 dataset_counts, aspect_size, clean_share_hint, wizard_recommendations and the preset constants. alpha_lr_note
 (config.py) is imported: it never needed the page.
 
-`?parts=steps,alpha,clean,sample` picks the readouts to work out (default: all four); the page asks for the one a
+`?parts=steps,alpha,clean,sample,edit` picks the readouts to work out (default: all five); the page asks for the one a
 mounted card draws. The presets (what the buttons write) come with every answer, from the classic constants, so a
 button and the classic one cannot disagree. Every route is a plain def (the worker pool, never the event loop)."""
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections import OrderedDict
@@ -25,7 +26,7 @@ from rulztrainer.config import STILL_FFN_TARGETS, alpha_lr_note
 from . import guide as G
 from .security import ApiError
 
-PARTS = ("steps", "alpha", "clean", "sample")
+PARTS = ("steps", "alpha", "clean", "sample", "edit")
 COUNT_TTL = 8.0  # seconds a dataset's picture count is kept (a folder is walked at most this often per path)
 MEMO_LIMIT = 16
 
@@ -140,6 +141,16 @@ def register(api, ui, *, no_store: dict) -> None:
         note = alpha_lr_note(cfg, rec[0] if rec else None)
         return None if note is None else {"text": note[0], "warn": bool(note[1])}
 
+    def edit_note(values: dict, family):
+        """{"text", "warn"} or None: the classic note under the datasets when a ticked one has a control folder (edit
+        training is for FIBO 2.0 only)."""
+        note = classic("edit_training_note")
+        if note is None or not family:
+            return None
+        rows = [r for r in values.get("datasets") or [] if isinstance(r, dict)]
+        text, warn = note(rows, family)
+        return {"text": text, "warn": bool(warn)} if text else None
+
     def clean_text(cfg) -> str:
         """The classic hint for the config read with the rest of the answer (one revision for every readout)."""
         hint = classic("clean_share_hint")
@@ -218,5 +229,12 @@ def register(api, ui, *, no_store: dict) -> None:
                 out["clean"] = ""
         if "sample" in parts:
             out["sample"] = sample_text(values)
+        if "edit" in parts:
+            try:
+                out["edit"] = edit_note(values, out["family"])
+            except Exception as e:  # noqa: BLE001 - kept apart from the other readouts, and said (not "no control folder")
+                logging.getLogger(__name__).warning("the edit-training note could not be worked out: %s: %s",
+                                                    type(e).__name__, e)
+                out["edit"] = {"error": "The note about control folders could not be worked out."}
         out["presets"] = presets()
         return reply(out)

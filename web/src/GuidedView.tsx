@@ -261,6 +261,7 @@ export function GuidedView({ cat, onAll, remember }: { cat: GuideCatalog; onAll:
 
       {(g.gpus.length > 0 || g.scan) && (
         <ul className="gv-facts" aria-label="This PC and your photos">
+          {g.gpus.length > 0 && <li className="gv-facts__lead rz-faint">Recommendations are for:</li>}
           {g.gpus.map((gpu) => <li key={gpu.index}><I.Cpu className="rz-icon" aria-hidden />GPU {gpu.index}: {gpuText(gpu)}</li>)}
           {g.scan && <li><I.Image className="rz-icon" aria-hidden />Photos: {scanText(g.scan)}</li>}
         </ul>

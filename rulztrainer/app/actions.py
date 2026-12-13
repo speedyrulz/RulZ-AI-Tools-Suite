@@ -99,7 +99,7 @@ def race_pick(run: Run, hooks: Hooks, name) -> dict:
 
 def _history_root(res: Resolver) -> Path:
     if res.history_root is None:
-        raise ApiError(503, "unavailable", "There is no Previous Runs folder in this server.")
+        raise ApiError(503, "unavailable", "There is no run records folder in this server.")
     return Path(res.history_root())
 
 
@@ -108,7 +108,7 @@ def rename(run: Run, res: Resolver, label) -> dict:
     from rulztrainer import history as H
 
     if run.kind != "history" or run.record is None:
-        raise state_error("Only a run in Previous Runs can be renamed.")
+        raise state_error("Only a run with a run record can be renamed.")
     if not isinstance(label, str) or len(label) > LABEL_MAX or any(ord(c) < 32 for c in label):
         raise bad(f"label: text of at most {LABEL_MAX} characters.")
     if not H.set_label(run.record["id"], label, _history_root(res)):
@@ -132,7 +132,7 @@ def remove(res: Resolver, ids) -> dict:
                 raise ApiError(409, "race_config", f"{i}: {REFUSAL}")
             raise ApiError(404, "run", f"No such run: {i}")
         if run.kind != "history" or run.record is None:
-            raise state_error(f"{i}: only runs in Previous Runs can be removed from the list.")
+            raise state_error(f"{i}: only runs with a run record can be removed from the list.")
         if run.live():
             raise state_error(f"{i}: this run is running now.")
         rids.append(run.record["id"])

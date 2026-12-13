@@ -91,6 +91,8 @@ export interface PicturesAnswer {
   family: string
   /** A sentence about the control folder of an edit dataset. */
   control_note?: string
+  /** A folder named like a control folder that is not set as the dataset's control folder: its pictures train as ordinary ones. */
+  control_hint?: string
 }
 
 export type JobKind = 'copy' | 'hf' | 'check' | 'look'

@@ -819,6 +819,22 @@ describe('review fixes: the server fields of the second round', () => {
     expect(s.to('PUT', /caption\/a\.png/)).toHaveLength(0)
   })
 
+  it('a control folder that is not set as the control folder is a warning on the dataset', async () => {
+    const hint = 'This dataset has a `control` folder. Until it is set, its 4 pictures train as ordinary pictures.'
+    const s = new Server()
+    s.handlers.push((m, p) => (m === 'GET' && p === '/api/v1/datasets/d1/pictures' ? { status: 200, body: { ...PICS, control_hint: hint } } : undefined))
+    await page(s)
+    const note = document.querySelector('[data-testid="control-hint"]')
+    expect(note?.textContent).toBe(hint)
+    expect(note?.className).toContain('ds-note--warn')
+  })
+
+  it('no warning when the server sends none', async () => {
+    const s = new Server()
+    await page(s)
+    expect(document.querySelector('[data-testid="control-hint"]')).toBeNull()
+  })
+
   it('a save refused as unreadable shows the server words in the error line', async () => {
     const s = new Server()
     s.handlers.push((m, p) => (m === 'PUT' && p.endsWith('/caption/a.png') ? { status: 409, body: { error: 'unreadable', message: 'The caption on disk cannot be read now.' } } : undefined))

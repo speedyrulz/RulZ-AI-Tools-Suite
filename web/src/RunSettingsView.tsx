@@ -46,6 +46,11 @@ export interface SettingRow {
   changed: boolean
 }
 
+/** The Train page's layout group "Summary panel" (job name, output folder) is called this in a run's settings. */
+export function runSectionTitle(section: string): string {
+  return section === 'Summary panel' ? 'Job and output folder' : section
+}
+
 /** The run's settings as rows: the labels and order from the schema, the ones that differ from the defaults marked. */
 export function settingRows(cfg: ConfigAnswer, schema: Schema | null): SettingRow[] {
   const bySchema = new Map((schema?.settings ?? []).map((s) => [s.key, s]))
@@ -54,7 +59,7 @@ export function settingRows(cfg: ConfigAnswer, schema: Schema | null): SettingRo
     const s = bySchema.get(key)
     return {
       row: {
-        key, label: s?.label || key, section: s?.section ?? 'Other', value: valueText(cfg.config[key]), def: s ? valueText(s.default) : '', changed: changed.has(key)
+        key, label: s?.label || key, section: runSectionTitle(s?.section ?? 'Other'), value: valueText(cfg.config[key]), def: s ? valueText(s.default) : '', changed: changed.has(key)
       },
       order: [s?.section_order ?? 99, s?.order ?? 1000 + i]
     }

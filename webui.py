@@ -7584,12 +7584,19 @@ def unset_control_count(folder) -> int:
     return sum(1 for p in list_dataset_images(str(root)) if p.is_relative_to(control))
 
 
-def unset_control_hint(folder) -> str:
-    n = unset_control_count(folder)
-    if not (Path(folder) / "control").is_dir():
+def unset_control_hint(folder, control_dir: str = "") -> str:
+    """The warning for a conventional `control` folder that is not the dataset's control folder. `control_dir`: the
+    control folder set on the dataset's row ("" none); when it is that very folder there is nothing to warn about."""
+    conventional = Path(folder) / "control"
+    if not conventional.is_dir():
         return ""
+    configured, _ = resolve_control_dir(folder, control_dir)
+    if configured is not None and configured == conventional.resolve():
+        return ""
+    n = unset_control_count(folder)
     return ("This dataset has a `control` folder. It is only used for FIBO 2.0 edit training when Control folder "
-            f"is set to `control` on its row on the Train tab; until then its {n} pictures train as ordinary pictures.")
+            f"is set to `control` on its row in the Train datasets list; until then its {n} pictures train as ordinary "
+            "pictures.")
 
 
 def dataset_exclude_dirs(folder, control_dir: str = "") -> list[Path]:
@@ -27395,6 +27402,7 @@ def ds_api(root: Path | None = None, dispose=None, fetch=None, hf_check: bool = 
         images=lambda folder, cdir="": list_dataset_images(str(folder), cdir),
         videos=lambda folder, cdir="": list_dataset_images(str(folder), cdir, exts=set(VIDEO_EXTS)),
         edit_pairs=lambda folder, cdir="", images=None: dataset_edit_pairs(folder, cdir, images),
+        unset_control_hint=lambda folder, cdir="": unset_control_hint(folder, cdir),
         media=lambda folder, cdir="": _ds_media(folder, cdir),
         thumb=lambda img, folder: make_thumbs([Path(img)], Path(folder))[0],
         caption_target=caption_target, write_caption=write_caption, json_archs=JSON_CAPTION_ARCHS,

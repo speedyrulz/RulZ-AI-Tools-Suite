@@ -251,6 +251,55 @@ def test_sample_size_at_16_mp_downscaled_by_two(world):
     assert world.get("sample")["sample"] == "= 4096 x 4096, saved at 2048 x 2048"
 
 
+# ---------------------------------------------------------------- the edit-training note
+
+def test_edit_note_is_none_without_a_control_folder(world, tmp_path):
+    a = make_dataset(tmp_path / "ds_a", 2)
+    world.change({"datasets": [{"path": str(a), "resolutions": [1.0], "repeats": 1}]})
+    assert world.get("edit")["edit"] is None
+
+
+def test_edit_note_follows_the_ticks_and_the_model(world, tmp_path):
+    a = make_dataset(tmp_path / "ds_a", 2)
+    rows = [{"path": str(a), "resolutions": [1.0], "repeats": 1, "control_dir": "control"}]
+    world.change({"datasets": rows})
+    cfg = world.ui.draft().config()
+    family = cfg.arch_name()
+    got = world.get("edit")["edit"]
+    text, warn = webui.edit_training_note(rows, family)  # the classic function's own answer for the same values
+    assert got == {"text": text, "warn": warn} and text
+    world.change({"model_preset": "FIBO-2.0-dev"})
+    fibo = world.get("edit")
+    assert fibo["family"] == "fibo2" and fibo["edit"]["warn"] is False and fibo["edit"]["text"].startswith("Edit training:")
+    world.change({"model_preset": "SDXL-Base-1.0"})
+    other = world.get("edit")
+    assert other["family"] != "fibo2"
+    assert other["edit"] == {"text": "Edit training is only supported for FIBO 2.0.", "warn": True}
+    world.change({"datasets": []})
+    assert world.get("edit")["edit"] is None
+
+
+def test_a_failing_edit_note_says_so_and_spares_the_other_readouts(tmp_path, caplog):
+    def classic(name):
+        if name == "edit_training_note":
+            def boom(*a, **k):
+                raise RuntimeError("broken")
+            return boom
+        return getattr(webui, name, None)
+
+    w = World(tmp_path, classic=classic)
+    w.change({"datasets": [{"path": str(make_dataset(tmp_path / "ds_a", 1)), "control_dir": "control"}]})
+    body = w.get()
+    assert body["edit"] == {"error": "The note about control folders could not be worked out."}
+    assert "sample" in body and body["sample"].startswith("= ")
+    assert "edit-training note" in caplog.text
+
+
+def test_edit_note_is_none_without_the_classic_function(tmp_path):
+    w = World(tmp_path, classic=lambda name: None)
+    assert w.get("edit")["edit"] is None
+
+
 # ---------------------------------------------------------------- the family
 
 def test_family_comes_from_the_config(world):

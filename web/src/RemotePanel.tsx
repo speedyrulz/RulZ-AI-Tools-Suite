@@ -56,7 +56,7 @@ export function RemotePanel({ remote, since = null }: { remote: RemoteBlock; sin
       {remote.history && (
         <p className="rm-note">
           <I.FileText className="rz-icon" aria-hidden />
-          <span>This run was saved to Previous Runs. <AppLink href={runHref(remote.history)} className="rz-link">Open the history record</AppLink></span>
+          <span>This run was saved to Runs. <AppLink href={runHref(remote.history)} className="rz-link">Open the history record</AppLink></span>
         </p>
       )}
     </div>
