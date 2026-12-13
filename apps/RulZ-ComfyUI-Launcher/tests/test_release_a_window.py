@@ -25,6 +25,7 @@ class FakeRamMonitor(QObject):
         super().__init__(parent)
         self.running = False
         self.last = None
+        self.last_age = None
         self.started: list[tuple[str, str]] = []
         self.stops = 0
 
@@ -218,8 +219,38 @@ def test_unattended_check_uses_the_monitors_reading_without_a_new_one(make):
     window = make([profile])
     window.ram_monitor.running = True
     window.ram_monitor.last = LOW
+    window.ram_monitor.last_age = 2.0
     assert window._unattended_refusal(profile)
     assert make.reads["count"] == 0
+
+
+def test_unattended_check_ignores_an_old_or_missing_monitor_reading(make):
+    profile = Profile(name="A", port=8188)
+    window = make([profile])
+    window.ram_monitor.running = True
+    window.ram_monitor.last = LOW
+    window.ram_monitor.last_age = 30.0           # too old: a fresh reading is taken instead
+    assert window._unattended_refusal(profile) is None
+    assert make.reads["count"] == 1
+    window.ram_monitor.last = None               # running, but nothing from this run yet
+    window.ram_monitor.last_age = None
+    window._unattended_refusal(profile)
+    assert make.reads["count"] == 2
+    window.ram_monitor.running = False           # stopped: never trusted
+    window.ram_monitor.last = LOW
+    window.ram_monitor.last_age = 1.0
+    window._unattended_refusal(profile)
+    assert make.reads["count"] == 3
+
+
+def test_log_folder_is_per_profile_id(make, tmp_path):
+    a = Profile(name="A:B", log_to_file=True)
+    b = Profile(name="A?B", log_to_file=True)
+    window = make([a, b])
+    activate(window, a)
+    activate(window, b)
+    folders = {w._folder for w in window._writers.values()}
+    assert len(window._writers) == 2 and len(folders) == 2
 
 
 # ---------------------------------------------------------------- start dialog
@@ -383,9 +414,9 @@ def test_open_log_folder_opens_the_configurations_folder(make, tmp_path, monkeyp
     monkeypatch.setattr(main_window.QDesktopServices, "openUrl", staticmethod(lambda url: opened.append(url)))
     window._open_log_folder()
     assert opened == []   # nothing was written yet: a message, not a failed open
-    (tmp_path / "logs" / "A").mkdir(parents=True)
+    (tmp_path / "logs" / f"A ({profile.id[:8]})").mkdir(parents=True)
     window._open_log_folder()
-    assert len(opened) == 1 and opened[0].toLocalFile().replace("\\", "/").endswith("/logs/A")
+    assert len(opened) == 1 and opened[0].toLocalFile().replace("\\", "/").endswith(f"/logs/A ({profile.id[:8]})")
 
 
 # ---------------------------------------------------------------- log files
@@ -399,7 +430,7 @@ def test_log_file_is_written_only_with_log_to_file_and_closed_at_the_end(make, t
     window._on_output(on.id, "hello server\n")
     window._on_output(off.id, "not saved\n")
     path = window._writers[on.id].path
-    assert path is not None and path.parent == tmp_path / "logs" / "On"
+    assert path is not None and path.parent == tmp_path / "logs" / f"On ({on.id[:8]})"
     end(window, inst_on)
     end(window, inst_off)
     assert window._writers == {}

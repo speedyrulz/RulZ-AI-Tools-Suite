@@ -27,32 +27,41 @@ def safe_folder_name(name: str) -> str:
     return cleaned
 
 
-_PART = re.compile(r"^(.*)_part(\d+)$")
+# The launcher's own file names: start time, an optional -N when several runs began in one
+# second, an optional _partN. Anything else in the folder belongs to the user.
+_OWN_FILE = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})(?:-(\d+))?(?:_part(\d+))?\.log$", re.IGNORECASE)
 
 
-def _age_key(path: Path) -> tuple[str, int, str]:
-    """Oldest first: by start time, then part number as a number (so _part10 comes after _part9)."""
-    match = _PART.match(path.stem)
+def _age_key(path: Path) -> tuple[str, int, int, str]:
+    """Oldest first: by start time, then run number, then part number as a number (_part10 after _part9)."""
+    match = _OWN_FILE.match(path.name)
     if match:
-        return match.group(1), int(match.group(2)), path.name
-    return path.stem, 1, path.name
+        return match.group(1), int(match.group(2) or 1), int(match.group(3) or 1), path.name
+    return path.stem, 1, 1, path.name
 
 
-def open_folder_path(logs_dir: Path, config_name: str) -> Path:
-    """The folder that holds a configuration's log files (for an "Open log folder" button)."""
-    return Path(logs_dir) / safe_folder_name(config_name)
+def open_folder_path(logs_dir: Path, config_name: str, profile_id: str) -> Path:
+    """The folder that holds a configuration's log files (for an "Open log folder" button).
+
+    The name is readable and unique: two names that clean to the same text (``A:B`` and
+    ``A?B``, or names that differ only in case) still get different folders by profile id.
+    """
+    ident = _BAD_CHARS.sub("_", profile_id or "")[:8] or "noid"
+    return Path(logs_dir) / f"{safe_folder_name(config_name)} ({ident})"
 
 
 class LogFileWriter:
     """Writes one server run's log to ``logs_dir/<config>/<date>_<time>.log``."""
 
-    def __init__(self, logs_dir: Path, config_name: str, max_mb: int = 20, keep: int = 10, now=None):
-        self._folder = open_folder_path(Path(logs_dir), config_name)
+    def __init__(self, logs_dir: Path, config_name: str, profile_id: str, max_mb: int = 20,
+                 keep: int = 10, now=None):
+        self._folder = open_folder_path(Path(logs_dir), config_name, profile_id)
         self._max_bytes = max(1, int(max_mb * 1024 * 1024))
         self._keep = max(1, int(keep))
         clock = now or datetime.now
         started = clock() if callable(clock) else clock
-        self._stem = started.strftime("%Y-%m-%d_%H-%M-%S")
+        self._time_stem = started.strftime("%Y-%m-%d_%H-%M-%S")
+        self._stem = self._time_stem        # becomes <time>-N when another run began in the same second
         self._stream = TextStream()
         self._line = ""             # the line being built (partial lines stay here)
         self._handle = None
@@ -116,10 +125,25 @@ class LogFileWriter:
 
     def _open_next(self) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)
-        name = self._stem + ("" if self._part == 1 else f"_part{self._part}") + ".log"
-        self._path = self._folder / name
-        self._handle = open(self._path, "ab")
-        self._size = self._path.stat().st_size
+        if self._part == 1:
+            # Created exclusively, so a run that began in the same second never shares this file.
+            number = 1
+            while True:
+                stem = self._time_stem + ("" if number == 1 else f"-{number}")
+                number += 1
+                if (self._folder / f"{stem}.log").exists() or any(self._folder.glob(f"{stem}_part*.log")):
+                    continue
+                try:
+                    self._handle = open(self._folder / f"{stem}.log", "xb")
+                except FileExistsError:
+                    continue
+                self._stem = stem
+                self._path = self._folder / f"{stem}.log"
+                break
+        else:
+            self._path = self._folder / f"{self._stem}_part{self._part}.log"
+            self._handle = open(self._path, "xb")
+        self._size = 0
         self._prune()
 
     def _close_handle(self) -> None:
@@ -131,10 +155,11 @@ class LogFileWriter:
                 self._fail(exc)
 
     def _prune(self) -> None:
-        """Keep the newest files only. Touches ``.log`` files in this one folder, never the current one."""
+        """Keep the newest files only. Touches only the launcher's own log files (see ``_OWN_FILE``)
+        in this one folder, never the current one; a user's own ``notes.log`` stays."""
         try:
             files = sorted((p for p in self._folder.iterdir()
-                            if p.is_file() and p.suffix.lower() == ".log"), key=_age_key)
+                            if p.is_file() and _OWN_FILE.match(p.name)), key=_age_key)
             for old in files[:-self._keep] if len(files) > self._keep else []:
                 if old != self._path:
                     try:

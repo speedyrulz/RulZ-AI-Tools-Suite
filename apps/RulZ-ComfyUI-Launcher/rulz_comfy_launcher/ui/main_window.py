@@ -896,10 +896,12 @@ class MainWindow(QMainWindow):
         return errors, warnings
 
     def _ram_reading(self, profile: Profile):
-        """The monitor's last reading while it runs, else one blocking reading (right before a start,
-        where waking WSL is fine). None when it cannot be read."""
-        if self.ram_monitor.running and self.ram_monitor.last is not None:
-            return self.ram_monitor.last
+        """The monitor's reading when it is from the current run and at most 15 seconds old, else one
+        blocking reading (right before a start, where waking WSL is fine). None when it cannot be read."""
+        monitor = self.ram_monitor
+        info, age = monitor.last, monitor.last_age
+        if monitor.running and info is not None and age is not None and age <= 15.0:
+            return info
         return wslmem.read_once(profile.distro, profile.user)
 
     def _ram_warning(self, profile: Profile) -> str | None:
@@ -1012,7 +1014,7 @@ class MainWindow(QMainWindow):
         if inst is not None and inst.active:
             if writer is None and inst.profile is not None and inst.profile.log_to_file:
                 settings = self.store.settings
-                self._writers[profile_id] = LogFileWriter(self._logs_dir(), inst.profile.name,
+                self._writers[profile_id] = LogFileWriter(self._logs_dir(), inst.profile.name, profile_id,
                                                           settings.log_file_max_mb, settings.log_files_keep)
                 self._writer_errors.discard(profile_id)
         elif writer is not None:
@@ -1288,7 +1290,7 @@ class MainWindow(QMainWindow):
         profile = self._current
         if profile is None:
             return
-        folder = open_folder_path(self._logs_dir(), profile.name)
+        folder = open_folder_path(self._logs_dir(), profile.name, profile.id)
         if not folder.is_dir():
             self.statusBar().showMessage("No log file has been written for this configuration yet.", 8000)
             return

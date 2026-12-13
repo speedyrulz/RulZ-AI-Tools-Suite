@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QProcess, Signal
@@ -134,6 +135,7 @@ class WslMemoryMonitor(QObject):
         self._proc: QProcess | None = None
         self._stream = MemStream()
         self._last: MemInfo | None = None
+        self._last_at = 0.0                  # time.monotonic() of ``_last``
         self._retired: list[QProcess] = []   # killed readers waiting to be reported gone
 
     @property
@@ -142,11 +144,29 @@ class WslMemoryMonitor(QObject):
 
     @property
     def last(self) -> MemInfo | None:
+        """The newest reading of the CURRENT run, or None when stopped or nothing has arrived yet.
+
+        After ``stop()`` the old reading is no longer a valid current one (the machine may have
+        changed since), so decisions use this; ``last_seen`` is only for showing in the bar.
+        """
+        return self._last if self._proc is not None else None
+
+    @property
+    def last_seen(self) -> MemInfo | None:
+        """The newest reading ever received, kept after ``stop()`` for display only."""
         return self._last
+
+    @property
+    def last_age(self) -> float | None:
+        """Seconds since ``last`` arrived, or None when there is no current reading."""
+        if self._proc is None or self._last is None:
+            return None
+        return time.monotonic() - self._last_at
 
     def start(self, distro: str = "", user: str = "") -> None:
         if self._proc is not None:
             return
+        self._last = None                    # a reading from an earlier run is not a current one
         proc = QProcess(self)
         proc.setProcessEnvironment(wsl.process_environment())
         proc.readyReadStandardOutput.connect(self._on_output)
@@ -196,6 +216,7 @@ class WslMemoryMonitor(QObject):
             return
         for info in self._stream.feed(proc.readAllStandardOutput().data()):
             self._last = info
+            self._last_at = time.monotonic()
             self.updated.emit(info)
 
     def _on_error(self, error) -> None:
