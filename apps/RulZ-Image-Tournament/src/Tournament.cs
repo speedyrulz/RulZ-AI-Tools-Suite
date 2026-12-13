@@ -272,8 +272,11 @@ namespace RulZ.ImageTournament
             var t = new Tournament();
             List<string> section = null;
             string line;
+            bool hasId = false;
+            uint hash = 2166136261; // FNV-1a over the file's lines, for a file saved without an id (see below)
             while ((line = r.ReadLine()) != null)
             {
+                foreach (char c in line + "\n") hash = unchecked((hash ^ c) * 16777619);
                 if (line.Length == 0) continue;
                 if (line == "[round]") { section = t._round; continue; }
                 if (line == "[winners]") { section = t._winners; continue; }
@@ -287,9 +290,13 @@ namespace RulZ.ImageTournament
                     case "round": t.Round = value; break;
                     case "played": t.MatchesPlayed = value; break;
                     case "pos": t._pos = value; break;
-                    case "id": if (value > 0) t.Id = value; break;
+                    case "id": if (value > 0) { t.Id = value; hasId = true; } break;
                 }
             }
+            // Saved by an older version, without an id: one taken from the file itself, so loading the same file
+            // again gives the same id (a pick journaled after resuming it still matches if the app ends before
+            // the file is saved with its id).
+            if (!hasId) t.Id = (int)(hash & 0x7FFFFFFF) | 1;
             // The app only ever writes an even position (it steps two images per match), a round of at
             // least 1, and each image once; anything else is a damaged or hand-edited file.
             if (t._pos < 0 || t._pos > t._round.Count || t._pos % 2 != 0 || t.Round < 1 || t.MatchesPlayed < 0) return null;

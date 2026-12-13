@@ -839,6 +839,7 @@ static class TournamentTests
         string noId = string.Join("\r\n", idText.ToString().Split(new[] { "\r\n" }, StringSplitOptions.None).Where(x => !x.StartsWith("id=")));
         var oldFile = Tournament.Load(new StringReader(noId));
         Check(oldFile != null && oldFile.Id > 0 && oldFile.MatchesPlayed == 0, "a save without an id still loads");
+        Check(Tournament.Load(new StringReader(noId)).Id == oldFile.Id, "a save without an id gets the same id every time it loads");
         int before = withId.Id;
         withId.Start(new[] { "a", "b" });
         Check(withId.Id != before && withId.Clone().Id == withId.Id, "a new start gets a new id; a clone keeps it");

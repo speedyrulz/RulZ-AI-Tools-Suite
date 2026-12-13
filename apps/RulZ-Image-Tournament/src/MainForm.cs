@@ -1542,8 +1542,9 @@ namespace RulZ.ImageTournament
             _t = new Tournament();
             _history.Clear();
             _stateDue = false;
-            if (_launchesDelete) DeleteLaunches(); // launch images already dealt with don't come back next start
             if (!_settingsUnsaved) _saveTimer.Stop(); // a settings retry keeps the timer going
+            // After stopping the timer: a delete that fails restarts it to try again.
+            if (_launchesDelete) DeleteLaunches(); // launch images already dealt with don't come back next start
             if (!_holdState) // a saved tournament kept for later stays until a new one starts
             {
                 // If it can't be deleted (another program has it open), the save timer tries again and warns, so
