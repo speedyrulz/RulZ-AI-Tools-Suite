@@ -10,9 +10,11 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QToolBar, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
-from . import check, config, edits, ignore_ui, theme, vast
+from . import check, config, edits, ignore_ui, placeholders, theme, vast
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
+from .prompt_dialogs import PreviewDialog, RecaptionDialog
+from .rules_dialog import RemoveBannedDialog
 from .gridview import CaptionEditor, ImageGrid
 from .model import (BUSY, ERROR, IDLE, QUEUED, FilterProxy, ImageModel, PathRole, caption_clashes,
                     caption_path, collect_images, load_entries, read_caption, tidy, unique_new, write_caption)
@@ -110,6 +112,7 @@ class MainWindow(QMainWindow):
         self.model.history_changed.connect(self._update_undo)
         self.suffix.editingFinished.connect(self._apply_review_options)
         self.prefix.editingFinished.connect(self._apply_review_options)
+        self.trigger.editingFinished.connect(self._apply_review_options)
         self._apply_review_options()
         self._update_stats()
         self._update_undo()
@@ -133,6 +136,7 @@ class MainWindow(QMainWindow):
         self.a_clear = self._act("Clear List", self.clear_list)
         self.a_cap_all = self._act("Caption All", lambda: self.caption("all"), "Ctrl+Return")
         self.a_cap_sel = self._act("Caption Selected", lambda: self.caption("selected"), "Ctrl+Shift+Return")
+        self.a_recap = self._act("Re-caption flagged…", self.recaption_flagged)
         self.a_stop = self._act("Stop", self.stop_caption, "Esc")
         self.a_start_srv = self._act("Start Servers", self.start_servers_only)
         self.a_stop_srv = self._act("Stop Servers", self.stop_servers)
@@ -146,6 +150,7 @@ class MainWindow(QMainWindow):
         self.a_redo = self._act("Redo", self.redo, "Ctrl+Y")
         self.a_replace = self._act("Find and Replace…", lambda: self.edit_captions(edits.REPLACE), "Ctrl+H")
         self.a_add_text = self._act("Add Text to Captions…", lambda: self.edit_captions(edits.START))
+        self.a_remove_banned = self._act("Remove banned words…", self.remove_banned_words)
         self.a_checked = self._act("Mark Selected as Checked", self.mark_checked)
 
         m = self.menuBar()
@@ -154,11 +159,11 @@ class MainWindow(QMainWindow):
                   self._act("Exit", self.close)):
             f.addSeparator() if a is None else f.addAction(a)
         ed = m.addMenu("&Edit")
-        for a in (self.a_undo, self.a_redo, None, self.a_replace, self.a_add_text, None, self.a_checked):
+        for a in (self.a_undo, self.a_redo, None, self.a_replace, self.a_add_text, self.a_remove_banned, None, self.a_checked):
             ed.addSeparator() if a is None else ed.addAction(a)
         ed.aboutToShow.connect(self._update_undo)  # the count in "Undo captioning (12)" grows during a job
         c = m.addMenu("&Captions")
-        for a in (self.a_cap_all, self.a_cap_sel, self.a_stop):
+        for a in (self.a_cap_all, self.a_cap_sel, self.a_recap, self.a_stop):
             c.addAction(a)
         sv = m.addMenu("&Server")
         for a in (self.a_start_srv, self.a_stop_srv, self.a_settings, None, self.a_vast, self.a_vast_runs, self.a_vast_fav, self.a_vast_ignore):
@@ -220,8 +225,15 @@ class MainWindow(QMainWindow):
         v.addWidget(self._section("USER MESSAGE (SENT WITH EACH IMAGE)"))
         self.user_edit = QPlainTextEdit()
         v.addWidget(self.user_edit, 1)
+        hint = QLabel(placeholders.HINT)
+        hint.setObjectName("hint")
+        hint.setToolTip("Each image gets its own text: {folder} is the name of its folder, {filename} its file name "
+                        "without the extension (underscores become spaces), {trigger} the Trigger word below. "
+                        "They work in both prompts, the prefix and the suffix. Any other {text} stays as written.")
+        v.addWidget(hint)
         row = QHBoxLayout()
-        for text, slot in (("Save", self.save_prompt), ("Save As…", self.save_prompt_as), ("Delete", self.delete_prompt)):
+        for text, slot in (("Save", self.save_prompt), ("Save As…", self.save_prompt_as), ("Delete", self.delete_prompt),
+                           ("Preview", self.preview_prompt)):
             b = QPushButton(text)
             b.clicked.connect(slot)
             if text == "Save":
@@ -230,9 +242,13 @@ class MainWindow(QMainWindow):
         v.addLayout(row)
         v.addWidget(self._section("OUTPUT"))
         form = QFormLayout()
+        self.trigger = QLineEdit(self.s["trigger"])
+        self.trigger.setPlaceholderText("e.g. ohwx")
+        self.trigger.setToolTip("Fills {trigger} in the prompts, the prefix and suffix, and the required words.")
         self.prefix = QLineEdit(self.s["prefix"])
         self.prefix.setPlaceholderText("e.g. ohwx person, ")
         self.suffix = QLineEdit(self.s["suffix"])
+        form.addRow("Trigger word", self.trigger)
         form.addRow("Caption prefix", self.prefix)
         form.addRow("Caption suffix", self.suffix)
         v.addLayout(form)
@@ -618,11 +634,14 @@ class MainWindow(QMainWindow):
     def _apply_review_options(self):
         self.model.set_review_options(check.flag_words(self.s["flag_words"]),
                                       [c for c in self.s["review_skip"].split(",") if c],
-                                      self.suffix.text(), self.prefix.text())
+                                      self.suffix.text(), self.prefix.text(), self.trigger.text().strip(),
+                                      check.flag_words(self.s["required_words"]),
+                                      check.flag_words(self.s["banned_words"]))
 
     # ------------------------------------------------------------------ settings / servers
     def current_settings(self):
-        self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), skip_existing=self.skip.isChecked(),
+        self.s.update(prefix=self.prefix.text(), suffix=self.suffix.text(), trigger=self.trigger.text().strip(),
+                      skip_existing=self.skip.isChecked(),
                       last_prompt=self.prompt_combo.currentText())
         return dict(self.s)
 
@@ -794,11 +813,16 @@ class MainWindow(QMainWindow):
         if s["backend"] == "external" and not external_endpoints(s):
             QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
             return
-        self._begin_job(rows, self.engine, "captioning")
+        self._start_local_job(rows, paths, self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), s,
+                              "captioning")
+
+    def _start_local_job(self, rows, paths, system, user, s, label):
+        """Queue `rows` and start them on the servers (loading the model first when it isn't)."""
+        self._begin_job(rows, self.engine, label)
         self.run_managed = s["backend"] == "managed"
         # the settings go with the job: ones changed while the model loads apply to the next job, not
         # to this one (whose servers were started with the old ones)
-        job = (paths, self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), s)
+        job = (paths, system, user, s)
         if s["backend"] == "external":
             self._run_engine(external_endpoints(s), *job)
         elif self.servers.running() and self.server_sig == self._managed_sig():
@@ -807,6 +831,65 @@ class MainWindow(QMainWindow):
             self.pending_job = job
             self.server_sig = self._managed_sig()
             self._launch_servers()
+
+    def recaption_flagged(self):
+        """Re-caption the images the caption check flags (and that are not marked as checked), as one
+        captioning job and one undo step, with a prompt and token limit chosen just for this run."""
+        if self._busy():
+            self._refuse_while_stopping()
+            return
+        self._commit_open_editors()
+        self._apply_search()
+        self.model.recheck()  # the check trails captions by a moment: flag what is true now
+        s = self.current_settings()
+        rows = [r for r in self._job_rows("all", dict(s, skip_existing=False))
+                if self.model.items[r].get("issues") and not self.model.items[r].get("unreadable")]
+        if not rows:
+            self.statusBar().showMessage("No flagged captions to re-caption", 4000)
+            return
+        if s["backend"] == "external" and not external_endpoints(s):
+            QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
+            return
+        dlg = RecaptionDialog(len(rows), self.prompts, s["max_tokens"], self)
+        if not dlg.exec() or self._busy():
+            return
+        prompt, max_tokens = dlg.choice()
+        system, user = ((prompt["system"], prompt["user"].strip()) if prompt
+                        else (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()))
+        # only this job gets the token limit: self.s and the settings file keep their own
+        job_s = dict(s, max_tokens=max_tokens)
+        rows = [r for r in rows if r < len(self.model.items)]  # the list may have changed while the dialog was open
+        paths = [self.model.items[r]["path"] for r in rows]
+        self._start_local_job(rows, paths, system, user, job_s, "re-captioning flagged")
+
+    def preview_prompt(self):
+        """Show the prompts, prefix and suffix as one image would get them, placeholders filled in."""
+        self._commit_open_editors()
+        rows = self._selected_rows()
+        if rows:
+            row = rows[0]
+        elif self.proxy.rowCount():
+            row = self.proxy.mapToSource(self.proxy.index(0, 0)).row()
+        else:
+            QMessageBox.information(self, "Preview placeholders", "There are no images in the list yet. The "
+                                    "preview shows the text for one image.")
+            return
+        path, trigger = self.model.items[row]["path"], self.trigger.text().strip()
+        texts = tuple(placeholders.fill(t, path, trigger) for t in (
+            self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), self.prefix.text(),
+            self.suffix.text()))
+        PreviewDialog(path, texts, self).exec()
+
+    def remove_banned_words(self):
+        words = check.flag_words(self.s["banned_words"])
+        if not words:
+            QMessageBox.information(self, "Remove banned words", "No banned words are set. Add them in "
+                                    "Settings \u25b8 Caption check \u25b8 Banned words.")
+            return
+        self._commit_open_editors()
+        self._apply_search()
+        RemoveBannedDialog(self._captions, self._apply_changes, len(self._selected_rows()),
+                           self.proxy.rowCount(), words, self).exec()
 
     def _run_engine(self, eps, paths, system, user, s):
         self.progress.setVisible(True)

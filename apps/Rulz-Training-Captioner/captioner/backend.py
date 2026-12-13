@@ -17,7 +17,7 @@ import requests
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
-from . import winjob
+from . import placeholders, winjob
 
 CREATE_NO_WINDOW = 0x08000000
 # Qt refuses to decode images that need more memory than this. Its default, 256 MB, rejects PNG/TIFF/
@@ -389,6 +389,16 @@ def clean_caption(text, s):
     return f"{s['prefix']}{text}{s['suffix']}"
 
 
+def fill_for_image(path, system, user, s):
+    """(system, user, settings) for one image: the placeholders in the prompt and in the prefix and suffix
+    replaced for that image (see placeholders.py). `s` is only copied when its prefix or suffix has one."""
+    trigger = s.get("trigger", "")
+    prefix, suffix = s.get("prefix", ""), s.get("suffix", "")
+    if placeholders.has_placeholder(prefix) or placeholders.has_placeholder(suffix):
+        s = dict(s, prefix=placeholders.fill(prefix, path, trigger), suffix=placeholders.fill(suffix, path, trigger))
+    return placeholders.fill(system, path, trigger), placeholders.fill(user, path, trigger), s
+
+
 def request_caption(ep, image_b64, system, user, s, session):
     """POST one image. Returns (reply text, finish_reason)."""
     msgs = []
@@ -563,11 +573,12 @@ class CaptionEngine(QObject):
                 with self._lock:
                     self._in_flight += 1
                 try:
-                    raw, finish = request_with_retry(ep, b64, system, user, s, session, wait=self._cancel.wait)
+                    sys_p, user_p, s_p = fill_for_image(path, system, user, s)
+                    raw, finish = request_with_retry(ep, b64, sys_p, user_p, s_p, session, wait=self._cancel.wait)
                 finally:
                     with self._lock:
                         self._in_flight -= 1
-                self.captioned.emit(path, clean_caption(raw, s))
+                self.captioned.emit(path, clean_caption(raw, s_p))
                 if finish == "length":
                     self.warning.emit(path, CUT_OFF)
             except Stopped:

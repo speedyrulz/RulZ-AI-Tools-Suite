@@ -169,6 +169,18 @@ class SettingsDialog(QDialog):
                                    "your trainer adds it itself (RulZ Trainer does),\nor features a "
                                    "character LoRA's captions should leave out.")
         f3.addRow("Flagged words", self.flag_words)
+        self.required_words = QLineEdit(s["required_words"])
+        self.required_words.setPlaceholderText("comma separated, e.g. {trigger}")
+        self.required_words.setToolTip("A caption is flagged when it lacks any of these (whole words or phrases, "
+                                       "any case; the prefix counts).\nPlaceholders are allowed: {trigger} "
+                                       "is filled with the Trigger word for each image.")
+        f3.addRow("Required words", self.required_words)
+        self.banned_words = QLineEdit(s["banned_words"])
+        self.banned_words.setPlaceholderText("comma separated, e.g. blonde hair, watermark")
+        self.banned_words.setToolTip("Captions that contain any of these (whole words or phrases, any case) "
+                                     "are flagged.\nEdit \u25b8 Remove banned words\u2026 removes them after a "
+                                     "preview.")
+        f3.addRow("Banned words", self.banned_words)
         v.addSpacing(8)
         v.addLayout(f3)
         v.addStretch(1)
@@ -205,6 +217,7 @@ class SettingsDialog(QDialog):
             max_image_side=self.side.value(), single_line=self.single.isChecked(),
             disable_thinking=self.nothink.isChecked(), thinking_budget=self.budget.value(),
             flag_words=self.flag_words.text().strip(),
+            required_words=self.required_words.text().strip(), banned_words=self.banned_words.text().strip(),
             review_skip=",".join(code for code, c in self.review_checks if not c.isChecked()),
         )
         return s
