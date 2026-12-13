@@ -350,7 +350,7 @@ class HostCheck:                                 # pure ASGI middleware, http + 
     # exactly one Host header whose parsed name is in `allowed`, else http 400 text/plain "Invalid Host header"
     # (the received value is never echoed) or websocket close 1008 without accepting; *.localhost is refused
 def install(app, bind_host: str) -> bool         # adds HostCheck when bind_host is loopback (main.py, before ui.run)
-    # not Starlette's TrustedHostMiddleware: it mishandles "[::1]"
+    # not Starlette's TrustedHostMiddleware: it lets duplicate Host headers through and does not close websockets cleanly
 
 # ui/common.py (run files)
 def run_token(run_path: Path) -> str
