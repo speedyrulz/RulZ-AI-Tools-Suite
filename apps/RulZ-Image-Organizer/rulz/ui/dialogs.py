@@ -266,9 +266,12 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
     if target is None:
         return None
     t = db.person(target)
+    a, b = (p.display_name if p else "this person"), (t.display_name if t else "this person")
+    keep = (p.name if p and p.name else None) or (t.name if t else None)  # the name the merged person keeps
     if not confirm(parent, "Merge people",
-                   f"Merge “{p.display_name if p else 'this person'}” into “{t.display_name if t else 'this person'}”? "
-                   "The two become one person.", ok_text="Merge", danger=True):
+                   f"Merge “{a}” and “{b}”? The two become one person"
+                   + (f" named “{keep}”." if keep else ".") + " This can't be undone.",
+                   ok_text="Merge", danger=True):
         return None
     if p and p.name and t and not t.name:
         # Keep the name when merging a named person into an unnamed group.

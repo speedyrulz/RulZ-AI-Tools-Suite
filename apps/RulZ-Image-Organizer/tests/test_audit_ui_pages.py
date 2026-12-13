@@ -1,6 +1,7 @@
 """Audit fixes in the pages: timeline refresh cost, theme icons, suggestions, filters, Pause, folder checks,
 search completion, Esc, opening a person, and the AI consent check."""
 import os
+import threading
 import time
 from types import SimpleNamespace
 
@@ -195,11 +196,12 @@ def test_u11_missing_folder_check_does_not_block(qapp, window, tmp_path, monkeyp
     gone = tmp_path / "offline-share"
     assert window.db.add_folder(str(gone)) is None
     real = os.path.isdir
-    monkeypatch.setattr(os.path, "isdir", lambda p: (time.sleep(0.6), False)[1] if str(p) == str(gone) else real(p))
+    gate = threading.Event()
+    monkeypatch.setattr(os.path, "isdir", lambda p: (gate.wait(30), False)[1] if str(p) == str(gone) else real(p))
     lib = window.library
-    t = time.perf_counter()
-    lib.refresh()
-    assert time.perf_counter() - t < 0.3
+    lib.refresh()  # returns while the share is still being asked
+    assert "folder not found" not in lib.list.item(0).text()
+    gate.set()
     _wait(qapp, lambda: "folder not found" in lib.list.item(0).text())
     lib.refresh()  # a later refresh shows the last answer at once
     assert "folder not found" in lib.list.item(0).text()
@@ -239,6 +241,25 @@ def test_u16_escape_clears_the_selection_from_a_bar_button(qapp, window, tmp_pat
     QTest.keyClick(btn, Qt.Key_Escape)
     qapp.processEvents()
     assert not ph.grid.selected and not ph.sel_bar.isVisibleTo(ph)
+
+
+def test_u16_escape_in_the_viewer_closes_it_and_keeps_the_selection(qapp, window, tmp_path):
+    # The selection bar's Esc shortcut must not take Esc away from the viewer opened over the page.
+    _library(window, tmp_path)
+    window.navigate(window.PHOTOS)
+    window.activateWindow()
+    qapp.processEvents()
+    ph = window.photos
+    ph.grid.select_all()
+    window.open_viewer(ph._photo_ids()[:3], 0)
+    qapp.processEvents()
+    assert window.root.currentWidget() is window.viewer
+    window.viewer.setFocus()
+    qapp.processEvents()
+    QTest.keyClick(window.viewer, Qt.Key_Escape)
+    qapp.processEvents()
+    assert window.root.currentWidget() is not window.viewer  # the viewer closed
+    assert ph.grid.selected  # and the selection behind it is still there
 
 
 # ---- U17 --------------------------------------------------------------------------------------------

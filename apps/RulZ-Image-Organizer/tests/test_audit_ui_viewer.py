@@ -210,6 +210,17 @@ def test_merge_into_confirms(db, monkeypatch, answer):
         assert res is None and db.person(a) is not None and db.person(b) is not None
 
 
+def test_merge_into_unnamed_group_says_which_name_is_kept(db, monkeypatch):
+    from rulz.ui import dialogs
+
+    a, b = db.create_person("Ann"), db.create_person(None)
+    asked = []
+    monkeypatch.setattr(dialogs, "pick_person", lambda *a_, **k: b)
+    monkeypatch.setattr(dialogs, "confirm", lambda parent, title, text, **k: asked.append(text) or True)
+    assert dialogs.merge_into(None, db, a) == a  # the named person stays
+    assert "named “Ann”" in asked[0] and db.person(b) is None
+
+
 # ---- U5 / U8: the viewer -----------------------------------------------------------------
 def test_viewer_photo_gone_clears_panel_and_buttons_are_safe(qapp, window, tmp_path, monkeypatch):
     from rulz.ui import viewer as vmod
@@ -276,11 +287,19 @@ def test_add_face_runs_off_the_gui_thread(qapp, window, tmp_path, monkeypatch):
     ids = _library(qapp, window, tmp_path)
     v = _open_viewer(qapp, window, ids, 0)
     eng = SlowEngine()
+    gate = threading.Event()
+    real_embed = eng.embed_region
+
+    def embed_region(bgr, box):
+        gate.wait(30)  # the engine is busy until the test lets it go
+        return real_embed(bgr, box)
+
+    eng.embed_region = embed_region
     monkeypatch.setattr(window, "face_engine", lambda: eng)
     monkeypatch.setattr(dialogs, "pick_person", lambda *a, **k: None)
-    t0 = time.monotonic()
     v._add_face(QRectF(0.1, 0.1, 0.3, 0.3))
-    assert time.monotonic() - t0 < 0.2  # returned at once
+    assert v._embeds == 1 and not eng.threads  # returned while the engine was still working
+    gate.set()
     _wait(qapp, lambda: v._embeds == 0)
     assert eng.threads and eng.threads[0] is not threading.main_thread()
     assert window.db.faces_in_photo(ids[0]) == []  # picker cancelled: the box is removed again
@@ -353,15 +372,16 @@ def test_clear_ai_refused_while_a_job_runs(qapp, window, monkeypatch):
 def test_stop_server_does_not_block_the_gui_thread(qapp, window, monkeypatch):
     card = window.library.ai_card
     seen = []
+    gate = threading.Event()
 
     def slow_stop():
         seen.append(threading.current_thread())
-        time.sleep(0.4)
+        gate.wait(30)  # the server takes its time to exit
 
     monkeypatch.setattr(window.ai, "stop_server", slow_stop)
-    t0 = time.monotonic()
     card._stop_server()
-    assert time.monotonic() - t0 < 0.2
+    assert not gate.is_set() and not card.stop_srv_btn.isEnabled()  # returned while the stop was still waiting
+    gate.set()
     _wait(qapp, lambda: card.stop_srv_btn.isEnabled() and seen)
     qapp.processEvents()
     assert seen[0] is not threading.main_thread()
