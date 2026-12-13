@@ -30,6 +30,12 @@ export function firstLinePreview(text: string | undefined | null, max = 120): st
   return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
 }
 
+/** How many more non-empty lines follow the one firstLinePreview shows, so a short preview never looks like the whole command. */
+export function moreLines(text: string | undefined | null): number {
+  const lines = (text ?? '').split(/\r?\n/).filter((l) => l.trim())
+  return Math.max(0, lines.length - 1)
+}
+
 /** A whole number inside [min, max] (for the number boxes in Settings). */
 export function inIntRange(n: number, min: number, max: number): boolean {
   return Number.isInteger(n) && n >= min && n <= max

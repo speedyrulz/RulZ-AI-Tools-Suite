@@ -265,8 +265,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const state = await invoke('projects:open', path)
         // The computer announces every open with project:changed before it answers: if one (or a later
         // switch) arrived while waiting, that is newer than this answer, so only the answer of a quiet open applies.
-        if (seq === changeSeq) apply(state, isMine(path))
-        if (isMine(path)) useUi.getState().go('workspace')
+        // The computer answers with its own spelling of the path (resolved), so that is what is compared.
+        if (seq === changeSeq) apply(state, isMine(state.project.path))
+        if (isMine(state.project.path)) useUi.getState().go('workspace')
         return true
       } catch (e) {
         toast.error(errorMessage(e))

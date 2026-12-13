@@ -157,6 +157,20 @@ describe('workspace store (B4, B5, B6, P3)', () => {
     expect(useWorkspace.getState().memory).toBe('q-opened')
   })
 
+  it('review: open navigates when the computer spells the path its own way', async () => {
+    useWorkspace.setState({ project: null })
+    const ui = (await import('../src/stores/ui')).useUi
+    ui.getState().go('projects')
+    const d = deferred<unknown>()
+    invokeMock.mockImplementation((ch: string) => (ch === 'projects:open' ? d.promise : Promise.resolve(null)))
+    const p = useWorkspace.getState().open('c:/p/')
+    handlers.get('project:changed')!(stateOf(projP, 'p-opened'))
+    d.resolve(stateOf(projP, 'p-answer'))
+    expect(await p).toBe(true)
+    expect(useWorkspace.getState().project?.path).toBe('C:\\p')
+    expect(ui.getState().view).toBe('workspace')
+  })
+
   it('review: a run state answer that already holds a buffered chunk does not get it twice', async () => {
     vi.useFakeTimers()
     useWorkspace.setState({ run: { running: true, output: 'a' } as never })

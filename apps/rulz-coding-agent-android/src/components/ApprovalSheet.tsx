@@ -1,7 +1,7 @@
 import { ChevronDown, ShieldAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '../lib/format'
-import { firstLinePreview } from '../lib/uiLogic'
+import { firstLinePreview, moreLines } from '../lib/uiLogic'
 import { useWorkspace } from '../stores/workspace'
 import { Markdown } from './Markdown'
 import { Button, Sheet } from './ui'
@@ -61,6 +61,7 @@ export function ApprovalSheet() {
   }
   const dim = !armed && 'opacity-50'
   const preview = firstLinePreview(req?.detail)
+  const more = moreLines(req?.detail)
 
   return (
     <Sheet
@@ -84,6 +85,11 @@ export function ApprovalSheet() {
           <div>
             <p className="text-[17px] font-medium">{req.action}</p>
             {!details && preview && <p className="mt-1 truncate font-mono text-[12px] text-muted">{preview}</p>}
+            {!details && preview && more > 0 && (
+              <p className="text-[12px] text-faint">
+                and {more} more {more === 1 ? 'line' : 'lines'}: open Show details to see all of it
+              </p>
+            )}
           </div>
           {req.risk && (
             <p className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[14px] text-warn-text">

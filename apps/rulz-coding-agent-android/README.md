@@ -91,7 +91,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   API key, phone access itself and recording tasks for reverse-engineering training can only be changed on the
   computer.
 - **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs (50 MB each) from the phone to the next
-  task. They are sent to the computer in pieces, with progress, cancel and **Try again**.
+  task. They are sent to the computer in pieces, with progress, cancel and **Try again**. This needs RulZ Coding Agent
+  0.23.0 on the computer; with an older one the paperclip stays hidden.
 - **Settings per mode** (0.10.0): Model settings shows the Coding and Reverse engineering settings from RulZ LLM Suite,
   with **Settings for** to change each one's load settings, and a bar offers to reload a model that runs with others.
   This needs RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.

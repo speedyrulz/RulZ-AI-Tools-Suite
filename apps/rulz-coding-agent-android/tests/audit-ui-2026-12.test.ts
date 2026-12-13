@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { firstLinePreview, inIntRange, nearBottom, validContext, validGpuLayers } from '../src/lib/uiLogic'
+import { firstLinePreview, inIntRange, moreLines, nearBottom, validContext, validGpuLayers } from '../src/lib/uiLogic'
 
 describe('B11 nearBottom', () => {
   it('follows only when the reader was at the end', () => {
@@ -69,6 +69,11 @@ describe('B10 firstLinePreview', () => {
     const out = firstLinePreview('x'.repeat(300))
     expect(out.length).toBe(120)
     expect(out.endsWith('…')).toBe(true)
+  })
+  it('counts the lines it leaves out', () => {
+    expect(moreLines('echo ok\r\n\r\nrm -rf C:\\x\nexit')).toBe(2)
+    expect(moreLines('npm test')).toBe(0)
+    expect(moreLines(undefined)).toBe(0)
   })
   it('is empty when there is no detail', () => {
     expect(firstLinePreview(undefined)).toBe('')
