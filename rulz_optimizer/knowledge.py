@@ -5,6 +5,10 @@ from typing import Any
 import yaml
 from .trainer_keys import ARCH_NAMES
 
+# libyaml's loader reads the knowledge files several times faster; the same results as SafeLoader (checked on the
+# real knowledge/ folder by a test), and the pure Python loader where libyaml is not built in.
+_YAML_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+
 
 class KnowledgeError(Exception):
     pass
@@ -143,7 +147,7 @@ def _flaws(data):
 
 def _read(path):
     try:
-        value = yaml.safe_load(path.read_text(encoding='utf-8'))
+        value = yaml.load(path.read_text(encoding='utf-8'), Loader=_YAML_LOADER)
         if not isinstance(value, dict):
             raise ValueError('root must be a mapping')
         return value

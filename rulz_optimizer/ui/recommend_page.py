@@ -13,6 +13,11 @@ from . import common
 from .common import AppState, Output
 
 
+def _missing_folders(folders: list[Path]) -> list[str]:
+    """The folders that are not there. A sleeping network share can take long to answer: call it off the UI thread."""
+    return [str(f) for f in folders if not f.is_dir()]
+
+
 def _trigger_from(folders: list[Path]) -> str:
     if not folders:
         return ""
@@ -25,6 +30,8 @@ def build(state: AppState) -> None:
     knowledge, kerr = common.get_knowledge()
     last = settings.get().last if isinstance(settings.get().last, dict) else {}
     models = knowledge.models if knowledge else {}
+    written: dict[str, tuple[int, int] | None] = {}  # the config files this page wrote: only these are replaced without asking
+    newest = {"n": 0}  # bumped when the model or the dataset changes: a recommendation made before is dropped
 
     if kerr:
         common.banner(f"{kerr} The real knowledge base is added separately; until then pick a model by its id and "
@@ -43,7 +50,7 @@ def build(state: AppState) -> None:
         def show_model() -> None:
             mid = model_select.value
             if mid != state.model_id:
-                state.rec = None  # a recommendation for another model must not be exported for this one
+                reset_result()  # a recommendation for another model must not be shown or exported for this one
             state.model_id = mid
             m = models.get(mid)
             variants = {v["id"]: v.get("label", v["id"]) for v in (m.variants if m else [])}
@@ -109,16 +116,17 @@ def build(state: AppState) -> None:
             if not folders:
                 ui.notify("Enter at least one dataset folder.", type="warning")
                 return
-            missing = [str(f) for f in folders if not f.is_dir()]
-            if missing:
-                ui.notify("Not a folder: " + ", ".join(missing), type="negative")
-                return
             scan_btn.disable()
+            rec_btn.disable()  # a recommendation made while the scan runs would be for the old dataset
+            reset_result()  # and the old Export card is for the old dataset: hide it while the scan runs
             scan_spinner.set_visibility(True)
             try:
+                missing = await common.io(_missing_folders, folders)
+                if missing:
+                    ui.notify("Not a folder: " + ", ".join(missing), type="negative")
+                    return
                 trigger = (trigger_in.value or "").strip() or _trigger_from(folders)
                 state.scan = await common.io(dataset_scan.scan, folders, trigger)
-                state.rec = None  # the old recommendation was for the previous dataset
                 state.folders = folders
                 if not trigger_in.value:
                     trigger_in.set_value(trigger)
@@ -129,6 +137,7 @@ def build(state: AppState) -> None:
                 ui.notify(f"Scan failed: {e}", type="negative")
             finally:
                 scan_btn.enable()
+                rec_btn.enable()
                 scan_spinner.set_visibility(False)
             show_scan()
             state.changed()
@@ -211,6 +220,15 @@ def build(state: AppState) -> None:
                        "vram_gb": vram.value, "base_config": base_cfg.value or ""})
         settings.save()
 
+    def reset_result() -> None:
+        """Forget the recommendation and everything shown for it (the table, the Export card, the red button)."""
+        newest["n"] += 1
+        state.rec = None
+        result_box.clear()
+        export_card.set_visibility(False)
+        common.promote(save_btn, False)
+        common.promote(rec_btn, True)
+
     def show_result() -> None:
         result_box.clear()
         rec = state.rec
@@ -262,16 +280,22 @@ def build(state: AppState) -> None:
         if state.scan is None:
             ui.notify("No dataset scanned: the recommendation uses defaults for the dataset size.", type="info")
         rec_btn.disable()
+        scan_btn.disable()  # a scan started now would change the dataset under this recommendation
+        started = newest["n"]
         try:
             goals = collect_goals()
             state.goals = goals
-            state.rec = await common.io(recommend.recommend, knowledge, state.model_id, state.scan, goals)
+            rec = await common.io(recommend.recommend, knowledge, state.model_id, state.scan, goals)
             remember_goals()
         except Exception as e:  # noqa: BLE001
             ui.notify(f"Could not recommend: {e}", type="negative")
             return
         finally:
             rec_btn.enable()
+            scan_btn.enable()
+        if started != newest["n"]:
+            return  # the model or the dataset changed meanwhile: this result is for the old one
+        state.rec = rec
         if not job_in.value:
             job_in.set_value(_default_job(state))
         export_card.set_visibility(True)
@@ -287,35 +311,43 @@ def build(state: AppState) -> None:
     rec_btn.on_click(do_recommend)
 
     # ------------------------------------------------------------------ export actions
-    def build_cfg(job: str) -> dict:
+    def build_cfg(rec: Any, job: str) -> dict:
         base = None
         if state.goals and state.goals.base_config:
             base = export.load_trainer_config(state.goals.base_config)
-        return export.build_config(state.rec, job, base)
+        return export.build_config(rec, job, base)
 
-    def header() -> str:
+    def header(rec: Any) -> str:
         trainer = common.get_trainer()
-        m = models.get(state.rec.model_id)
-        return common.export_header(m.name if m else state.rec.model_id, trainer.version if trainer else None)
+        m = models.get(rec.model_id)
+        return common.export_header(m.name if m else rec.model_id, trainer.version if trainer else None)
 
-    def save_yaml(job: str) -> Path:
+    def save_yaml(rec: Any, job: str, path: Path, overwrite: bool) -> Path:
         # job was checked by act(); it is passed in so a later edit of the field cannot change the path
-        path = common.export_dir() / f"{job}.yaml"
-        return export.write(build_cfg(job), path, header())
+        return export.write(build_cfg(rec, job), path, header(rec), overwrite=overwrite)
+
+    def export_path(job: str) -> Path:
+        return common.export_dir() / f"{job}.yaml"
 
     async def act(kind: str) -> None:
-        if state.rec is None:
+        rec = state.rec
+        if rec is None:
             ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
             return
         job = (job_in.value or "").strip()
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", job):
-            ui.notify("Job name: letters, digits, _ . - only.", type="warning")
+        problem = common.job_name_problem(job)
+        if problem:
+            ui.notify(problem, type="warning")
             return
         buttons = (save_btn, val_btn, q_local, q_vast)
         for b in buttons:
             b.disable()
         try:
-            path = await common.io(save_yaml, job)
+            path = await common.io(export_path, job)
+            path = await common.write_config(lambda p, overwrite: save_yaml(rec, job, p, overwrite), path, written)
+            if path is None:
+                out.show("Not saved: the existing file was kept.", None)
+                return
             trainer = common.get_trainer()
             if kind == "save":
                 out.show(f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True)
@@ -342,11 +374,7 @@ def build(state: AppState) -> None:
                 b.enable()
 
     async def open_trainer() -> None:
-        trainer = common.get_trainer()
-        if trainer is None:
-            out.show("RulZ AI Trainer not found: set its folder in Settings.", False)
-            return
-        out.show(await common.io(bridge.open_webui, trainer), None)
+        await common.start_webui(webui_btn, out)
 
     save_btn.on_click(lambda: act("save"))
     val_btn.on_click(lambda: act("validate"))

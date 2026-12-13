@@ -10,12 +10,13 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from . import _proc
 
 PROVIDERS = ("claude", "codex", "grok", "agy")
 PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok Build", "agy": "Antigravity (agy)"}
@@ -276,17 +277,18 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
     # build_context already ends with the question when it was given there; add it only when it is not.
     full = context if (not q or context.rstrip().endswith(q)) else context.rstrip() + "\n\n## Question\n\n" + q + "\n"
     env = dict(os.environ, PYTHONUTF8="1")
-    with tempfile.TemporaryDirectory(prefix="rulz-advisor-") as tmp:
+    # ignore_cleanup_errors: a CLI's last child may still hold the folder for a moment (Windows)
+    with tempfile.TemporaryDirectory(prefix="rulz-advisor-", ignore_cleanup_errors=True) as tmp:
         (Path(tmp) / CONTEXT_FILE).write_text(full, encoding="utf-8")
         try:
-            done = subprocess.run(command, cwd=tmp, capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired as e:
-            partial = (e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else e.stdout) or ""
-            text = explain_failure(provider, -1, "") + (f"\n\nPartial output:\n{partial}" if partial.strip() else "")
-            return AdvisorResult(provider, False, text, command, time.time() - started)
+            # run_capture kills the whole process tree on a timeout (the npm .cmd shims start node as a child)
+            done = _proc.run_capture(command, cwd=tmp, timeout=timeout, env=env)
         except OSError as e:
             return AdvisorResult(provider, False, f"Could not start {exe}: {e}", command, time.time() - started)
+    if done.timed_out:
+        partial = done.stdout or ""
+        text = explain_failure(provider, -1, "") + (f"\n\nPartial output:\n{partial}" if partial.strip() else "")
+        return AdvisorResult(provider, False, text, command, time.time() - started)
     out = (done.stdout or "").strip()
     err = (done.stderr or "").strip()
     seconds = time.time() - started

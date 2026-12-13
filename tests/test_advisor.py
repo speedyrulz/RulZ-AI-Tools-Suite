@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 
 from rulz_optimizer import advisor
+from rulz_optimizer._proc import RunResult
 
 
 def setting(value, why="w", conf="CONF", sources=None, op=None):
@@ -79,10 +80,10 @@ def test_ask_runs_in_temp_folder_with_context_file(monkeypatch):
     def fake_run(args, **kw):
         seen["args"], seen["kw"] = args, kw
         seen["file"] = (Path(kw["cwd"]) / "advisor_context.md").read_text(encoding="utf-8")
-        return subprocess.CompletedProcess(args, 0, "the answer\n", "")
+        return RunResult(0, "the answer\n", "", False)
 
     monkeypatch.setattr(advisor.shutil, "which", lambda n: "C:/bin/claude.cmd")
-    monkeypatch.setattr(advisor.subprocess, "run", fake_run)
+    monkeypatch.setattr(advisor._proc, "run_capture", fake_run)
     res = advisor.ask("claude", "# ctx", "What now?", model="m", timeout=7)
     assert res.ok and res.text == "the answer" and res.command[0] == "C:/bin/claude.cmd"
     assert "--model" in res.command and seen["kw"]["timeout"] == 7 and not seen["kw"].get("shell")
@@ -95,8 +96,7 @@ def test_ask_runs_in_temp_folder_with_context_file(monkeypatch):
                                          ("boom", "failed (exit code 2)")])
 def test_ask_failures_are_explained(monkeypatch, stderr, word):
     monkeypatch.setattr(advisor.shutil, "which", lambda n: "C:/bin/x")
-    monkeypatch.setattr(advisor.subprocess, "run",
-                        lambda args, **kw: subprocess.CompletedProcess(args, 2, "", stderr))
+    monkeypatch.setattr(advisor._proc, "run_capture", lambda args, **kw: RunResult(2, "", stderr, False))
     res = advisor.ask("grok", "c", "q")
     assert not res.ok and word in res.text and stderr in res.text
 
@@ -104,23 +104,20 @@ def test_ask_failures_are_explained(monkeypatch, stderr, word):
 def test_ask_timeout_and_os_error(monkeypatch):
     monkeypatch.setattr(advisor.shutil, "which", lambda n: "C:/bin/x")
 
-    def boom(args, **kw):
-        raise subprocess.TimeoutExpired(cmd=args, timeout=1)
-
-    monkeypatch.setattr(advisor.subprocess, "run", boom)
+    monkeypatch.setattr(advisor._proc, "run_capture", lambda args, **kw: RunResult(None, "", "", True))
     res = advisor.ask("agy", "c", "q", timeout=1)
     assert not res.ok and "did not finish" in res.text
 
     def bad(args, **kw):
         raise OSError("cannot run")
 
-    monkeypatch.setattr(advisor.subprocess, "run", bad)
+    monkeypatch.setattr(advisor._proc, "run_capture", bad)
     assert "Could not start" in advisor.ask("agy", "c", "q").text
 
 
 def test_empty_answer_is_a_failure(monkeypatch):
     monkeypatch.setattr(advisor.shutil, "which", lambda n: "C:/bin/x")
-    monkeypatch.setattr(advisor.subprocess, "run", lambda a, **k: subprocess.CompletedProcess(a, 0, "  ", ""))
+    monkeypatch.setattr(advisor._proc, "run_capture", lambda a, **k: RunResult(0, "  ", "", False))
     res = advisor.ask("claude", "c", "q")
     assert not res.ok and "no answer" in res.text
 

@@ -57,14 +57,16 @@ After you press **Recommend settings**, the Export panel writes a RulZ AI Traine
 
 | Button | What it does |
 | --- | --- |
-| **Save YAML** | Writes `<export folder>/<job>.yaml`. Load it in the trainer WebUI with *Config file* -> Load. The default folder is the trainer's `configs` folder. |
+| **Save YAML** | Writes `<export folder>/<job>.yaml`. Load it in the trainer WebUI with *Config file* -> Load. The default folder is the trainer's `configs` folder. If that file already exists, Save asks before replacing it (the default job name repeats, and a config you made by hand may sit there). |
 | **Validate** | Loads the file with the trainer's own `TrainConfig.load(...).validate()`, run with the trainer's own Python. |
 | **Queue locally** | Validates, then adds the run to the trainer's queue (`output/_queue.json`) through the trainer's own `TrainQueue`. **The queue only advances while the RulZ AI Trainer WebUI is running**, so open it with *Open RulZ AI Trainer*. |
 | **Queue on vast.ai** | Runs the trainer's `scripts/vast/rulz_fleet.py queue add` with your dataset folders as `--push`, so the dataset is copied to the instance and the config's paths point at the copy. The run starts on the first idle instance, but only while something is watching: the WebUI's Fleet tab, or `python scripts/vast/rulz_fleet.py daemon`. The instances the fleet knows are listed under the buttons. |
 | **Open RulZ AI Trainer** | Starts `run_webui.bat` / `run_webui.sh` unless the WebUI already answers on port 7870. |
 
-The app never writes the trainer's files by hand: every write goes through the trainer's own code, so the formats stay
-the trainer's. The same panel appears for the corrected config on the Runs tab.
+This app writes the config YAML itself (flat trainer keys, written to a temporary file and moved into place). It
+does not touch anything else of the trainer's by hand: validating and queueing run the trainer's own code with the
+trainer's own Python (`TrainConfig`, `TrainQueue`, `rulz_fleet.py`), so the queue and fleet formats stay the trainer's.
+The same panel appears for the corrected config on the Runs tab.
 
 If you give a **base config** (an earlier `config.yaml`), its model and hardware settings (model paths, quantisation,
 block swap, attention, devices) are kept and the recommendation overlays the training settings only.

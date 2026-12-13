@@ -16,6 +16,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import _proc
+
 IS_WINDOWS = sys.platform.startswith("win")
 HELPER = Path(__file__).resolve().parent / "_trainer_helper.py"
 WEBUI_PORT = 7870  # run_webui.bat / run_webui.sh default
@@ -85,12 +87,13 @@ def _run(args: list[str], cwd: Path, timeout: int) -> tuple[int, str]:
     """(exit code, stdout + stderr). Exit code -1: timed out, -2: could not start."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     try:
-        done = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return -1, f"Timed out after {timeout} s."
+        # run_capture kills the whole process tree on a timeout (not only the direct child)
+        done = _proc.run_capture(args, cwd=str(cwd), timeout=timeout, env=env)
     except OSError as e:
         return -2, f"Could not start {args[0]}: {e}"
+    if done.timed_out:
+        partial = "\n".join(x for x in ((done.stdout or "").strip(), (done.stderr or "").strip()) if x)
+        return -1, f"Timed out after {timeout} s." + (f"\n{partial}" if partial else "")
     out = (done.stdout or "").strip()
     err = (done.stderr or "").strip()
     return done.returncode, "\n".join(x for x in (out, err) if x)
