@@ -992,7 +992,7 @@ def follow_leader(win: Variant, v: Variant) -> list[str]:
     if wc is not None and vc is not None:
         c = copy.deepcopy(wc, {id(wc.cfg): vc.cfg})
         c.lr_factor, c.face_bias = vc.lr_factor, vc.face_bias
-        c.last_clarity = getattr(vc, "last_clarity", None)  # (its own latest probe's, for the race table; not the leader's)
+        c.last_clarity = copy.deepcopy(getattr(vc, "last_clarity", None))  # (its own latest probe's, for the race table; not the leader's)
         v.state["controller"] = c
     return notes
 

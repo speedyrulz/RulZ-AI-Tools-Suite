@@ -1177,6 +1177,15 @@ def _thin_patch(trainer) -> int:
     return int(capabilities.BACKGROUND_KEPT.get(getattr(getattr(trainer, "arch", None), "name", None), 1))
 
 
+def _race_clarity(variants) -> dict | None:
+    """A race table's Clarity (clarity.race_table); None when it cannot be made: it never breaks a race."""
+    try:
+        return clarity_mod.race_table(variants)
+    except Exception as e:  # noqa: BLE001
+        log.debug("Clarity: %s", e)
+        return None
+
+
 class Trainer(RaceParallelMixin):
     # maps_async / sweep_async: the probe process (probeworker.ProbeProcess) while it also reads this run's region sweeps and
     # training maps; the same object as probe_worker when probes use it too (class default: stand-ins built without
@@ -5345,13 +5354,13 @@ class Trainer(RaceParallelMixin):
         out["prompt_drift"] = {v.name: getattr(v.state.get("controller"), "last_drift", None) for v in rr.variants}
         out["settings"] = {v.name: race_mod.format_overrides(v.overrides) for v in rr.variants}
         out["estimate"] = rr.estimate
-        out["clarity"] = clarity_mod.race_table(rr.variants)  # logged only (clarity.py)
+        out["clarity"] = _race_clarity(rr.variants)  # logged only (clarity.py)
         return out
 
     def _race_report(self) -> None:
         rr = self.race
         race_mod.write_report(self.job_dir / "race.json", rr.schedule, rr.variants,
-                              {"estimate": rr.estimate, "clarity": clarity_mod.race_table(rr.variants)})
+                              {"estimate": rr.estimate, "clarity": _race_clarity(rr.variants)})
         self.status.update(race=self._race_status())
 
     def _race_running(self) -> bool:

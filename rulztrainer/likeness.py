@@ -607,7 +607,12 @@ class LikenessController:
         if self.has_gold:
             rec.gold, rec.gold_ema, rec.gold_norm = gold, self.gold_ema, self.norm("gold", gold)
             rec.gold_norm_ema, rec.gold_select, rec.arc_combined_ema = gold_n, self.gold_select, arc_comb
-        for name, value in clarity.record_fields(seeds).items():  # logged only: nothing here reads it again
+        try:  # logged only: nothing here reads it again, and it never breaks a probe
+            fields = clarity.record_fields(seeds)
+        except Exception as e:  # noqa: BLE001
+            log.debug("Clarity: %s", e)
+            fields = {}
+        for name, value in fields.items():
             setattr(rec, name, value)
         self.last_clarity = {"step": step, **{f: getattr(rec, f) for f in clarity.FIELDS}}  # (a race's table shows it)
         rec.face_over, rec.body_over = self.over("face", face), self.over("body", body_measured)
