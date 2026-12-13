@@ -226,6 +226,85 @@ namespace RulZ.ImageTournament
         }
     }
 
+    // What was found in the saved tournament file at startup.
+    enum SavedStateKind
+    {
+        None,       // no file
+        Unreadable, // it couldn't be read (another program had it open): left alone
+        Damaged,    // read, but not a tournament this version understands: moved aside (or left, if that failed)
+        Finished,   // a tournament with no match left (the champion was decided): nothing to resume
+        Resumable,
+    }
+
+    static class SavedState
+    {
+        // Reads the saved tournament at path. A file that can't be understood (damaged, hand-edited, or written
+        // by a newer version with a different header) is never deleted: it is renamed to
+        // "<name>.unreadable-<yyyyMMdd-HHmmss>" in the same folder, and keptAs says where it is now (the
+        // original path if the rename failed). A file that can't be read at all is left exactly as it is.
+        public static SavedStateKind Read(string path, DateTime now, out Tournament saved, out string keptAs)
+        {
+            saved = null;
+            keptAs = null;
+            try
+            {
+                // Opened directly rather than asking File.Exists first: File.Exists also says false when the
+                // file can't be reached (access denied), and that save must be held, not taken as absent.
+                using (var r = new StreamReader(path)) saved = Tournament.Load(r);
+            }
+            catch (FileNotFoundException) { return SavedStateKind.None; }
+            catch (DirectoryNotFoundException) { return SavedStateKind.None; }
+            catch (IOException) { return SavedStateKind.Unreadable; }
+            catch (UnauthorizedAccessException) { return SavedStateKind.Unreadable; }
+            // The app never saves an empty tournament, so one with no images left (e.g. a file cut short after
+            // its header) is damaged, not finished.
+            if (saved == null || saved.IsEmpty)
+            {
+                saved = null;
+                keptAs = MoveAside(path, now);
+                return SavedStateKind.Damaged;
+            }
+            return saved.HasMatch ? SavedStateKind.Resumable : SavedStateKind.Finished;
+        }
+
+        static string MoveAside(string path, DateTime now)
+        {
+            string target = path + ".unreadable-" + now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            try
+            {
+                string candidate = target;
+                for (int i = 2; File.Exists(candidate) || Directory.Exists(candidate); i++) candidate = target + "-" + i;
+                File.Move(path, candidate);
+                return candidate;
+            }
+            catch (IOException) { return path; }
+            catch (UnauthorizedAccessException) { return path; }
+        }
+    }
+
+    // How much decoded image memory the cache may hold before it stops preloading the next match. The pair on
+    // screen is always loaded; only the preloads wait. An 8192 x 8192 image with its halved copies is ~350 MB.
+    static class DecodeBudget
+    {
+        public static long Limit(bool is64BitProcess)
+        {
+            return is64BitProcess ? 1536L * 1024 * 1024 : 400L * 1024 * 1024;
+        }
+
+        // The memory a decoded image's bitmaps take: 4 bytes a pixel (32-bit PArgb) over every halved copy.
+        public static long Bytes(IEnumerable<Size> mips)
+        {
+            long total = 0;
+            foreach (var m in mips) total += (long)m.Width * m.Height * 4;
+            return total;
+        }
+
+        public static bool MayPreload(long cachedBytes, bool is64BitProcess)
+        {
+            return cachedBytes < Limit(is64BitProcess);
+        }
+    }
+
     static class NativeMethods
     {
         public const int EM_SETCUEBANNER = 0x1501;
@@ -289,15 +368,40 @@ namespace RulZ.ImageTournament
         }
 
         // True when two paths are the same file on disk, even when spelled differently (a mapped drive and
-        // its UNC path, a short 8.3 name, a junction or a hard link). False when either can't be opened or
-        // the file system has no usable file IDs. The size and last-write time must match too, as a second
-        // check against file systems whose IDs aren't unique: a wrong "same" would leave a loser in place.
+        // its UNC path, a short 8.3 name, a junction or a hard link). The size and last-write time must match
+        // too, as a second check against file systems whose IDs aren't unique: a wrong "same" would leave a
+        // loser in place. When either file's ID can't be read (some NAS and WebDAV shares have none), the
+        // cautious LooksLikeSameFile decides instead: calling two spellings of one file different would move
+        // or delete the winner's file along with the loser.
         public static bool IsSameFile(string a, string b)
         {
             if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
             FileIdentity x, y;
-            return Identify(a, out x) && Identify(b, out y) && x.Volume == y.Volume && x.IdLow == y.IdLow && x.IdHigh == y.IdHigh
-                && x.Size == y.Size && x.Written == y.Written;
+            bool knowA = Identify(a, out x), knowB = Identify(b, out y);
+            if (knowA && knowB)
+                return x.Volume == y.Volume && x.IdLow == y.IdLow && x.IdHigh == y.IdHigh && x.Size == y.Size && x.Written == y.Written;
+            return LooksLikeSameFile(a, b);
+        }
+
+        // Without file IDs: the same file name, size and last-write time count as the same file. Two real
+        // copies would then be taken for one, which only leaves a loser in place. Never throws: a missing,
+        // locked or unreachable file is "not the same", so the pick goes ahead as it would have.
+        internal static bool LooksLikeSameFile(string a, string b)
+        {
+            try
+            {
+                if (!string.Equals(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase)) return false;
+                var x = new FileInfo(a);
+                var y = new FileInfo(b);
+                // Checked first: a missing file reports a 1601 write time instead of failing.
+                if (!x.Exists || !y.Exists) return false;
+                return x.Length == y.Length && x.LastWriteTimeUtc == y.LastWriteTimeUtc;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            catch (ArgumentException) { return false; }
+            catch (NotSupportedException) { return false; }
+            catch (System.Security.SecurityException) { return false; }
         }
 
         // A string naming a file or folder on disk however its path is spelled, or null if it can't be

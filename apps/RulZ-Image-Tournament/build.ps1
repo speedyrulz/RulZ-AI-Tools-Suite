@@ -10,13 +10,15 @@ $wpf = "$fx\WPF"
 New-Item -ItemType Directory -Force bin | Out-Null
 
 if ($Test) {
-    & $csc /nologo /out:bin\TournamentTests.exe /r:System.Core.dll /r:System.Windows.Forms.dll src\Tournament.cs src\KeyRouting.cs tests\TournamentTests.cs
+    & $csc /nologo /unsafe /out:bin\TournamentTests.exe /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+        "/r:$wpf\PresentationCore.dll" "/r:$wpf\WindowsBase.dll" /r:System.Xaml.dll `
+        src\Tournament.cs src\KeyRouting.cs src\Support.cs src\LoadedImage.cs tests\TournamentTests.cs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & .\bin\TournamentTests.exe
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-& $csc /nologo /target:winexe /platform:anycpu /optimize+ `
+& $csc /nologo /target:winexe /platform:anycpu /optimize+ /unsafe `
     "/out:bin\RulZ Image Tournament.exe" `
     /win32icon:assets\app.ico /win32manifest:app.manifest `
     "/resource:assets\logo.png,RulZ.ImageTournament.logo.png" `
