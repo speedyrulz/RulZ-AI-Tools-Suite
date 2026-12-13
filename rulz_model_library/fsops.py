@@ -703,6 +703,108 @@ def _drop_cache(fd: int) -> None:
             pass
 
 
+_NOBUF_ALIGN = 4096  # sector multiple for FILE_FLAG_NO_BUFFERING (512- and 4096-byte sectors)
+
+
+class _UncachedReader:
+    """Windows: a file opened with FILE_FLAG_NO_BUFFERING, so every read comes from the disk and not from the file
+    cache. Reads go into a page-aligned buffer of whole sectors (the flag's rule) and are copied out. When the drive
+    refuses the flag (the open, or the first read with ERROR_INVALID_PARAMETER: odd sector size, some network
+    drives), it falls back to a normal read before any byte was returned; self.uncached then says False."""
+
+    def __init__(self, path: str):
+        import mmap
+        from ctypes import wintypes
+        self.name = path
+        self.uncached = False
+        self._k32 = k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                 ctypes.c_void_p]
+        k32.ReadFile.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._h = None
+        self._f = None
+        self._mm = None
+        self._cbuf = None
+        self._got = 0
+        # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING
+        h = k32.CreateFileW(path, 0x80000000, 0x1 | 0x2, None, 3, 0x20000000, None)
+        if h is None or h == wintypes.HANDLE(-1).value:
+            self._f = open(path, 'rb', buffering=0)  # the drive refused the flag: a normal read
+            return
+        self._h = h
+        self.uncached = True
+        try:
+            self._mm = mmap.mmap(-1, CHUNK)  # page-aligned, a sector multiple
+            self._cbuf = (ctypes.c_char * CHUNK).from_buffer(self._mm)
+            self._addr = ctypes.addressof(self._cbuf)
+        except BaseException:
+            self._close_handle()  # never leave the copy locked by a handle nobody can close
+            raise
+
+    def _fallback(self) -> None:
+        self._close_handle()
+        self.uncached = False
+        self._f = open(self.name, 'rb', buffering=0)
+
+    def readinto(self, buf) -> int:
+        if self._f is not None:
+            return self._f.readinto(buf)
+        from ctypes import wintypes
+        want = min(len(buf), CHUNK) // _NOBUF_ALIGN * _NOBUF_ALIGN
+        if want <= 0:
+            raise ValueError('the read buffer must hold at least one sector')
+        n = wintypes.DWORD(0)
+        if not self._k32.ReadFile(self._h, self._addr, want, ctypes.byref(n), None):
+            err = ctypes.get_last_error()
+            if err == 87 and self._got == 0:  # ERROR_INVALID_PARAMETER before any byte: the flag's rules fail
+                self._fallback()
+                return self._f.readinto(buf)
+            raise ctypes.WinError(err)
+        got = n.value
+        with memoryview(self._mm) as mv:
+            memoryview(buf)[:got] = mv[:got]
+        self._got += got
+        return got
+
+    def fileno(self):
+        return self._f.fileno() if self._f is not None else -1
+
+    def _close_handle(self) -> None:
+        if self._h is not None:
+            self._k32.CloseHandle(self._h)
+            self._h = None
+        self._cbuf = None  # release the buffer export before the mapping closes
+        if self._mm is not None:
+            self._mm.close()
+            self._mm = None
+
+    def close(self) -> None:
+        self._close_handle()
+        if self._f is not None:
+            self._f.close()
+            self._f = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def _open_verify(path: str):
+    """The re-read of a copy: from the disk, not the cache. Windows: _UncachedReader; elsewhere a normal file whose
+    cached pages are dropped first (posix_fadvise, best effort)."""
+    if sys.platform.startswith('win'):
+        return _UncachedReader(path)
+    f = open(path, 'rb', buffering=0)
+    _drop_cache(f.fileno())
+    return f
+
+
 def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_sha256: str, expect_size,
                 expect_mtime, cancel=None, progress=None, commit: bool = True, notify=None) -> dict:
     """Copy src to dst_dir/final_name through partial, verified:
@@ -756,8 +858,7 @@ def copy_verify(src: str, dst_dir: str, final_name: str, partial: str, expected_
             os.fsync(out.fileno())
             _drop_cache(out.fileno())
         h2 = hashlib.sha256()
-        with open(partial, 'rb', buffering=0) as f:
-            _drop_cache(f.fileno())
+        with _open_verify(partial) as f:
             got = 0
             while True:
                 _check_cancel(cancel)
