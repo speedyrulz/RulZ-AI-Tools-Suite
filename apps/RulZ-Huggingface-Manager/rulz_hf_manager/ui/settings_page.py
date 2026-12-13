@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from nicegui import run, ui
 
 from .. import __version__, config, hub
@@ -15,6 +17,18 @@ TOKEN_SOURCES = {
     'cli': ('terminal', 'grey-6', 'Using the token from your "hf auth login" (no token saved in this app).'),
     'none': ('key_off', 'warning', 'No token yet: you can only browse public repos.'),
 }
+
+
+async def dir_exists_off_loop(path: Path) -> bool:
+    """``path.exists()`` in a worker thread: an offline network drive can take a minute to answer."""
+    try:
+        return await run.io_bound(path.exists)
+    except OSError:
+        return False
+
+
+async def make_dir_off_loop(path: Path) -> None:
+    await run.io_bound(lambda: path.mkdir(parents=True, exist_ok=True))
 
 
 @ui.page('/settings')
@@ -149,8 +163,9 @@ async def settings_page() -> None:
                     .props('outlined stack-label').classes('flex-1 rulz-mono')
 
                 async def browse() -> None:
-                    picked = await pick_local('folder', 'Choose the download folder', s.effective_download_dir()
-                                              if s.effective_download_dir().exists() else None)
+                    current = s.effective_download_dir()
+                    picked = await pick_local('folder', 'Choose the download folder',
+                                              current if await dir_exists_off_loop(current) else None)
                     if picked:
                         dl_input.value = picked[0]
                         save_dl()
@@ -168,9 +183,13 @@ async def settings_page() -> None:
             dl_input.on('blur', save_dl)
             dl_input.on('keydown.enter', save_dl)
 
-            def open_dl() -> None:
+            async def open_dl() -> None:
                 d = s.effective_download_dir()
-                d.mkdir(parents=True, exist_ok=True)
+                try:
+                    await make_dir_off_loop(d)
+                except OSError as e:
+                    notify_error(e)
+                    return
                 if not open_folder(d):
                     ui.notify(f'Folder: {d}')
 

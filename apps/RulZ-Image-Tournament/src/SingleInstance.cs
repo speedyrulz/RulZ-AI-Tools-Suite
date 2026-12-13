@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -15,10 +16,18 @@ namespace RulZ.ImageTournament
     // One running copy per user, Windows session and data folder. A second launch (Send to, a double-click
     // while the app is open, files dropped on the .exe) hands its paths to the running copy over a named pipe
     // and exits, so two copies never read and overwrite the same tournament.txt. Only the same Windows user
-    // can open the pipe. If the running copy doesn't answer, the new one simply runs as before.
+    // can open the pipe. The running copy listens from the moment it starts (before its window exists, so a
+    // launch during the first-run "Choose your look" question is taken too) and answers only once its window
+    // has the paths, or once they are queued for a window that isn't shown yet. If it doesn't answer, the new
+    // copy simply runs as before.
+    // The pipe serves one launch at a time and the running copy may hold a launch for up to LaunchInbox.HoldMs
+    // while its window is busy, so a launch waits longer than that to connect (another launch may be held) and
+    // for the answer; otherwise it would give up and open a second copy while the first was still about to
+    // take its paths.
     sealed class SingleInstance : IDisposable
     {
-        const int ConnectTimeoutMs = 10000;
+        const int ConnectTimeoutMs = 70000;
+        const int AnswerTimeoutMs = 60000;
         const int ASFW_ANY = -1;
 
         readonly Mutex _mutex;
@@ -60,17 +69,31 @@ namespace RulZ.ImageTournament
             var paths = args.Select(Absolute).Where(p => p != null).ToArray();
             try
             {
-                using (var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut))
+                // Asynchronous, so a write or read that never completes can be given up on (and the pipe closed).
+                using (var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
                 {
-                    pipe.Connect(ConnectTimeoutMs);
+                    // In short steps: if the running copy has ended meanwhile (a crash), there is nobody to wait
+                    // for, and this copy takes over at once instead of after the whole timeout.
+                    var waited = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        try { pipe.Connect(1000); break; }
+                        catch (TimeoutException)
+                        {
+                            if (TryBecomeFirst(0) || waited.ElapsedMilliseconds >= ConnectTimeoutMs) return false;
+                        }
+                    }
                     AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
                     byte[] data = Encoding.UTF8.GetBytes(string.Join("\n", paths));
-                    pipe.Write(BitConverter.GetBytes(data.Length), 0, 4);
-                    pipe.Write(data, 0, data.Length);
-                    pipe.Flush();
+                    var message = new byte[4 + data.Length];
+                    BitConverter.GetBytes(data.Length).CopyTo(message, 0);
+                    data.CopyTo(message, 4);
+                    // The pipe has no buffer: the write waits until the running copy reads it, which a frozen copy
+                    // never does. Without a time limit this launch hung, invisibly, for good.
+                    if (!pipe.WriteAsync(message, 0, message.Length).Wait(AnswerTimeoutMs)) return false;
                     var answer = new byte[1];
                     var read = pipe.ReadAsync(answer, 0, 1);
-                    return read.Wait(ConnectTimeoutMs) && read.Result == 1 && answer[0] == Accepted;
+                    return read.Wait(AnswerTimeoutMs) && read.Result == 1 && answer[0] == Accepted;
                 }
             }
             catch (TimeoutException) { return false; }
@@ -83,7 +106,7 @@ namespace RulZ.ImageTournament
         const int MaxMessage = 1 << 24; // 16 MB of paths is far more than any launch passes
 
         // Starts taking paths from later launches on a background thread. received runs on that thread and
-        // returns whether the paths were handed to the window; only then is the launch told they were taken.
+        // returns whether the paths were taken (see LaunchInbox); only then is the launch told so.
         public void Listen(Func<string[], bool> received)
         {
             new Thread(() => Serve(received)) { IsBackground = true, Name = "Later launches" }.Start();
@@ -139,6 +162,19 @@ namespace RulZ.ImageTournament
             catch (System.Security.SecurityException) { return null; }
         }
 
+        // Called when the running copy didn't take this launch's paths. If it ends within waitMs (it was closing,
+        // or crashed: Windows frees its lock when the process ends), this copy takes the lock and runs. If it is
+        // still running (its window busy, or still closing), this copy must not open a second window writing the
+        // same tournament.txt: false. A copy that couldn't open the lock (one running as administrator holds it)
+        // runs as before.
+        public bool TryBecomeFirst(int waitMs)
+        {
+            if (_mutex == null || IsFirst) return true;
+            try { IsFirst = _mutex.WaitOne(waitMs); }
+            catch (AbandonedMutexException) { IsFirst = true; } // the running copy ended without releasing it
+            return IsFirst;
+        }
+
         public void Dispose()
         {
             if (_mutex == null) return;
@@ -148,5 +184,95 @@ namespace RulZ.ImageTournament
 
         [DllImport("user32.dll")]
         static extern bool AllowSetForegroundWindow(int processId);
+    }
+
+    // Hands the paths of later launches to the window. Receive runs on the listening thread, once per launch,
+    // and returns whether the launch may be told its paths were taken.
+    // Before the window is shown (the first-run question is open, or it is still being built) the paths are
+    // queued and taken at once; SetReady passes them all to the window in one go.
+    // After that each launch is posted to the UI thread and held until the window has added the paths or
+    // HoldMs has passed. A small claim decides which side wins when both happen at about the same time: the UI
+    // side claims it before adding, the listening side abandons it when the hold runs out. So either the
+    // window adds the paths and the launch is told so, or the launch hears nothing and runs itself while the
+    // window never adds them. Both at once (two copies with the same images) can't happen.
+    sealed class LaunchInbox
+    {
+        public const int HoldMs = 50000;
+
+        const int Pending = 0, Claimed = 1, Abandoned = 2;
+
+        sealed class Handoff
+        {
+            public int State;
+            public bool Added;
+            public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
+        }
+
+        readonly int _holdMs;
+        readonly object _lock = new object();
+        readonly List<string> _queued = new List<string>();
+        bool _anyQueued; // a launch with no paths still brings the window forward
+        bool _ready;
+        Func<Action, bool> _post;
+        Func<string[], bool> _add;
+
+        public LaunchInbox(int holdMs)
+        {
+            _holdMs = holdMs;
+        }
+
+        // post runs an action on the UI thread later (false if it can't: the window is gone); add hands paths
+        // to the window on that thread and returns false if the window can't take them (it is closing).
+        public void SetReady(Func<Action, bool> post, Func<string[], bool> add)
+        {
+            string[] queued;
+            bool any;
+            lock (_lock)
+            {
+                _post = post;
+                _add = add;
+                _ready = true;
+                queued = _queued.ToArray();
+                any = _anyQueued;
+                _queued.Clear();
+                _anyQueued = false;
+            }
+            // These launches were already told their paths were taken, so nothing waits for the result.
+            if (any) post(() => add(queued));
+        }
+
+        public bool Receive(string[] paths)
+        {
+            Func<Action, bool> post;
+            Func<string[], bool> add;
+            lock (_lock)
+            {
+                if (!_ready)
+                {
+                    _queued.AddRange(paths);
+                    _anyQueued = true;
+                    return true;
+                }
+                post = _post;
+                add = _add;
+            }
+
+            // Done isn't disposed: the UI thread may still be inside Set when this thread wakes up and returns.
+            var handoff = new Handoff();
+            Action run = () =>
+            {
+                // Lost to the listening thread: the launch already runs itself, so the paths must not be added.
+                if (Interlocked.CompareExchange(ref handoff.State, Claimed, Pending) != Pending) return;
+                try { handoff.Added = add(paths); }
+                finally { handoff.Done.Set(); }
+            };
+            if (!post(run)) return false;
+            if (handoff.Done.Wait(_holdMs)) return handoff.Added;
+            // The window didn't get to it in time. Abandon it, unless the window has just started adding the
+            // paths: then wait for that, since it only takes a moment.
+            if (Interlocked.CompareExchange(ref handoff.State, Abandoned, Pending) == Pending) return false;
+            handoff.Done.Wait();
+            return handoff.Added;
+        }
     }
 }

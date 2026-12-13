@@ -3,8 +3,8 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("RulZ Image Tournament")]
 [assembly: System.Reflection.AssemblyProduct("RulZ Image Tournament")]
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.1.0")]
 // csc doesn't add this on its own (Visual Studio does). Without it .NET runs the app with the defaults of .NET 4.5:
 // paths over 260 characters blocked, and WinForms' accessibility improvements (screen readers, high-contrast
 // colours) left off. build.ps1 -Test checks it's in the built .exe.
@@ -39,20 +39,40 @@ namespace RulZ.ImageTournament
             using (var instance = new SingleInstance(Settings.Folder))
             {
                 // Already running: hand it these paths (it comes to the front) instead of opening a second window.
-                if (!instance.IsFirst && instance.SendToFirst(args)) return;
+                if (!instance.IsFirst)
+                {
+                    if (instance.SendToFirst(args)) return;
+                    // It may be closing (it turns launches away then): once it has saved and ended, this copy runs.
+                    if (!instance.TryBecomeFirst(15000))
+                    {
+                        // Two windows would both write the saved tournament, so this launch stops instead.
+                        MessageBox.Show("RulZ Image Tournament is already open, but its window isn't responding (it may "
+                                + "still be moving a large file). Try again in a moment.\n\nIf it stays stuck, end it in "
+                                + "Task Manager and start it again: your picks up to the last save are kept.",
+                            "RulZ Image Tournament", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                }
+
+                // Listen before the window is built: the first-run question opens from its constructor, and a
+                // launch during it used to wait 10 seconds and then open a second copy. Until the window is shown
+                // the paths are queued (see LaunchInbox).
+                var inbox = new LaunchInbox(LaunchInbox.HoldMs);
+                instance.Listen(inbox.Receive);
 
                 // Paths passed on the command line (or dropped onto the .exe) start a tournament.
                 var form = new MainForm(args);
                 form.Shown += delegate
                 {
-                    // Answered only once the window has taken the paths (Invoke waits for it), so a launch that
-                    // arrives while this copy is closing runs itself instead of being lost.
-                    instance.Listen(paths =>
-                    {
-                        if (form.IsDisposed || form.Disposing) return false;
-                        try { return (bool)form.Invoke(new Func<bool>(() => form.AddFromAnotherLaunch(paths))); }
-                        catch (InvalidOperationException) { return false; } // closing or closed (ObjectDisposedException too)
-                    });
+                    // Posted, not Invoked: the listening thread never blocks on a busy window. A launch that
+                    // arrives while this copy is closing isn't answered and runs itself instead of being lost.
+                    inbox.SetReady(
+                        run =>
+                        {
+                            try { form.BeginInvoke(run); return true; }
+                            catch (InvalidOperationException) { return false; } // window gone (ObjectDisposedException too)
+                        },
+                        paths => form.AddFromAnotherLaunch(paths));
                 };
                 Application.Run(form);
             }

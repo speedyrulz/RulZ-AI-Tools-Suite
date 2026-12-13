@@ -247,6 +247,12 @@ def test_process_alive_with_access_denied_or_a_changed_create_time_is_not_ours(m
         def status(self):
             raise jobs.psutil.AccessDenied(1)
 
+        def create_time(self):  # (Windows reads this first: status() is slow there and zombies do not exist)
+            raise jobs.psutil.AccessDenied(1)
+
+        def is_running(self):
+            raise jobs.psutil.AccessDenied(1)
+
     monkeypatch.setattr(jobs.psutil, "Process", Denied)
     assert jobs.process_alive(os.getpid(), 123.0) is False and jobs.process_alive(os.getpid()) is False
     monkeypatch.undo()

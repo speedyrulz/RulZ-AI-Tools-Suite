@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import posixpath
@@ -14,14 +15,15 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
-from nicegui import app, events, run, ui
+from nicegui import app, background_tasks, events, run, ui
 from nicegui.elements.markdown import prepare_content
 
 from .. import config, hub, vast
 from ..jobs import Job
 from ..platform_utils import to_local_path
-from .common import (SIZE_FORMAT_JS, browse_url, commit_fields, confirm, fmt_ago, fmt_date, frame, notify_error,
-                     notify_ok, prompt, run_job)
+from .common import (SIZE_FORMAT_JS, KeySelectTable, OnceGuard, await_dialog, browse_url, commit_fields, confirm,
+                     delete_when_hidden, discard_dialog, fmt_ago, fmt_date, frame, notify_error, notify_ok, prompt,
+                     run_job)
 from .pickers import pick_local, pick_remote_folder
 from .repo_actions import delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
@@ -79,7 +81,39 @@ def _sweep_downloads(now: float) -> None:
     for entry in _temp_downloads[:]:
         if now - entry[1] >= 6 * 60 * 60:
             hub.cleanup_temp(entry[0])
-            _temp_downloads.remove(entry)
+            try:
+                _temp_downloads.remove(entry)
+            except ValueError:  # another sweep (a second download started meanwhile) removed it first
+                pass
+
+
+async def _sweep_downloads_off_loop(now: float) -> None:
+    """``_sweep_downloads`` in a worker thread: deleting a GB-sized zip takes seconds, and not on the event loop."""
+    try:
+        await run.io_bound(_sweep_downloads, now)
+    except Exception:  # noqa: BLE001  (a file in use: the next download sweeps again)
+        log.info('Could not clear old downloads', exc_info=True)
+
+
+class UpdateThrottle:
+    """Push a table update at most every ``every`` seconds while changes arrive in quick succession; ``flush`` pushes
+    the last one. A 10,000-row table is ~3 MB to send and ~0.1 s of JSON on the event loop per update."""
+
+    def __init__(self, push, every: float = 0.5, clock=time.monotonic) -> None:
+        self._push, self._every, self._clock = push, every, clock
+        self._last = None
+        self._dirty = False
+
+    def mark(self) -> None:
+        self._dirty = True
+        if self._last is None or self._clock() - self._last >= self._every:
+            self.flush()
+
+    def flush(self) -> None:
+        if self._dirty:
+            self._dirty = False
+            self._last = self._clock()
+            self._push()
 
 
 def _cleanup_temp_downloads() -> None:
@@ -389,14 +423,18 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                         vast_btn.tooltip('Straight from Hugging Face to your vast.ai instance: the ticked files '
                                          'and folders, or everything here')
                         rename_btn = ui.button('Rename', icon='drive_file_rename_outline',
-                                               on_click=lambda: rename_selected()).props('flat no-caps')
-                        move_btn = ui.button('Move', icon='drive_file_move', on_click=lambda: move_selected(False)) \
+                                               on_click=lambda: once.run('rename', rename_selected)) \
                             .props('flat no-caps')
-                        copy_btn = ui.button('Copy', icon='file_copy', on_click=lambda: move_selected(True)) \
+                        move_btn = ui.button('Move', icon='drive_file_move',
+                                             on_click=lambda: once.run('move', lambda: move_selected(False))) \
+                            .props('flat no-caps')
+                        copy_btn = ui.button('Copy', icon='file_copy',
+                                             on_click=lambda: once.run('copy', lambda: move_selected(True))) \
                             .props('flat no-caps')
                         copy_to_btn = ui.button('Copy to...', icon='move_up', on_click=lambda: copy_to_dialog()) \
                             .props('flat no-caps').tooltip('Copy into another repo or bucket (server-side)')
-                        delete_btn = ui.button('Delete', icon='delete_outline', on_click=lambda: delete_selected()) \
+                        delete_btn = ui.button('Delete', icon='delete_outline',
+                                               on_click=lambda: once.run('delete', delete_selected)) \
                             .props('flat no-caps color=negative')
                         ui.space()
                         search = ui.input(placeholder='Filter...').props('dense outlined clearable').classes('w-48')
@@ -425,8 +463,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                      'sortable': True},
                     {'name': 'actions', 'label': '', 'field': 'path', 'align': 'right'},
                 ]
-                table = ui.table(columns=columns, rows=[], row_key='path', selection='multiple',
-                                 pagination={'rowsPerPage': settings.page_size, 'sortBy': 'name'}) \
+                table = KeySelectTable(columns=columns, rows=[], row_key='path', selection='multiple',
+                                       pagination={'rowsPerPage': settings.page_size, 'sortBy': 'name'}) \
                     .props('flat bordered binary-state-sort :rows-per-page-options="[50,100,250,0]" '
                            'no-data-label="This folder is empty." loading-label="Loading..." '
                            'no-results-label="No file matches the filter."') \
@@ -597,23 +635,31 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         batches = [paths[i:i + hub.RepoFS.DATES_BATCH] for i in range(0, len(paths), hub.RepoFS.DATES_BATCH)]
         got: dict = {}
         gate = state.setdefault('dates_gate', asyncio.Semaphore(4))  # one for the page: every listing shares it
+        # Each update sends the whole table (~3 MB for 10,000 rows): at most one every half second while batches
+        # arrive, and a last one when they are all in (``push.flush()`` below). Changing a row or a column already
+        # queues an update by itself, so the changes are made with that switched off.
+        push = UpdateThrottle(table.update)
+        quiet = getattr(table._props, 'suspend_updates', None) or contextlib.nullcontext
 
         def apply(dates: dict) -> None:
             got.update(dates)
-            for row in table.rows:
-                d = dates.get(row['path'])
-                if d:
-                    row['modified'], row['modified_ago'] = fmt_date(d), fmt_ago(d)
-                    entry = state['entries'].get(row['path'])
-                    if entry:
-                        entry.modified = d
-            show_date_columns(table.rows)
-            table.update()
+            with quiet():
+                for row in table.rows:
+                    d = dates.get(row['path'])
+                    if d:
+                        row['modified'], row['modified_ago'] = fmt_date(d), fmt_ago(d)
+                        entry = state['entries'].get(row['path'])
+                        if entry:
+                            entry.modified = d
+                show_date_columns(table.rows)
+            push.mark()
 
         async def fetch(batch: list[str]) -> dict:
             return await run.io_bound(fs.paths_dates, batch)
 
         outcome = await run_date_batches(batches, gate, lambda: state['listing'] == ticket, fetch, apply)
+        if state['listing'] == ticket:
+            push.flush()  # the batches that arrived inside the last half second
         if state['listing'] != ticket or outcome['skipped']:
             return
         if outcome['failed']:
@@ -628,6 +674,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             rest = {p: d for p, d in rest.items() if p not in got}
             got.update(rest)
             apply(rest)
+            push.flush()
         if not got:
             return
         cache = state.setdefault('dates', {})
@@ -644,9 +691,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         await refresh()
 
     def after_change(job: Job | None = None) -> None:
-        # Called inside this tab's context: timers give each reload its own UI context.
-        ui.timer(0.05, refresh, once=True)
-        ui.timer(0.3, load_summary, once=True)
+        # Called inside this tab's context: timers give each reload its own UI context. They are made in the table's
+        # slot, not in the caller's: that can be a preview dialog, which is deleted (with its timers) when it closes.
+        with table:
+            ui.timer(0.05, refresh, once=True)
+            ui.timer(0.3, load_summary, once=True)
 
     once = OnceGuard()  # a double click must open one preview / start one download
 
@@ -666,20 +715,25 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
         if action == 'preview':
             await preview(entry)
         elif action == 'rename':
-            await rename_entry(entry)
+            await once.run('rename', lambda: rename_entry(entry))
         elif action == 'download':
             if once.acquire(('download', entry.path), hold=1.5):
                 start_download([entry], via_browser=False)
         elif action == 'delete':
-            await delete_entries([entry])
+            await once.run('delete', lambda: delete_entries([entry]))
     table.on('row_action', row_action)
 
     # ======================================================================== summary / branches / history
     async def load_summary() -> None:
+        # Several calls can overlap (the first load, then one after each change): only the newest one is shown.
+        state['summary_ticket'] = ticket = state.get('summary_ticket', 0) + 1
         try:
             s = await run.io_bound(hub.repo_summary, kind, repo_id)
         except Exception as e:  # noqa: BLE001
-            notify_error(e)
+            if state['summary_ticket'] == ticket:
+                notify_error(e)
+            return
+        if state['summary_ticket'] != ticket:
             return
         state['summary'] = s
         badges.clear()
@@ -863,8 +917,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 go_btn = ui.button('Upload', icon='upload', on_click=lambda: dialog.submit(True))
                 if anyway is not None:
                     go_btn.bind_enabled_from(anyway, 'value')
-        ok = await dialog
-        return bool(ok), (msg.value if msg else '') or 'Upload files', bool(pr.value) if pr else False
+        try:
+            ok = await dialog
+            message = (msg.value if msg else '') or 'Upload files'
+            create_pr = bool(pr.value) if pr else False
+        finally:
+            discard_dialog(dialog)
+        return bool(ok), message, create_pr
 
     async def ask_card_upload(card_pairs: list[tuple[Path, str]]) -> bool | None:
         """The picked files are a RulZ AI Trainer model card: offer to upload it as one. True = as a model card,
@@ -887,7 +946,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(None)).props('flat')
                 ui.button('Continue', icon='arrow_forward', on_click=lambda: dialog.submit(bool(as_card.value)))
-        return await dialog  # True / False = as card / normal upload; None = cancelled
+        return await await_dialog(dialog)  # True / False = as card / normal upload; None = cancelled
 
     async def upload_from_computer() -> None:
         paths = await pick_local('any', 'Upload: choose files and folders')
@@ -964,6 +1023,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 finally:
                     tally.saving -= 1
                 staged[filename] = target
+                if dialog.is_deleted:  # Continue was pressed without this file: nothing left to update
+                    return
                 count.set_text(f'{len(staged)} file(s) ready')
                 go.set_enabled(True)
 
@@ -996,22 +1057,22 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
                 go = ui.button('Continue', icon='arrow_forward', on_click=continue_upload)
                 go.disable()
-        ok = await dialog
+        ok = await await_dialog(dialog)
         if not ok or not staged:
-            shutil.rmtree(tmp, ignore_errors=True)
+            await run.io_bound(shutil.rmtree, tmp, True)  # off the loop: the staged files can be gigabytes
             return
         # The browser gives no folder, so only the content says whether a card.json is a model card's helper file.
         helpers = await run.io_bound(hub.staged_card_helpers, list(staged.values()))
         pairs = [(p, hub.join(dest_folder, n)) for n, p in staged.items() if p not in helpers]
         if not pairs:
-            shutil.rmtree(tmp, ignore_errors=True)
+            await run.io_bound(shutil.rmtree, tmp, True)
             ui.notify('Nothing to upload: only model-card helper files were dropped, and those are never uploaded.',
                       type='warning')
             return
         ok, message, create_pr = await confirm_upload(pairs, 'the browser',
                                                       notes=[card_helpers_note(len(helpers))] if helpers else None)
         if not ok:
-            shutil.rmtree(tmp, ignore_errors=True)
+            await run.io_bound(shutil.rmtree, tmp, True)
             return
 
         def work(job: Job) -> None:
@@ -1037,7 +1098,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
                 async def browse_local() -> None:
                     r = await pick_local('folder', 'Choose the local folder', local.value or None)
-                    if r:
+                    if r and not dialog.is_deleted:  # the sync dialog may have been closed while the picker was open
                         local.value = r[0]
                 ui.button(icon='folder_open', on_click=browse_local).props('flat round')
             remote = ui.input('Bucket folder', value=state['folder']).props('outlined dense prefix="/"') \
@@ -1151,8 +1212,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             run_job(f'Sync {repo_id}', work, icon='sync', success='Sync finished', after=after_change)
         preview_btn.on_click(do_preview)
         run_btn.on_click(do_run)
-        await dialog
-        invalidate()
+        try:
+            await dialog
+        finally:  # also when the wait is cancelled (the tab went away): the plan's temp folder goes either way
+            try:
+                invalidate()  # also moves the ticket: a check or preview still running drops its result
+            finally:
+                discard_dialog(dialog)
 
     async def push_folder_dialog() -> None:
         with ui.dialog() as dialog, ui.card().classes('rulz-card w-[680px] max-w-[95vw] gap-3'):
@@ -1166,7 +1232,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
 
                 async def browse_local() -> None:
                     r = await pick_local('folder', 'Choose the folder to push', local.value or None)
-                    if r:
+                    if r and not dialog.is_deleted:  # the push dialog may have been closed while the picker was open
                         local.value = r[0]
                 ui.button(icon='folder_open', on_click=browse_local).props('flat round')
             remote = ui.input('Into repo folder', value=state['folder']).props('outlined dense prefix="/"') \
@@ -1201,11 +1267,16 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
                 ui.button('Push', icon='upload', on_click=push) \
                     .bind_enabled_from(local, 'value', backward=lambda v: bool(to_local_path(v or '').strip()))
-        if not await dialog or 'dir' not in chosen:
+        try:
+            go_on = bool(await dialog) and 'dir' in chosen
+            if go_on:  # read before the dialog is deleted
+                dest, message, create_pr, mirror_v = (remote.value or '').strip('/'), msg.value or 'Upload folder', \
+                    bool(pr.value), bool(mirror.value)
+        finally:
+            discard_dialog(dialog)
+        if not go_on:
             return
         local_dir = chosen['dir']
-        dest, message, create_pr, mirror_v = (remote.value or '').strip('/'), msg.value or 'Upload folder', \
-            bool(pr.value), bool(mirror.value)
         n = ui.notification(f'Counting the files in {local_dir.name or local_dir}...', spinner=True, timeout=None)
         # Counted with the same ignore rules the push uses. Files added or changed after the count are not in it
         # (the job looks for model-card helper files again right before it uploads).
@@ -1232,7 +1303,8 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             return
         label = entries[0].name if len(entries) == 1 else f'{len(entries)} items'
         if via_browser:
-            _sweep_downloads(time.time())
+            # Old zips are GBs: deleting them takes seconds, so not on the event loop.
+            background_tasks.create(_sweep_downloads_off_loop(time.time()), name='clear old downloads')
 
             def work(job: Job):
                 result = fs.download_to_temp(entries, job)
@@ -1325,9 +1397,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
                 ui.button(verb, icon='file_copy' if copy else 'drive_file_move', on_click=lambda: dialog.submit(True))
-        if not await dialog:
+        try:
+            go_on = bool(await dialog)
+            message, create_pr = (msg.value if msg else '') or title, bool(pr.value) if pr else False
+        finally:
+            discard_dialog(dialog)
+        if not go_on:
             return
-        message, create_pr = (msg.value if msg else '') or title, bool(pr.value) if pr else False
         op = fs.copy if copy else fs.move
         run_job(title, lambda job: op(plan, message, create_pr), icon='drive_file_move',
                 success=f'{verb} complete ({len(plan)} file(s))', after=after_change)
@@ -1384,13 +1460,17 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
                 ui.button('Copy', icon='move_up', on_click=lambda: dialog.submit(True))
-        if not await dialog:
+        try:
+            go_on = bool(await dialog)
+            target = str(dest_id.value or '').strip().strip('/')
+            dk, folder_, drev = dest_kind.value, dest_folder.value or '', (dest_rev.value or None)
+        finally:
+            discard_dialog(dialog)
+        if not go_on:
             return
-        target = str(dest_id.value or '').strip().strip('/')
         if not hub._ID_RE.match(target):
             notify_error('Enter a destination like "namespace/name".')
             return
-        dk, folder_, drev = dest_kind.value, dest_folder.value or '', (dest_rev.value or None)
         if dk == kind and target == repo_id:
             notify_error('Use "Copy" (not "Copy to...") to copy inside the same repo.')
             return
@@ -1425,9 +1505,13 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             with ui.row().classes('w-full justify-end gap-2'):
                 ui.button('Cancel', on_click=lambda: dialog.submit(False)).props('flat')
                 ui.button('Delete', icon='delete', color='negative', on_click=lambda: dialog.submit(True))
-        if not await dialog:
+        try:
+            go_on = bool(await dialog)
+            message, create_pr = (msg.value if msg else '') or 'Delete files', bool(pr.value) if pr else False
+        finally:
+            discard_dialog(dialog)
+        if not go_on:
             return
-        message, create_pr = (msg.value if msg else '') or 'Delete files', bool(pr.value) if pr else False
         run_job(f'Delete {len(entries)} item(s) from {repo_id}', lambda job: fs.delete(entries, message, create_pr),
                 icon='delete', success='Deleted', after=after_change)
 
@@ -1455,6 +1539,7 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     ui.button('Close', on_click=d.close).props('flat')
                     ui.button('Download', icon='download', on_click=lambda: (d.close(),
                                                                              start_download([entry], False)))
+            delete_when_hidden(d)
             d.open()
             return
         if (entry.size or 0) > PREVIEW_LIMIT:
@@ -1484,6 +1569,9 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 ui.button(icon='close', on_click=dialog.close).props('flat round')
             ui.separator()
             body = ui.column().classes('w-full flex-1 overflow-auto p-0 gap-0')
+        # Closing only hides a dialog: delete it after it has hidden, or every preview (an image is up to ~6.7 MB of
+        # base64 text) stays in the tab until it closes.
+        delete_when_hidden(dialog)
 
         if image:
             edit_btn.set_visibility(False)
@@ -1529,6 +1617,10 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
             save_btn.set_visibility(True)
 
         async def save() -> None:
+            # A double click on Save must not commit twice (the second one fails with a 412 on the first's commit).
+            await once.run(('save', entry.path), save_now)
+
+        async def save_now() -> None:
             editor = editor_state['editor']
             if editor is None:
                 return
@@ -1556,9 +1648,15 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                     with ui.row().classes('w-full justify-end gap-2'):
                         ui.button('Cancel', on_click=lambda: cd.submit(False)).props('flat')
                         ui.button('Commit', icon='save', on_click=lambda: cd.submit(True))
-                if not await cd:
+                try:
+                    go_on = bool(await cd)
+                    message, create_pr = (m.value if m else '') or message, bool(p.value) if p else False
+                finally:
+                    discard_dialog(cd)
+                if not go_on:
                     return
-                message, create_pr = (m.value if m else '') or message, bool(p.value) if p else False
+            if dialog.is_deleted:  # the preview was closed while the commit message was asked
+                return
             save_btn.props('loading')
             try:
                 # Repos: refuse to overwrite a commit made since this file was opened (buckets have no commits).
@@ -1568,9 +1666,11 @@ async def browse_page(kind: str, namespace: str, name: str, path: str = '', rev:
                 notify_error(e)
                 return
             finally:
-                save_btn.props(remove='loading')
+                if not dialog.is_deleted:  # closed while saving: nothing left to update
+                    save_btn.props(remove='loading')
             notify_ok('Opened a pull request with your changes' if create_pr else 'Saved')
-            dialog.close()
+            if not dialog.is_deleted:
+                dialog.close()
             after_change()
 
         edit_btn.on_click(start_edit)
@@ -1605,30 +1705,6 @@ def encode_text(text: str, encoding: str, newline: str) -> bytes:
     if newline != '\n':
         text = text.replace('\n', newline)
     return text.encode(encoding)
-
-
-class OnceGuard:
-    """Ignore a second start of the same thing (a double click) while the first is still running, or for a moment
-    after it ended: the second click of a double click arrives after the first handler's first await."""
-
-    def __init__(self) -> None:
-        self._until: dict = {}
-
-    def acquire(self, key, hold: float | None = None, now: float | None = None) -> bool:
-        """True when the caller may go on. With ``hold`` the key stays taken that many seconds; without, until
-        ``release``."""
-        now = time.monotonic() if now is None else now
-        until = self._until.get(key, 0.0)
-        if until is None or until > now:
-            return False
-        self._until[key] = None if hold is None else now + hold
-        return True
-
-    def release(self, key, hold: float = 0.6, now: float | None = None) -> None:
-        now = time.monotonic() if now is None else now
-        self._until[key] = now + hold  # a short grace period covers the second click of a double click
-        for k in [k for k, u in self._until.items() if u is not None and u <= now]:
-            del self._until[k]
 
 
 class UploadTally:

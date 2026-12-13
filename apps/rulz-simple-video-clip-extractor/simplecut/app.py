@@ -6,9 +6,14 @@ import os
 from bisect import bisect_left, bisect_right
 import sys
 import threading
+import time
 import traceback
 
 import numpy as np
+try:
+    import cv2
+except ImportError:  # OpenCV is optional (an old source-install .venv): numpy does the colour tables then
+    cv2 = None
 from PySide6.QtCore import Qt, QTimer, QThread, Signal, QSettings, QRect, QEvent, QUrl, QElapsedTimer
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtGui import QImage, QKeySequence, QAction, QActionGroup, QShortcut, QTransform
@@ -64,6 +69,17 @@ def same_file(a: str, b: str) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def partial_name(out: str) -> str:
+    """The temp name an export is written under: 'clip.mp4' -> 'clip.partial.mp4' (the real
+    extension stays, ffmpeg picks the format by it). A name that is only an extension ('.mp4':
+    splitext sees no extension there) becomes '.partial.mp4' in the same folder."""
+    stem, ext = os.path.splitext(out)
+    base = os.path.basename(out)
+    if not ext and base.startswith(".") and "." not in base[1:]:
+        return os.path.join(os.path.dirname(out), f".partial{base}")
+    return f"{stem}.partial{ext}"
+
+
 def remove_partial(path: str | None):
     """Delete what a cancelled export wrote, if anything."""
     if path:
@@ -71,6 +87,51 @@ def remove_partial(path: str | None):
             os.remove(path)
         except OSError:
             pass
+
+
+def replace_file(src: str, dst: str, tries: int = 5, pause: float = 0.15) -> bool:
+    """Move a finished export over the file it replaces. Windows refuses while a player (or a
+    virus scanner) has the old file open, so it tries a few times. False if it still failed."""
+    for i in range(tries):
+        try:
+            os.replace(src, dst)
+            return True
+        except OSError:
+            if i + 1 < tries:
+                time.sleep(pause)
+    return False
+
+
+def clean_stale_files():
+    """Start-up clean-up: the clip lists, scene scans and sound envelopes of videos gone for
+    months. Runs in a background thread: checking whether a video on an unreachable network
+    share still exists takes about 21 s per entry. Each one on its own, so one that fails does
+    not stop the others; they only delete stale files. (The colour-match temp files are cleaned
+    before the window opens instead: they are local, and a LUT taken into use again while a
+    background clean-up looked at its old date could be deleted under an export.)"""
+    for clean in (clean_store, clean_scores, clean_envelopes):
+        try:
+            clean()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def lut_bgra(buf: np.ndarray, tables: np.ndarray) -> np.ndarray:
+    """The colour tables ((3, 256): R, G, B) applied to a BGRA/BGRX image whose rows are `buf`
+    (h, bytes per line; any padding goes through the tables too and is never shown).
+    Returns a new contiguous array of the same shape."""
+    h, stride = buf.shape
+    px = buf.reshape(h, stride // 4, 4)
+    t = np.asarray(tables, dtype=np.uint8)
+    if cv2 is not None and px.size:
+        lut = np.empty((256, 1, 4), np.uint8)
+        lut[:, 0, 0], lut[:, 0, 1], lut[:, 0, 2] = t[2], t[1], t[0]
+        lut[:, 0, 3] = np.arange(256, dtype=np.uint8)
+        return cv2.LUT(px, lut).reshape(h, stride)
+    out = np.empty_like(px)
+    out[..., 0], out[..., 1], out[..., 2] = t[2][px[..., 0]], t[1][px[..., 1]], t[0][px[..., 2]]
+    out[..., 3] = px[..., 3]
+    return out.reshape(h, stride)
 
 
 def fmt_time(t: float) -> str:
@@ -120,7 +181,7 @@ class ProbeThread(QThread):
         if self._cancelled:
             return
         try:
-            kfs, dts = scan_keyframes(self.path, self._started)
+            kfs, dts = scan_keyframes(self.path, self._started, lambda: self._cancelled)
         except Exception as e:  # noqa: BLE001
             if not self._cancelled:
                 self.keyframes_failed.emit(str(e), self.token)
@@ -278,6 +339,7 @@ class ExportDialog(QDialog):
         self._mode_changed()
         self.job: ExportJob | None = None
         self._replace_ok: str | None = None
+        self._tmp: str | None = None   # what ffmpeg writes; moved over the output name once complete
         self.resize(560, self.sizeHint().height())
 
     def _mode(self) -> str:
@@ -341,11 +403,17 @@ class ExportDialog(QDialog):
             QMessageBox.critical(self, "Export", NO_FFMPEG)
             return
         self._out = out
+        # ffmpeg (-y) writes a temp file beside the output, so a file being replaced stays whole
+        # until the new one is complete: Cancel or a failure used to leave it deleted or broken.
+        # It keeps the real extension: ffmpeg picks the format (and +faststart, the rotation
+        # flag) by it.
+        tmp = unique_path(partial_name(out))
         try:
-            self.job = make_export_job(self.info, self.start, self.end, out, st, self)
+            self.job = make_export_job(self.info, self.start, self.end, tmp, st, self)
         except ValueError as e:
             QMessageBox.warning(self, "Export", str(e))
             return
+        self._tmp = tmp
         self.job.progress.connect(lambda f: self.progress.setValue(int(f * 1000)))
         self.job.finished.connect(self._done)
         self.progress.setVisible(True)
@@ -367,13 +435,25 @@ class ExportDialog(QDialog):
 
     def _done(self, ok: bool, log: str):
         self._set_inputs_enabled(True)
+        tmp, self._tmp = self._tmp, None
         if self.job is not None and self.job.cancelled:
-            remove_partial(self._out)  # cancelled: no error box, no half-written clip left behind
+            remove_partial(tmp)  # cancelled: no error box, no half-written clip; the old file stays
             return
+        if not ok:
+            remove_partial(tmp)
         if ok:
             self.progress.setValue(1000)
-            self.exported.emit(self._out)
             warning = getattr(self.job, "warning", "")
+            if tmp is not None and not replace_file(tmp, self._out):
+                # (the old clip is open in a player, say): never delete a finished export
+                self.exported.emit(tmp)
+                QMessageBox.warning(self, "Export",
+                                    f"The clip was exported, but it could not replace\n{self._out}\n"
+                                    f"(another program may have that file open).\n\n"
+                                    f"The new clip is saved as:\n{tmp}" + (f"\n\n{warning}" if warning else ""))
+                self.accept()
+                return
+            self.exported.emit(self._out)
             QMessageBox.information(self, "Export", f"Saved:\n{self._out}" + (f"\n\n{warning}" if warning else ""))
             self.accept()
         else:
@@ -416,9 +496,15 @@ class MainWindow(QMainWindow):
         self._probe_threads: list[ProbeThread] = []    # every one still running, kept referenced
         self._probe_token = 0                          # bumped per open/close; stale probe results are dropped
         self._video_token: int | None = None           # the token of the video on screen (its keyframes)
-        clean_temp()  # colour-match LUTs / reference images left by earlier sessions
-        clean_store()  # clip lists of videos that have been gone for months
-        clean_scores()  # the same for stored scene-cut scans
+        try:
+            clean_temp()  # colour-match LUTs / reference images left by earlier sessions (local, quick)
+        except Exception:  # noqa: BLE001 - only stale temp files
+            pass
+        # The clip lists, scene scans and sound envelopes of videos gone for months: in the
+        # background (an entry of a video on an unreachable network share held the window up
+        # for ~21 s).
+        self._cleanup_thread = threading.Thread(target=clean_stale_files, name="clean-up", daemon=True)
+        self._cleanup_thread.start()
         # Scene cuts of the open video: the scan's scores (stored per video) and the cuts picked
         # from them at the chosen sensitivity.
         self.scene_scores: SceneScores | None = None
@@ -428,7 +514,6 @@ class MainWindow(QMainWindow):
         self._scene_serial = 0   # numbers each scan: only _scene_thread's reports are taken
         sens = settings().value("scene_sensitivity", DEFAULT_SENSITIVITY, type=str)
         self.scene_sensitivity = sens if sens in SENSITIVITY else DEFAULT_SENSITIVITY
-        clean_envelopes()  # and stored sound envelopes
         # The sound strip under the timeline: the open video's envelope, read in the background
         # like the scene cuts (but by itself, as soon as a video with sound opens).
         self.wave_shown = settings().value("show_waveform", True, type=bool)
@@ -995,7 +1080,8 @@ class MainWindow(QMainWindow):
     def clear_color(self):
         self._set_color(None, "")
 
-    def _set_color(self, tables, desc: str):
+    def _set_color(self, tables, desc: str, show: bool = True):
+        """show=False: the caller draws the frame itself afterwards (opening a video)."""
         self.color_tables = tables
         self.color_lut_path = write_cube_1d(tables) if tables is not None else None
         self.color_desc = desc
@@ -1003,7 +1089,7 @@ class MainWindow(QMainWindow):
         self.color_label.setToolTip(desc)
         self.b_match_clear.setEnabled(tables is not None)
         self._end_key = None
-        if self.dec is not None and self.dec.current is not None:
+        if show and self.dec is not None and self.dec.current is not None:
             self._show_current()
         self._selection_changed()
 
@@ -1046,7 +1132,8 @@ class MainWindow(QMainWindow):
     def clear_repair(self):
         self._set_repair(None)
 
-    def _set_repair(self, settings: RepairSettings | None):
+    def _set_repair(self, settings: RepairSettings | None, show: bool = True):
+        """show=False: the caller draws the frame itself afterwards (opening a video)."""
         state = None
         if settings is not None and self.info:
             state = RepairState.build(settings, self.info.width, self.info.height, self.info.rotation)
@@ -1057,7 +1144,7 @@ class MainWindow(QMainWindow):
         self.repair_label.setToolTip(describe_repair(state.settings.corrections) if state else "")
         self.b_repair_clear.setEnabled(state is not None)
         self._end_key = None
-        if self.dec is not None and self.dec.current is not None:
+        if show and self.dec is not None and self.dec.current is not None:
             self._show_current()   # the frame size can change (the repair's crop): the crop box refits
         self._crop_changed()
 
@@ -1238,8 +1325,9 @@ class MainWindow(QMainWindow):
         self.info = info
         self.rotation = 0
         self.flip = False
-        self._set_color(None, "")
-        self._set_repair(None)
+        # (the frame is drawn once, at the end: each of these drew the same first frame again)
+        self._set_color(None, "", show=False)
+        self._set_repair(None, show=False)
         self._update_rot_label()
         self.view.crop = None
         if self.b_crop.isChecked():
@@ -1437,23 +1525,25 @@ class MainWindow(QMainWindow):
                                            self.rotation, self.flip, full=not (width and height))
             h, w = out.shape[:2]
             return QImage(out.data, w, h, w * 3, QImage.Format_RGB888).copy()
-        # Without a colour correction the frame is converted straight to 32-bit BGRX, Qt's own
-        # RGB32 layout: an RGB888 image was converted again by every QPixmap.fromImage (6-13 ms
-        # a frame at preview sizes). The tables work on RGB, so a corrected frame stays RGB888.
-        bgrx = self.color_tables is None
-        kw = {"format": "bgra" if bgrx else "rgb24", **rgb_reformat_args(f)}
+        # The frame is converted straight to 32-bit BGRX, Qt's own RGB32 layout: an RGB888 image
+        # was converted again by every QPixmap.fromImage (6-13 ms a frame at preview sizes). A
+        # colour correction goes through the same layout (its tables in B, G, R order): the
+        # rgb24 conversion it used was the slow one (1080p 8.4 -> 5.8 ms, 4K 21 -> 14 ms).
+        kw = {"format": "bgra", **rgb_reformat_args(f)}
         if width and height:
             kw.update(width=width, height=height)
+            if width <= f.width and height <= f.height and (width, height) != (f.width, f.height):
+                # The on-screen preview, scaled down: an area filter is faster than the default
+                # bilinear one (4K to 946x532: 7.9 -> 4.8 ms) and averages every source pixel.
+                kw["interpolation"] = "AREA"
         rgb = f.reformat(**kw)
         plane = rgb.planes[0]
         # Wrap the plane's memory without copying it (no bytes(plane)); the one .copy() below
         # gives the QImage its own pixels before the frame is freed.
         buf = np.frombuffer(plane, dtype=np.uint8).reshape(rgb.height, plane.line_size)
-        if bgrx:
-            img = QImage(buf.data, rgb.width, rgb.height, plane.line_size, QImage.Format_RGB32).copy()
-        else:
-            arr = apply_tables(buf[:, :rgb.width * 3].reshape(rgb.height, rgb.width, 3), self.color_tables)
-            img = QImage(arr.data, rgb.width, rgb.height, rgb.width * 3, QImage.Format_RGB888).copy()
+        if self.color_tables is not None:
+            buf = lut_bgra(buf, self.color_tables)
+        img = QImage(buf.data, rgb.width, rgb.height, plane.line_size, QImage.Format_RGB32).copy()
         rot = self.total_rotation
         if rot:
             img = img.transformed(QTransform().rotate(rot))
@@ -1861,12 +1951,23 @@ class MainWindow(QMainWindow):
         # Scale in the decoder (swscale) so we never push huge RGB buffers to Qt. The target is
         # in device pixels, so the picture stays sharp with display scaling above 100%.
         dpr = view.devicePixelRatioF()
+        turned = self.total_rotation in (90, 270)
+        fw, fh = self._rotated_frame_size()
+        if self.repair is None:
+            # Exactly the size the view paints it at (it was rounded down to even sizes, and
+            # Qt stretched 946x532 over 948x533, slightly blurred, at every paint). Never larger
+            # than the frame: a view bigger than the video is filled by the paint instead.
+            w, h = view.paint_size(fw, fh)
+            if turned:
+                w, h = h, w
+            if w <= f.width and h <= f.height:
+                view.set_frame(self._frame_image(f, w, h), fw, fh)
+                return
         vw, vh = max(view.width(), 64) * dpr, max(view.height(), 64) * dpr
-        if self.total_rotation in (90, 270):
+        if turned:
             vw, vh = vh, vw
         scale = min(vw / f.width, vh / f.height, 1.0)
         w, h = max(int(f.width * scale) & ~1, 2), max(int(f.height * scale) & ~1, 2)
-        fw, fh = self._rotated_frame_size()
         view.set_frame(self._frame_image(f, w, h), fw, fh)
 
     def _update_keyframe_label(self):
@@ -2253,13 +2354,16 @@ class MainWindow(QMainWindow):
             job.deleteLater()   # (a repair job holds the full-size remap tables)
         # (b_play, not self.info: while another file is being opened the controls are off)
         self.b_quick.setEnabled(self.b_play.isEnabled() and not self._exporting())
-        if self._quick_cancelled:
-            remove_partial(self._quick_out)
-            self.status.showMessage("Export cancelled.", 5000)
-        elif ok:
+        if ok:
+            # (also when Cancel came just after the clip was complete: it is whole, so it is
+            # kept, as the clip list does)
             self.status.showMessage(f"Saved: {self._quick_out}" + (f"  ({warning})" if warning else ""), 10000)
             self._note_export(self._quick_out)
+        elif self._quick_cancelled:
+            remove_partial(self._quick_out)
+            self.status.showMessage("Export cancelled.", 5000)
         else:
+            remove_partial(self._quick_out)   # (its name was free before: unique_path)
             QMessageBox.critical(self, "Quick export failed",
                                  f"ffmpeg failed.\n\nCommand:\n{cmd_text}\n\nLog:\n{log}")
 
@@ -2723,6 +2827,14 @@ class MainWindow(QMainWindow):
             wdg.setVisible(False)
         self.b_quick.setEnabled(self.b_play.isEnabled() and not self._exporting())
         self._selection_changed()   # (the Export button is available again)
+        # (read here: a cancelled run with clips still queued starts again, and clears it, as
+        # soon as this returns)
+        save_error = self.batch.save_error
+        if save_error:
+            QMessageBox.warning(self, "Clip list export",
+                                f"The clip list could not be saved during the export ({save_error}).\n\n"
+                                f"The clips' statuses are kept for this session only: after a restart "
+                                f"the clips that were saved would show as not exported.")
         clips = f"{saved} clip{'s' if saved != 1 else ''}"
         if cancelled:
             self.status.showMessage(f"Clip list export cancelled ({clips} saved before that).", 10000)

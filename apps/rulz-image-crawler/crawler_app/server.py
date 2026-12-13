@@ -285,14 +285,15 @@ def create_app(
         """Only pages served by this app may use it. The Host check stops DNS rebinding (a web page whose
         domain is switched to 127.0.0.1 to read the API and start folder scans); the Origin check stops
         other sites' pages from sending POSTs (starting runs, opening the folder picker)."""
-        if "*" not in hosts:
-            host = request.headers.get("host", "")
-            if _host_name(host) not in hosts:
-                return SafeJSONResponse(status_code=403, content={"error": "unknown host"})
-            origin = request.headers.get("origin")
-            if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
-                if urlsplit(origin).netloc.lower() != host.lower():
-                    return SafeJSONResponse(status_code=403, content={"error": "cross-site request refused"})
+        host = request.headers.get("host", "")
+        if "*" not in hosts and _host_name(host) not in hosts:
+            return SafeJSONResponse(status_code=403, content={"error": "unknown host"})
+        # Also with "*" (any host, e.g. --host 0.0.0.0): the app's own page sends its own address as
+        # Origin, another site's page never may.
+        origin = request.headers.get("origin")
+        if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+            if urlsplit(origin).netloc.lower() != host.lower():
+                return SafeJSONResponse(status_code=403, content={"error": "cross-site request refused"})
         return await call_next(request)
 
     def _manager(request: Request) -> RunManager:
@@ -349,6 +350,17 @@ def create_app(
             raise ModelServerDown("health check failed")
         if not folder:
             await mgr.ensure_browser()
+        # No await from here to create(): two identical Start clicks cannot both pass. A page reloaded
+        # during a slow start would otherwise start a second run on the same GPUs.
+        source = os.path.normcase(folder) if folder else body.url
+        for other in mgr.runs.values():
+            if (
+                other.status not in FINAL_STATUSES
+                and (os.path.normcase(other.opts.folder) if other.opts.folder else other.opts.url) == source
+                and other.opts.tag_id == body.tag.id
+                and other.opts.rubric == body.tag.rubric
+            ):
+                raise HTTPException(409, "This search is already running.")
         run = mgr.create(
             RunOptions(
                 url=body.url or "",

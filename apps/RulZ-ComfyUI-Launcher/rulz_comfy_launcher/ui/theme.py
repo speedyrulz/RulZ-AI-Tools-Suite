@@ -15,7 +15,8 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QEvent, QObject, QStandardPaths, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QDialogButtonBox, QWidget
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QDialogButtonBox, QProxyStyle,
+                               QWidget)
 
 from ..instance import State
 
@@ -327,22 +328,43 @@ def _rgba(text: str) -> tuple[int, int, int, int]:
     return r, g, b, a
 
 
-class _TabFocusOnly(QObject):
-    """Qt cannot tell a keyboard focus from a click, so a clicked button would keep its ring.
-    Buttons take focus from Tab only; the ring then always means the keyboard is there.
-    The accepting button of a dialog (OK, Yes) is its primary button unless it was set otherwise."""
+class _FitOnShow(QObject):
+    """Lives on one dialog (its child) and fits the dialog's buttons each time it is shown."""
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.Polish and isinstance(obj, QAbstractButton):
-            if obj.focusPolicy() in (Qt.FocusPolicy.StrongFocus, Qt.FocusPolicy.ClickFocus):
-                obj.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-            box = obj.parentWidget()
-            if isinstance(box, QDialogButtonBox) and obj.property("primary") is None                     and obj.property("danger") is None                     and box.buttonRole(obj) in (QDialogButtonBox.ButtonRole.AcceptRole,
-                                                QDialogButtonBox.ButtonRole.YesRole):
-                set_role(obj, primary=True)   # the one primary button of a dialog
-        elif event.type() == QEvent.Type.Show and isinstance(obj, QDialog):
+        if event.type() == QEvent.Type.Show and obj is self.parent():
             fit_dialog_buttons(obj)
         return False
+
+
+class _RulzStyle(QProxyStyle):
+    """Fusion, plus two things done once per widget when Qt polishes it. (An application-wide event
+    filter would run Python for every event of every object.)
+    Qt cannot tell a keyboard focus from a click, so a clicked button would keep its ring:
+    buttons take focus from Tab only, so the ring always means the keyboard is there.
+    The accepting button of a dialog (OK, Yes) is its primary button unless it was set otherwise.
+    A dialog gets a small filter for its own Show event, to fit its button widths."""
+
+    def __init__(self):
+        super().__init__("Fusion")
+
+    def polish(self, target):
+        result = super().polish(target)
+        if isinstance(target, QAbstractButton):
+            if target.focusPolicy() in (Qt.FocusPolicy.StrongFocus, Qt.FocusPolicy.ClickFocus):
+                target.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            box = target.parentWidget()
+            if (isinstance(box, QDialogButtonBox) and target.property("primary") is None
+                    and target.property("danger") is None
+                    and box.buttonRole(target) in (QDialogButtonBox.ButtonRole.AcceptRole,
+                                                   QDialogButtonBox.ButtonRole.YesRole)):
+                # The one primary button of a dialog. Only the property: the style sheet reads it
+                # right after this, so no restyle (set_role would polish again from in here).
+                target.setProperty("primary", True)
+        elif isinstance(target, QDialog) and target.property("_rulzFit") is None:
+            target.setProperty("_rulzFit", True)
+            target.installEventFilter(_FitOnShow(target))
+        return result
 
 
 def fit_dialog_buttons(dialog) -> None:
@@ -369,11 +391,10 @@ def apply_theme(app: QApplication, mode_name: str | None = None) -> None:
     """Apply a theme to the whole app. Call it again at runtime to switch live."""
     _use(mode_name if mode_name in MODES else _mode)
     _set_color_scheme(app, _mode == DARK)
-    if app.property("_rulzTabFocus") is None:
-        app._rulz_tab_focus = _TabFocusOnly(app)
-        app.installEventFilter(app._rulz_tab_focus)
-        app.setProperty("_rulzTabFocus", True)
-    app.setStyle("Fusion")
+    if app.property("_rulzStyle") is None:
+        app._rulz_style = _RulzStyle()   # the app owns it from here; this keeps the Python side alive
+        app.setStyle(app._rulz_style)
+        app.setProperty("_rulzStyle", True)
     font = QFont(ui_family())
     font.setPointSizeF(10.5)
     app.setFont(font)

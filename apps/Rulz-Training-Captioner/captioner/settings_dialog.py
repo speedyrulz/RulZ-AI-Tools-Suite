@@ -197,7 +197,8 @@ class SettingsDialog(QDialog):
             base_port=self.port.value(), extra_args=self.extra.text(),
             external_urls=self.urls.toPlainText(), external_model=self.ext_model.text().strip(),
             api_key=self.key.text().strip(),
-            gpus=[i for i, c in self.gpu_checks if c.isChecked()],
+            # nvidia-smi found nothing (it timed out, say): there are no boxes, so keep the saved choice
+            gpus=[i for i, c in self.gpu_checks if c.isChecked()] if self.gpu_checks else list(self.s.get("gpus", [])),
             gpu_mode="split" if self.m_split.isChecked() else "parallel",
             tensor_split=self.tsplit.text().strip(), slots_per_server=self.slots.value(),
             temperature=self.temp.value(), max_tokens=self.maxtok.value(),

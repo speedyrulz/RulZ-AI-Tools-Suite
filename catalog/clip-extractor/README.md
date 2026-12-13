@@ -527,7 +527,9 @@ path; that file is used instead.
   (lower = better; default 18, 18–24 is typical).
 - The export dialog suggests a file name that is not taken yet, asks before
   replacing an existing file, and refuses to write over the source video
-  (also when the path differs only in letter case).
+  (also when the path differs only in letter case). The clip is written as
+  `<name>.partial<ext>` first and only replaces the existing file once it is
+  complete, so Cancel or a failed export leaves the old file as it was.
 - The NVENC options also include a **Frame rate** box, which defaults to
   **24**. "Same as source" keeps the original timing; picking or typing a rate
   (24, 30, 60, 24000/1001, 48, ...) resamples the clip by duplicating or

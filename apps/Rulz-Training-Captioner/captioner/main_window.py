@@ -7,7 +7,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, QComboBox, QDockWidget, QFileDialog, QFormLayout,
                                QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QProgressBar, QPushButton, QSlider, QToolBar, QVBoxLayout,
+                               QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QToolBar, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
 from . import check, config, edits, ignore_ui, theme, vast
@@ -23,6 +23,8 @@ from .vast_engine import VastEngine
 MANAGED_KEYS = ("llama_server", "model", "mmproj", "gpus", "gpu_mode", "tensor_split", "ctx_size", "ngl",
                 "slots_per_server", "extra_args", "base_port", "disable_thinking", "thinking_budget")
 SEARCH_DELAY_MS = 200
+PROGRESS_FROM = 500   # more captions than this written at once get a progress dialog
+PROGRESS_EVERY = 25   # ...which is updated, and events let in, after this many
 FILTERS = [("all", "All"), ("missing", "Missing captions"), ("captioned", "Captioned"),
            ("review", "Needs review"), ("failed", "Failed")]
 
@@ -61,6 +63,7 @@ class MainWindow(QMainWindow):
         self.add_gen = 0   # bumped by Clear List, so a scan that finishes afterwards adds nothing
         self.starting = False
         self.pending_job = None
+        self.writing = False  # _apply_changes is saving captions
         self.failures = 0
         self.warnings = 0
         self.run_managed = False  # the current job runs on the app's own llama-servers
@@ -321,9 +324,10 @@ class MainWindow(QMainWindow):
     def _save_prompts(self):
         if config.save_prompts(self.prompts):
             return True
-        QMessageBox.warning(self, "Prompts not saved", f"{config.PROMPTS_FILE} couldn't be read when the app "
-                            "started (another program may have it open), so it isn't overwritten. Your "
-                            "prompt change lasts until you close the app.")
+        QMessageBox.warning(self, "Prompts not saved", f"{config.PROMPTS_FILE} couldn't be saved: it couldn't "
+                            "be read when the app started, so it isn't overwritten, or another program "
+                            "has it open or the disk is full. Your prompt change lasts until you close "
+                            "the app.")
         return False
 
     # ------------------------------------------------------------------ images
@@ -481,26 +485,77 @@ class MainWindow(QMainWindow):
         rows = self._selected_rows()
         if not rows or QMessageBox.question(self, "Clear captions", f"Empty the caption of {len(rows)} image(s)?") != QMessageBox.Yes:
             return
-        _, failed = self._apply_changes([(r, "") for r in rows], "clear captions")
-        if failed:
-            QMessageBox.warning(self, "Clear captions", f"{len(failed)} caption file(s) couldn't be written "
-                                f"(see View ▸ Log):\n\n" + "\n".join(failed[:5]))
+        _, failed, skipped = self._apply_changes([(r, "") for r in rows], "clear captions")
+        if failed or skipped:
+            msg = (f"{len(failed)} caption file(s) couldn't be written (see View ▸ Log):\n\n"
+                   + "\n".join(failed[:5])) if failed else ""
+            if skipped:
+                msg += (("\n\n" if msg else "") + f"{len(skipped)} caption file(s) were changed by another "
+                        "program since they were loaded and are left as they are (now shown as they are on "
+                        "disk):\n\n" + "\n".join(skipped[:5]))
+            QMessageBox.warning(self, "Clear captions", msg)
 
     # ------------------------------------------------------------------ editing many captions, undo
     def _apply_changes(self, changes, label):
-        """Save [(row, caption)] as one undo step. Returns (captions changed, error messages); the
-        errors are in the log too. One file that can't be written doesn't stop the rest."""
+        """Save [(row, caption)] as one undo step. Returns (captions changed, error messages, skipped
+        files); both lists are in the log too. One file that can't be written doesn't stop the rest.
+        A caption file that another program changed since it was loaded is not written over: the new
+        text is computed from the old one. It is skipped, and shown as it is on disk now.
+
+        Thousands of files take a minute, so the cursor waits, and a dialog shows the progress for
+        many. The dialog's events can reach the window (a folder scan adding images), so the row of each
+        image is looked up when its turn comes, never trusted from the start."""
+        if self.writing:
+            return 0, [], []
         group = self.model.history.group(label)
-        changed, failed = 0, []
-        for row, text in changes:
-            try:
-                changed += bool(self.model.set_caption(row, text, stats=False, group=group))
-            except RuntimeError as e:
-                failed.append(str(e))
-                self._log(str(e))
+        changed, failed, skipped = 0, [], []
+        # with the caption each new text was planned from: one that changes during the loop (a job's
+        # caption arriving while the progress dialog lets events in) is not written over
+        todo = [(self.model.items[r]["path"], text, self.model.items[r]["caption"]) for r, text in changes]
+        progress = None
+        self.writing = True
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if len(todo) > PROGRESS_FROM:
+                progress = QProgressDialog(f"Saving {len(todo):,} captions…", None, 0, len(todo), self)
+                progress.setWindowTitle(label.capitalize())
+                # the whole app: Window modality left the Find and Replace dialog (a sibling) clickable
+                progress.setWindowModality(Qt.ApplicationModal)
+                progress.setMinimumDuration(0)
+                progress.setAutoClose(False)
+                progress.setAutoReset(False)
+            for n, (path, text, planned_from) in enumerate(todo):
+                if progress and n % PROGRESS_EVERY == 0:
+                    progress.setValue(n)
+                row = self.model.index_of.get(path)
+                if row is None:  # taken off the list meanwhile
+                    continue
+                if self.model.items[row]["caption"] != planned_from:
+                    name = os.path.basename(caption_path(path))
+                    skipped.append(name)
+                    self._log(f"{name} got a new caption while the edit was saving, so it was left as it is")
+                    continue
+                try:
+                    disk = self.model.changed_on_disk(row)
+                    if disk is not None:
+                        name = os.path.basename(caption_path(path))
+                        self.model.show_caption(row, disk, os.path.exists(caption_path(path)))
+                        skipped.append(name)
+                        self._log(f"{name} was changed by another program since it was loaded, so it was left as it is")
+                        continue
+                    changed += bool(self.model.set_caption(row, text, stats=False, group=group))
+                except RuntimeError as e:
+                    failed.append(str(e))
+                    self._log(str(e))
+        finally:
+            if progress:
+                progress.close()
+                progress.deleteLater()
+            QApplication.restoreOverrideCursor()
+            self.writing = False
         self.model.stats_changed.emit()
         self._update_undo()  # "Undo find and replace (12)": the count, now that the step is whole
-        return changed, failed
+        return changed, failed, skipped
 
     def _captions(self, scope):
         """[(row, caption)] of the selected images, or of the ones the grid shows. Captions that
@@ -534,6 +589,8 @@ class MainWindow(QMainWindow):
             self._replay(self.model.redo, "Redid", "redo")
 
     def _replay(self, step, did, verb):
+        if self.writing:  # a bulk edit is saving: its dialog's events must not start another job
+            return
         self._commit_open_editors()  # what is being typed is the newest change
         QApplication.setOverrideCursor(Qt.WaitCursor)  # a job of thousands of captions takes seconds
         try:
@@ -575,9 +632,10 @@ class MainWindow(QMainWindow):
             self.s = dlg.result_settings()
             self._apply_review_options()
             if not config.save_settings(self.s):
-                QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be read when "
-                                    "the app started (another program may have it open), so it isn't "
-                                    "overwritten. The new settings last until you close the app.")
+                QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be saved: it "
+                                    "couldn't be read when the app started, so it isn't overwritten, or "
+                                    "another program has it open or the disk is full. The new settings last "
+                                    "until you close the app.")
 
     def set_light_mode(self, on):
         """Switch the whole app between the dark and light theme right away and remember it."""
@@ -656,8 +714,10 @@ class MainWindow(QMainWindow):
         if self.pending_job:
             job, self.pending_job = self.pending_job, None
             self._run_engine(eps, *job)
-        elif not self.engine.active:
+        elif not self.engine.active and not self.vast.active:  # a vast.ai job's rows are queued too
             self.a_stop.setEnabled(False)  # its job was cleared away while the model loaded
+            self._reset_queued()  # Stop came just as the model finished: its rows still say queued
+            self._update_undo()  # undo was off while Stop was on
 
     def _servers_error(self, msg):
         self.starting = False
@@ -711,8 +771,17 @@ class MainWindow(QMainWindow):
         self.a_stop.setEnabled(True)
         self._update_undo()
 
+    def _refuse_while_stopping(self):
+        """Stop was pressed but the servers still owe answers: say so, instead of a click that does nothing."""
+        n = self.engine.in_flight
+        if self.engine.stopping:
+            self.statusBar().showMessage(
+                (f"Stopping: waiting for {n} request(s) the server is still answering. " if n else "Stopping. ")
+                + "Captioning can start again when that is done.", 8000)
+
     def caption(self, which):
         if self._busy():
+            self._refuse_while_stopping()
             return
         self._commit_open_editors()
         self._apply_search()  # Caption All takes what the grid shows: a search still being typed counts
@@ -859,10 +928,14 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self.vast.abandon()
-        self.current_settings()
-        config.save_settings(self.s)
-        self.engine.cancel()
-        self.servers.stop()
+        try:
+            self.current_settings()
+            config.save_settings(self.s)  # False (not saved) is no reason to keep servers running
+        finally:  # whatever saving did, the job is cancelled and the servers are stopped
+            try:
+                self.engine.cancel()
+            finally:
+                self.servers.stop()
         e.accept()
 
     # ------------------------------------------------------------------ Caption on vast.ai
@@ -879,7 +952,7 @@ class MainWindow(QMainWindow):
         changed = False
         if dlg.saved_key:
             self.s["vast_api_key"], changed = dlg.saved_key, True
-        if dlg.hf_token.text().strip() != self.s.get("hf_token", ""):
+        if accepted and dlg.hf_token.text().strip() != self.s.get("hf_token", ""):  # not after Cancel
             self.s["hf_token"], changed = dlg.hf_token.text().strip(), True
         if changed:
             config.save_settings(self.s)

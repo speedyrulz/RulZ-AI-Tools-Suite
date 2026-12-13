@@ -5,7 +5,7 @@ from __future__ import annotations
 from nicegui import run, ui
 
 from .. import config, hub, vast
-from .common import SIZE_FORMAT_JS, browse_url, fmt_ago, fmt_date, frame, notify_error
+from .common import SIZE_FORMAT_JS, KeySelectTable, browse_url, fmt_ago, fmt_date, frame, notify_error, replace_rows
 from .repo_actions import create_dialog, delete_dialog, duplicate_dialog, rename_dialog, visibility_dialog
 from .vast_page import add_to_basket, send_dialog
 
@@ -54,8 +54,8 @@ async def dashboard_page() -> None:
             {'name': 'stats', 'label': '', 'field': 'stats', 'align': 'left'},
             {'name': 'actions', 'label': '', 'field': 'id', 'align': 'right'},
         ]
-        table = ui.table(columns=columns, rows=[], row_key='key', selection='multiple',
-                         pagination={'rowsPerPage': 50, 'sortBy': 'updated', 'descending': True}) \
+        table = KeySelectTable(columns=columns, rows=[], row_key='key', selection='multiple',
+                               pagination={'rowsPerPage': 50, 'sortBy': 'updated', 'descending': True}) \
             .props('flat bordered binary-state-sort :rows-per-page-options="[25,50,100,0]" '
                    'no-data-label="Nothing here yet." loading-label="Loading..." no-results-label="No match."') \
             .classes('w-full rulz-table')
@@ -140,10 +140,10 @@ async def dashboard_page() -> None:
     table.on_select(lambda _: update_vast_btn())
     update_vast_btn()
 
-    def apply_filter() -> None:
+    def apply_filter(keep_selection: bool = False) -> None:
         kind = kind_toggle.value
         rows = [to_row(r) for r in state['rows'] if kind == 'all' or r.kind == kind]
-        table.update_rows(rows)
+        replace_rows(table, rows, keep_selection=keep_selection)  # a favorite toggled must not untick the repos
         update_vast_btn()
         stats.clear()
         with stats:
@@ -187,17 +187,27 @@ async def dashboard_page() -> None:
         _last_namespace = ns
         state['loading'] = ticket = state.get('loading', 0) + 1
         table.props('loading')
+        failed = False
         try:
             rows = await run.io_bound(hub.list_namespace, ns)
         except Exception as e:  # noqa: BLE001
             if state['loading'] != ticket:
                 return
             notify_error(e)
-            rows = []
+            failed = True
         if state['loading'] != ticket:
             return  # a newer load was started meanwhile (another namespace, a refresh): it shows its own rows
         table.props(remove='loading')
-        state['rows'] = rows
+        if failed:
+            # A failed refresh of the namespace on show keeps its rows. Another namespace's rows are not kept: the
+            # picker would name one namespace and the table list (and act on) another.
+            if state.get('rows_ns') != ns:
+                state['rows'], state['rows_ns'] = [], None
+                apply_filter()
+            elif not state['rows']:
+                apply_filter()  # nothing was loaded yet: draw the empty tiles as before
+            return
+        state['rows'], state['rows_ns'] = rows, ns
         apply_filter()
 
     ns_select.on_value_change(lambda: load())
@@ -209,7 +219,7 @@ async def dashboard_page() -> None:
             added = settings.toggle_favorite(kind, repo_id)
             ui.notify(f'{"Added to" if added else "Removed from"} favorites')
             render_shortcuts()
-            apply_filter()
+            apply_filter(keep_selection=True)
         elif action == 'rename':
             await rename_dialog(kind, repo_id, on_done=lambda _: load())
         elif action == 'visibility':

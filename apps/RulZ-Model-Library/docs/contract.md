@@ -441,7 +441,11 @@ folder, final name, **partial path chosen by the caller** (`<final name>.rulz-pa
    path) and uses that. `copy_verify` never runs without an expected hash.
 2. Re-check the source size/mtime; check free space on the destination >= size + 1 GiB.
 3. Copy into the partial path (open with `O_EXCL` / `'xb'`), hashing the bytes read; flush and `fsync`.
-4. Re-read the partial from disk and hash it again.
+4. Re-read the partial from disk and hash it again. Since 0.4.1 the re-read skips the OS file cache: on Windows the
+   partial is opened with `FILE_FLAG_NO_BUFFERING` (whole-sector reads into a page-aligned buffer), falling back to a
+   normal read only when the drive refuses the flag before the first byte; elsewhere `posix_fadvise(DONTNEED)` drops
+   the cached pages first (best effort). On a network drive this bypasses only this PC's cache: the server may still
+   answer from its own.
 5. Source-read hash, re-read hash and expected hash must all be equal; the source size/mtime must be unchanged after
    the copy. Then set the partial's mtime to the source's (`os.utime`) and `rename_noreplace` it to the final name.
 6. On any mismatch, error or cancel: delete **only the partial path**, keep the source, report. A mismatch is reported

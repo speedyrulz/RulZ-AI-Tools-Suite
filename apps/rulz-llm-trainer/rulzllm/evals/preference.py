@@ -275,6 +275,55 @@ def logprob(model, info, ids: list[int], labels: list[int], device, *, loss: str
     return -float(nll), int(n)
 
 
+# rope types whose frequencies depend on the whole input's length: padding the shorter answer would change its scores
+_LENGTH_DEPENDENT_ROPE = ("dynamic", "longrope")
+
+
+def padding_safe(model) -> bool:
+    """Whether padding the shorter answer of a pair to the longer one's length leaves its scores alone: not when the
+    model's rope scaling depends on the input's length (dynamic NTK, LongRoPE), which a batch of two would change."""
+    seen, todo = set(), [getattr(model, "config", None)]
+    inner = getattr(model, "base_model", None) or getattr(model, "model", None)
+    todo.append(getattr(inner, "config", None))
+    while todo:
+        cfg = todo.pop()
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        for key in ("rope_scaling", "rope_parameters"):
+            rope = getattr(cfg, key, None)
+            if isinstance(rope, dict):
+                kinds = {str(rope.get("rope_type") or rope.get("type") or "")}
+                kinds |= {str(v.get("rope_type") or v.get("type") or "") for v in rope.values() if isinstance(v, dict)}
+                if kinds & set(_LENGTH_DEPENDENT_ROPE):
+                    return False
+        for sub in ("text_config", "language_config", "llm_config"):
+            todo.append(getattr(cfg, sub, None))
+    return True
+
+
+def logprob_pair(model, info, e: Encoded, device, *, loss: str | None = None, chunk: int | None = None
+                 ) -> tuple[tuple[float, int], tuple[float, int]]:
+    """((chosen_logp, n), (rejected_logp, n)) of one pair with the two answers run through the decoder as ONE batch of
+    two rows (the shorter right-padded with token 0 and -100 labels). Causal attention: a real position never sees
+    the padding after it, so no mask is needed (attention_mask=None, the plain causal path logprob() uses too), and
+    each row's own hidden states go through the same loss head, alone, exactly as logprob() does (same chunks, same
+    order). Only the decoder's matmuls see a batch of two instead of two batches of one, so a GPU kernel may round
+    differently in the last digits."""
+    from rulzllm.model import hidden_states, loss_sum
+
+    sides = ((e.chosen_ids, e.chosen_labels), (e.rejected_ids, e.rejected_labels))
+    width = max(len(ids) for ids, _ in sides)
+    x = torch.tensor([ids + [0] * (width - len(ids)) for ids, _ in sides], dtype=torch.long, device=device)
+    h = hidden_states(model, x, None)
+    out = []
+    for i, (ids, labels) in enumerate(sides):
+        y = torch.tensor([labels], dtype=torch.long, device=device)
+        nll, n = loss_sum(model, info, h[i:i + 1, :len(ids)], y, loss=loss, chunk=chunk)
+        out.append((-float(nll), int(n)))
+    return out[0], out[1]
+
+
 def summarize(rows: list[dict]) -> dict:
     """accuracy, margin, per-token accuracy and margin over the scored pair rows."""
     n = len(rows)
@@ -289,21 +338,40 @@ def summarize(rows: list[dict]) -> dict:
 
 def score_pairs(model, info, encoded: list[Encoded], device, *, step: int, lora=None, lora_on: bool = True,
                 should_stop: Callable[[], None] | None = None, on_oom: Callable[[], None] | None = None,
-                loss: str | None = None, chunk: int | None = None) -> dict:
+                loss: str | None = None, chunk: int | None = None, batch: bool = False) -> dict:
     """Score every pair (the base with `lora_on` False) and return the step's result (module docstring). A pair that
     runs out of memory is left out and counted in `errors`; `should_stop` raises to abandon the step. `loss` and
-    `chunk`: the run's memory.loss / memory.ce_chunk (logprob)."""
+    `chunk`: the run's memory.loss / memory.ce_chunk (logprob). `batch`: run a pair's two answers as one batch of
+    two (logprob_pair); a pair that runs out of memory that way is run again one answer at a time (as without
+    `batch`) before it is counted as skipped, and the rest of the step runs one answer at a time too."""
     import contextlib
 
     rows, errors, t0 = [], 0, time.perf_counter()
+    batch = batch and padding_safe(model)
     with eval_mode(model), torch.no_grad(), (contextlib.nullcontext() if lora_on else lora_disabled(lora)):
         for e in encoded:
             if should_stop is not None:
                 should_stop()
             what = None
             try:
-                c_lp, c_n = logprob(model, info, e.chosen_ids, e.chosen_labels, device, loss=loss, chunk=chunk)
-                r_lp, r_n = logprob(model, info, e.rejected_ids, e.rejected_labels, device, loss=loss, chunk=chunk)
+                done = batch_oom = None
+                if batch:
+                    try:
+                        done = logprob_pair(model, info, e, device, loss=loss, chunk=chunk)
+                    except Exception as err:  # noqa: BLE001  (the pair is retried one answer at a time)
+                        if not is_oom(err):
+                            raise
+                        batch_oom = True
+                if batch_oom:  # out of the except block: its traceback no longer holds the batch's GPU tensors
+                    batch = False  # pairs this long do not fit two at a time: the rest of the step goes one by one
+                    if on_oom is not None:
+                        on_oom()
+                if done is not None:
+                    (c_lp, c_n), (r_lp, r_n) = done
+                else:
+                    c_lp, c_n = logprob(model, info, e.chosen_ids, e.chosen_labels, device, loss=loss, chunk=chunk)
+                    r_lp, r_n = logprob(model, info, e.rejected_ids, e.rejected_labels, device, loss=loss,
+                                        chunk=chunk)
             except Exception as err:  # noqa: BLE001  (out of memory is counted and skipped; the rest raised)
                 if not is_oom(err):
                     raise

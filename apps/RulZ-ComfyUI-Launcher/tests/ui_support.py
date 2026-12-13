@@ -51,6 +51,12 @@ class FakePortWatcher(QObject):
     def forget(self, port):
         pass
 
+    def set_interval(self, interval_ms):
+        pass
+
+    def check_now(self):
+        pass
+
     def is_open(self, port):
         return port in type(self).open_ports
 
