@@ -314,9 +314,12 @@ export function NumberInput({
   const [draft, setDraft] = useState<string | null>(null)
   const draftRef = useRef(draft)
   draftRef.current = draft
+  // While the box has focus, a value coming back from an earlier keystroke's save (1 while 15 is typed) must not
+  // replace the text being typed; blur or Enter commits the draft.
+  const focusedRef = useRef(false)
   useEffect(() => {
     const d = draftRef.current
-    if (d === null) return
+    if (d === null || focusedRef.current) return
     const same = d.trim() === '' ? value === null : Number(d) === value
     if (!same) setDraft(null)
   }, [value])
@@ -351,7 +354,13 @@ export function NumberInput({
         const n = Number(raw)
         if (Number.isFinite(n) && inRange(n)) onChange(n)
       }}
-      onBlur={(e) => commit(e.currentTarget)}
+      onFocus={() => {
+        focusedRef.current = true
+      }}
+      onBlur={(e) => {
+        focusedRef.current = false
+        commit(e.currentTarget)
+      }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') commit(e.currentTarget)
       }}

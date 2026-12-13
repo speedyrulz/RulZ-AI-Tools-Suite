@@ -176,8 +176,10 @@ async function main(): Promise<void> {
           // blank the address and reset the client under the task, whose next request would then
           // fail. The last working address stays; the next model poll tries again. The same when
           // idle: only a second failed attempt in a row replaces the screen the owner is typing on.
+          // Failures while a task runs don't count, or the first failed poll after the task would drop it.
+          if (session?.isRunning) return connection
           failedAttempts++
-          if (session?.isRunning || failedAttempts < 2) return connection
+          if (failedAttempts < 2) return connection
         }
         setConnection(info)
         return info
