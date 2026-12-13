@@ -12,11 +12,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -397,10 +400,106 @@ def base_fingerprint(base_path: str | os.PathLike, cache_dir: str | os.PathLike 
     return fingerprint
 
 
+BASE_CACHE_KEEP = 2  # base GGUFs kept in the cache (the most recently used); an 8B model's file is about 16 GB
+STALE_PART_SECONDS = 6 * 3600  # a `.part` file younger than this may belong to a conversion running in another process
+_log = logging.getLogger(__name__)
+_CACHE_NAME = re.compile(r"^.+-[0-9a-f]{16}-[a-z0-9_]+\.gguf$")  # `<folder name>-<hash>-<outtype>.gguf`
+
+
+def _cache_files(cache: Path) -> tuple[list[Path], list[Path]]:
+    """(the cached base GGUFs, the stale `.part` files) directly in `cache`; nothing else in the folder is ours."""
+    gguf, stale = [], []
+    try:
+        entries = list(cache.iterdir())
+    except OSError:
+        return gguf, stale
+    for p in entries:
+        try:
+            if not p.is_file():
+                continue
+            if _CACHE_NAME.match(p.name):
+                gguf.append(p)
+            elif p.name.endswith(".gguf.part") and _CACHE_NAME.match(p.name[:-5]) \
+                    and time.time() - p.stat().st_mtime > STALE_PART_SECONDS:
+                stale.append(p)
+        except OSError:
+            continue
+    return gguf, stale
+
+
+def _delete(files: list[Path]) -> tuple[int, int]:
+    """Delete `files`; one that cannot be deleted (locked, no permission) is logged and skipped. (count, bytes) deleted."""
+    n = freed = 0
+    for p in files:
+        try:
+            size = p.stat().st_size
+            p.unlink()
+        except OSError as e:
+            _log.warning("base GGUF cache: cannot delete %s: %s", p, e)
+            continue
+        n += 1
+        freed += size
+    return n, freed
+
+
+def prune_base_cache(cache_dir: str | os.PathLike | None = None, keep_file: str | os.PathLike | None = None,
+                     keep: int = BASE_CACHE_KEEP) -> None:
+    """Keep the `keep` most recently used base GGUFs (by modification time, which base_gguf refreshes on every use);
+    `keep_file` is never deleted. Only files named like the cache's own, directly in the folder, are touched: not
+    fingerprints.json, not subfolders, not a `.part` file a conversion may still be writing."""
+    cache = Path(cache_dir) if cache_dir else default_cache_dir()
+    files, stale = _cache_files(cache)
+    keep_name = Path(keep_file).name if keep_file else None
+
+    def used(p: Path):
+        try:
+            return (p.stat().st_mtime_ns, p.name == keep_name)
+        except OSError:
+            return (0, False)
+
+    files.sort(key=used, reverse=True)
+    doomed = [p for p in files[max(keep, 0):] if p.name != keep_name]
+    _delete(doomed + stale)
+
+
+def cache_usage(cache_dir: str | os.PathLike | None = None) -> tuple[int, int]:
+    """(number of cached base GGUFs, their total bytes)."""
+    files, _ = _cache_files(Path(cache_dir) if cache_dir else default_cache_dir())
+    total = 0
+    for p in files:
+        try:
+            total += p.stat().st_size
+        except OSError:
+            pass
+    return len(files), total
+
+
+def clear_cache(cache_dir: str | os.PathLike | None = None) -> tuple[int, int]:
+    """Delete every cached base GGUF (and stale `.part` files); fingerprints.json stays. (files deleted, bytes freed)."""
+    files, stale = _cache_files(Path(cache_dir) if cache_dir else default_cache_dir())
+    n, freed = _delete(files)
+    _delete(stale)
+    return n, freed
+
+
+def _used(final: Path, cache: Path) -> Path:
+    """Mark `final` as just used and drop the least recently used files beyond BASE_CACHE_KEEP; never raises."""
+    try:
+        os.utime(final, None)
+    except OSError:
+        pass
+    try:
+        prune_base_cache(cache, final)
+    except Exception as e:  # noqa: BLE001 - cleaning up must never fail an export
+        _log.warning("base GGUF cache: cleanup failed: %s", e)
+    return final
+
+
 def base_gguf(base_path, *, llama_cpp_dir=None, cache_dir=None, appdata=None, outtype: str | None = None,
               timeout: int = 3600) -> Path:
     """The GGUF of the ORIGINAL unquantized base, converted once and reused. f16 for real models, f32 for tiny ones
-    (`outtype` overrides). Cached as `<cache>/<folder name>-<hash>-<outtype>.gguf`."""
+    (`outtype` overrides). Cached as `<cache>/<folder name>-<hash>-<outtype>.gguf`. Only the BASE_CACHE_KEEP most
+    recently used files stay: each call marks the file it returns as used and deletes the older ones."""
     base_path = Path(base_path)
     if not weight_files(base_path):
         raise ExportError(f"{base_path} holds no .safetensors weights: the logits check needs the original, "
@@ -409,14 +508,14 @@ def base_gguf(base_path, *, llama_cpp_dir=None, cache_dir=None, appdata=None, ou
     cache = Path(cache_dir) if cache_dir else default_cache_dir()
     final = cache / f"{base_path.name}-{base_fingerprint(base_path, cache)}-{outtype}.gguf"
     if final.is_file():
-        return final
+        return _used(final, cache)
     lc = find_llama_cpp(llama_cpp_dir, appdata=appdata)
     if lc.convert_hf is None:
         raise ExportError(f"{CONVERT_HF} not found.\n{lc.report()}")
     cache.mkdir(parents=True, exist_ok=True)
     part = final.with_name(final.name + ".part")
     cmd = [sys.executable, str(lc.convert_hf), str(base_path), "--outtype", outtype, "--outfile", str(part)]
-    return _run_converter(cmd, part, final, "base GGUF", timeout)
+    return _used(_run_converter(cmd, part, final, "base GGUF", timeout), cache)
 
 
 def gguf_tensors(path: str | os.PathLike) -> dict[str, tuple[int, ...]]:

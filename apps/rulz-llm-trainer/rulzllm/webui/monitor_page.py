@@ -503,7 +503,7 @@ def error_messages(status: dict | None, last_exit: dict | None, log_text: str = 
     if isinstance(lc, dict) and lc.get("passed") is False:
         out.append("The logits check failed: the GGUF adapter does not match the PEFT adapter. The PEFT folder is "
                    "still valid.")
-    if last_exit and last_exit.get("exit_code") not in (0, None):
+    if last_exit and last_exit.get("exit_code") not in (0, None) and not last_exit.get("forced"):
         lines = (log_text or "").splitlines()
         marks = [i for i, ln in enumerate(lines) if ln.startswith("--- ")]  # a resume starts a new section
         tail = [ln for ln in lines[(marks[-1] + 1 if marks else 0):] if ln.strip()][-4:]
@@ -753,7 +753,8 @@ def build() -> None:
             is_active = job_dir is not None and active is not None and Path(job_dir) == active
             running = bool(running_job and is_active)
             if view["dir"] != job_dir:
-                view.update(dir=job_dir, loss_key=None, ho_key=None, pref_key=None, eval_key=None, files_key=None)
+                view.update(dir=job_dir, loss_key=None, ho_key=None, pref_key=None, eval_key=None, files_key=None,
+                            banner_key=None, note_key=None)
             empty.set_visibility(job_dir is None)
             live.set_visibility(job_dir is not None)
             runs_key = (str(st.output_root()), running_job, round(time.time() / 5))
@@ -913,17 +914,23 @@ def build() -> None:
             console_text = tail_lines(Path(job_dir) / CONSOLE_FILE, LOG_LINES)
             log_text = tail_lines(Path(job_dir) / LOG_FILE, LOG_LINES) or console_text  # train.log is the trainer's own
             last_exit = st.jobs.last_exit() if is_active else None
-            banner.clear()
-            with banner:
-                for msg in error_messages(status, last_exit, console_text or log_text):
-                    with ui.row().classes("rz-banner items-start gap-2 no-wrap w-full").style(
-                            "background: var(--rz-danger-bg); border: 1px solid var(--rz-danger-border)"):
-                        ui.icon("error").classes("rz-err")
-                        ui.label(msg).classes("text-sm rz-err whitespace-pre-line")
-            note_box.clear()
-            with note_box:
-                for msg in notes(status):
-                    ui.label(msg).classes("rz-hint")
+            banner_msgs = tuple(error_messages(status, last_exit, console_text or log_text))
+            if view.get("banner_key") != banner_msgs:  # rebuilt only when a message changed, not every second
+                view["banner_key"] = banner_msgs
+                banner.clear()
+                with banner:
+                    for msg in banner_msgs:
+                        with ui.row().classes("rz-banner items-start gap-2 no-wrap w-full").style(
+                                "background: var(--rz-danger-bg); border: 1px solid var(--rz-danger-border)"):
+                            ui.icon("error").classes("rz-err")
+                            ui.label(msg).classes("text-sm rz-err whitespace-pre-line")
+            note_msgs = tuple(notes(status))
+            if view.get("note_key") != note_msgs:
+                view["note_key"] = note_msgs
+                note_box.clear()
+                with note_box:
+                    for msg in note_msgs:
+                        ui.label(msg).classes("rz-hint")
             # files and log
             files_key = (str(job_dir), tuple(st_.get("checkpoints") or []), tuple(list_checkpoints(job_dir)),
                          repr(st_.get("exports")),
