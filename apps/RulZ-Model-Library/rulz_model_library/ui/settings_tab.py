@@ -7,13 +7,17 @@ from typing import Any
 
 from nicegui import run, ui
 
-from .common import fmt_size, notify_error, notify_ok
+from .common import fmt_date, fmt_size, notify_error, notify_ok
 from .theme import PageLook
 
 
 HOLDING_DAYS_MAX = 3650
 AUTO_RESCAN_MIN = 5  # minutes; 0 = off
 AUTO_RESCAN_MAX = 1440
+VERIFY_DAYS_MAX = 365  # disk health re-check: 0 = never
+VERIFY_BUDGET_MIN = 10  # GB read per run
+VERIFY_BUDGET_MAX = 100000
+VERIFY_BUDGET_DEFAULT = 200
 
 
 class SettingsTab:
@@ -53,6 +57,11 @@ class SettingsTab:
         self._auto_state_row: Any = None  # "Not saved", Save and Undo for that number
         self._auto_shown: int | None = None  # the saved number the field was last brought in line with
         self._rescan_buttons: dict[str, Any] = {}  # folder id -> its Rescan button
+        self._verify_days_input: Any = None  # disk health re-check: "Re-check every N days (0 = never)"
+        self._verify_budget_input: Any = None  # ... and "Read at most N GB in a run"
+        self._verify_state_row: Any = None  # "Not saved", Save and Undo for the two numbers
+        self._verify_now_button: Any = None
+        self._verify_status_label: Any = None
         self._civitai_button: Any = None
         self._civitai_status: Any = None
         self._syncing_theme = False
@@ -232,6 +241,49 @@ class SettingsTab:
                         .props('flat dense no-caps size=sm')
                 self._holding_state_row.set_visibility(False)
 
+            # Disk health re-check
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('health_and_safety').classes('rz-sec-icon')
+                    with ui.column().classes('gap-0'):
+                        ui.label('Disk health re-check').classes('rz-title')
+                        ui.label('Reads files again from the disk (not from the cache) and compares them with their '
+                                 'stored hash, to find files whose contents changed while their size and date did '
+                                 'not. A re-check never changes, moves or deletes a file.') \
+                            .classes('text-xs rulz-muted')
+                days0, gb0 = self._saved_verify()
+                self._verify_days_input = ui.number(
+                    label='Re-check every N days (0 = never)', value=days0,
+                    min=0, max=VERIFY_DAYS_MAX, step=1, precision=0,
+                ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
+                self._verify_budget_input = ui.number(
+                    label='Read at most N GB in one run', value=gb0,
+                    min=VERIFY_BUDGET_MIN, max=VERIFY_BUDGET_MAX, step=10, precision=0,
+                ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
+                ui.label(f'0 days turns the schedule off, otherwise 1 to {VERIFY_DAYS_MAX}. The oldest-checked files '
+                         f'go first, smallest first; the rest wait for the next run. The budget is '
+                         f'{VERIFY_BUDGET_MIN} to {VERIFY_BUDGET_MAX:,} GB.').classes('text-xs rulz-muted')
+                for inp in (self._verify_days_input, self._verify_budget_input):
+                    inp.on_value_change(lambda _=None: self._show_verify_state())
+                    inp.on('keydown.enter', lambda _=None: self._save_verify())
+                with ui.row().classes('items-center gap-2') as self._verify_state_row:
+                    ui.label('Not saved').classes('text-sm font-semibold rz-warn')
+                    ui.label('These numbers are not in use yet. Press Enter or Save.').classes('text-xs rulz-muted')
+                    ui.button('Save', on_click=lambda _=None: self._save_verify(), color=None) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+                    ui.button('Undo', on_click=lambda _=None: self._undo_verify(), color=None) \
+                        .props('flat dense no-caps size=sm')
+                self._verify_state_row.set_visibility(False)
+                with ui.row().classes('items-center gap-2'):
+                    self._verify_now_button = ui.button('Re-check now', icon='health_and_safety',
+                                                        on_click=lambda _=None: self._verify_now(), color=None) \
+                        .props('outline dense no-caps color=primary')
+                    if not callable(getattr(self.library, 'start_verify', None)):
+                        self._verify_now_button.disable()
+                self._verify_status_label = ui.label('').classes('text-xs rulz-muted')
+                self._verify_status_label.set_visibility(False)
+                ui.timer(1.0, self._poll_verify)
+
             # Index
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('items-center gap-2'):
@@ -261,7 +313,8 @@ class SettingsTab:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
                             self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
                             self._civitai_previews_switch, self._remove_previews_button, self._civitai_button,
-                            self._holding_days_input, self._auto_rescan_input, self._theme_toggle):
+                            self._holding_days_input, self._auto_rescan_input, self._theme_toggle,
+                            self._verify_days_input, self._verify_budget_input, self._verify_now_button):
                 if control is not None:
                     control.disable()
         self._show_notes()
@@ -725,6 +778,123 @@ class SettingsTab:
             self._holding_days_input.set_value(self._saved_holding_days())
         self._show_holding_state()
 
+    # ---- Disk health re-check (0.6.0)
+
+    def _saved_verify(self) -> tuple[int, int]:
+        s = self.library.settings()
+        try:
+            days = int(getattr(s, 'verify_days', 0))
+        except (TypeError, ValueError):
+            days = 0
+        try:
+            gb = int(getattr(s, 'verify_budget_gb', VERIFY_BUDGET_DEFAULT))
+        except (TypeError, ValueError):
+            gb = VERIFY_BUDGET_DEFAULT
+        return days, gb
+
+    def _show_verify_state(self) -> None:
+        """Show "Not saved" (with Save and Undo) while a field is not the saved number."""
+        if self._verify_state_row is None or self._verify_days_input is None or self._verify_budget_input is None:
+            return
+        days, gb = self._saved_verify()
+        try:
+            differs = (self._verify_days_input.value is None or float(self._verify_days_input.value) != days
+                       or self._verify_budget_input.value is None or float(self._verify_budget_input.value) != gb)
+        except (TypeError, ValueError):
+            differs = True
+        self._verify_state_row.set_visibility(bool(differs))
+
+    def _undo_verify(self) -> None:
+        days, gb = self._saved_verify()
+        if self._verify_days_input is not None:
+            self._verify_days_input.set_value(days)
+        if self._verify_budget_input is not None:
+            self._verify_budget_input.set_value(gb)
+        self._show_verify_state()
+
+    async def _save_verify(self) -> None:
+        """Save both numbers (days: 0 or 1 to 365, budget: 10 to 100,000 GB, whole numbers); anything else is refused
+        and the fields go back."""
+        d_in, b_in = self._verify_days_input, self._verify_budget_input
+        if d_in is None or b_in is None:
+            return
+        saved_days, saved_gb = self._saved_verify()
+        try:
+            days, gb = int(d_in.value), int(b_in.value)
+            valid = (float(d_in.value) == days and float(b_in.value) == gb and 0 <= days <= VERIFY_DAYS_MAX
+                     and VERIFY_BUDGET_MIN <= gb <= VERIFY_BUDGET_MAX)
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            notify_error(f'Enter 0 (never) or a whole number of days from 1 to {VERIFY_DAYS_MAX}, and a budget of '
+                         f'{VERIFY_BUDGET_MIN} to {VERIFY_BUDGET_MAX:,} GB.')
+            self._undo_verify()
+            return
+        changes: dict[str, Any] = {}
+        if days != saved_days:
+            changes['verify_days'] = days
+        if gb != saved_gb:
+            changes['verify_budget_gb'] = gb
+        if changes:
+            await self._save_fields(changes, revert=self._undo_verify)
+        self._show_verify_state()
+
+    def _verify_status(self) -> dict[str, Any] | None:
+        get = getattr(self.library, 'verify_status', None)
+        try:
+            return (get() or {}) if callable(get) else None
+        except Exception:
+            return None
+
+    def _poll_verify(self) -> None:
+        """The status line under the re-check controls: the run in progress, else the last run and the next due date."""
+        label = self._verify_status_label
+        if label is None:
+            return
+        st = self._verify_status()
+        if st is None:
+            label.set_visibility(False)
+            return
+        warn = False
+        if st.get('running'):
+            text = (f"Re-checking: {int(st.get('done') or 0):,} of {int(st.get('total') or 0):,} files, "
+                    f"{fmt_size(st.get('bytes_done'))} of {fmt_size(st.get('bytes_total'))} read.")
+        else:
+            last = st.get('last')
+            if isinstance(last, dict):
+                text = (f"Last run: {fmt_date(last.get('started'))}, {int(last.get('files') or 0):,} files checked, "
+                        f"{fmt_size(last.get('bytes') or 0)} read, {int(last.get('changed') or 0):,} changed.")
+                if last.get('errors'):
+                    text += f" {int(last['errors']):,} could not be read."
+                warn = bool(last.get('changed'))
+                if warn:
+                    text += ' See the Problems tab.'
+            else:
+                text = 'Never run.'
+            nd = st.get('next_due')
+            text += f' Next due: {fmt_date(nd)}.' if nd else ' Scheduled re-checks are off.'
+        label.set_text(text)
+        label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
+        label.set_visibility(True)
+
+    async def _verify_now(self) -> None:
+        start = getattr(self.library, 'start_verify', None)
+        if not callable(start):
+            return
+        try:
+            n = await run.io_bound(start)
+        except ValueError as exc:
+            notify_error(str(exc))
+            return
+        except Exception as exc:
+            notify_error(f'Could not start the re-check: {exc}')
+            return
+        if n:
+            notify_ok(f'Re-check started: {int(n):,} file{"" if n == 1 else "s"}.')
+        else:
+            notify_ok('No file is due: only files with a current hash can be re-checked. Hash all first.')
+        self._poll_verify()
+
     # ---- Rescan automatically every N minutes
 
     def _saved_auto_rescan(self) -> int:
@@ -802,10 +972,24 @@ class SettingsTab:
                 if untouched and auto.value != saved_auto:
                     auto.set_value(saved_auto)
                 self._auto_shown = saved_auto
+            days, gb = self._saved_verify()
+            for inp, saved, attr in ((self._verify_days_input, days, '_verify_days_shown'),
+                                     (self._verify_budget_input, gb, '_verify_budget_shown')):
+                if inp is None:
+                    continue
+                shown = getattr(self, attr, None)
+                try:
+                    untouched = inp.value is not None and (shown is None or float(inp.value) == float(shown))
+                except (TypeError, ValueError):
+                    untouched = False
+                if untouched and inp.value != saved:
+                    inp.set_value(saved)
+                setattr(self, attr, saved)
         finally:
             self._syncing_values = False
         self._show_holding_state()
         self._show_auto_state()
+        self._show_verify_state()
 
     def _holding_days_invalid(self) -> bool:
         get = getattr(self.library, 'settings_status', None)
@@ -825,7 +1009,8 @@ class SettingsTab:
             if revert is not None:
                 revert()
             return False
-        if 'holding_days' in fields or 'auto_rescan_minutes' in fields:
+        if 'holding_days' in fields or 'auto_rescan_minutes' in fields or 'verify_days' in fields \
+                or 'verify_budget_gb' in fields:
             notify_ok('Saved.')
         self._sync_values()  # the controls show what is saved now
         self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
