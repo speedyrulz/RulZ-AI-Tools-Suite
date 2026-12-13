@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import struct
+import sys
 import time
 import uuid
 import zlib
@@ -664,6 +666,7 @@ def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
             f.write(memoryview(data) if isinstance(data, np.ndarray) else data)
             f.flush()
             os.fsync(f.fileno())
+        _keep_attributes(path, tmp)
         for attempt in range(REPLACE_TRIES):
             try:
                 os.replace(tmp, path)
@@ -680,20 +683,74 @@ def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
         raise
 
 
+_KEPT_ATTRIBUTES = 0x2 | 0x4 | 0x2000  # Windows: hidden, system, not content indexed
+
+
+def _keep_attributes(path: Path, tmp: Path) -> None:
+    """Give the side file the replaced file's hidden/system flags (Windows) or permissions (elsewhere), which
+    replacing a file by another one would otherwise drop. Nothing when there is no old file or it can't be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel = ctypes.WinDLL("kernel32")  # its own copy: the return type set here stays here
+            kernel.GetFileAttributesW.restype = ctypes.c_uint32  # "no such file" is 0xFFFFFFFF, not -1
+            kernel.GetFileAttributesW.argtypes = [ctypes.c_wchar_p]
+            kernel.SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+            old = kernel.GetFileAttributesW(str(path))
+            if old == 0xFFFFFFFF or not old & _KEPT_ATTRIBUTES:  # no old file, or nothing to keep
+                return
+            new = kernel.GetFileAttributesW(str(tmp))
+            if new != 0xFFFFFFFF:
+                kernel.SetFileAttributesW(str(tmp), new | (old & _KEPT_ATTRIBUTES))
+        elif path.exists():
+            shutil.copymode(path, tmp)
+    except (OSError, AttributeError, ValueError):
+        pass
+
+
+def sweep_parts(paths) -> None:
+    """Remove the stale side files write_atomic() may have left for these output paths: any in each output
+    folder, and for an output that is a link, only that linked file's own in the folder it points to (that
+    folder may be shared with other programs, so nothing else there is touched)."""
+    folders, linked = set(), {}
+    for p in map(Path, paths):
+        folders.add(p.parent)
+        try:
+            if os.path.islink(p):
+                target = Path(os.path.realpath(p))
+                linked.setdefault(target.parent, set()).add(_name_key(target.stem[:40]))
+        except OSError:
+            pass
+    for folder in folders:
+        remove_stale_parts(folder)
+    for folder, stems in linked.items():
+        if folder not in folders:
+            remove_stale_parts(folder, stems)
+
+
 # write_atomic()'s side file: "." + up to 40 characters of the name + "." + 32 hex digits + ".part"
 _PART_NAME = re.compile(r"\..{0,40}\.[0-9a-f]{32}\.part", re.S)
 PART_MAX_AGE = 3600  # seconds; a younger one may belong to another copy of the app saving right now
 
 
-def remove_stale_parts(folder: str | Path) -> None:
+def _name_key(name: str) -> str:
+    """A file name as the file system compares it: Windows ignores upper and lower case."""
+    return name.casefold() if sys.platform == "win32" else name
+
+
+def remove_stale_parts(folder: str | Path, stems: set[str] | None = None) -> None:
     """Delete the side files write_atomic() left in `folder` (not its subfolders) when the app was killed
-    mid-save. Only regular files with exactly that kind of name, over an hour old. Errors are ignored."""
+    mid-save. Only regular files with exactly that kind of name, over an hour old, and with `stems`, only those
+    of files with these names (cut to 40 characters as write_atomic() does, and as _name_key() gives them).
+    Errors are ignored."""
     try:
         old = time.time() - PART_MAX_AGE
         with os.scandir(folder) as entries:
             for e in entries:
                 try:
-                    if _PART_NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False) \
+                    if _PART_NAME.fullmatch(e.name) and (stems is None or _name_key(e.name[1:-38]) in stems) \
+                            and e.is_file(follow_symlinks=False) \
                             and e.stat(follow_symlinks=False).st_mtime < old:
                         os.unlink(e.path)
                 except OSError:

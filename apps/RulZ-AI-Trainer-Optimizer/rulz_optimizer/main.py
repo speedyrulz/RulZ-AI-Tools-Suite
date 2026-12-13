@@ -16,10 +16,46 @@ PING_PATH = "/api/rulz-ping"
 DEFAULT_PORT = 8775
 
 
+def _bare_host(host: str) -> str:
+    """The listen address as the server takes it: "[::1]" -> "::1" (uvicorn wants IPv6 without brackets)."""
+    v = (host or "").strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1].strip()
+    return v
+
+
+def _is_ipv6(host: str) -> bool:
+    return ":" in host
+
+
+def _local_url(host: str, port: int, name: str | None = None) -> str:
+    """Base URL to reach the server from this PC. The default and wildcard addresses are reached on loopback (`name`,
+    else 127.0.0.1; "::" on [::1]); any other address on itself, IPv6 in brackets with a zone id as %25."""
+    if host == "::":
+        target = "[::1]"
+    elif _is_ipv6(host):
+        target = "[" + host.replace("%", "%25") + "]"
+    elif host in ("", "0.0.0.0", "127.0.0.1", "localhost"):
+        target = name or "127.0.0.1"
+    else:
+        target = host
+    return f"http://{target}:{port}"
+
+
 def _port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    family = socket.AF_INET6 if _is_ipv6(host) else socket.AF_INET
+    try:
+        s = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:  # no IPv6 on this PC
+        return False
+    with s:
         if sys.platform != "win32":
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6 and hasattr(socket, "IPV6_V6ONLY"):
+            try:  # like the server's own socket (asyncio sets IPv6-only), so an IPv4 listener does not count
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            except OSError:
+                pass
         try:
             s.bind((host, port))
             return True
@@ -34,9 +70,9 @@ def strict_port_message(port: int, environ=None) -> str | None:
     return f"Port {port} is in use by another program." if env.get("RULZ_STRICT_PORT") == "1" else None
 
 
-def _already_running(port: int) -> bool:
+def _already_running(port: int, host: str = "127.0.0.1") -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{PING_PATH}", timeout=1.5) as r:
+        with urllib.request.urlopen(f"{_local_url(host, port)}{PING_PATH}", timeout=1.5) as r:
             return json.loads(r.read().decode()).get("app") == APP_NAME
     except Exception:  # noqa: BLE001
         return False
@@ -55,15 +91,16 @@ def main(argv: list[str] | None = None) -> None:
     for noisy in ("httpx", "httpx2", "httpcore", "httpcore2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    host = args.host or cfg.host or "127.0.0.1"
+    host = _bare_host(args.host or cfg.host or "127.0.0.1")
     port = args.port or cfg.port or DEFAULT_PORT
-    url = f"http://localhost:{port}"
+    url = _local_url(host, port, "localhost")
 
     if not _port_free(host, port):
         # an earlier start may have fallen back to a later port: look for it on the whole fallback range
-        running = next((p for p in range(port, port + 30) if not _port_free(host, p) and _already_running(p)), None)
+        running = next((p for p in range(port, port + 30)
+                        if not _port_free(host, p) and _already_running(p, host)), None)
         if running is not None:
-            url = f"http://localhost:{running}"
+            url = _local_url(host, running, "localhost")
             print(f"{APP_NAME} is already running at {url} - opening it.")
             if not args.no_browser:
                 import webbrowser
@@ -76,7 +113,7 @@ def main(argv: list[str] | None = None) -> None:
         for candidate in range(port + 1, port + 30):
             if _port_free(host, candidate):
                 print(f"Port {port} is busy, using {candidate} instead.")
-                port, url = candidate, f"http://localhost:{candidate}"
+                port, url = candidate, _local_url(host, candidate, "localhost")
                 break
 
     from nicegui import app, ui
