@@ -548,9 +548,11 @@ static class TournamentTests
         using (var later = new SingleInstance(folder))
         {
             Check(firstWasFirst && !later.IsFirst, "the first copy holds the lock");
-            Check(!later.TryBecomeFirst(), "a launch doesn't run while the first copy is still running");
+            Check(!later.TryBecomeFirst(0), "a launch doesn't run while the first copy is still running");
+            // The first copy finishes closing while the launch waits: the launch runs.
+            new System.Threading.Timer(_ => release.Set(), null, 300, System.Threading.Timeout.Infinite);
+            Check(later.TryBecomeFirst(10000) && later.IsFirst, "a launch runs once a closing first copy has ended");
         }
-        release.Set();
         running.Join();
 
         // The first copy ends without releasing the lock (a crash): the launch takes over.
@@ -567,7 +569,7 @@ static class TournamentTests
         using (var later = new SingleInstance(folder))
         {
             Check(!later.IsFirst, "the crashed copy's lock still exists");
-            Check(later.TryBecomeFirst() && later.IsFirst, "a launch runs once the first copy is gone");
+            Check(later.TryBecomeFirst(0) && later.IsFirst, "a launch runs once the first copy is gone");
         }
         GC.KeepAlive(leaked);
     }

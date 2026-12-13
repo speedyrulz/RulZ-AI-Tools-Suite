@@ -42,7 +42,8 @@ namespace RulZ.ImageTournament
                 if (!instance.IsFirst)
                 {
                     if (instance.SendToFirst(args)) return;
-                    if (!instance.TryBecomeFirst())
+                    // It may be closing (it turns launches away then): once it has saved and ended, this copy runs.
+                    if (!instance.TryBecomeFirst(15000))
                     {
                         // Two windows would both write the saved tournament, so this launch stops instead.
                         MessageBox.Show("RulZ Image Tournament is already open, but its window isn't responding (it may "

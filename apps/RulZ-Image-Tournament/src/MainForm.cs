@@ -482,6 +482,23 @@ namespace RulZ.ImageTournament
             if (_startupPaths.Length > 0 && !IsDisposed && !_closing) AddPaths(_startupPaths);
         }
 
+        // The window is closing, or closes as soon as the pick or undo under way is done: nothing new starts (a
+        // pick would move or delete its loser and then not be recorded).
+        bool Stopping { get { return _closing || _closeWhenDone || IsDisposed; } }
+
+        // Windows asked to shut down and closing started (OnFormClosing saved everything), but another program
+        // cancelled the shutdown: the window stays open, so it goes back to normal.
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_ENDSESSION = 0x16;
+            base.WndProc(ref m);
+            if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero && _closing && !IsDisposed)
+            {
+                _closing = false;
+                ShowCurrent(); // a pick or undo finished while closing was recorded without showing the next match
+            }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
@@ -597,7 +614,8 @@ namespace RulZ.ImageTournament
         void WarnSaveFailed(string what, string error)
         {
             // Not before the window is up (it can't own the box yet), nor while it closes; a later failure asks again.
-            if (_saveWarned || _closing || IsDisposed || !Visible) return;
+            // Nor while a close waits for a pick: the box would close with the window unread, and the close warns.
+            if (_saveWarned || Stopping || !Visible) return;
             _saveWarned = true; // before the box: it pumps messages, and the save timer keeps retrying meanwhile
             MessageBox.Show(this,
                 "Couldn't save " + what + " to " + Settings.Folder + ":\n\n" + error
@@ -1184,11 +1202,13 @@ namespace RulZ.ImageTournament
 
         async void Choose(bool keepLeft)
         {
-            if (!_ready || !_t.HasMatch || JustShown || _busy) return;
+            if (!_ready || !_t.HasMatch || JustShown || _busy || Stopping) return;
             // "Delete permanently" left selected from an earlier session is confirmed once before it's used.
             if ((LoserAction)_cmbAction.SelectedIndex == LoserAction.Delete && !_deleteConfirmed)
             {
-                if (!ConfirmDelete("\"Delete permanently\" is still selected from last time.\n\n"))
+                bool confirmed = ConfirmDelete("\"Delete permanently\" is still selected from last time.\n\n");
+                if (Stopping) return; // the window closed while the question was open
+                if (!confirmed)
                 {
                     _cmbAction.SelectedIndex = (int)LoserAction.Move;
                     return;
@@ -1341,7 +1361,7 @@ namespace RulZ.ImageTournament
 
         async void Undo()
         {
-            if (_history.Count == 0 || _busy) return;
+            if (_history.Count == 0 || _busy || Stopping) return;
             var last = _history[_history.Count - 1];
             if (!last.Reversible) return;
             // Like a pick: the move back runs on a worker thread, and nothing else may change the tournament
@@ -1391,7 +1411,7 @@ namespace RulZ.ImageTournament
         void NewTournament(bool confirm)
         {
             // Not in the middle of a pick, nor while a saved tournament is being resumed (it would come back).
-            if (_busy || _resuming) return;
+            if (_busy || _resuming || Stopping) return;
             if (confirm && _t.HasMatch && MessageBox.Show(this,
                     "Abandon the current tournament?\n\nImages that already lost stay where they were moved.",
                     AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)

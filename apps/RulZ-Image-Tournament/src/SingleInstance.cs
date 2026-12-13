@@ -80,7 +80,7 @@ namespace RulZ.ImageTournament
                         try { pipe.Connect(1000); break; }
                         catch (TimeoutException)
                         {
-                            if (TryBecomeFirst() || waited.ElapsedMilliseconds >= ConnectTimeoutMs) return false;
+                            if (TryBecomeFirst(0) || waited.ElapsedMilliseconds >= ConnectTimeoutMs) return false;
                         }
                     }
                     AllowSetForegroundWindow(ASFW_ANY); // let the running copy bring its window forward
@@ -162,15 +162,15 @@ namespace RulZ.ImageTournament
             catch (System.Security.SecurityException) { return null; }
         }
 
-        // Called when the running copy didn't take this launch's paths. If it has exited or crashed meanwhile
-        // (Windows frees its lock when the process ends), this copy takes the lock and runs. If it is still
-        // running, only not answering (its window busy for a minute), this copy must not open a second window
-        // writing the same tournament.txt: false. A copy that couldn't open the lock (one running as
-        // administrator holds it) runs as before.
-        public bool TryBecomeFirst()
+        // Called when the running copy didn't take this launch's paths. If it ends within waitMs (it was closing,
+        // or crashed: Windows frees its lock when the process ends), this copy takes the lock and runs. If it is
+        // still running (its window busy, or still closing), this copy must not open a second window writing the
+        // same tournament.txt: false. A copy that couldn't open the lock (one running as administrator holds it)
+        // runs as before.
+        public bool TryBecomeFirst(int waitMs)
         {
             if (_mutex == null || IsFirst) return true;
-            try { IsFirst = _mutex.WaitOne(0); }
+            try { IsFirst = _mutex.WaitOne(waitMs); }
             catch (AbandonedMutexException) { IsFirst = true; } // the running copy ended without releasing it
             return IsFirst;
         }
