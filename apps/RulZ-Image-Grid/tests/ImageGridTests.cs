@@ -39,6 +39,7 @@ static class ImageGridTests
             Compositing(dir);
             Formats();
             Framework();
+            WindowTests.Run(dir, files, Check); // last: it creates the WPF Application
         }
         finally
         {
