@@ -245,6 +245,9 @@ class DownloadTests(unittest.TestCase):
         dlg = Dlg()
         dlg._download()
         self.assertTrue(self.srv.cfg["stalled"].wait(10))
+        # Cancel once some bytes are on disk: pressed earlier, the download correctly stops before it writes any
+        # (on a slow CI machine it hadn't yet), and there is no part to keep
+        self.assertTrue(_wait_for(lambda: self.part.exists() and self.part.stat().st_size > 0, 10))
         dl = dlg._dl
         t = time.monotonic()
         dlg.reject()
