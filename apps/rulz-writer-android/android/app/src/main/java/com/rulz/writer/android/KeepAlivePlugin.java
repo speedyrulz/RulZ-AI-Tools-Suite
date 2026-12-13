@@ -93,6 +93,9 @@ public class KeepAlivePlugin extends Plugin {
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(ConnectionService.openApp(getContext(), "project", id))
             .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(ConnectionService.lockScreenVersion(getContext(), channel,
+                waiting ? "RulZ Writer needs you" : "A writing job ended"))
             .setPriority(waiting ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(waiting ? NotificationCompat.CATEGORY_REMINDER : NotificationCompat.CATEGORY_STATUS);
         try {

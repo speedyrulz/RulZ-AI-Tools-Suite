@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WritingJob } from '../src/shared/phone'
+import type { Turn } from '../src/stores/interview'
 
 vi.mock('../src/lib/native', () => ({
   loadPref: async (_key: string, fallback: unknown) => fallback,
@@ -78,5 +79,30 @@ describe('the interview wait marker', () => {
     useInterview.getState().clear('F', 'mara')
     expect(useInterview.getState().waiting[KEY]).toBeUndefined()
     expect(useInterview.getState().chats[KEY]).toBeUndefined()
+  })
+})
+
+describe('chat limit', () => {
+  it('keeps at most MAX_CHATS chats, dropping the one used longest ago', async () => {
+    const { withChat, MAX_CHATS } = await import('../src/stores/interview')
+    let chats: Record<string, Turn[]> = {}
+    for (let i = 0; i < MAX_CHATS; i++) chats = withChat(chats, `c${i}`, [{ role: 'user', text: 'q' }])
+    chats = withChat(chats, 'c0', [{ role: 'user', text: 'again' }])
+    chats = withChat(chats, 'new', [{ role: 'user', text: 'q' }])
+    const keys = Object.keys(chats)
+    expect(keys).toHaveLength(MAX_CHATS)
+    expect(keys).not.toContain('c1')
+    expect(keys).toContain('c0')
+    expect(keys[keys.length - 1]).toBe('new')
+  })
+
+  it('does not drop a chat that is still waiting for an answer', async () => {
+    const { withChat, MAX_CHATS } = await import('../src/stores/interview')
+    let chats: Record<string, Turn[]> = {}
+    for (let i = 0; i < MAX_CHATS; i++) chats = withChat(chats, `c${i}`, [{ role: 'user', text: 'q' }])
+    chats = withChat(chats, 'new', [{ role: 'user', text: 'q' }], { c0: 'job-1' })
+    expect(Object.keys(chats)).toContain('c0')
+    expect(Object.keys(chats)).not.toContain('c1')
+    expect(Object.keys(chats)).toHaveLength(MAX_CHATS)
   })
 })

@@ -23,6 +23,27 @@ const omit = <T,>(o: Record<string, T>, key: string): Record<string, T> => {
 }
 export const chatKey = (folder: string, characterId: string): string => `${folder}\n${characterId}`
 
+/** How many chats the phone keeps; the ones used longest ago go first. */
+export const MAX_CHATS = 50
+/**
+ * Sets a chat's turns and makes it the most recently used one. Chats are kept in the order they were last
+ * used (the object's key order, which JSON keeps when saved), so the oldest beyond MAX_CHATS are dropped,
+ * except one that is still waiting for an answer.
+ */
+export function withChat(chats: Record<string, Turn[]>, key: string, turns: Turn[], waiting: Record<string, string> = {}): Record<string, Turn[]> {
+  const next = omit(chats, key)
+  next[key] = turns
+  const keys = Object.keys(next)
+  let extra = keys.length - MAX_CHATS
+  for (const k of keys) {
+    if (extra <= 0) break
+    if (k === key || waiting[k]) continue
+    delete next[k]
+    extra--
+  }
+  return next
+}
+
 interface InterviewStore {
   chats: Record<string, Turn[]>
   /** Chat key → id of the job that is writing its next answer. */
@@ -63,7 +84,7 @@ export const useInterview = create<InterviewStore>((set, get) => {
         const waiting = { ...s.waiting }
         if (waiting[key] === job.id) delete waiting[key]
         const turns = s.chats[key] ?? []
-        return { waiting, chats: turn ? { ...s.chats, [key]: [...turns, turn].slice(-MAX_TURNS) } : s.chats }
+        return { waiting, chats: turn ? withChat(s.chats, key, [...turns, turn].slice(-MAX_TURNS), waiting) : s.chats }
       })
       persist()
       void useJobs.getState().dismiss(job.id)
@@ -75,7 +96,9 @@ export const useInterview = create<InterviewStore>((set, get) => {
     waiting: {},
 
     init: async () => {
-      set({ chats: await loadPref<Record<string, Turn[]>>('interviews', {}) })
+      const saved = await loadPref<Record<string, Turn[]>>('interviews', {})
+      // Phones that used an earlier version may hold more chats than are kept now: keep the newest.
+      set({ chats: Object.fromEntries(Object.entries(saved).slice(-MAX_CHATS)) })
       useJobs.subscribe(adopt)
     },
 
@@ -85,7 +108,7 @@ export const useInterview = create<InterviewStore>((set, get) => {
       const turns: Turn[] = [...(before ?? []).filter((t) => !t.failed), { role: 'user', text: question.trim() }]
       // Marked before the request, so a second tap can't start a second job while the first is being sent. The
       // question goes into the chat now too: the job may finish (and be adopted) before run() returns.
-      set((s) => ({ chats: { ...s.chats, [key]: turns.slice(-MAX_TURNS) }, waiting: { ...s.waiting, [key]: PENDING } }))
+      set((s) => ({ chats: withChat(s.chats, key, turns.slice(-MAX_TURNS), s.waiting), waiting: { ...s.waiting, [key]: PENDING } }))
       const job = await useJobs.getState().run(
         cardRequest(folder, 'interview', null, { sceneId, interview: { characterId, turns: turns.map((t) => ({ role: t.role, text: t.text })) } })
       )
