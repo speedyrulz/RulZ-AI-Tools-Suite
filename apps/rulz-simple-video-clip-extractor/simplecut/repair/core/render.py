@@ -6,6 +6,7 @@ module functions, so the export pipeline computes exactly the crop the window sh
 """
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 
 import cv2
@@ -85,22 +86,30 @@ class Renderer:
         self._orient_key = None
         self._full = None
         self._preview = None
+        self._cached = None                     # (key, full, preview), replaced as one piece
+        self._sources_lock = threading.Lock()   # the window renders from two pool threads
 
     # -- sources -----------------------------------------------------------------------
     def sources(self, o: Orientation):
         key = (o.rot90 % 4, o.flip_h, o.flip_v)
-        if key != self._orient_key:
-            self._full = orient(self.image.pixels, o)
-            h, w = self._full.shape[:2]
-            s = min(1.0, PREVIEW_MAX / max(w, h))
-            prev = self._full
-            if prev.dtype == np.uint16:
-                prev = (prev >> 8).astype(np.uint8)
-            if s < 1.0:
-                prev = cv2.resize(prev, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
-            self._preview = np.ascontiguousarray(prev)
-            self._orient_key = key
-        return self._full, self._preview
+        cached = self._cached
+        if cached is not None and cached[0] == key:     # fast path: no lock
+            return cached[1], cached[2]
+        with self._sources_lock:
+            cached = self._cached
+            if cached is None or cached[0] != key:
+                full = orient(self.image.pixels, o)
+                h, w = full.shape[:2]
+                s = min(1.0, PREVIEW_MAX / max(w, h))
+                prev = full
+                if prev.dtype == np.uint16:
+                    prev = (prev >> 8).astype(np.uint8)
+                if s < 1.0:
+                    prev = cv2.resize(prev, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+                cached = (key, full, np.ascontiguousarray(prev))
+                self._cached = cached       # one tuple: readers never see a half-updated pair
+                self._orient_key, self._full, self._preview = cached
+        return cached[1], cached[2]
 
     def frame(self, o: Orientation) -> Frame:
         full, _ = self.sources(o)
@@ -173,6 +182,7 @@ class Renderer:
         """Swap in a new source picture of the same kind (e.g. the current video frame)."""
         self.image.pixels = pixels
         self._orient_key = None
+        self._cached = None
 
     def mapper(self, c: Corrections, src_size: tuple[int, int], max_side: int | None = None,
                full: bool = False) -> "FrameMapper":
