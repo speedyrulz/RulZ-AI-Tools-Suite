@@ -48,11 +48,12 @@ and pairing code, and the last forms) is kept in the app's private storage and l
   downloaded to the phone's cache, then the Android share sheet opens), **Use these settings** (fills Create or
   Video), and **Use as video start**. A clip is downloaded with a progress bar, then played in the app.
 - **Notifications**: "Batch finished: 6 pictures" or "2 of 6 failed", once per batch, whether it was started on the
-  phone or the computer, and only while the app is not on screen. Batches that finished while the phone slept are
-  announced when it reconnects. **Stay connected in the background** in Settings keeps the connection alive with a small
-  ongoing notification.
+  phone or the computer. A batch that finishes while the app is open on screen and connected is not announced (you
+  see it finish); batches that finished while the phone was asleep, offline or the app was closed are announced when
+  the app connects again, also when it is on screen. **Stay connected in the background** in Settings keeps the
+  connection alive with a small ongoing notification.
 
-The phone keeps its own last Create and Video forms. It never changes the computer's settings.
+The phone keeps its own last Create and Video forms, one pair per computer. It never changes the computer's settings.
 
 ## What it cannot do
 

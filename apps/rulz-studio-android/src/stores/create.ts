@@ -13,9 +13,12 @@ import {
   type LoraEntry
 } from '../lib/create'
 import { buildBatchRequest, createBlocker, createFormFromItem, initialCreateForm, placeRecipe, restoreCreateForm, type CreateForm, type Values } from '../lib/forms'
-import { loadPref, savePref } from '../lib/native'
+import { prefStore } from '../lib/native'
 import { link } from '../lib/remote'
+import { createSaver } from '../lib/formSavers'
+import { loadForm } from '../lib/savedForms'
 import { selectOnlineIds, useCatalog } from './catalog'
+import { currentComputer } from './link'
 
 // The Create tab's form. The phone keeps its own last form (Preferences) and never writes the computer's settings.
 
@@ -62,7 +65,12 @@ export function currentRecipe(recipeId: string): RecipeSummary | undefined {
   return useCatalog.getState().recipes.find((r) => r.id === recipeId)
 }
 
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+/** The form is saved per computer, a moment after the last change; a forgotten computer's form is never saved again. */
+const scheduleSave = (form: CreateForm): void => {
+  const id = currentComputer()?.id
+  if (id) createSaver.schedule(id, form)
+}
+const flushSave = (): void => createSaver.flush()
 let checkTimer: ReturnType<typeof setTimeout> | undefined
 /** Only the newest check may set `checks`: an older one (another model file) can answer last. */
 let checkTicket = 0
@@ -77,8 +85,7 @@ export const useCreate = create<CreateState>()((set, get) => {
     const form = get().form
     if (!form) return
     set({ form: { ...form, ...patch }, ...(opts.check && !opts.keepChecks ? { checks: null } : {}) })
-    clearTimeout(saveTimer)
-    saveTimer = setTimeout(() => void savePref('lastCreate', get().form), 800)
+    scheduleSave({ ...form, ...patch })
     if (opts.check) {
       clearTimeout(checkTimer)
       checkTimer = setTimeout(() => void get().runCheck(), 300)
@@ -109,7 +116,10 @@ export const useCreate = create<CreateState>()((set, get) => {
         void get().runCheck()
         return
       }
-      const saved = await loadPref<unknown>('lastCreate', null)
+      const computerId = currentComputer()?.id
+      const saved = await loadForm(prefStore, 'lastCreate', computerId)
+      // Another computer became current while the form was read: it is not this computer's form.
+      if (currentComputer()?.id !== computerId || get().form) return
       const form = restoreCreateForm(saved, cat.recipes, cat.loras, cat.defaultGpu) ?? initialCreateForm(recipes[0], cat.defaultGpu)
       set({ form, ready: true, checks: null })
       loadFolders(currentRecipe(form.recipeId)!)
@@ -257,14 +267,15 @@ export const useCreate = create<CreateState>()((set, get) => {
       const r = createFormFromItem(item, recipe, cat.loras, cat.servers, selectOnlineIds(cat), form)
       loadFolders(recipe)
       set({ form: r.form, note: r.note, checks: null })
-      clearTimeout(saveTimer)
-      void savePref('lastCreate', r.form)
+      scheduleSave(r.form)
+      flushSave()
       void get().runCheck()
       return true
     },
 
     reset: () => {
-      clearTimeout(saveTimer)
+      // What was changed last still goes to the computer it was changed for.
+      flushSave()
       clearTimeout(checkTimer)
       checkTicket++
       set({ ready: false, form: null, checks: null, submitting: false, note: null, memory: {} })

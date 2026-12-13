@@ -37,6 +37,13 @@ export function sameStatuses(a: ServerStatus[], b: ServerStatus[]): boolean {
   return a.every((x, i) => JSON.stringify({ ...x, checkedAt: 0 }) === JSON.stringify({ ...b[i], checkedAt: 0 }))
 }
 
+/** "Couldn't read the LoRAs and the cards: <the first reason>". */
+export function failureText(failed: { part: string; reason: unknown }[]): string {
+  const parts = failed.map((f) => f.part)
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0]
+  return `Couldn't read ${list}: ${message(failed[0].reason)}`
+}
+
 export const useCatalog = create<CatalogState>()((set, get) => ({
   recipes: [],
   loras: [],
@@ -48,20 +55,39 @@ export const useCatalog = create<CatalogState>()((set, get) => ({
   error: '',
 
   load: async () => {
-    try {
-      const [recipes, loras, servers, statuses, settings] = await Promise.all([
-        link.invoke('recipes.list'),
-        link.invoke('models.loras'),
-        link.invoke('phone.servers'),
-        link.invoke('servers.status'),
-        link.invoke('phone.settings')
-      ])
-      // An empty LoRA answer (no card up yet) never replaces a list that a card coming online filled meanwhile.
-      set((s) => ({ recipes, loras: loras.length ? loras : s.loras, servers, statuses, defaultGpu: settings.defaultGpu, loaded: true, error: '' }))
-      await Promise.all([...asked].map((f) => get().ensureFolder(f)))
-    } catch (e) {
-      set({ error: message(e) })
+    // Each part is asked for on its own: one that fails keeps what was there and is named in `error`; the others show.
+    const [recipes, loras, servers, statuses, settings] = await Promise.allSettled([
+      link.invoke('recipes.list'),
+      link.invoke('models.loras'),
+      link.invoke('phone.servers'),
+      link.invoke('servers.status'),
+      link.invoke('phone.settings')
+    ])
+    const failed: { part: string; reason: unknown }[] = []
+    const take = <T,>(r: PromiseSettledResult<T>, part: string): T | undefined => {
+      if (r.status === 'fulfilled') return r.value
+      failed.push({ part, reason: r.reason })
+      return undefined
     }
+    const got = {
+      recipes: take(recipes, 'the recipes'),
+      loras: take(loras, 'the LoRAs'),
+      servers: take(servers, 'the cards'),
+      statuses: take(statuses, 'the card status'),
+      settings: take(settings, 'the settings')
+    }
+    set((s) => ({
+      recipes: got.recipes ?? s.recipes,
+      // An empty LoRA answer (no card up yet) never replaces a list that a card coming online filled meanwhile.
+      loras: got.loras?.length ? got.loras : s.loras,
+      servers: got.servers ?? s.servers,
+      statuses: got.statuses ?? s.statuses,
+      defaultGpu: got.settings?.defaultGpu ?? s.defaultGpu,
+      // The page can be used once the recipes are known.
+      loaded: got.recipes !== undefined || s.loaded,
+      error: failed.length ? failureText(failed) : ''
+    }))
+    await Promise.all([...asked].map((f) => get().ensureFolder(f)))
   },
 
   ensureFolder: async (folder) => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PhoneJob } from '../src/shared/phone'
-import { alertForBatch, isSeenState, processJobs, summarizeBatches, type SeenState } from '../src/lib/batchAlerts'
+import { alertForBatch, alertId, isSeenState, mergeSnapshots, processJobs, summarizeBatches, type SeenState } from '../src/lib/batchAlerts'
 
 const T0 = 1_000_000
 let n = 0
@@ -113,5 +113,64 @@ describe('isSeenState', () => {
     expect(isSeenState(null)).toBe(false)
     expect(isSeenState({ stamp: 'x', open: [], notified: [] })).toBe(false)
     expect(isSeenState({ stamp: 1, open: [], notified: [] })).toBe(true)
+  })
+})
+
+describe('backlog after a (re)connection', () => {
+  const saved: SeenState = { stamp: T0, open: ['b'], notified: [] }
+  const finishedWhileAway = [job('b', 'done', { finishedAt: T0 + 100 })]
+
+  it('announces batches that finished while the phone was away even when the app is on screen', () => {
+    expect(processJobs(saved, finishedWhileAway, notVideo, true, { backlog: true }).alerts.map((a) => a.batchId)).toEqual(['b'])
+    const started = processJobs(saved, [job('new', 'done', { createdAt: T0 + 10, finishedAt: T0 + 60 })], notVideo, true, { backlog: true })
+    expect(started.alerts.map((a) => a.batchId)).toEqual(['new'])
+  })
+
+  it('stays silent for a batch that finishes live while the app is on screen', () => {
+    expect(processJobs(saved, finishedWhileAway, notVideo, true, { backlog: false }).alerts).toEqual([])
+    expect(processJobs(saved, finishedWhileAway, notVideo, true).alerts).toEqual([])
+  })
+
+  it('announces a batch once: the backlog list marks it as dealt with', () => {
+    const first = processJobs(saved, finishedWhileAway, notVideo, true, { backlog: true })
+    expect(processJobs(first.next, finishedWhileAway, notVideo, true, { backlog: true }).alerts).toEqual([])
+  })
+
+  it('still sets only a baseline for a computer seen the first time', () => {
+    expect(processJobs(null, finishedWhileAway, notVideo, true, { backlog: true }).alerts).toEqual([])
+  })
+})
+
+describe('mergeSnapshots', () => {
+  const snap = (jobs: PhoneJob[], backlog: boolean, computerId = 'pc') => ({ jobs, backlog, computerId })
+  it('keeps the backlog flag of the older list when the newer one replaces it', () => {
+    const newer = [job('n', 'done')]
+    expect(mergeSnapshots(snap([], true), snap(newer, false))).toEqual(snap(newer, true))
+    expect(mergeSnapshots(snap([], false), snap(newer, false)).backlog).toBe(false)
+  })
+  it('does not carry the flag over to another computer', () => {
+    expect(mergeSnapshots(snap([], true, 'a'), snap([], false, 'b')).backlog).toBe(false)
+  })
+})
+
+describe('notification ids', () => {
+  const info = { total: 1, done: 1, failed: 0, cancelled: 0, active: 0, video: false, prompt: 'x', lastStamp: 1 }
+  it('are stable, in a large range, and differ per batch and per computer', () => {
+    expect(alertId('pc', 'batch-1')).toBe(alertId('pc', 'batch-1'))
+    expect(alertForBatch({ ...info, batchId: 'batch-1' }, 'pc')?.id).toBe(alertId('pc', 'batch-1'))
+    const ids = new Set<number>()
+    for (let i = 0; i < 200; i++) ids.add(alertId('pc', `batch-${i}`))
+    // 200 batches at once: no two replace each other (a clash would be a 1-in-a-million chance each; this set is fixed).
+    expect(ids.size).toBe(200)
+    for (const id of ids) {
+      expect(id).toBeGreaterThanOrEqual(1000)
+      expect(id).toBeLessThan(1_001_000)
+    }
+    expect(alertId('pc-a', 'same')).not.toBe(alertId('pc-b', 'same'))
+  })
+  it('keep two batches finished together apart', () => {
+    const r = processJobs({ stamp: T0, open: ['x', 'y'], notified: [] }, [job('x', 'done', { finishedAt: T0 + 1 }), job('y', 'done', { finishedAt: T0 + 2 })], notVideo, false, { computerId: 'pc' })
+    expect(r.alerts).toHaveLength(2)
+    expect(r.alerts[0].id).not.toBe(r.alerts[1].id)
   })
 })

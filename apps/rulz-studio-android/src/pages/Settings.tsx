@@ -40,7 +40,7 @@ function Notifications() {
   useEffect(() => void refreshStatus(), [refreshStatus])
 
   return (
-    <Section title="Notifications" hint="When this app isn't on screen. While it's open, you see everything here anyway.">
+    <Section title="Notifications" hint="While this app is open and connected you watch batches finish here, so those get no notification. A batch that finished while the phone was away, asleep or the app closed is announced when the app connects again.">
       <Field label="When a batch finishes" hint="One notification per batch, also for batches started on the computer" inline>
         <Switch checked={prefs.finished} onCheckedChange={(finished) => void setPrefs({ finished })} label="When a batch finishes" />
       </Field>

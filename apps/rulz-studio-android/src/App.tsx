@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Toaster } from 'sonner'
 import { ItemSheet } from './components/ItemSheet'
 import { LinkBanner } from './components/LinkStatus'
+import { previews, thumbs } from './components/Pictures'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { clearDownloads } from './lib/files'
@@ -51,6 +52,9 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   link.onState((s) => {
     if (s.kind !== 'connected') return
     useApp.setState({ connectedOnce: true })
+    // Pictures the computer was said to lack (or that failed) are asked for again.
+    thumbs.forgetMissing()
+    previews.forgetMissing()
     void (async () => {
       void useJobs.getState().refresh()
       await useCatalog.getState().load()
@@ -166,6 +170,9 @@ export function App() {
     useJobs.getState().clear()
     useGallery.getState().clear()
     usePicker.getState().clear()
+    // Picture ids are only unique per computer.
+    thumbs.clear()
+    previews.clear()
     useUi.setState({ view: 'main', detailId: null })
   }, [currentId])
 

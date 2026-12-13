@@ -23,9 +23,9 @@ import type { InputInfo, Job, LibraryItem, LibraryQuery } from '../src/shared/ty
 import { createHandlers, type IpcDeps } from '../src/main/ipc'
 import { loadSettings, type PhoneAccessSettings } from '../src/main/settings'
 import { PhoneAccess } from '../src/main/phone/access'
-import { createStudioPhoneHost, phoneJobs, type PhoneHostDeps } from '../src/main/phone/host'
-import { originAllowed, PhoneServer } from '../src/main/phone/server'
-import { phoneWindowHandlers, shouldHideOnClose } from '../src/main/phone/window'
+import { createStudioPhoneHost, opaqueServerId, phoneJobs, scrubAddresses, scrubPaths, serverView, type PhoneHostDeps } from '../src/main/phone/host'
+import { HTTP_LIMITS, MAX_IN_FLIGHT, originAllowed, PhoneServer, type PhoneHost } from '../src/main/phone/server'
+import { onSessionEnd, phoneWindowHandlers, shouldHideOnClose } from '../src/main/phone/window'
 
 type Msg = Record<string, unknown>
 
@@ -248,7 +248,7 @@ function makeHost(opts: Partial<PhoneHostDeps> & { bigBytes?: number } = {}) {
       loras: vi.fn(async () => [
         { file: 'krea2/person.safetensors', family: 'krea2', familySource: 'notes', adapter: 'lora', triggers: ['ex'], triggerSource: 'studio', headerHash: 'ab', sizeBytes: 1000 }
       ]),
-      check: vi.fn(async () => [
+      check: vi.fn(async (): Promise<unknown[]> => [
         { serverId: 'launcher:5060', ok: false, missingNodes: ['X'], missingModels: [{ folder: 'diffusion_models', file: 'krea2/missing.safetensors' }], badValues: [] }
       ]),
       forgetLoras: () => undefined
@@ -302,6 +302,7 @@ function makeHost(opts: Partial<PhoneHostDeps> & { bigBytes?: number } = {}) {
     handlers,
     host,
     made,
+    models: ipcDeps.models,
     setJobs: (next: Job[]) => (jobs = next)
   }
 }
@@ -380,7 +381,11 @@ describe('phone server transport', () => {
     const t = await setup()
     expect(originAllowed(undefined)).toBe(true)
     expect(originAllowed('http://localhost')).toBe(true)
-    expect(originAllowed('https://localhost:8080')).toBe(true)
+    expect(originAllowed('https://localhost')).toBe(true)
+    expect(originAllowed('capacitor://localhost')).toBe(true)
+    // review fix 6: no port, so another local web server's page cannot connect
+    expect(originAllowed('https://localhost:8080')).toBe(false)
+    expect(originAllowed('http://localhost:5173')).toBe(false)
     expect(originAllowed('https://evil.example')).toBe(false)
     expect(originAllowed('http://localhost.evil.example')).toBe(false)
     await expect(Phone.connect(t.server.port!, 'https://evil.example')).rejects.toThrow(/403/)
@@ -452,8 +457,10 @@ describe('phone channels', () => {
     expect(await p.ok('phone.settings')).toEqual({ defaultGpu: 'launcher:5060' })
     expect(await p.ok('phone.servers')).toEqual([
       { id: 'launcher:5060', name: '5060 Ti (:8188)', enabled: true },
-      { id: 'manual:http://10.0.0.2:8188', name: 'Other', enabled: false }
+      { id: opaqueServerId('manual:http://10.0.0.2:8188'), name: 'Other', enabled: false }
     ])
+    expect(opaqueServerId('manual:http://10.0.0.2:8188')).toMatch(/^manual:[0-9a-f]{12}$/)
+    expect(JSON.stringify(await p.ok('phone.servers'))).not.toContain('10.0.0.2')
   })
 
   it('lists unfinished jobs and the newest 100 finished, newest first, slim', () => {
@@ -838,10 +845,432 @@ describe('phone access switch', () => {
     await until(() => access.clientCount() === 1)
     const fresh = await access.newToken()
     expect(fresh.token).not.toBe(pairing.token)
-    expect(await phone.closed).toBe(4001)
+    // cut off at once (review fix 1), not after a close handshake
+    expect(access.clientCount()).toBe(0)
+    await phone.closed
     const off = await access.setEnabled(false)
     expect(off).toMatchObject({ enabled: false, state: 'off' })
     expect(statuses).toContain('starting')
     expect(existsSync(h.data)).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// Review fixes (2026-12-13): each test failed on the first version
+// ---------------------------------------------------------------------------------------------
+describe('review fixes', () => {
+  /** A phone host whose 'slow' calls wait until released, and whose 'big' and 'bigint' answers are odd. */
+  function gatedHost() {
+    const ran: string[] = []
+    const gates: (() => void)[] = []
+    const host: PhoneHost = {
+      version: '0.7.0',
+      name: 'test-pc',
+      subscribe: () => () => undefined,
+      invoke: async (_owner, channel) => {
+        ran.push(channel)
+        if (channel === 'slow') await new Promise<void>((r) => gates.push(r))
+        if (channel === 'big') return 'x'.repeat(20 * 1024 * 1024)
+        if (channel === 'bigint') return { n: 10n }
+        return 'ok'
+      }
+    }
+    return { host, ran, open: () => gates.splice(0).forEach((g) => g()) }
+  }
+
+  it('1. a new pairing code or Disconnect cuts the phone off at once, and nothing it sends after runs', async () => {
+    const t = await setup()
+    const p = await t.paired()
+    const q = await t.paired('Other')
+    t.server.setToken('a-brand-new-code')
+    expect(t.server.clients()).toEqual([])
+    p.send({ t: 'invoke', id: 'late', channel: 'queue.cancel', args: ['j1'] })
+    await p.closed
+    await q.closed
+    await wait(100)
+    expect(t.scheduler.cancel).not.toHaveBeenCalled()
+
+    const r = await startServer(t.host, 'a-brand-new-code')
+    cleanups.push(() => r.stop())
+    const a = await r.paired()
+    r.server.disconnect(r.server.clients()[0].id)
+    expect(r.server.clients()).toEqual([])
+    a.send({ t: 'invoke', id: 'late', channel: 'queue.cancel', args: ['j1'] })
+    await a.closed
+    await wait(100)
+    expect(t.scheduler.cancel).not.toHaveBeenCalled()
+  })
+
+  it('2. a phone may have at most 8 requests running; one more is answered without running', async () => {
+    const g = gatedHost()
+    const s = await startServer(g.host)
+    cleanups.push(() => s.stop())
+    const p = await s.paired()
+    const pending = Array.from({ length: MAX_IN_FLIGHT }, () => p.invoke('slow'))
+    await until(() => g.ran.length === MAX_IN_FLIGHT)
+    expect(await p.invoke('other')).toMatchObject({ ok: false, error: 'Too many requests at once.' })
+    expect(g.ran).not.toContain('other')
+    g.open()
+    for (const r of await Promise.all(pending)) expect(r.ok).toBe(true)
+    expect(await p.ok('other')).toBe('ok')
+  })
+
+  it('2. a phone that does not read its answers is dropped', async () => {
+    const g = gatedHost()
+    const s = await startServer(g.host)
+    cleanups.push(() => s.stop())
+    const p = await s.paired()
+    p.ws.pause()
+    for (let i = 0; i < 4; i++) p.send({ t: 'invoke', id: `b${i}`, channel: 'big', args: [] })
+    await until(() => s.server.clients().length === 0, 8000)
+  })
+
+  it('3. a finishing upload keeps its slot until the input store has answered', async () => {
+    const t = makeHost()
+    cleanups.push(() => t.host.dispose())
+    let answer!: () => void
+    t.inputs.add.mockImplementationOnce(
+      (png: Uint8Array, kind: InputInfo['kind']) =>
+        new Promise<InputInfo>((r) => (answer = () => r({ ref: `input:${'c'.repeat(64)}`, kind, width: 1, height: 1, bytes: png.length })))
+    )
+    const png = fakePng(10)
+    const { uploadId } = (await t.host.invoke('phone:a', 'phone.uploadStart', [png.length])) as { uploadId: string }
+    await t.host.invoke('phone:a', 'phone.uploadChunk', [uploadId, 0, Buffer.from(png).toString('base64')])
+    const finishing = t.host.invoke('phone:a', 'phone.uploadFinish', [uploadId])
+    await until(() => t.inputs.add.mock.calls.length === 1)
+    expect(t.host.uploadCount()).toBe(1)
+    await expect(t.host.invoke('phone:a', 'phone.uploadStart', [10])).rejects.toThrow(/already sending/)
+    answer()
+    await finishing
+    expect(t.host.uploadCount()).toBe(0)
+  })
+
+  it('4. takes every kind of path out of messages for the phone', () => {
+    const cases = [
+      'Could not open C:\\Program Files\\Comfy UI\\models\\x y.safetensors',
+      'Bad file D:/My Pictures/a b.png',
+      'At \\\\?\\C:\\Users\\me\\x.png',
+      'Share \\\\server\\share\\some folder\\x.png',
+      'Loaded file:///C:/Users/me/a%20b.png',
+      'Missing /home/jeff/ComfyUI/models/loras/a.safetensors',
+      'In /mnt/c/Users/me/x.png and /root/x and /Users/me/x and /tmp/x and /opt/x and /usr/x and /var/x and /workspace/x'
+    ]
+    for (const c of cases) {
+      const out = scrubPaths(c)
+      expect(out, c).toContain('(a file on the computer)')
+      expect(out, c).not.toMatch(/Program Files|Comfy UI|My Pictures|Users|home|jeff|server|share|mnt|root|workspace|tmp|opt|usr|var\b/)
+    }
+    // not paths: kept
+    expect(scrubPaths('Waiting for 11.3 GiB on 5060 Ti (:8188), http://127.0.0.1:8188/prompt')).toBe('Waiting for 11.3 GiB on 5060 Ti (:8188), http://127.0.0.1:8188/prompt')
+    expect(scrubPaths("Could not write 'C:\\a b\\c.png' now")).toBe("Could not write '(a file on the computer)' now")
+  })
+
+  it('4. scrubs server errors (answer and event) and recipe check values', async () => {
+    const t = await setup()
+    const p = await t.paired()
+    const status = [{ id: 'launcher:5060', online: false, error: 'Cannot read /home/jeff/ComfyUI/user/x.json', checkedAt: 1, queueRunning: 0, queuePending: 0, studioRunning: 0, studioPending: 0, otherJobs: 0 }]
+    t.scheduler.status = () => status
+    const answer = await p.ok<{ error: string }[]>('servers.status')
+    expect(answer[0].error).toBe('Cannot read (a file on the computer)')
+    t.host.serversChanged(status as never)
+    const ev = await p.next((m) => m.t === 'event' && m.channel === 'servers')
+    expect((ev.payload as { error: string }[])[0].error).toBe('Cannot read (a file on the computer)')
+    t.models.check.mockResolvedValueOnce([
+      { serverId: 'launcher:5060', ok: false, missingNodes: [], missingModels: [], badValues: [{ node: '1', input: 'image', value: 'C:\\Users\\me\\pic.png', reason: 'Not found in /mnt/c/x' }] }
+    ])
+    const checks = await p.ok<{ badValues: { value: string; reason: string }[] }[]>('recipes.check', 'krea2-t2i', 'int8', {})
+    expect(checks[0].badValues[0]).toMatchObject({ value: '(a file on the computer)', reason: 'Not found in (a file on the computer)' })
+  })
+
+  it('7. an answer that cannot be turned into JSON becomes a plain error', async () => {
+    const g = gatedHost()
+    const s = await startServer(g.host)
+    cleanups.push(() => s.stop())
+    const p = await s.paired()
+    expect(await p.invoke('bigint')).toMatchObject({ ok: false, error: 'The answer could not be sent.' })
+    expect(await p.ok('other')).toBe('ok')
+  })
+
+  it('8. disconnected phones are not remembered forever', async () => {
+    const t = makeHost()
+    cleanups.push(() => t.host.dispose())
+    for (let i = 0; i < 200; i++) await t.host.release!(`phone:${i}`)
+    expect(t.host.closedCount()).toBe(0)
+    // one that disconnects while a request runs is refused until that request ends, then forgotten
+    let answer!: () => void
+    t.inputs.add.mockImplementationOnce(() => new Promise<InputInfo>((r) => (answer = () => r({ ref: `input:${'d'.repeat(64)}`, kind: 'image', width: 1, height: 1, bytes: 9 }))))
+    const png = fakePng(1)
+    const { uploadId } = (await t.host.invoke('phone:x', 'phone.uploadStart', [png.length])) as { uploadId: string }
+    await t.host.invoke('phone:x', 'phone.uploadChunk', [uploadId, 0, Buffer.from(png).toString('base64')])
+    const running = t.host.invoke('phone:x', 'phone.uploadFinish', [uploadId])
+    await until(() => t.inputs.add.mock.calls.length === 1)
+    await t.host.release!('phone:x')
+    expect(t.host.closedCount()).toBe(1)
+    await expect(t.host.invoke('phone:x', 'phone.jobs', [])).rejects.toThrow(/disconnected/)
+    answer()
+    await running
+    expect(t.host.closedCount()).toBe(0)
+    expect(t.host.uploadCount()).toBe(0)
+  })
+
+  it('9. sends whole batches: a long batch keeps its early jobs when 100 newer ones finished', () => {
+    const batch = Array.from({ length: 64 }, (_, i) =>
+      makeJob(500 + i, {
+        batchId: 'long',
+        index: i,
+        createdAt: 100,
+        state: i < 10 ? 'done' : i < 63 ? 'done' : 'running',
+        finishedAt: i < 10 ? 200 + i : i < 63 ? 50_000 + i : undefined
+      })
+    )
+    const newer = Array.from({ length: 100 }, (_, i) => makeJob(i, { batchId: `n${i}`, createdAt: 300 + i, finishedAt: 10_000 + i }))
+    const out = phoneJobs([...batch, ...newer])
+    expect(out.filter((j) => j.batchId === 'long')).toHaveLength(64)
+    for (let i = 1; i < out.length; i++) expect(out[i - 1].createdAt).toBeGreaterThanOrEqual(out[i].createdAt)
+    const long = out.filter((j) => j.batchId === 'long').map((j) => j.index)
+    expect(long).toEqual([...long].sort((a, b) => a - b))
+  })
+})
+
+describe('review fixes, round 2', () => {
+  /** A gate: entered() resolves when someone waits on it; open() lets them all go. */
+  function gate() {
+    let opened = false
+    let release: () => void = () => undefined
+    const shut = new Promise<void>((r) => (release = r))
+    let waiting = 0
+    return {
+      wait: async (): Promise<void> => {
+        waiting++
+        if (!opened) await shut
+      },
+      waiting: () => waiting,
+      open: () => {
+        opened = true
+        release()
+      }
+    }
+  }
+
+  it('1. logoff saves the queue and quits once, even when the stop throws', () => {
+    const calls: string[] = []
+    onSessionEnd({ markEnding: () => calls.push('mark'), stopScheduler: () => calls.push('stop'), quit: () => calls.push('quit') })
+    expect(calls).toEqual(['mark', 'stop', 'quit'])
+    const calls2: string[] = []
+    expect(() =>
+      onSessionEnd({
+        markEnding: () => calls2.push('mark'),
+        stopScheduler: () => {
+          throw new Error('disk gone')
+        },
+        quit: () => calls2.push('quit')
+      })
+    ).toThrow('disk gone')
+    expect(calls2).toEqual(['mark', 'quit'])
+  })
+
+  it('2. at most 2 pictures are made at once over all phones; a gone phone\'s waiting ones never run', async () => {
+    const g = gate()
+    let active = 0
+    let most = 0
+    const ran: string[] = []
+    const t = makeHost({
+      makeThumbnail: async (src, dest) => {
+        ran.push(dest)
+        active++
+        most = Math.max(most, active)
+        await g.wait()
+        copyFileSync(src, dest)
+        active--
+      }
+    })
+    cleanups.push(() => t.host.dispose())
+    const base = t.items[0]
+    for (let i = 1; i <= 8; i++) t.items.push({ ...base, id: `p${i}-1` })
+    const a = [1, 2, 3, 4].map((i) => t.host.invoke('phone:A', 'phone.preview', [`p${i}-1`]).catch((e: Error) => e))
+    const b = [5, 6, 7, 8].map((i) => t.host.invoke('phone:B', 'phone.preview', [`p${i}-1`]).catch((e: Error) => e))
+    await until(() => g.waiting() === 2)
+    await wait(50)
+    expect(active).toBe(2)
+    await t.host.release!('phone:A') // A's waiting p3, p4 are dropped
+    g.open()
+    const results = await Promise.all([...a, ...b])
+    expect(most).toBe(2)
+    expect(ran.some((p) => /p[34]-1/.test(p))).toBe(false)
+    expect(ran.filter((p) => /p[5-8]-1/.test(p))).toHaveLength(4)
+    expect(results.slice(2, 4).every((r) => r instanceof Error)).toBe(true)
+    expect(results.slice(4).every((r) => typeof r === 'string')).toBe(true)
+  })
+
+  it('3. a phone that leaves during a held piece write leaves no .part file', async () => {
+    const g = gate()
+    const t = makeHost({ uploadHooks: { beforeWrite: g.wait } })
+    cleanups.push(() => t.host.dispose())
+    const png = fakePng(100)
+    const { uploadId } = (await t.host.invoke('phone:a', 'phone.uploadStart', [png.length])) as { uploadId: string }
+    const piece = t.host.invoke('phone:a', 'phone.uploadChunk', [uploadId, 0, Buffer.from(png).toString('base64')]).catch((e: Error) => e)
+    await until(() => g.waiting() === 1)
+    const left = t.host.release!('phone:a')
+    g.open()
+    await left
+    await piece
+    await until(() => t.host.uploadCount() === 0)
+    expect(readdirSync(join(t.data, 'phone-uploads'))).toEqual([])
+  })
+
+  it('3. a cancel during a held finish read stores nothing and the finish fails', async () => {
+    const g = gate()
+    const t = makeHost({ uploadHooks: { beforeRead: g.wait } })
+    cleanups.push(() => t.host.dispose())
+    const png = fakePng(100)
+    const { uploadId } = (await t.host.invoke('phone:a', 'phone.uploadStart', [png.length])) as { uploadId: string }
+    await t.host.invoke('phone:a', 'phone.uploadChunk', [uploadId, 0, Buffer.from(png).toString('base64')])
+    const finish = t.host.invoke('phone:a', 'phone.uploadFinish', [uploadId]).catch((e: Error) => e)
+    await until(() => g.waiting() === 1)
+    const cancel = t.host.invoke('phone:a', 'phone.uploadCancel', [uploadId])
+    await wait(20)
+    g.open()
+    const r = await finish
+    await cancel
+    expect(r).toBeInstanceOf(Error)
+    expect((r as Error).message).toMatch(/cancelled/)
+    expect(t.inputs.add).not.toHaveBeenCalled()
+    expect(t.added).toHaveLength(0)
+    expect(t.host.uploadCount()).toBe(0)
+    expect(readdirSync(join(t.data, 'phone-uploads'))).toEqual([])
+  })
+
+  it('4. the listening socket has connection and time limits, and an idle raw socket is closed', async () => {
+    const h = makeHost()
+    cleanups.push(() => h.host.dispose())
+    const normal = new PhoneServer(h.host, () => undefined)
+    await normal.listen(['127.0.0.1'], 0, 'code')
+    cleanups.push(() => normal.close())
+    expect(normal.httpLimits()).toEqual([HTTP_LIMITS])
+    expect(HTTP_LIMITS.maxConnections).toBe(32)
+    expect(HTTP_LIMITS.headersTimeoutMs).toBeLessThanOrEqual(10_000)
+
+    const short = new PhoneServer(h.host, () => undefined, { maxConnections: 32, headersTimeoutMs: 300, requestTimeoutMs: 300, keepAliveTimeoutMs: 100 })
+    await short.listen(['127.0.0.1'], 0, 'code')
+    cleanups.push(() => short.close())
+    const { connect } = await import('node:net')
+    const start = Date.now()
+    const got: string[] = []
+    let closedAt = 0
+    await new Promise<void>((done) => {
+      const sock = connect(short.port!, '127.0.0.1', () => sock.write('GET / HTTP/1.1\r\nHost: x\r\n')) // headers never finished
+      sock.on('data', (d) => got.push(String(d)))
+      sock.on('error', () => undefined)
+      sock.on('close', () => {
+        closedAt = Date.now()
+        done()
+      })
+      setTimeout(done, 3000)
+    })
+    expect(closedAt, 'the idle socket was not closed').toBeGreaterThan(0)
+    expect(closedAt - start).toBeLessThan(3000)
+    expect(got.join('')).toMatch(/^HTTP\/1\.1 408/)
+  })
+
+  it('5. hand-added servers reach the phone only by an opaque id and their name, never their address', async () => {
+    const t = await setup()
+    const p = await t.paired()
+    const opaque = opaqueServerId('manual:http://10.0.0.2:8188')
+    t.setJobs([
+      makeJob(1, { state: 'waiting', finishedAt: undefined, serverId: 'manual:http://10.0.0.2:8188', waitReason: 'Waiting for http://10.0.0.2:8188 to answer' }),
+      makeJob(2, { state: 'failed', serverId: 'manual:http://10.0.0.2:8188', error: 'ComfyUI at 10.0.0.2:8188 refused the prompt' })
+    ])
+    const jobs = await p.ok<{ serverId?: string; waitReason?: string; error?: string }[]>('phone.jobs')
+    expect(jobs.map((j) => j.serverId)).toEqual([opaque, opaque])
+    expect(jobs.find((j) => j.waitReason)?.waitReason).toBe('Waiting for Other to answer')
+    expect(jobs.find((j) => j.error)?.error).toBe('ComfyUI at Other refused the prompt')
+    const raw = p.all.join('\n')
+    expect(raw).not.toContain('10.0.0.2')
+  })
+
+  it('5. a job the phone submits with the opaque id reaches the scheduler with the real id', async () => {
+    const t = await setup()
+    const p = await t.paired()
+    const opaque = opaqueServerId('manual:http://10.0.0.2:8188')
+    const req = { settings: settingsOf('a dog', 3), count: 1, seedMode: 'fixed', gpu: opaque }
+    await p.ok('queue.submit', req)
+    expect(t.scheduler.submit).toHaveBeenCalledTimes(1)
+    const sent = (t.scheduler.submit.mock.calls[0] as unknown[])[0] as { gpu: string }
+    expect(sent.gpu).toBe('manual:http://10.0.0.2:8188')
+    expect(await p.fails('queue.submit', { ...req, gpu: 'manual:000000000000' })).toMatch(/not in the list/)
+    // launcher ids and 'both' pass as they are
+    await p.ok('queue.submit', { ...req, gpu: 'both' })
+    expect(((t.scheduler.submit.mock.calls[1] as unknown[])[0] as { gpu: string }).gpu).toBe('both')
+  })
+})
+
+describe('review fixes, round 3', () => {
+  it('1. gallery items carry the same opaque server id as phone.servers', async () => {
+    const t = await setup()
+    const it0 = t.items[0]
+    it0.server = { ...it0.server, id: 'manual:http://10.0.0.2:8188', name: 'Other' }
+    const p = await t.paired()
+    const opaque = opaqueServerId('manual:http://10.0.0.2:8188')
+    const page = await p.ok<{ items: { id: string; serverId: string; serverName: string }[] }>('phone.query', {})
+    expect(page.items.find((i) => i.id === it0.id)).toMatchObject({ serverId: opaque, serverName: 'Other' })
+    expect((await p.ok<{ serverId: string }>('phone.item', it0.id)).serverId).toBe(opaque)
+    expect((await p.ok<{ serverId: string }>('library.setRating', it0.id, 3)).serverId).toBe(opaque)
+    const ids = (await p.ok<{ id: string }[]>('phone.servers')).map((s) => s.id)
+    expect(ids).toContain(opaque)
+    t.host.libraryAdded([it0])
+    const ev = await p.next((m) => m.t === 'event' && m.channel === 'libraryAdded')
+    expect(JSON.stringify(ev)).toContain(opaque)
+    expect(p.all.join('\n')).not.toContain('10.0.0.2')
+  })
+
+  it('2. a cancel once the input store has the picture says it is too late', async () => {
+    const t = makeHost()
+    cleanups.push(() => t.host.dispose())
+    let answer!: () => void
+    t.inputs.add.mockImplementationOnce(() => new Promise<InputInfo>((r) => (answer = () => r({ ref: `input:${'e'.repeat(64)}`, kind: 'image', width: 1, height: 1, bytes: 9 }))))
+    const png = fakePng(10)
+    const { uploadId } = (await t.host.invoke('phone:a', 'phone.uploadStart', [png.length])) as { uploadId: string }
+    await t.host.invoke('phone:a', 'phone.uploadChunk', [uploadId, 0, Buffer.from(png).toString('base64')])
+    const finish = t.host.invoke('phone:a', 'phone.uploadFinish', [uploadId])
+    await until(() => t.inputs.add.mock.calls.length === 1)
+    await expect(t.host.invoke('phone:a', 'phone.uploadCancel', [uploadId])).rejects.toThrow('The picture is already being stored.')
+    answer()
+    expect(await finish).toMatchObject({ ref: `input:${'e'.repeat(64)}` })
+    expect(t.host.uploadCount()).toBe(0)
+  })
+
+  it('3. takes any absolute POSIX path out, but not URLs or fractions', () => {
+    const F = '(a file on the computer)'
+    expect(scrubPaths('missing /data/models/x.safetensors')).toBe(`missing ${F}`)
+    expect(scrubPaths('read "/etc/passwd" failed')).toBe(`read "${F}" failed`)
+    expect(scrubPaths('(/srv/comfy/out.png)')).toBe(`(${F}`)
+    expect(scrubPaths('dir=/srv/x/y')).toBe(`dir=${F}`)
+    expect(scrubPaths('file:/srv/a/b')).toBe(`file:${F}`)
+    expect(scrubPaths('/opt2/thing/z')).toBe(F)
+    for (const keep of [
+      'see http://example.com/a/b for help',
+      'https://huggingface.co/org/model/resolve/main/x.safetensors',
+      'step 1/2 done, 3/4 of the way',
+      'CFG 4.5 and/or LoRA',
+      'Out of memory: 12/16 GB used',
+      'a plain sentence with no paths.'
+    ]) expect(scrubPaths(keep)).toBe(keep)
+  })
+
+  it('4. addresses of servers no longer in the list become "a server"; public names stay', () => {
+    const cases: [string, string][] = [
+      ['ComfyUI at http://10.0.0.9:8188 did not answer', 'ComfyUI at a server did not answer'],
+      ['ComfyUI at http://localhost:8190/prompt failed', 'ComfyUI at a server/prompt failed'],
+      ['ws://box.tail1234.ts.net:8188/ws closed', 'a server/ws closed'],
+      ['https://gpubox:8188 refused', 'a server refused'],
+      ['http://[fd7a:115c::5]:8188 timed out', 'a server timed out'],
+      ['connect ECONNREFUSED 192.168.1.20:8188', 'connect ECONNREFUSED a server'],
+      ['download from https://huggingface.co/x/y failed', 'download from https://huggingface.co/x/y failed'],
+      ['version 1.2.3.4 is fine', 'version 1.2.3.4 is fine']
+    ]
+    for (const [inp, out] of cases) expect(scrubAddresses(inp)).toBe(out)
+    // through the phone's view too, with the known server still named
+    const v = serverView([{ id: 'manual:http://10.0.0.2:8188', name: 'Other', url: 'http://10.0.0.2:8188', source: 'manual', enabled: true }])
+    expect(v.text('http://10.0.0.2:8188 and http://10.0.0.3:8188')).toBe('Other and a server')
   })
 })

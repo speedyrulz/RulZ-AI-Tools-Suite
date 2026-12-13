@@ -4,7 +4,7 @@ import { Chip, EmptyState, Segmented } from '../components/controls'
 import { GalleryGrid } from '../components/Pictures'
 import { TabPage } from '../components/TabPage'
 import { Field, IconButton, Input, Select } from '../components/ui'
-import { hasActiveFilters, type KindFilter, type Sort } from '../lib/gallery'
+import { hasActiveFilters, SEARCH_MAX_LENGTH, type KindFilter, type Sort } from '../lib/gallery'
 import { useGallery } from '../stores/gallery'
 import { useUi } from '../stores/ui'
 
@@ -29,6 +29,7 @@ function Filters() {
         <Input
           aria-label="Search the prompts"
           placeholder="Words in the prompt"
+          maxLength={SEARCH_MAX_LENGTH}
           value={text}
           onChange={(e) => {
             setText(e.target.value)

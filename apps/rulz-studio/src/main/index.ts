@@ -22,7 +22,7 @@ import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
 import { PhoneAccess } from './phone/access'
 import { createStudioPhoneHost, type StudioPhoneHost } from './phone/host'
-import { phoneWindowHandlers, shouldHideOnClose } from './phone/window'
+import { onSessionEnd, phoneWindowHandlers, shouldHideOnClose } from './phone/window'
 import { indexHtmlPath, isAllowedExternal, isTrustedSender, isTrustedUrl, mediaCorsOrigin, type SenderEventLike, type TrustedPage } from './trust'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -186,9 +186,13 @@ function createWindow(theme: 'dark' | 'light'): void {
     trayNote()
   })
   win.on('show', destroyTray)
-  // Windows logoff or shutdown must not be held up by the tray.
+  // Windows logoff or shutdown: never held up by the tray, and the queue is saved even when the window is hidden.
   win.on('session-end', () => {
-    sessionEnding = true
+    onSessionEnd({
+      markEnding: () => (sessionEnding = true),
+      stopScheduler: () => void scheduler?.stop().catch(() => undefined),
+      quit: () => app.quit()
+    })
   })
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null

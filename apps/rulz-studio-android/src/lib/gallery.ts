@@ -13,6 +13,9 @@ export interface GalleryFilters {
   sort: Sort
 }
 
+/** The longest search text the computer takes (it refuses a longer one). */
+export const SEARCH_MAX_LENGTH = 300
+
 export const EMPTY_FILTERS: GalleryFilters = { text: '', kind: 'all', minRating: 0, sort: 'newest' }
 
 export function hasActiveFilters(f: GalleryFilters): boolean {
@@ -21,7 +24,7 @@ export function hasActiveFilters(f: GalleryFilters): boolean {
 
 export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PHONE_PAGE_MAX): PhoneQuery {
   const q: PhoneQuery = { sort: f.sort, offset, limit: Math.min(PHONE_PAGE_MAX, Math.max(1, limit)) }
-  const text = f.text.trim()
+  const text = f.text.trim().slice(0, SEARCH_MAX_LENGTH)
   if (text) q.text = text
   if (f.kind !== 'all') q.kind = f.kind
   if (f.minRating > 0) q.minRating = f.minRating
@@ -32,8 +35,8 @@ export function filtersToQuery(f: GalleryFilters, offset = 0, limit = PHONE_PAGE
  *  pictures at the top; the others are left alone until they are refreshed. */
 export function takesNewItem(f: GalleryFilters, item: PhoneItem): boolean {
   if (f.sort !== 'newest') return false
-  if (f.kind === 'image' && item.kind === 'video') return false
-  if (f.kind === 'video' && item.kind !== 'video') return false
+  // A kind filter takes exactly that kind (the library also holds grids, which belong in neither list).
+  if (f.kind !== 'all' && item.kind !== f.kind) return false
   if (f.minRating > 0 && item.rating < f.minRating) return false
   const t = f.text.trim().toLowerCase()
   if (t) {

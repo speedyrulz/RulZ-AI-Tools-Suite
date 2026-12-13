@@ -5,12 +5,15 @@ import { VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS, videoFrames } from '@shared/video
 import type { PhoneItem } from '@shared/phone'
 import { canGenerate, clampStrength, effectiveGpu, newLoraEntry, randomSeed, toggleTrigger } from '../lib/create'
 import { buildVideoRequest, initialVideoForm, restoreVideoForm, videoBlocker, videoFormFromItem, videoModels, type VideoForm } from '../lib/forms'
-import { loadPref, savePref } from '../lib/native'
+import { prefStore } from '../lib/native'
 import { scalePhoto } from '../lib/photo'
 import { link } from '../lib/remote'
+import { videoSaver } from '../lib/formSavers'
+import { loadForm } from '../lib/savedForms'
 import { uploadPng } from '../lib/transfer'
 import { modeOfTask, recipeForMode, startFrameLimit, videoDefaults, type VideoMode, type VideoSeedMode } from '../lib/video'
 import { selectOnlineIds, useCatalog } from './catalog'
+import { currentComputer } from './link'
 
 // The Video tab's form: the same as the computer's Video page (one clip per Start, MiniMax H3 video recipes).
 
@@ -53,7 +56,12 @@ interface VideoState {
   reset: () => void
 }
 
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+/** The form is saved per computer, a moment after the last change; a forgotten computer's form is never saved again. */
+const scheduleSave = (form: VideoForm): void => {
+  const id = currentComputer()?.id
+  if (id) videoSaver.schedule(id, form)
+}
+const flushSave = (): void => videoSaver.flush()
 let checkTicket = 0
 /** What a check is about: the mode (its recipe) and the adapter file. An answer is good while this is unchanged. */
 const choiceKey = (f: Pick<VideoForm, 'mode' | 'adapter'>): string => JSON.stringify([f.mode, f.adapter])
@@ -64,8 +72,7 @@ export const useVideo = create<VideoState>()((set, get) => {
     const form = get().form
     if (!form) return
     set({ form: { ...form, ...patch } })
-    clearTimeout(saveTimer)
-    saveTimer = setTimeout(() => void savePref('lastVideo', get().form), 800)
+    scheduleSave({ ...form, ...patch })
   }
 
   return {
@@ -86,8 +93,11 @@ export const useVideo = create<VideoState>()((set, get) => {
       const cat = useCatalog.getState()
       if (!cat.recipes.some((r) => modeOfTask(r.task))) return
       if (!get().form) {
-        const saved = await loadPref<unknown>('lastVideo', null)
-        set({ form: restoreVideoForm(saved, cat.recipes, cat.loras, cat.defaultGpu) })
+        const computerId = currentComputer()?.id
+        const saved = await loadForm(prefStore, 'lastVideo', computerId)
+        // Another computer became current while the form was read: it is not this computer's form.
+        if (currentComputer()?.id !== computerId) return
+        if (!get().form) set({ form: restoreVideoForm(saved, cat.recipes, cat.loras, cat.defaultGpu) })
       }
       set({ ready: true })
       void cat.ensureFolder('loras')
@@ -254,15 +264,16 @@ export const useVideo = create<VideoState>()((set, get) => {
       }
       const r = videoFormFromItem(item, recipe, cat.loras, cat.servers, selectOnlineIds(cat), form ?? initialVideoForm(recipe, cat.defaultGpu))
       set({ form: r.form, note: r.note, checks: null, referencePreview: null, ready: true })
-      clearTimeout(saveTimer)
-      void savePref('lastVideo', r.form)
+      scheduleSave(r.form)
+      flushSave()
       void cat.ensureFolder('loras')
       void get().runCheck()
       return true
     },
 
     reset: () => {
-      clearTimeout(saveTimer)
+      // What was changed last still goes to the computer it was changed for.
+      flushSave()
       checkTicket++
       set({ ready: false, form: null, referencePreview: null, checks: null, submitting: false, uploading: null, note: null })
     }

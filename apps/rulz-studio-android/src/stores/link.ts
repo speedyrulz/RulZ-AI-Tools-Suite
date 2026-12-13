@@ -1,14 +1,18 @@
 import { toast } from 'sonner'
 import { create } from 'zustand'
 import { sameComputer, type Computer } from '../lib/computers'
-import { deviceName, loadPref, savePref } from '../lib/native'
+import { deviceName, loadPref, prefStore, savePref } from '../lib/native'
 import { link, type LinkState } from '../lib/remote'
+import { createSaver, videoSaver } from '../lib/formSavers'
+import { forgetComputerData } from '../lib/savedForms'
 
 interface LinkStore {
   loaded: boolean
   computers: Computer[]
   currentId: string | null
   state: LinkState
+  /** Counts the times the link became connected: pictures that failed or were missing are asked for again. */
+  connectEpoch: number
   /** What this phone is called on the computer. */
   device: string
   load: () => Promise<void>
@@ -21,7 +25,7 @@ interface LinkStore {
 }
 
 export const useLink = create<LinkStore>((set, get) => {
-  link.onState((state) => set({ state }))
+  link.onState((state) => set((s) => ({ state, connectEpoch: state.kind === 'connected' && s.state.kind !== 'connected' ? s.connectEpoch + 1 : s.connectEpoch })))
 
   const persist = async (): Promise<void> => {
     const saved = [await savePref('computers', get().computers), await savePref('currentComputer', get().currentId)]
@@ -34,6 +38,7 @@ export const useLink = create<LinkStore>((set, get) => {
     computers: [],
     currentId: null,
     state: link.state,
+    connectEpoch: 0,
     device: '',
 
     load: async () => {
@@ -57,9 +62,14 @@ export const useLink = create<LinkStore>((set, get) => {
     },
 
     remove: async (id) => {
+      // A form save still waiting for this computer is dropped first, so it cannot bring the form back.
+      createSaver.forget(id)
+      videoSaver.forget(id)
       if (get().currentId === id) link.disconnect()
       set((s) => ({ computers: s.computers.filter((c) => c.id !== id), currentId: s.currentId === id ? null : s.currentId }))
       await persist()
+      // Its saved forms and seen-batches mark go with it.
+      await forgetComputerData(prefStore, id)
     },
 
     select: (id) => {

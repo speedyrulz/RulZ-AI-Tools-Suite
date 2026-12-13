@@ -24,6 +24,18 @@ const LOCKOUT_MS = 10 * 60_000
 const MAX_PENDING = 16
 /** The same from one address (one of your devices), so a single device can't fill every slot and keep your phone out. */
 const MAX_PENDING_PER_ADDRESS = 8
+/** Requests one phone may have running at once; one more is answered with an error without running. */
+export const MAX_IN_FLIGHT = 8
+
+/** Plain TCP limits of the listening socket, so idle connections from an unpaired device cannot pile up. */
+export interface HttpLimits {
+  maxConnections: number
+  /** Time to send the request headers (the WebSocket upgrade included). */
+  headersTimeoutMs: number
+  requestTimeoutMs: number
+  keepAliveTimeoutMs: number
+}
+export const HTTP_LIMITS: HttpLimits = { maxConnections: 32, headersTimeoutMs: 10_000, requestTimeoutMs: 10_000, keepAliveTimeoutMs: 2_000 }
 
 /**
  * Pages allowed to connect: the phone app (its WebView serves the app from http://localhost) and
@@ -32,7 +44,8 @@ const MAX_PENDING_PER_ADDRESS = 8
  */
 export function originAllowed(origin: string | undefined): boolean {
   if (!origin) return true
-  return /^(https?|capacitor):\/\/localhost(:\d+)?$/i.test(origin)
+  // RulZ Studio for Android's WebView serves the app from http://localhost (capacitor androidScheme 'http'); no port
+  return /^(https?|capacitor):\/\/localhost$/i.test(origin)
 }
 
 export interface PhoneHost {
@@ -51,6 +64,8 @@ interface Conn {
   ws: WebSocket
   alive: boolean
   owner: string
+  /** Requests running now. */
+  inFlight: number
 }
 
 export function newToken(): string {
@@ -75,8 +90,20 @@ export class PhoneServer {
 
   constructor(
     private readonly host: PhoneHost,
-    private readonly onClientsChanged: (clients: PhoneClient[]) => void
+    private readonly onClientsChanged: (clients: PhoneClient[]) => void,
+    /** Tests pass shorter times. */
+    private readonly limits: HttpLimits = HTTP_LIMITS
   ) {}
+
+  /** The limits each listening socket really has (tests). */
+  httpLimits(): HttpLimits[] {
+    return this.servers.map((s) => ({
+      maxConnections: s.maxConnections,
+      headersTimeoutMs: s.headersTimeout,
+      requestTimeoutMs: s.requestTimeout,
+      keepAliveTimeoutMs: s.keepAliveTimeout
+    }))
+  }
 
   get listening(): boolean {
     return this.servers.length > 0
@@ -111,12 +138,35 @@ export class PhoneServer {
   /** Phones must use the new code from now on; those connected with the old one are disconnected. */
   setToken(token: string): void {
     this.token = token
-    for (const c of this.conns.values()) c.ws.close(4001, 'The pairing code changed.')
+    for (const c of [...this.conns.values()]) this.cut(c, 'wrong-code')
   }
 
   /** Disconnects one phone. */
   disconnect(clientId: string): void {
-    this.conns.get(clientId)?.ws.close(4002, 'Disconnected on the computer.')
+    const c = this.conns.get(clientId)
+    if (c) this.cut(c, 'disconnected')
+  }
+
+  /**
+   * Cuts a phone off at once: it leaves the list now, nothing it sends is run any more, and the socket is destroyed
+   * (a close handshake would let a phone that ignores the close frame keep calling for up to 30 s).
+   */
+  private cut(conn: Conn, reason: string): void {
+    try {
+      if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(JSON.stringify({ t: 'denied', reason }))
+    } catch {
+      /* the socket is going anyway */
+    }
+    conn.ws.terminate()
+    if (this.conns.get(conn.info.id) === conn) {
+      this.conns.delete(conn.info.id)
+      this.release(conn)
+      this.onClientsChanged(this.clients())
+    }
+  }
+
+  private current(conn: Conn): boolean {
+    return this.conns.get(conn.info.id) === conn && conn.ws.readyState === WebSocket.OPEN
   }
 
   async close(): Promise<void> {
@@ -153,15 +203,26 @@ export class PhoneServer {
   }
 
   private listenOn(address: string, port: number): Promise<Server> {
-    const server = createServer((req, res) => {
-      // A plain request answers "is this RulZ Studio?" and nothing else.
-      if (req.method === 'GET' && (req.url === '/' || req.url === PHONE_PATH)) {
-        res.writeHead(200, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ app: 'rulz-studio', protocol: PHONE_PROTOCOL }))
-      } else {
-        res.writeHead(404).end()
+    const l = this.limits
+    const server = createServer(
+      {
+        headersTimeout: l.headersTimeoutMs,
+        requestTimeout: l.requestTimeoutMs,
+        keepAliveTimeout: l.keepAliveTimeoutMs,
+        // how often the two timeouts above are checked (Node's default is 30 s)
+        connectionsCheckingInterval: Math.min(1000, l.headersTimeoutMs)
+      },
+      (req, res) => {
+        // A plain request answers "is this RulZ Studio?" and nothing else.
+        if (req.method === 'GET' && (req.url === '/' || req.url === PHONE_PATH)) {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ app: 'rulz-studio', protocol: PHONE_PROTOCOL }))
+        } else {
+          res.writeHead(404).end()
+        }
       }
-    })
+    )
+    server.maxConnections = l.maxConnections
     server.on('upgrade', (req, socket, head) => this.upgrade(req, socket, head))
     return new Promise((resolve, reject) => {
       server.once('error', reject)
@@ -242,7 +303,7 @@ export class PhoneServer {
       this.failures.delete(address)
       const device = typeof msg.device === 'string' && msg.device.trim() ? msg.device.trim().slice(0, 60) : 'Phone'
       const id = randomUUID()
-      const conn: Conn = { info: { id, device, address, connectedAt: Date.now() }, ws, alive: true, owner: `phone:${id}` }
+      const conn: Conn = { info: { id, device, address, connectedAt: Date.now() }, ws, alive: true, owner: `phone:${id}`, inFlight: 0 }
       this.conns.set(id, conn)
       ws.on('pong', () => (conn.alive = true))
       ws.on('message', (d) => void this.request(conn, parse(d)))
@@ -258,16 +319,46 @@ export class PhoneServer {
   }
 
   private async request(conn: Conn, msg: Record<string, unknown> | null): Promise<void> {
+    // A phone that was cut off (new code, Disconnect) or is closing gets nothing run any more.
+    if (!this.current(conn)) return
     if (msg?.t !== 'invoke' || typeof msg.id !== 'string' || typeof msg.channel !== 'string') return
     const { id, channel } = msg
     const args = Array.isArray(msg.args) ? msg.args : []
+    if (conn.inFlight >= MAX_IN_FLIGHT) {
+      this.reply(conn, JSON.stringify({ t: 'result', id, ok: false, error: 'Too many requests at once.' }))
+      return
+    }
+    conn.inFlight++
     let reply: object
     try {
       reply = { t: 'result', id, ok: true, value: await this.host.invoke(conn.owner, channel, args) }
     } catch (e) {
       reply = { t: 'result', id, ok: false, error: e instanceof Error ? e.message : String(e) }
+    } finally {
+      conn.inFlight--
     }
-    if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(JSON.stringify(reply))
+    let text: string
+    try {
+      text = JSON.stringify(reply)
+    } catch {
+      // the answer could not be turned into JSON (a BigInt, a cycle)
+      text = JSON.stringify({ t: 'result', id, ok: false, error: 'The answer could not be sent.' })
+    }
+    this.reply(conn, text)
+  }
+
+  /** Sends an answer; a phone this far behind (it does not read what it asked for) is dropped. */
+  private reply(conn: Conn, text: string): void {
+    if (!this.current(conn)) return
+    if (conn.ws.bufferedAmount > MAX_BUFFERED) {
+      conn.ws.terminate()
+      return
+    }
+    try {
+      conn.ws.send(text)
+    } catch {
+      /* closing */
+    }
   }
 
   private send(channel: string, payload: unknown): void {

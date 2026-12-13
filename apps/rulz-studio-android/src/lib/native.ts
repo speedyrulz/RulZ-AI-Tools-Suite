@@ -2,6 +2,7 @@ import { App } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
 import { Capacitor } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
+import type { PrefStore } from './savedForms'
 
 // Phone features, with plain-browser fallbacks so the app also runs in a desktop browser while developing.
 
@@ -18,15 +19,35 @@ export async function loadPref<T>(key: string, fallback: T): Promise<T> {
   try {
     return JSON.parse(raw) as T
   } catch {
-    // Keep what was there: the next save would overwrite it, and it may still be worth repairing by hand.
-    try {
-      if (isNative) await Preferences.set({ key: `${key}.corrupt`, value: raw })
-      else localStorage.setItem(`${key}.corrupt`, raw)
-    } catch {
-      // Best effort.
+    // Keep what was there: the next save would overwrite it, and it may still be worth repairing by hand. Not for the
+    // list of computers: it holds pairing codes, and a second copy would be one more place that keeps them.
+    if (key !== 'computers') {
+      try {
+        if (isNative) await Preferences.set({ key: `${key}.corrupt`, value: raw })
+        else localStorage.setItem(`${key}.corrupt`, raw)
+      } catch {
+        // Best effort.
+      }
     }
     return fallback
   }
+}
+
+/** Deletes a saved value. */
+export async function removePref(key: string): Promise<void> {
+  try {
+    if (isNative) await Preferences.remove({ key })
+    else localStorage.removeItem(key)
+  } catch {
+    // Nothing to delete, or it could not be.
+  }
+}
+
+/** The phone's saved values, for lib/savedForms.ts. */
+export const prefStore: PrefStore = {
+  get: (key) => loadPref<unknown>(key, null),
+  set: (key, value) => savePref(key, value),
+  remove: (key) => removePref(key)
 }
 
 /** Saves a value. Resolves false when it could not be kept (the value then lasts only until the app closes). */

@@ -22,6 +22,17 @@ describe('gallery filters', () => {
     expect(takesNewItem({ ...EMPTY_FILTERS, kind: 'video' }, item('a'))).toBe(false)
     expect(takesNewItem({ ...EMPTY_FILTERS, minRating: 3 }, item('a', { rating: 1 }))).toBe(false)
   })
+  it('a kind filter takes exactly that kind: grids belong in neither list', () => {
+    const grid = item('g', { kind: 'grid' } as never)
+    expect(takesNewItem({ ...EMPTY_FILTERS, kind: 'image' }, grid)).toBe(false)
+    expect(takesNewItem({ ...EMPTY_FILTERS, kind: 'video' }, grid)).toBe(false)
+    expect(takesNewItem({ ...EMPTY_FILTERS, kind: 'image' }, item('i'))).toBe(true)
+    expect(takesNewItem({ ...EMPTY_FILTERS, kind: 'video' }, item('v', { kind: 'video' }))).toBe(true)
+    expect(takesNewItem(EMPTY_FILTERS, grid)).toBe(true)
+  })
+  it('cuts a search text to what the computer takes', () => {
+    expect(filtersToQuery({ ...EMPTY_FILTERS, text: 'a'.repeat(500) }).text).toHaveLength(300)
+  })
   it('merges pages without repeats', () => {
     const a = [item('1'), item('2')]
     expect(mergeItems(a, [item('2'), item('3')], 'end').map((i) => i.id)).toEqual(['1', '2', '3'])

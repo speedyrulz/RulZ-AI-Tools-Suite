@@ -50,7 +50,7 @@ export function cleanHost(input: string): string {
 
 /** A host name or IP address: letters, digits, dots, dashes and underscores, or an IPv6 address. */
 const HOST_PATTERN = /^(?:[A-Za-z0-9._-]+|[0-9A-Fa-f:.]+)$/
-const validHost = (h: string): boolean => {
+export const validHost = (h: string): boolean => {
   if (!HOST_PATTERN.test(h)) return false
   if (!h.includes(':')) return true
   // IPv6: two to eight groups, at most one "::", no ":::".

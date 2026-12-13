@@ -9,16 +9,30 @@ export type LinkState =
   | { kind: 'connecting'; attempt: number; error?: string }
   | { kind: 'connected'; name: string; version: string }
   /** The computer turned the phone away; trying again won't help until the owner fixes it. */
-  | { kind: 'denied'; reason: 'wrong-code' | 'locked' | 'timeout' | 'bad-hello' | string }
+  | { kind: 'denied'; reason: 'wrong-code' | 'locked' | 'timeout' | 'bad-hello' | 'disconnected' | string }
   /** The phone app and the computer app don't speak the same version. */
   | { kind: 'outdated'; theirs: number; ours: number }
 
 const OPEN_TIMEOUT_MS = 8000
 const REQUEST_TIMEOUT_MS = 120_000
 const MAX_BACKOFF_MS = 15_000
+/** The computer refuses a request beyond 8 in flight per connection; the phone keeps to 6 and queues the rest. */
+export const MAX_IN_FLIGHT = 6
+/** What the computer answers when it is asked for too much at once; asked again after a short wait. */
+export const TOO_MANY_MESSAGE = 'Too many requests at once.'
+const TOO_MANY_DELAYS_MS = [300, 800, 2000]
 
 /** The computer answered, but with an error: the link itself is fine. */
 export class RemoteError extends Error {}
+
+interface Queued {
+  /** The connection (RemoteLink.generation) the request was made on. */
+  generation: number
+  channel: string
+  args: unknown[]
+  resolve: (v: unknown) => void
+  reject: (e: Error) => void
+}
 
 interface Pending {
   resolve: (v: unknown) => void
@@ -44,6 +58,11 @@ export class RemoteLink {
   private nextId = 1
   backgroundIdle = false
   private readonly pending = new Map<string, Pending>()
+  /** Requests sent by invoke() that have not been answered yet, and those waiting for a free place (first in, first out). */
+  private inFlight = 0
+  /** Counts the connections closed so far: a request belongs to the connection it was made on, never to a later one. */
+  private generation = 0
+  private queue: Queued[] = []
   private readonly listeners = new Map<string, Set<(payload: unknown) => void>>()
   private readonly stateListeners = new Set<(s: LinkState) => void>()
 
@@ -81,7 +100,8 @@ export class RemoteLink {
   async check(): Promise<void> {
     // A refused code isn't tried again by itself: each try would count towards the computer's
     // wrong-code limit. The banner's "Try again" (retryNow) does it on purpose.
-    if (!this.connected) return this.state.kind === 'denied' || this.state.kind === 'outdated' ? undefined : this.retryNow()
+    // An "outdated" answer is tried again (the other app may have been updated meanwhile): it costs no wrong-code try.
+    if (!this.connected) return this.state.kind === 'denied' ? undefined : this.retryNow()
     const socket = this.ws
     try {
       // app.version is the cheapest request the contract has: it only returns a string.
@@ -95,8 +115,61 @@ export class RemoteLink {
     }
   }
 
-  invoke<K extends PhoneInvokeChannel>(channel: K, ...args: Parameters<PhoneInvoke[K]>): Promise<Awaited<ReturnType<PhoneInvoke[K]>>> {
-    return this.request(channel, args, REQUEST_TIMEOUT_MS) as Promise<Awaited<ReturnType<PhoneInvoke[K]>>>
+  /**
+   * Calls a channel on the computer. At most MAX_IN_FLIGHT requests are on the way at once; the rest wait their turn
+   * (and fail with the rest when the connection closes). A "Too many requests at once." answer is asked again after a
+   * short wait, a few times.
+   */
+  async invoke<K extends PhoneInvokeChannel>(channel: K, ...args: Parameters<PhoneInvoke[K]>): Promise<Awaited<ReturnType<PhoneInvoke[K]>>> {
+    const generation = this.generation
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return (await this.limited(channel, args, generation)) as Awaited<ReturnType<PhoneInvoke[K]>>
+      } catch (e) {
+        if (!(e instanceof RemoteError) || e.message !== TOO_MANY_MESSAGE || attempt >= TOO_MANY_DELAYS_MS.length) throw e
+        await new Promise((resolve) => setTimeout(resolve, TOO_MANY_DELAYS_MS[attempt]))
+        // The connection changed during the wait (another computer, or the same one after a drop): its answer to this
+        // request, if any, was lost with it. Asking again could act on the wrong computer, so the request fails.
+        if (generation !== this.generation) throw new Error(this.lostMessage())
+      }
+    }
+  }
+
+  private lostMessage(): string {
+    return 'The connection changed before the request could be sent again.'
+  }
+
+  private limited(channel: string, args: unknown[], generation: number): Promise<unknown> {
+    if (generation !== this.generation) return Promise.reject(new Error(this.lostMessage()))
+    if (!this.ws || !this.connected) return Promise.reject(new Error(`Not connected to ${this.computer?.name ?? 'your computer'}.`))
+    return new Promise((resolve, reject) => {
+      this.queue.push({ generation, channel, args, resolve, reject })
+      this.pump()
+    })
+  }
+
+  private pump(): void {
+    while (this.inFlight < MAX_IN_FLIGHT && this.queue.length > 0) {
+      const next = this.queue.shift()!
+      if (next.generation !== this.generation) {
+        next.reject(new Error(this.lostMessage()))
+        continue
+      }
+      this.inFlight++
+      this.request(next.channel, next.args, REQUEST_TIMEOUT_MS)
+        .then(next.resolve, next.reject)
+        .finally(() => {
+          this.inFlight--
+          this.pump()
+        })
+    }
+  }
+
+  /** Waiting requests fail with the connection (the ones already sent are failed by failPending). */
+  private failQueued(message: string): void {
+    const waiting = this.queue
+    this.queue = []
+    for (const q of waiting) q.reject(new Error(message))
   }
 
   on<K extends PhoneEventChannel>(channel: K, listener: (payload: PhoneEvents[K]) => void): () => void {
@@ -176,7 +249,8 @@ export class RemoteLink {
           clearTimeout(openTimer)
           settled = true
           if (msg.protocol !== PHONE_PROTOCOL) {
-            this.computer = null
+            // The computer stays chosen: "Try again" (retryNow) and coming back to the app ask again, in case the
+            // other app was updated meanwhile.
             this.drop()
             this.setState({ kind: 'outdated', theirs: Number(msg.protocol), ours: PHONE_PROTOCOL })
             return
@@ -211,8 +285,10 @@ export class RemoteLink {
       clearTimeout(openTimer)
       if (this.ws !== ws) return
       this.ws = null
+      this.generation++
       if (this.heartbeat) clearInterval(this.heartbeat)
       this.heartbeat = null
+      this.failQueued(`Lost the connection to ${c.name}.`)
       this.failPending(`Lost the connection to ${c.name}.`)
       this.lost(settled ? 'The connection dropped.' : `Can't reach ${c.name}.`)
     }
@@ -232,6 +308,7 @@ export class RemoteLink {
 
   /** Closes the socket without retrying. */
   private drop(): void {
+    this.generation++
     if (this.heartbeat) clearInterval(this.heartbeat)
     this.heartbeat = null
     if (this.retryTimer) clearTimeout(this.retryTimer)
@@ -243,6 +320,7 @@ export class RemoteLink {
       ws.onmessage = null
       ws.close()
     }
+    this.failQueued('The connection was closed.')
     this.failPending('The connection was closed.')
   }
 

@@ -1,6 +1,6 @@
 import type { BatchRequest, GpuChoice, JobSettings, LoraInfo, ParamKey, RecipeSummary, SeedMode } from '@shared/types'
 import { MAX_SEED } from '@shared/types'
-import { VIDEO_DEFAULT_SECONDS, framesToSeconds, videoFrames } from '@shared/video'
+import { VIDEO_DEFAULT_SECONDS, VIDEO_MAX_SECONDS, VIDEO_MIN_SECONDS, framesToSeconds, videoFrames } from '@shared/video'
 import type { PhoneItem, PhoneServer } from '@shared/phone'
 import {
   OFFLINE_NOTE,
@@ -284,6 +284,28 @@ export function restoreCreateForm(saved: unknown, recipes: RecipeSummary[], lora
   }
 }
 
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+/**
+ * The clip length of a saved Video form. `frames` is what is sent, `seconds` is what the length box shows; they must
+ * agree (frames = videoFrames(seconds)). When only one is saved the other follows from it. When both are saved but
+ * disagree, the frames win (they are what was last sent) and the seconds are recomputed from them.
+ */
+export function restoreLength(savedSeconds: unknown, savedFrames: unknown, fallback: { seconds: number; frames: number }): { seconds: number; frames: number } {
+  const clampSeconds = (s: number): number => Math.min(VIDEO_MAX_SECONDS, Math.max(VIDEO_MIN_SECONDS, s))
+  const fromSeconds = isNum(savedSeconds) ? clampSeconds(savedSeconds) : null
+  // Any saved frame count is brought onto the lengths the recipes take (17 k + 5, 22 to 362).
+  const fromFrames = isNum(savedFrames) ? videoFrames(Math.round(savedFrames) / 24) : null
+  if (fromFrames !== null) {
+    if (fromSeconds !== null && videoFrames(fromSeconds) === fromFrames) return { seconds: fromSeconds, frames: fromFrames }
+    // Under a second the box cannot show the length (its shortest is 1 s): the frames follow the seconds then.
+    const seconds = clampSeconds(framesToSeconds(fromFrames))
+    return { seconds, frames: videoFrames(seconds) }
+  }
+  if (fromSeconds !== null) return { seconds: fromSeconds, frames: videoFrames(fromSeconds) }
+  return fallback
+}
+
 /** The saved Video form. A start frame is kept by its reference (the computer keeps the picture). */
 export function restoreVideoForm(saved: unknown, recipes: RecipeSummary[], loras: LoraInfo[], defaultGpu: GpuChoice, rng?: () => number): VideoForm {
   const first = recipes.find((r) => modeOfTask(r.task))
@@ -291,14 +313,14 @@ export function restoreVideoForm(saved: unknown, recipes: RecipeSummary[], loras
   if (!isRec(saved)) return base
   const wantMode: VideoMode = saved.mode === 'reference' ? 'reference' : 'text'
   const mode = recipes.some((r) => modeOfTask(r.task) === wantMode) ? wantMode : base.mode
-  const frames = typeof saved.frames === 'number' && Number.isFinite(saved.frames) ? Math.min(362, Math.max(22, Math.round(saved.frames))) : base.frames
+  const length = restoreLength(saved.seconds, saved.frames, { seconds: base.seconds, frames: base.frames })
   const ref = isRec(saved.reference) && typeof saved.reference.ref === 'string' && /^input:[0-9a-f]{64}$/.test(saved.reference.ref) ? saved.reference : null
   return {
     ...base,
     mode,
     prompt: typeof saved.prompt === 'string' ? saved.prompt : '',
-    seconds: typeof saved.seconds === 'number' && Number.isFinite(saved.seconds) ? saved.seconds : base.seconds,
-    frames,
+    seconds: length.seconds,
+    frames: length.frames,
     width: typeof saved.width === 'number' && saved.width > 0 ? saved.width : base.width,
     height: typeof saved.height === 'number' && saved.height > 0 ? saved.height : base.height,
     knots: typeof saved.knots === 'string' ? saved.knots : base.knots,

@@ -1,37 +1,10 @@
 import { CloudOff, LoaderCircle } from 'lucide-react'
-import type { LinkState } from '../lib/remote'
+import { linkProblem } from '../lib/linkProblem'
 import { link } from '../lib/remote'
 import { useLink } from '../stores/link'
 import { Button } from './ui'
 
-/** Why the phone isn't connected, in plain words. */
-export function linkProblem(state: LinkState, name: string): { title: string; text: string; retry: boolean } | null {
-  switch (state.kind) {
-    case 'connected':
-    case 'idle':
-      return null
-    case 'connecting':
-      return state.attempt === 0
-        ? { title: `Connecting to ${name}…`, text: '', retry: false }
-        : {
-            title: `Can't reach ${name}`,
-            text: 'Check that Tailscale is on, here and on the computer, that RulZ Studio is running there, and that Phone access is on in its Settings. I keep trying.',
-            retry: true
-          }
-    case 'denied':
-      return state.reason === 'locked'
-        ? { title: 'Too many wrong codes', text: 'The computer stopped listening to this phone for 10 minutes. Then scan its QR code again.', retry: true }
-        : state.reason === 'wrong-code' ? {
-            title: 'The pairing code doesn’t match',
-            text: 'It may have been changed on the computer. Open Settings > Phone access in RulZ Studio and scan the QR code again.',
-            retry: true
-          } : { title: 'Connection refused', text: `The computer refused the connection (${state.reason}). Try again.`, retry: true }
-    case 'outdated':
-      return state.theirs > state.ours
-        ? { title: 'This app needs an update', text: 'RulZ Studio on the computer is newer than this app. Install the latest version of this app.', retry: false }
-        : { title: 'The computer needs an update', text: 'This app is newer than RulZ Studio on the computer. Update it there.', retry: false }
-  }
-}
+export { linkProblem }
 
 /** A floating strip above the message box while the connection is down (the page stays as it was). */
 export function LinkBanner() {
@@ -46,8 +19,7 @@ export function LinkBanner() {
     >
       {state.kind === 'connecting' ? <LoaderCircle size={15} className="shrink-0 animate-spin" /> : <CloudOff size={15} className="shrink-0" />}
       <span className="min-w-0 flex-1">{state.kind === 'connecting' ? `Reconnecting to ${name}…` : problem?.title}</span>
-      {/* Not for a version mismatch: trying again can't help until one of the apps is updated. */}
-      {(state.kind === 'denied' || (state.kind === 'connecting' && state.attempt > 1)) && (
+      {(state.kind === 'denied' || state.kind === 'outdated' || (state.kind === 'connecting' && state.attempt > 1)) && (
         <Button size="sm" variant="ghost" className="h-7 text-warn" onClick={() => link.retryNow()}>
           Try again
         </Button>

@@ -281,6 +281,7 @@ export function Create() {
   else
     body = (
       <div className="mx-auto max-w-lg space-y-4 p-4">
+        {catalogError && <p className="text-[13px] text-danger-text">{catalogError} The rest is shown; it is read again when the connection comes back.</p>}
         {note && <p className="text-[13px] text-warn-text">{note}</p>}
         <ModelCard />
         <PromptCard />

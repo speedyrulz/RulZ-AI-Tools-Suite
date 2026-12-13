@@ -5,7 +5,9 @@ import type { InputInfo } from '@shared/types'
 // calls they need as arguments, so the tests can stand in for the computer.
 
 /** How many times a piece is asked for again after a failure or a short answer. */
-export const PIECE_RETRIES = 2
+export const PIECE_RETRIES = 3
+/** The wait before each new try of a piece (not back to back: a blip on the connection needs a moment to pass). */
+export const PIECE_RETRY_DELAYS_MS = [300, 1000, 2000]
 
 export class TransferError extends Error {}
 
@@ -44,27 +46,51 @@ export interface DownloadOptions {
   onProgress?: (done: number, total: number) => void
   isCancelled?: () => boolean
   retries?: number
+  /** The waits before the 1st, 2nd... retry of a piece. */
+  retryDelaysMs?: number[]
+  /** Waits that long (replaced in tests). */
+  sleep?: (ms: number) => Promise<void>
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Where a download goes in the cache: a folder of its own, so no other download (an earlier one that is still being
+ *  cleaned up, or a clip that is playing) can ever touch this file, while the file keeps its plain name for sharing. */
+export function downloadPath(folder: string, unique: string, fileName: string): { dir: string; path: string } {
+  const dir = `${folder}/${unique.replace(/[^A-Za-z0-9_-]/g, '')}`
+  return { dir, path: `${dir}/${fileName}` }
 }
 
 /**
  * Downloads a whole file piece by piece into the sink. A piece that fails, that starts at another offset than the one
  * asked for, that is empty, or that stops short of both PHONE_CHUNK_BYTES and the end of the file is asked for again
- * (up to `retries` more times); after that the download fails with the offset it stopped at. The sink is written only
- * with good pieces, so a retry never leaves a gap or a repeat.
+ * (up to `retries` more times, after a short wait each); after that the download fails with the offset it stopped at.
+ * The sink is written only with good pieces, so a retry never leaves a gap or a repeat. Cancelling is checked before
+ * each request, after each wait and after each answer: a cancelled download writes nothing more and does not succeed.
  * Resolves with the file's size and type.
  */
 export async function downloadFile(o: DownloadOptions): Promise<{ total: number; mime: string }> {
   const retries = o.retries ?? PIECE_RETRIES
+  const delays = o.retryDelaysMs ?? PIECE_RETRY_DELAYS_MS
+  const sleep = o.sleep ?? defaultSleep
+  const cancelled = (): void => {
+    if (o.isCancelled?.()) throw new TransferError('Cancelled.')
+  }
   let offset = 0
   let total = -1
   let mime = ''
   for (;;) {
-    if (o.isCancelled?.()) throw new TransferError('Cancelled.')
+    cancelled()
     let piece: PhoneChunk | null = null
     let lastError = ''
     for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt > 0) {
+        await sleep(delays[Math.min(attempt - 1, delays.length - 1)] ?? 0)
+        cancelled()
+      }
       try {
         const got = await o.fetchPiece(offset)
+        cancelled()
         const problem = pieceProblem(got, offset, total)
         if (!problem) {
           piece = got
@@ -72,6 +98,7 @@ export async function downloadFile(o: DownloadOptions): Promise<{ total: number;
         }
         lastError = problem
       } catch (e) {
+        if (e instanceof TransferError && e.message === 'Cancelled.') throw e
         lastError = e instanceof Error ? e.message : String(e)
       }
     }
@@ -80,6 +107,8 @@ export async function downloadFile(o: DownloadOptions): Promise<{ total: number;
     mime = piece.mime
     await o.sink.write(piece.data, offset === 0)
     offset += base64Bytes(piece.data)
+    // Not a success when it was cancelled meanwhile: the caller removes the file.
+    cancelled()
     o.onProgress?.(offset, total)
     if (offset >= total) return { total, mime }
   }

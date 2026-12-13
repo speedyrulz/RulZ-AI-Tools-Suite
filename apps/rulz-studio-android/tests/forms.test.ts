@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 // Studio's own request check, imported from the sibling app (its only import is @shared/types, the identical copy).
 import { parseBatchRequest } from '../../rulz-studio/src/main/validate'
+import { videoFrames } from '../src/shared/video'
 import { MAX_SEED, type LoraInfo, type RecipeSummary } from '../src/shared/types'
 import { MAX_BATCH, newLoraEntry, toggleTrigger } from '../src/lib/create'
 import {
@@ -204,5 +205,29 @@ describe('keeping the last forms on the phone', () => {
     const back = restoreVideoForm(JSON.parse(JSON.stringify(form)), [video], [], 'both')
     expect(back).toMatchObject({ prompt: 'kept', seed: 7, seedMode: 'fixed' })
     expect(restoreVideoForm(42, [video], [], 'both').prompt).toBe('')
+  })
+
+  it('restores frames and seconds together: they agree, whichever of them was damaged', () => {
+    const saved = (seconds: unknown, frames: unknown) => restoreVideoForm({ seconds, frames }, [video], [], 'both')
+    const agree = (f: { seconds: number; frames: number }) => expect(videoFrames(f.seconds)).toBe(f.frames)
+    // Both fine.
+    expect(saved(5, 124)).toMatchObject({ seconds: 5, frames: 124 })
+    // They disagree: the frames (what is sent) win, the seconds follow them.
+    const a = saved(10, 124)
+    expect(a.frames).toBe(124)
+    expect(a.seconds).toBeCloseTo(124 / 24)
+    agree(a)
+    // Only one of them saved.
+    expect(saved(10, undefined)).toMatchObject({ seconds: 10, frames: videoFrames(10) })
+    const b = saved('x', 243)
+    expect(b.frames).toBe(243)
+    agree(b)
+    // A frame count off the 17 k + 5 steps, or out of range, is brought onto them.
+    expect(saved(undefined, 100).frames).toBe(107)
+    expect(saved(undefined, 5000).frames).toBe(362)
+    expect(saved(100, undefined).seconds).toBe(15)
+    for (const f of [saved(3, 7), saved(99, 1), saved(1.5, 40)]) agree(f)
+    // Neither: the fresh form's own length.
+    expect(saved(undefined, undefined)).toMatchObject({ seconds: 5, frames: videoFrames(5) })
   })
 })

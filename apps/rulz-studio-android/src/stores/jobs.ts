@@ -17,6 +17,9 @@ interface JobsState {
   clear: () => void
 }
 
+/** Counts every list that comes in (an answer to phone.jobs, a pushed `jobs` event) and every clear: an answer that was
+ *  asked for before a newer list arrived is older than it and is dropped. */
+let seq = 0
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 export const useJobs = create<JobsState>((set, get) => ({
@@ -24,13 +27,18 @@ export const useJobs = create<JobsState>((set, get) => ({
   loaded: false,
   error: '',
   refresh: async () => {
+    const mine = ++seq
     try {
-      set({ jobs: await link.invoke('phone.jobs'), loaded: true, error: '' })
+      const jobs = await link.invoke('phone.jobs')
+      if (mine === seq) set({ jobs, loaded: true, error: '' })
     } catch (e) {
-      set({ error: message(e) })
+      if (mine === seq) set({ error: message(e) })
     }
   },
-  set: (jobs) => set({ jobs, loaded: true }),
+  set: (jobs) => {
+    seq++
+    set({ jobs, loaded: true })
+  },
   /** Returns a message when the computer refused. */
   cancel: async (jobId) => {
     try {
@@ -50,7 +58,10 @@ export const useJobs = create<JobsState>((set, get) => ({
       return message(e)
     }
   },
-  clear: () => set({ jobs: [], loaded: false, error: '' })
+  clear: () => {
+    seq++
+    set({ jobs: [], loaded: false, error: '' })
+  }
 }))
 
 export const anyJobActive = (jobs: PhoneJob[]): boolean => jobs.some(isActive)

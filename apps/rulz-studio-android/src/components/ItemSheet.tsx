@@ -9,6 +9,7 @@ import { link } from '../lib/remote'
 import { useCatalog } from '../stores/catalog'
 import { useCreate } from '../stores/create'
 import { useGallery } from '../stores/gallery'
+import { useLink } from '../stores/link'
 import { useUi } from '../stores/ui'
 import { useVideo } from '../stores/video'
 import { ProgressBar, Stars } from './controls'
@@ -69,6 +70,11 @@ function Detail({ id, close }: { id: string; close: () => void }) {
     setProgress(0)
     try {
       const file = await downloadOriginal((offset) => link.invoke('phone.chunk', item.id, offset), shareFileName(item), (done, total) => setProgress(done / total), () => cancelled.current)
+      // Closed while the last piece was on its way: nothing is left behind, and nothing is shared or played.
+      if (cancelled.current) {
+        void file.remove()
+        throw new Error('Cancelled.')
+      }
       files.current.push(file)
       return file
     } finally {
@@ -230,8 +236,12 @@ function Detail({ id, close }: { id: string; close: () => void }) {
 function PreviewImage({ id, video }: { id: string; video: boolean }) {
   const [src, setSrc] = useState<string | null | undefined>(() => previews.peek(id))
   const [error, setError] = useState('')
+  // A new connection: a preview that failed, or that the computer said was gone, is asked for again.
+  const epoch = useLink((s) => s.connectEpoch)
   useEffect(() => {
     let live = true
+    setError('')
+    setSrc(previews.peek(id))
     previews.load(id).then(
       (u) => live && setSrc(u),
       (e) => live && setError(errorMessage(e))
@@ -239,7 +249,7 @@ function PreviewImage({ id, video }: { id: string; video: boolean }) {
     return () => {
       live = false
     }
-  }, [id])
+  }, [id, epoch])
   if (src) return <img src={src} alt="The picture" className="size-full object-contain" />
   if (video && (src === null || error))
     return (

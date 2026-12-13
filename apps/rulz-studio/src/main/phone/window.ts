@@ -37,3 +37,19 @@ export function phoneWindowHandlers(access: PhoneAccessControl): Record<string, 
 export function shouldHideOnClose(s: { quitting: boolean; sessionEnding: boolean; phoneEnabled: boolean }): boolean {
   return s.phoneEnabled && !s.quitting && !s.sessionEnding
 }
+
+/**
+ * Windows is logging off or shutting down (the window's 'session-end'). The window may be hidden in the tray, so no
+ * close and no before-quit would come on their own: the queue is written to disk at once (the scheduler's stop()
+ * writes jobs.json before its first await, and a second stop() is the same promise, so the quit path that follows
+ * cannot stop it twice), then the normal quit runs. 'query-session-end' is not used: the logoff can still be cancelled
+ * there.
+ */
+export function onSessionEnd(s: { markEnding(): void; stopScheduler(): void; quit(): void }): void {
+  s.markEnding()
+  try {
+    s.stopScheduler()
+  } finally {
+    s.quit()
+  }
+}

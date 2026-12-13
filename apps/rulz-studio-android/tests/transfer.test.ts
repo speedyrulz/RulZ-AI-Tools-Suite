@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { PHONE_CHUNK_BYTES, type PhoneChunk } from '../src/shared/phone'
-import { TransferError, base64Bytes, bytesToBase64, downloadFile, sliceUpload, uploadPng, type UploadCalls } from '../src/lib/transfer'
+import { PIECE_RETRY_DELAYS_MS, TransferError, base64Bytes, bytesToBase64, downloadFile, downloadPath, sliceUpload, uploadPng, type UploadCalls } from '../src/lib/transfer'
+
+/** No waiting between tries in the tests (the waits themselves are tested below). */
+const sleep = async (): Promise<void> => undefined
 
 const makeFile = (n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (i * 7 + 3) % 256)
 
@@ -61,7 +64,7 @@ describe('downloadFile', () => {
     const file = makeFile(PHONE_CHUNK_BYTES + 100)
     const s = server(file, (offset, call) => (offset === PHONE_CHUNK_BYTES && call === 1 ? 'throw' : null))
     const out = sink()
-    await downloadFile({ fetchPiece: s.fetchPiece, sink: out.sink })
+    await downloadFile({ fetchPiece: s.fetchPiece, sink: out.sink, sleep })
     expect(s.calls).toEqual([0, PHONE_CHUNK_BYTES, PHONE_CHUNK_BYTES])
     expect(Buffer.from(out.bytes()).equals(Buffer.from(file))).toBe(true)
   })
@@ -70,7 +73,7 @@ describe('downloadFile', () => {
     const file = makeFile(PHONE_CHUNK_BYTES + 100)
     const s = server(file, (offset, call) => (call === 1 ? (offset === 0 ? 'short' : 'wrong-offset') : null))
     const out = sink()
-    await downloadFile({ fetchPiece: s.fetchPiece, sink: out.sink })
+    await downloadFile({ fetchPiece: s.fetchPiece, sink: out.sink, sleep })
     expect(Buffer.from(out.bytes()).equals(Buffer.from(file))).toBe(true)
     expect(s.calls).toEqual([0, 0, PHONE_CHUNK_BYTES, PHONE_CHUNK_BYTES])
   })
@@ -79,11 +82,11 @@ describe('downloadFile', () => {
     const file = makeFile(PHONE_CHUNK_BYTES + 100)
     const s = server(file, (offset) => (offset === PHONE_CHUNK_BYTES ? 'short' : null))
     const out = sink()
-    const err = await downloadFile({ fetchPiece: s.fetchPiece, sink: out.sink }).catch((e: unknown) => e)
+    const err = await downloadFile({ fetchPiece: s.fetchPiece, sink: out.sink, sleep }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(TransferError)
     expect((err as Error).message).toContain(`stopped at ${PHONE_CHUNK_BYTES} bytes`)
     expect((err as Error).message).toContain('cut short')
-    expect(s.calls.filter((o) => o === PHONE_CHUNK_BYTES)).toHaveLength(3)
+    expect(s.calls.filter((o) => o === PHONE_CHUNK_BYTES)).toHaveLength(4)
     expect(out.parts).toHaveLength(1)
   })
 
@@ -113,6 +116,66 @@ describe('downloadFile', () => {
       })
     ).rejects.toThrow('Cancelled')
     expect(s.calls).toEqual([0])
+  })
+
+  it('waits a little before each new try of a piece, longer each time, and not at all for the first try', async () => {
+    const file = makeFile(PHONE_CHUNK_BYTES + 100)
+    const s = server(file, (offset, call) => (offset === PHONE_CHUNK_BYTES && call <= 3 ? 'throw' : null))
+    const waits: number[] = []
+    const out = sink()
+    await downloadFile({ fetchPiece: s.fetchPiece, sink: out.sink, sleep: async (ms) => void waits.push(ms) })
+    expect(waits).toEqual(PIECE_RETRY_DELAYS_MS)
+    expect(waits).toEqual([300, 1000, 2000])
+    expect(Buffer.from(out.bytes()).equals(Buffer.from(file))).toBe(true)
+  })
+
+  it('writes nothing when it was cancelled while a piece was on its way, and does not succeed', async () => {
+    const file = makeFile(PHONE_CHUNK_BYTES * 2)
+    const s = server(file)
+    let cancelled = false
+    const out = sink()
+    const fetchPiece = async (offset: number): Promise<PhoneChunk> => {
+      const piece = await s.fetchPiece(offset)
+      if (offset === PHONE_CHUNK_BYTES) cancelled = true
+      return piece
+    }
+    await expect(downloadFile({ fetchPiece, sink: out.sink, isCancelled: () => cancelled, sleep })).rejects.toThrow('Cancelled')
+    expect(out.parts).toHaveLength(1)
+  })
+
+  it('does not report success when it was cancelled during the last write', async () => {
+    const file = makeFile(100)
+    let cancelled = false
+    const done: number[] = []
+    await expect(
+      downloadFile({
+        fetchPiece: server(file).fetchPiece,
+        sink: { write: async () => void (cancelled = true) },
+        onProgress: (d) => done.push(d),
+        isCancelled: () => cancelled
+      })
+    ).rejects.toThrow('Cancelled')
+    expect(done).toEqual([])
+  })
+
+  it('stops during the wait before a new try, without asking again', async () => {
+    const s = server(makeFile(100), () => 'throw')
+    let cancelled = false
+    await expect(downloadFile({ fetchPiece: s.fetchPiece, sink: sink().sink, isCancelled: () => cancelled, sleep: async () => void (cancelled = true) })).rejects.toThrow('Cancelled')
+    expect(s.calls).toEqual([0])
+  })
+})
+
+describe('downloadPath', () => {
+  it('gives every download a folder of its own and keeps the plain file name', () => {
+    const a = downloadPath('rulz-downloads', 'aaaa-1111', 'pic.png')
+    const b = downloadPath('rulz-downloads', 'bbbb-2222', 'pic.png')
+    expect(a).toEqual({ dir: 'rulz-downloads/aaaa-1111', path: 'rulz-downloads/aaaa-1111/pic.png' })
+    expect(a.path).not.toBe(b.path)
+    expect(a.path.startsWith(`${a.dir}/`)).toBe(true)
+  })
+  it('cannot be steered out of the folder by the id', () => {
+    expect(downloadPath('rulz-downloads', '../../x', 'p.png').dir).toBe('rulz-downloads/x')
   })
 })
 

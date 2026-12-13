@@ -87,9 +87,11 @@ export function Queue() {
   const cancelBatch = useJobs((s) => s.cancelBatch)
   const recipes = useCatalog((s) => s.recipes)
   const servers = useCatalog((s) => s.servers)
-  const [confirm, setConfirm] = useState<BatchGroup | null>(null)
+  const [confirmId, setConfirmId] = useState<string | null>(null)
   const [problem, setProblem] = useState('')
   const groups = useMemo(() => groupBatches(jobs), [jobs])
+  // The batch from the live list, so the count in the question follows the jobs finishing while it is open.
+  const confirm = groups.find((g) => g.batchId === confirmId) ?? null
   const serverNames = useMemo(() => Object.fromEntries(servers.map((s) => [s.id, s.name])), [servers])
   const recipeOf = (id: string) => recipes.find((r) => r.id === id)
 
@@ -115,7 +117,7 @@ export function Queue() {
                   video={isVideoTask(recipe?.task)}
                   serverNames={serverNames}
                   onCancelJob={(id) => void cancel(id).then((m) => setProblem(m ?? ''))}
-                  onCancelBatch={() => setConfirm(g)}
+                  onCancelBatch={() => setConfirmId(g.batchId)}
                 />
               )
             })}
@@ -124,16 +126,16 @@ export function Queue() {
       </div>
       <Sheet
         open={!!confirm}
-        onOpenChange={(o) => !o && setConfirm(null)}
+        onOpenChange={(o) => !o && setConfirmId(null)}
         title="Cancel the whole batch?"
         footer={
           <>
-            <Button onClick={() => setConfirm(null)}>Keep it</Button>
+            <Button onClick={() => setConfirmId(null)}>Keep it</Button>
             <Button
               variant="danger"
               onClick={() => {
                 const id = confirm?.batchId
-                setConfirm(null)
+                setConfirmId(null)
                 if (id) void cancelBatch(id).then((m) => setProblem(m ?? ''))
               }}
             >

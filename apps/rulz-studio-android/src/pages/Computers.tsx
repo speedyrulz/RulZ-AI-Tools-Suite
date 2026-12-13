@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
 import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
-import { cleanHost, DEFAULT_PORT, parsePairingLink, validPort, type Computer } from '../lib/computers'
+import { cleanHost, DEFAULT_PORT, parsePairingLink, validHost, validPort, type Computer } from '../lib/computers'
 import { cn } from '../lib/format'
 import { link } from '../lib/remote'
 import { useLink } from '../stores/link'
@@ -100,6 +100,7 @@ function AddComputer({ onDone }: { onDone: () => void }) {
     const h = cleanHost(host)
     const p = Number(port)
     if (!h) return setError('Type the computer’s Tailscale address, like 100.88.114.32.')
+    if (!validHost(h)) return setError('That address has characters an address can’t have. Use the Tailscale address, like 100.88.114.32, or its name.')
     if (!validPort(p)) return setError('The port is a number, usually 7422.')
     if (!token.trim()) return setError('Type the pairing code shown on the computer.')
     void add({ name: name.trim() || h.split('.')[0], host: h, port: p, token: token.trim() })

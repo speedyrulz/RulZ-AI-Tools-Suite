@@ -4,7 +4,7 @@
 // Rules: only PHONE_INVOKE channels are answered. The non-phone ones run the window's handler of the same name (same
 // argument checks) and their answers are mapped so nothing with a path leaves this computer. The phone.* ones check
 // every argument here and find files only by library id, never by a path from the phone.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, open, readdir, readFile, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
@@ -38,6 +38,8 @@ const THUMB_PX = 384
 export const PHONE_PREVIEWS_KEEP = 300
 /** An upload nobody added to for this long is dropped. */
 export const PHONE_UPLOAD_IDLE_MS = 2 * 60_000
+/** Pictures (previews, thumbnails, video frames) made or read for phones at once, over all phones; the rest wait. */
+export const PHONE_PICTURE_JOBS = 2
 /** Longest base64 text for one upload piece: PHONE_CHUNK_BYTES encoded, plus a little slack. */
 const MAX_CHUNK_TEXT = Math.ceil(PHONE_CHUNK_BYTES / 3) * 4 + 4
 
@@ -65,6 +67,8 @@ export interface PhoneHostDeps {
   jobsEventMs?: number
   uploadIdleMs?: number
   previewsKeep?: number
+  /** Tests: awaited just before an upload piece is written and before a finished upload is read (to hold them). */
+  uploadHooks?: { beforeWrite?: () => Promise<void>; beforeRead?: () => Promise<void> }
 }
 
 export interface StudioPhoneHost extends PhoneHost {
@@ -74,13 +78,65 @@ export interface StudioPhoneHost extends PhoneHost {
   libraryAdded(items: LibraryItem[]): void
   /** Uploads in progress (tests). */
   uploadCount(): number
+  /** Disconnected owners still remembered (tests: the set must not grow forever). */
+  closedCount(): number
   dispose(): Promise<void>
 }
 
 // ---------------------------------------------------------------------------------------------
 // Mapping: field by field, so a new field on Job or LibraryItem never reaches the phone by accident
 // ---------------------------------------------------------------------------------------------
-export function phoneJob(j: Job): PhoneJob {
+/** How server ids and texts look to the phone: a hand-added server's id ('manual:<url>') carries its LAN address, so
+ *  the phone gets an opaque one, and server addresses in messages become the server's name. */
+export interface PhoneServerView {
+  serverId(id: string): string
+  text(s: string): string
+}
+const PLAIN_VIEW: PhoneServerView = { serverId: (id) => id, text: (s) => scrubPaths(scrubAddresses(s)) }
+
+const SOME_SERVER = 'a server'
+/** Addresses of machines on this network (a server removed from the list since): http(s) URLs whose host is an IP
+ *  address, localhost, a Tailscale (.ts.net) name or a single-label name, and bare <IPv4>:<port>, become "a server".
+ *  Public names (huggingface.co) stay. */
+export function scrubAddresses(s: string): string {
+  return s
+    .replace(/\b(?:https?|wss?):\/\/(\[[0-9A-Fa-f:.]+\]|[^\s/:'"<>?#]+)(:\d{1,5})?/gi, (m, host: string) => {
+      const h = host.toLowerCase()
+      const local =
+        h.startsWith('[') || /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h === 'localhost' || h.endsWith('.ts.net') || h.endsWith('.localhost') || !h.includes('.')
+      return local ? SOME_SERVER : m
+    })
+    .replace(/(^|[^\w.:/-])\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b/g, (_m, pre: string) => pre + SOME_SERVER)
+}
+
+/** 'manual:<url>' -> 'manual:<first 12 hex of sha256(url)>'; every other id as it is. */
+export function opaqueServerId(id: string): string {
+  return id.startsWith('manual:') ? `manual:${createHash('sha256').update(id.slice('manual:'.length)).digest('hex').slice(0, 12)}` : id
+}
+
+export function serverView(servers: ServerConfig[]): PhoneServerView {
+  // longest first, so 'http://h:1' inside 'http://h:10' never wins
+  const swaps = servers
+    .flatMap((c) => {
+      const out: [string, string][] = [[c.url, c.name]]
+      if (c.id !== c.url) out.push([c.id, c.name])
+      const bare = c.url.replace(/^https?:\/\//i, '')
+      if (bare && bare !== c.url) out.push([bare, c.name])
+      return out
+    })
+    .filter(([from]) => from.length > 0)
+    .sort((a, b) => b[0].length - a[0].length)
+  return {
+    serverId: opaqueServerId,
+    text: (s) => {
+      let out = s
+      for (const [from, to] of swaps) out = out.split(from).join(to)
+      return scrubPaths(scrubAddresses(out))
+    }
+  }
+}
+
+export function phoneJob(j: Job, view: PhoneServerView = PLAIN_VIEW): PhoneJob {
   const out: PhoneJob = {
     id: j.id,
     batchId: j.batchId,
@@ -95,23 +151,28 @@ export function phoneJob(j: Job): PhoneJob {
   }
   const seed = j.settings.values.seed
   if (typeof seed === 'number') out.seed = seed
-  if (j.serverId) out.serverId = j.serverId
-  if (j.waitReason) out.waitReason = scrubPaths(j.waitReason)
+  if (j.serverId) out.serverId = view.serverId(j.serverId)
+  if (j.waitReason) out.waitReason = view.text(j.waitReason)
   if (j.startedAt !== undefined) out.startedAt = j.startedAt
   if (j.finishedAt !== undefined) out.finishedAt = j.finishedAt
   if (j.progress) out.progress = { value: j.progress.value, max: j.progress.max }
-  if (j.error) out.error = scrubPaths(j.error)
+  if (j.error) out.error = view.text(j.error)
   return out
 }
 
-/** Unfinished jobs plus the newest PHONE_RECENT_JOBS finished ones, newest first. */
-export function phoneJobs(jobs: Job[]): PhoneJob[] {
+/** Unfinished jobs plus the newest PHONE_RECENT_JOBS finished ones, and every other job of their batches (so the phone
+ *  always sees whole batches and counts them right), newest first. */
+export function phoneJobs(jobs: Job[], view: PhoneServerView = PLAIN_VIEW): PhoneJob[] {
   const open = jobs.filter((j) => !FINISHED.has(j.state))
   const done = jobs
     .filter((j) => FINISHED.has(j.state))
     .sort((a, b) => (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt))
     .slice(0, PHONE_RECENT_JOBS)
-  return [...open, ...done].sort((a, b) => b.createdAt - a.createdAt || a.index - b.index).map(phoneJob)
+  const batches = new Set([...open, ...done].map((j) => j.batchId))
+  return jobs
+    .filter((j) => batches.has(j.batchId))
+    .sort((a, b) => b.createdAt - a.createdAt || a.index - b.index)
+    .map((j) => phoneJob(j, view))
 }
 
 const MIME: Record<string, string> = {
@@ -140,7 +201,7 @@ export function phoneItem(item: LibraryItem, bytes: number): PhoneItem {
     recipeLabel: item.recipeLabel,
     settings: structuredClone(item.settings),
     sentPrompt: item.sentPrompt,
-    serverId: item.server.id,
+    serverId: opaqueServerId(item.server.id),
     serverName: item.server.name,
     rating: item.rating,
     tags: [...item.tags],
@@ -155,8 +216,45 @@ export function phoneItem(item: LibraryItem, bytes: number): PhoneItem {
 }
 
 /** Takes Windows paths (C:\..., \\server\...) out of a message meant for the phone. */
+const FILE = '(a file on the computer)'
+/** Takes paths on this computer out of a message meant for the phone: Windows paths (spaces included, to the end of
+ *  the line or the next quote), \\?\ and UNC paths, file: URLs, and the POSIX paths of WSL and Linux servers. Taking
+ *  out too much is fine; leaving a path in is not. */
 export function scrubPaths(s: string): string {
-  return s.replace(/\b[A-Za-z]:[\\/][^\s'"<>|]*/g, '(a file on the computer)').replace(/\\\\[^\s'"<>|]+/g, '(a file on the computer)')
+  return s
+    .replace(/file:\/\/[^\r\n'"<>]*/gi, FILE)
+    .replace(/\\\\[^\r\n'"<>|]+/g, FILE)
+    .replace(/(^|[^A-Za-z0-9])[A-Za-z]:[\\/][^\r\n'"<>|]*/g, (_m, pre: string) => pre + FILE)
+    .replace(/(^|[^A-Za-z0-9.:/~-])\/(home|mnt|root|Users|tmp|opt|usr|var|workspace)(\/[^\r\n'"<>|]*|(?=[\s'"]|$))/g, (_m, pre: string) => pre + FILE)
+    // any other absolute path of two or more parts, where a path can start (not inside a URL, not "1/2")
+    .replace(/(^|[\s'"(=:])\/[^/\s'"<>|:]+\/[^\r\n'"<>|]*/g, (_m, pre: string) => pre + FILE)
+}
+
+/** A ServerStatus for the phone: an opaque id for a hand-added server, its error without paths or addresses. */
+function scrubStatus(s: ServerStatus, view: PhoneServerView = PLAIN_VIEW): ServerStatus {
+  const out = { ...s, id: view.serverId(s.id) }
+  if (s.error) out.error = view.text(s.error)
+  return out
+}
+
+/** recipes.check answers: opaque server ids, bad values and messages without paths or addresses. */
+function scrubChecks(v: unknown, view: PhoneServerView = PLAIN_VIEW): unknown {
+  if (!Array.isArray(v)) return v
+  return v.map((c) => {
+    if (!isRecord(c)) return c
+    const out: Record<string, unknown> = { ...c }
+    if (typeof out.serverId === 'string') out.serverId = view.serverId(out.serverId)
+    for (const k of ['error', 'message']) if (typeof out[k] === 'string') out[k] = view.text(out[k] as string)
+    if (Array.isArray(out.badValues)) {
+      out.badValues = out.badValues.map((b) => {
+        if (!isRecord(b)) return b
+        const bv: Record<string, unknown> = { ...b }
+        for (const k of ['value', 'reason', 'error', 'message']) if (typeof bv[k] === 'string') bv[k] = view.text(bv[k] as string)
+        return bv
+      })
+    }
+    return out
+  })
 }
 
 /** One plain sentence for the phone: a file-system error (whose text names the path) becomes a general one. */
@@ -207,6 +305,10 @@ interface Upload {
   /** Pieces and the finish run one after another (the server does not wait for one request before the next). */
   chain: Promise<unknown>
   gone: boolean
+  /** uploadFinish is storing it: the slot stays taken until the input store has answered. */
+  finishing: boolean
+  /** The input store has the picture: too late to cancel. */
+  storing: boolean
 }
 
 export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
@@ -232,6 +334,8 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
 
   // Owners whose connection ended (ids are never reused): a request still running for one lets go of what it took.
   const closed = new Set<string>()
+  /** Requests running now, per owner. */
+  const running = new Map<string, number>()
   const uploads = new Map<string, Upload>()
   // Left-over pieces of uploads from an earlier run.
   const ready = rm(uploadsDir, { recursive: true, force: true })
@@ -254,6 +358,47 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     }
   }
   const mapItem = async (item: LibraryItem): Promise<PhoneItem> => phoneItem(item, await sizeOf(item))
+
+  // ---- one queue for picture work over all phones -----------------------------------------------------------------------
+  // Making previews and video frames takes the main process's time and memory: at most PHONE_PICTURE_JOBS run at once,
+  // the rest wait their turn, and the waiting requests of a phone that has gone are dropped without running.
+  interface PictureTask {
+    owner: string
+    run: () => Promise<string | null>
+    resolve: (v: string | null) => void
+    reject: (e: unknown) => void
+  }
+  const pictureQueue: PictureTask[] = []
+  let picturesRunning = 0
+  const nextPicture = (): void => {
+    while (picturesRunning < PHONE_PICTURE_JOBS && pictureQueue.length) {
+      const t = pictureQueue.shift()!
+      if (closed.has(t.owner)) {
+        t.reject(new Error('This phone is disconnected.'))
+        continue
+      }
+      picturesRunning++
+      t.run()
+        .then(t.resolve, t.reject)
+        .finally(() => {
+          picturesRunning--
+          nextPicture()
+        })
+    }
+  }
+  const pictureSlot = (owner: string, run: () => Promise<string | null>): Promise<string | null> =>
+    new Promise((resolve, reject) => {
+      pictureQueue.push({ owner, run, resolve, reject })
+      nextPicture()
+    })
+  /** A phone has gone: its waiting picture requests are answered (to nobody) without running. */
+  function dropQueuedPictures(owner: string): void {
+    for (let i = pictureQueue.length - 1; i >= 0; i--) {
+      if (pictureQueue[i].owner !== owner) continue
+      const [t] = pictureQueue.splice(i, 1)
+      t.reject(new Error('This phone is disconnected.'))
+    }
+  }
 
   // ---- pictures --------------------------------------------------------------------------------------------------------
   const inFlight = new Map<string, Promise<string | null>>()
@@ -367,16 +512,31 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
   }
 
   // ---- uploads ---------------------------------------------------------------------------------------------------------
-  const drop = async (u: Upload): Promise<void> => {
-    if (u.gone) return
-    u.gone = true
-    uploads.delete(u.id)
-    if (u.timer) clearTimeout(u.timer)
-    u.timer = null
+  /** Closes the temp file and deletes it; a delete refused while something still had it open is tried once more. */
+  const cleanup = async (u: Upload): Promise<void> => {
     const h = u.handle
     u.handle = null
     await h?.close().catch(() => undefined)
-    await rm(u.path, { force: true }).catch(() => undefined)
+    try {
+      await rm(u.path, { force: true })
+    } catch {
+      await new Promise((r) => setTimeout(r, 100))
+      await rm(u.path, { force: true }).catch(() => undefined)
+    }
+  }
+  /** Ends an upload (cancel, disconnect, idle, dispose). The file is closed and deleted on the upload's own chain, after
+   *  any piece being written or the finish being read, never under them. */
+  const drop = (u: Upload): Promise<void> => {
+    if (!u.gone) {
+      u.gone = true
+      if (!u.finishing) uploads.delete(u.id) // a finishing upload frees its slot when the store has answered
+      if (u.timer) clearTimeout(u.timer)
+      u.timer = null
+    }
+    // A finishing upload deletes its own file and checks `gone` after reading it (so nothing is stored); waiting for its
+    // chain here would wait for the input store too.
+    if (u.finishing) return Promise.resolve()
+    return inOrder(u, () => cleanup(u))
   }
   const touch = (u: Upload): void => {
     if (u.timer) clearTimeout(u.timer)
@@ -388,7 +548,7 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     if (!u || u.owner !== owner || u.gone) throw new Error('That upload is not in progress.')
     return u
   }
-  const inOrder = <T>(u: Upload, fn: () => Promise<T>): Promise<T> => {
+  function inOrder<T>(u: Upload, fn: () => Promise<T>): Promise<T> {
     const run = u.chain.then(fn, fn)
     u.chain = run.catch(() => undefined)
     return run
@@ -399,23 +559,20 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     for (const u of uploads.values()) if (u.owner === owner) throw new Error('This phone is already sending a picture.')
     const uploadId = randomUUID()
     // Held at once (before any await), so two starts side by side both count.
-    const u: Upload = { id: uploadId, owner, size: n, received: 0, path: join(uploadsDir, `${uploadId}.part`), handle: null, timer: null, chain: Promise.resolve(), gone: false }
+    const u: Upload = { id: uploadId, owner, size: n, received: 0, path: join(uploadsDir, `${uploadId}.part`), handle: null, timer: null, chain: Promise.resolve(), gone: false, finishing: false, storing: false }
     uploads.set(uploadId, u)
-    touch(u)
-    try {
+    // Opening runs on the upload's chain too, so a drop meanwhile waits for it and then deletes the file.
+    await inOrder(u, async () => {
       await ready
       await mkdir(uploadsDir, { recursive: true })
       const h = await open(u.path, 'w')
-      if (u.gone) {
-        await h.close().catch(() => undefined)
-        await rm(u.path, { force: true }).catch(() => undefined)
-        throw new Error('The upload was stopped.')
-      }
       u.handle = h
-    } catch (e) {
+      if (u.gone) throw new Error('The upload was stopped.')
+      touch(u) // the idle clock starts once the file is open (a slow disk must not drop the upload while opening)
+    }).catch(async (e) => {
       await drop(u)
       throw e
-    }
+    })
     return { uploadId }
   }
   const uploadChunk = (owner: string, uploadId: unknown, offset: unknown, data: unknown): Promise<{ received: number }> => {
@@ -430,13 +587,14 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
       const buf = Buffer.from(data, 'base64')
       if (buf.length > PHONE_CHUNK_BYTES) throw new Error(`A piece may hold at most ${PHONE_CHUNK_BYTES} bytes.`)
       if (u.received + buf.length > u.size) throw new Error('The picture is longer than its size said.')
+      await d.uploadHooks?.beforeWrite?.()
       let written = 0
       while (written < buf.length) {
         const r = await u.handle.write(buf, written, buf.length - written, u.received + written)
         written += r.bytesWritten
       }
       u.received += buf.length
-      touch(u)
+      if (!u.gone) touch(u)
       return { received: u.received }
     })
   }
@@ -445,27 +603,57 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     return inOrder(u, async () => {
       if (u.gone || !u.handle) throw new Error('That upload is not in progress.')
       if (u.received !== u.size) throw new Error(`Only ${u.received} of ${u.size} bytes have arrived.`)
-      let bytes: Buffer
+      u.finishing = true
+      if (u.timer) clearTimeout(u.timer)
+      u.timer = null
       try {
-        await u.handle.close()
-        u.handle = null
-        bytes = await readFile(u.path)
+        let bytes: Buffer
+        try {
+          await u.handle.close()
+          u.handle = null
+          await d.uploadHooks?.beforeRead?.()
+          bytes = await readFile(u.path)
+        } finally {
+          await cleanup(u) // the temp file goes now (already on the chain); the slot stays until the store has answered
+        }
+        // cancelled (or the phone left) while the file was read: nothing is stored
+        if (u.gone) throw new Error('The upload was cancelled.')
+        u.storing = true
+        return await d.inputs.add(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), 'image')
       } finally {
-        await drop(u)
+        u.gone = true
+        uploads.delete(u.id)
       }
-      return d.inputs.add(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength), 'image')
     })
   }
   const release = async (owner: string): Promise<void> => {
+    dropQueuedPictures(owner)
     await Promise.all([...uploads.values()].filter((u) => u.owner === owner).map((u) => drop(u)))
   }
 
   // ---- the channels ----------------------------------------------------------------------------------------------------
+  const view = (): PhoneServerView => serverView(d.servers.list())
+  /** A server id from the phone: its opaque 'manual:<hash>' back to the real id; any other as it is. */
+  const realServerId = (v: unknown): unknown => {
+    if (typeof v !== 'string' || !/^manual:[0-9a-f]{12}$/.test(v)) return v
+    const c = d.servers.list().find((s) => opaqueServerId(s.id) === v)
+    if (!c) throw new Error('That server is not in the list.')
+    return c.id
+  }
+  /** The arguments of a window handler, with the phone's server ids made real. */
+  const realArgs = (channel: string, args: unknown[]): unknown[] => {
+    const a = [...args]
+    if (channel === 'queue.submit' && isRecord(a[0])) a[0] = { ...a[0], gpu: realServerId(a[0].gpu) }
+    if (channel === 'models.list' && a[1] !== undefined) a[1] = realServerId(a[1])
+    if (channel === 'models.loras' && a[0] !== undefined) a[0] = realServerId(a[0])
+    return a
+  }
+
   type PhoneHandler = (owner: string, args: unknown[]) => unknown
   const own: Record<string, PhoneHandler> = {
-    'phone.settings': (): PhoneSettings => ({ defaultGpu: d.settings.get().defaultGpu }),
-    'phone.servers': (): PhoneServer[] => d.servers.list().map((s) => ({ id: s.id, name: s.name, enabled: s.enabled })),
-    'phone.jobs': (): PhoneJob[] => phoneJobs(d.scheduler.list()),
+    'phone.settings': (): PhoneSettings => ({ defaultGpu: opaqueServerId(d.settings.get().defaultGpu) }),
+    'phone.servers': (): PhoneServer[] => d.servers.list().map((s) => ({ id: opaqueServerId(s.id), name: s.name, enabled: s.enabled })),
+    'phone.jobs': (): PhoneJob[] => phoneJobs(d.scheduler.list(), view()),
     'phone.query': async (_o, [q]): Promise<PhoneItemPage> => {
       const page = d.library.query(parsePhoneQuery(q))
       return { items: await Promise.all(page.items.map(mapItem)), total: page.total }
@@ -474,14 +662,23 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
       const item = d.library.get(id(itemId, 'The picture id'))
       return item ? mapItem(item) : null
     },
-    'phone.thumb': (_o, [itemId]) => thumb(id(itemId, 'The picture id')),
-    'phone.preview': (_o, [itemId]) => preview(id(itemId, 'The picture id')),
+    'phone.thumb': (owner, [itemId]) => {
+      const pid = id(itemId, 'The picture id')
+      return pictureSlot(owner, () => thumb(pid))
+    },
+    'phone.preview': (owner, [itemId]) => {
+      const pid = id(itemId, 'The picture id')
+      return pictureSlot(owner, () => preview(pid))
+    },
     'phone.chunk': (_o, [itemId, offset]) => chunk(id(itemId, 'The picture id'), offset),
     'phone.uploadStart': (owner, [size]) => uploadStart(owner, size),
     'phone.uploadChunk': (owner, [uploadId, offset, data]) => uploadChunk(owner, uploadId, offset, data),
     'phone.uploadFinish': (owner, [uploadId]) => uploadFinish(owner, uploadId),
     'phone.uploadCancel': async (owner, [uploadId]) => {
-      await drop(mine(owner, uploadId))
+      const u = mine(owner, uploadId)
+      // the input store already has it: saying "cancelled" would be wrong (a disconnect just lets it finish)
+      if (u.storing) throw new Error('The picture is already being stored.')
+      await drop(u)
     }
   }
 
@@ -494,8 +691,13 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     }
     const fn = d.handlers[channel]
     if (!fn) throw new Error('The phone may not do that.')
-    const value = await fn(...args)
+    const value = await fn(...realArgs(channel, args))
     if (channel === 'library.setRating') return mapItem(value as LibraryItem)
+    if (channel === 'servers.status') {
+      const v = view()
+      return Array.isArray(value) ? (value as ServerStatus[]).map((s) => scrubStatus(s, v)) : value
+    }
+    if (channel === 'recipes.check') return scrubChecks(value, view())
     return value
   }
 
@@ -509,7 +711,7 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     latestJobs = null
     if (!jobs || !wanted()) return
     lastJobsSent = now()
-    emit('jobs', phoneJobs(jobs))
+    emit('jobs', phoneJobs(jobs, view()))
   }
 
   let disposed = false
@@ -518,13 +720,20 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     name: d.name ?? hostname(),
     async invoke(owner, channel, args) {
       if (closed.has(owner)) throw new Error('This phone is disconnected.')
+      running.set(owner, (running.get(owner) ?? 0) + 1)
       try {
         return await invokeOne(owner, channel, Array.isArray(args) ? args : [])
       } catch (e) {
-        throw phoneError(e)
+        const err = phoneError(e)
+        throw new Error(view().text(err.message))
       } finally {
         // The socket closed while this request ran: let go of what it just took.
         if (closed.has(owner)) await release(owner)
+        running.set(owner, (running.get(owner) ?? 1) - 1)
+        if (!running.get(owner)) {
+          running.delete(owner)
+          closed.delete(owner) // nothing of it runs any more and its uploads are gone: forget it
+        }
       }
     },
     subscribe(listener) {
@@ -534,7 +743,8 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
       }
     },
     async release(owner) {
-      closed.add(owner)
+      // Remembered only while a request of it still runs (the server sends nothing from a closed socket anyway).
+      if (running.has(owner)) closed.add(owner)
       await release(owner)
     },
     jobsChanged(jobs) {
@@ -550,7 +760,8 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
     },
     serversChanged(status) {
       if (disposed || !wanted()) return
-      emit('servers', status)
+      const v = view()
+      emit('servers', status.map((st) => scrubStatus(st, v)))
     },
     libraryAdded(items) {
       if (disposed || !wanted() || !items.length) return
@@ -560,6 +771,7 @@ export function createStudioPhoneHost(d: PhoneHostDeps): StudioPhoneHost {
       )
     },
     uploadCount: () => uploads.size,
+    closedCount: () => closed.size,
     async dispose() {
       disposed = true
       if (jobsTimer) clearTimeout(jobsTimer)

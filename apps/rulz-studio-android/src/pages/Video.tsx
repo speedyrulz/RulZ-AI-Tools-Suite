@@ -281,6 +281,7 @@ export function Video() {
     body = (
       <div className="mx-auto max-w-lg space-y-4 p-4">
         <p className="rounded-xl border border-border bg-panel-2 p-3 text-xs text-muted">Video needs an RTX 50 card and a lot of free RAM on the computer. A 5 second clip takes about four minutes. The clip has sound.</p>
+        {catalogError && <p className="text-[13px] text-danger-text">{catalogError} The rest is shown; it is read again when the connection comes back.</p>}
         {note && <p className="text-[13px] text-warn-text">{note}</p>}
         <ModeSwitch />
         <StartFrameCard />

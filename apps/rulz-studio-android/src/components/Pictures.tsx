@@ -5,6 +5,7 @@ import { cn } from '../lib/format'
 import { link } from '../lib/remote'
 import { PictureCache } from '../lib/thumbs'
 import type { GalleryStore } from '../stores/gallery'
+import { useLink } from '../stores/link'
 import { Spinner } from './ui'
 
 export const thumbs = new PictureCache((id) => link.invoke('phone.thumb', id), 500, 4)
@@ -17,11 +18,13 @@ export function CachedPicture({ id, cache, className, alt = '', eager, video }: 
   const [src, setSrc] = useState<string | null | undefined>(() => cache.peek(id))
   const [visible, setVisible] = useState(!!eager)
   const [failed, setFailed] = useState(false)
+  // A new connection: a picture that failed to load, or that the computer said was gone, is asked for again.
+  const epoch = useLink((s) => s.connectEpoch)
 
   useEffect(() => {
     setSrc(cache.peek(id))
     setFailed(false)
-  }, [id, cache])
+  }, [id, cache, epoch])
 
   useEffect(() => {
     if (visible || !ref.current) return
@@ -40,7 +43,7 @@ export function CachedPicture({ id, cache, className, alt = '', eager, video }: 
     return () => {
       live = false
     }
-  }, [visible, src, id, cache])
+  }, [visible, src, id, cache, epoch])
 
   return (
     <div ref={ref} className={cn('flex items-center justify-center overflow-hidden bg-panel-2', className)}>
