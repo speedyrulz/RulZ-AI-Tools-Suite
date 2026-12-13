@@ -1,12 +1,13 @@
 import { api } from '../lib/api'
 import { useApp } from './app'
 import { useCatalog } from './catalog'
-import { useCreate } from './create'
+import { flushPendingSave, useCreate } from './create'
+import { useEdit } from './edit'
 import { useGallery } from './gallery'
 import { useJobs } from './jobs'
 import { useServers } from './servers'
 import { useTests } from './tests'
-import { initVideo } from './video'
+import { initVideo, useVideo } from './video'
 
 /** Loads everything the pages start from. Create comes last: it reads the settings and the recipes. */
 export async function bootStores(): Promise<void> {
@@ -17,6 +18,9 @@ export async function bootStores(): Promise<void> {
   await useTests.getState().load()
 }
 
+const RECHECK_MS = 30_000
+let lastRecheck = 0
+
 /** Subscribes to the main process's events once; returns the unsubscribe function. */
 export function startEvents(): () => void {
   const on = api().on
@@ -26,9 +30,18 @@ export function startEvents(): () => void {
     on.servers((statuses) => {
       const before = new Set(useServers.getState().statuses.filter((s) => s.online).map((s) => s.id))
       useServers.getState().setStatuses(statuses)
+      const after = new Set(statuses.filter((s) => s.online).map((s) => s.id))
       // A server that was not online before: the model lists and LoRAs main answered [] to may be filled now.
       if (statuses.some((s) => s.online && !before.has(s.id))) void useCatalog.getState().reloadForServers()
-      useCreate.getState().scheduleCheck()
+      // The checks look at the online servers and their model lists: re-run them when that set changed, and every
+      // 30 s (main keeps a model list that long), so a model added on a server that stayed online is seen too.
+      const changed = after.size !== before.size || [...after].some((id) => !before.has(id))
+      if (changed || Date.now() - lastRecheck >= RECHECK_MS) {
+        lastRecheck = Date.now()
+        useCreate.getState().scheduleCheck()
+        useEdit.getState().scheduleCheck()
+        void useVideo.getState().runCheck()
+      }
     }),
     on.tests((tests) => useTests.getState().setTests(tests)),
     on.libraryAdded((items) => {
@@ -36,7 +49,13 @@ export function startEvents(): () => void {
       useGallery.getState().onLibraryAdded(items)
     })
   ]
-  return () => offs.forEach((off) => off())
+  // A change made in the last 0.8 s is still waiting on its timer when the window closes.
+  const hasWindow = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+  if (hasWindow) window.addEventListener('pagehide', flushPendingSave)
+  return () => {
+    offs.forEach((off) => off())
+    if (hasWindow) window.removeEventListener('pagehide', flushPendingSave)
+  }
 }
 
 /** Opens a picture's detail view in the Gallery. */

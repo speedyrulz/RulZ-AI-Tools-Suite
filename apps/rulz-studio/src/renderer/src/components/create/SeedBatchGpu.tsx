@@ -6,9 +6,21 @@ import { useCreate } from '../../stores/create'
 import { selectOnlineIds, useServers } from '../../stores/servers'
 import { Card, Field, IconButton, Input, NumberInput, Segmented } from '../ui'
 
+/** What committing a typed seed does: an error, or the seed to set and whether the mode must become Fixed (a typed seed is ignored in Random mode). */
+export function seedCommit(
+  draft: string,
+  current: number,
+  mode: string
+): { error: true } | { error: false; seed: number; toFixed: boolean } {
+  const n = parseSeed(draft)
+  if (n === null) return { error: true }
+  return { error: false, seed: n, toFixed: mode === 'random' && n !== current }
+}
+
 function SeedField() {
   const seed = useCreate((s) => s.seed)
   const setSeed = useCreate((s) => s.setSeed)
+  const setSeedMode = useCreate((s) => s.setSeedMode)
   const rollSeed = useCreate((s) => s.rollSeed)
   const [draft, setDraft] = useState(String(seed))
   const [error, setError] = useState(false)
@@ -17,11 +29,12 @@ function SeedField() {
     setError(false)
   }, [seed])
   const commit = (): void => {
-    const n = parseSeed(draft)
-    if (n === null) setError(true)
+    const r = seedCommit(draft, seed, useCreate.getState().seedMode)
+    if (r.error) setError(true)
     else {
       setError(false)
-      setSeed(n)
+      if (r.toFixed) setSeedMode('fixed')
+      setSeed(r.seed)
     }
   }
   return (

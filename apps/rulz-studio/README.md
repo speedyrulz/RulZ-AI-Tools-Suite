@@ -72,7 +72,8 @@ the prompt (other clothes, extra jewellery).
 ## Pages
 
 - **Create:** recipe, models, prompt (and negative where the recipe has one), size, seed, steps and sampler, the LoRA
-  stack, batch size (1 to 64), seed mode (random, fixed or counting up) and which card: one server or **Both**. The
+  stack, batch size (1 to 64), seed mode (random, fixed or counting up; typing a seed in random mode switches to
+  fixed, so that seed is used) and which card: one server or **Both**. The
   LoRA list shows only LoRAs that fit the recipe's model family. Each LoRA's trigger words come from Studio's own
   list, RulZ Model Library or the LoRA's training notes; switch single words off, or edit the list. Trigger words go
   in front of the prompt, once each.
@@ -109,7 +110,8 @@ the prompt (other clothes, extra jewellery).
   or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
   Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
   settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
-  filter (**Videos only**); see Video below for what the detail view does with them.
+  filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the
+  detail view does with them.
 - **Settings:** servers, library folder, RAM safety margin, prompt helper (LLM Suite address and model), default card,
   theme.
 

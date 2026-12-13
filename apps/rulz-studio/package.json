@@ -1,7 +1,7 @@
 {
   "name": "rulz-studio",
   "productName": "RulZ Studio",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Render with your own models and LoRAs on your ComfyUI servers, with a gallery that keeps every setting.",
   "main": "./out/main/index.js",
   "author": "RulZ",
@@ -18,7 +18,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "ws": "8.22.0"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "@radix-ui/react-dialog": "1.3.1",
