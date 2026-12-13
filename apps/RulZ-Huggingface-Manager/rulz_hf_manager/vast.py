@@ -578,6 +578,10 @@ def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
         with _jobs_lock:
             if entry['call'] is mine:
                 entry['call'] = None
+            # What was kept may be from before an action (a Cancel whose fresh look failed): no tab reuses it now,
+            # and an older call still running cannot put it back.
+            if started >= entry['start']:
+                entry['start'], entry['result'] = started, None
         mine.set_exception(e)
         raise
     with _jobs_lock:
