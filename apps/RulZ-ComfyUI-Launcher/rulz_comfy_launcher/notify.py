@@ -57,6 +57,14 @@ class Notifier(QObject):
         if self._settings().notify_crash:
             self._show(name, f"{name} was not restarted: {reason}", info=False)
 
+    def not_responding(self, name: str) -> None:
+        if self._settings().notify_crash:
+            self._show(name, f"{name} is not answering. It may be loading a model, or stuck.", info=False)
+
+    def idle_stopping(self, name: str) -> None:
+        if self._settings().notify_stopped:
+            self._show(name, f"{name} is idle and stops in 1 minute unless a job starts.", info=True)
+
     def ram_low(self, available_gb: float, total_gb: float) -> None:
         if self._settings().ram_notify:
             self._show(APP_NAME, f"Free memory is low: {available_gb:.1f} GB of {total_gb:.1f} GB "

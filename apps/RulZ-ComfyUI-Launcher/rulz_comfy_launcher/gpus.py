@@ -59,6 +59,35 @@ def parse_gpu_line(line: str) -> GpuInfo | None:
                    utilization=_to_int(parts[6]), temperature=_to_int(parts[7]))
 
 
+def _free_mib(gpu: GpuInfo) -> int:
+    return max(0, gpu.memory_total - gpu.memory_used)
+
+
+def pick_least_used(gpus: list[GpuInfo], allowed_uuids: list[str],
+                    taken_uuids: set[str]) -> tuple[GpuInfo | None, str]:
+    """The card with the most free memory that no server of this launcher uses.
+
+    ``allowed_uuids`` limits the choice (empty = every card). When every
+    candidate is taken, the one with the most free memory is returned anyway and
+    the reason says so; the caller then shows the usual same-GPU warning.
+    Returns ``(card, one-line reason for the log)``.
+    """
+    allowed = set(allowed_uuids)
+    candidates = [g for g in gpus if not allowed or g.uuid in allowed]
+    if not candidates:
+        if allowed:
+            return None, "None of the allowed GPUs was found, so no card could be picked."
+        return None, "No GPU readings are available, so no card could be picked."
+    free = [g for g in candidates if g.uuid not in taken_uuids]
+    pool = free or candidates
+    best = min(pool, key=lambda g: (-_free_mib(g), g.index))
+    gb = _free_mib(best) / 1024
+    label = f"GPU {best.index} ({best.name}): {gb:.1f} GB free"
+    if free:
+        return best, f"Picked {label}, the most of the free cards."
+    return best, f"Every allowed card is already used by this launcher; picked {label}, the most."
+
+
 def find_nvidia_smi() -> str:
     found = shutil.which("nvidia-smi")
     if found:

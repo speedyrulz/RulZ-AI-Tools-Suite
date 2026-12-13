@@ -20,7 +20,8 @@ CONFIG_VERSION = 1
 GPU_AUTO = "auto"      # do not pass --cuda-device: ComfyUI sees every card
 GPU_SELECT = "select"  # pass --cuda-device with the chosen cards
 GPU_CPU = "cpu"        # pass --cpu
-GPU_MODES = (GPU_AUTO, GPU_SELECT, GPU_CPU)
+GPU_LEAST = "least"    # the window picks the least used allowed card at start (Profile.gpus = allowed)
+GPU_MODES = (GPU_AUTO, GPU_SELECT, GPU_CPU, GPU_LEAST)
 
 THEME_DARK = "dark"
 THEME_LIGHT = "light"
@@ -117,6 +118,7 @@ class Profile:
     restart_max_tries: int = 3        # automatic restarts allowed within the window (1..20)
     restart_window_minutes: int = 10  # length of that window in minutes (1..1440)
     log_to_file: bool = False         # also write the server output to a log file
+    idle_stop_minutes: int = 0        # stop the server after this many idle minutes (0 = off, 1..1440)
 
     def to_dict(self) -> dict:
         return {
@@ -142,6 +144,7 @@ class Profile:
             "restart_max_tries": self.restart_max_tries,
             "restart_window_minutes": self.restart_window_minutes,
             "log_to_file": self.log_to_file,
+            "idle_stop_minutes": self.idle_stop_minutes,
         }
 
     @staticmethod
@@ -187,6 +190,7 @@ class Profile:
         p.restart_max_tries = _clamped_int(data, "restart_max_tries", 3, 1, 20)
         p.restart_window_minutes = _clamped_int(data, "restart_window_minutes", 10, 1, 1440)
         p.log_to_file = _flag(data, "log_to_file", False)
+        p.idle_stop_minutes = _clamped_int(data, "idle_stop_minutes", 0, 0, 1440)
         return p
 
     def clone(self, name: str) -> "Profile":
