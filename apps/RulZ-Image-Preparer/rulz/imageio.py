@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import struct
+import sys
 import time
 import uuid
 import zlib
@@ -664,6 +666,7 @@ def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
             f.write(memoryview(data) if isinstance(data, np.ndarray) else data)
             f.flush()
             os.fsync(f.fileno())
+        _keep_attributes(path, tmp)
         for attempt in range(REPLACE_TRIES):
             try:
                 os.replace(tmp, path)
@@ -678,6 +681,46 @@ def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
         except OSError:
             pass
         raise
+
+
+_KEPT_ATTRIBUTES = 0x2 | 0x4 | 0x2000  # Windows: hidden, system, not content indexed
+
+
+def _keep_attributes(path: Path, tmp: Path) -> None:
+    """Give the side file the replaced file's hidden/system flags (Windows) or permissions (elsewhere), which
+    replacing a file by another one would otherwise drop. Nothing when there is no old file or it can't be read."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel = ctypes.WinDLL("kernel32")  # its own copy: the return type set here stays here
+            kernel.GetFileAttributesW.restype = ctypes.c_uint32  # "no such file" is 0xFFFFFFFF, not -1
+            kernel.GetFileAttributesW.argtypes = [ctypes.c_wchar_p]
+            kernel.SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+            old = kernel.GetFileAttributesW(str(path))
+            if old == 0xFFFFFFFF or not old & _KEPT_ATTRIBUTES:  # no old file, or nothing to keep
+                return
+            new = kernel.GetFileAttributesW(str(tmp))
+            if new != 0xFFFFFFFF:
+                kernel.SetFileAttributesW(str(tmp), new | (old & _KEPT_ATTRIBUTES))
+        elif path.exists():
+            shutil.copymode(path, tmp)
+    except (OSError, AttributeError, ValueError):
+        pass
+
+
+def part_folders(paths) -> set[Path]:
+    """The folders write_atomic() may leave side files in when it is cut short, for these output paths: each
+    path's folder, and for a link the folder of the file it points to."""
+    folders = set()
+    for p in map(Path, paths):
+        folders.add(p.parent)
+        try:
+            if os.path.islink(p):
+                folders.add(Path(os.path.realpath(p)).parent)
+        except OSError:
+            pass
+    return folders
 
 
 # write_atomic()'s side file: "." + up to 40 characters of the name + "." + 32 hex digits + ".part"
