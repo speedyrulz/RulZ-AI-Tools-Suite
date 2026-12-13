@@ -14,11 +14,12 @@ function SelectionBar() {
   const clear = useGallery((s) => s.clearSelection)
   const trash = useGallery((s) => s.trash)
   const targets = useApp((s) => s.targets)
+  const items = useGallery((s) => s.items)
   const [confirm, setConfirm] = useState(false)
+  // Every hook is called above: an early return before one changes the hook count when the first picture is selected.
   if (selected.length === 0) return null
   const n = selected.length
   const noun = n === 1 ? 'picture' : 'pictures'
-  const items = useGallery((s) => s.items)
   const hasVideo = items.some((i) => i.kind === 'video' && selected.includes(i.id))
   const disabledTip = (label: string): string => (hasVideo ? `${label} takes pictures only: deselect the videos` : `${label} is not installed`)
   return (

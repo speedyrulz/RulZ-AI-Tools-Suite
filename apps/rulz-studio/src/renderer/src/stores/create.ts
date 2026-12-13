@@ -108,6 +108,11 @@ export function currentRecipe(recipeId: string): RecipeSummary | undefined {
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
 let checkTimer: ReturnType<typeof setTimeout> | undefined
+/** Only the newest check may set `checks`: an older one (another model file) can answer last. */
+let checkTicket = 0
+/** What a check is about: recipe, variant and model files. A check answer is good while this is unchanged. */
+const choiceKey = (s: { recipeId: string; variantId: string; models: Record<string, string> }): string =>
+  JSON.stringify([s.recipeId, s.variantId, Object.entries(s.models).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))])
 let hydrated = false
 
 export const useCreate = create<CreateState>()((set, get) => {
@@ -253,10 +258,12 @@ export const useCreate = create<CreateState>()((set, get) => {
       const s = get()
       const recipe = currentRecipe(s.recipeId)
       if (!recipe) return null
+      const ticket = ++checkTicket
       const checks = await guard(() => api().recipes.check(recipe.id, s.variantId, s.models))
-      // The choice may have changed while the check ran.
-      if (!checks || get().recipeId !== recipe.id || get().variantId !== s.variantId) return null
-      set({ checks })
+      // The choice (recipe, variant or model files) may have changed while the check ran.
+      if (!checks || choiceKey(get()) !== choiceKey(s)) return null
+      // A newer check (same choice) may be running: only the newest sets `checks`, this answer is still right.
+      if (ticket === checkTicket) set({ checks })
       return checks
     },
     scheduleCheck: () => {
@@ -290,7 +297,14 @@ export const useCreate = create<CreateState>()((set, get) => {
       if (!recipe) return false
       set({ submitting: true })
       try {
-        const checks = (await get().runCheck()) ?? get().checks
+        const key = choiceKey(get())
+        const result = await get().runCheck()
+        // null with a changed choice: the check was about something else. Say so instead of doing nothing.
+        if (!result && choiceKey(get()) !== key) {
+          notifyError(new Error('The model choice changed while it was being checked. Press Generate again.'))
+          return false
+        }
+        const checks = result ?? get().checks
         const online = selectOnlineIds(useServers.getState())
         const gpu = effectiveGpu(get().gpu, online)
         if (!canGenerate(checks, gpu)) {
@@ -320,7 +334,14 @@ export const useCreate = create<CreateState>()((set, get) => {
       if (!recipe) return false
       set({ submitting: true })
       try {
-        const checks = (await get().runCheck()) ?? get().checks
+        const key = choiceKey(get())
+        const result = await get().runCheck()
+        // null with a changed choice: the check was about something else. Say so instead of doing nothing.
+        if (!result && choiceKey(get()) !== key) {
+          notifyError(new Error('The model choice changed while it was being checked. Press Generate again.'))
+          return false
+        }
+        const checks = result ?? get().checks
         const online = selectOnlineIds(useServers.getState())
         const gpu = effectiveGpu(get().gpu, online)
         if (!canGenerate(checks, gpu)) {

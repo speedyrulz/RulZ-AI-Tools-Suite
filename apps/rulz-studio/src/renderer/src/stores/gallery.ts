@@ -62,6 +62,7 @@ export const useGallery = create<GalleryState>()((set, get) => {
       const token = ++requestToken
       set({ loading: true })
       const page = await guard(() => api().library.query(filtersToQuery(get().filters, 0, PAGE_SIZE)))
+      // A newer request owns `loading` and clears it when it finishes.
       if (token !== requestToken) return
       set({ loading: false })
       if (page) set({ items: page.items, total: page.total })
@@ -72,7 +73,10 @@ export const useGallery = create<GalleryState>()((set, get) => {
       const token = ++requestToken
       const limit = Math.max(PAGE_SIZE, Math.ceil(get().items.length / PAGE_SIZE) * PAGE_SIZE)
       const page = await guard(() => api().library.query(filtersToQuery(get().filters, 0, limit)))
-      if (token !== requestToken || !page) return
+      if (token !== requestToken) return
+      // It superseded whatever load or loadMore was running, so it clears their `loading` too.
+      set({ loading: false })
+      if (!page) return
       set({ items: page.items, total: page.total })
     },
 
