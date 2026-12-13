@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ _last_local_dir: Path | None = None
 
 
 _WIN_HIDDEN = 0x2 | 0x4  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+ROW_LIMIT = 5000  # a folder with more entries sends this many rows at a time (the Filter then works on the server)
 
 
 class LatestOnly:
@@ -57,13 +59,15 @@ def _scan(path: Path, folders_only: bool, show_hidden: bool) -> list[dict]:
                 st = entry.stat()
                 if not show_hidden and getattr(st, 'st_file_attributes', 0) & _WIN_HIDDEN:
                     continue
-                rows.append({
+                # Only what the table draws (and 'enter' reads): every row of a big folder goes to the browser.
+                row = {
                     'path': entry.path, 'name': entry.name, 'is_dir': is_dir,
-                    'size': None if is_dir else st.st_size,
                     'modified': fmt_date(datetime.fromtimestamp(st.st_mtime)),
                     'created': fmt_date(datetime.fromtimestamp(c)) if (c := created_time(st)) else '',
-                    'icon': 'folder' if is_dir else 'insert_drive_file',
-                })
+                }
+                if not is_dir:
+                    row['size'] = st.st_size
+                rows.append(row)
             except OSError:
                 continue
     rows.sort(key=lambda r: (not r['is_dir'], r['name'].lower()))
@@ -80,8 +84,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
     title = title or ('Choose a folder' if folders_only else 'Choose files and folders')
     places = await run.io_bound(quick_locations)
     initial = Path(start) if start and await run.io_bound(Path(start).exists) else (_last_local_dir or Path.home())
-    state = {'cwd': initial, 'hidden': False}
+    state: dict = {'cwd': initial, 'hidden': False, 'all': []}
     latest = LatestOnly()
+    filtering = LatestOnly()
 
     with ui.dialog().props('maximized-mobile') as dialog, \
             ui.card().classes('rulz-card w-[980px] max-w-[96vw] h-[82vh] p-0 gap-0 column no-wrap'):
@@ -116,6 +121,8 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                     ui.checkbox('Show hidden', value=False, on_change=set_hidden).classes('text-sm')
                     if not folders_only:
                         ui.label('Tip: tick files and/or folders, then press Select.').classes('text-xs rulz-muted')
+                    note = ui.label().classes('text-xs rulz-muted')
+                    note.set_visibility(False)
                 columns = [
                     {'name': 'name', 'label': 'Name', 'field': 'name', 'align': 'left', 'sortable': True},
                     {'name': 'size', 'label': 'Size', 'field': 'size', 'align': 'right', 'sortable': True,
@@ -137,7 +144,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                       <div class="row items-center no-wrap q-gutter-x-sm cursor-pointer rulz-name"
                            @click="() => { let p = $parent; while (p && !(p.$attrs && p.$attrs.onEnter)) p = p.$parent;
                                            if (p) p.$emit('enter', props.row); }">
-                        <q-icon :name="props.row.icon" size="20px" :class="props.row.is_dir ? 'rz-ic-dir' : 'rz-ic-file'"/>
+                        <q-icon :name="props.row.is_dir ? 'folder' : 'insert_drive_file'" size="20px" :class="props.row.is_dir ? 'rz-ic-dir' : 'rz-ic-file'"/>
                         <span>{{ props.row.name }}</span>
                       </div>
                     </q-td>''')
@@ -164,13 +171,46 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             status.text = str(state['cwd'])
             return
         n = len(table.selected)
-        size = sum(r['size'] or 0 for r in table.selected if not r['is_dir'])
+        size = sum(r.get('size') or 0 for r in table.selected if not r['is_dir'])
         dirs = sum(1 for r in table.selected if r['is_dir'])
         status.text = (f'{n} selected' + (f' ({dirs} folder(s))' if dirs else '') +
                        (f', {hub.human_size(size)} in files' if size else '')) if n else 'Nothing selected'
         select_btn.set_enabled(bool(n))
 
     table.on_select(lambda _: update_status())
+
+    def visible_rows() -> list[dict]:
+        """What the table gets: a small folder whole (the table filters it in the browser), a big one filtered here by
+        name, cut to ROW_LIMIT, with a note saying so. Rows already ticked stay in, hidden by the browser's filter."""
+        rows = state['all']
+        if len(rows) <= ROW_LIMIT:
+            note.set_visibility(False)
+            return rows
+        text = (search.value or '').strip().lower()
+        hits = [r for r in rows if text in r['name'].lower()] if text else rows
+        shown = hits[:ROW_LIMIT]
+        if len(hits) > ROW_LIMIT:
+            note.text = (f'Showing {ROW_LIMIT:,} of {len(hits):,} {"matches" if text else "items"}: '
+                         'type in Filter to narrow them')
+        note.set_visibility(len(hits) > ROW_LIMIT)
+        have = {r['path'] for r in shown}
+        ticked = {r['path'] for r in table.selected} - have
+        return shown + ([r for r in rows if r['path'] in ticked] if ticked else [])
+
+    async def refilter(_=None) -> None:
+        if len(state['all']) <= ROW_LIMIT:
+            return  # a small folder: the table's own filter does it
+        ticket = filtering.start()
+        await asyncio.sleep(0.3)  # while typing
+        if not filtering.is_current(ticket) or dialog.is_deleted:
+            return
+        keep = {r['path'] for r in table.selected}
+        rows = visible_rows()
+        table.update_rows(rows)
+        table.selected[:] = [r for r in rows if r['path'] in keep]
+        update_status()
+
+    search.on_value_change(refilter)
 
     async def go(path: Path) -> None:
         global _last_local_dir
@@ -191,7 +231,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
         path_input.value = str(path)
         cls = '' if any(r['created'] for r in rows) else 'hidden'  # Linux keeps no creation date
         table.columns[2]['classes'] = table.columns[2]['headerClasses'] = cls
-        table.update_rows(rows)
+        state['all'] = rows
+        filtering.start()  # a filter waiting on the old folder's rows is dropped
+        table.update_rows(visible_rows())
         update_status()
 
     def finish() -> None:

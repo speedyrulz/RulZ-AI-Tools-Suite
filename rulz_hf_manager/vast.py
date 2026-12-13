@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import copy
 import fnmatch
 import json
 import os
@@ -20,12 +21,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -534,6 +536,57 @@ class Remote:
 
     def test(self) -> dict:
         return self.call('info', timeout=60)
+
+
+# The transfer list, shared by the page tabs of one instance: each tab's timer asks for it every 5 s, and with N tabs
+# open that would be N ssh calls every 5 s to the same machine. Keyed by address (host, port, user), so an instance
+# that moved never gets the result of its old address. Only successes are kept.
+JOBS_SHARE_SECONDS = 4.5
+_jobs_lock = threading.Lock()
+# key -> {'at': done and 'start': started (monotonic), 'result': dict | None, 'call': the running Future | None}
+_jobs_shared: dict[tuple, dict] = {}
+
+
+def shared_jobs(conn: Conn, fresh: bool = False, timeout: float = 45) -> dict:
+    """The instance's transfer list (``Remote.call('jobs')``), blocking: run it in a worker thread. ``fresh=False``
+    (a timer refresh) reuses a result fetched less than JOBS_SHARE_SECONDS ago, or waits for a call that is already
+    running, instead of starting an ssh call. ``fresh=True`` (the user or an action asked) always makes a new call
+    that starts now, never joins an earlier one, and its result refreshes the shared entry."""
+    key = (conn.host.lower(), int(conn.port), conn.user)
+    mine: Future = Future()
+    with _jobs_lock:
+        started = time.monotonic()
+        for k in [k for k, e in _jobs_shared.items() if e['call'] is None and started - e['at'] > 60]:
+            del _jobs_shared[k]
+        entry = _jobs_shared.setdefault(key, {'at': 0.0, 'start': 0.0, 'result': None, 'call': None})
+        if not fresh:
+            if entry['call'] is not None:
+                joined = entry['call']
+            elif entry['result'] is not None and started - entry['at'] < JOBS_SHARE_SECONDS:
+                return copy.deepcopy(entry['result'])
+            else:
+                joined = None
+        else:
+            joined = None
+        if joined is None:
+            entry['call'] = mine
+    if joined is not None:
+        return copy.deepcopy(joined.result())
+    try:
+        result = Remote(conn).call('jobs', timeout=timeout)
+    except BaseException as e:
+        with _jobs_lock:
+            if entry['call'] is mine:
+                entry['call'] = None
+        mine.set_exception(e)
+        raise
+    with _jobs_lock:
+        if entry['call'] is mine:
+            entry['call'] = None
+        if started >= entry['start']:  # a slower, older call finishing after a newer one does not overwrite it
+            entry['start'], entry['at'], entry['result'] = started, time.monotonic(), result
+    mine.set_result(result)
+    return copy.deepcopy(result)
 
 
 def reconnect(conn: Conn, key_changed: bool = False) -> Conn | None:
