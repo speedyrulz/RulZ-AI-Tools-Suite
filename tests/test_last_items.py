@@ -44,40 +44,49 @@ class LinkTargetSweepTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_the_folder_behind_a_link_is_listed(self):
-        link, target = self.out / "a.png", self.real / "a.png"
-        self._fake_link(link, target)
-        self.assertEqual(imageio.part_folders([link, self.out / "b.png"]), {self.out, self.real})
+    def _stale(self, path: Path) -> Path:
+        path.write_bytes(b"x")
+        os.utime(path, (OLD, OLD))
+        return path
 
-    def test_save_all_sweeps_the_folder_behind_a_link(self):
+    def test_only_the_linked_files_own_side_files_go_behind_a_link(self):
+        link, target = self.out / "a.png", self.real / "pic.png"
+        target.write_bytes(b"old")
+        self._fake_link(link, target)
+        mine = self._stale(self.real / (".pic." + "b" * 32 + ".part"))
+        other = self._stale(self.real / (".other." + "c" * 32 + ".part"))  # same pattern, another file's
+        out_left = self._stale(self.out / (".x." + "d" * 32 + ".part"))  # the output folder: swept whole
+        imageio.sweep_parts([link, self.out / "b.png"])
+        self.assertFalse(mine.exists())
+        self.assertTrue(other.exists())
+        self.assertFalse(out_left.exists())
+
+    def test_save_all_sweeps_behind_a_link(self):
         from rulz.ui.workers import SaveAll
 
-        link, target = self.out / "a.png", self.real / "a.png"
+        link, target = self.out / "a.png", self.real / "pic.png"
         target.write_bytes(b"old")
-        left = self.real / PART  # left by a save through the link that was killed
-        left.write_bytes(b"x")
-        os.utime(left, (OLD, OLD))
         self._fake_link(link, target)
-        swept = []
-        with mock.patch.object(imageio, "remove_stale_parts", lambda f: swept.append(Path(f))):
-            saver = SaveAll([(self.tmp / "missing.png", link, {}, None)], "balanced")
-            saver.run()
-        self.assertIn(self.real, swept)
-        self.assertIn(self.out, swept)
+        mine = self._stale(self.real / (".pic." + "b" * 32 + ".part"))
+        SaveAll([(self.tmp / "missing.png", link, {}, None)], "balanced").run()
+        self.assertFalse(mine.exists())
+
+    def test_a_long_name_is_matched_as_write_atomic_cuts_it(self):
+        stem = "n" * 60
+        left = self._stale(self.real / ("." + stem[:40] + "." + "e" * 32 + ".part"))
+        imageio.remove_stale_parts(self.real, {stem[:40]})
+        self.assertFalse(left.exists())
 
     def test_real_symlink_target_folder_is_swept(self):
-        link, target = self.out / "a.png", self.real / "a.png"
+        link, target = self.out / "a.png", self.real / "pic.png"
         target.write_bytes(b"old")
         try:
             os.symlink(target, link)
         except OSError:
             self.skipTest("this user can't make symlinks")
-        left = self.real / PART
-        left.write_bytes(b"x")
-        os.utime(left, (OLD, OLD))
-        for folder in imageio.part_folders([link]):
-            imageio.remove_stale_parts(folder)
-        self.assertFalse(left.exists())
+        mine = self._stale(self.real / (".pic." + "b" * 32 + ".part"))
+        imageio.sweep_parts([link])
+        self.assertFalse(mine.exists())
 
 
 class KeptAttributesTests(unittest.TestCase):
