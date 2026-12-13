@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import shutil
 import time
 from collections import Counter
@@ -160,8 +161,15 @@ class Evaluator:
     never the training's gradients or optimizer)."""
 
     def __init__(self, cfg, job, *, model, info, lora, tokenizer, device, max_tokens: int,
-                 should_stop: Callable[[], None] | None = None, on_oom: Callable[[], None] | None = None, build=None):
+                 should_stop: Callable[[], None] | None = None, on_oom: Callable[[], None] | None = None, build=None,
+                 batch_pairs: bool | None = None):
         self.cfg, self.job = cfg, Path(job)
+        # a pair's chosen and rejected answers as one batch of two (preference.logprob_pair); None: on, unless the
+        # environment variable RULZLLM_EVAL_BATCH_PAIRS is 0 / false / off / no
+        if batch_pairs is None:
+            batch_pairs = os.environ.get("RULZLLM_EVAL_BATCH_PAIRS", "1").strip().lower() not in (
+                "0", "false", "off", "no")
+        self.batch_pairs = bool(batch_pairs)
         self.build = build  # the run's DatasetBuild: which requests it trains on (the pairs to score depend on it)
         self.errors: list[str] = []  # what prepare() had to leave out
         self.model, self.info, self.lora, self.tokenizer, self.device = model, info, lora, tokenizer, device
@@ -298,7 +306,8 @@ class Evaluator:
         with preserve_rng():
             res = preference.score_pairs(self.model, self.info, self.pairs, self.device, step=step, lora=self.lora,
                                          lora_on=step > 0, should_stop=self.should_stop, on_oom=self.on_oom,
-                                         loss=str(self.cfg.memory.loss), chunk=int(self.cfg.memory.ce_chunk))
+                                         loss=str(self.cfg.memory.loss), chunk=int(self.cfg.memory.ce_chunk),
+                                         batch=self.batch_pairs)
         if res["n"] == 0:  # every pair ran out of memory: nothing to record
             log.warning("Preference accuracy at step %d: no pair could be scored (%d out of memory)", step,
                         res["errors"])

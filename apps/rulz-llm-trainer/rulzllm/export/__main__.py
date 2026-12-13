@@ -1,6 +1,7 @@
 """`python -m rulzllm.export <job dir> [--step N] [--gguf] [--check] [--out DIR] [--peft-dir DIR]`
 
-Exports one checkpoint of a training job into `<job>/export/` (or `--out`): the PEFT folder, the GGUF adapter and
+Exports one checkpoint of a training job into a fresh `<job>/exports/step-N-<stamp>/` folder (or `--out`; the trainer's
+own `<job>/export/` is never touched): the PEFT folder, the GGUF adapter and
 `logits_check.json`. Without `--gguf` / `--check` the job config's `export.gguf` / `export.logits_check` decide.
 
 `--peft-dir` skips the checkpoint and exports an already-written PEFT folder (used by the tests, and handy for an
@@ -142,6 +143,33 @@ def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool
     return result
 
 
+def _fresh_export_dir(job_dir: Path, step: int | None, peft_dir) -> tuple[Path, int | None]:
+    """`<job>/exports/step-<N>-<stamp>` (N = the latest complete step when none is given), the folder the WebUI's Export
+    page also uses (rulzllm.webui.jobs.export_dir, which does not import NiceGUI); `adapter-<stamp>` for a --peft-dir
+    without a step. Never `<job>/export`, where the trainer's own final adapter lives. Returns (folder, step): the step
+    the folder is named after, which the export must then use (a checkpoint finishing meanwhile must not end up in a
+    folder named after an older step)."""
+    from rulzllm.webui.jobs import EXPORTS_DIR, export_dir, stamp_now
+
+    if not (Path(job_dir) / "config.yaml").is_file():  # the same message export_job gives, before the step lookup
+        raise ExportError(f"{Path(job_dir) / 'config.yaml'} not found (the trainer copies the run's config into the job "
+                          f"folder)")
+    if step is None and peft_dir is not None:
+        base = Path(job_dir) / EXPORTS_DIR / f"adapter-{stamp_now()}"
+    else:
+        step = step if step is not None else _latest_step(Path(job_dir))
+        base = export_dir(job_dir, step)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    for n in range(1, 1000):  # the stamp has one-second steps: two exports started in the same second get -2, -3 ...
+        folder = base if n == 1 else base.with_name(f"{base.name}-{n}")
+        try:
+            folder.mkdir()  # claims the name: a folder another export made first is never shared
+            return folder, step
+        except FileExistsError:
+            continue
+    raise ExportError(f"no free export folder next to {base}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m rulzllm.export", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -149,17 +177,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--step", type=int, default=None, help="checkpoint step (default: the latest)")
     ap.add_argument("--gguf", action="store_true", help="write the GGUF adapter")
     ap.add_argument("--check", action="store_true", help="run the logits check (implies --gguf)")
-    ap.add_argument("--out", type=Path, default=None, help="output folder (default: <job dir>/export)")
+    ap.add_argument("--out", type=Path, default=None,
+                    help="output folder (default: a new <job dir>/exports/step-N-<time> folder, so the adapter the "
+                         "trainer wrote to <job dir>/export is never replaced)")
     ap.add_argument("--peft-dir", type=Path, default=None, help="export this PEFT folder instead of a checkpoint")
     a = ap.parse_args(argv)
     # No flag: the job config decides. --gguf alone: adapter without the check. --check: both.
     do_gguf = True if (a.gguf or a.check) else None
     do_check = True if a.check else (False if a.gguf else None)
     try:
-        res = export_job(a.job_dir, a.step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=a.out)
+        out_dir, step = (a.out, a.step) if a.out else _fresh_export_dir(a.job_dir, a.step, a.peft_dir)
+        res = export_job(a.job_dir, step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=out_dir)
     except (ExportError, NotImplementedError) as e:
         print(f"export failed: {e}", file=sys.stderr)
         return 1
+    print(f"export: wrote {res['out_dir']}")
     check = res["logits_check"]
     return 0 if check is None or check["passed"] else 2
 

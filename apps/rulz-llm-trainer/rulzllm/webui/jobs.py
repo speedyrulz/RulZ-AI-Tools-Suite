@@ -20,6 +20,9 @@ The kinds of job and their commands (run with the app folder as the working fold
     data check python -m rulzllm.prepare <cfg> --out <dir>/report.json                     CPU, may run beside training
     fit plan   python -m rulzllm.fitplan <cfg>                                             CPU, may run beside training
 
+`force_stop()` ends a helper job's process and its children at once (the fit check and the export cannot read the STOP
+file); the record then carries `"forced": true`.
+
 Training, fit check and export refuse to start while another of the three runs: one job at a time uses the GPU (an
 export's logits check also needs most of the RAM, and a fit check loads the whole model).
 """
@@ -382,6 +385,12 @@ def taskscores_command(run_dir: str | Path, adapter: str | Path, model: str, *, 
 # Processes
 # ----------------------------------------------------------------------------------------------------------------
 
+def _is_zombie(proc) -> bool:
+    """A process that ended but whose parent has not collected it. Windows has none, and `status()` there costs about
+    12 ms (it walks the whole process table), which the Monitor's timer would pay on every call."""
+    return sys.platform != "win32" and proc.status() == psutil.STATUS_ZOMBIE
+
+
 def process_alive(pid: int, create_time: float | None = None) -> bool:
     """Whether process `pid` exists and, when `create_time` is given, is the process created at that time. A process
     whose create time cannot be read (access denied: a pid reused by an elevated or system process) is not ours: False.
@@ -391,9 +400,10 @@ def process_alive(pid: int, create_time: float | None = None) -> bool:
     if psutil is not None:
         try:
             proc = psutil.Process(pid)
-            if proc.status() == psutil.STATUS_ZOMBIE:
+            started = proc.create_time()  # raises AccessDenied for a pid reused by an elevated or system process
+            if create_time is not None and abs(started - create_time) > 2.0:
                 return False
-            if create_time is not None and abs(proc.create_time() - create_time) > 2.0:
+            if _is_zombie(proc):
                 return False
             return proc.is_running()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -496,6 +506,46 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+# seconds: how closely a recorded pid's create time must match before force_stop kills it. Windows reuses pids at once
+# and its create times are exact, so it must match exactly; Linux computes them from the boot time, which can read a
+# second differently in another process, and hands out pids in order, so a pid comes back only after a full wrap
+KILL_CREATE_TIME_TOLERANCE = 0.01 if sys.platform == "win32" else 2.0
+
+
+def _kill_pid_tree(pid: int, create_time: float) -> bool:
+    """Kill process `pid` and everything it started, but only when it is the process created at `create_time` (a reused
+    pid is never touched). True when it was killed, False when no such process is running (any more). Raises JobError
+    when it could not be ended (access denied)."""
+    if psutil is None:
+        raise JobError("The process cannot be stopped here: psutil is not installed.")
+    try:
+        proc = psutil.Process(pid)
+        # the record holds psutil's own create time (KILL_CREATE_TIME_TOLERANCE); a reused pid is never killed
+        if abs(proc.create_time() - create_time) > KILL_CREATE_TIME_TOLERANCE or _is_zombie(proc):
+            return False
+    except (psutil.NoSuchProcess, psutil.AccessDenied):  # gone, or not ours (a reused pid of a system process)
+        return False
+    try:
+        victims = [proc, *proc.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:  # it is ours (checked above); a child we may not list is reported by the wait below
+        victims = [proc]
+    denied = False
+    for v in victims:
+        try:
+            v.kill()
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.AccessDenied:
+            denied = True
+    _gone, alive = psutil.wait_procs(victims, timeout=10)
+    if alive or denied:
+        raise JobError(f"The process {pid} could not be ended (access denied or it did not exit). "
+                       "Close it in the Task Manager.")
+    return True
+
+
 class _OsLock:
     """An exclusive lock the operating system holds for as long as this object's file handle is open: msvcrt.locking
     on Windows, fcntl.flock elsewhere, on a lock file that is never deleted. A process that dies releases it, so there
@@ -594,7 +644,10 @@ class JobManager:
         rec = self.record()
         if not rec or "exit_code" not in rec or self.is_running():
             return None
-        return {"job_dir": rec["job_dir"], "exit_code": rec["exit_code"], "mode": rec.get("mode", "")}
+        out = {"job_dir": rec["job_dir"], "exit_code": rec["exit_code"], "mode": rec.get("mode", "")}
+        if rec.get("forced"):
+            out["forced"] = True  # force_stop ended it: the pages say "stopped", not "failed"
+        return out
 
     @contextmanager
     def _start_lock(self):
@@ -740,6 +793,75 @@ class JobManager:
             raise JobError(f"{job_dir} holds no config.yaml: it is not a run folder.")
         return self._launch(job_dir, None, {"resume": True}, check_taken=False, append_log=True, mode="resume",
                             clear_stop=True)
+
+    def _amend_record(self, rec: dict, **fields) -> None:
+        """Put `fields` into the record, only while it still describes the process `rec` describes (pid, create time and
+        start time); a field set to None is removed. Read, compare and write as one step under the same locks as
+        `_watch`, so the watcher's own write afterwards keeps these fields."""
+        with self._lock, _record_write_lock:
+            cur = self.record()
+            if cur and all(cur.get(k) == rec.get(k) for k in ("pid", "create_time", "started")):
+                for key, value in fields.items():
+                    if value is None:
+                        cur.pop(key, None)
+                    else:
+                        cur[key] = value
+                try:
+                    _write_record_locked(self.record_path, _record_tmp(self.record_path), cur)
+                except OSError:
+                    pass
+
+    def force_stop(self) -> bool:
+        """End the running job's process and everything it started, now (no STOP file, no checkpoint: for the helper
+        jobs, which cannot stop themselves; the trainer has `request_stop`). True when a running job was ended, False
+        when none was running. A job another WebUI started is found by its record and ended only when it is still the
+        very process the record names (pid and create time). The record gets `forced: true`, the exit code and the end
+        time, so the pages can say "stopped". Raises JobError when the process could not be ended."""
+        with self._lock:
+            proc = self._proc
+            if proc is not None and proc.poll() is not None:
+                self._proc = proc = None
+        rec = self.record()
+        if proc is not None:
+            if rec is not None and rec.get("pid") != proc.pid:
+                rec = None  # the record names another job: leave it alone
+            if rec is not None:
+                self._amend_record(rec, forced=True)  # before the kill: the watcher's exit-code write keeps it
+            try:
+                kids = psutil.Process(proc.pid).children(recursive=True) if psutil is not None else []
+            except psutil.Error:  # type: ignore[union-attr]
+                kids = []
+            _kill_tree(proc)  # lists the children again (one started meanwhile) and kills them and the job
+            for k in kids:  # the ones seen before: _kill_tree finds none when the job ended first
+                try:
+                    k.kill()
+                except psutil.Error:  # type: ignore[union-attr]
+                    pass
+            alive = psutil.wait_procs(kids, timeout=10)[1] if kids else []  # type: ignore[union-attr]
+            if proc.poll() is None or alive:
+                if rec is not None:
+                    self._amend_record(rec, forced=None)
+                raise JobError(f"The {self.kind} job could not be ended (access denied or it did not exit). "
+                               "Close it in the Task Manager.")
+            if rec is not None:
+                self._amend_record(rec, exit_code=int(proc.returncode), ended=time.time(), forced=True)
+            return True
+        if not rec or "exit_code" in rec:
+            return False
+        pid, create_time = rec.get("pid"), rec.get("create_time")
+        if not isinstance(pid, int) or pid <= 0 or not isinstance(create_time, (int, float)):
+            return False  # still starting, or a record that cannot be told from a reused pid
+        self._amend_record(rec, forced=True)
+        try:
+            killed = _kill_pid_tree(pid, create_time)
+        except BaseException:
+            self._amend_record(rec, forced=None)
+            raise
+        if not killed:
+            self._amend_record(rec, forced=None)
+            return False
+        self._amend_record(rec, exit_code=-9, ended=time.time(), forced=True)
+        return True
 
     def request_stop(self) -> bool:
         """Write STOP into the running job's folder. False when no job runs."""
