@@ -195,6 +195,9 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   let again = false
   /** Set by stop() after its final write: nothing is written after that. */
   let flushed = false
+  /** Set when start() refused to read jobs.json (locked, or damaged and not movable): from then on nothing is written,
+   *  so the stop() of the quit that follows never writes an empty list over the real file. */
+  let loadFailed = false
   /** Collects in flight (stop() waits for them). */
   const running = new Set<Promise<void>>()
 
@@ -228,6 +231,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   /** Writes jobs.json now. True when it is on disk; false when the write failed (logged, and the reason is kept). */
   function writeNow(): boolean {
     if (flushed) return true // after stop()'s final write: the file stays as it was flushed
+    if (loadFailed) return false // jobs.json could not be read: leave it as it is
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = undefined
     if (progressTimer) clearTimeout(progressTimer)
@@ -1751,7 +1755,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   async function start(): Promise<void> {
     if (started) return
-    const saved = loadState(jobsFile)
+    let saved: Persisted
+    try {
+      saved = loadState(jobsFile)
+    } catch (e) {
+      loadFailed = true
+      throw e
+    }
     // pictures written just before a crash may be missing from the index: let the library see them first
     if (saved.jobs.some((j) => j.state === 'collecting')) {
       try {

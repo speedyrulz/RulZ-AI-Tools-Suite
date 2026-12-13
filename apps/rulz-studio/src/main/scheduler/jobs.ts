@@ -70,7 +70,11 @@ function readJobsFile(file: string): string | null {
             'It was left as it is; close whatever holds it and start RulZ Studio again.'
         )
       }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+      // a short busy wait: this runs once at start, before anything else needs the main process
+      const until = Date.now() + 100
+      while (Date.now() < until) {
+        /* wait */
+      }
     }
   }
 }

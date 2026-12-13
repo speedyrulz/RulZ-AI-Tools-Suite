@@ -1,5 +1,5 @@
 import { Dices, Pencil, Plus, Trash2, X } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { MAX_SEED } from '@shared/types'
 import { parseSeed } from '../../lib/create'
 import { MAX_TEST_SEEDS, newTestSeed, parsePromptLines, promptSetProblem, savedPromptSetId } from '../../lib/test-spec'
@@ -25,6 +25,8 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
   const [problem, setProblem] = useState<string | null>(null)
   const [confirm, setConfirm] = useState(false)
   const [saving, setSaving] = useState(false)
+  // set at once, so a second click in the same tick (before the re-render) is ignored
+  const saveInFlight = useRef(false)
 
   const choose = (setId_: string): void => {
     const found = sets.find((p) => p.id === setId_)
@@ -80,11 +82,12 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
               size="sm"
               disabled={saving}
               onClick={async () => {
-                if (saving) return
+                if (saveInFlight.current) return
                 const why = promptSetProblem(name, prompts)
                 setProblem(why)
                 if (why) return
                 const before = useTests.getState().promptSets.map((p) => p.id)
+                saveInFlight.current = true
                 setSaving(true)
                 try {
                   if (await save({ ...(id ? { id } : {}), name: name.trim(), prompts })) {
@@ -95,6 +98,7 @@ function PromptSetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: 
                     }
                   }
                 } finally {
+                  saveInFlight.current = false
                   setSaving(false)
                 }
               }}

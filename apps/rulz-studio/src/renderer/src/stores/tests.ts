@@ -311,6 +311,8 @@ export const useTests = create<TestsState>()((set, get) => ({
     if (ticket !== groupsTicket) return
     set((s) => {
       if (!groups) return { groupsLoading: false }
+      // an empty list (no server online for a moment) says nothing about which files exist: the picks stay
+      if (groups.length === 0) return { groups, groupsLoading: false }
       // Files and a group the new list no longer has must not stay selected.
       const known = new Set(groups.flatMap((g) => g.files.map((f) => f.file)))
       const stem = groups.some((g) => g.stem === s.ckptGroupStem) ? s.ckptGroupStem : ''

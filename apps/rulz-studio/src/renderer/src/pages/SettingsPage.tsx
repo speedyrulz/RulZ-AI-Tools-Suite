@@ -20,6 +20,8 @@ function ServersCard() {
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
   const [saving, setSaving] = useState(false)
+  // set at once, so a second click in the same tick (before the re-render) is ignored
+  const addInFlight = useRef(false)
   const canAdd = name.trim() !== '' && /^https?:\/\/\S+$/i.test(url.trim())
 
   return (
@@ -73,7 +75,8 @@ function ServersCard() {
           <Button
             disabled={!canAdd || saving}
             onClick={async () => {
-              if (saving) return
+              if (addInFlight.current) return
+              addInFlight.current = true
               setSaving(true)
               try {
                 if (await add(name.trim(), url.trim().replace(/\/+$/, ''))) {
@@ -82,6 +85,7 @@ function ServersCard() {
                   setAdding(false)
                 }
               } finally {
+                addInFlight.current = false
                 setSaving(false)
               }
             }}

@@ -112,6 +112,14 @@ describe('B14: checkpoint groups tickets', () => {
     expect(s.ckptGroupStem).toBe('')
     expect(s.ckptFiles).toEqual(['new_001.safetensors'])
   })
+  it('review: an empty answer (no server online for a moment) keeps the picks', async () => {
+    h.fake.tests.checkpointGroups = async () => []
+    useTests.setState({ ckptGroupStem: 'keep', ckptFiles: ['keep_001.safetensors'] })
+    await useTests.getState().loadGroups('s1')
+    const s = useTests.getState()
+    expect(s.ckptGroupStem).toBe('keep')
+    expect(s.ckptFiles).toEqual(['keep_001.safetensors'])
+  })
   it('groupsLoading stays on until the newest request answers', async () => {
     const first = deferred<CheckpointGroup[]>()
     const second = deferred<CheckpointGroup[]>()

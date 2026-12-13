@@ -128,6 +128,21 @@ describe('B1: jobs.json that cannot be read or is damaged', () => {
   })
 })
 
+describe('review: a start refused over jobs.json leaves the file alone through the quit', () => {
+  it('start throws, the stop() of the quit writes nothing, the bytes are unchanged', async () => {
+    const h = harness({ servers: [{ name: 'only' }] })
+    const file = join(h.appData, 'jobs.json')
+    const bytes = JSON.stringify({ ...emptyState(), speeds: { keep: { s: 1, n: 1 } } })
+    writeFileSync(file, bytes)
+    hook.busy = 'jobs.json'
+    await expect(h.scheduler.start()).rejects.toThrow(/could not be read/)
+    h.submit({ count: 1 }) // a call that would normally save
+    await h.scheduler.stop()
+    hook.busy = ''
+    expect(readFileSync(file, 'utf8')).toBe(bytes)
+  })
+})
+
 describe('review: nothing is filed while finishedAt cannot be saved', () => {
   it('a jobs.json that cannot be written keeps the job collecting without filing; it files once saving works', async () => {
     const h = harness({ servers: [{ name: 'only' }] })
