@@ -131,6 +131,7 @@ class RunOptions:
     min_megapixels: float = 0.0  # images smaller than this are not classified or saved (0 = no limit)
     folder: str | None = None  # scan this local folder instead of crawling `url`
     recursive: bool = True  # include subfolders of `folder`
+    scheme_guessed: bool = False  # `url` got "https://" added because none was typed: only then fall back to http
 
 
 class Run:
@@ -170,6 +171,7 @@ class Run:
         self._task: asyncio.Task | None = None
         self._cancelling = False
         self._saves: set[asyncio.Future] = set()  # matched files being written in worker threads
+        self.control_count = 0  # bumped by every pause, resume and cancel (see the resume route)
 
     # ---- control ---------------------------------------------------------------------
 
@@ -177,6 +179,7 @@ class Run:
         self._task = asyncio.create_task(self._main(), name=f"run-{self.id}")
 
     def pause(self, message: str = "Paused.") -> None:
+        self.control_count += 1  # even when already paused: a Resume still waiting for its health check must lose
         if self.status in FINAL_STATUSES or self.status == "paused":
             return
         self._resume.clear()
@@ -185,6 +188,7 @@ class Run:
     def resume(self) -> None:
         if self.status != "paused":
             return
+        self.control_count += 1
         self._set_status("running", "")
         self._resume.set()
 
@@ -192,6 +196,7 @@ class Run:
         # Not once the run is cleaning up (_main sets _cancelling first thing): a cancel landing there
         # would cut off waiting for saves, writing the last matches.json or closing the browser context,
         # and leave the run "running" for good. Before that, a second Cancel click does no harm.
+        self.control_count += 1
         if self._task and not self._task.done() and not self._cancelling:
             self._task.cancel()
 
@@ -483,8 +488,9 @@ class Run:
                     )
                 except PageError as e:
                     next_load_at = time.monotonic() + delay
-                    if site is None and url.startswith("https://") and not http_tried:
-                        # Start page failed over https (the default when no scheme is typed): try http once.
+                    if site is None and o.scheme_guessed and url.startswith("https://") and not http_tried:
+                        # Start page failed over https, which we only guessed (no scheme was typed): try http once.
+                        # A typed https:// is never downgraded.
                         http_tried = True
                         queue.appendleft(("http://" + url[len("https://"):], depth))
                         self._error(f"page {url}: {e}; retrying over http")

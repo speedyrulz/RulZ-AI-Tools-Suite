@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import urlsplit
-from urllib.robotparser import RobotFileParser
+from urllib.parse import quote, urlsplit
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
@@ -54,6 +54,8 @@ IMAGES_DONE_JS = """async (ms) => {
   return false;
 }"""
 IMAGES_WAIT_MS = 1500
+PAGE_CLOSE_TIMEOUT_S = 10.0  # the longest page.close() is waited for
+ROBOTS_MAX_BYTES = 500 * 1024  # robots.txt is read up to here
 
 EXTRACT_JS = r"""() => {
   const imgs = [...document.images].map(i => {
@@ -117,6 +119,20 @@ class PageResult:
     links: list[str]  # normalized absolute page URLs, not yet filtered for site/robots
 
 
+def is_svg_url(url: str | None) -> bool:
+    """An SVG address (a data: URL or a path ending .svg/.svgz): vector images are never fetched, so they
+    must not count toward the image budget. .ico and .cur are not here: Pillow reads them."""
+    if not url:
+        return False
+    if url[:15].lower() == "data:image/svg+":
+        return True
+    try:
+        path = urlsplit(url).path.lower()
+    except ValueError:
+        return False
+    return path.endswith((".svg", ".svgz"))
+
+
 def _pick_img(i: dict, base: str) -> tuple[str | None, int | None, str | None]:
     """(url, size hint, backup): the largest srcset candidate, else the lazy-load attribute, else what
     the browser shows. The natural size is only a reliable hint when the shown image is the one we
@@ -144,8 +160,14 @@ def extract_candidates(
     images: list[ImageCandidate] = []
 
     def add(url: str | None, hint: int | None = None, link: str | None = None, backup: str | None = None) -> None:
-        if not url or url in seen:
+        if backup and is_svg_url(url) and not is_svg_url(backup):
+            url, backup = backup, None  # the picked copy is a vector image: use the raster one the browser showed
+        if not url or url in seen or is_svg_url(url):
             return
+        if is_svg_url(backup):
+            backup = None
+        if is_svg_url(link):
+            link = None
         guesses: list[str] = []
         if prefer_originals:
             # Known resize patterns first: a linked ".jpg" can also be a page (e.g. Wikipedia's File: pages).
@@ -225,7 +247,116 @@ async def load_page(
         images, links = extract_candidates(raw, final, prefer_originals)
         return PageResult(final, images, links)
     finally:
-        await page.close()
+        # Bounded like the context and browser closes (runs.close_quietly): a hung renderer must not hang the run.
+        try:
+            async with asyncio.timeout(PAGE_CLOSE_TIMEOUT_S):
+                await page.close()
+        except TimeoutError:
+            log.warning("closing a page did not finish within %.0f s; leaving it", PAGE_CLOSE_TIMEOUT_S)
+        except PlaywrightError as e:  # already gone
+            log.info("closing a page failed: %s", str(e).splitlines()[0] if str(e) else e)
+
+
+_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+
+def _normalize_pct(s: str) -> str:
+    """RFC 9309 matching form: non-ASCII characters percent-encoded, %XX in upper case, and %XX of an
+    unreserved character turned back into the character (so /%7Efoo and /~foo are one path)."""
+    s = quote(s, safe="%" + "".join(_UNRESERVED) + ":/?#[]@!$&'()*+,;=")
+
+    def one(m: re.Match) -> str:
+        ch = chr(int(m.group(1), 16))
+        return ch if ch in _UNRESERVED else "%" + m.group(1).upper()
+
+    return _PCT.sub(one, s)
+
+
+def _wild_match(compiled: tuple[list[str], bool], target: str) -> bool:
+    """Does `target` start with the pattern (its literal parts in order, `*` between them), and end with it
+    when anchored? Each part is found leftmost after the previous one, which is enough for `*`-only
+    patterns and never backtracks: at most one str.find per part."""
+    parts, anchored = compiled
+    first, *rest = parts
+    if not rest:  # no `*`
+        return target == first if anchored else target.startswith(first)
+    if not target.startswith(first):
+        return False
+    pos = len(first)
+    *middle, last = rest
+    for part in middle:
+        i = target.find(part, pos)
+        if i < 0:
+            return False
+        pos = i + len(part)
+    if anchored:
+        return len(target) - len(last) >= pos and target.endswith(last)
+    return target.find(last, pos) >= 0
+
+
+class RobotsRules:
+    """The "*" group of one robots.txt, matched the way RFC 9309 says: the longest matching pattern wins,
+    Allow wins a tie, `*` matches any run of characters, a final `$` anchors the end. Patterns are compared
+    with the URL's path plus query. (Python's RobotFileParser has no wildcards and takes the first match.)"""
+
+    def __init__(self, text: str = "", *, disallow_all: bool = False):
+        self.disallow_all = disallow_all
+        self._rules: list[tuple[bool, int, tuple[list[str], bool]]] = []  # (allow, pattern length, compiled)
+        self._delay: float | None = None
+        if text:
+            self._parse(text)
+
+    def _parse(self, text: str) -> None:
+        in_star = False  # inside a group that names "*"
+        group_open = False  # the last line was a User-agent line, so the next one joins that group
+        for line in text.lstrip("\ufeff").splitlines():
+            line = line.split("#", 1)[0].strip()
+            field, sep, value = line.partition(":")
+            if not sep:
+                continue
+            field, value = field.strip().lower(), value.strip()
+            if field == "user-agent":
+                if not group_open:
+                    in_star = False
+                group_open = True
+                in_star = in_star or value == "*"
+                continue
+            group_open = False
+            if not in_star:
+                continue
+            if field in ("allow", "disallow"):
+                if value:  # an empty Disallow allows everything: no rule
+                    # Specificity is the length of the normalized pattern, so /%61 and /a weigh the same.
+                    self._rules.append((field == "allow", len(_normalize_pct(value)), self._compile(value)))
+            elif field == "crawl-delay":
+                try:
+                    self._delay = float(value)
+                except ValueError:
+                    pass
+
+    @staticmethod
+    def _compile(pattern: str) -> tuple[list[str], bool]:
+        """(the literal parts between the `*`s, anchored at the end). Matched by _wild_match, not a regex:
+        a site's robots.txt is untrusted, and a pattern like /a*a*a*a*...$ makes a regex backtrack for minutes."""
+        anchored = pattern.endswith("$")
+        if anchored:
+            pattern = pattern[:-1]
+        return _normalize_pct(pattern).split("*"), anchored
+
+    def can_fetch(self, url: str) -> bool:
+        if self.disallow_all:
+            return False
+        p = urlsplit(url)
+        target = _normalize_pct((p.path or "/") + ("?" + p.query if p.query else ""))
+        best_len, allow = -1, True
+        for is_allow, length, pat in self._rules:
+            if (length > best_len or (length == best_len and is_allow)) and _wild_match(pat, target):
+                best_len, allow = length, is_allow
+        return allow
+
+    def crawl_delay(self) -> float | None:
+        return self._delay
 
 
 class Robots:
@@ -237,25 +368,28 @@ class Robots:
         self._context = context
         self._timeout_ms = timeout_s * 1000
         self._on_note = on_note
-        self._parsers: dict[str, RobotFileParser | None] = {}
+        self._parsers: dict[str, RobotsRules | None] = {}
 
-    async def _parser(self, url: str) -> RobotFileParser | None:
+    async def _parser(self, url: str) -> RobotsRules | None:
         p = urlsplit(url)
         origin = f"{p.scheme}://{p.netloc}"
         if origin not in self._parsers:
-            parser: RobotFileParser | None = None
+            parser: RobotsRules | None = None
             try:
                 resp = await self._context.request.get(f"{origin}/robots.txt", timeout=self._timeout_ms)
                 try:
                     if resp.ok:
                         # Not resp.text(): it decodes strictly, and one Latin-1 comment ("# Café") would
                         # raise and end the whole run.
-                        text = (await resp.body()).decode("utf-8", "replace")
-                        parser = RobotFileParser()
-                        parser.parse(text.splitlines())
+                        # Only the first 500 KiB is read, as RFC 9309 allows (and Google does).
+                        body = await resp.body()
+                        if len(body) > ROBOTS_MAX_BYTES:  # and not the cut-off half of a rule
+                            end = body.rfind(b"\n", 0, ROBOTS_MAX_BYTES)
+                            body = body[: end + 1 if end >= 0 else ROBOTS_MAX_BYTES]
+                        text = body.decode("utf-8", "replace")
+                        parser = RobotsRules(text)
                     elif resp.status >= 500:
-                        parser = RobotFileParser()
-                        parser.disallow_all = True
+                        parser = RobotsRules(disallow_all=True)
                         if self._on_note:
                             self._on_note(
                                 f"robots.txt on {origin} answered HTTP {resp.status}, so the site counts as closed "
@@ -276,9 +410,9 @@ class Robots:
 
     async def allowed(self, url: str) -> bool:
         parser = await self._parser(url)
-        return parser is None or parser.can_fetch("*", url)
+        return parser is None or parser.can_fetch(url)
 
     async def crawl_delay(self, url: str) -> float:
         parser = await self._parser(url)
-        delay = parser.crawl_delay("*") if parser else None
+        delay = parser.crawl_delay() if parser else None
         return float(delay) if delay else 0.0
