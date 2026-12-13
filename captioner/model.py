@@ -575,6 +575,22 @@ class ImageModel(QAbstractListModel):
         except OSError:
             return False
 
+    def changed_on_disk(self, row):
+        """The caption file's text when it is no longer what the list holds for `row` (another program
+        changed it since it was loaded or last written here), else None. Looked at the way undo does:
+        a file the app wrote is told by its size and time, any other is read. A file that can't be read
+        is not reported: the write that follows says so."""
+        it = self.items[row]
+        if it.get("unreadable"):
+            return None  # set_caption looks at those itself
+        if it.get("stamp") and _stamp(it["path"]) == it["stamp"]:
+            return None
+        try:
+            disk = read_caption(it["path"])[0]
+        except OSError:
+            return None
+        return None if tidy(disk) == tidy(it["caption"]) else disk
+
     def _put(self, row, text, has_file):
         it = self.items[row]
         if has_file or tidy(text):

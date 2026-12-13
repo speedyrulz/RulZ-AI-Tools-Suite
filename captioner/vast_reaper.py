@@ -22,6 +22,8 @@ from captioner import vast  # noqa: E402
 # The app writes "armed" once the instance's watchdog runs; this answers "disarmed" and exits (it never destroys
 # after that). Before destroying it writes "destroying", then "destroyed". The app goes on only after "disarmed".
 STOP_STATES = ("done", "destroyed", "disarmed")
+REPLACE_RETRY_S = 3.0   # how long write() retries a swap refused because the other side is reading the marker
+REPLACE_STEP_S = 0.05
 
 
 def pid_alive(pid):
@@ -54,13 +56,23 @@ def state(marker):
 
 
 def write(marker, text):
-    """Write the marker atomically (a file of its own, then swapped in). True when it worked."""
+    """Write the marker atomically (a file of its own, then swapped in). True when it worked.
+
+    On Windows the swap fails (PermissionError) while the other process has the marker open for reading, which the
+    app and the reaper both do every fraction of a second during the handshake: retry that for a few seconds."""
     tmp = f"{marker}.{os.getpid()}.{time.monotonic_ns()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, marker)
-        return True
+        end = time.monotonic() + REPLACE_RETRY_S
+        while True:
+            try:
+                os.replace(tmp, marker)
+                return True
+            except PermissionError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(REPLACE_STEP_S)
     except OSError:
         try:
             os.remove(tmp)

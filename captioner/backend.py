@@ -458,6 +458,7 @@ class CaptionEngine(QObject):
         self._names = set()   # every endpoint of the job
         self._down = set()    # endpoints that stopped responding
         self._dropped = set()  # paths taken off the list during the job: not worth the GPU time
+        self._in_flight = 0   # requests sent and not answered yet (Stop can't call one back)
         self.active = False
         self.stop_reason = ""  # set when the engine stopped the job itself (no server responding)
 
@@ -485,6 +486,19 @@ class CaptionEngine(QObject):
 
     def cancel(self):
         self._cancel.set()
+
+    @property
+    def stopping(self):
+        """True while a stopped job still waits for its workers to finish."""
+        return self.active and self._cancel.is_set()
+
+    @property
+    def in_flight(self):
+        """How many requests are waiting for a server's answer. Stop only keeps new ones from going
+        out: closing a connection from another thread does not wake a read that is waiting on Windows
+        (measured with a server that never answers), so the job ends when the servers answer or the
+        read timeout runs out."""
+        return self._in_flight
 
     def drop(self, paths):
         """Skip `paths` if they are still waiting (they were removed from the list); requests already
@@ -546,7 +560,13 @@ class CaptionEngine(QObject):
             try:
                 b64 = fut.result()
                 self.started.emit(path)
-                raw, finish = request_with_retry(ep, b64, system, user, s, session, wait=self._cancel.wait)
+                with self._lock:
+                    self._in_flight += 1
+                try:
+                    raw, finish = request_with_retry(ep, b64, system, user, s, session, wait=self._cancel.wait)
+                finally:
+                    with self._lock:
+                        self._in_flight -= 1
                 self.captioned.emit(path, clean_caption(raw, s))
                 if finish == "length":
                     self.warning.emit(path, CUT_OFF)
