@@ -258,6 +258,27 @@ class NotesStore:
             self._items = items
             return _copy(entry)
 
+    def copy_to(self, old_sha, new_sha) -> str:
+        """Copy the note, tags and favourite flag of old_sha to new_sha when new_sha has none (the old entry stays: other
+        copies may still have the old contents). Returns 'copied', 'none' (the old hash has nothing to copy, or the two
+        are the same) or 'exists' (the new hash already has notes: nothing is copied). ValueError when the store is
+        read-only or the file cannot be saved."""
+        with self._lock:
+            old, new = _clean_sha(old_sha), _clean_sha(new_sha)
+            if old is None or new is None or old == new or old not in self._items:
+                return 'none'
+            if self._read_only():
+                raise ValueError('Notes are read-only this time: %s' % self._detail)
+            if new in self._items:
+                return 'exists'
+            entry = _copy(self._items[old])
+            entry['updated_at'] = time.time()
+            items = dict(self._items)
+            items[new] = entry
+            self._save(items)
+            self._items = items
+            return 'copied'
+
     def _save(self, items: dict) -> None:
         raw = (json.dumps({'version': VERSION, 'items': items}, indent=1, sort_keys=True) + '\n').encode('utf-8')
         if self._raw is not None:  # the backup comes first; without it the save is refused

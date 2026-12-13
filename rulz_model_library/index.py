@@ -67,8 +67,13 @@ SCHEMA_PICKLE = """
 CREATE TABLE IF NOT EXISTS pickle_scans (key TEXT PRIMARY KEY, size INTEGER, mtime REAL, verdict TEXT, json TEXT,
     checked_at REAL);
 """
+# 0.6.0: the disk health re-check results, added the same way (not in the settings-problem state).
+SCHEMA_VERIFY = """
+CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, size INTEGER, mtime REAL,
+    expected TEXT, found TEXT, state TEXT, error TEXT, PRIMARY KEY (side, real_path));
+"""
 SCHEMA_BASE = SCHEMA
-SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE
+SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
@@ -744,6 +749,84 @@ class Index:
         conn = self._conn()
         cur = conn.execute('DELETE FROM pickle_scans WHERE key NOT IN (SELECT key FROM files)')
         conn.commit()
+        if cur.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    # ---- disk health re-check (0.6.0): one row per real file, valid while size, mtime and the expected hash match
+
+    def put_verify(self, side: str, real_path: str, size: int, mtime: float, expected: str, found: str | None,
+                   state: str, error: str | None = None) -> bool:
+        """Store one re-check result. Only when the file's rows still have the size and mtime the read started from
+        (a rescan has seen a change otherwise: the file is hashed again the normal way). Never touches the hash.
+        False when nothing was stored (settings-problem state, no such table, rows changed)."""
+        if not self._repair:
+            return False
+        conn = self._conn()
+        try:
+            rows = conn.execute('SELECT size, mtime, sha256 FROM files WHERE side=? AND real_path=?',
+                                (side, real_path)).fetchall()
+            if not any(same_stat(r['size'], r['mtime'], size, mtime) and r['sha256'] == expected for r in rows):
+                return False
+            conn.execute('INSERT OR REPLACE INTO verify(side, real_path, checked_at, size, mtime, expected, found, '
+                         'state, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                         (side, real_path, time.time(), int(size), float(mtime), expected, found, state,
+                          (error or '')[:300] or None))
+            conn.commit()
+        except sqlite3.OperationalError as e:
+            conn.rollback()
+            if 'no such table' in str(e).lower():
+                return False
+            raise
+        self._bump()
+        return True
+
+    def verify_map(self) -> dict[tuple, dict]:
+        """(side, real_path) -> the stored re-check row as a dict. Not filtered for staleness (the caller compares)."""
+        out: dict[tuple, dict] = {}
+        try:
+            rows = self._conn().execute('SELECT side, real_path, checked_at, size, mtime, expected, found, state, '
+                                        'error FROM verify').fetchall()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return out
+        for r in rows:
+            out[(r['side'], r['real_path'])] = dict(r)
+        return out
+
+    def get_verify(self, side: str, real_path: str) -> dict | None:
+        try:
+            row = self._conn().execute('SELECT side, real_path, checked_at, size, mtime, expected, found, state, '
+                                       'error FROM verify WHERE side=? AND real_path=?', (side, real_path)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return dict(row) if row else None
+
+    def set_verify_ok(self, side: str, real_path: str) -> None:
+        """Mark a stored result ok (after Accept the new contents)."""
+        if not self._repair:
+            return
+        conn = self._conn()
+        try:
+            conn.execute("UPDATE verify SET state='ok', error=NULL, expected=found WHERE side=? AND real_path=?",
+                         (side, real_path))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return
+        self._bump()
+
+    def prune_verify(self) -> int:
+        """Drop the results of files that are no longer in the index (rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM verify WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.side=verify.side '
+                               'AND f.real_path=verify.real_path)')
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
         if cur.rowcount:
             self._bump()
         return cur.rowcount

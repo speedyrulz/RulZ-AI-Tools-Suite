@@ -51,6 +51,8 @@ class Settings:
     civitai_auto: bool = False  # look up every hashed file on Civitai (sends only the SHA-256)
     holding_days: int = 30  # held (deleted) files are removed for good after this many days at a start; 0 = never
     auto_rescan_minutes: int = 0  # rescan the folders that are on every N minutes; 0 = off; allowed 0 or 5..1440
+    verify_days: int = 0  # disk health re-check: start one every N days; 0 = never; allowed 0 or 1..365
+    verify_budget_gb: int = 200  # ... reading at most about this many GB per run; allowed 10..100000
     civitai_previews: bool = False  # download Civitai preview pictures into the app's data folder (never next to models)
 
 
@@ -122,6 +124,18 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
             s.auto_rescan_minutes = mins
         else:  # falls back to off; an invalid field, never a settings "problem"
             bad.append('auto_rescan_minutes')
+    if 'verify_days' in data:
+        days = data['verify_days']
+        if isinstance(days, int) and not isinstance(days, bool) and 0 <= days <= 365:
+            s.verify_days = days
+        else:  # falls back to never; an invalid field, never a settings "problem"
+            bad.append('verify_days')
+    if 'verify_budget_gb' in data:
+        gb = data['verify_budget_gb']
+        if isinstance(gb, int) and not isinstance(gb, bool) and 10 <= gb <= 100000:
+            s.verify_budget_gb = gb
+        else:
+            bad.append('verify_budget_gb')
     if 'roots' in data:
         items = data['roots']
         if not isinstance(items, list):

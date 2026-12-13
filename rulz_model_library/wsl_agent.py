@@ -5,7 +5,7 @@ file actions (rename, move, verified copy, holding folder) there.
     python3 wsl_agent.py scan [kind=]<root>...        kind is comfyui, trainer, llm, hf_cache or custom
     python3 wsl_agent.py scan-list [kind=]<root>...   the same walk and lines, without reading any header
     python3 wsl_agent.py scan-headers                 stdin: one JSON line per file {"root": ..., "path": ...}
-    python3 wsl_agent.py hash <path>
+    python3 wsl_agent.py hash [--nocache] <path>
     python3 wsl_agent.py find-comfyui
     python3 wsl_agent.py find-hf-cache
     python3 wsl_agent.py fileop '<json>'
@@ -192,6 +192,11 @@ def cmd_scan_headers(args) -> int:
 
 
 def cmd_hash(args) -> int:
+    # --nocache (the disk health re-check): ask the kernel to drop the file's cached pages before reading, so the bytes
+    # come from the disk (best effort). Without the flag nothing differs from before.
+    nocache = bool(args) and args[0] == '--nocache'
+    if nocache:
+        args = args[1:]
     if len(args) != 1:
         sys.stderr.write('hash needs exactly one path\n')
         return 2
@@ -220,6 +225,8 @@ def cmd_hash(args) -> int:
             if not os.path.samestat(st, os.stat(path)):  # replaced between the open and now
                 emit(changed)
                 return 0
+            if nocache:
+                fsops._drop_cache(fd)
             total = st.st_size
             with Heartbeat(lambda: {'type': 'progress', 'done': state['done'], 'total': total}):
                 while True:

@@ -41,6 +41,7 @@ HASH_STATE_LABELS: dict[str, str] = {
 
 FLAG_LABELS: dict[str, str] = {
     'damaged?': 'Damaged?',
+    'changed on disk': 'Changed on disk',
     'copies differ': 'Copies differ',
     'hash mismatch': 'Hash mismatch',
     'unsafe pickle': 'Unsafe pickle',
@@ -49,6 +50,7 @@ FLAG_LABELS: dict[str, str] = {
 
 FLAG_TONES: dict[str, str] = {
     'damaged?': 'rz-danger',
+    'changed on disk': 'rz-danger',
     'hash mismatch': 'rz-danger',
     'unsafe pickle': 'rz-danger',
     'copies differ': 'rz-warn',
