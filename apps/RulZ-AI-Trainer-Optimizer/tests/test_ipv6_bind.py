@@ -8,11 +8,31 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
 from rulz_optimizer import main as m
-from tests.test_hostcheck import APP, _kill_tree
+
+APP = Path(__file__).resolve().parents[1]
+
+
+def _kill_tree(proc):
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _ipv6_ok() -> bool:
@@ -41,7 +61,23 @@ def test_local_url():
     assert m._local_url("::1", 8775) == "http://[::1]:8775"
     assert m._local_url("::", 8775, "localhost") == "http://[::1]:8775"
     assert m._local_url("127.0.0.1", 8775) == "http://127.0.0.1:8775"
+    assert m._local_url("127.0.0.1", 8775, "localhost") == "http://localhost:8775"
     assert m._local_url("0.0.0.0", 8775, "localhost") == "http://localhost:8775"
+    # a specific address is reached on itself, not on loopback
+    assert m._local_url("fe80::1%eth0", 8775) == "http://[fe80::1%25eth0]:8775"
+    assert m._local_url("2001:db8::5", 8775, "localhost") == "http://[2001:db8::5]:8775"
+    assert m._local_url("192.168.1.5", 8775, "localhost") == "http://192.168.1.5:8775"
+    assert m._local_url("127.0.0.2", 8775, "localhost") == "http://127.0.0.2:8775"
+
+
+@needs_ipv6
+def test_port_free_ignores_an_ipv4_listener():
+    """The server's IPv6 socket is IPv6-only, so a port taken on IPv4 only is still free for '::'."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s4:
+        s4.bind(("0.0.0.0", 0))
+        s4.listen()
+        port = s4.getsockname()[1]
+        assert m._port_free("::", port) is True
 
 
 @needs_ipv6
