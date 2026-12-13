@@ -29,6 +29,12 @@ def fresh_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(config, 'settings_path', lambda: tmp_path / 'settings.json')
 
 
+@pytest.fixture(autouse=True)
+def mirror_head_unchanged(monkeypatch):
+    # The mirror's last look at the Hub (tested in test_audit_1213_core): here every planned file is still there.
+    monkeypatch.setattr(hub.RepoFS, '_look_at_head', lambda self, paths: (None, {p: (None, None, None) for p in paths}))
+
+
 class FakeApi:
     def __init__(self, **overrides) -> None:
         self.calls: list[tuple] = []
@@ -405,7 +411,7 @@ def test_push_sends_the_patterns_and_mirror_removes_old_helpers(monkeypatch, tmp
     remote = ['dst/card/card.json', 'dst/card/README.md', f'dst/{LORA}']
     monkeypatch.setattr(hub.RepoFS, 'list_files', lambda self, folder='': [hub.Entry(p, False) for p in remote])
     commits = []
-    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr: commits.append(ops))
+    monkeypatch.setattr(hub.RepoFS, '_commit', lambda self, ops, message, create_pr, parent_commit=None: commits.append(ops))
     hub.RepoFS('model', 'a/m').upload_folder(job, 'dst', 'msg', mirror=True)
     name, _, kw = api.calls[0]
     assert name == 'upload_folder'
