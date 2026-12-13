@@ -180,12 +180,16 @@ def _load():
             best = max(range(torch.cuda.device_count()), key=lambda i: (
                 torch.cuda.get_device_capability(i), torch.cuda.get_device_properties(i).total_memory))
             dev = torch.device(f"cuda:{best}")
-        net = FBCNN()
+        # Built on the meta device and given the saved tensors as they are: no random start values to make and
+        # then overwrite, and no copy (measured on a busy PC: 6 s of an 11.5 s load).
+        with torch.device("meta"):
+            net = FBCNN()
         state = torch.load(model_path(), map_location="cpu", weights_only=True)
-        net.load_state_dict(state)
-        del state
         if dev.type == "cuda":
-            net.half()  # before moving, so only the half-size copy is ever uploaded
+            # one tensor at a time, made half size on the GPU: on the CPU that took ~5.5 s, here 0.2 s
+            state = {k: v.to(dev).half() for k, v in state.items()}
+        net.load_state_dict(state, assign=True)
+        del state
         net.eval().to(dev)
         if dev.type == "cuda":
             net.to(memory_format=torch.channels_last)  # ~1.3x faster half-precision convs (measured)
