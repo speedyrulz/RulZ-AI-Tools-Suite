@@ -145,14 +145,21 @@ def remove(res: Resolver, ids) -> dict:
 # ---------------------------------------------------------------- files
 
 
-def _files_run(run: Run, what: str) -> Path:
+def _files_run(run: Run, what: str, downloaded_holds: bool = False) -> Path:
+    """downloaded_holds: a run downloaded from vast.ai holds its own folder though its status.json carries the
+    instance's run id (clarity.record_holds)."""
     folder = run.disk_folder()
     if folder is None or not Path(folder).is_dir():
         raise state_error(f"{what}: this run's job folder is gone or holds a later run.")
     st = run.status()
     rid = (st or {}).get("run_id")
     if run.record is not None and rid and rid != run.record.get("id"):
-        raise state_error(f"{what}: this run's job folder holds a later run.")
+        if not downloaded_holds:
+            raise state_error(f"{what}: this run's job folder holds a later run.")
+        from rulztrainer import clarity as C
+
+        if not C.record_holds(run.record, st):
+            raise state_error(f"{what}: this run's job folder holds a later run.")
     return Path(folder)
 
 
@@ -203,6 +210,21 @@ def report(run: Run, hooks: Hooks) -> dict:
         files.append({"kind": kind, "name": Path(path).name,
                       "url": f"/api/v1/runs/{quote(run.canonical, safe=':')}/files/{quote(rel)}"})
     return {"ok": True, "files": files}
+
+
+def clarity(run: Run, hooks: Hooks) -> dict:
+    """POST /runs/{id}/clarity ("Measure clarity"): the sharpness of the probe pictures still on disk of a finished run,
+    written to its clarity.jsonl (rulztrainer.clarity.measure_run; the run's own files are not touched)."""
+    from rulztrainer import clarity as C
+
+    if run.live():
+        raise state_error("Measure clarity: this run is running now.")
+    folder = _files_run(run, "Measure clarity", downloaded_holds=True)
+    try:
+        done = C.measure_run(folder)
+    except OSError as e:
+        raise ApiError(500, "clarity", f"Could not measure: {e}") from e
+    return {"ok": True, **done}
 
 
 def comfyui(run: Run, hooks: Hooks, name, how) -> dict:

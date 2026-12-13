@@ -94,7 +94,9 @@ def _reference_levels(probes: list[dict], cfg) -> dict:
 def build_workbook(job_dir: Path):
     """The workbook for a job folder (openpyxl Workbook). Raises FileNotFoundError without probes."""
     job_dir = Path(job_dir)
-    probes = read_probes(job_dir)
+    from .clarity import merged_records
+
+    probes = merged_records(job_dir, read_probes(job_dir))  # (clarity.jsonl fills a finished run measured later)
     if not probes:
         raise FileNotFoundError(f"No likeness probes in {job_dir} yet (likeness.jsonl)")
     return build_workbook_from(probes, _load_cfg(job_dir), _race_names(job_dir))
@@ -172,16 +174,16 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
         score_sheets.append(ws)
         raw_sheets.append(raw)
         rname = raw.title.replace("'", "''")
-        raw.append(["Step", "Face (raw %)", "Body (raw %)"])
+        raw.append(["Step", "Face (raw %)", "Body (raw %)", "Clarity face (index)", "Clarity body (index)"])
         for c in raw[1]:
             c.font, c.fill = head, head_fill
-        for pr in rows:
-            raw.append([pr["step"], pr.get("face"), pr.get("body")])
+        for pr in rows:  # clarity (clarity.py): sharpness of the probe pictures, logged only; empty where not measured
+            raw.append([pr["step"], pr.get("face"), pr.get("body"), pr.get("face_clarity"), pr.get("body_clarity")])
         for r in raw.iter_rows(min_row=2):
             r[0].font = plain
             for c in r[1:]:
                 c.font, c.number_format = blue, "0.00"
-        for letter, w in zip("ABC", (8, 14, 14)):
+        for letter, w in zip("ABCDE", (8, 14, 14, 18, 18)):
             raw.column_dimensions[letter].width = w
 
         ws["A1"] = f"{cfg.job_name}{' - ' + label if label else ''}: likeness on the normalized scale"
@@ -191,7 +193,7 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
                     "Scale sheet's blue cells to rescore.")
         ws["A2"].font = note
         heads = ["Step", "Face (smoothed)", "Body (smoothed)", "Combined (smoothed)", "Face (probe)", "Body (probe)",
-                 "Combined (probe)", "", "Face raw smoothed", "Body raw smoothed"]
+                 "Combined (probe)", "", "Face raw smoothed", "Body raw smoothed", "Clarity face", "Clarity body"]
         for j, h in enumerate(heads, 1):
             if h:
                 c = ws.cell(4, j, h)
@@ -221,7 +223,9 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
                 ws.cell(r, comb, f'=IF(AND({a}{r}="",{b}{r}=""),"",(IF({a}{r}="",0,{a}{r}*{s(12)})'
                                  f'+IF({b}{r}="",0,{b}{r}*{s(13)}))/(IF({a}{r}="",0,{s(12)})'
                                  f'+IF({b}{r}="",0,{s(13)})))')
-            for j in range(1, 11):
+            ws.cell(r, 11, f'=IF(\'{rname}\'!D{rr}="","",\'{rname}\'!D{rr})')
+            ws.cell(r, 12, f'=IF(\'{rname}\'!E{rr}="","",\'{rname}\'!E{rr})')
+            for j in range(1, 13):
                 c = ws.cell(r, j)
                 if j > 1:
                     c.font, c.number_format = plain, "0.0"
@@ -235,7 +239,7 @@ def build_workbook_from(probes: list[dict], cfg, race_names=()):
         for letter in "IJ":
             ws.column_dimensions[letter].hidden = True
         ws.column_dimensions["A"].width = 10
-        for letter in "BCDEFG":
+        for letter in "BCDEFGKL":
             ws.column_dimensions[letter].width = 14
         ws.row_dimensions[4].height = 32
         ws.freeze_panes = "B5"
@@ -268,7 +272,18 @@ def export_run(record: dict, out: Path) -> Path:
     if not raw.get("records"):
         raise FileNotFoundError("This run was saved before the history kept its raw probe scores")
     cfg = config_for({**(record.get("config") or {}), "job_name": record.get("job") or "run"})
-    build_workbook_from(raw["records"], cfg, raw.get("names") or []).save(out)
+    records = raw["records"]
+    folder = record.get("job_dir")
+    if folder and (Path(str(folder)) / "clarity.jsonl").is_file():  # (a run measured later: clarity.py's sidecar)
+        from .clarity import merged_records, record_holds
+
+        try:
+            status = json.loads((Path(str(folder)) / "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            status = None
+        if record_holds(record, status):
+            records = merged_records(folder, records)
+    build_workbook_from(records, cfg, raw.get("names") or []).save(out)
     return Path(out)
 
 

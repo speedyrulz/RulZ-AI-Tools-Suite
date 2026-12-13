@@ -8,6 +8,8 @@ import {
   SweepRegion, sweepRegionSpecs, SweepSource, SWEEP_REGIONS, TableRow, timeNotes
 } from './chartsModel'
 import * as I from './icons'
+import { ClarityPanel, NotComparable, Softer } from './ClarityParts'
+import { raceClarityCell } from './clarityModel'
 import { runPath } from './api'
 import { XSwitch } from './ui'
 import { basisText, useXMode, XMode } from './xaxis'
@@ -99,7 +101,13 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
         <tbody>
           {p.rows.map((r, i) => (
             <tr key={String(r.path ?? r.image ?? r.name ?? i)}>
-              {props.columns.map((c) => <td key={c.key} className={c.align === 'left' ? 'cv-left' : 'rz-tnum'}>{r[c.key] == null || r[c.key] === '' ? '-' : String(r[c.key])}</td>)}
+              {props.columns.map((c) => (
+                <td key={c.key} className={c.align === 'left' ? 'cv-left' : 'rz-tnum'}>
+                  {r[c.key] == null || r[c.key] === '' ? '-' : String(r[c.key])}
+                  {typeof r[`${c.key}__softer`] === 'number' && <> <Softer pct={r[`${c.key}__softer`] as number} where={`${String(r.name ?? '')} ${c.label}`} /></>}
+                  {r[`${c.key}__mixed`] === true && <> <NotComparable text="Not comparable (different picture size)" /></>}
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -118,6 +126,7 @@ export function DataTable(props: { label: string; columns: Column[]; rows: Table
 const RACE_COLUMNS: Column[] = [
   { key: 'name', label: 'Configuration', align: 'left' }, { key: 'state', label: 'Status', align: 'left' }, { key: 'at', label: 'At step' },
   { key: 'score', label: 'Score now' }, { key: 'face', label: 'Face now' }, { key: 'body', label: 'Body now' }, { key: 'drift', label: 'Off-prompt now' },
+  { key: 'clarityFace', label: 'Clarity face' }, { key: 'clarityBody', label: 'Clarity body' },
   { key: 'rounds', label: 'Score after each round', align: 'left' }, { key: 'settings', label: 'Settings', align: 'left' }
 ]
 
@@ -144,16 +153,19 @@ function raceRows(st: NonNullable<StatusAnswer['status']>): TableRow[] {
     const rounds = hist.filter((h) => n in h.scores).map((h) => `${f1(h.scores[n])}${(h as { steps?: Record<string, number> }).steps?.[n] != null ? ` @${(h as { steps?: Record<string, number> }).steps![n]}` : ''}`).join(' / ')
     const at = rc.score_steps?.[n]
     const drift = rc.prompt_drift?.[n]
+    const cl = raceClarityCell(rc.clarity, n)
     return {
       name: n, state, at: at == null ? '-' : `step ${at}`, score: f1(rc.scores?.[n]), face: part('face', n), body: part('body', n),
-      drift: drift == null ? '-' : `${Math.round(100 * drift)}%`, rounds: rounds || '-', settings: rc.settings?.[n] || 'the page\'s own settings'
+      drift: drift == null ? '-' : `${Math.round(100 * drift)}%`, rounds: rounds || '-', settings: rc.settings?.[n] || 'the page\'s own settings',
+      clarityFace: cl.face, clarityBody: cl.body,
+      clarityFace__softer: cl.softer.face, clarityBody__softer: cl.softer.body, clarityFace__mixed: cl.mixed.face, clarityBody__mixed: cl.mixed.body
     }
   })
 }
 
 const ALL_METRICS: Set<Metric> = new Set<Metric>(['combined', 'face', 'body'])
 
-export function ChartsView({ answer, job }: { answer: StatusAnswer; job: string }) {
+export function ChartsView({ answer, job, state = null, reload }: { answer: StatusAnswer; job: string; /** The run's state and a refresh of its answer (Measure clarity). */ state?: string | null; reload?: () => void }) {
   const st = answer.status
   const record = answer.record
   const mode = useXMode()
@@ -267,6 +279,7 @@ export function ChartsView({ answer, job }: { answer: StatusAnswer; job: string 
           {people.length > 0 && (
             <DataTable label="Likeness per person" pageSize={false} columns={[
               { key: 'name', label: 'Person', align: 'left' }, { key: 'combined', label: 'Combined now' }, { key: 'face', label: 'Face now' }, { key: 'body', label: 'Body now' },
+              { key: 'clarityFace', label: 'Clarity face' }, { key: 'clarityBody', label: 'Clarity body' },
               { key: 'best', label: 'Best' }, { key: 'bestStep', label: 'Best at step' }, { key: 'file', label: 'Best file', align: 'left' }
             ]} rows={people.map((p) => ({ ...p, name: p.name + (p.weakest ? ' (weakest)' : '') }))} />
           )}
@@ -276,6 +289,12 @@ export function ChartsView({ answer, job }: { answer: StatusAnswer; job: string 
               <DataTable label="Bleed" pageSize={false} columns={[{ key: 'pair', label: 'Renders of > references of', align: 'left' }, { key: 'raw', label: 'Face match now' }, { key: 'change', label: 'Change since step 0' }]} rows={bleed as unknown as TableRow[]} />
             </>
           )}
+        </Section>
+      )}
+
+      {(probes.length > 0 || like.length > 0) && (
+        <Section title="Clarity" sub="How crisp the probe pictures are (a measure of sharpness, not of likeness). Logged only: nothing is dropped or chosen by it.">
+          <ClarityPanel answer={answer} state={state} mode={mode} reload={reload} />
         </Section>
       )}
 
