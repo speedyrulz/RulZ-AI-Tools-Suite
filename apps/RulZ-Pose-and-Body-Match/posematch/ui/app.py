@@ -59,10 +59,17 @@ def create_window(argv: list[str] | None = None, runner_factory=None) -> MainWin
     )
 
 
+def show_startup_warnings(window: MainWindow) -> None:
+    """pythonw (start-windows.bat) has no stderr, so the startup warnings are also shown in the window."""
+    if window.warnings:
+        window.show_note("error", " ".join(window.warnings))
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     window = create_window(args)
     for line in window.warnings:
         print(f"settings: {line}", file=sys.stderr)
     window.show()
+    show_startup_warnings(window)
     return QApplication.instance().exec()

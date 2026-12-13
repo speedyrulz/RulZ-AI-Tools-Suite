@@ -307,6 +307,7 @@ class ResultsPanel(QFrame):
         self._group = MATCHES_KEY
         self._min_score = 0
         self._chips: dict[str, Chip] = {}
+        self._filled: tuple[str, list] | None = None  # the group the table shows, to skip a refill
         self._refresh()
 
     # -- API --------------------------------------------------------------------------------
@@ -398,12 +399,25 @@ class ResultsPanel(QFrame):
 
     def _fill_group(self, key: str) -> None:
         entries = self._result.groups.get(key, []) if self._result else []
+        if self._filled == (key, entries) and self.group_table.rowCount() == len(entries):
+            return  # set_filters does not change the groups: nothing to refill
         table = self.group_table
-        table.setRowCount(len(entries))
-        for row, entry in enumerate(entries):
-            table.setItem(row, 0, QTableWidgetItem(os.path.basename(entry.path)))
-            table.setItem(row, 1, QTableWidgetItem(os.path.dirname(entry.path)))
-            table.setItem(row, 2, QTableWidgetItem(entry.error or ""))
+        header = table.horizontalHeader()
+        # ResizeToContents on column 0 measures the whole column after every row added (quadratic):
+        # fill with a fixed mode and updates off, then measure once.
+        table.setUpdatesEnabled(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        try:
+            table.setRowCount(len(entries))
+            for row, entry in enumerate(entries):
+                table.setItem(row, 0, QTableWidgetItem(os.path.basename(entry.path)))
+                table.setItem(row, 1, QTableWidgetItem(os.path.dirname(entry.path)))
+                table.setItem(row, 2, QTableWidgetItem(entry.error or ""))
+            table.resizeColumnToContents(0)
+        finally:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            table.setUpdatesEnabled(True)
+        self._filled = (key, list(entries))
 
     def _entry_at(self, index: QModelIndex) -> RankedEntry | None:
         return index.data(EntryRole) if index.isValid() else None

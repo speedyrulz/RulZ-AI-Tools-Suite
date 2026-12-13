@@ -159,16 +159,24 @@ def _cmd_remove(data_dir: Path, args: argparse.Namespace) -> int:
     print(
         f"removed library {r.name!r} ({r.sources} sources); deleted {pr.files} file records, "
         f"{pr.analyses} analyses, {pr.people} people, {pr.thumbnails} thumbnails"
+        + _failed_thumbs(pr)
     )
     print("no image file was touched")
     return 0
+
+
+def _failed_thumbs(pr) -> str:
+    """The note for thumbnails that could not be deleted (for example open in another program)."""
+    if not pr.thumbnails_failed:
+        return ""
+    return f" ({pr.thumbnails_failed} could not be deleted; run prune again later)"
 
 
 def _cmd_prune(data_dir: Path) -> int:
     pr = prune(data_dir)
     print(
         f"deleted {pr.files} file records, {pr.analyses} analyses, {pr.people} people, "
-        f"{pr.thumbnails} thumbnails"
+        f"{pr.thumbnails} thumbnails" + _failed_thumbs(pr)
     )
     print("no image file was touched")
     return 0
