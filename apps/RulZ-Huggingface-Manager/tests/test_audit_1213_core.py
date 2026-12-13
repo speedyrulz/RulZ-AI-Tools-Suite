@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -287,6 +288,48 @@ def test_b5_cross_volume_copy_leaves_a_file_with_the_old_part_name_alone(tmp_pat
     assert final.read_bytes() == data
     assert old_part.read_bytes() == b'someone else'
     assert {p.name for p in final.parent.iterdir() if p.is_file()} == {'w.bin', old_part.name}  # no leftover temp
+
+
+def test_r10_the_cross_volume_temp_name_does_not_grow_with_the_file_name(tmp_path, monkeypatch):
+    """A long (valid) file name plus '.' and '.rulz-part-' and the random part passed NAME_MAX, and the copy failed.
+    NAME_MAX is made small here (100) so that the folder paths of the test stay short on Windows."""
+    name = 'x' * 90 + '.bin'
+    folder = tmp_path / 'job'
+    folder.mkdir()
+    data = b'DATA'
+    item = {'kind': 'model', 'repo': 'a/m', 'rev': None, 'path': name, 'size': len(data), 'dest': name,
+            'sha256': None, 'blob_id': None}
+    (folder / 'job.json').write_text(json.dumps({'id': 'j1', 'dest': str(tmp_path / 'dest'), 'mode': 'keep',
+                                                 'items': [item]}))
+    runner = remote_agent.Runner(str(folder))
+    final = tmp_path / 'dest' / name
+
+    class Hub:
+        def hf_hub_download(self, repo, path, repo_type=None, revision=None, local_dir=None, cache_dir=None):
+            target = Path(local_dir, *path.split('/'))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            return str(target)
+
+    real_replace, real_mkstemp = os.replace, tempfile.mkstemp
+    state = {'n': 0}
+
+    def replace(src, dst):
+        state['n'] += 1
+        if state['n'] == 1:
+            raise OSError(18, 'Invalid cross-device link')
+        return real_replace(src, dst)
+
+    def mkstemp(suffix=None, prefix=None, dir=None, text=False):
+        if len(prefix or '') + 8 > 100:  # the random part is 8 characters
+            raise OSError(36, 'File name too long')
+        return real_mkstemp(suffix, prefix, dir, text)
+
+    monkeypatch.setattr(remote_agent.os, 'replace', replace)
+    monkeypatch.setattr(remote_agent.tempfile, 'mkstemp', mkstemp)
+    runner.fetch(Hub(), None, item)
+    assert final.read_bytes() == data
+    assert {p.name for p in final.parent.iterdir() if p.is_file()} == {name}  # no leftover temp
 
 
 # ---------------------------------------------------------------- B1: one status check + write + spawn at a time

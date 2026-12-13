@@ -36,8 +36,12 @@ STATE_LOOK = {
 async def look_up_pasted(lines: list[str]) -> tuple[list, list[str]]:
     """Look each pasted line up on the Hub, all at once (one round trip each, not one after the other). Returns the
     sources found and the ``"line: error"`` texts of the lines that failed, both in the order of ``lines``."""
-    results = await asyncio.gather(*(run.io_bound(vast.source_from_text, line) for line in lines),
-                                   return_exceptions=True)
+    slots = asyncio.Semaphore(8)  # a huge paste must not fill NiceGUI's shared worker pool for everyone else
+
+    async def look_up(line: str):
+        async with slots:
+            return await run.io_bound(vast.source_from_text, line)
+    results = await asyncio.gather(*(look_up(line) for line in lines), return_exceptions=True)
     added, bad = [], []
     for line, result in zip(lines, results):
         if isinstance(result, Exception):
@@ -344,10 +348,12 @@ async def pick_vast_folder(start: str = '/workspace', title: str = 'Choose a fol
                             hint='Created when the first file arrives.',
                             validation=lambda v: None if v and '/' not in v and v not in {'.', '..'}
                             else 'One folder name, without "/".')
-        if name:
+        if name and not dialog.is_deleted:  # the picker may have been closed while the name was asked
             await go(posixpath.join(state['path'], name))
 
     async def go(path: str) -> None:
+        if dialog.is_deleted:  # a late click, hidden toggle or the first timer after the picker was closed
+            return
         state['ticket'] += 1
         ticket = state['ticket']
         choose.disable()
@@ -633,9 +639,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
             return
         vast.remember_destination(path)
         follow_job(st['id'], f'To vast.ai: {title}', conn)
+        state['started'] = True  # on_started runs after the dialog is gone, in the caller's slot (see the end)
         dialog.submit(True)
-        if on_started:
-            on_started()
 
     async def load() -> None:
         async def info() -> None:
@@ -698,6 +703,8 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
 
     ui.timer(0.05, load, once=True)
     await await_dialog(dialog)
+    if state.get('started') and on_started:
+        on_started()  # not from start(): that runs inside the dialog, and what it creates (a timer) dies with it
 
 
 def host_key_text(e: vast.HostKeyChanged, card: vast.Conn | None) -> str:

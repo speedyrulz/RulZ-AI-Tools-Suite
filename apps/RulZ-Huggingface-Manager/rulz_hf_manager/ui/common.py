@@ -205,8 +205,14 @@ class KeySelectTable(ui.table):
             inner = handler
 
             def with_rows(e):
-                by_key = {row.get(self.row_key): row for row in self.rows}
-                e.args['rows'] = [by_key[k] for k in e.args.get('keys') or [] if k in by_key]
+                keys = e.args.get('keys') or []
+                if e.args.get('added'):  # the key -> row map is only needed to add rows
+                    by_key = {row.get(self.row_key): row for row in self.rows}
+                    e.args['rows'] = [by_key[k] for k in keys if k in by_key]
+                else:
+                    e.args['rows'] = []
+                # NiceGUI's handler drops unticked rows with ``row[key] not in keys``: on a list that is O(n^2).
+                e.args['keys'] = set(keys)
                 return inner(e)
             handler = with_rows
         return super().on(type, handler, args, *rest, **kwargs)

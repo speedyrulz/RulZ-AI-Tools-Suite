@@ -669,7 +669,8 @@ class Runner:
             # Another volume: copy to a temporary name in the final folder, then replace in one step, so a copy that
             # fails half way (disk full) never leaves the old file truncated.
             # mkstemp picks a name nobody has: a fixed name would truncate any file that already has it.
-            fd, part = tempfile.mkstemp(dir=os.path.dirname(final), prefix='.' + os.path.basename(final) + '.rulz-part-')
+            # A short fixed prefix: '.' + the file name + a suffix can pass NAME_MAX (255) for a long valid name.
+            fd, part = tempfile.mkstemp(dir=os.path.dirname(final), prefix='.rulz-part-')
             os.close(fd)
             try:
                 shutil.copyfile(staged, part)

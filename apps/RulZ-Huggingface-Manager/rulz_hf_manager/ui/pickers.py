@@ -179,7 +179,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             path = path.expanduser()
             rows = await run.io_bound(_scan, path, folders_only, state['hidden'])
         except Exception as e:  # noqa: BLE001
-            if latest.is_current(ticket):  # an older folder's late error must not show over the newer one
+            if latest.is_current(ticket) and not dialog.is_deleted:  # not an older folder's late error, not after close
                 notify_error(e if isinstance(e, str) else str(e))
             return
         if not latest.is_current(ticket):  # a newer go() started while this folder was scanned: drop this result
@@ -235,6 +235,8 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
             await show(path)
 
     async def show(folder: str) -> None:
+        if dialog.is_deleted:  # a late click or the first timer after the picker was closed
+            return
         state['ticket'] += 1
         ticket = state['ticket']
         state['folder'] = folder
