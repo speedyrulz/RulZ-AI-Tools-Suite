@@ -248,9 +248,40 @@ class Output:
         self.label.set_visibility(bool(text))
 
 
+# What the tray supervisor (rulz_tray.py) is told before it quits the app: the blocking calls that start another program
+# or write to the trainer's folders. Ending the app in the middle of one cuts it off.
+_BUSY_LABELS = {"ask": "A question to an AI helper", "validate": "A config check", "queue_local": "A run being queued",
+                "queue_vast": "A run being queued on vast.ai"}
+_inflight: dict[int, str] = {}
+_inflight_lock = threading.Lock()
+_inflight_next = 0
+
+
 async def io(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     """Run a blocking function off the UI thread."""
-    return await run.io_bound(fn, *args, **kwargs)
+    global _inflight_next
+    label = _BUSY_LABELS.get(getattr(fn, "__name__", ""))
+    if label is None:
+        return await run.io_bound(fn, *args, **kwargs)
+    with _inflight_lock:
+        _inflight_next += 1
+        token = _inflight_next
+        _inflight[token] = label
+    try:
+        return await run.io_bound(fn, *args, **kwargs)
+    finally:
+        with _inflight_lock:
+            _inflight.pop(token, None)
+
+
+def rulz_status() -> dict:
+    """What rulz_tray.py asks before it quits the app: {"busy", "what", "urls"}. Cheap and never raises."""
+    try:
+        with _inflight_lock:
+            what = list(dict.fromkeys(_inflight.values()))
+    except Exception:  # noqa: BLE001
+        what = []
+    return {"busy": bool(what), "what": " and ".join(what), "urls": []}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -309,6 +340,10 @@ def register_routes() -> None:
         if target is None:
             return Response(status_code=404)
         return FileResponse(target)
+
+    @app.get("/_rulz/status")
+    def rulz_status_route() -> dict:
+        return rulz_status()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
