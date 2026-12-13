@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -1138,6 +1139,11 @@ def repo_file_checksums(item: Any) -> tuple[str | None, str | None]:
     return None, (str(blob) if blob else None)
 
 
+def _fingerprint(e: Entry) -> tuple:
+    """What tells a repo file's content from another one's: (sha256, blob id, Xet hash). All None when unknown."""
+    return e.sha256, e.blob_id, e.xet_hash
+
+
 class RepoFS(RemoteFS):
     """Model / dataset / space repository (git based: every change is a commit)."""
 
@@ -1244,17 +1250,21 @@ class RepoFS(RemoteFS):
         ignore = push_ignore_patterns(local_dir)
         dest_folder = dest_folder.strip('/')
         doomed: list[str] = []
+        planned: dict[str, tuple] = {}  # doomed path -> its checksums in the planning listing
         if mirror:
             # Planned before the upload, from the branch as it is now (main for a pull request, like
             # huggingface_hub does): a file someone else adds to the folder while the upload runs is not deleted.
             base = RepoFS(self.kind, self.repo_id, None if create_pr else self.revision)
             try:
-                remote = [f.path for f in base.list_files(dest_folder)]
+                remote_files = base.list_files(dest_folder)
             except (hf_errors.EntryNotFoundError, hf_errors.RemoteEntryNotFoundError):
-                remote = []  # the folder is new: nothing to mirror away
+                remote_files = []  # the folder is new: nothing to mirror away
+            remote = [f.path for f in remote_files]
             local = local_relative_files(local_dir, ignore)
             prefix = dest_folder + '/' if dest_folder else ''
             doomed = [p for p in remote if p[len(prefix):] not in local and p != '.gitattributes']
+            wanted = set(doomed)
+            planned = {f.path: _fingerprint(f) for f in remote_files if f.path in wanted}
         info = self.api.upload_folder(repo_id=self.repo_id, folder_path=local_dir, path_in_repo=dest_folder or None,
                                       commit_message=message, repo_type=self.kind, revision=self.revision,
                                       create_pr=create_pr, ignore_patterns=list(ignore))
@@ -1263,9 +1273,26 @@ class RepoFS(RemoteFS):
             # huggingface_hub opens no pull request at all: then the deletions open it, never land on the branch.
             pr = getattr(info, 'pr_revision', None)
             target = RepoFS(self.kind, self.repo_id, pr or self.revision)
-            target._commit([CommitOperationDelete(path_in_repo=p) for p in doomed],
-                           f'{message} (remove {len(doomed)} file(s) gone from the local folder)',
-                           create_pr and not pr)
+            # Someone may have changed a file on the Hub while the upload ran: look again, delete only the ones that
+            # are as they were when the plan was made. A file that is gone already needs no deletion.
+            kept = 0
+            check = [p for p in doomed if any(planned.get(p, ()))]
+            if check:
+                now: dict[str, tuple] = {}
+                for i in range(0, len(check), 500):
+                    for item in target.api.get_paths_info(self.repo_id, check[i:i + 500], repo_type=self.kind,
+                                                          revision=target.revision):
+                        if not isinstance(item, RepoFolder):
+                            now[item.path] = _fingerprint(target._entry(item))
+                changed = {p for p in check if p in now and now[p] != planned[p]}
+                gone = {p for p in check if p not in now}
+                kept = len(changed)
+                doomed = [p for p in doomed if p not in changed and p not in gone]
+            if doomed:
+                note = f'; {kept} kept, changed on the Hub meanwhile' if kept else ''
+                target._commit([CommitOperationDelete(path_in_repo=p) for p in doomed],
+                               f'{message} (remove {len(doomed)} file(s) gone from the local folder{note})',
+                               create_pr and not pr)
         return info
 
     def delete(self, entries, message, create_pr=False):
@@ -1308,10 +1335,9 @@ class RepoFS(RemoteFS):
             self.api.hf_hub_download(self.repo_id, e.path, repo_type=self.kind, revision=revision, local_dir=local_dir,
                                      tqdm_class=job_tqdm(job, file_size=e.size or 0) if job else None)
         else:
-            patterns = [glob.escape(e.path) + ('/*' if e.is_dir else '') for e in entries]
-            self.api.snapshot_download(self.repo_id, repo_type=self.kind, revision=revision,
-                                       local_dir=local_dir, allow_patterns=patterns,
-                                       tqdm_class=job_tqdm(job) if job else None)
+            # Several files or a folder: the exact files are known, so fetch them one by one. snapshot_download would
+            # list the whole repo recursively at the commit before filtering (3 s for a 15 file folder of a big dataset).
+            self._download_files(files, revision, local_dir, job)
         failed = []
         for f in files:
             target = local_dir.joinpath(*f.path.split('/'))
@@ -1328,6 +1354,44 @@ class RepoFS(RemoteFS):
             size = human_size(files[0].size)
             job.set(progress=1.0, detail=f'{size} of {size}')
         return local_dir
+
+    def _download_files(self, files: list[Entry], revision: str | None, local_dir: Path, job: Job | None) -> None:
+        """Fetch ``files`` at ``revision`` into ``local_dir`` with up to 8 workers (snapshot_download's default). The
+        first failure stops the files nobody has started and is raised; the caller checks what arrived."""
+        total = len(files)
+        known = all(f.size is not None for f in files)
+        total_bytes = sum(f.size or 0 for f in files)
+        state = {'files': 0, 'bytes': 0}
+        lock = threading.Lock()
+        stop = threading.Event()
+
+        class Quiet(hf_tqdm):  # no console bars from the workers: the job shows the count
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                kwargs['disable'] = True
+                super().__init__(*args, **kwargs)
+
+        def one(f: Entry) -> None:
+            if stop.is_set():
+                return
+            self.api.hf_hub_download(self.repo_id, f.path, repo_type=self.kind, revision=revision,
+                                     local_dir=local_dir, tqdm_class=Quiet)
+            if job:
+                with lock:
+                    state['files'] += 1
+                    state['bytes'] += f.size or 0
+                    detail = f'{human_size(state["bytes"])} of {human_size(total_bytes)}' if known else None
+                    job.set(progress=state['files'] / total, message=f'{state["files"]}/{total} files', detail=detail)
+
+        pool = ThreadPoolExecutor(max_workers=min(8, total), thread_name_prefix='hf-dl')
+        try:
+            futures = [pool.submit(one, f) for f in files]
+            for future in as_completed(futures):
+                future.result()  # the first failure
+        except BaseException:
+            stop.set()
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def _files_at(self, revision: str | None, entries: list[Entry]) -> list[Entry]:
         """The files the selection means at ``revision``: folders listed recursively, files looked up by path (500 per

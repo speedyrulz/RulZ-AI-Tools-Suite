@@ -50,8 +50,10 @@ class Settings:
 
     def add_recent(self, kind: str, repo_id: str) -> None:
         entry = {'kind': kind, 'id': repo_id}
-        self.recent = [entry] + [r for r in self.recent if r != entry]
-        del self.recent[12:]
+        recent = ([entry] + [r for r in self.recent if r != entry])[:12]
+        if recent == self.recent:  # already first: the browse page opens often, and each save rewrites the file
+            return
+        self.recent = recent
         save()
 
 
