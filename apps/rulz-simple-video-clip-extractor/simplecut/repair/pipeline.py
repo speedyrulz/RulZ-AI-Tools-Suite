@@ -136,6 +136,59 @@ def _sanitize(obj, data: dict):
                 setattr(obj, f.name, val)
 
 
+# Choice-like string fields and their allowed values (the panels' option lists; params.py comments).
+# crop.aspect: the panel offers only ASPECTS plus "custom" (with custom_ratio), so nothing else is
+# accepted, or the panel would show a different ratio than the crop uses (a test compares this
+# tuple with panels.ASPECTS).
+CROP_ASPECTS = ("unconstrained", "preserve", "16/9", "5/4", "5/2", "2/1", "3/2", "4/3", "1/1", "custom")
+_CHOICES = {
+    ("distortion", "kind"): ("barrel", "pincushion", "fisheye"),
+    ("volume", "mode"): ("hv", "diagonal"),
+    ("perspective", "mode"): ("auto", "verticals", "horizontals", "rect", "eight"),
+    ("perspective", "auto_mode"): ("both", "verticals", "horizontals"),
+    ("crop", "aspect"): CROP_ASPECTS,
+}
+# Numeric fields and the ranges of their sliders / spin boxes (ui/panels.py, params.py comments,
+# the tilt-shift overlay). Out-of-range values are clamped, not rejected.
+_RANGES = {
+    ("distortion", "intensity"): (0, 100),
+    ("volume", "horizontal"): (0, 200), ("volume", "vertical"): (0, 200), ("volume", "diagonal"): (0, 200),
+    ("perspective", "intensity"): (0, 100),
+    ("perspective", "up_down"): (-125, 125), ("perspective", "left_right"): (-125, 125),
+    ("perspective", "hv_ratio"): (-100, 100),
+    ("horizon", "angle"): (-90.0, 90.0),
+    ("warp", "rows"): (4, 32), ("warp", "cols"): (4, 32),
+    ("crop", "custom_ratio"): (0.01, 100.0),
+    ("tiltshift", "intensity"): (0, 100), ("tiltshift", "angle"): (-90.0, 90.0),
+    ("tiltshift", "sharp_top"): (0.0, 4.0), ("tiltshift", "sharp_bottom"): (0.0, 4.0),
+    ("tiltshift", "trans_top"): (0.0, 4.0), ("tiltshift", "trans_bottom"): (0.0, 4.0),
+}
+
+
+def _limit(c: Corrections) -> None:
+    """Unknown choices fall back to the field's default; numbers are clamped into their UI range."""
+    default = Corrections()
+    for (mod, name), allowed in _CHOICES.items():
+        if getattr(getattr(c, mod), name) not in allowed:
+            setattr(getattr(c, mod), name, getattr(getattr(default, mod), name))
+    for (mod, name), (lo, hi) in _RANGES.items():
+        v = getattr(getattr(c, mod), name)
+        setattr(getattr(c, mod), name, type(v)(min(max(v, lo), hi)))
+    ts = c.tiltshift
+    if isinstance(ts.center, list):   # validated as a finite pair below; the overlay keeps it in the frame
+        ts.center = [min(max(v, 0.0), 1.0) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                     and math.isfinite(v) else v for v in ts.center]
+
+
+def _all_finite(v) -> bool:
+    """True when a (nested) list holds only finite numbers (None allowed, as in unset line ends)."""
+    if v is None:
+        return True
+    if isinstance(v, (list, tuple)):
+        return all(_all_finite(x) for x in v)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def from_json(text: str) -> Corrections:
     """Corrections from a preset file's text. Raises ValueError when it isn't one."""
     try:
@@ -147,6 +200,11 @@ def from_json(text: str) -> Corrections:
     c = Corrections()
     _sanitize(c, d["corrections"])
     c.orientation = Orientation()
+    _limit(c)
+    for where, lst in (("warp grid", c.warp.disp), ("perspective points", c.perspective.lines),
+                       ("automatic perspective angles", c.perspective.auto_angles)):
+        if lst is not None and not _all_finite(lst):
+            raise ValueError(f"the settings could not be used: the {where} contain a value that is not a number")
     if c.crop.rect is not None and not _usable_rect(c.crop.rect):
         raise ValueError("the settings could not be used: the crop rectangle is empty or outside the picture")
     # The miniature effect reads these per frame, and only when its blur is big enough to show,
