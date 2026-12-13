@@ -131,6 +131,16 @@ async def test_clear_cache_is_off_while_an_export_runs(env):
     assert all(f.is_file() for f in files)
 
 
+
+async def test_clear_cache_is_off_while_training_runs(env, monkeypatch):
+    """The trainer's own export at the end of a run runs the logits check on a cached base GGUF."""
+    files = fill_cache(env["cache"], 2)
+    monkeypatch.setattr(env["state"].jobs, "is_running", lambda: True)
+    async with simulate() as user:
+        await user.open("/export")
+        assert not user.find(marker="clear-cache-button").elements.pop().enabled
+    assert all(f.is_file() for f in files)
+
 async def test_force_stop_shows_only_while_running_and_asks_first(env):
     exp = env["state"].export
     async with simulate() as user:

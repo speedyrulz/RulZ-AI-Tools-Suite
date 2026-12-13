@@ -357,19 +357,28 @@ def build() -> None:
             if not await confirm("Clear the GGUF cache?", clear_confirm_text(files, size), ok_label="Delete",
                                  primary=False):
                 return
-            if st.export.is_running():  # an export may have started while the dialog was open
-                notify_error("An export is running: wait for it to end.")
+            if cache_busy():  # an export or a training run may have started while the dialog was open
+                notify_error("An export or a training run is using the cache: wait for it to end.")
                 return
             try:
                 n, freed = await run.io_bound(gguf_mod.clear_cache)
+                left, _left_size = await run.io_bound(gguf_mod.cache_usage)
             except OSError as e:
                 notify_error(f"Could not clear the cache: {e}")
                 refresh_cache()
                 return
             refresh_cache()
-            notify_ok(f"Deleted {n} cached base GGUF{'' if n == 1 else 's'} ({freed / 1024 ** 3:.1f} GB).")
+            done = f"Deleted {n} cached base GGUF{'' if n == 1 else 's'} ({freed / 1024 ** 3:.1f} GB)."
+            if left:
+                notify_error(f"{done} {left} could not be deleted: another program may have them open.")
+            else:
+                notify_ok(done)
 
         clear_btn.on_click(clear_cache)
+
+        def cache_busy() -> bool:
+            """An export or a training run (its own export at the end runs the logits check on a cached base GGUF)."""
+            return st.export.is_running() or st.jobs.is_running()
 
         async def force_stop() -> None:
             if not st.export.is_running():
@@ -378,7 +387,7 @@ def build() -> None:
                                  ok_label="Stop export", primary=False):
                 return
             try:
-                stopped = st.export.force_stop()
+                stopped = await run.io_bound(st.export.force_stop)  # may wait seconds for the processes to end
             except JobError as e:
                 notify_error(e)
                 return
@@ -414,7 +423,7 @@ def build() -> None:
             gpu_busy = st.jobs.is_running() or st.fit.is_running()
             export_btn.set_enabled(not running and not gpu_busy and step_sel.value is not None)
             stop_btn.set_visibility(running)
-            clear_btn.set_enabled(not running)
+            clear_btn.set_enabled(not cache_busy())
             if shown.get("running") != running:  # an export ends: the converter may have added a base GGUF
                 shown["running"] = running
                 refresh_cache()
