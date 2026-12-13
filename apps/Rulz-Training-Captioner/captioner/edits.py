@@ -5,6 +5,8 @@ would change and the change itself can't differ. No Qt and no disk here.
 """
 import re
 
+from . import check
+
 REPLACE, START, END = "replace", "start", "end"
 ACTIONS = [(REPLACE, "Find and replace"), (START, "Add to the start"), (END, "Add to the end")]
 
@@ -76,3 +78,53 @@ def plan(captions, edit):
             changes.append((key, new))
             places += n
     return changes, places
+
+
+# ---- banned words: removing them from captions
+_SPACES = re.compile(r"[ \t]{2,}")
+_COMMAS = re.compile(r"([,;])(?:\s*[,;])+")
+_BEFORE_MARK = re.compile(r"\s+([,.;:!?])")
+_COMMA_BEFORE_STOP = re.compile(r"[,;]\s*(?=[.!?])")
+
+
+def tidy_after_removal(text):
+    """What is left of a caption once words were taken out: no double spaces, no empty list items
+    ("a, , b" -> "a, b"), no separator at the start or the end, no space before a comma or period."""
+    text = _SPACES.sub(" ", text)
+    text = _BEFORE_MARK.sub(r"\1", text)
+    text = _COMMAS.sub(r"\1", text)
+    text = _COMMA_BEFORE_STOP.sub("", text)
+    return text.strip().lstrip(" ,;").rstrip(" ,;").strip()
+
+
+def remove_words(caption, words):
+    """(caption without `words`, number removed). Whole words or phrases, any case; just the words go, no
+    grammar repair. Without a match the caption is returned as it is. A caption that nothing is left of
+    comes back as "" (the caller decides what to do with it)."""
+    rx = check.word_regex([w.strip() for w in words if w and w.strip()])
+    if rx is None:
+        return caption, 0
+    new, n = rx.subn("", caption)
+    if not n:
+        return caption, 0
+    new = tidy_after_removal(new)
+    return (new if re.search(r"\w", new) else ""), n
+
+
+def plan_removal(captions, words):
+    """What taking `words` out of `captions`, a list of (key, caption), would do: ([(key, new caption)] for
+    the ones that change, [(key, caption, new caption)] for the same with the old text (for a preview),
+    words removed in all, keys of captions that would be left empty and are skipped)."""
+    changes, preview, removed, empty = [], [], 0, []
+    for key, caption in captions:
+        new, n = remove_words(caption, words)
+        if not n:
+            continue
+        if not new:
+            empty.append(key)
+            continue
+        if new != caption:
+            changes.append((key, new))
+            preview.append((key, caption, new))
+            removed += n
+    return changes, preview, removed, empty
