@@ -18,6 +18,9 @@ export async function bootStores(): Promise<void> {
   await useTests.getState().load()
 }
 
+const RECHECK_MS = 30_000
+let lastRecheck = 0
+
 /** Subscribes to the main process's events once; returns the unsubscribe function. */
 export function startEvents(): () => void {
   const on = api().on
@@ -30,8 +33,11 @@ export function startEvents(): () => void {
       const after = new Set(statuses.filter((s) => s.online).map((s) => s.id))
       // A server that was not online before: the model lists and LoRAs main answered [] to may be filled now.
       if (statuses.some((s) => s.online && !before.has(s.id))) void useCatalog.getState().reloadForServers()
-      // The checks only look at online servers: re-run them when that set changed, not on every 2 s push.
-      if (after.size !== before.size || [...after].some((id) => !before.has(id))) {
+      // The checks look at the online servers and their model lists: re-run them when that set changed, and every
+      // 30 s (main keeps a model list that long), so a model added on a server that stayed online is seen too.
+      const changed = after.size !== before.size || [...after].some((id) => !before.has(id))
+      if (changed || Date.now() - lastRecheck >= RECHECK_MS) {
+        lastRecheck = Date.now()
         useCreate.getState().scheduleCheck()
         useEdit.getState().scheduleCheck()
         void useVideo.getState().runCheck()

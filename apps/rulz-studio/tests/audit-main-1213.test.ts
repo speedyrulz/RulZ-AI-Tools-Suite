@@ -12,7 +12,7 @@ import { ComfyHttpError, makePng, removeDir, waitFor } from './helpers/fakeClien
 import { createHarness, makeSettings, type Harness, type HarnessOptions } from './helpers/fakeRecipes'
 
 // readFileSync of one path can be made to fail with EBUSY (a virus scanner holding the file)
-const hook = vi.hoisted(() => ({ busy: '', times: Infinity }))
+const hook = vi.hoisted(() => ({ busy: '', times: Infinity, noAside: false }))
 vi.mock('node:fs', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs')>()
   const readFileSync = ((p: unknown, ...rest: unknown[]) => {
@@ -22,7 +22,13 @@ vi.mock('node:fs', async (importOriginal) => {
     }
     return (real.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)
   }) as typeof real.readFileSync
-  return { ...real, readFileSync, default: { ...real, readFileSync } }
+  const refuse = (): never => {
+    throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+  }
+  const renameSync = ((...a: unknown[]) => (hook.noAside ? refuse() : (real.renameSync as (...x: unknown[]) => unknown)(...a))) as typeof real.renameSync
+  const copyFileSync = ((...a: unknown[]) => (hook.noAside ? refuse() : (real.copyFileSync as (...x: unknown[]) => unknown)(...a))) as typeof real.copyFileSync
+  const over = { readFileSync, renameSync, copyFileSync }
+  return { ...real, ...over, default: { ...real, ...over } }
 })
 
 const open: Harness[] = []
@@ -32,6 +38,7 @@ const libs: Library[] = []
 afterEach(() => {
   hook.busy = ''
   hook.times = Infinity
+  hook.noAside = false
   for (const l of libs.splice(0)) l.close()
   for (const x of open.splice(0)) x.close(true)
   for (const r of roots) removeDir(r)
@@ -92,16 +99,59 @@ describe('B1: jobs.json that cannot be read or is damaged', () => {
     const dir = tmp()
     const file = join(dir, 'jobs.json')
     writeFileSync(file, '{ not json')
-    // both names taken by folders: rename onto a folder and copy onto a folder fail
-    mkdirSync(`${file}.bad`)
-    const stamp = vi.spyOn(Date, 'now').mockReturnValue(111)
-    mkdirSync(`${file}.bad-111`)
+    // the move and the copy both fail (a file held open by another program)
+    hook.noAside = true
+    expect(() => loadState(file)).toThrow(/could not be moved aside/)
+    hook.noAside = false
+    expect(readFileSync(file, 'utf8')).toBe('{ not json')
+  })
+
+  it('review: a missing file still starts empty (only ENOENT counts as missing)', () => {
+    expect(loadState(join(tmp(), 'jobs.json'))).toEqual(emptyState())
+  })
+
+  it('review: a damaged file never replaces an earlier .bad-<time> either', () => {
+    const dir = tmp()
+    const file = join(dir, 'jobs.json')
+    writeFileSync(`${file}.bad`, 'first')
+    writeFileSync(`${file}.bad-222`, 'second')
+    writeFileSync(file, '{ third')
+    const stamp = vi.spyOn(Date, 'now').mockReturnValue(222)
     try {
-      expect(() => loadState(file)).toThrow(/could not be moved aside/)
+      expect(loadState(file).jobs).toEqual([])
     } finally {
       stamp.mockRestore()
     }
-    expect(readFileSync(file, 'utf8')).toBe('{ not json')
+    expect(readFileSync(`${file}.bad`, 'utf8')).toBe('first')
+    expect(readFileSync(`${file}.bad-222`, 'utf8')).toBe('second')
+    expect(readFileSync(`${file}.bad-222-1`, 'utf8')).toBe('{ third')
+  })
+})
+
+describe('review: nothing is filed while finishedAt cannot be saved', () => {
+  it('a jobs.json that cannot be written keeps the job collecting without filing; it files once saving works', async () => {
+    const h = harness({ servers: [{ name: 'only' }] })
+    await h.scheduler.start()
+    const id = h.submit({ count: 1 }).jobIds[0]
+    await waitState(h, id, 'queued')
+    let adds = 0
+    const add = h.library.add.bind(h.library)
+    h.library.add = (r) => {
+      adds++
+      return add(r)
+    }
+    // a folder where the temp file goes: every save fails
+    const blocker = join(h.appData, 'jobs.json.tmp')
+    mkdirSync(blocker)
+    h.fakes[0].startNext()
+    h.fakes[0].finishRunning()
+    await waitFor(() => /could not be saved/.test(h.job(id).waitReason ?? ''), 4000, 'the save failure to show')
+    expect(adds).toBe(0)
+    expect(h.job(id).finishedAt).toBeUndefined()
+    removeDir(blocker)
+    for (let i = 0; i < 6 && h.job(id).state === 'collecting'; i++) await h.scheduler.refresh()
+    await waitState(h, id, 'done')
+    expect(adds).toBe(1)
   })
 })
 

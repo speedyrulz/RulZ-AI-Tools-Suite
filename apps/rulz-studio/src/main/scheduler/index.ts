@@ -763,7 +763,16 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       // set once: the library names files from this time, and a retried collect must find the files it wrote before
       if (job.finishedAt === undefined) {
         job.finishedAt = now()
-        saveNow() // the files are named from it: a restart after the first one is filed must pick the same time
+        // the files are named from it: a restart after the first one is filed must pick the same time, so nothing is
+        // filed until jobs.json holds it
+        if (!writeNow()) {
+          job.finishedAt = undefined
+          job.waitReason = `Filing the picture again soon: jobs.json could not be saved (${lastSaveError || 'unknown error'})`
+          rt.needsReconcile = true
+          touch()
+          return
+        }
+        emitJobs()
       }
       const items: LibraryItem[] = []
       // done only when every output is filed; outputs filed before (a restart while collecting) are kept as they are
@@ -847,7 +856,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     } finally {
       // pictures filed in this pass are announced on every way out (done, failed, retry later): a retry finds them
       // filed and skips them, so nothing is announced twice
-      if (added.length > 0) deps.onLibraryAdded(added)
+      // not after stop(): the library may be closed by then, and the window is going away
+      if (added.length > 0 && !stopped) deps.onLibraryAdded(added)
       collecting.delete(job.id)
     }
   }

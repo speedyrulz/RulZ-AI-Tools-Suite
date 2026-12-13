@@ -37,7 +37,13 @@ describe('B7 + P3: server status pushes', () => {
       useEdit.setState({ scheduleCheck: () => void calls.edit++ })
       useVideo.setState({ runCheck: async () => (calls.video++, null) })
 
+      const t0 = 10_000_000
+      vi.spyOn(Date, 'now').mockReturnValue(t0)
       const before = useServers.getState().statuses
+      // the first push starts the 30 s clock (and re-checks once)
+      h.fake.fake.state.statuses = before.map((s) => ({ ...s, checkedAt: s.checkedAt + 1000 }))
+      h.fake.fake.emitServers()
+      calls.create = calls.edit = calls.video = 0
       const same: ServerStatus[] = before.map((s) => ({ ...s, checkedAt: s.checkedAt + 2000 }))
       h.fake.fake.state.statuses = same
       h.fake.fake.emitServers()
@@ -49,7 +55,13 @@ describe('B7 + P3: server status pushes', () => {
       h.fake.fake.emitServers()
       expect(useServers.getState().statuses).not.toBe(before)
       expect(calls).toEqual({ create: 1, edit: 1, video: 1 })
+
+      // Nothing changes, but 30 s passed: a model added on a server that stayed online must be seen.
+      vi.spyOn(Date, 'now').mockReturnValue(t0 + 30_000)
+      h.fake.fake.emitServers()
+      expect(calls).toEqual({ create: 2, edit: 2, video: 2 })
     } finally {
+      vi.restoreAllMocks()
       stop()
     }
   })

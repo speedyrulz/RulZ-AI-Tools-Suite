@@ -1,5 +1,5 @@
 // jobs.json: every job that has not been cleared, the speed table, and the graphs of jobs in flight.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { ApiGraph, Job } from '@shared/types'
 
@@ -79,7 +79,8 @@ function readJobsFile(file: string): string | null {
  *  throws when neither works, so the file is not overwritten by an empty state. */
 function setAside(file: string): void {
   const first = `${file}.bad`
-  const to = existsSync(first) ? `${file}.bad-${Date.now()}` : first
+  let to = first
+  for (let n = 0; existsSync(to); n++) to = `${file}.bad-${Date.now()}${n > 0 ? `-${n}` : ''}`
   try {
     renameSync(file, to)
     return
@@ -87,7 +88,7 @@ function setAside(file: string): void {
     // fall through to a copy
   }
   try {
-    copyFileSync(file, to)
+    copyFileSync(file, to, fsConstants.COPYFILE_EXCL) // never over an earlier copy
   } catch (e) {
     throw new Error(
       `jobs.json (${file}) is damaged and could not be moved aside: ${e instanceof Error ? e.message : String(e)}. ` +
@@ -97,7 +98,7 @@ function setAside(file: string): void {
 }
 
 export function loadState(file: string): Persisted {
-  if (!existsSync(file)) return emptyState()
+  // no existsSync first: it says "missing" for a file it is not allowed to look at, and only ENOENT means missing
   const text = readJobsFile(file)
   if (text === null) return emptyState()
   try {
