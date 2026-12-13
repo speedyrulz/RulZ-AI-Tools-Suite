@@ -400,7 +400,8 @@ def process_alive(pid: int, create_time: float | None = None) -> bool:
     if psutil is not None:
         try:
             proc = psutil.Process(pid)
-            if create_time is not None and abs(proc.create_time() - create_time) > 2.0:
+            started = proc.create_time()  # raises AccessDenied for a pid reused by an elevated or system process
+            if create_time is not None and abs(started - create_time) > 2.0:
                 return False
             if _is_zombie(proc):
                 return False
@@ -505,6 +506,12 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+# seconds: how closely a recorded pid's create time must match before force_stop kills it. Windows reuses pids at once
+# and its create times are exact, so it must match exactly; Linux computes them from the boot time, which can read a
+# second differently in another process, and hands out pids in order, so a pid comes back only after a full wrap
+KILL_CREATE_TIME_TOLERANCE = 0.01 if sys.platform == "win32" else 2.0
+
+
 def _kill_pid_tree(pid: int, create_time: float) -> bool:
     """Kill process `pid` and everything it started, but only when it is the process created at `create_time` (a reused
     pid is never touched). True when it was killed, False when no such process is running (any more). Raises JobError
@@ -513,11 +520,17 @@ def _kill_pid_tree(pid: int, create_time: float) -> bool:
         raise JobError("The process cannot be stopped here: psutil is not installed.")
     try:
         proc = psutil.Process(pid)
-        if abs(proc.create_time() - create_time) > 2.0 or _is_zombie(proc):
+        # the record holds psutil's own create time (KILL_CREATE_TIME_TOLERANCE); a reused pid is never killed
+        if abs(proc.create_time() - create_time) > KILL_CREATE_TIME_TOLERANCE or _is_zombie(proc):
             return False
-        victims = [proc, *proc.children(recursive=True)]
     except (psutil.NoSuchProcess, psutil.AccessDenied):  # gone, or not ours (a reused pid of a system process)
         return False
+    try:
+        victims = [proc, *proc.children(recursive=True)]
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:  # it is ours (checked above); a child we may not list is reported by the wait below
+        victims = [proc]
     denied = False
     for v in victims:
         try:
@@ -814,8 +827,18 @@ class JobManager:
                 rec = None  # the record names another job: leave it alone
             if rec is not None:
                 self._amend_record(rec, forced=True)  # before the kill: the watcher's exit-code write keeps it
-            _kill_tree(proc)
-            if proc.poll() is None:
+            try:
+                kids = psutil.Process(proc.pid).children(recursive=True) if psutil is not None else []
+            except psutil.Error:  # type: ignore[union-attr]
+                kids = []
+            _kill_tree(proc)  # lists the children again (one started meanwhile) and kills them and the job
+            for k in kids:  # the ones seen before: _kill_tree finds none when the job ended first
+                try:
+                    k.kill()
+                except psutil.Error:  # type: ignore[union-attr]
+                    pass
+            alive = psutil.wait_procs(kids, timeout=10)[1] if kids else []  # type: ignore[union-attr]
+            if proc.poll() is None or alive:
                 if rec is not None:
                     self._amend_record(rec, forced=None)
                 raise JobError(f"The {self.kind} job could not be ended (access denied or it did not exit). "

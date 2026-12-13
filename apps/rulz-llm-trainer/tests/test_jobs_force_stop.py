@@ -161,10 +161,13 @@ def test_force_stop_that_cannot_end_the_process_raises_and_leaves_no_forced_mark
     m.start(tmp_path / "w", "x: 1\n")
     real = jobs._kill_tree
     monkeypatch.setattr(jobs, "_kill_tree", lambda proc: None)  # access denied: nothing ended
+    monkeypatch.setattr(jobs.psutil.Process, "kill", lambda self: None)  # the children cannot be killed either
+    monkeypatch.setattr(jobs.psutil, "wait_procs", lambda procs, timeout=None: ([], list(procs)))
     with pytest.raises(jobs.JobError):
         m.force_stop()
     assert m.is_running()
     assert "forced" not in m.record()
+    monkeypatch.undo()
     monkeypatch.setattr(jobs, "_kill_tree", real)
     assert m.force_stop() is True
 
@@ -190,3 +193,29 @@ def test_process_alive_does_not_call_the_slow_status_on_windows(tmp_path, script
     monkeypatch.undo()
     grandchild_pid(tmp_path / "w")
     jobs._kill_tree(proc)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows reuses pids at once; elsewhere 2 s of slack is kept")
+def test_force_stop_never_kills_a_pid_reused_within_two_seconds(tmp_path, script, reaper):
+    """process_alive allows 2 s of create-time slack ("is it alive"); killing needs the exact recorded create time."""
+    work = tmp_path / "out" / "fit-4"
+    proc = subprocess.Popen([sys.executable, str(script), str(work)], cwd=str(tmp_path))
+    reaper.append(proc)
+    gpid = grandchild_pid(work)
+    ct = psutil.Process(proc.pid).create_time()
+    path = tmp_path / jobs.FitCheckJob.record_name
+    jobs._write_record(path, {"pid": proc.pid, "job_dir": str(work), "started": time.time(),
+                              "create_time": ct - 0.5, "mode": "start"})  # another process had this pid a moment ago
+    assert fit_job(tmp_path, script).force_stop() is False
+    assert proc.poll() is None and jobs.process_alive(gpid)
+
+
+def test_force_stop_raises_when_a_child_survives(tmp_path, script, monkeypatch):
+    m = fit_job(tmp_path, script)
+    work = tmp_path / "w"
+    m.start(work, "x: 1\n")
+    grandchild_pid(work)
+    monkeypatch.setattr(jobs.psutil, "wait_procs", lambda procs, timeout=None: ([], list(procs)))  # a child would not die
+    with pytest.raises(jobs.JobError):
+        m.force_stop()
+    assert "forced" not in m.record()

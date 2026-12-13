@@ -17,12 +17,13 @@ from test_export_support import make_peft_adapter, write_fake_llama
 HEX = "0123456789abcdef"
 
 
-def cached(cache: Path, name: str, age: float, size: int = 10) -> Path:
-    """A cache file `<name>-<16 hex>-f16.gguf` whose last use was `age` seconds ago."""
+def cached(cache: Path, name: str, age: float, size: int = 10, recent: bool = False) -> Path:
+    """A cache file `<name>-<16 hex>-f16.gguf` whose last use was `age` seconds ago, plus a day for a positive `age`
+    (prune never deletes a file used in the last STALE_PART_SECONDS; `recent=True` keeps `age` as it is)."""
     cache.mkdir(parents=True, exist_ok=True)
     f = cache / f"{name}-{HEX}-f16.gguf"
     f.write_bytes(b"x" * size)
-    t = time.time() - age
+    t = time.time() - age - (86400 if age > 0 and not recent else 0)
     os.utime(f, (t, t))
     return f
 
@@ -69,6 +70,17 @@ def test_base_cache_never_deletes_the_returned_file_even_with_an_older_stamp(tin
     assert G.base_gguf(tiny_model_dir, llama_cpp_dir=ll, cache_dir=cache) == a
     assert a.exists()
 
+
+
+def test_prune_keeps_a_file_another_export_may_still_be_reading(tmp_path):
+    """Beyond the 2 kept, a file used in the last few hours stays: a logits check in another process may be between
+    its base run and its adapter run on it."""
+    cache = tmp_path / "cache"
+    busy = cached(cache, "busy", 600, recent=True)  # used 10 minutes ago
+    old = cached(cache, "old", 700)  # used more than a day ago
+    newer = [cached(cache, f"n{i}", 60 - i * 10, recent=True) for i in range(2)]
+    G.prune_base_cache(cache, newer[1])
+    assert busy.exists() and all(f.exists() for f in newer) and not old.exists()
 
 def test_prune_leaves_other_files_alone(tmp_path):
     cache = tmp_path / "cache"
@@ -216,3 +228,38 @@ def test_trainer_path_still_writes_the_run_export_folder(tiny_model_dir, tmp_pat
     res = cli.export_job(job, 30, peft_dir=peft, do_gguf=True, do_check=False, log=lambda *_: None)
     assert Path(res["out_dir"]) == job / "export" and list((job / "export").glob("*.gguf"))
     assert not (job / "exports").exists()
+
+
+def test_cli_exports_started_in_the_same_second_get_their_own_folders(tiny_model_dir, tmp_path, monkeypatch):
+    job = tmp_path / "job"
+    job.mkdir()
+    (job / "config.yaml").write_text("name: x\n", encoding="utf-8")
+    monkeypatch.setattr("rulzllm.webui.jobs.stamp_now", lambda: "20261213-120000")
+    (a, sa), (b, sb) = cli._fresh_export_dir(job, 4, None), cli._fresh_export_dir(job, 4, None)
+    (c, sc), (d, sd) = cli._fresh_export_dir(job, None, tmp_path / "peft"), cli._fresh_export_dir(job, None, tmp_path / "peft")
+    assert sa == sb == 4 and sc is None and sd is None
+    assert a != b and c != d and all(p.is_dir() for p in (a, b, c, d))
+    assert b.name == a.name + "-2" and d.name == c.name + "-2"
+
+
+def test_prune_counts_the_file_just_used_among_the_kept_even_when_its_stamp_is_old(tmp_path):
+    cache = tmp_path / "cache"
+    just_used = cached(cache, "used", 9000)  # its use stamp did not apply (utime failed): it looks oldest
+    a, b = cached(cache, "a", 200), cached(cache, "b", 100)
+    G.prune_base_cache(cache, just_used)
+    left = sorted(p.name for p in cache.glob("*.gguf"))
+    assert len(left) == G.BASE_CACHE_KEEP and just_used.exists() and b.exists() and not a.exists()
+
+
+def test_a_stale_part_file_is_counted_and_cleared(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    part = cache / f"m-{HEX}-f16.gguf.part"
+    part.write_bytes(b"x" * 50)
+    t = time.time() - G.STALE_PART_SECONDS - 60
+    os.utime(part, (t, t))
+    young = cache / f"y-{HEX}-f16.gguf.part"
+    young.write_bytes(b"x" * 5)  # a conversion may still be writing it
+    assert G.cache_usage(cache) == (1, 50)
+    assert G.clear_cache(cache) == (1, 50)
+    assert not part.exists() and young.exists()

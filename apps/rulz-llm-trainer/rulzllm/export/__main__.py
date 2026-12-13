@@ -143,18 +143,31 @@ def export_job(job_dir, step: int | None = None, *, peft_dir=None, do_gguf: bool
     return result
 
 
-def _fresh_export_dir(job_dir: Path, step: int | None, peft_dir) -> Path:
+def _fresh_export_dir(job_dir: Path, step: int | None, peft_dir) -> tuple[Path, int | None]:
     """`<job>/exports/step-<N>-<stamp>` (N = the latest complete step when none is given), the folder the WebUI's Export
     page also uses (rulzllm.webui.jobs.export_dir, which does not import NiceGUI); `adapter-<stamp>` for a --peft-dir
-    without a step. Never `<job>/export`, where the trainer's own final adapter lives."""
+    without a step. Never `<job>/export`, where the trainer's own final adapter lives. Returns (folder, step): the step
+    the folder is named after, which the export must then use (a checkpoint finishing meanwhile must not end up in a
+    folder named after an older step)."""
     from rulzllm.webui.jobs import EXPORTS_DIR, export_dir, stamp_now
 
     if not (Path(job_dir) / "config.yaml").is_file():  # the same message export_job gives, before the step lookup
         raise ExportError(f"{Path(job_dir) / 'config.yaml'} not found (the trainer copies the run's config into the job "
                           f"folder)")
     if step is None and peft_dir is not None:
-        return Path(job_dir) / EXPORTS_DIR / f"adapter-{stamp_now()}"
-    return export_dir(job_dir, step if step is not None else _latest_step(Path(job_dir)))
+        base = Path(job_dir) / EXPORTS_DIR / f"adapter-{stamp_now()}"
+    else:
+        step = step if step is not None else _latest_step(Path(job_dir))
+        base = export_dir(job_dir, step)
+    base.parent.mkdir(parents=True, exist_ok=True)
+    for n in range(1, 1000):  # the stamp has one-second steps: two exports started in the same second get -2, -3 ...
+        folder = base if n == 1 else base.with_name(f"{base.name}-{n}")
+        try:
+            folder.mkdir()  # claims the name: a folder another export made first is never shared
+            return folder, step
+        except FileExistsError:
+            continue
+    raise ExportError(f"no free export folder next to {base}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -173,8 +186,8 @@ def main(argv: list[str] | None = None) -> int:
     do_gguf = True if (a.gguf or a.check) else None
     do_check = True if a.check else (False if a.gguf else None)
     try:
-        out_dir = a.out if a.out else _fresh_export_dir(a.job_dir, a.step, a.peft_dir)
-        res = export_job(a.job_dir, a.step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=out_dir)
+        out_dir, step = (a.out, a.step) if a.out else _fresh_export_dir(a.job_dir, a.step, a.peft_dir)
+        res = export_job(a.job_dir, step, peft_dir=a.peft_dir, do_gguf=do_gguf, do_check=do_check, out_dir=out_dir)
     except (ExportError, NotImplementedError) as e:
         print(f"export failed: {e}", file=sys.stderr)
         return 1

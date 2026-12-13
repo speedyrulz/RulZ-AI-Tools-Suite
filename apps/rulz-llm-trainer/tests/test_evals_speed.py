@@ -201,3 +201,26 @@ def test_the_base_arm_is_computed_once_per_run_and_never_again_on_a_resume(model
     assert sorted(base) == [("pairs", 0, False), ("probes", 0, False)]  # exactly one base computation of each
     assert sorted(c for c in lora_off if c[2]) == [("pairs", 5, True), ("pairs", 10, True), ("probes", 5, True),
                                                    ("probes", 10, True)]
+
+
+def test_pairs_are_not_batched_when_the_rope_depends_on_the_input_length():
+    from types import SimpleNamespace as NS
+
+    assert pref.padding_safe(NS(config=NS(rope_scaling=None)))
+    assert pref.padding_safe(NS(config=NS(rope_scaling={"rope_type": "linear", "factor": 2.0})))
+    assert not pref.padding_safe(NS(config=NS(rope_scaling={"rope_type": "dynamic", "factor": 2.0})))
+    assert not pref.padding_safe(NS(config=NS(rope_scaling={"type": "longrope"})))
+    assert not pref.padding_safe(NS(config=NS(text_config=NS(rope_parameters={"rope_type": "dynamic"}))))
+    assert not pref.padding_safe(NS(config=NS(rope_parameters={"full_attention": {"rope_type": "longrope"}})))
+    assert pref.padding_safe(NS())  # no config to read: nothing says otherwise
+
+
+def test_a_dynamic_rope_model_scores_pairs_one_answer_at_a_time(model_dir, tmp_path, monkeypatch):
+    loaded, lora, pf = build(model_dir, tmp_path)
+    pairs, _ = pref.read_pairs(pf)
+    enc, _ = pref.encode_pairs(loaded.tokenizer, pairs, max_tokens=1024)
+    monkeypatch.setattr(pref, "padding_safe", lambda model: False)
+    calls = []
+    monkeypatch.setattr(pref, "logprob_pair", lambda *a, **k: calls.append(1))
+    res = pref.score_pairs(loaded.model, loaded.info, enc, CPU, step=2, lora=lora, batch=True)
+    assert calls == [] and res["n"] == len(enc)

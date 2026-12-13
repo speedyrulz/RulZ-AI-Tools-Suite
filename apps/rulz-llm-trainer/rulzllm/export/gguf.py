@@ -445,26 +445,31 @@ def _delete(files: list[Path]) -> tuple[int, int]:
 def prune_base_cache(cache_dir: str | os.PathLike | None = None, keep_file: str | os.PathLike | None = None,
                      keep: int = BASE_CACHE_KEEP) -> None:
     """Keep the `keep` most recently used base GGUFs (by modification time, which base_gguf refreshes on every use);
-    `keep_file` is never deleted. Only files named like the cache's own, directly in the folder, are touched: not
-    fingerprints.json, not subfolders, not a `.part` file a conversion may still be writing."""
+    `keep_file` counts as one of them and is never deleted, and a file used in the last STALE_PART_SECONDS is not
+    deleted either. Only files named like the cache's own, directly in the folder, are touched: not fingerprints.json,
+    not subfolders, not a `.part` file a conversion may still be writing."""
     cache = Path(cache_dir) if cache_dir else default_cache_dir()
     files, stale = _cache_files(cache)
     keep_name = Path(keep_file).name if keep_file else None
 
-    def used(p: Path):
+    def used(p: Path) -> int:
         try:
-            return (p.stat().st_mtime_ns, p.name == keep_name)
+            return p.stat().st_mtime_ns
         except OSError:
-            return (0, False)
+            return 0
 
-    files.sort(key=used, reverse=True)
-    doomed = [p for p in files[max(keep, 0):] if p.name != keep_name]
+    files.sort(key=lambda p: (p.name == keep_name, used(p)), reverse=True)  # keep_file is always among the kept
+    # a file used in the last few hours may still be read by a logits check in another process (it opens the base GGUF
+    # once for the base run and again for the adapter run): it waits for a later prune
+    recent = time.time() - STALE_PART_SECONDS
+    doomed = [p for p in files[max(keep, 0):] if p.name != keep_name and used(p) / 1e9 < recent]
     _delete(doomed + stale)
 
 
 def cache_usage(cache_dir: str | os.PathLike | None = None) -> tuple[int, int]:
-    """(number of cached base GGUFs, their total bytes)."""
-    files, _ = _cache_files(Path(cache_dir) if cache_dir else default_cache_dir())
+    """(number of cached base GGUFs and stale `.part` files a crashed conversion left, their total bytes)."""
+    files, stale = _cache_files(Path(cache_dir) if cache_dir else default_cache_dir())
+    files = files + stale
     total = 0
     for p in files:
         try:
@@ -475,11 +480,10 @@ def cache_usage(cache_dir: str | os.PathLike | None = None) -> tuple[int, int]:
 
 
 def clear_cache(cache_dir: str | os.PathLike | None = None) -> tuple[int, int]:
-    """Delete every cached base GGUF (and stale `.part` files); fingerprints.json stays. (files deleted, bytes freed)."""
+    """Delete every cached base GGUF and stale `.part` file; fingerprints.json stays. (files deleted, bytes freed); a
+    file that could not be deleted (in use, locked) is still there: cache_usage() afterwards counts it."""
     files, stale = _cache_files(Path(cache_dir) if cache_dir else default_cache_dir())
-    n, freed = _delete(files)
-    _delete(stale)
-    return n, freed
+    return _delete(files + stale)
 
 
 def _used(final: Path, cache: Path) -> Path:
