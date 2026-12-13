@@ -20,7 +20,24 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   file name (hover for the whole reason). Show only those with the **Needs review** filter. It finds captions
   cut off by the token limit or mid-sentence, refusals, chat text ("Sure, here is…"), "This image shows…",
   markdown or leftover model tokens, repeated phrases, captions much shorter or longer than the rest,
-  duplicates, and words you flag yourself. Switch each check on or off in **Settings ▸ Caption check**.
+  duplicates, and words you flag yourself. Two more checks look for words you name in **Settings ▸ Caption
+  check**: **Required words** (a caption is flagged as "missing word" when it lacks one, for example your
+  trigger word; the prefix counts) and **Banned words** (flagged as "banned word"). Switch each check on or off
+  in **Settings ▸ Caption check**.
+- **Placeholders** in prompts: `{folder}` (the image's folder name), `{filename}` (its file name without the
+  extension) and `{trigger}` (the **Trigger word** field in the prompt dock's OUTPUT section) work in the system
+  prompt, the user message, the **Caption prefix**, the **Caption suffix** and the required words, and each image
+  gets its own text. Underscores in a folder or file name become spaces (`red_dress` gives "red dress"). Any
+  other `{text}`, such as a JSON example, stays as written. **Preview** shows the filled text for the first
+  selected image (or the first one in the grid).
+- **Captions ▸ Re-caption flagged…** captions again only the images the caption check flags (the ones **Needs
+  review** shows, not counting those you marked as checked) among the images the grid shows. A small dialog asks
+  for the prompt (the current one, or a saved one) and **Max new tokens** for this run only; neither is saved.
+  It runs like **Caption Selected**, replaces those captions and is one undo step.
+- **Edit ▸ Remove banned words…** takes the **Banned words** out of the captions of the selected images or all
+  images shown: whole words or phrases in any case, then the commas and spaces around them are tidied up
+  ("a woman, blonde hair, smiling" becomes "a woman, smiling"). It lists before and after for the changed
+  captions first, skips a caption that would end up empty, and is one undo step.
 - **Edit ▸ Find and Replace** (Ctrl+H) and **Edit ▸ Add Text to Captions** change many captions at once, on the
   selected images or on all images the grid shows: plain text or a regular expression, match case, whole
   words, and a live count of what would change before you apply it.
@@ -61,6 +78,10 @@ PATH. If that first run was interrupted, delete `.venv` and run it again: the pa
 model from Hugging Face, uploads your images, captions them there and brings the captions back: they are written
 next to the images exactly as in a local run (the same prefix, suffix, caption check, "kept your edit" rules, and
 the whole run is one undo step). At the end the instance is destroyed or stopped, as you chose before renting.
+
+Placeholders (`{folder}`, `{filename}`, `{trigger}`) work here too: each image is sent its own filled prompt, and the
+prefix and suffix are filled for each image when its caption is written (also when the captions are downloaded
+after a restart).
 
 **Tested live with the 16 GB model only.** A full run (one RTX A4000, 10 images) rented, installed llama.cpp `b12407`
 (the Linux CUDA 12.8 release packages, no checksum pinned), downloaded the model, captioned every image, wrote the
