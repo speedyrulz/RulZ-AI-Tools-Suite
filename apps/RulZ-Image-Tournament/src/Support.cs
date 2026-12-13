@@ -533,7 +533,10 @@ namespace RulZ.ImageTournament
         // lines that resuming skips (their pick numbers no longer match).
         public static void Prune(string path, int played)
         {
-            lock (Gate)
+            // Runs on the UI thread (from a save). A worker writing its line holds the gate (on a slow drive, for
+            // a while): then this prune is skipped rather than freezing the window; the next save prunes.
+            if (!System.Threading.Monitor.TryEnter(Gate)) return;
+            try
             {
                 try
                 {
@@ -547,6 +550,7 @@ namespace RulZ.ImageTournament
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
+            finally { System.Threading.Monitor.Exit(Gate); }
         }
 
         // With the saved tournament it belongs to. False if it is still there.
@@ -582,6 +586,15 @@ namespace RulZ.ImageTournament
                 applied++;
             }
             return applied;
+        }
+
+        // For Reconcile: true if the file is there, false only when Windows says this file is not found (its folder
+        // is reachable). Throws when it can't tell: File.Exists answers false for an unplugged drive, a share that
+        // dropped or a folder it may not read, and a loser there must never count as handled.
+        public static bool FileExists(string path)
+        {
+            try { File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
         }
 
         // 1 there, 0 gone, -1 can't tell.

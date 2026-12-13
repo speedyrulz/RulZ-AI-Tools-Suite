@@ -99,6 +99,9 @@ namespace RulZ.ImageTournament
         //   once nothing is left to write (at once, or after the next real write of tournament.txt); a delete
         //   that fails is retried by the save timer. Otherwise every start would put them back.
         bool _launchesPending, _launchesDelete;
+        // _picksStale: a held save was replaced by a new tournament; its picks journal goes at the first real write
+        //   of the new one (deleting it earlier would lose it if the app ended while the old save was still there).
+        bool _picksStale;
         readonly SaveFailures _stateFailures = new SaveFailures();
         readonly SaveFailures _settingsFailures = new SaveFailures();
         PendingPick _pick; // the pick being carried out, while its losing file is handled
@@ -661,7 +664,8 @@ namespace RulZ.ImageTournament
                 _launchesPending = false;
                 return false; // closing: the file stays for the next start
             }
-            if (paths.Length == 0) LaunchesHandled(); // nothing usable in it: it can go
+            // Nothing usable came: the file is left alone (it may only have been unreadable at startup, and its
+            // paths are taken next time; one with no usable lines does no harm).
             return true;
         }
 
@@ -748,7 +752,7 @@ namespace RulZ.ImageTournament
                 _view.Loading = true;
                 missing = await Task.Run(() =>
                 {
-                    PickJournal.Reconcile(saved, PickJournal.Read(picks), File.Exists);
+                    PickJournal.Reconcile(saved, PickJournal.Read(picks), PickJournal.FileExists);
                     alive = saved.AliveImages().ToList();
                     return alive.Where(p => !File.Exists(p)).ToList();
                 });
@@ -830,7 +834,12 @@ namespace RulZ.ImageTournament
             if (_holdState) return true;
             try
             {
-                if (_t.IsEmpty) return DeleteState(out error);
+                if (_t.IsEmpty)
+                {
+                    // Emptied by the user (New Tournament): launch images already dealt with don't come back.
+                    if (_launchesDelete) DeleteLaunches();
+                    return DeleteState(out error);
+                }
                 Directory.CreateDirectory(Settings.Folder);
                 string tmp = StatePath + ".tmp";
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write))
@@ -847,7 +856,8 @@ namespace RulZ.ImageTournament
             catch (UnauthorizedAccessException ex) { error = ex.Message; return false; }
             // Written: the journal's lines for picks it now has can go (never throws, and a failure there doesn't
             // make this save count as failed). So can launches.txt once its images were dealt with.
-            PickJournal.Prune(PicksPath, _t.MatchesPlayed);
+            if (_picksStale) _picksStale = !PickJournal.Delete(PicksPath); // the replaced save's lines
+            else PickJournal.Prune(PicksPath, _t.MatchesPlayed);
             if (_launchesDelete) DeleteLaunches();
             return true;
         }
@@ -859,15 +869,16 @@ namespace RulZ.ImageTournament
         }
 
         // False (with the reason) if the file is still there: then the old tournament would be offered again.
-        // The picks journal goes with it, after it (while the tournament is still there, so is the journal).
-        // Whether that works doesn't change the answer: resuming only applies lines that match the saved tournament.
+        // The picks journal goes first: if the app ended between the two, a journal left behind could otherwise
+        // be matched against the next tournament (same first pair). Losing it only loses the recovery of a pick
+        // not yet saved in a tournament that is being thrown away anyway.
         static bool DeleteState(out string error)
         {
             error = null;
             try
             {
-                File.Delete(StatePath);
                 PickJournal.Delete(PicksPath);
+                File.Delete(StatePath);
                 return true;
             }
             catch (IOException ex) { error = ex.Message; }
@@ -991,7 +1002,8 @@ namespace RulZ.ImageTournament
                         AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
                 // The held save's picks journal belongs to the tournament being replaced.
-                if (_holdState) PickJournal.Delete(PicksPath);
+                // Not deleted yet: until the new tournament is written, the old save (and its journal) is still there.
+                if (_holdState) _picksStale = true;
                 _history.Clear();
                 _holdState = false;
                 _heldNote = null;

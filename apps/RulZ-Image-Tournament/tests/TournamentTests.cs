@@ -745,8 +745,23 @@ static class TournamentTests
         Check(PickJournal.Format(entry(0, true, "C:\\a\tb.jpg", "C:\\c.jpg")) == null && !PickJournal.Append(file, entry(0, true, "a\nb", "c")),
               "a path with a tab or line break isn't written");
 
-        // Appending after a cut-off line, reading back, pruning.
+        // The resume check: "gone" only when Windows says the file isn't there; an unreachable folder can't tell.
         Directory.CreateDirectory(Path.GetDirectoryName(file));
+        string present = Path.Combine(temp, "journal", "present.jpg");
+        File.WriteAllText(present, "x");
+        Check(PickJournal.FileExists(present), "FileExists: a file that is there");
+        Check(!PickJournal.FileExists(Path.Combine(temp, "journal", "absent.jpg")), "FileExists: a file that is gone");
+        bool unreachableThrew = false;
+        try { PickJournal.FileExists(Path.Combine(temp, "no-such-folder", "x.jpg")); }
+        catch (IOException) { unreachableThrew = true; }
+        Check(unreachableThrew, "FileExists: a folder that can't be reached doesn't count as gone");
+        var offline = new Tournament();
+        offline.Start(new[] { present, Path.Combine(temp, "no-such-folder", "loser.jpg") });
+        bool offlineKeepLeft = offline.Left == present; // the unreachable image is the loser
+        Check(PickJournal.Reconcile(offline, new[] { entry(0, offlineKeepLeft, offline.Left, offline.Right) }, PickJournal.FileExists) == 0
+              && offline.MatchesPlayed == 0, "a loser on an unreachable drive isn't treated as handled");
+
+        // Appending after a cut-off line, reading back, pruning.
         File.WriteAllText(file, l0 + "\r\n" + l1.Substring(0, 9));
         Check(PickJournal.Append(file, entry(1, false, @"C:\p\3.jpg", @"C:\p\4.jpg")), "journal append");
         var read = PickJournal.Read(file);
