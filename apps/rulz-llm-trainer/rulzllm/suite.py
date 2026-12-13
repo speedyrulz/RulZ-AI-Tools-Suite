@@ -32,6 +32,9 @@ DEFAULT_URL = "http://127.0.0.1:1234"
 MAX_SCALE = 4.0  # LLM Suite clamps adapter strengths to +-4
 # A POST that starts a run waits while LLM Suite loads the model (a few minutes for a big one at most).
 START_TIMEOUT = 900.0
+# wait_batch: how many polls in a row may fail before it gives up, and the longest wait between two tries.
+POLL_FAILURES = 5
+POLL_RETRY_MAX_WAIT = 30.0
 
 
 class SuiteError(RuntimeError):
@@ -99,6 +102,11 @@ class SuiteClient:
         self.timeout = timeout
         self.sleep = sleep
         self.clock = clock
+        # A local LLM Suite is reached directly: urllib's default opener would send this call (and its Bearer key) to
+        # the HTTP(S)_PROXY of the environment, which does not exempt 127.0.0.1 unless no_proxy says so.
+        host = (urllib.parse.urlsplit(self.base_url).hostname or "").lower()
+        self._opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                        if host in ("127.0.0.1", "localhost", "::1") else None)
 
     # ---------- transport ----------
 
@@ -114,7 +122,8 @@ class SuiteClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(self.base_url + path, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+            open_url = self._opener.open if self._opener is not None else urllib.request.urlopen
+            with open_url(req, timeout=timeout or self.timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as e:
             message = _error_message(e.read(), e.code)
@@ -269,19 +278,42 @@ class SuiteClient:
 
     def wait_batch(self, ident: str, *, poll: float = 5.0, timeout: float | None = None,
                    on_update: Callable[[dict], None] | None = None) -> dict:
-        """Polls until the run is no longer `running`; returns its last state. A LLM Suite that goes away meanwhile
-        raises SuiteNotRunning (the run is saved there and can be read when it is back)."""
+        """Polls until the run is no longer `running`; returns its last state. A poll that fails for a moment (a
+        timeout, a connection error, LLM Suite briefly not answering, an HTTP 5xx) is tried again, up to
+        POLL_FAILURES in a row with waits growing to 30 s; a LLM Suite that stays away raises its last error
+        (SuiteNotRunning: the run is saved there and can be read when it is back). Other errors (4xx) are not retried.
+        Only this idempotent GET is retried, never a start."""
         _check_poll(poll)
         deadline = None if timeout is None else self.clock() + timeout
+        failures = 0
         while True:
-            run = self.get_batch(ident)
+            try:
+                run = self.get_batch(ident)
+            except SuiteError as e:
+                if not _transient(e):
+                    raise
+                failures += 1
+                if failures >= POLL_FAILURES:
+                    raise
+                if deadline is not None and self.clock() >= deadline:
+                    raise SuiteTimeout(f"The run {ident} did not finish in time.") from None
+                self.sleep(min(POLL_RETRY_MAX_WAIT, poll * 2 ** (failures - 1)))
+                continue
+            failures = 0
             if on_update:
                 on_update(run)
             if run.get("status") != "running":
                 return run
             if deadline is not None and self.clock() >= deadline:
-                raise SuiteTimeout(f"The run {ident} did not finish in time; it goes on in LLM Suite.")
+                raise SuiteTimeout(f"The run {ident} did not finish in time.")
             self.sleep(poll)
+
+
+def _transient(e: SuiteError) -> bool:
+    """A failed GET worth trying again: no answer, not reachable, an unreadable answer, or an HTTP 5xx."""
+    if isinstance(e, (SuiteTimeout, SuiteNotRunning)):
+        return True
+    return type(e) is SuiteError and (e.status is None or e.status >= 500)
 
 
 def _check_poll(poll: float) -> None:

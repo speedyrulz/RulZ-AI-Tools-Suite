@@ -70,10 +70,44 @@ def _atomic_write(path: Path, data: list[dict]) -> None:
 def load(job_dir: str | Path) -> list[dict]:
     """All saved votes for `job_dir`; a missing or unreadable file gives an empty list."""
     try:
-        data = json.loads(votes_path(job_dir).read_text(encoding="utf-8"))
+        data = json.loads(votes_path(job_dir).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
     return [v for v in data if isinstance(v, dict)] if isinstance(data, list) else []
+
+
+def _load_for_write(job_dir: str | Path) -> list[dict]:
+    """The saved votes, read strictly before a write: a missing file is empty; a locked file is retried briefly, then
+    the error is raised (the file is never replaced by a one-vote file); a damaged file is kept as
+    `votes.json.corrupt-<timestamp>` before the write."""
+    path = votes_path(job_dir)
+    for attempt in range(15):
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+            break
+        except UnicodeDecodeError:
+            text = ""  # not UTF-8 text: damaged, moved aside below
+            break
+        except FileNotFoundError:
+            return []
+        except PermissionError:
+            if attempt == 14:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if not isinstance(data, list):
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = path.with_name(f"{path.name}.corrupt-{stamp}")
+        n = 1
+        while target.exists():
+            n += 1
+            target = path.with_name(f"{path.name}.corrupt-{stamp}-{n}")
+        os.replace(path, target)
+        return []
+    return [v for v in data if isinstance(v, dict)]
 
 
 def record(job_dir: str | Path, step_a: int, step_b: int, probe_id: str, shown_left: int, shown_right: int,
@@ -94,7 +128,7 @@ def record(job_dir: str | Path, step_a: int, step_b: int, probe_id: str, shown_l
     }
     path = votes_path(job_dir)
     with _write_lock:
-        items = load(job_dir)
+        items = _load_for_write(job_dir)
         items.append(vote)
         _atomic_write(path, items)
     return vote
@@ -104,7 +138,7 @@ def undo_last(job_dir: str | Path) -> dict | None:
     """Remove and return the most recent vote from `<job>/votes.json`, or None when there are no votes."""
     path = votes_path(job_dir)
     with _write_lock:
-        items = load(job_dir)
+        items = _load_for_write(job_dir)
         if not items:
             return None
         removed = items.pop()

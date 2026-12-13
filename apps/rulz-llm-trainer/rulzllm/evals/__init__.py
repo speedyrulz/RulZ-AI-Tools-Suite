@@ -98,12 +98,22 @@ def _manifest_ok(folder: Path, want: dict) -> bool:
         have = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return have == want
+    if not isinstance(have, dict):
+        return False
+    # a data fingerprint of None (no run split to take it from) is "unknown" on either side, not a difference
+    unknown = {"data_fingerprint"} if have.get("data_fingerprint") is None or want.get("data_fingerprint") is None \
+        else set()
+    return {k: v for k, v in have.items() if k not in unknown} == {k: v for k, v in want.items() if k not in unknown}
 
 
 def _fresh_folder(folder: Path, want: dict) -> None:
     if not _manifest_ok(folder, want):
-        aside = folder.with_name(f"{folder.name}-before-{time.strftime('%Y%m%d-%H%M%S')}")
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        aside = folder.with_name(f"{folder.name}-before-{stamp}")
+        n = 1
+        while aside.exists():  # a second move in the same second
+            n += 1
+            aside = folder.with_name(f"{folder.name}-before-{stamp}-{n}")
         log.warning("%s: its answers are to other prompts than the ones now configured; moved to %s", folder.name,
                     aside.name)
         folder.rename(aside)

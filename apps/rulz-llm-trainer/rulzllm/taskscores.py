@@ -59,6 +59,9 @@ from .suite import (MAX_SCALE, SuiteBusy, SuiteClient, SuiteError, SuiteNotFound
                     compare, models_dir_hint)
 
 
+REPLACE_TRIES = 6
+
+
 class TaskScoresError(Exception):
     """A problem to tell the user; `code` is the exit code."""
 
@@ -101,7 +104,15 @@ def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".part")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            # On Windows the page that reads this file every 2 s can briefly lock it.
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def _free_path(folder: Path, stem: str) -> Path:
@@ -231,7 +242,10 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
                 items = run.get("items") or {}
                 log(f"  {phase}: {items.get('finished', 0)} / {items.get('total', 0)} tries, "
                     f"{(run.get('summary') or {}).get('solved', 0)} solved")
-                save(**{phase: arm_of(run, "Base" if phase == "base" else "Base + adapter")})
+                try:
+                    save(**{phase: arm_of(run, "Base" if phase == "base" else "Base + adapter")})
+                except OSError as e:  # a progress save that cannot be written now must not stop a healthy run
+                    log(f"  (could not save the progress file this time: {e})")
 
             final = cli.wait_batch(run_id, poll=poll, timeout=run_timeout, on_update=on_update)
             arms[phase] = final
@@ -259,8 +273,10 @@ def run_taskscores(job_dir: str | Path, *, model: str, adapter: str, set_id: str
     except SuiteError as e:
         # Whatever else LLM Suite answered or did not answer: the file must not stay at "running" with a run id, and a
         # run still going there is stopped (it would score tasks nobody reads).
+        stopping = bool(doc.get("active_batch_id"))
         stop_active()
-        raise fail(str(e), exit_code_of(e), status="failed") from None
+        raise fail(str(e) + (" The run was asked to stop in LLM Suite." if stopping else ""),
+                   exit_code_of(e), status="failed") from None
     except Exception as e:  # noqa: BLE001 - the file is the record of what happened
         stop_active()
         raise fail(f"Unexpected error: {type(e).__name__}: {e}", 1, status="failed") from None
