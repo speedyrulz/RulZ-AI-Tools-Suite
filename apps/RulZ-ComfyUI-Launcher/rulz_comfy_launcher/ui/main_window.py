@@ -167,6 +167,7 @@ class MainWindow(QMainWindow):
         self.catalogs: dict[str, Catalog] = {}
         self._catalog_busy: set[str] = set()
         self._catalog_tried: set[str] = set()
+        self._env_busy: set[str] = set()   # profile ids whose ~/.bashrc import is running
         self._catalog_path = self.store.path.with_name("catalogs.json")
         self._current: Profile | None = None
         self._rows: dict[str, ProfileRow] = {}
@@ -189,6 +190,12 @@ class MainWindow(QMainWindow):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(500)
         self._save_timer.timeout.connect(self._save_now)
+        # The option list only follows an edited install path once typing has paused: every
+        # keystroke changes the catalog key and the panel would rebuild its ~100 rows each time.
+        self._catalog_timer = QTimer(self)
+        self._catalog_timer.setSingleShot(True)
+        self._catalog_timer.setInterval(600)
+        self._catalog_timer.timeout.connect(self._apply_catalog_switch)
 
         self._build_ui()
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)   # so the window itself can hold the focus at start
@@ -444,20 +451,46 @@ class MainWindow(QMainWindow):
         self._rows.clear()
         self._items.clear()
         for profile in self.store.profiles:
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, profile.id)
-            row = ProfileRow(profile.id)
-            row.check_toggled.connect(self._on_row_checked)
-            row.action_clicked.connect(self._on_row_action)
-            self.list.addItem(item)
-            self.list.setItemWidget(item, row)
-            self._rows[profile.id] = row
-            self._items[profile.id] = item
-            self._refresh_row(profile)
-            row.polish_children()   # the theme fonts decide the height
-            item.setSizeHint(row.sizeHint())
+            self._add_list_row(profile)
         self.list.blockSignals(False)
         self._refresh_start_checked()
+
+    def _add_list_row(self, profile: Profile, index: int | None = None):
+        """One list line for a profile, at the end or at `index`. Call with list signals blocked."""
+        item = QListWidgetItem()
+        item.setData(Qt.ItemDataRole.UserRole, profile.id)
+        row = ProfileRow(profile.id)
+        row.check_toggled.connect(self._on_row_checked)
+        row.action_clicked.connect(self._on_row_action)
+        if index is None:
+            self.list.addItem(item)
+        else:
+            self.list.insertItem(index, item)
+        self.list.setItemWidget(item, row)
+        self._rows[profile.id] = row
+        self._items[profile.id] = item
+        self._refresh_row(profile)
+        row.polish_children()   # the theme fonts decide the height
+        item.setSizeHint(row.sizeHint())
+
+    def _insert_list_row(self, profile: Profile):
+        self.list.blockSignals(True)
+        self._add_list_row(profile, self.store.profiles.index(profile))
+        self.list.blockSignals(False)
+        self._refresh_start_checked()
+
+    def _free_port(self, start: int = 8188) -> int:
+        """The first port from `start` that no configuration uses and nothing is listening on."""
+        port = self.store.free_port(start)
+        while port < 65535 and self.watcher.is_open(port):
+            port = self.store.free_port(port + 1)
+        return port
+
+    def _drop_list_row(self, profile_id: str):
+        item = self._items.pop(profile_id, None)
+        self._rows.pop(profile_id, None)
+        if item is not None:
+            self.list.takeItem(self.list.row(item))
 
     def _display_state(self, profile: Profile) -> tuple[str, str, bool]:
         """(text, tone, is an outside server on the port) for a profile. The tone is a name
@@ -508,8 +541,9 @@ class MainWindow(QMainWindow):
             self.list.blockSignals(True)
             self.list.setCurrentItem(item)
             self.list.blockSignals(False)
-        self.editor.set_catalog(self.catalog_for(profile))
-        self.editor.set_profile(profile)
+        self._catalog_timer.stop()   # a switch pending for the old profile must not touch this one
+        # Catalog and options go in together, so the option rows are built at most once.
+        self.editor.set_profile(profile, self.catalog_for(profile))
         self.editor.set_gpus(self.gpu_monitor.gpus())
         self.editor.options.set_busy(self._catalog_key(profile) in self._catalog_busy)
         self.store.settings.last_profile = profile.id
@@ -540,14 +574,14 @@ class MainWindow(QMainWindow):
 
     def _new_profile(self):
         base = self._current
-        profile = Profile(name=self.store.unique_name("New configuration"), port=self.store.free_port())
+        profile = Profile(name=self.store.unique_name("New configuration"), port=self._free_port())
         if base is not None:
             profile.distro, profile.user = base.distro, base.user
             profile.comfy_dir, profile.python = base.comfy_dir, base.python
             profile.env = [list(pair) for pair in base.env]
             profile.pre_commands = base.pre_commands
         self.store.add(profile, after=base)
-        self._populate_list()
+        self._insert_list_row(profile)
         self._select_profile(profile)
         self.tabs.setCurrentIndex(0)
         self.editor.name.setFocus()
@@ -559,10 +593,10 @@ class MainWindow(QMainWindow):
         if base is None:
             return
         profile = base.clone(self.store.unique_name(f"{base.name} copy"))
-        profile.port = self.store.free_port(base.port)
+        profile.port = self._free_port(base.port)
         profile.checked = False
         self.store.add(profile, after=base)
-        self._populate_list()
+        self._insert_list_row(profile)
         self._select_profile(profile)
         self._sync_watched_ports()
 
@@ -599,9 +633,18 @@ class MainWindow(QMainWindow):
         target = index + delta
         if not 0 <= target < len(profiles):
             return
-        profiles[index], profiles[target] = profiles[target], profiles[index]
-        self._populate_list()
-        self._select_profile(profile)
+        other = profiles[target]
+        profiles[index], profiles[target] = other, profiles[index]
+        # Only the two lines that swap places are rebuilt, not the whole list.
+        self.list.blockSignals(True)
+        self._drop_list_row(profile.id)
+        self._drop_list_row(other.id)
+        for position in sorted((index, target)):
+            self._add_list_row(profiles[position], position)
+        self.list.setCurrentItem(self._items[profile.id])   # the editor already shows this profile
+        self.list.blockSignals(False)
+        self._refresh_start_checked()
+        self._schedule_save()
 
     # ======================================================================
     # the selected configuration
@@ -615,8 +658,18 @@ class MainWindow(QMainWindow):
         self._refresh_header()
         self._refresh_preview()
         self._sync_watched_ports()
-        self.editor.set_catalog(self.catalog_for(profile))
+        if self.editor.options.catalog() is not self.catalog_for(profile):
+            self._catalog_timer.start()   # restarted by each keystroke
+        else:
+            self._catalog_timer.stop()
         self._schedule_save()
+
+    def _apply_catalog_switch(self):
+        profile = self._current
+        if profile is None:
+            return
+        self.editor.set_catalog(self.catalog_for(profile))
+        self.editor.options.set_busy(self._catalog_key(profile) in self._catalog_busy)
 
     def _refresh_header(self):
         profile = self._current
@@ -878,6 +931,11 @@ class MainWindow(QMainWindow):
     def _store_catalog(self, key: str, data: dict):
         raw = getattr(self, "_catalog_raw", {})
         raw[key] = {"fetched": int(time.time()), "data": data}
+        # Installs no configuration points at any more (a path edited long ago) would stay forever.
+        in_use = {self._catalog_key(p) for p in self.store.profiles} | {key}
+        for stale in [k for k in raw if k not in in_use]:
+            del raw[stale]
+            self.catalogs.pop(stale, None)
         self._catalog_raw = raw
         try:
             self._catalog_path.parent.mkdir(parents=True, exist_ok=True)
@@ -901,9 +959,10 @@ class MainWindow(QMainWindow):
         source = (Path(__file__).resolve().parent.parent / "scripts" / "introspect_args.py").read_text(encoding="utf-8")
         script = build_introspection_script(profile, source)
         command = wsl.run_bash(script, profile.distro, profile.user, timeout_ms=30000, parent=self)
-        command.finished.connect(lambda code, out, err: self._on_catalog(key, by_user, code, out, err))
+        name = profile.name
+        command.finished.connect(lambda code, out, err: self._on_catalog(key, by_user, code, out, err, name))
 
-    def _on_catalog(self, key: str, by_user: bool, code: int, out: str, err: str):
+    def _on_catalog(self, key: str, by_user: bool, code: int, out: str, err: str, name: str = ""):
         self._catalog_busy.discard(key)
         current = self._current
         is_current = current is not None and self._catalog_key(current) == key
@@ -913,9 +972,12 @@ class MainWindow(QMainWindow):
         if data is None:
             if by_user:
                 detail = (err or out).strip()[-600:] or "No answer from WSL."
+                # The configuration's current name (it may have been renamed meanwhile).
+                names = [p.name for p in self.store.profiles if self._catalog_key(p) == key]
+                who = f" of '{', '.join(names) if names else name}'" if (names or name) else ""
                 QMessageBox.warning(self, "Could not read the options",
-                                    "ComfyUI's option list could not be read from this install, so the "
-                                    f"built-in list stays in use.\n\n{detail}")
+                                    f"ComfyUI's option list{who} could not be read from this install, so "
+                                    f"the built-in list stays in use.\n\n{detail}")
             return
         self.catalogs[key] = Catalog.from_data(data, source="read from this install")
         self._store_catalog(key, data)
@@ -929,12 +991,14 @@ class MainWindow(QMainWindow):
     # ======================================================================
     def _import_env(self):
         profile = self._current
-        if profile is None:
-            return
+        if profile is None or profile.id in self._env_busy:
+            return   # a read for this configuration is still running: a second click does nothing
+        self._env_busy.add(profile.id)
         command = wsl.run_bash(ENV_DUMP_SCRIPT, profile.distro, profile.user, timeout_ms=30000, parent=self)
         command.finished.connect(lambda code, out, err: self._on_env(profile, code, out, err))
 
     def _on_env(self, profile: Profile, code: int, out: str, err: str):
+        self._env_busy.discard(profile.id)
         if self.store.find(profile.id) is None:
             return
         base, interactive = parse_env_dump(out)
@@ -1016,13 +1080,15 @@ class MainWindow(QMainWindow):
         mode = mode if mode in (THEME_DARK, THEME_LIGHT) else THEME_DARK
         self.store.settings.theme = mode
         self._save_now()
-        if mode != theme.mode():
-            theme.apply_theme(QApplication.instance(), mode)
+        switched = mode != theme.mode()
+        if switched:
+            theme.apply_theme(QApplication.instance(), mode)   # rethemes every top-level window itself
         self._update_logo()
         self._update_theme_button()
         self._refresh_header()
-        for widget in QApplication.topLevelWidgets():
-            theme.retheme(widget)
+        if not switched:
+            for widget in QApplication.topLevelWidgets():
+                theme.retheme(widget)
 
     def toggle_theme(self):
         self.set_theme(THEME_LIGHT if theme.is_dark() else THEME_DARK)

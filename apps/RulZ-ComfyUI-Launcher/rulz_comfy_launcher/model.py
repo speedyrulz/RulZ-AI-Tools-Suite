@@ -230,12 +230,16 @@ class ConfigStore:
         self.profiles: list[Profile] = []
         self.settings = Settings()
         self.load_error: str = ""
+        # Set when the unreadable config file could not be moved aside: save() must not
+        # overwrite it until the move works.
+        self._unsaved_backup: Path | None = None
 
     # -- loading and saving -------------------------------------------------
     def load(self) -> None:
         self.profiles = []
         self.settings = Settings()
         self.load_error = ""
+        self._unsaved_backup = None
         if not self.path.exists():
             self.profiles.append(Profile())
             return
@@ -243,6 +247,8 @@ class ConfigStore:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
+            if data.get("profiles") is not None and not isinstance(data["profiles"], list):
+                raise ValueError("'profiles' is not a list")
         except (OSError, ValueError) as exc:
             # Keep the unreadable file instead of overwriting it on the next save.
             backup = self.path.with_name(f"{self.path.stem}.unreadable-{int(time.time())}.json")
@@ -251,7 +257,10 @@ class ConfigStore:
                 self.load_error = (f"The config file could not be read ({exc}). "
                                    f"It was kept as {backup.name} and a new one was started.")
             except OSError:
-                self.load_error = f"The config file could not be read ({exc})."
+                self._unsaved_backup = backup
+                self.load_error = (f"The config file could not be read ({exc}) and could not be "
+                                   "set aside. Changes will not be saved until the file can be "
+                                   "set aside.")
             self.profiles.append(Profile())
             return
         self.settings = Settings.from_dict(data.get("settings"))
@@ -273,6 +282,15 @@ class ConfigStore:
         }
 
     def save(self) -> None:
+        if self._unsaved_backup is not None:
+            try:
+                if self.path.exists():
+                    os.replace(self.path, self._unsaved_backup)
+            except OSError as exc:
+                raise OSError("the old config file could not be read or set aside, so it was "
+                              f"not overwritten: {exc}") from exc
+            self.load_error = (f"The old config file was kept as {self._unsaved_backup.name}.")
+            self._unsaved_backup = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         text = json.dumps(self.to_dict(), indent=2, ensure_ascii=False)

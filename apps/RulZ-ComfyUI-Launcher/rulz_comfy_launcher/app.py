@@ -33,17 +33,57 @@ def _already_running(name: str) -> bool:
     return True
 
 
+def _take_lock(lock, server_name: str) -> bool:
+    """Try the one-launcher lock. False means another launcher is running and this one should exit.
+    A lock that fails for another reason (no permission, a read-only folder) is reported with its
+    real reason and the launcher goes on without the lock."""
+    if lock.tryLock(200):
+        return True
+    error = lock.error()
+    if error == QLockFile.LockError.LockFailedError:
+        if not _already_running(server_name):
+            QMessageBox.information(None, APP_NAME, f"{APP_NAME} is already running.")
+        return False
+    reason = ("No permission to create the lock file next to the configuration."
+              if error == QLockFile.LockError.PermissionError
+              else "The lock file could not be created for an unknown reason.")
+    QMessageBox.warning(None, APP_NAME,
+                        f"{reason}\n\nThe launcher starts anyway, without its protection against being "
+                        "opened twice for the same configuration file.")
+    return True
+
+
 def _install_crash_log(folder: Path) -> None:
-    def hook(kind, value, trace):
-        text = "".join(traceback.format_exception(kind, value, trace))
+    seen: dict[str, int] = {}
+    dialog_open = [False]
+
+    def log(text: str) -> None:
         try:
             folder.mkdir(parents=True, exist_ok=True)
             with open(folder / "error.log", "a", encoding="utf-8") as handle:
                 handle.write(text + "\n")
         except OSError:
             pass
-        if QApplication.instance() is not None:
-            QMessageBox.critical(None, APP_NAME, "Something went wrong:\n\n" + text[-1500:])
+
+    def hook(kind, value, trace):
+        text = "".join(traceback.format_exception(kind, value, trace))
+        count = seen.get(text, 0) + 1
+        seen[text] = count
+        # A slot on a repeating timer can fail every few milliseconds: the first time is logged and
+        # shown, the same error again is only counted (in the log at 10, 100, 1000 ...).
+        if count == 1:
+            log(text)
+        else:
+            if count in (10, 100, 1000, 10000, 100000):
+                log(f"[the error above has happened {count} times]")
+            return
+        # One dialog at a time: its own event loop runs the timers that would pile up more.
+        if QApplication.instance() is not None and not dialog_open[0]:
+            dialog_open[0] = True
+            try:
+                QMessageBox.critical(None, APP_NAME, "Something went wrong:\n\n" + text[-1500:])
+            finally:
+                dialog_open[0] = False
 
     sys.excepthook = hook
 
@@ -78,9 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     lock = QLockFile(str(config_path.with_name(config_path.name + ".lock")))
     lock.setStaleLockTime(0)
-    if not lock.tryLock(200):
-        if not _already_running(server_name):
-            QMessageBox.information(None, APP_NAME, f"{APP_NAME} is already running.")
+    if not _take_lock(lock, server_name):
         return 0
 
     _install_crash_log(config_path.parent)

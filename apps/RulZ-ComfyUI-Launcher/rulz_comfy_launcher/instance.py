@@ -432,7 +432,11 @@ class PortWatcher(QObject):
         self._timer.stop()
 
     def set_ports(self, ports) -> None:
+        old = self._ports
         self._ports = {int(p) for p in ports if 1 <= int(p) <= 65535}
+        if self._ports - old:
+            # A new port has no answer yet (the next regular check is up to 4 s away).
+            QTimer.singleShot(0, self, self.check_now)
         for port in list(self._open):
             if port not in self._ports:
                 del self._open[port]

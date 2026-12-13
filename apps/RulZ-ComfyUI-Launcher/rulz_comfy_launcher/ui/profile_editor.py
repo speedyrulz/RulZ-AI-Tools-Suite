@@ -201,7 +201,9 @@ class ProfileEditor(QWidget):
     def profile(self) -> Profile | None:
         return self._profile
 
-    def set_profile(self, profile: Profile | None):
+    def set_profile(self, profile: Profile | None, catalog: Catalog | None = None):
+        """Show a profile. With a catalog, the option rows get the catalog and the profile's
+        options together, so they are built once, not once for each."""
         self._profile = profile
         self._loading = True
         self.setEnabled(profile is not None)
@@ -226,7 +228,7 @@ class ProfileEditor(QWidget):
         self.pre_commands.setPlainText(p.pre_commands)
         self.env.set_rows(p.env)
         self.gpus.set_profile(profile)
-        self.options.set_options(profile.options if profile else None)
+        self.options.set_options(profile.options if profile else None, catalog)
         self._loading = False
 
     def set_catalog(self, catalog: Catalog):

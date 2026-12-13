@@ -55,8 +55,10 @@ def process_environment() -> QProcessEnvironment:
 def decode(data: bytes) -> str:
     """Decode output from wsl.exe. Its own messages can still be UTF-16 on old versions."""
     if data.count(b"\x00") > len(data) // 4:
-        return data.decode("utf-16-le", errors="replace").replace("\x00", "")
-    return data.decode("utf-8", errors="replace").replace("\x00", "")
+        text = data.decode("utf-16-le", errors="replace").replace("\x00", "")
+    else:
+        text = data.decode("utf-8", errors="replace").replace("\x00", "")
+    return text.lstrip("\ufeff")
 
 
 class Command(QObject):
@@ -126,4 +128,5 @@ def list_distros(parent: QObject | None = None) -> Command:
 
 
 def parse_distros(text: str) -> list[str]:
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    names = (line.replace("\ufeff", "").strip() for line in text.splitlines())
+    return [name for name in names if name]
