@@ -57,6 +57,12 @@ class Notifier(QObject):
         if self._settings().notify_crash:
             self._show(name, f"{name} was not restarted: {reason}", info=False)
 
+    def autostart_refused(self, names: list[str]) -> None:
+        """The start at sign-in refused some configurations (the reasons are in each one's log)."""
+        if names and self._settings().notify_crash:
+            self._show(APP_NAME, f"Not started at sign-in: {', '.join(names)}. The log of each one says why.",
+                       info=False)
+
     def not_responding(self, name: str) -> None:
         if self._settings().notify_crash:
             self._show(name, f"{name} is not answering. It may be loading a model, or stuck.", info=False)
