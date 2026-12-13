@@ -88,6 +88,16 @@ class RunIn(BaseModel):
     page_delay_s: float = Field(default=1.0, ge=0.0, le=30.0)
     prefer_originals: bool = True
     min_megapixels: float = Field(default=0.0, ge=0.0, le=200.0)
+    # Set from the typed address, never taken from the client: True when no scheme was typed and "https://" was added.
+    scheme_guessed: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _note_guessed_scheme(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            raw = data.get("url")
+            data = {**data, "scheme_guessed": isinstance(raw, str) and bool(raw.strip()) and "://" not in raw}
+        return data
 
     @field_validator("url")
     @classmethod
@@ -377,6 +387,7 @@ def create_app(
                 page_delay_s=body.page_delay_s,
                 prefer_originals=body.prefer_originals,
                 min_megapixels=body.min_megapixels,
+                scheme_guessed=body.scheme_guessed,
             )
         )
         return {"run_id": run.id}
@@ -441,8 +452,15 @@ def create_app(
     @app.post("/api/runs/{run_id}/resume")
     async def resume(run_id: str, request: Request):
         run = _run(request, run_id)
-        if run.status == "paused" and (await run.svc.health())["server"] != "up":
-            raise ModelServerDown("health check failed on resume")
+        if run.status == "paused":
+            seen = run.control_count
+            up = (await run.svc.health())["server"] == "up"
+            if run.control_count != seen:
+                # Pause, Cancel or another Resume came in while the health check ran: this stale Resume
+                # must not undo the user's later choice (nor report an error for it).
+                return {"status": run.status}
+            if not up:
+                raise ModelServerDown("health check failed on resume")
         run.resume()
         return {"status": run.status}
 

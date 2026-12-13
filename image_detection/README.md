@@ -127,7 +127,7 @@ res = await svc.classify([ImageInput("a", data_b64=b64)],
 ## Tests
 
 ```powershell
-python -m pytest                      # 55 unit tests against a fake llama-server; no GPU needed
+python -m pytest                      # 120 unit tests against a fake llama-server; no GPU needed
 python scripts\acceptance.py          # live checklist against the running service + model
 python scripts\eval_labeled.py        # precision/recall per tag on tests\labeled\
 python scripts\eval_labeled.py --yes F:\yes --no F:\no --text "women with blonde hair"   # folder mode

@@ -747,7 +747,7 @@ def test_download_finishes_a_complete_part_file_without_a_request(tmp_path, monk
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "DEST", tmp_path)
-    monkeypatch.setattr(mod, "remote_size", lambda url: 10)
+    monkeypatch.setattr(mod, "remote_info", lambda url: (10, None))
 
     def no_request(*a, **k):  # a Range of bytes=10- would get HTTP 416 from the server
         raise AssertionError("no download request expected")
