@@ -300,3 +300,21 @@ def test_a_photo_ffmpeg_cannot_read_gives_none(tmp_path, monkeypatch, error):
     monkeypatch.setattr(colormatch.subprocess, "run", run)
     assert colormatch.load_image(str(photo)) is None
     assert seen.get("timeout")
+
+
+def test_a_list_set_aside_as_old_gets_a_fresh_date_and_survives_clean_store(clip):
+    import time
+    p = _stored(clip)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("{ not json")
+    long_ago = time.time() - (cliplist.STALE_DAYS + 30) * 86400
+    os.utime(p, (long_ago, long_ago))
+    lst = ClipList.load(clip)
+    assert lst.unreadable
+    lst.entries.append(ClipEntry(5.0, 6.0))
+    assert lst.save()
+    old = p + ".old"
+    assert os.path.exists(old)
+    assert time.time() - os.path.getmtime(old) < 3600
+    cliplist.clean_store()
+    assert os.path.exists(old)

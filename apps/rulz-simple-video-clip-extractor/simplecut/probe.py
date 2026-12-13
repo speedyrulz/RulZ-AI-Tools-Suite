@@ -2,15 +2,11 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
-import time
 from bisect import bisect_left, bisect_right
 import subprocess
 from dataclasses import dataclass, field
 from fractions import Fraction
-
-import av
 
 CREATE_NO_WINDOW = 0x08000000  # keep console windows from popping up on Windows
 
@@ -173,212 +169,20 @@ def _tag_seconds(tags: dict, name: str) -> float | None:
     return None
 
 
-# Top-level boxes that mean an MP4/MOV is fragmented (its index is spread over the file, so a
-# seek only knows the pieces read so far) or carries a streaming index we do not walk.
-_FRAGMENT_BOXES = (b"moof", b"mfra", b"sidx", b"ssix", b"styp", b"emsg")
-
-
-def _is_plain_mov(path: str) -> bool:
-    """True when `path` is an unfragmented MP4/MOV: a complete moov index, no movie fragments.
-    Reads a few box headers only (the size field of each box says where the next one starts)."""
-    with open(path, "rb") as f:
-        size = os.fstat(f.fileno()).st_size
-        pos, seen_moov = 0, False
-
-        def header(at: int, limit: int):
-            f.seek(at)
-            h = f.read(16)
-            if len(h) < 8:
-                return None
-            n, kind, hl = int.from_bytes(h[:4], "big"), h[4:8], 8
-            if n == 1:
-                if len(h) < 16:
-                    return None
-                n, hl = int.from_bytes(h[8:16], "big"), 16
-            elif n == 0:
-                n = limit - at
-            return (n, kind, hl) if hl <= n <= limit - at else None
-
-        for _ in range(100000):
-            if pos >= size:
-                break
-            box = header(pos, size)
-            if box is None:
-                return False
-            n, kind, hl = box
-            if kind in _FRAGMENT_BOXES:
-                return False
-            if kind == b"moov":
-                seen_moov = True
-                at, end = pos + hl, pos + n
-                for _ in range(100000):
-                    if at >= end:
-                        break
-                    child = header(at, end)
-                    if child is None:
-                        return False
-                    if child[1] == b"mvex":
-                        return False
-                    at += child[0]
-                else:
-                    return False
-            pos += n
-        else:
-            return False
-        return seen_moov and pos == size
-
-
 class KeyframeScanCancelled(Exception):
     """scan_keyframes() was stopped by its `cancelled` callback."""
 
 
-WALK_BUDGET = 10.0   # seconds: an index walk expected to take longer than this (a dense index, such
-                     # as all-intra video) is left to ffprobe; measured warm, 2+ seeks per
-                     # keyframe at 5,700 keyframes/s (GOP 1, H.264) to 25,000/s (ProRes), so about
-                     # 57,000+ keyframes (30+ minutes of all-intra at 30 fps) go to ffprobe
-WALK_CHECK_EVERY = 64   # keyframes between looks at the projected time
-
-
-def _keyframes_from_index(path: str, cancelled=None) -> tuple[list[float], dict[float, float]] | None:
-    """The keyframes of an unfragmented MP4/MOV read from the container's own index, without
-    reading the file's packets. A seek (forward, to a keyframe) lands on the first keyframe whose
-    index time is at least the one asked for. That index time is not the keyframe's pts or dts (it
-    is shifted by the edit list and the B-frame delay, by a different amount in different files),
-    so it is found by searching: the times that land on keyframe N are an unbroken range ending at
-    its index time T, and one step past T lands on keyframe N + 1. Each T is searched for starting
-    from the length of the last range, which for a regular GOP takes two seeks per keyframe.
-    Times are rounded to six decimals like ffprobe prints them. None when the file is not one
-    this is known to give the same list for. A walk that cannot be shown complete (a seek that
-    failed before the end, or one expected to take over WALK_BUDGET seconds) gives None too.
-    cancelled() returning True raises KeyframeScanCancelled."""
-    if not _is_plain_mov(path):
-        return None
-    with av.open(path) as c:
-        if not {"mov", "mp4"} & set(c.format.name.split(",")):
-            return None
-        st = c.streams.video[0]
-        tb = st.time_base
-        q = tb.numerator / tb.denominator   # (the double ffprobe multiplies by)
-        seeks = 0
-
-        def packet_at(ts=None):
-            """(pts, dts, is keyframe) of the first packet of the stream, after a seek to `ts`
-            (none: from the start); None when there is no keyframe to land on."""
-            nonlocal seeks
-            if cancelled is not None and cancelled():
-                raise KeyframeScanCancelled
-            if ts is not None:
-                seeks += 1
-                if seeks > 400_000:
-                    raise ValueError("too many seeks")
-                try:
-                    c.seek(ts, stream=st, backward=False, any_frame=False)
-                except av.error.FFmpegError:
-                    return None
-            pk = next((p for p in c.demux(st) if p.size), None)
-            if pk is None:
-                return None
-            pts, dts = pk.pts, pk.dts
-            if pts is None and dts is None:
-                raise ValueError("a keyframe without a timestamp")
-            if pts is None:
-                pts = dts
-            return pts, (pts if dts is None else dts), pk.is_keyframe
-
-        first = packet_at()
-        if first is None or not first[2]:
-            return None
-        cur = first
-        lo = min(cur[0], cur[1]) - 1     # a time that lands on the first keyframe (checked below)
-        if packet_at(lo) != cur:
-            return None
-        probe = max(cur[0], lo)
-        kfs: dict[float, float] = {}
-        first_pts, began = cur[0], time.monotonic()
-        length = (st.duration * q if st.duration else (c.duration or 0) / 1_000_000)
-        for _ in range(10_000_000):
-            n = len(kfs)
-            if n >= WALK_CHECK_EVERY and n % WALK_CHECK_EVERY == 0:
-                spent = time.monotonic() - began
-                spacing = (cur[0] - first_pts) * q / n
-                if spent > WALK_BUDGET or (spacing > 0 and length > 0 and spent / n * (length / spacing) > WALK_BUDGET):
-                    return None      # (too many keyframes to walk: ffprobe reads the file in about that time)
-            kfs[float(f"{cur[0] * q:.6f}")] = float(f"{cur[1] * q:.6f}")
-            seen: dict[int, tuple | None] = {}
-
-            def lands_on_cur(ts: int) -> bool:
-                seen[ts] = packet_at(ts)
-                return seen[ts] == cur
-
-            # lo lands on `cur`: find the first time that does not, hi
-            start = lo
-            if probe > lo and not lands_on_cur(probe):
-                hi = probe
-            else:
-                if probe > lo:
-                    lo = probe
-                step = 1
-                while True:
-                    if lands_on_cur(lo + step):
-                        lo += step
-                        step *= 2
-                        if step > 2 ** 40:
-                            raise ValueError("no end to a keyframe's range")
-                    else:
-                        hi = lo + step
-                        break
-            while hi - lo > 1:
-                mid = (lo + hi) // 2
-                if lands_on_cur(mid):
-                    lo = mid
-                else:
-                    hi = mid
-            nxt = seen[hi]
-            if nxt is None:      # nothing after this keyframe: it was the last
-                break
-            if not nxt[2] or nxt[0] <= cur[0] or nxt[1] <= cur[1]:
-                raise ValueError("the index does not step from keyframe to keyframe")
-            probe = hi + (hi - start) - 1   # (the next keyframe's range is probably as long as this one's)
-            lo, cur = hi, nxt
-        else:
-            return None
-        # Complete? A seek back from past the end must land on the last keyframe found; a seek
-        # that failed before the end would have cut the list short.
-        packet_at_end = None
-        try:
-            c.seek(max(cur[0], cur[1]) + 2 ** 40, stream=st, backward=True, any_frame=False)
-            packet_at_end = packet_at()
-        except av.error.FFmpegError:
-            return None
-        if packet_at_end != cur:
-            return None
-        if st.duration and tb:
-            end = float(f"{(st.start_time or 0) * q:.6f}") + st.duration * q
-            if max(kfs) > end + 1.0:   # a keyframe past the end of the video: the index is not to be trusted
-                return None
-    return sorted(kfs), kfs
-
-
 def scan_keyframes(path: str, on_start=None, cancelled=None) -> tuple[list[float], dict[float, float]]:
-    """Keyframe timestamps of the first video stream.
+    """Keyframe timestamps: walk the packets of the first video stream (reads the whole file).
 
-    Returns the sorted keyframe pts and a pts -> dts map. An unfragmented MP4/MOV gives them from
-    its index at once; any other file (or one the index does not give a sane list for) has its
-    packets walked by ffprobe, which reads the whole file. -fflags +genpts fills in pts that the
+    Returns the sorted keyframe pts and a pts -> dts map. -fflags +genpts fills in pts that the
     container doesn't store (AVI with B-frames), the same way the decoder labels those frames;
     files that do store pts give the same list either way.
 
-    cancelled() returning True stops the index walk with KeyframeScanCancelled, and ffprobe is
-    not started after that (on_start(proc) still lets a caller kill a running ffprobe).
+    cancelled() returning True before ffprobe starts raises KeyframeScanCancelled (on_start(proc)
+    still lets a caller kill a running ffprobe).
     """
-    try:
-        found = _keyframes_from_index(path, cancelled)
-    except KeyframeScanCancelled:
-        raise
-    except Exception:  # noqa: BLE001  (any trouble with the index: ffprobe has the last word)
-        found = None
-    if found is not None and found[0]:
-        return found
     if cancelled is not None and cancelled():
         raise KeyframeScanCancelled
     return _scan_keyframes_ffprobe(path, on_start)

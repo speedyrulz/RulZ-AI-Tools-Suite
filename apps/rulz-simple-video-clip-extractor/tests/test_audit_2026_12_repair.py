@@ -151,3 +151,35 @@ def test_drag_press_cancels_a_pending_wheel_commit():
     _wait_ms(s.WHEEL_SETTLE_MS + 250)
     assert len(finished) == 1                          # the release only; the timer did not add one
     s.close()
+
+
+def test_a_programmatic_set_cancels_a_pending_wheel_commit():
+    s = BubbleSlider("x", 0, 100, 50)
+    s.show()
+    finished = []
+    s.editFinished.connect(finished.append)
+    _wheel(s.slider)
+    s.setValue(10)                                     # undo / preset load before the wheel settled
+    _wait_ms(s.WHEEL_SETTLE_MS + 250)
+    assert finished == [] and s.value() == 10
+    _wheel(s.slider)                                   # the wheel still commits afterwards
+    _wait_ms(s.WHEEL_SETTLE_MS + 250)
+    assert len(finished) == 1
+    s.close()
+
+
+def test_switching_a_module_off_drops_a_pending_wheel_commit():
+    from simplecut.repair.ui.panels import DistortionPanel
+    edits = []
+    ctl = types.SimpleNamespace(c=Corrections(), edited=lambda module, commit: edits.append((module, commit)),
+                                reset_module=lambda m: None)
+    panel = DistortionPanel(ctl)
+    panel.show()
+    s = panel.findChildren(BubbleSlider)[0]
+    _wheel(s.slider)                                   # a wheel turn waits to be committed...
+    panel._toggle_enabled(False)                       # ...when the module is switched off
+    assert ctl.c.distortion.enabled is False
+    edits.clear()
+    _wait_ms(s.WHEEL_SETTLE_MS + 250)
+    assert ctl.c.distortion.enabled is False and edits == []   # it did not switch the module back on
+    panel.close()

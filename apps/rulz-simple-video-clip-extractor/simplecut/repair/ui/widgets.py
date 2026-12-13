@@ -65,6 +65,9 @@ class BubbleSlider(QWidget):
         return self.slider.value() * self.scale
 
     def setValue(self, v: float, block: bool = True):
+        # a programmatic change (undo, reset, preset) replaces any wheel edit still waiting to
+        # commit; the wheel itself goes through the QSlider, not through here
+        self._wheel_timer.stop()
         if block:
             self.slider.blockSignals(True)
         self.slider.setValue(round(v / self.scale))

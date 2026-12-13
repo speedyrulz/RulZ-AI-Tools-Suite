@@ -69,6 +69,17 @@ def same_file(a: str, b: str) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def partial_name(out: str) -> str:
+    """The temp name an export is written under: 'clip.mp4' -> 'clip.partial.mp4' (the real
+    extension stays, ffmpeg picks the format by it). A name that is only an extension ('.mp4':
+    splitext sees no extension there) becomes '.partial.mp4' in the same folder."""
+    stem, ext = os.path.splitext(out)
+    base = os.path.basename(out)
+    if not ext and base.startswith(".") and "." not in base[1:]:
+        return os.path.join(os.path.dirname(out), f".partial{base}")
+    return f"{stem}.partial{ext}"
+
+
 def remove_partial(path: str | None):
     """Delete what a cancelled export wrote, if anything."""
     if path:
@@ -396,8 +407,7 @@ class ExportDialog(QDialog):
         # until the new one is complete: Cancel or a failure used to leave it deleted or broken.
         # It keeps the real extension: ffmpeg picks the format (and +faststart, the rotation
         # flag) by it.
-        stem, ext = os.path.splitext(out)
-        tmp = unique_path(f"{stem}.partial{ext}")
+        tmp = unique_path(partial_name(out))
         try:
             self.job = make_export_job(self.info, self.start, self.end, tmp, st, self)
         except ValueError as e:

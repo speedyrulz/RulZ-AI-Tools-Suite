@@ -25,12 +25,16 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import av
-import cv2
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
 from .cliplist import STALE_DAYS, _file_stamp  # noqa: F401  (STALE_DAYS: how long scans of gone videos stay)
 from .npzcache import cache_dir, cache_path, clean_dir, load_npz, save_npz
+
+try:
+    import cv2   # optional: only makes the frame difference faster
+except ImportError:
+    cv2 = None
 
 SCORE_VERSION = 1
 THUMB_WIDTH = 96            # thumbnail width in pixels; the height follows the picture's shape
@@ -95,6 +99,8 @@ def _thumb_size(width: int, height: int) -> tuple[int, int]:
 def _diff(a: np.ndarray, b: np.ndarray) -> float:
     """Mean absolute difference of two thumbnails, 0-100. The sum is an exact integer, so the
     score is the same to the last bit as np.abs(a.astype(np.int16) - b).mean() * (100 / 255)."""
+    if cv2 is None:
+        return int(np.abs(a.astype(np.int16) - b).sum(dtype=np.int64)) / a.size * (100.0 / 255.0)
     return int(cv2.absdiff(a, b).sum(dtype=np.int64)) / a.size * (100.0 / 255.0)
 
 

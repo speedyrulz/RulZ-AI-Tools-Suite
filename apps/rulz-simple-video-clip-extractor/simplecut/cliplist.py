@@ -304,6 +304,10 @@ class ClipList:
             if self._keep_old:
                 if os.path.exists(path):
                     os.replace(path, path + ".old")
+                    try:
+                        os.utime(path + ".old")   # (its age counts from now: clean_store keeps it STALE_DAYS)
+                    except OSError:
+                        pass
                 self._keep_old = False   # (only once it is set aside: a failed rename is tried again)
             if not self.entries:
                 if os.path.exists(path):

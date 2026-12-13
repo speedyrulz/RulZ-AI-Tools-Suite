@@ -74,6 +74,22 @@ def _old_scan(path: str) -> scenes.SceneScores:
                               scenes._stored(scenes.motion_score(m)), scenes._stored(settle_arr))
 
 
+def test_without_opencv_the_difference_is_bit_identical(monkeypatch):
+    if scenes.cv2 is None:
+        pytest.skip("OpenCV is not installed")
+    rng = np.random.default_rng(11)
+    pairs = [(rng.integers(0, 256, (54, 96, 3), dtype=np.uint8), rng.integers(0, 256, (54, 96, 3), dtype=np.uint8))
+             for _ in range(30)]
+    pairs.append((np.zeros((8, 96, 3), np.uint8), np.full((8, 96, 3), 255, np.uint8)))
+    pairs.append((np.full((8, 96, 3), 255, np.uint8), np.zeros((8, 96, 3), np.uint8)))
+    pairs.append((pairs[0][0], pairs[0][0]))
+    with_cv2 = [scenes._diff(a, b) for a, b in pairs]
+    monkeypatch.setattr(scenes, "cv2", None)
+    without = [scenes._diff(a, b) for a, b in pairs]
+    assert with_cv2 == without
+    assert without[-3] == 100.0 and without[-1] == 0.0
+
+
 def test_the_integer_difference_is_the_old_one_to_the_last_bit():
     rng = np.random.default_rng(7)
     for shape in ((54, 96, 3), (170, 96, 3), (8, 96, 3)):
@@ -153,157 +169,22 @@ def test_progress_is_still_reported(two_videos):
     assert all(0.0 <= f <= 1.0 for f in seen)
 
 
-# ------------------------------------------------------------------ P9: keyframes from the index
-def _has_encoder(name: str) -> bool:
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True,
-                       creationflags=NO_WINDOW)
-    return name in r.stdout
-
-
-SRC = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=12"]
-X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
-
-
-@pytest.fixture(scope="module")
-def kf_files(tmp_path_factory):
+# ------------------------------------------------------------------ keyframe scan: cancel before ffprobe
+def test_a_cancelled_scan_never_starts_ffprobe_and_an_uncancelled_one_is_the_ffprobe_scan(tmp_path, monkeypatch):
     if not have_ffmpeg():
         pytest.skip("ffmpeg / ffprobe not on PATH")
-    d = tmp_path_factory.mktemp("speed_kf")
-    files = {}
-
-    def make(name, *args):
-        files[name] = str(d / name)
-        _ffmpeg(*SRC, *args, files[name])
-
-    make("bframes.mp4", *X264, "-g", "30", "-bf", "3")
-    make("short_gop_b.mp4", *X264, "-g", "3", "-bf", "2", "-x264-params", "scenecut=0")
-    make("offset.mp4", *X264, "-g", "20", "-bf", "3", "-output_ts_offset", "-1.5")
-    make("nob.mov", *X264, "-g", "25", "-bf", "0", "-f", "mov")
-    make("frag.mp4", *X264, "-g", "30", "-bf", "3", "-movflags", "frag_keyframe+empty_moov")
-    make("dash.mp4", *X264, "-g", "30", "-bf", "3", "-movflags", "+frag_keyframe+empty_moov+default_base_moof")
-    make("irregular.mkv", *X264, "-g", "300", "-force_key_frames", "expr:gte(t,n_forced*1.7)")
-    if _has_encoder("libx265"):
-        make("hevc_open.mp4", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
-             "-x265-params", "log-level=none:keyint=30:open-gop=1")
-    return files
-
-
-def test_the_index_walk_gives_what_ffprobe_gives(kf_files):
-    checked = 0
-    for name, path in kf_files.items():
-        if name.startswith(("frag", "dash")) or name.endswith(".mkv"):
-            continue
-        ref = probe._scan_keyframes_ffprobe(path)
-        walked = probe._keyframes_from_index(path)
-        assert walked is not None, name
-        assert len(walked[0]) == len(ref[0]) > 1, name
-        assert all(abs(a - b) < 1e-6 for a, b in zip(walked[0], ref[0])), name
-        assert walked == ref, name           # (exactly: same rounding as ffprobe's six decimals)
-        assert probe.scan_keyframes(path) == ref, name
-        checked += 1
-    assert checked >= 4
-
-
-def test_fragmented_and_other_files_keep_ffprobe(kf_files, monkeypatch):
-    for name in ("frag.mp4", "dash.mp4", "irregular.mkv"):
-        path = kf_files[name]
-        assert probe._keyframes_from_index(path) is None, name
-        assert probe.scan_keyframes(path) == probe._scan_keyframes_ffprobe(path), name
-    assert probe._is_plain_mov(kf_files["bframes.mp4"])
-    assert not probe._is_plain_mov(kf_files["frag.mp4"])
-    assert not probe._is_plain_mov(kf_files["irregular.mkv"])
-    # the index is not even opened for them
-    called = []
-    monkeypatch.setattr(av, "open", lambda *a, **k: called.append(a) or pytest.fail("opened"))
-    assert probe._keyframes_from_index(kf_files["dash.mp4"]) is None and not called
-
-
-def test_any_trouble_with_the_index_falls_back_to_ffprobe(kf_files, monkeypatch):
-    path = kf_files["bframes.mp4"]
+    path = str(tmp_path / "kf.mp4")
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=6", "-c:v", "libx264", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", "-g", "30", "-bf", "3", path)
     ref = probe._scan_keyframes_ffprobe(path)
-
-    def boom(_path):
-        raise av.error.InvalidDataError(1, "broken index")
-
-    monkeypatch.setattr(probe, "_keyframes_from_index", boom)
+    assert len(ref[0]) > 1
+    assert probe.scan_keyframes(path, None, lambda: False) == ref
     assert probe.scan_keyframes(path) == ref
-    monkeypatch.setattr(probe, "_keyframes_from_index", lambda _p: ([], {}))   # (an empty list)
-    assert probe.scan_keyframes(path) == ref
-    monkeypatch.setattr(probe, "_keyframes_from_index", lambda _p: None)
-    assert probe.scan_keyframes(path) == ref
-
-
-def test_a_file_that_is_not_there_or_not_a_video_is_not_trusted(tmp_path):
-    junk = tmp_path / "x.mp4"
-    junk.write_bytes(b"\x00\x00\x00\x08free" + b"abc" * 100)
-    assert not probe._is_plain_mov(str(junk))
-    assert probe._keyframes_from_index(str(junk)) is None
-    with pytest.raises(Exception):
-        probe._keyframes_from_index(str(tmp_path / "gone.mp4"))
-    with pytest.raises(RuntimeError):     # (and scan_keyframes then asks ffprobe, which says so)
-        probe.scan_keyframes(str(tmp_path / "gone.mp4"))
-
-
-def test_a_seek_that_fails_mid_file_does_not_give_a_cut_short_list(kf_files, monkeypatch):
-    path = kf_files["bframes.mp4"]
-    ref = probe._scan_keyframes_ffprobe(path)
-    assert len(ref[0]) > 5
-    real_open = av.open
-
-    class Flaky:
-        def __init__(self, c):
-            self._c, self.n = c, 0
-
-        def seek(self, *a, **k):
-            self.n += 1
-            if self.n == 9:     # (well before the last keyframe)
-                raise av.error.PermissionError(1, "injected")
-            return self._c.seek(*a, **k)
-
-        def __getattr__(self, name):
-            return getattr(self._c, name)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            self._c.close()
-
-    monkeypatch.setattr(av, "open", lambda *a, **k: Flaky(real_open(*a, **k)))
-    assert probe._keyframes_from_index(path) is None
-    assert probe.scan_keyframes(path) == ref
-
-
-def test_the_walk_can_be_cancelled_and_ffprobe_is_not_started(kf_files, monkeypatch):
-    path = kf_files["short_gop_b.mp4"]
     ran = []
     monkeypatch.setattr(probe, "_run", lambda *a, **k: ran.append(a) or "")
-    calls = []
-
-    def cancelled():
-        calls.append(1)
-        return len(calls) > 6
-
     with pytest.raises(probe.KeyframeScanCancelled):
-        probe.scan_keyframes(path, None, cancelled)
-    assert len(calls) == 7 and not ran
-    with pytest.raises(probe.KeyframeScanCancelled):      # cancelled before any fallback
-        monkeypatch.setattr(probe, "_keyframes_from_index", lambda _p, _c=None: None)
         probe.scan_keyframes(path, None, lambda: True)
     assert not ran
-
-
-def test_a_dense_index_is_left_to_ffprobe_but_a_normal_one_is_not(kf_files, tmp_path, monkeypatch):
-    dense = str(tmp_path / "intra.mov")
-    _ffmpeg("-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=20", "-c:v", "mjpeg", "-q:v", "8", "-pix_fmt", "yuvj420p", dense)
-    ref = probe._scan_keyframes_ffprobe(dense)
-    assert len(ref[0]) == 600
-    assert probe._keyframes_from_index(dense) == ref      # (under the real budget it is walked)
-    monkeypatch.setattr(probe, "WALK_BUDGET", 1e-6)
-    assert probe._keyframes_from_index(dense) is None
-    assert probe.scan_keyframes(dense) == ref
-    # a normal GOP file has fewer keyframes than one look, so the budget never stops it
-    assert probe._keyframes_from_index(kf_files["bframes.mp4"]) is not None
 
 
 # ------------------------------------------------------------------ P10: the ruler

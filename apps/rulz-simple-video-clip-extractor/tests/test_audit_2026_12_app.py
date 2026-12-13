@@ -380,3 +380,12 @@ def test_a_view_larger_than_the_frame_does_not_upscale_it(window):
     w.view.resize(1900, 1100)
     w._render_frame(w.view, w.dec.current)
     assert w.view._pix.size().toTuple() == (1280, 720)
+
+
+def test_the_export_temp_name_keeps_the_extension_even_for_a_dot_name(tmp_path):
+    folder = str(tmp_path)
+    assert appmod.partial_name(os.path.join(folder, "clip.mp4")) == os.path.join(folder, "clip.partial.mp4")
+    assert appmod.partial_name(os.path.join(folder, "a.b.mov")) == os.path.join(folder, "a.b.partial.mov")
+    dot = appmod.partial_name(os.path.join(folder, ".mp4"))
+    assert dot.endswith(".mp4") and os.path.splitext(dot)[1] == ".mp4"
+    assert os.path.dirname(dot) == folder
