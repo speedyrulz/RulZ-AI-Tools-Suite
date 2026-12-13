@@ -40,7 +40,7 @@ FULL = (400, 240)  # width, height of the test pictures
 SMALL_SIDE = 100  # the draft's long side in these tests
 
 
-def _wait(cond, timeout=20.0):
+def _wait(cond, timeout=60.0):  # generous: a busy PC runs these several times slower
     end = time.time() + timeout
     while not cond():
         if time.time() > end:
@@ -177,6 +177,7 @@ class DraftTests(_Editor):
         self.assertEqual(starts, [])
         self.assertIsNone(self.ed._draft_shown)
         self.assertEqual(self.ed.message.text(), "")
+        self.gate = threading.Event()  # hold its full job back, or on a busy PC it can land before the draft
         self.ed._on_slider("color", 50)  # a change does get one
         _wait(lambda: self.ed._draft_shown is not None)
         self.assertEqual(len(starts), 1)
