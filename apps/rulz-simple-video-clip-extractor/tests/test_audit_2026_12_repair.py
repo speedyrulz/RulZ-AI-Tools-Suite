@@ -183,3 +183,41 @@ def test_switching_a_module_off_drops_a_pending_wheel_commit():
     _wait_ms(s.WHEEL_SETTLE_MS + 250)
     assert ctl.c.distortion.enabled is False and edits == []   # it did not switch the module back on
     panel.close()
+
+
+# ------------------------------------------------------------------ warp grid shape
+def _grid(rows, cols, at=(1, 1)):
+    d = [[[0.0, 0.0] for _ in range(cols + 1)] for _ in range(rows + 1)]
+    d[at[0]][at[1]] = [0.03, -0.02]
+    return d
+
+
+def test_warp_grid_size_follows_the_saved_points():
+    """rows/cols that disagree with the saved grid: the grid's own size wins, so the warp the
+    file holds is the one exported, described and edited (the editor threw a mismatched grid away)."""
+    from PySide6.QtGui import QColor
+    from simplecut.repair.ui.overlays import WarpOverlay
+    disp = _grid(8, 6)
+    c = from_json(preset(warp={"enabled": True, "rows": 4, "cols": 4, "disp": disp}))
+    assert (c.warp.rows, c.warp.cols) == (8, 6)
+    assert c.warp.disp == disp
+    assert "8x6 grid" in pipeline.describe(c)
+    assert WarpOverlay(c.warp.rows, c.warp.cols, c.warp.disp, QColor("red")).value() == disp
+
+
+@pytest.mark.parametrize("disp", [
+    [[0.1, 0.2, 0.3]] * 5,                                   # no x/y pair per point
+    [[[0.0, 0.0, 0.0]] * 5 for _ in range(5)],               # three numbers per point
+    _grid(1, 1, (0, 0)),                                     # smaller than the 4 x 4 minimum
+    _grid(40, 4),                                            # larger than the 32 x 32 maximum
+    [[[0.0, 0.0]] * 5, [[0.0, 0.0]] * 4] + [[[0.0, 0.0]] * 5] * 3,   # ragged rows
+    [[0.0, 0.0]] * 5,                                        # one row only
+])
+def test_malformed_warp_grids_are_refused(disp):
+    with pytest.raises(ValueError, match="reshape grid"):
+        from_json(preset(warp={"enabled": True, "disp": disp}))
+
+
+def test_empty_warp_grid_keeps_rows_and_cols():
+    c = from_json(preset(warp={"enabled": True, "rows": 12, "cols": 7, "disp": []}))
+    assert (c.warp.rows, c.warp.cols, c.warp.disp) == (12, 7, [])
