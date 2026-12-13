@@ -106,3 +106,30 @@ describe('chat limit', () => {
     expect(Object.keys(chats)).toHaveLength(MAX_CHATS)
   })
 })
+
+describe('chat limit when asking', () => {
+  const full = (): Record<string, Turn[]> => Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`c${i}`, [{ role: 'user' as const, text: 'q' }]]))
+
+  it('drops no other chat when the question could not start', async () => {
+    useInterview.setState({ chats: full() })
+    const asked = useInterview.getState().ask('F', null, 'mara', 'Where were you?')
+    await flush()
+    calls.find((c) => c.channel === 'writing:run')!.reject(new Error('Another job is running.'))
+    expect(await asked).toBe(false)
+    expect(Object.keys(useInterview.getState().chats)).toHaveLength(50)
+    expect(useInterview.getState().chats.c0).toBeDefined()
+    expect(useInterview.getState().chats[KEY]).toBeUndefined()
+  })
+
+  it('drops the chat used longest ago once the question started', async () => {
+    useInterview.setState({ chats: full() })
+    const asked = useInterview.getState().ask('F', null, 'mara', 'Where were you?')
+    await flush()
+    calls.find((c) => c.channel === 'writing:run')!.resolve(job('j1'))
+    expect(await asked).toBe(true)
+    const keys = Object.keys(useInterview.getState().chats)
+    expect(keys).toHaveLength(50)
+    expect(keys).not.toContain('c0')
+    expect(keys[keys.length - 1]).toBe(KEY)
+  })
+})

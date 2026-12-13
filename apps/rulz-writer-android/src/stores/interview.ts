@@ -33,11 +33,18 @@ export const MAX_CHATS = 50
 export function withChat(chats: Record<string, Turn[]>, key: string, turns: Turn[], waiting: Record<string, string> = {}): Record<string, Turn[]> {
   const next = omit(chats, key)
   next[key] = turns
-  const keys = Object.keys(next)
+  return trimChats(next, key, waiting)
+}
+
+/** Drops the chats used longest ago beyond MAX_CHATS, never `keep` or one waiting for an answer. */
+export function trimChats(chats: Record<string, Turn[]>, keep: string, waiting: Record<string, string> = {}): Record<string, Turn[]> {
+  const keys = Object.keys(chats)
   let extra = keys.length - MAX_CHATS
+  if (extra <= 0) return chats
+  const next = { ...chats }
   for (const k of keys) {
     if (extra <= 0) break
-    if (k === key || waiting[k]) continue
+    if (k === keep || waiting[k]) continue
     delete next[k]
     extra--
   }
@@ -108,7 +115,8 @@ export const useInterview = create<InterviewStore>((set, get) => {
       const turns: Turn[] = [...(before ?? []).filter((t) => !t.failed), { role: 'user', text: question.trim() }]
       // Marked before the request, so a second tap can't start a second job while the first is being sent. The
       // question goes into the chat now too: the job may finish (and be adopted) before run() returns.
-      set((s) => ({ chats: withChat(s.chats, key, turns.slice(-MAX_TURNS), s.waiting), waiting: { ...s.waiting, [key]: PENDING } }))
+      // Not trimmed yet: if the job doesn't start, nothing else may have been dropped for it.
+      set((s) => ({ chats: { ...omit(s.chats, key), [key]: turns.slice(-MAX_TURNS) }, waiting: { ...s.waiting, [key]: PENDING } }))
       const job = await useJobs.getState().run(
         cardRequest(folder, 'interview', null, { sceneId, interview: { characterId, turns: turns.map((t) => ({ role: t.role, text: t.text })) } })
       )
@@ -117,7 +125,10 @@ export const useInterview = create<InterviewStore>((set, get) => {
         return false
       }
       // A job that was already finished was adopted (its answer is in the chat) while run() was still returning.
-      set((s) => ({ waiting: adopted.has(job.id) ? omit(s.waiting, key) : { ...s.waiting, [key]: job.id } }))
+      set((s) => {
+        const waiting = adopted.has(job.id) ? omit(s.waiting, key) : { ...s.waiting, [key]: job.id }
+        return { waiting, chats: s.chats[key] ? trimChats(s.chats, key, waiting) : s.chats }
+      })
       persist()
       return true
     },
