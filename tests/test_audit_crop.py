@@ -67,7 +67,10 @@ class IconTests(unittest.TestCase):
         dlg = AutoCropDialog(items, G, "balanced")
         opened = time.perf_counter() - t0
         try:
-            self.assertLess(opened, 1.0, f"opening took {opened:.2f} s")
+            # no icon is built before the screen shows (the old code made all 3,000 first); the time limit is
+            # loose so a slow CI runner doesn't fail it
+            self.assertTrue(all(dlg.strip.item(i).icon().isNull() for i in (0, 1500, 2999)))
+            self.assertLess(opened, 5.0, f"opening took {opened:.2f} s")
             # the icons come in afterwards, from the timer
             _wait(lambda: not dlg.strip.item(0).icon().isNull())
             _wait(lambda: all(not dlg.strip.item(i).icon().isNull() for i in (1, 1500, 2999)), timeout=60)
