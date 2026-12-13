@@ -90,7 +90,7 @@ A pick needs a fresh key press or click. Holding a key down doesn't decide one m
   - *Delete permanently*. It asks you to confirm when you choose it, and again at the first pick after the app starts if it is still selected from last time.
   - *Leave in place*, if you only want to find a favorite
 - **Undo** works for *Move* and *Leave in place*, and moves the file back. Images you added after the pick stay in the tournament. Undo is disabled after recycling or deleting.
-- If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched.
+- If the same file meets itself under two names (a mapped drive and its network path, or a hard link), the loser is only taken out of the tournament. The file isn't touched. On network drives that can't tell files apart this way, two images with the same name, size and date count as the same file, so such a loser is left in place too.
 - **Subfolders** scans folders recursively. It skips the Losers folder and hidden folders (such as `$RECYCLE.BIN` on a drive's root), and it scans each folder only once even when a link or junction leads back to it.
 - **Shuffle** randomizes the order of newly added images.
 - **Keep zoom** keeps the zoom and position from one match to the next. This is handy for comparing the same detail across a burst of similar shots.
