@@ -83,6 +83,14 @@ def empty(tree, eid, **kw):
     return fsops.run_op(req('empty', holding=str(tree['holding']), ids=[eid], **kw))['results'][0]
 
 
+def auto_empty(tree, eid):
+    """The auto-empty of an entry held an hour ago, with a cutoff a minute ago. Not 'held now, cutoff in 5 s': the
+    auto-empty refuses an entry held in the future, and the WSL clock can step back a few seconds (measured: -2.9 s,
+    several times in 10 minutes), which made those tests fail now and then."""
+    edit_journal(tree, eid, lambda j: j.update(held_at=time.time() - 3600))
+    return empty(tree, eid, older_than=time.time() - 60)
+
+
 def listed(tree, eid):
     (e,) = [x for x in fsops.run_op(req('held-list', holding=str(tree['holding'])))['entries'] if x['id'] == eid]
     return e
@@ -97,7 +105,7 @@ def test_auto_empty_leaves_an_entry_whose_file_was_swapped(tree):
     entry = tree['holding'] / eid
     stranger = entry / 'face.json'
     swap_same_size_and_time(stranger, b'[]')
-    r = empty(tree, eid, older_than=time.time() + 5)
+    r = auto_empty(tree, eid)
     assert r['ok'] is False and r['code'] == 'changed'
     assert sorted(os.listdir(entry)) == ['face.json', 'face.preview.png', 'face.safetensors']
     assert stranger.read_bytes() == b'[]' and journal(tree, eid).exists()
@@ -119,7 +127,7 @@ def test_auto_empty_leaves_an_entry_whose_journal_has_no_identity(tree):
         for f in j['files']:
             del f['ident']
     edit_journal(tree, eid, drop)
-    r = empty(tree, eid, older_than=time.time() + 5)
+    r = auto_empty(tree, eid)
     assert r['ok'] is False and r['code'] == 'changed'
     assert len(os.listdir(tree['holding'] / eid)) == 3
     assert 'not removed automatically' in listed(tree, eid)['problem']
@@ -128,7 +136,7 @@ def test_auto_empty_leaves_an_entry_whose_journal_has_no_identity(tree):
 def test_auto_empty_removes_an_unchanged_entry(tree):
     eid = hold(tree)
     assert listed(tree, eid)['problem'] == ''
-    r = empty(tree, eid, older_than=time.time() + 5)
+    r = auto_empty(tree, eid)
     assert r['ok'] and r['freed'] > 0 and os.listdir(tree['holding']) == []
 
 
@@ -143,7 +151,7 @@ def test_auto_empty_ignores_the_device_number_of_the_journal(tree):
             f['ident']['dev'] += 1
     edit_journal(tree, eid, other_dev)
     assert listed(tree, eid)['problem'] == ''
-    r = empty(tree, eid, older_than=time.time() + 5)
+    r = auto_empty(tree, eid)
     assert r['ok'] and r['freed'] > 0 and os.listdir(tree['holding']) == []
 
 
@@ -159,7 +167,7 @@ def test_auto_empty_rechecks_the_journal_identity_at_the_delete(tree, monkeypatc
         swap_same_size_and_time(entry / 'face.safetensors', b'x' * len(b'model-bytes' * 1000))
         return real(j, lstat_name)
     monkeypatch.setattr(fsops, '_check_entry_files', swap_then_list)
-    r = empty(tree, eid, older_than=time.time() + 5)
+    r = auto_empty(tree, eid)
     assert r['ok'] is False and r['code'] == 'changed'
     assert (entry / 'face.safetensors').read_bytes().startswith(b'xxx')
     assert sorted(os.listdir(entry)) == ['face.json', 'face.preview.png', 'face.safetensors']
@@ -241,7 +249,7 @@ def test_a_held_entry_with_a_file_missing_is_left_by_the_auto_empty_but_can_be_e
     """The auto-empty leaves it; Empty by the user removes what is there, then the journal (contract: retry)."""
     eid = hold(tree)
     os.unlink(tree['holding'] / eid / 'face.json')
-    r = empty(tree, eid, older_than=time.time() + 5)
+    r = auto_empty(tree, eid)
     assert r['ok'] is False and r['code'] == 'changed' and len(os.listdir(tree['holding'] / eid)) == 2
     e = listed(tree, eid)
     exp = {eid: [dict(f['ident'], name=f['name']) for f in e['files'] if f['present']]}

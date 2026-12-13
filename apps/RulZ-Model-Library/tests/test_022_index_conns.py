@@ -45,11 +45,23 @@ def conns(library) -> int:
     return len(library._index._conns)
 
 
+def settle(library):
+    """Wait until the background work a scan or a hash run sets off has ended, connection release included: the hash
+    worker (its after-hashing step too) and the pickle check that a scan or that step starts. Without this, a count
+    taken while the pickle check still held its connection made these tests fail now and then (measured: 4 runs in
+    80)."""
+    assert library._hash.wait_idle(10)
+    for t in list(library._pickle_threads):
+        t.join(10)
+        assert not t.is_alive()
+
+
 def scan_once(library):
     library.rescan()
     wait_until(lambda: not library.scan_status()['running'])
     library._scan_thread.join(10)
     assert not library._scan_thread.is_alive()
+    settle(library)
 
 
 def test_connections_stay_bounded_across_many_scans(lib):
@@ -75,6 +87,7 @@ def test_a_file_action_thread_closes_its_connection(lib):
         lib.rename(key, new)
         wait_until(lambda: not lib.action_status()['running'])
         lib._act_thread.join(10)
+    settle(lib)
     assert conns(lib) == before
 
 
@@ -93,6 +106,7 @@ def test_a_hash_run_closes_its_connection(lib):
         lib.start_hashing([r['key'] for r in lib.files()])
         wait_until(lambda: not lib.hash_status()['running'])
     wait_until(lambda: all(not t.name == 'hash-queue' for t in threading.enumerate()))
+    settle(lib)
     assert conns(lib) == before
 
 
@@ -103,11 +117,13 @@ def test_a_civitai_run_closes_its_connection(lib, monkeypatch):
     lib.start_hashing()
     wait_until(lambda: not lib.hash_status()['running'])
     wait_until(lambda: all(t.name != 'hash-queue' for t in threading.enumerate()))
+    settle(lib)
     before = conns(lib)
     monkeypatch.setattr(civitai, 'lookup', lambda sha, index, force=False: None)
     lib.civitai_lookup_all()
     wait_until(lambda: not lib.civitai_status()['running'])
     wait_until(lambda: all(t.name != 'ml-civitai' for t in threading.enumerate()))
+    settle(lib)
     assert conns(lib) == before
 
 
