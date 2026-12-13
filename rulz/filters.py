@@ -129,6 +129,17 @@ def is_noop(settings: dict) -> bool:
     return not any(settings.get(k, 0) > 0 for k in ADJUSTMENTS)
 
 
+def is_gray(img: np.ndarray) -> bool:
+    return img.ndim == 2 or img.shape[2] == 1
+
+
+def _color_setting(img: np.ndarray, settings: dict) -> int:
+    """Color noise strength; 0 for a grayscale picture, which has none to remove. Otherwise a grayscale
+    picture with only that slider up still went through the whole gray-BGR-Lab-BGR-gray round trip (and came
+    out changed by rounding)."""
+    return 0 if is_gray(img) else settings.get("color", 0)
+
+
 def process(img: np.ndarray, settings: dict, mode: str = BALANCED, full_size: bool = True,
             shadow=None) -> np.ndarray:
     """Return a cleaned copy of a BGR/BGRA/gray image (8-bit, 16-bit or float).
@@ -140,7 +151,7 @@ def process(img: np.ndarray, settings: dict, mode: str = BALANCED, full_size: bo
     shadow = shadow if shadow is not None and shadow.active else None
     if img is None or (is_noop(settings) and shadow is None):
         return img
-    color = settings.get("color", 0)
+    color = _color_setting(img, settings)
     jpeg = settings.get("jpeg", 0) if full_size else 0
     detail = settings.get("detail", 0) if full_size else 0
     if not (color or jpeg or detail or shadow):
@@ -229,6 +240,8 @@ def process_cached(img: np.ndarray, settings: dict, mode: str = BALANCED, shadow
     if img is None or (is_noop(settings) and shadow is None):
         return img, cache
     jpeg = settings.get("jpeg", 0)
+    if not (jpeg or settings.get("detail", 0) or _color_setting(img, settings) or shadow):
+        return img, cache  # only color noise on a grayscale picture: nothing to do
     key = (jpeg, mode if jpeg else BALANCED, shadow)
     if cache is not None and cache[0] == key:
         _, stage, cleaned, lighting = cache
@@ -255,7 +268,7 @@ def process_crop(img: np.ndarray, box: tuple[int, int, int, int], settings: dict
     """
     x0, y0, x1, y1 = box
     shadow = shadow if shadow is not None and shadow.active else None
-    if shadow is not None or settings.get("color", 0) > 0:
+    if shadow is not None or _color_setting(img, settings) > 0:
         return np.ascontiguousarray(process(img, settings, mode, shadow=shadow)[y0:y1, x0:x1])
     h, w = img.shape[:2]
     # snapped to the 8-px grid so JPEG blocks stay where the filters expect them
