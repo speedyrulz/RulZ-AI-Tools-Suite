@@ -6,7 +6,11 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import http.client
+import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -33,29 +37,122 @@ class _Download(QThread):
     def cancel(self):
         self._cancel = True
 
+    # A read waits at most SOCKET_TIMEOUT seconds and the cancel flag is looked at between small reads, so
+    # Cancel never waits long on a stalled connection. A connection that gives no bytes for STALL_LIMIT seconds
+    # in total fails the download (as the old single 30 s timeout did); a dropped one is reopened and resumed.
+    SOCKET_TIMEOUT = 5
+    STALL_LIMIT = 30
+    CHUNK = 1 << 16
+    MAX_FAILS = 8  # attempts in a row that bring no new byte
+
     def run(self):
         total = sum(size for _, _, size, _ in self.files)
-        got = 0
-        part = None
+        base = 0  # bytes of the files finished before this one
         try:
             for url, dest, size, check in self.files:
                 part = dest.with_name(dest.name + ".part")
-                with urllib.request.urlopen(url, timeout=30) as r, open(part, "wb") as f:
-                    while chunk := r.read(1 << 20):
-                        if self._cancel:
-                            raise RuntimeError("Cancelled")
-                        f.write(chunk)
-                        got += len(chunk)
-                        self.progress.emit(got, total)
+                self._fetch(url, part, size, base, total)
                 if not check(part):
+                    # Without this the next try would resume the same bad bytes and fail the same way.
+                    part.unlink(missing_ok=True)
                     raise RuntimeError(f"{dest.name} didn't match the expected file (size/checksum)")
                 part.replace(dest)
-                part = None
+                base += size
             self.done.emit()
         except Exception as e:  # noqa: BLE001
-            if part is not None:
-                part.unlink(missing_ok=True)
+            # The .part file stays (a cancel or a lost connection resumes from it next time); it is deleted
+            # only when it is known to be bad.
             self.failed.emit(str(e))
+
+    def _wait(self, seconds: float):
+        """Sleep, but wake up for a cancel."""
+        end = time.monotonic() + seconds
+        while not self._cancel and time.monotonic() < end:
+            time.sleep(0.05)
+
+    def _fetch(self, url: str, part: Path, size: int, base: int, total: int):
+        """Gets url into part (resuming a part already there) until it holds `size` bytes."""
+        last_new_byte = time.monotonic()
+        fails = 0
+        restarts = 0
+        last_emit = 0.0
+        err = "connection lost"
+        while True:
+            if self._cancel:
+                raise RuntimeError("Cancelled")
+            have = part.stat().st_size if part.exists() else 0
+            if have > size:  # not a part of this file
+                part.unlink()
+                have = 0
+            if have == size:
+                self.progress.emit(base + have, total)
+                return
+            self.progress.emit(base + have, total)
+            req = urllib.request.Request(url)
+            if have:
+                req.add_header("Range", f"bytes={have}-")
+            progressed = False
+            try:
+                with urllib.request.urlopen(req, timeout=self.SOCKET_TIMEOUT) as r:
+                    if have and r.status == 206:
+                        m = re.match(r"bytes (\d+)-", r.headers.get("Content-Range") or "")
+                        if not m or int(m.group(1)) != have:  # not the bytes asked for
+                            raise _Restart("The server sent the wrong part of the file")
+                        mode = "ab"
+                    else:  # 200: a fresh start, or the server ignored Range and sends it all again
+                        mode, have = "wb", 0
+                    with open(part, mode) as f:
+                        # read1 returns what has arrived; read(n) would wait for all n bytes and, on a slow link, time out and
+                        # throw away a part-filled chunk
+                        while chunk := r.read1(self.CHUNK):
+                            if self._cancel:
+                                raise RuntimeError("Cancelled")
+                            f.write(chunk)
+                            have += len(chunk)
+                            progressed = True
+                            last_new_byte = time.monotonic()
+                            if last_new_byte - last_emit > 0.1:
+                                last_emit = last_new_byte
+                                self.progress.emit(base + have, total)
+                if have >= size:
+                    self.progress.emit(base + have, total)
+                    return
+                err = "connection closed before the file was complete"
+            except _Restart as e:
+                part.unlink(missing_ok=True)
+                restarts += 1
+                if restarts > 3:
+                    raise RuntimeError(str(e)) from None
+                continue
+            except urllib.error.HTTPError as e:
+                if e.code == 416 and have < size:  # the bytes asked for don't exist: the part is bad
+                    part.unlink(missing_ok=True)
+                    restarts += 1
+                    if restarts > 3:
+                        raise RuntimeError("The server refused the download (HTTP 416)") from None
+                    continue
+                if e.code < 500 and e.code not in (408, 429):
+                    raise RuntimeError(f"HTTP {e.code} {e.reason}") from None
+                err = f"HTTP {e.code}"
+            except (OSError, http.client.HTTPException) as e:
+                err = str(e) or type(e).__name__
+            # A dropped or stalled connection: try again from what is on disk, unless nothing has arrived for
+            # too long or too many tries in a row brought nothing.
+            fails = 0 if progressed else fails + 1
+            if time.monotonic() - last_new_byte >= self.STALL_LIMIT:
+                raise RuntimeError(f"No data for {self.STALL_LIMIT} s ({err})")
+            if fails >= self.MAX_FAILS:
+                raise RuntimeError(err)
+            self._wait(0.5)
+
+
+class _Restart(Exception):
+    """The .part file can't be continued: delete it and ask for the whole file."""
+
+
+# Downloads that Cancel left running (a connect that hasn't timed out yet); kept so Qt doesn't destroy a
+# running thread, dropped when it ends.
+_orphans: list[_Download] = []
 
 
 def _python_exe() -> str:
@@ -184,7 +281,7 @@ class _SetupDialog(QDialog):
         self.bar.show()
         self._dl = _Download(self.downloads())
         self._dl.progress.connect(self._dl_progress)
-        self._dl.failed.connect(lambda msg: self._fail(f"Download failed: {msg}"))
+        self._dl.failed.connect(lambda msg: self._stopped or self._fail(f"Download failed: {msg}"))
         self._dl.done.connect(self._next)
         self._dl.start()
 
@@ -208,7 +305,14 @@ class _SetupDialog(QDialog):
             self._proc.waitForFinished(3000)
         if self._dl is not None and self._dl.isRunning():
             self._dl.cancel()
-            self._dl.wait()
+            # The thread looks at the flag between small reads, but a read on a stalled connection can take up
+            # to its socket timeout: don't hold the window for that, let the thread end by itself.
+            if not self._dl.wait(1500):
+                dl = self._dl
+                for sig in (dl.progress, dl.failed, dl.done):
+                    sig.disconnect()
+                _orphans.append(dl)
+                dl.finished.connect(lambda: _orphans.remove(dl) if dl in _orphans else None)
         super().reject()
 
 
