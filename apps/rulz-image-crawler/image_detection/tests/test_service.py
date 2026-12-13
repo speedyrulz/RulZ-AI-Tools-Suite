@@ -86,7 +86,7 @@ def client(fake, tmp_path):
     s = Settings(cache_path=tmp_path / "cache.sqlite3", llama_url="http://llama")
     llama = LlamaClient(s, httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)))
     svc = DetectionService(s, llama=llama)
-    with TestClient(create_app(s, svc)) as c:
+    with TestClient(create_app(s, svc), base_url="http://127.0.0.1:8090") as c:
         yield c
 
 

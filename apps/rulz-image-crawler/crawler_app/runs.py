@@ -55,6 +55,52 @@ async def close_quietly(what: str, closer: Callable[[], Awaitable[Any]]) -> None
         log.info("closing the %s failed: %s", what, e)
 
 
+class ByteBudget:
+    """A pool of bytes that fetching draws from and classifying gives back, so the images waiting for the
+    model cannot add up to more than `total` (the queue alone bounds only their count). Waiters are
+    served in order. An image bigger than the whole pool is charged the whole pool, so it still runs,
+    alone."""
+
+    def __init__(self, total: int):
+        self.total = max(1, total)
+        self.free = self.total
+        self._waiters: deque[tuple[int, asyncio.Future]] = deque()
+
+    def cost(self, n_bytes: int) -> int:
+        return min(max(n_bytes, 0), self.total)
+
+    async def acquire(self, n_bytes: int) -> None:
+        n = self.cost(n_bytes)
+        if not self._waiters and self.free >= n:
+            self.free -= n
+            return
+        fut = asyncio.get_running_loop().create_future()
+        self._waiters.append((n, fut))
+        try:
+            await fut
+        except asyncio.CancelledError:
+            if fut.done() and not fut.cancelled():
+                self.free += n  # granted in the same moment the wait was cancelled: give it back
+            self._wake()
+            raise
+
+    def release(self, n_bytes: int) -> None:
+        self.free = min(self.total, self.free + self.cost(n_bytes))
+        self._wake()
+
+    def _wake(self) -> None:
+        while self._waiters:
+            n, fut = self._waiters[0]
+            if fut.done():  # its waiter was cancelled
+                self._waiters.popleft()
+                continue
+            if n > self.free:
+                break
+            self._waiters.popleft()
+            self.free -= n
+            fut.set_result(None)
+
+
 def _read_local_image(path: Path, root: Path, max_bytes: int) -> FetchedImage:
     """Folder scans: read, type-check and hash one file (in a worker thread)."""
     if path.stat().st_size > max_bytes:
@@ -110,6 +156,8 @@ class Run:
         self._subs: set[asyncio.Queue] = set()
         self._dirty = False
         self._seen_hashes: set[str] = set()
+        # image bytes queued for or being judged by the model (see ByteBudget)
+        self._budget = ByteBudget(settings.max_inflight_mb * 1024 * 1024)
         self._gate = HostGate(
             per_host=2,
             on_limited=lambda host, s, held: self._error(
@@ -539,6 +587,9 @@ class Run:
         if img.width and img.height and min(img.width, img.height) < self.s.min_short_edge:
             self._bump("skipped")  # icons and thumbnails; the engine would skip them anyway
             return
+        # Taken here, given back when the image's classification ends (_classify_loop). An image still in
+        # the queue when the run ends keeps its share, which no longer matters.
+        await self._budget.acquire(len(img.data))
         await classify_q.put(img)
 
     def _in_flight(self) -> int:
@@ -561,6 +612,7 @@ class Run:
                 await self._classify_one(img, tag)
             finally:
                 in_flight.release()
+                self._budget.release(len(img.data))
 
         async with asyncio.TaskGroup() as tg:
             while (img := await q.get()) is not None:
