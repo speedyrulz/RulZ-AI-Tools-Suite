@@ -30,6 +30,13 @@ came out and how big it is, and one line from the notes of each release in betwe
 **Full notes** to read the rest on GitHub. Apps installed from git show **New commits** instead, which opens the list
 of changes since your copy. **Update** and **Update all** work as before.
 
+On the page of an app the launcher installed, **Other versions** lists its 10 newest releases with their dates and the first
+line of their notes, and **Install this version** puts one in place of the one you have (older or newer; settings saved by a
+newer version may not load in an older one). Any release but the newest turns **Hold** on: a held app is left out of the
+Updates chip, the tray count and Update all, shows **Held** on its tile, and its page says what is available until you
+press **Release hold**. **Hold at this version** does the same for the version you have now. Apps installed from source
+can go back to a release that has a source tag (`<app>-src-v<version>`, made by the repository's App branches workflow).
+
 | Tiles | List |
 | --- | --- |
 | ![The home page as tiles, with 16 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |

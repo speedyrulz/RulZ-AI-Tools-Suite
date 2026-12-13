@@ -122,6 +122,11 @@ export interface InstalledInfo {
   /** The files are in place but a setup step failed or was cancelled; Repair runs the steps again. */
   needsSetup: boolean
   /**
+   * The user holds the app at this version: updates are not offered for it (the Updates list, the tray count, Update
+   * all). Absent when not held, and in records saved by older launchers. Cleared when the app is uninstalled.
+   */
+  held?: boolean
+  /**
    * While needsSetup: the shortcuts and optional parts the install was started with, which come after the setup.
    * Repair adds them once the setup has run.
    */
@@ -160,7 +165,7 @@ export type JobPhase =
 
 export interface JobState {
   appId: string
-  action: 'install' | 'update' | 'uninstall' | 'repair'
+  action: 'install' | 'update' | 'uninstall' | 'repair' | 'install-version'
   phase: JobPhase
   label: string
   /** 0..1, or null when the step has no measurable progress. */
@@ -185,13 +190,41 @@ export interface AppView {
   missing: boolean
   latest: LatestInfo | null
   latestError: string | null
+  /** A newer version than the installed one is offered. Never true while the app is held (see `held`). */
   updateAvailable: boolean
+  /** Installed by the launcher and held at its version (InstalledInfo.held). Absent reads as false. */
+  held?: boolean
+  /** The latest version is newer than the installed one, held or not: the page shows "<latest> available" for a held app. */
+  newerAvailable?: boolean
   running: boolean
   job: JobState | null
   /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
   isNew: boolean
   /** When the launcher last started the app (Date.now() of a start that got as far as running); null when never. */
   lastUsed: number | null
+}
+
+/** One row of an app's "Other versions" list: a release the user may install. */
+export interface VersionOffer {
+  /** The release tag ("rulz-trainer-v4.110.0"), which Install this version sends back. */
+  tag: string
+  /** "v4.110.0" */
+  version: string
+  date: string | null
+  /** The first line of the release's notes, plain text; '' when it has none. */
+  line: string
+  /** This is the version that is installed now. */
+  installed: boolean
+  /** The newest release of the app. */
+  newest: boolean
+  /** Compared with the installed version. 'unknown' when the installed version isn't one of the releases. */
+  direction: 'older' | 'newer' | 'same' | 'unknown'
+}
+
+/** The "Other versions" list: the rows, and whether older releases may exist that could not be looked up. */
+export interface VersionList {
+  rows: VersionOffer[]
+  truncated: boolean
 }
 
 export interface RequirementStatus {

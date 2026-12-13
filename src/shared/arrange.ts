@@ -2,6 +2,7 @@ import { CATEGORIES } from './catalog'
 import { rankBySearch, searchWords } from './search'
 import type { AppView, InstalledSort } from './types'
 import { recentIds } from './usage'
+import { updateOffered } from './versions'
 
 // How the home page lays the apps out: which ones a filter and a search leave, and the sections they go in.
 
@@ -31,11 +32,12 @@ export function categoryOrder(apps: AppView[]): string[] {
   return [...known, ...[...used].filter((name) => !known.includes(name))]
 }
 
+/** A held app has no update to offer, however far behind it is (see updateOffered). */
 function hasUpdate(view: AppView): boolean {
-  return view.updateAvailable && !!view.installed
+  return updateOffered(view)
 }
 
-/** The installed apps with a newer release: the Updates chip's number, and the tray icon's tooltip. */
+/** The installed apps with a newer release that are not held: the Updates chip's number, and the tray icon's tooltip. */
 export function updateCount(apps: AppView[]): number {
   return apps.filter(hasUpdate).length
 }

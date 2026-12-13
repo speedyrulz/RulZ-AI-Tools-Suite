@@ -1,6 +1,7 @@
 // GitHub REST calls: 60 requests an hour without a token, 5,000 with the optional one from Settings (githubToken.ts).
 
 import { trimNotes, type FoundRelease } from '@shared/releaseNotes'
+import { listedTag } from '@shared/versions'
 
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -359,6 +360,10 @@ const RELEASE_PAGE = 100
 const RELEASE_PAGES = 5
 /** At most this many of an app's tags, newest first, are asked about when looking it up by tag. */
 const TAG_TRIES = 10
+/** The "Other versions" list looks at no more than this many of an app's tags (a request each) when the pages don't hold it. */
+const TAG_BUDGET = 30
+/** ...and stops sooner once it has this many releases the caller can use. */
+const TAG_WANTED = 10
 const PAGE_TTL_MS = 60_000
 const pageCache = new Map<string, { at: number; list: Promise<RawRelease[]> }>()
 
@@ -439,6 +444,93 @@ async function releaseByTags(repo: string, prefix: string, accept: (r: Release) 
     if (raw && !raw.draft && !raw.prerelease && accept(toRelease(raw))) return { ...toRelease(raw), tags: newest }
   }
   return null
+}
+
+/** One full release by its tag; null when the tag has no published (non-draft, non-pre-release) release. */
+export async function releaseByTag(repo: string, tag: string): Promise<Release | null> {
+  const raw = await api(`/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, (r: RawRelease) => slimReleases([r])[0]).catch(
+    (e: unknown) => {
+      if (e instanceof GitHubError && e.status === 404) return null
+      throw e
+    }
+  )
+  return raw && !raw.draft && !raw.prerelease ? toRelease(raw) : null
+}
+
+/**
+ * The app's full releases for the "Other versions" list, from the release pages the version checks already read (they
+ * are shared for a minute and come back as short answers while nothing changed). At least `want` of them when the
+ * app has that many, one page more than needed because a day's releases can straddle a page boundary; the caller
+ * orders them. An app whose releases are buried under other apps' (more than RELEASE_PAGES pages) is found through
+ * its tags instead: a request per tag, newest first, until TAG_WANTED releases that pass `usable` (default: `accept`) are
+ * known or TAG_BUDGET tags have been looked at. `truncated` is true when the budget ran out with fewer than that and
+ * more tags left, so older releases may exist that are not in the list.
+ *
+ * One rule decides which releases count, for the early exit of the pages, the count of the tag lookup and the rows the
+ * list shows (chooseVersions): the tag is the prefix and a dotted version (listedTag), the release passes `accept`, and
+ * for the count also `usable`. Releases that fail the rule are not returned, and don't use up the budget.
+ */
+export async function appReleases(
+  repo: string,
+  prefix: string,
+  accept: (r: Release) => boolean = () => true,
+  want = 40,
+  usable: (r: Release) => boolean = accept
+): Promise<{ releases: Release[]; truncated: boolean }> {
+  const found = new Map<string, Release>()
+  let usableCount = 0
+  let extra = false
+  for (let page = 1; page <= RELEASE_PAGES; page++) {
+    const list = await releasePage(repo, page)
+    for (const r of list) {
+      if (r.draft || r.prerelease || !hasPrefix(r.tag_name, prefix) || found.has(r.tag_name) || !listedTag(prefix, r.tag_name)) continue
+      const release = toRelease(r)
+      if (!accept(release)) continue
+      found.set(r.tag_name, release)
+      if (usable(release)) usableCount++
+    }
+    // A short page is the last one: every release has been seen.
+    if (list.length < RELEASE_PAGE || extra) return { releases: [...found.values()], truncated: false }
+    if (usableCount >= want) extra = true
+  }
+  if (usableCount >= want) return { releases: [...found.values()], truncated: false }
+  const tags = await api(`/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}`, (refs: { ref: string }[]) =>
+    refs.map((r) => r.ref.replace(/^refs\/tags\//, ''))
+  )
+  const newest = tags
+    .filter((t) => hasPrefix(t, prefix) && !found.has(t) && listedTag(prefix, t))
+    .sort((a, b) => compareVersions(b.slice(prefix.length), a.slice(prefix.length)))
+  let looked = 0
+  for (const tag of newest) {
+    if (usableCount >= TAG_WANTED) return { releases: [...found.values()], truncated: false }
+    if (looked >= TAG_BUDGET) return { releases: [...found.values()], truncated: true }
+    looked++
+    // A tag without a release, or with a draft one, isn't found; one the caller can't use is passed over.
+    const release = await releaseByTag(repo, tag)
+    if (!release || !accept(release)) continue
+    found.set(tag, release)
+    if (usable(release)) usableCount++
+  }
+  return { releases: [...found.values()], truncated: false }
+}
+
+/**
+ * The tags of a repository that start with `prefix`, with the commit each names: how the source tags of the source
+ * apps are looked up (one or two requests, kept like the other answers). The commit is the tag's own object, which for
+ * the lightweight tags the workflow makes is the commit; an annotated tag would give the tag object's id instead.
+ */
+export async function matchingTags(repo: string, prefix: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const per = 100
+  for (let page = 1; page <= RELEASE_PAGES; page++) {
+    const refs = await api(
+      `/repos/${repo}/git/matching-refs/tags/${encodeURIComponent(prefix)}?per_page=${per}&page=${page}`,
+      (list: { ref: string; object: { sha: string } }[]) => list.map((r): [string, string] => [r.ref.replace(/^refs\/tags\//, ''), r.object.sha])
+    )
+    for (const [name, sha] of refs) out.set(name, sha)
+    if (refs.length < per) break
+  }
+  return out
 }
 
 /** "image-organizer-v1.2.0" → "v1.2.0", the form installed versions are kept in. */
