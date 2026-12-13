@@ -32,3 +32,6 @@ bitsandbytes>=0.45
 matplotlib>=3.8
 # Remove and delete files on the Fleet tab moves a run folder to the Recycle Bin
 Send2Trash>=1.8
+# the system tray icon of rulz_tray.py (run_webui.bat); without them the WebUI keeps its console window
+pystray>=0.19; sys_platform == "win32"
+Pillow>=10; sys_platform == "win32"
