@@ -340,8 +340,9 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
     #   edit or create files." Windows: resolve .cmd shims with shutil.which; no shell=True.
 
 # hostcheck.py
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})   # also decides main.py's "listening on the network" warning
-def is_loopback(bind_host: str) -> bool
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})   # Host names always allowed
+def is_loopback(bind_host: str) -> bool          # localhost, any 127.x.x.x or ::1, also "[::1]" and one trailing dot;
+    # also decides main.py's "listening on the network" warning
 def parse_host(value: str) -> str | None
     # lower-case host of a Host header: "[::1]:8775" -> "::1", "localhost:8775" -> "localhost", one trailing dot
     # dropped; None when malformed (empty, bad brackets, non-numeric port)
@@ -349,7 +350,8 @@ class HostCheck:                                 # pure ASGI middleware, http + 
     def __init__(self, app, allowed=LOOPBACK_HOSTS)
     # exactly one Host header whose parsed name is in `allowed`, else http 400 text/plain "Invalid Host header"
     # (the received value is never echoed) or websocket close 1008 without accepting; *.localhost is refused
-def install(app, bind_host: str) -> bool         # adds HostCheck when bind_host is loopback (main.py, before ui.run)
+def install(app, bind_host: str) -> bool         # adds HostCheck when bind_host is loopback (main.py, before ui.run);
+    # the bind address itself (e.g. 127.0.0.2) is allowed besides LOOPBACK_HOSTS
     # not Starlette's TrustedHostMiddleware: it lets duplicate Host headers through and does not close websockets cleanly
 
 # ui/common.py (run files)
