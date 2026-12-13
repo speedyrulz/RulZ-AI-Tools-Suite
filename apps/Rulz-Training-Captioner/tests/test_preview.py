@@ -1,5 +1,6 @@
 """The large preview window: stepping, saving typed text only, model changes, and how the grid opens it."""
 import os
+import sys
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -350,3 +351,22 @@ def test_successful_save_returns_true(tmp_path):
     assert w.save_typed() is True  # nothing typed
     _type(w, "x")
     assert w.save_typed() is True
+
+
+def test_closed_window_stops_listening_to_the_grid(tmp_path, monkeypatch):
+    """A closed preview is deleted; later list changes must not reach it (they raised errors in the live test)."""
+    from PySide6.QtCore import QEvent
+    m, proxy = _setup(tmp_path)
+    w = _open(m, proxy, 0)
+    w.setAttribute(Qt.WA_DeleteOnClose)
+    w.close()
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    QApplication.processEvents()
+    errors = []
+    monkeypatch.setattr(sys, "excepthook", lambda *a: errors.append(a))
+    m.set_caption(1, "changed after close")
+    m.remove_rows([2])
+    proxy.set_filter("all", "two")
+    m.clear()
+    QApplication.processEvents()
+    assert errors == []
