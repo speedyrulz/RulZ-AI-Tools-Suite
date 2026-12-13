@@ -66,8 +66,22 @@ public class ConnectionService extends Service {
         return PendingIntent.getActivity(context, requestCode, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
+    /**
+     * What the lock screen shows when the phone is set to hide sensitive notification content: no story,
+     * project or computer names, no text from the story. With "show all content" Android shows the full one.
+     */
+    static Notification lockScreenVersion(Context context, String channel, String title) {
+        return new NotificationCompat.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_stat_rulz)
+            .setColor(0xFFED000D)
+            .setContentTitle(title)
+            .build();
+    }
+
     private static Notification build(Context context) {
         return new NotificationCompat.Builder(context, CHANNEL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(lockScreenVersion(context, CHANNEL, "RulZ Writer is connected"))
             .setSmallIcon(R.drawable.ic_stat_rulz)
             .setColor(0xFFED000D)
             .setContentTitle(title)
