@@ -170,6 +170,40 @@ describe('review: nothing is filed while finishedAt cannot be saved', () => {
   })
 })
 
+describe('review: a quit during the collect files nothing under an unsaved time', () => {
+  it('stop() while the outputs are looked up by name: no finishedAt is set and nothing is filed', async () => {
+    const h = harness({ servers: [{ name: 'only', outputs: 0 }] })
+    await h.scheduler.start()
+    const id = h.submit({ count: 1 }).jobIds[0]
+    await waitState(h, id, 'queued')
+    let adds = 0
+    const add = h.library.add.bind(h.library)
+    h.library.add = (r) => {
+      adds++
+      return add(r)
+    }
+    // no outputs in the history: the scheduler looks the files up by name, and the quit lands during that fetch
+    let calls = 0
+    let stopping: Promise<void> | undefined
+    h.fakes[0].fetchFile = async () => {
+      calls++
+      if (calls === 1) {
+        stopping = h.scheduler.stop()
+        return makePng(8, 8, 1)
+      }
+      return null
+    }
+    h.fakes[0].startNext()
+    h.fakes[0].finishRunning()
+    await waitFor(() => stopping !== undefined, 4000, 'the quit to start')
+    await stopping
+    expect(adds).toBe(0)
+    expect(h.job(id).finishedAt).toBeUndefined()
+    const saved = JSON.parse(readFileSync(join(h.appData, 'jobs.json'), 'utf8')) as { jobs: { id: string; finishedAt?: number }[] }
+    expect(saved.jobs.find((j) => j.id === id)?.finishedAt).toBeUndefined()
+  })
+})
+
 describe('B2: a settings file that cannot be read keeps its picture in a rebuild', () => {
   function job(id: string, finishedAt: number): Job {
     return { id, batchId: 'b1', index: 0, settings: makeSettings(), sentPrompt: 'a cat', state: 'collecting', promptId: `p-${id}`, createdAt: 1, finishedAt, resultIds: [] }

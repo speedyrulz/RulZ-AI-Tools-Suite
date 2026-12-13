@@ -766,6 +766,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
       const execS = entry?.execStartMs !== undefined && entry.execEndMs !== undefined ? (entry.execEndMs - entry.execStartMs) / 1000 : undefined
       // set once: the library names files from this time, and a retried collect must find the files it wrote before
       if (job.finishedAt === undefined) {
+        // stop() may have run during the awaits above: its final write is done, so this time could not be saved
+        if (stopped || TERMINAL.has(job.state)) return
         job.finishedAt = now()
         // the files are named from it: a restart after the first one is filed must pick the same time, so nothing is
         // filed until jobs.json holds it
