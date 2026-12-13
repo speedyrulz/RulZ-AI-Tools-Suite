@@ -120,9 +120,10 @@ class LibraryPanel(QFrame):
         self._engine_id, self._engine_name = engine_id, engine_name
         self._show_info()
 
-    def refresh(self, select: str | None = None) -> None:
+    def refresh(self, select: str | None = None, *, notify: bool = True) -> bool:
         """Read the saved libraries again and show them; ``select`` (or the remembered library)
-        is chosen. Emits library_selected when the chosen library changes."""
+        is chosen. Emits library_selected when the chosen library changes (not when ``notify`` is
+        False). Returns whether the chosen library changed."""
         before = self.current_library()
         try:
             self._libraries = list_libraries(self._data_dir) if (self._data_dir / DB_NAME).exists() else []
@@ -144,8 +145,9 @@ class LibraryPanel(QFrame):
         self._show_info()
         self._sync_buttons()
         after = self.current_library()
-        if after != before:
+        if after != before and notify:
             self.library_selected.emit(after or "")
+        return after != before
 
     def _info(self) -> LibraryInfo | None:
         name = self.current_library()
@@ -194,7 +196,14 @@ class LibraryPanel(QFrame):
     # -- editing ----------------------------------------------------------------------------
     def _open(self, dialog: QWidget) -> None:
         self.dialog = dialog
+        dialog.finished.connect(lambda _result, d=dialog: self._dialog_finished(d))
         dialog.open()
+
+    def _dialog_finished(self, dialog: QWidget) -> None:
+        """A dialog ended: free it (a hidden dialog with a parent would live as long as the panel)."""
+        if self.dialog is dialog:
+            self.dialog = None
+        dialog.deleteLater()
 
     def open_new_dialog(self) -> None:
         dialog = LibraryDialog(self._data_dir, parent=self)
@@ -211,10 +220,13 @@ class LibraryPanel(QFrame):
     def _saved(self, name: str) -> None:
         self.summary.setVisible(False)
         self._show_error("")
-        self.refresh(select=name)
-        self.library_edited.emit()
-        if self.current_library() == name:
-            self.library_selected.emit(name)
+        changed = self.refresh(select=name, notify=False)
+        # One signal, so the window reads the references once and writes its settings once:
+        # library_selected reloads and remembers the library; library_edited only reloads.
+        if changed or self.current_library() == name:
+            self.library_selected.emit(self.current_library() or "")
+        else:
+            self.library_edited.emit()
 
     def remove_selected_source(self) -> None:
         info, items = self._info(), self.sources.selectedItems()
