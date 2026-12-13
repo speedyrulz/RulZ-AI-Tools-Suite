@@ -536,6 +536,7 @@ def test_settings_dialog_applies_and_saves(qapp, tmp_path, build, monkeypatch):
     monkeypatch.setattr(window.host, "set_engine", lambda *a: (calls.append(a), real(*a))[1])
     window.open_settings()
     dialog = window.settings_dialog
+    pump(qapp, lambda: not dialog.cards_pending(), what="the cards")  # listed in a thread
     assert [c.name for c in dialog.cards] == [c.name for c in CARDS]
     assert "4060" in dialog.card_combo.currentData()  # the default card
     assert "15,000 MiB free" in dialog.card_combo.itemText(0)
@@ -557,16 +558,21 @@ def test_failing_card_lister_is_shown_and_the_saved_name_kept(qapp, tmp_path, bu
     window = build(card_lister=broken)
     window.open_settings()
     dialog = window.settings_dialog
+    pump(qapp, lambda: not dialog.cards_pending(), what="the cards")  # listed in a thread
     assert "nvidia-smi was not found" in dialog.card_note.text() and not dialog.card_note.isHidden()
     # the saved card name is kept when the engine needs a card
     window.settings.device = "RTX 4060 Ti"
     window.open_settings()
-    assert window.settings_dialog.values()["device"] == "RTX 4060 Ti"
+    dialog = window.settings_dialog
+    pump(qapp, lambda: not dialog.cards_pending(), what="the cards")
+    assert dialog.values()["device"] == "RTX 4060 Ti"
     # even an unexpected error type is shown, not raised
     window.card_lister = None
     window._card_lister = lambda: (_ for _ in ()).throw(RuntimeError("boom"))
     window.open_settings()
-    assert "boom" in window.settings_dialog.card_note.text()
+    dialog = window.settings_dialog
+    pump(qapp, lambda: not dialog.cards_pending(), what="the cards")
+    assert "boom" in dialog.card_note.text()
 
 
 # -- the top bar and closing ------------------------------------------------------------------------

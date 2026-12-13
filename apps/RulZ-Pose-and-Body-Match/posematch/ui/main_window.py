@@ -19,9 +19,10 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import sqlite3
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, Qt, QTimer
+from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QMenu, QVBoxLayout, QWidget
 
@@ -50,6 +51,8 @@ LEFT_COLUMN_WIDTH = 400
 NOTE_WIDTH = 420  # the top bar's note for hand-over results
 NOTE_SECONDS = 10  # how long a note stays
 CLEAR_BUSY_NOTE = "An analysis is running, so nothing was cleared. Try again when it ends."
+CLEARING_NOTE = "Clearing saved results ..."
+CLEARING_BUSY_NOTE = "Saved results are being cleared. Try again when that ends."
 COMPARE_CLEARED = "The input, the library or the engine changed. Open a result again to compare it."
 FLIP_NOT_READY = "The flipped copy is still being made. Drag again in a moment."
 
@@ -57,6 +60,8 @@ _BUSY = ("starting", "loading", "analysing")
 
 
 class MainWindow(QMainWindow):
+    _clear_finished = Signal(object, object)  # the ClearResult or the error, from the clearing thread
+
     def __init__(
         self,
         data_dir: Path,
@@ -118,6 +123,9 @@ class MainWindow(QMainWindow):
         self.vram_dialog: VramDialog | None = None
         self.message_dialog: MessageDialog | None = None
         self.clear_dialog: ConfirmDialog | None = None
+        self._clear_thread: threading.Thread | None = None  # clear_analyses runs here (it holds the data lock)
+        self._clear_done_at_close = False
+        self._clear_finished.connect(self._on_clear_finished, Qt.ConnectionType.QueuedConnection)
 
         self.setWindowTitle(WINDOW_TITLE)
         self.setWindowIcon(theme.app_icon())
@@ -240,13 +248,25 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.controls.flush_pending()
-        if self.compare is not None:
-            self.compare.close()
-        self.host.shutdown()  # stops the threads and leaves no worker process
-        self.flipped_copies.shutdown()
-        handover.wait_for_jobs(60.0)  # a save in progress is finished, not cut off
-        inputs.clean_inputs(self.data_dir, own_only=True)  # this app's pasted images go with it
-        handover.clean_handover(self.data_dir, own_only=True)  # and its flipped copies
+        # Every wait below stays (nothing is cut off), but the window is hidden first with a wait
+        # cursor, so it does not sit there looking hung.
+        self.hide()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            if self.compare is not None:
+                self.compare.close()
+            self.host.shutdown()  # stops the threads and leaves no worker process
+            self.flipped_copies.shutdown()
+            clearing = self._clear_thread
+            if clearing is not None:
+                clearing.join()  # it holds the data lock: let it finish, never cut it off
+                self._clear_thread = None
+                self._clear_done_at_close = True  # its queued answer finds the engine gone: ignore it
+            handover.wait_for_jobs(60.0)  # a save in progress is finished, not cut off
+            inputs.clean_inputs(self.data_dir, own_only=True)  # this app's pasted images go with it
+            handover.clean_handover(self.data_dir, own_only=True)  # and its flipped copies
+        finally:
+            QApplication.restoreOverrideCursor()
         super().closeEvent(event)
 
     def show_note(self, tone: str, text: str) -> None:
@@ -289,6 +309,7 @@ class MainWindow(QMainWindow):
             input_people=list(self._analysis.people),
             query_index=self._person,
             input_size=(self._analysis.width, self._analysis.height),
+            input_image=self._input_preview(),
             data_dir=self.data_dir,
             engine_id=self.host.engine_id,
             has_joint_conf=self.host.has_joint_conf,
@@ -303,6 +324,12 @@ class MainWindow(QMainWindow):
         compare.show()
         compare.raise_()
         compare.activateWindow()
+
+    def _input_preview(self):
+        """The input panel's decoded preview of the input shown now (None until it has arrived),
+        so the compare view need not decode the file again."""
+        view = self.input_panel.image_view
+        return getattr(view, "_image", None) if view.hasImage() else None
 
     def _update_compare(self) -> None:
         """A slider, the mirror switch or the matched input person changed: the compare view
@@ -526,6 +553,9 @@ class MainWindow(QMainWindow):
 
     # -- indexing -------------------------------------------------------------------------
     def _start_index(self, library: str) -> None:
+        if self.clearing:
+            self.show_note("error", CLEARING_BUSY_NOTE)
+            return
         self._invalidate()  # the saved results are about to change
         self.library_panel.set_running(True)
         self.host.start_index(self._next("index"), library)
@@ -569,6 +599,18 @@ class MainWindow(QMainWindow):
         if self._input_path:
             self._start_search(self._input_path)
 
+    def _adopt_dialog(self, attr: str, dialog) -> None:
+        """Keep ``dialog`` in ``self.<attr>`` while it is open; when it finishes the attribute goes
+        back to None and the dialog is deleted, so a closed dialog does not stay as a hidden child."""
+        setattr(self, attr, dialog)
+
+        def release(_result: int = 0) -> None:
+            if getattr(self, attr, None) is dialog:
+                setattr(self, attr, None)
+            dialog.deleteLater()
+
+        dialog.finished.connect(release)
+
     def open_settings(self) -> None:
         running = {"engine": self.engine, "device": self.device,
                    "idle_minutes": self.idle_minutes, "theme": self.mode}
@@ -576,12 +618,15 @@ class MainWindow(QMainWindow):
                                 clear_enabled=not self.library_panel.is_running())
         dialog.applied.connect(self._on_settings_applied)
         dialog.clear_results_requested.connect(self._confirm_clear_results)
-        self.settings_dialog = dialog
+        self._adopt_dialog("settings_dialog", dialog)
         dialog.open()
 
     def _confirm_clear_results(self) -> None:
         if self.library_panel.is_running():
             self.show_note("error", CLEAR_BUSY_NOTE)
+            return
+        if self.clearing:
+            self.show_note("error", CLEARING_BUSY_NOTE)
             return
         dialog = ConfirmDialog(
             "Clear saved results?",
@@ -593,22 +638,52 @@ class MainWindow(QMainWindow):
                 else self),
         )
         dialog.confirmed.connect(self._clear_results)
-        self.clear_dialog = dialog
+        self._adopt_dialog("clear_dialog", dialog)
         dialog.open()
 
+    @property
+    def clearing(self) -> bool:
+        """True while the saved results are being cleared in the background."""
+        return self._clear_thread is not None
+
     def _clear_results(self) -> None:
-        # Runs on the UI thread, so no loaded results can arrive during it; a refusal changes nothing,
+        """Delete every saved analysis and thumbnail. It runs in a thread (it can take many seconds
+        for a large library); the rest happens in ``_on_clear_finished`` on the UI thread."""
+        if self.clearing:
+            self.show_note("error", CLEARING_BUSY_NOTE)
+            return
+        data_dir = self.data_dir
+
+        def work() -> None:
+            try:
+                result, error = clear_analyses(data_dir), None
+            except Exception as exc:  # noqa: BLE001 - every kind is reported by _on_clear_finished
+                result, error = None, exc
+            try:
+                self._clear_finished.emit(result, error)
+            except (RuntimeError, TypeError):
+                pass  # the window was deleted while this ran
+
+        self.show_note("muted", CLEARING_NOTE)
+        self._note_timer.stop()  # the note stays until the clearing ends
+        self._clear_thread = threading.Thread(target=work, name="posematch-clear", daemon=False)
+        self._clear_thread.start()
+
+    def _on_clear_finished(self, result, error) -> None:
+        if self._clear_done_at_close:
+            return  # the window closed and waited for the clearing; nothing to show or reload now
+        # Nothing was loaded or changed meanwhile that this would miss: a refusal changes nothing,
         # so the window keeps what it shows. After a clear, _reload_and_rescore drops the old results.
-        try:
-            result = clear_analyses(self.data_dir)
-        except LockHeldError:
-            self.show_note("error", CLEAR_BUSY_NOTE)
-            return
-        except sqlite3.Error as exc:  # raised before or at the commit: nothing changed
-            self.show_note("error", f"The saved results could not be cleared: {exc}")
-            return
-        except (LibraryError, OSError) as exc:
-            self.show_note("error", str(exc))
+        self._clear_thread = None
+        if error is not None:
+            if isinstance(error, LockHeldError):
+                self.show_note("error", CLEAR_BUSY_NOTE)
+            elif isinstance(error, sqlite3.Error):  # raised before or at the commit: nothing changed
+                self.show_note("error", f"The saved results could not be cleared: {error}")
+            elif isinstance(error, (LibraryError, OSError)):
+                self.show_note("error", str(error))
+            else:
+                self.show_note("error", f"The saved results could not be cleared: {error}")
             return
         self.library_panel.summary.setVisible(False)  # "Analysed now ..." is about results that are gone
         self.library_panel.refresh()
@@ -646,7 +721,7 @@ class MainWindow(QMainWindow):
     def _show_vram(self, error: HostError, retry_library: str | None = None) -> None:
         dialog = VramDialog(error, self)
         dialog.use_card.connect(lambda name: self._use_card(name, retry_library))
-        self.vram_dialog = dialog
+        self._adopt_dialog("vram_dialog", dialog)
         dialog.open()
 
     def _use_card(self, name: str, retry_library: str | None) -> None:
@@ -659,7 +734,7 @@ class MainWindow(QMainWindow):
 
     def _show_message(self, error: HostError) -> None:
         dialog = MessageDialog(error.title, error.message, self)
-        self.message_dialog = dialog
+        self._adopt_dialog("message_dialog", dialog)
         dialog.open()
 
     # -- theme and settings ---------------------------------------------------------------

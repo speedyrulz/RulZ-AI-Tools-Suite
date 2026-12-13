@@ -1,4 +1,4 @@
-"""Pasted input images: saved under <data dir>/inputs/, deleted when the app closes.
+"""Pasted input images: saved under <data dir>/inputs/, deleted when the input changes or the app closes.
 
 Nothing is ever written next to the user's own images. Only files this app made are ever deleted:
 the name is exactly ``pasted-<pid>-<time_ns>.png``. At close the app deletes its own files (its
@@ -100,6 +100,34 @@ def clean_inputs(data_dir: str | Path, *, own_only: bool = False) -> int:
     except OSError:
         pass
     return removed
+
+
+def is_own_pasted(path: str | Path, data_dir: str | Path) -> bool:
+    """Is ``path`` a regular file ``pasted-<this pid>-<n>.png`` straight in this data folder's
+    ``inputs`` folder? Only such a file may be deleted while the app runs."""
+    try:
+        file = Path(path)
+        match = _PATTERN.fullmatch(file.name)
+        if not match or int(match.group(1)) != os.getpid():
+            return False
+        folder = inputs_dir(data_dir)
+        if _is_link(folder) or os.path.normcase(os.path.abspath(file.parent)) != os.path.normcase(os.path.abspath(folder)):
+            return False
+        return file.is_file() and not file.is_symlink()
+    except (OSError, ValueError):
+        return False
+
+
+def delete_own_pasted(path: str | Path, data_dir: str | Path) -> bool:
+    """Delete a pasted image of this process that is no longer the input. Anything else is left
+    alone; a file that cannot be deleted is ignored (it goes at close). Never raises."""
+    if not is_own_pasted(path, data_dir):
+        return False
+    try:
+        Path(path).unlink()
+        return True
+    except OSError:
+        return False
 
 
 def save_pasted_image(image, data_dir: str | Path) -> Path:

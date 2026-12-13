@@ -77,6 +77,9 @@ class CompareContext:
     has_joint_conf: bool
     weights: ScoreWeights
     allow_mirror: bool
+    # The input panel's decoded preview of the input, when it has one: used as it is instead of
+    # decoding the file again. None: the compare view decodes the file itself.
+    input_image: QImage | None = None
 
 
 # -- words ----------------------------------------------------------------------------------
@@ -125,11 +128,13 @@ class _ReferenceView(ImageView):
         self._raw_people: list[Person] = []
         self._raw_selected: int | None = None
         self._flipped = False
+        self._flipped_image: QImage | None = None  # the mirrored copy of _raw_image, made once
         self._press: QPoint | None = None
 
     # -- content ----------------------------------------------------------------------------
     def show_reference(self, image: QImage | None, size: tuple[int, int] | None) -> None:
         self._raw_image, self._raw_size = image, size
+        self._flipped_image = None
         self._sync()
 
     def show_people(self, people: list[Person], selected: int | None) -> None:
@@ -146,6 +151,7 @@ class _ReferenceView(ImageView):
 
     def clear_all(self) -> None:
         self._raw_image, self._raw_size, self._raw_people, self._raw_selected = None, None, [], None
+        self._flipped_image = None
         self._flipped = False
         self._sync()
 
@@ -166,7 +172,9 @@ class _ReferenceView(ImageView):
         image = self._raw_image
         flip = self._flipped and image is not None and width is not None
         if flip:
-            image = image.flipped(Qt.Orientation.Horizontal)
+            if self._flipped_image is None:
+                self._flipped_image = image.flipped(Qt.Orientation.Horizontal)
+            image = self._flipped_image
         ImageView.setImage(self, image, self._raw_size)  # this resets the people
         people = [mirror_person(p, width) for p in self._raw_people] if flip else self._raw_people
         ImageView.setPeople(self, people, self._raw_selected)
@@ -224,6 +232,8 @@ class CompareWindow(QDialog):
         self._token = 0  # the entry whose images may still arrive
         self._input_key: tuple | None = None  # (path, size, mtime) of the input image shown
         self._pending_input_key: tuple | None = None
+        self._ref_cache: tuple | None = None  # (key, image, width, height) of the last reference decoded
+        self._pending_ref_key: tuple | None = None
         self._placed = False
         self._input_jobs = _PreviewJobs(self._input_decoded.emit)
         self._reference_jobs = _PreviewJobs(self._reference_decoded.emit)
@@ -414,7 +424,7 @@ class CompareWindow(QDialog):
         self.status_note.setText("")  # an older result's note must not show on this one
         self._fill_input(ctx)
         self.reference_view.clear_all()
-        self._reference_jobs.submit(self._token, entry.path)
+        self._show_reference_image(entry.path)
         self._ref_people, problem = self._read_reference_people(ctx)
         if problem is not None:
             self._show_empty(problem)
@@ -473,16 +483,37 @@ class CompareWindow(QDialog):
             return [], "No saved person was found for this reference. Analyse the library again."
         return people, None
 
+    @staticmethod
+    def _file_key(path: str) -> tuple | None:
+        """(path, size, mtime) of a file, or None when it cannot be read."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (path, st.st_size, st.st_mtime_ns)
+
+    def _show_reference_image(self, path: str) -> None:
+        """The reference image: the one decoded last when it is the same file (path, size and
+        mtime), else decoded in the background."""
+        key = self._file_key(path)
+        cached = self._ref_cache
+        if key is not None and cached is not None and cached[0] == key:
+            self._pending_ref_key = None
+            self.reference_view.show_reference(cached[1], (cached[2], cached[3]))
+            return
+        self._pending_ref_key = key
+        self._reference_jobs.submit(self._token, path)
+
     def _fill_input(self, ctx: CompareContext) -> None:
         self.input_view.setSourceSize(ctx.input_size)
         self.input_view.setPeople(ctx.input_people, ctx.query_index)
         self.input_view.setCursor(Qt.CursorShape.ArrowCursor)
-        key = None
-        try:
-            st = os.stat(ctx.input_path)
-            key = (ctx.input_path, st.st_size, st.st_mtime_ns)
-        except OSError:
-            pass
+        key = self._file_key(ctx.input_path)
+        if ctx.input_image is not None:
+            # the input panel already holds the decoded preview: no second decode of the file
+            self._input_key = key
+            self.input_view.setPreview(ctx.input_image, ctx.input_size)
+            return
         if key is not None and key == self._input_key and self.input_view.hasImage():
             return  # the same file is already shown
         self._input_key = None
@@ -507,6 +538,8 @@ class CompareWindow(QDialog):
         if image is None:
             self.reference_note.setText("The reference image could not be read.")
             return
+        if self._pending_ref_key is not None:
+            self._ref_cache = (self._pending_ref_key, image, width, height)  # (at most one is kept)
         self.reference_view.show_reference(image, (width, height))
 
     # -- scoring ----------------------------------------------------------------------------
