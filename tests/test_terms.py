@@ -272,3 +272,39 @@ def test_buttons_need_a_selection():
     assert not panel.rename_btn.isEnabled()
     _click(panel, "a")
     assert panel.rename_btn.isEnabled() and panel.delete_btn.isEnabled()
+
+
+# ------------------------------------------------------------------ review fixes
+def test_word_matching_uses_the_counting_boundaries():
+    assert not terms.has_term("I can't go", "can", W)
+    assert terms.has_term("I can go", "can", W)
+    assert terms.rename_term("can't, can", "can", "could", W) == "can't, could"
+    assert terms.delete_term("it can't, can", "can", W) == "it can't"
+    assert terms.has_term("o'clock", "o'clock", W) and not terms.has_term("o'clock", "clock", W)
+
+
+def test_sentence_end_punctuation_is_not_part_of_a_tag():
+    got, _ = _counts(["head and shoulders.", "head and shoulders, x!", "indoor lighting ."])
+    assert got == {"head and shoulders": 2, "x": 1, "indoor lighting": 1}
+    assert terms.has_term("a, head and shoulders.", "head and shoulders", T)
+    assert terms.rename_term("a, blond.", "blond", "blonde") == "a, blonde."
+    assert terms.rename_term("a, blond.", "blond", "blonde.") == "a, blonde."
+    assert terms.delete_term("a, blond.", "blond") == "a"
+    assert terms.delete_term("blond., a", "blond") == "a"
+
+
+def test_stale_plan_is_not_written_over_a_new_caption(monkeypatch):
+    fake, panel = _panel(["red, cat", "red"])
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("blue", True)))
+
+    def confirm(title, summary, preview):
+        fake.caps[0] = "red, dog"  # a job saved a caption while the dialog was open
+        return True
+    monkeypatch.setattr(panel, "_confirm", confirm)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda p, t, m, *a: warned.append(m)))
+    _click(panel, "red")
+    panel.rename_btn.click()
+    assert fake.calls == [([(1, "blue")], "rename tag")]
+    assert fake.caps == ["red, dog", "blue"]
+    assert warned and "changed while" in warned[0]

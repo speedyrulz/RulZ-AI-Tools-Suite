@@ -22,8 +22,9 @@ _BREAKS = re.compile(r"[,;\r\n]+")
 
 
 def norm_tag(text):
-    """A tag as it is counted: trimmed, lower case, one space between words."""
-    return " ".join(text.lower().split())
+    """A tag as it is counted: trimmed, lower case, one space between words, no sentence-end punctuation
+    ("head and shoulders." is "head and shoulders")."""
+    return " ".join(text.lower().split()).rstrip(".!? ")
 
 
 def tags_of(caption, memo=None):
@@ -40,7 +41,7 @@ def tags_of(caption, memo=None):
     for r in raw:
         t = memo.get(r)
         if t is None:
-            t = memo[r] = " ".join(r.split())
+            t = memo[r] = " ".join(r.split()).rstrip(".!? ")
         found.add(t)
     found.discard("")
     return found
@@ -68,7 +69,9 @@ def _phrase_regex(term):
     parts = term.split()
     if not parts:
         return None
-    return re.compile(r"(?<!\w)" + r"\s+".join(re.escape(p) for p in parts) + r"(?!\w)", re.I)
+    # the same word boundaries as counting: "can" is not found in "can't", nor "clock" in "o'clock"
+    return re.compile(r"(?<!\w)(?<!\w['\u2019])" + r"\s+".join(re.escape(p) for p in parts)
+                      + r"(?!\w)(?!['\u2019]\w)", re.I)
 
 
 def make_matcher(term, mode=TAGS):
@@ -127,7 +130,8 @@ def rename_term(caption, old, new, mode=TAGS):
         if key == want:
             raw = items[i]
             lead = raw[:len(raw) - len(raw.lstrip())]
-            trail = raw[len(raw.rstrip()):]
+            # the item's own sentence-end mark stays ("blond." -> "blonde."), unless the new text has one
+            trail = raw[len(raw.rstrip()):] if new[-1] in ".!?" else raw[len(raw.rstrip(" \t\r\n.!?")):]
             items[i] = lead + new + trail
             key = new_key
         if key and key == new_key:
@@ -143,7 +147,14 @@ def delete_term(caption, term, mode=TAGS):
     """`caption` without the tag or word `term`. "" when nothing is left; the same caption when nothing
     matches."""
     if mode == WORDS:
-        return edits.remove_words(caption, [term])[0] if _phrase_regex(term) else caption
+        rx = _phrase_regex(term)
+        if rx is None:
+            return caption
+        new, n = rx.subn("", caption)
+        if not n:
+            return caption
+        new = edits.tidy_after_removal(new)
+        return new if new.strip(" \t\r\n,;.:!?-") else ""
     want = norm_tag(term)
     items, seps = _split_items(caption)
     if not want or not any(norm_tag(i) == want for i in items):
