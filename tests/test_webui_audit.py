@@ -1,3 +1,5 @@
+# Named test_webui_*: NiceGUI's user_simulation drops the rulzllm package from sys.modules on exit, so this file must run
+# after the trainer tests (alphabetically), like the other user_simulation test files.
 """Regression tests for the WebUI audit findings B4-B12 and P3 (each test names its finding).
 
 Pages run in NiceGUI's user simulation (no browser, no GPU); everything else is plain function tests."""
