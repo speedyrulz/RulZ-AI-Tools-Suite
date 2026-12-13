@@ -144,6 +144,13 @@ def test_prune_survives_a_locked_thumbnail_and_listing_error(tmp_path, monkeypat
     monkeypatch.setattr(os, "scandir", boom)
     res = prune(data)  # a folder that cannot be listed does not raise
     assert res.thumbnails == 0 and res.thumbnails_failed == 1
+    monkeypatch.undo()
+
+    for p in thumbs_dir(data).iterdir():
+        p.unlink()
+    thumbs_dir(data).rmdir()
+    res = prune(data)  # no thumbnails folder at all is not a failure
+    assert res.thumbnails == 0 and res.thumbnails_failed == 0
 
 
 # ---------------------------------------------------------------- P2: one read per file per run
