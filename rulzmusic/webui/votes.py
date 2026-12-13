@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -19,17 +20,35 @@ def votes_path(output_root: str | Path) -> Path:
     return Path(output_root) / VOTES_FILE
 
 
-def load(output_root: str | Path) -> list[dict]:
-    """All saved votes; a missing or unreadable file gives an empty list."""
+def _read(output_root: str | Path) -> tuple[list[dict], str]:
+    """`(votes, status)`; status is "ok", "missing" (no file: an empty list is right), "corrupt" (not a JSON list) or
+    "unreadable" (the file exists but cannot be read, e.g. permissions or a lock)."""
     try:
         data = json.loads(votes_path(output_root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [v for v in data if isinstance(v, dict)] if isinstance(data, list) else []
+    except FileNotFoundError:
+        return [], "missing"
+    except OSError:
+        return [], "unreadable"
+    except ValueError:
+        return [], "corrupt"
+    if not isinstance(data, list):
+        return [], "corrupt"
+    return [v for v in data if isinstance(v, dict)], "ok"
 
 
-def record(output_root: str | Path, a: dict, b: dict, probe: str, seed: int, winner: str, blind: bool) -> dict:
-    """Append one vote. `a` and `b` are `{"run", "step"}`; `winner` is "a", "b" or "tie"."""
+def load(output_root: str | Path) -> list[dict]:
+    """All saved votes; a missing, damaged or unreadable file gives an empty list (reading never changes the file;
+    `record` is the only writer and it protects a damaged file)."""
+    return _read(output_root)[0]
+
+
+def record(output_root: str | Path, a: dict, b: dict, probe: str, seed: int, winner: str, blind: bool,
+           notes: list[str] | None = None) -> dict:
+    """Append one vote. `a` and `b` are `{"run", "step"}`; `winner` is "a", "b" or "tie".
+
+    A damaged votes file is moved aside to `.rulz_votes.json.corrupt-<time>` before the new vote starts a fresh one,
+    and a sentence saying so is appended to `notes` (when given) for the caller to show. A file that exists but
+    cannot be read raises OSError: the vote is not written, so no earlier vote is lost."""
     if winner not in WINNERS:
         raise ValueError(f"winner must be one of {WINNERS}")
     vote = {"a": {"run": str(a["run"]), "step": int(a["step"])}, "b": {"run": str(b["run"]), "step": int(b["step"])},
@@ -37,7 +56,19 @@ def record(output_root: str | Path, a: dict, b: dict, probe: str, seed: int, win
     root = Path(output_root)
     root.mkdir(parents=True, exist_ok=True)
     with store.dataset_lock(root):
-        votes = load(root)
+        votes, status = _read(root)
+        if status == "unreadable":
+            raise OSError(f"The votes file {votes_path(root)} cannot be read, so this vote was not saved "
+                          "(earlier votes are untouched).")
+        if status == "corrupt":
+            aside = votes_path(root).with_name(f"{VOTES_FILE}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+            try:
+                os.replace(votes_path(root), aside)
+            except OSError as e:
+                raise OSError(f"The votes file {votes_path(root)} is damaged and could not be moved aside "
+                              f"({e.strerror or type(e).__name__}), so this vote was not saved.") from e
+            if notes is not None:
+                notes.append(f"The votes file was damaged. It was kept as {aside.name} and this vote started a new one.")
         votes.append(vote)
         store.atomic_write(votes_path(root), json.dumps(votes, indent=1).encode("utf-8"))
     return vote

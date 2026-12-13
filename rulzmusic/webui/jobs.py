@@ -343,6 +343,27 @@ def _popen(cmd: Sequence[str], cwd: Path, log, extra_env: dict | None = None) ->
                             env=env, **kwargs)
 
 
+def _kill_started(proc: subprocess.Popen) -> None:
+    """MT: end a process this manager just started, with its children (psutil), and reap it."""
+    try:
+        if psutil is not None:
+            try:
+                for child in psutil.Process(proc.pid).children(recursive=True):
+                    try:
+                        child.kill()
+                    except psutil.Error:
+                        pass
+            except psutil.Error:
+                pass
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+
+
 class JobManager:
     """One training job at a time per install. `command` builds the trainer's command line (the tests give it a
     fake trainer); `cwd` is the folder that holds the `rulzmusic` package."""
@@ -457,10 +478,17 @@ class JobManager:
                    "create_time": _create_time(proc.pid)}
             with self._lock:
                 self._proc = proc
-            self.record_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.record_path.with_name(self.record_name + ".tmp")
-            tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
-            os.replace(tmp, self.record_path)
+            try:
+                self.record_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.record_path.with_name(self.record_name + ".tmp")
+                tmp.write_bytes(json.dumps(rec, indent=2).encode("utf-8"))
+                os.replace(tmp, self.record_path)
+            except Exception as e:  # MT: a trainer running without its record would be untracked: end it, then refuse
+                with self._lock:
+                    self._proc = None
+                _kill_started(proc)
+                raise JobError(f"The {self.kind} job could not be recorded ({e}), so it was stopped. "
+                               "Check that the folder can be written and try again.") from e
             return rec
 
     def request_stop(self) -> bool:

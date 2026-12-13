@@ -30,18 +30,47 @@ log = logging.getLogger(__name__)
 
 OptimizerFactory = Callable[[list[torch.nn.Parameter], float], torch.optim.Optimizer]
 StepCallback = Callable[[int, float, float], None]
+SkipCallback = Callable[[int, int], None]
 
 CHECKPOINT_FORMAT = 1
 DELTA_FILE = "finetune-delta.safetensors"  # fine-tune mode: the deltas, replaced at each save (as RulZ AI Trainer's)
+BAD_STEP_LIMIT = 25  # non-finite steps in a row that end a run (as RulZ AI Trainer's)
 
 
 @dataclass
 class TrainResult:
     step: int  # steps completed, counting those restored from a checkpoint
-    losses: list[float] = field(default_factory=list)  # one per step run in this call
+    losses: list[float] = field(default_factory=list)  # one per step run in this call, steps left out excluded
     checkpoints: list[Path] = field(default_factory=list)
     stopped: bool = False  # True when `should_stop` ended the run (also when it was asked after the last step)
     finetune_saves: list["FineTuneSave"] = field(default_factory=list)  # fine-tune mode: every save point, in order
+    skipped_steps: int = 0  # steps of this call left out for a non-finite loss or non-finite gradients
+
+
+def step_grad_norm(params: list[torch.nn.Parameter], max_norm: float) -> float | None:
+    """The step's gradient norm before clipping (the gradients clipped to max_norm when it is above 0; otherwise they
+    are only read); None when it is not finite or no parameter has a gradient (as RulZ AI Trainer's)."""
+    if max_norm > 0:
+        total = torch.nn.utils.clip_grad_norm_(params, max_norm)
+    else:
+        grads = [p.grad for p in params if p.grad is not None]
+        if not grads:
+            return None
+        total = torch.nn.utils.get_total_norm(grads)
+    value = float(total)
+    return value if math.isfinite(value) else None
+
+
+def bad_step(params: list[torch.nn.Parameter], loss: float, norm: float | None) -> bool:
+    """True when the step must be left out: its loss is not finite, or its gradients hold a NaN or an infinity
+    (step_grad_norm's None while some parameter has a gradient). A clip spreads one such value to every parameter and
+    the optimizer's moments keep it for good."""
+    return not math.isfinite(loss) or (norm is None and any(p.grad is not None for p in params))
+
+
+def _diverging(streak: int, note: str = "") -> RuntimeError:
+    return RuntimeError(f"The gradients were not finite for {streak} steps in a row: the run is diverging. Try a lower "
+                        f"learning rate{note}.")
 
 
 @dataclass
@@ -279,7 +308,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
           save_steps: Iterable[int] = (),
           on_checkpoint: Callable[[Path], None] | None = None,
           on_resume: Callable[[int], None] | None = None,
-          finetune: FineTuneRun | None = None) -> TrainResult:
+          finetune: FineTuneRun | None = None, on_skip: SkipCallback | None = None) -> TrainResult:
     """Train the stage's trainable roots on cached `items` for `cfg.steps` optimizer steps.
 
     `nets` defaults to `stage.load_trainable(cfg)`. `on_step(step, loss, lr)` is called after each step
@@ -293,6 +322,12 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     train mode. `on_checkpoint(path)` is called after each checkpoint is written. `on_resume(step)` is called once
     with the restored step when `resume_from` is given, before the first new step.
 
+    A step whose loss or gradient norm is not finite is left out (the gradient norm as RulZ AI Trainer's
+    step_grad_norm: clipped when max_grad_norm > 0, else only measured): no optimizer step, its gradients dropped. It
+    still counts (step number, lr schedule, saves, callbacks); on_step gets its non-finite loss, result.losses does not,
+    and `on_skip(step, skipped_so_far)` is called. BAD_STEP_LIMIT of them in a row end the run with a RuntimeError,
+    after a checkpoint of the still-clean weights (when `output_dir` is set and none was just written).
+
     `finetune` (a FineTuneRun) switches to the full fine-tune path (see _train_finetune); without it the loop is
     exactly the LoRA loop (tests/test_loop_identity.py).
     """
@@ -304,7 +339,8 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     if finetune is not None:
         return _train_finetune(stage, items, cfg, finetune, nets=nets, optimizer_factory=optimizer_factory,
                                on_step=on_step, resume_from=resume_from, stop_after=stop_after,
-                               should_stop=should_stop, every_steps=every_steps, save_steps=save_steps)
+                               should_stop=should_stop, every_steps=every_steps, save_steps=save_steps,
+                               on_skip=on_skip)
     if nets is None:
         torch.manual_seed(cfg.seed)  # seeds the adapter initialisation the stage draws while loading
         nets = stage.load_trainable(cfg)
@@ -330,6 +366,7 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
     micro_batch = _micro_batch_fn(stage, items, cfg, nets, device, gen, data_rng)
 
     end = cfg.steps if stop_after is None else min(cfg.steps, stop_after)
+    streak = 0  # non-finite steps in a row
     for step in range(start, end):
         lr = lr_at(cfg, step)
         for group in optimizer.param_groups:
@@ -340,12 +377,24 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
             loss = micro_batch()
             (loss / cfg.grad_accum).backward()
             total += float(loss.detach()) / cfg.grad_accum
-        if cfg.max_grad_norm > 0:
-            torch.nn.utils.clip_grad_norm_(list(params.values()), cfg.max_grad_norm)
-        optimizer.step()
+        plist = list(params.values())
+        bad = bad_step(plist, total, step_grad_norm(plist, cfg.max_grad_norm))
         done = step + 1
+        if bad:  # the step counts (schedule, saves, callbacks), but nothing of it reaches the weights
+            optimizer.zero_grad(set_to_none=True)
+            streak += 1
+            result.skipped_steps += 1
+            log.warning("Step %d left out: its gradients are not finite; the LoRA is unchanged (%d in a row)", done,
+                        streak)
+            if on_skip is not None:
+                on_skip(done, result.skipped_steps)
+        else:
+            streak = 0
+            optimizer.step()
+        del plist
         result.step = done
-        result.losses.append(total)
+        if not bad:
+            result.losses.append(total)
         if on_step is not None:
             on_step(done, total, lr)
         saved = False
@@ -355,6 +404,14 @@ def train(stage: Stage, items: Sequence[Any], cfg: LoopConfig, *, nets: dict[str
             saved = True
             if on_checkpoint is not None:
                 on_checkpoint(result.checkpoints[-1])
+        if streak >= BAD_STEP_LIMIT:  # the weights are still those of the last finite step: keep them, then end
+            if out_dir is not None and not saved:
+                result.checkpoints.append(save_checkpoint(out_dir / f"checkpoint-{done:06d}", done, params,
+                                                          optimizer, gen, data_rng))
+                if on_checkpoint is not None:
+                    on_checkpoint(result.checkpoints[-1])
+            note = f" (the LoRA before it diverged is saved in {result.checkpoints[-1]})" if out_dir is not None else ""
+            raise _diverging(streak, note)
         for every, fn in every_steps:
             if every > 0 and done % every == 0:
                 with eval_mode(nets):
@@ -391,7 +448,8 @@ def _train_finetune(stage: Stage, items: Sequence[Any], cfg: LoopConfig, run: Fi
                     nets: dict[str, torch.nn.Module] | None, optimizer_factory: OptimizerFactory | None,
                     on_step: StepCallback | None, resume_from: str | Path | None, stop_after: int | None,
                     should_stop: Callable[[], bool] | None,
-                    every_steps: Sequence[tuple[int, Callable[[int], None]]], save_steps: set[int]) -> TrainResult:
+                    every_steps: Sequence[tuple[int, Callable[[int], None]]], save_steps: set[int],
+                    on_skip: SkipCallback | None = None) -> TrainResult:
     """The fine-tune path of `train`: the controller's windows train one at a time.
 
     A step is one optimizer update over every grad_accum micro-batch, exactly as the LoRA loop's. After
@@ -399,7 +457,10 @@ def _train_finetune(stage: Stage, items: Sequence[Any], cfg: LoopConfig, run: Fi
     on_step, a save if one is due, the every_steps callbacks, should_stop. A window that has trained
     `run.window_steps` steps rotates at the end of the step (never inside an accumulation, never after the last
     step): the window written back, the next one up, a fresh optimizer; the global lr schedule (lr_at) goes on.
-    With one window nothing rotates.
+    With one window nothing rotates. A step left out for non-finite values (see `train`) does no optimizer step, no
+    anchor pull and no record_step (a slot's step count is the steps it really trained), but counts toward the
+    window's steps, so rotation stays on schedule; BAD_STEP_LIMIT of them in a row raise (the error path below
+    saves the delta).
 
     Order after each step: on_step, the every_steps callbacks, should_stop, then at most one save. Saves: save_every
     / save_steps requests are kept until a cycle ends (the last window's last step) when there are two or more
@@ -469,17 +530,30 @@ def _train_finetune(stage: Stage, items: Sequence[Any], cfg: LoopConfig, run: Fi
         end = cfg.steps if stop_after is None else min(cfg.steps, stop_after)
         in_window = 0  # steps the active window has trained since it came up
         pending: int | None = None  # a requested save waiting for the cycle's end
+        streak = 0  # non-finite steps in a row
         for step in range(0, end):
             lr = lr_at(cfg, step)
-            total = _finetune_step(cfg, optimizer, params, micro_batch, lr)  # no step local outlives the step
-            ctl.pull_to_base(lr * ctl.anchor)  # bounded drift toward the original weights, at this step's lr
-            ctl.record_step()
-            in_window += 1
+            total, stepped = _finetune_step(cfg, optimizer, params, micro_batch, lr)  # no step local outlives it
             done = step + 1
+            if stepped:
+                streak = 0
+                ctl.pull_to_base(lr * ctl.anchor)  # bounded drift toward the original weights, at this step's lr
+            ctl.record_step()  # a left-out step still uses its window's turn, so coverage stays even (not "partial")
+            if not stepped:
+                streak += 1
+                result.skipped_steps += 1
+                log.warning("Step %d left out: its gradients are not finite; the weights are unchanged (%d in a row)",
+                            done, streak)
+                if on_skip is not None:
+                    on_skip(done, result.skipped_steps)
+            in_window += 1
             result.step = done
-            result.losses.append(total)
+            if stepped:
+                result.losses.append(total)
             if on_step is not None:
                 on_step(done, total, lr)
+            if streak >= BAD_STEP_LIMIT:
+                raise _diverging(streak)
             last = done == end
             rotate_due = multi and in_window >= run.window_steps
             if (cfg.save_every and done % cfg.save_every == 0) or done in save_steps:
@@ -523,9 +597,10 @@ def _train_finetune(stage: Stage, items: Sequence[Any], cfg: LoopConfig, run: Fi
 
 
 def _finetune_step(cfg: LoopConfig, optimizer: torch.optim.Optimizer, params: dict[str, torch.nn.Parameter],
-                   micro_batch: Callable[[], torch.Tensor], lr: float) -> float:
+                   micro_batch: Callable[[], torch.Tensor], lr: float) -> tuple[float, bool]:
     """One fine-tune optimizer step (the LoRA loop's step, in its own frame so that its loss, autograd graph and
-    param-group references are gone when it returns); the mean loss."""
+    param-group references are gone when it returns): the mean loss, and False when the step was left out (a
+    non-finite loss or gradient norm: no optimizer step, its gradients dropped)."""
     for group in optimizer.param_groups:
         group["lr"] = lr
     optimizer.zero_grad(set_to_none=True)
@@ -534,10 +609,12 @@ def _finetune_step(cfg: LoopConfig, optimizer: torch.optim.Optimizer, params: di
         loss = micro_batch()
         (loss / cfg.grad_accum).backward()
         total += float(loss.detach()) / cfg.grad_accum
-    if cfg.max_grad_norm > 0:
-        torch.nn.utils.clip_grad_norm_(list(params.values()), cfg.max_grad_norm)
+    plist = list(params.values())
+    if bad_step(plist, total, step_grad_norm(plist, cfg.max_grad_norm)):
+        optimizer.zero_grad(set_to_none=True)
+        return total, False
     optimizer.step()
-    return total
+    return total, True
 
 
 def _finetune_error_cleanup(ctl: Any, run: FineTuneRun, out_dir: Path | None, step: int,

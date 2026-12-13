@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -69,6 +70,15 @@ def finetune_lines(ft: Any, step: int = 0) -> list[str]:
     if ft.get("continued_from"):
         lines.append(f"Continued from {ft['continued_from']} (fresh optimizer and schedule, not an exact resume)")
     return lines
+
+
+def _finite(value: Any) -> float | None:
+    """`value` as a float, or None when it is missing, not a number, NaN or infinite."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def stop_requested(job_dir: str | Path) -> bool:
@@ -200,19 +210,25 @@ class StatusWriter:
         self.data["encode"] = {"done": int(done), "total": int(total)}
         self.write(force=done >= total)
 
-    def step(self, step: int, loss: float, lr: float) -> None:
-        """One optimizer step finished (1-based). Updates loss, average, ETA and the thinned history; throttled."""
+    def step(self, step: int, loss: float | None, lr: float | None) -> None:
+        """One optimizer step finished (1-based). Updates loss, average, ETA and the thinned history; throttled.
+        A non-finite (or missing) loss, such as a step the loop left out, advances step, lr and ETA only: `loss` is
+        None for it and it stays out of the average and the history (JSON has no NaN). A non-finite lr is None."""
         now = self._clock()
         if self._last_step_time is not None:
             self._dts.append(max(0.0, now - self._last_step_time))
         self._last_step_time = now
-        self._recent.append(float(loss))
+        loss, lr = _finite(loss), _finite(lr)
         d = self.data
-        d["step"], d["loss"], d["lr"] = int(step), float(loss), float(lr)
-        d["avg_loss"] = sum(self._recent) / len(self._recent)
+        d["step"], d["loss"], d["lr"] = int(step), loss, lr
         d["eta_seconds"] = (round(sum(self._dts) / len(self._dts) * max(0, d["steps"] - step))
                             if self._dts else None)
-        self._last_loss = [int(step), float(loss)]
+        if loss is None:
+            self.write()
+            return
+        self._recent.append(loss)
+        d["avg_loss"] = sum(self._recent) / len(self._recent)
+        self._last_loss = [int(step), loss]
         if (step - 1) % self._stride == 0:
             self._committed.append(self._last_loss)
             if len(self._committed) >= MAX_LOSSES - 1:  # thin to every other point; later steps are kept 2x as rarely

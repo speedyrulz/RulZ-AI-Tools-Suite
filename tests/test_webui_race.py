@@ -412,9 +412,12 @@ async def test_monitor_page_follows_active_run_shows_race_card_and_stops_race(en
         await user.should_see("Current run: my-race-rank-16")
         await user.should_see("Done")
 
-        # Clicking Stop on a race calls st.race.request_stop().
+        # Clicking Stop on a race asks first; confirming calls st.race.request_stop().
         user.find(kind=ui.button, content="Stop").click()
-        assert st.race.stop_calls == 1
+        await user.should_see("Stop the race?", retries=50)
+        assert st.race.stop_calls == 0
+        user.find(kind=ui.button, content="Stop the race").click()
+        assert await wait_until(lambda: st.race.stop_calls == 1)
 
 
 async def test_monitor_page_hides_race_card_for_single_run(env):
