@@ -89,6 +89,13 @@ def _already_running(port: int) -> bool:
         return False
 
 
+def strict_port_message(port: int, environ=None) -> str | None:
+    """Set RULZ_STRICT_PORT=1 (the tray launcher does) and a busy port is an error, not a move to the next free one:
+    the tray icon watches one port. The message to print, or None when the app may move on."""
+    env = os.environ if environ is None else environ
+    return f'Port {port} is in use by another program.' if env.get('RULZ_STRICT_PORT') == '1' else None
+
+
 def _port_candidates(port: int) -> list[int]:
     """The settings port and the next 29, never above 65535 (socket.bind raises OverflowError past it)."""
     return list(range(port, min(port + PORT_SPAN, MAX_PORT + 1)))
@@ -125,6 +132,21 @@ def _find_running(host: str, port: int) -> int | None:
         if time.monotonic() >= end:
             return None
         time.sleep(0.5)
+
+
+def rulz_status(library) -> dict:
+    """What the tray supervisor (rulz_tray.py) asks before it quits the app: {"busy", "what", "urls"}. Busy = work that
+    ending the app would cut off: a file action (move, copy, rename, delete). A scan or a hashing pass is not busy: it only
+    reads, runs on every start (the automatic rescan) and is simply redone next time. Cheap and never raises: whatever
+    cannot be read counts as not busy."""
+    what: list[str] = []
+    try:
+        act = library.action_status()
+        if act.get('running') and act.get('op') != 'auto-empty':
+            what.append('A file action')
+    except Exception:  # noqa: BLE001
+        pass
+    return {'busy': bool(what), 'what': ' and '.join(what), 'urls': []}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -169,6 +191,10 @@ def main(argv: list[str] | None = None) -> None:
             if not args.no_browser:
                 _open_url(url)
             return
+        message = strict_port_message(port)
+        if message:
+            print(message, file=sys.stderr, flush=True)
+            sys.exit(1)
         for candidate in _port_candidates(port)[1:]:
             if _port_free(host, candidate):
                 print(f'Port {port} is busy, using {candidate} instead.')
@@ -205,6 +231,10 @@ def main(argv: list[str] | None = None) -> None:
         @app.get(PING_PATH)
         def ping() -> dict:
             return {'app': APP_NAME, 'version': __version__}
+
+        @app.get('/_rulz/status')
+        def status() -> dict:
+            return rulz_status(library)
 
         app.on_shutdown(close_library)
 

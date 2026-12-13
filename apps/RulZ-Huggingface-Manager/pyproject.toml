@@ -4,13 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rulz-hf-manager"
-version = "1.9.1"
+version = "1.10.0"
 description = "RulZ Huggingface Manager: a friendly local web app to browse and manage your Hugging Face models, datasets, spaces and buckets."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "nicegui>=4.0,<5",
     "huggingface_hub>=2.4,<3",
+    "pillow>=10; sys_platform == 'win32'",
+    "pystray>=0.19; sys_platform == 'win32'",
 ]
 
 [project.scripts]

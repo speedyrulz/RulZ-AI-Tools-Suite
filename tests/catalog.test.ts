@@ -95,4 +95,14 @@ describe('catalog', () => {
     // Another app's option ids do nothing.
     expect(launchEnv(findApp('image-organizer')!, ['tailscale'])).toEqual({})
   })
+
+  it('gives the seven tray apps a console option, and both options of RulZ AI Trainer apply together', () => {
+    const ids = ['rulz-trainer', 'music-trainer', 'llm-trainer', 'trainer-optimizer', 'model-library', 'hf-manager', 'rulz-image-crawler']
+    for (const id of ids) {
+      const app = findApp(id)!
+      expect(launchEnv(app, ['console']), id).toEqual({ RULZ_CONSOLE: '1' })
+      expect(app.launch.icon, id).toBe('assets\\icon.ico')
+    }
+    expect(launchEnv(findApp('rulz-trainer')!, ['tailscale', 'console'])).toEqual({ RULZ_TAILSCALE: '1', RULZ_CONSOLE: '1' })
+  })
 })

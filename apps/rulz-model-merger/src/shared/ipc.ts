@@ -217,4 +217,7 @@ export interface RulzApi {
     ...args: Parameters<IpcInvoke[K]>
   ): Promise<Awaited<ReturnType<IpcInvoke[K]>>>
   on<K extends EventChannel>(channel: K, listener: (payload: IpcEvents[K]) => void): () => void
+  /** Hands the unsaved quantization mixes to the main process while the window unloads (a synchronous call, so the page
+   *  is not gone before it is sent). Returns false when the main process refused. */
+  saveMixesOnUnload(reportId: string, mixes: QuantMix[]): boolean
 }

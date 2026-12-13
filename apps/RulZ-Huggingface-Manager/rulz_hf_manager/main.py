@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import socket
 import sys
 import urllib.request
@@ -33,6 +34,33 @@ def _already_running(port: int) -> bool:
             return json.loads(r.read().decode()).get('app') == APP_NAME
     except Exception:
         return False
+
+
+def rulz_status() -> dict:
+    """What the tray supervisor (rulz_tray.py) asks before it quits the app: {"busy", "what", "urls"}. Busy = a job this
+    process runs that ending it would cut off: an upload, a download, a sync, a copy or a delete on the Hub. A follow
+    that only watches a transfer on a vast.ai instance is not busy (the transfer keeps going on the instance). Cheap and
+    never raises: whatever cannot be read counts as not busy."""
+    try:
+        from .jobs import manager
+
+        titles = [j.title for j in list(manager.jobs) if j.active and j.limited]
+    except Exception:  # noqa: BLE001
+        titles = []
+    if not titles:
+        what = ''
+    elif len(titles) == 1:
+        what = f'A Hugging Face job ({titles[0]})'
+    else:
+        what = f'{len(titles)} Hugging Face jobs ({titles[0]} and more)'
+    return {'busy': bool(titles), 'what': what, 'urls': []}
+
+
+def strict_port_message(port: int, environ=None) -> str | None:
+    """Set RULZ_STRICT_PORT=1 (the tray launcher does) and a busy port is an error, not a move to the next free one:
+    the tray icon watches one port. The message to print, or None when the app may move on."""
+    env = os.environ if environ is None else environ
+    return f'Port {port} is in use by another program.' if env.get('RULZ_STRICT_PORT') == '1' else None
 
 
 def choose_port(port: int, port_free, already_running) -> tuple[str, int]:
@@ -73,6 +101,11 @@ def main(argv: list[str] | None = None) -> None:
         if not args.no_browser:
             open_url(url)
         return
+    if chosen != port or not _port_free(host, port):
+        message = strict_port_message(port)
+        if message:
+            print(message, file=sys.stderr, flush=True)
+            sys.exit(1)
     if chosen != port:
         print(f'Port {port} is busy, using {chosen} instead.')
         port, url = chosen, f'http://localhost:{chosen}'
@@ -91,6 +124,10 @@ def main(argv: list[str] | None = None) -> None:
     @app.get(PING_PATH)
     def ping() -> dict:
         return {'app': APP_NAME, 'version': __version__}
+
+    @app.get('/_rulz/status')
+    def status() -> dict:
+        return rulz_status()
 
     print(f'\n  {APP_NAME} {__version__} on {platform_label()}')
     print(f'  Open {url} in your browser  (Ctrl+C to stop)\n')

@@ -11,7 +11,9 @@ vi.mock('electron', () => ({ shell: {}, app: { getPath: () => tmpdir() } }))
 // Nothing is really started: each start hands back a stand-in for the program, which the test lets start or fail.
 vi.mock('../src/main/process', async (original) => ({
   ...(await original<typeof import('../src/main/process')>()),
-  launchDetached: vi.fn()
+  launchDetached: vi.fn(),
+  // A starter that ends at once is followed by a look at what runs from the folder: none here.
+  programsRunningFrom: vi.fn(async () => [])
 }))
 
 const { AppManager, LAUNCH_REPEAT_MS } = await import('../src/main/apps')

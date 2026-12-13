@@ -90,6 +90,14 @@ const CANCEL_WAIT_MS = 15_000
  * the app's window has come up, would open it twice. Later starts go through (some apps bring their window forward).
  */
 export const LAUNCH_REPEAT_MS = 3000
+/**
+ * A starter that ends with code 0 within this time of its start has handed the app over (tray apps do). Long, because
+ * a first run may install dependencies in the console before it hands over. An ordinary app that simply exits 0 late
+ * costs one look at the programs running from its folder, which finds none and clears the badge at once.
+ */
+export const HANDOFF_WITHIN_MS = 15 * 60_000
+/** How often an app that was handed over is looked for, until nothing runs from its folder. */
+export const FOLLOW_EVERY_MS = 5000
 
 /** How long the releases behind "Other versions" are kept; opening the list again within this shows the same rows. */
 const VERSIONS_TTL_MS = 5 * 60_000
@@ -310,6 +318,15 @@ export class AppManager {
   private jobs = new Map<string, { state: JobState; abort: AbortController; done: Promise<void> }>()
   private logs = new Map<string, string[]>()
   private running = new Map<string, ChildProcess>()
+  /**
+   * Apps whose starter ended with code 0 soon after the start (a hand-off to a tray program) and that still run from
+   * their folder. Counted as running like `running`, but there is no ChildProcess to give.
+   */
+  private followed = new Set<string>()
+  /** The 5 s look-up of each followed app: its pending timer, or null while a look is in progress. One per app. */
+  private followLoops = new Map<string, ReturnType<typeof setTimeout> | null>()
+  /** Counts the hand-offs of each followed app: a look whose answer predates the latest one proves nothing about it. */
+  private followGen = new Map<string, number>()
   /** When each app was last started (`performance.now()`), to drop a repeat right after it. */
   private startedAt = new Map<string, number>()
   /** The screenshots shipped with the launcher, by app. */
@@ -410,10 +427,61 @@ export class AppManager {
       updateAvailable: newer && !held,
       held,
       newerAvailable: newer,
-      running: this.running.has(app.id),
+      running: this.isRunning(app.id),
       job: this.jobs.get(app.id)?.state ?? null,
       isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
       lastUsed: this.o.usage?.lastUsed(app.id) ?? null
+    }
+  }
+
+  /** Started by the launcher and not closed, or handed over to a program that still runs from the app's folder. */
+  private isRunning(id: string): boolean {
+    return this.running.has(id) || this.followed.has(id)
+  }
+
+  /**
+   * Keeps an app counted as running after its starter handed over and exited. Looks at the programs running from its
+   * folder every FOLLOW_EVERY_MS (one look at a time, started when the last one ends), until none runs, the app is
+   * uninstalled or the launcher quits.
+   */
+  private follow(appId: string, dir: string): void {
+    this.followed.add(appId)
+    this.followGen.set(appId, (this.followGen.get(appId) ?? 0) + 1)
+    // A second start while followed adds nothing but the new generation: the loop of the first one goes on.
+    if (this.followLoops.has(appId) || this.closing) return
+    this.followLoops.set(appId, null)
+    const look = async (): Promise<void> => {
+      let running = false
+      const gen = this.followGen.get(appId)
+      try {
+        running = (await programsRunningFrom(this.o.store.getInstalled(appId)?.dir ?? dir)).length > 0
+      } catch {
+        // A list that can't be read counts as nothing running, as programsRunningFrom itself does.
+      }
+      // Stopped meanwhile (uninstalled, quitting): nothing more to do, and nothing to send.
+      if (!this.followLoops.has(appId)) return
+      // An empty list from a look that began before the latest hand-off says nothing about the new copy: look again.
+      const stale = !running && gen !== this.followGen.get(appId)
+      if ((!running && !stale) || this.closing || !this.o.store.getInstalled(appId)) {
+        this.stopFollowing(appId)
+        this.changed()
+        return
+      }
+      const timer = setTimeout(() => void look(), FOLLOW_EVERY_MS)
+      timer.unref?.()
+      this.followLoops.set(appId, timer)
+    }
+    void look()
+  }
+
+  /** Stops following one app, or all of them. Nothing is sent: the caller does that when the views change. */
+  private stopFollowing(appId?: string): void {
+    for (const id of appId ? [appId] : [...this.followLoops.keys()]) {
+      const timer = this.followLoops.get(id)
+      if (timer) clearTimeout(timer)
+      this.followLoops.delete(id)
+      this.followGen.delete(id)
+      this.followed.delete(id)
     }
   }
 
@@ -865,6 +933,7 @@ export class AppManager {
   async cancelAll(): Promise<void> {
     // The window stays usable while this waits; an install started now would be cut off by the quit.
     this.closing = true
+    this.stopFollowing()
     const running = [...this.jobs.values()]
     for (const job of running) job.abort.abort()
     await Promise.race([
@@ -1175,7 +1244,7 @@ export class AppManager {
    * them when it closes on launch). Setup would fail half-way: `python -m venv` can't replace a running python.exe.
    */
   private async assertNotRunning(app: CatalogApp, info: InstalledInfo, then: string): Promise<void> {
-    if (this.running.has(app.id)) throw new Error(`Close ${app.name} first, then ${then}.`)
+    if (this.isRunning(app.id)) throw new Error(`Close ${app.name} first, then ${then}.`)
     if (!existsSync(info.dir)) return
     const programs = await programsRunningFrom(info.dir)
     if (programs.length) {
@@ -1618,7 +1687,11 @@ export class AppManager {
     const forget = (): void => {
       if (this.running.get(appId) === child) this.running.delete(appId)
     }
-    child.once('exit', () => {
+    child.once('exit', (code) => {
+      // A starter that hands the app over (a tray program) ends with 0 within moments: the app counts as running
+      // until nothing runs from its folder. Marked before the old entry goes, so the badge doesn't flicker.
+      const handedOver = code === 0 && performance.now() - now < HANDOFF_WITHIN_MS && !this.closing
+      if (handedOver) this.follow(appId, info.dir)
       forget()
       this.changed()
     })
@@ -1716,6 +1789,7 @@ export class AppManager {
       await removeShortcut(info.shortcuts.desktop)
       await removeShortcut(info.shortcuts.startMenu)
       await this.o.store.setInstalled(appId, null)
+      this.stopFollowing(appId)
       // Removing a found install only forgets it; don't find it again on the next refresh.
       if (!info.managed) await this.o.store.setDetectHidden(appId, true)
     })

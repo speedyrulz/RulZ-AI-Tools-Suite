@@ -440,12 +440,44 @@ describe('R12 image fetching', () => {
     expect(hasFailedImages(useGrid.getState().failedImages, 'g1')).toBe(false)
   })
 
+  it('exports (fetchImageNow) share the four-at-a-time limit with the cells (Codex review)', async () => {
+    const { useGrid } = await freshStores()
+    const files = ['1', '2', '3', '4', '5', '6', '7'].map((n) => `${n}.png`)
+    useGrid.setState({ grids: [job('g1', files)] })
+    let active = 0
+    let peak = 0
+    const release: Array<() => void> = []
+    invoke.mockImplementation(
+      (ch: string, _id: string, file: string) =>
+        new Promise((resolve) => {
+          if (ch !== 'grid:image') return resolve(undefined)
+          active++
+          peak = Math.max(peak, active)
+          release.push(() => {
+            active--
+            resolve(`data:${file}`)
+          })
+        })
+    )
+    void useGrid.getState().ensureImage('g1', '1.png')
+    const all = Promise.all(files.slice(1).map((f) => useGrid.getState().fetchImageNow('g1', f)))
+    await flush()
+    expect(active).toBe(4)
+    while (release.length) {
+      release.shift()?.()
+      await flush()
+    }
+    expect(await all).toEqual([true, true, true, true, true, true])
+    expect(peak).toBe(4)
+  })
+
   it('a deleted grid does not come back into the cache through fetchImageNow', async () => {
     const { useGrid } = await freshStores()
     useGrid.setState({ grids: [job('g1', ['a.png'])] })
     let finish: (v: string) => void = () => undefined
     invoke.mockImplementation(() => new Promise<string>((r) => (finish = r)))
     const pending = useGrid.getState().fetchImageNow('g1', 'a.png')
+    await flush() // its turn at the fetch limit comes first
     useGrid.setState({ grids: [] })
     finish('data:x')
     expect(await pending).toBe(false)
