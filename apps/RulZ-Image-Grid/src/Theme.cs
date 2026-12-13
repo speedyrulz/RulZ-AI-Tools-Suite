@@ -238,9 +238,16 @@ namespace RulZImageGrid
             string tmp = file + "." + Path.GetRandomFileName() + ".tmp";
             try
             {
-                File.WriteAllLines(tmp, values.Select(kv => kv.Key + "=" + kv.Value), new UTF8Encoding(false));
-                if (File.Exists(file)) File.Replace(tmp, file, null);
-                else File.Move(tmp, file);
+                var lines = values.Select(kv => kv.Key + "=" + kv.Value).ToList();
+                File.WriteAllLines(tmp, lines, new UTF8Encoding(false));
+                if (!File.Exists(file)) File.Move(tmp, file);
+                else
+                {
+                    try { File.Replace(tmp, file, null, true); }
+                    // Some network drives can't replace files: write it in place there, as before, rather than never
+                    // saving the setting again.
+                    catch (IOException) when (File.Exists(tmp)) { File.WriteAllLines(file, lines, new UTF8Encoding(false)); }
+                }
             }
             finally
             {

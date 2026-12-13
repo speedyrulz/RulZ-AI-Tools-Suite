@@ -25,6 +25,7 @@ namespace RulZImageGrid
             var layout = GridLayout.Compute(s, items.Select(i => new Size(i.PixelW, i.PixelH)).ToList());
             int w = Math.Max(1, (int)Math.Round(layout.Width * scale));
             int h = Math.Max(1, (int)Math.Round(layout.Height * scale));
+            cancel.ThrowIfCancellationRequested(); // before allocating what can be a 2 GB bitmap
             var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
             var zoom = new ScaleTransform(scale, scale);
             zoom.Freeze();

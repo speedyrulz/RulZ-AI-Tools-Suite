@@ -470,7 +470,11 @@ namespace RulZImageGrid
             }
         }
 
-        void Report(string msg) => Dispatcher.BeginInvoke(new Action(() => statusText.Text = msg));
+        // Checked again when it runs: a message queued just before Stop was pressed mustn't replace "Stopping…".
+        void Report(string msg) => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (saveCancel == null || !saveCancel.IsCancellationRequested) statusText.Text = msg;
+        }));
 
         void SetBusy(bool on)
         {
