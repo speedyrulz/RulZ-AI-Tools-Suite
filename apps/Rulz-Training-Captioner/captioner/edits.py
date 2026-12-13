@@ -48,16 +48,19 @@ def make_edit(action, find="", text="", case=False, words=False, regex=False):
         # at the start of "apple on table", nor " cat" at the end of "a tomcat": when the added text
         # ends (starts) with a letter and the caption goes on with one, it is the middle of a word.
         want = text.strip().lower()
+
+        def word(c):  # one character (or none) that belongs to a word: letters, digits, "_" ("cat_woman")
+            return c.isalnum() or c == "_"
         if action == START:
             head = caption.lstrip().lower()
             have = head.startswith(want)
-            if have and want[-1:].isalnum() and head[len(want):len(want) + 1].isalnum():
+            if have and word(want[-1:]) and word(head[len(want):len(want) + 1]):
                 have = False
             return (caption, 0) if have else (text + caption, 1)
         body = caption.rstrip()
         low = body.lower()
         have = low.endswith(want)
-        if have and want[:1].isalnum() and low[:len(low) - len(want)][-1:].isalnum():
+        if have and word(want[:1]) and word(low[:len(low) - len(want)][-1:]):
             have = False
         return (caption, 0) if have else (body + text, 1)
     return add

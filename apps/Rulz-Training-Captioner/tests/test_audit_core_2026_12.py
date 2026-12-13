@@ -293,3 +293,61 @@ def test_stop_as_the_model_finishes_loading_unqueues_the_rows(win, tmp_path, mon
     assert [it["status"] for it in win.model.items] == [IDLE, IDLE]
     assert not win.a_stop.isEnabled()
 
+
+# ------------------------------------------------------------------ fixes from the review of the audit diff
+def test_bulk_edit_leaves_a_caption_it_cannot_read(win, tmp_path, monkeypatch):
+    """A file another program changed and that can't be read now: what it holds is unknown, so it is not
+    written over (it was, when a failed read counted as "unchanged")."""
+    from captioner import model as model_mod
+    _add(win, tmp_path, ["a cat sits", "a cat runs"])
+    (tmp_path / "0.txt").write_text("changed elsewhere, a cat", encoding="utf-8")  # its stamp no longer matches
+    real = model_mod.read_caption
+
+    def locked(path):
+        if os.path.basename(str(path)).startswith("0."):
+            raise PermissionError(13, "locked", str(path))
+        return real(path)
+    monkeypatch.setattr(model_mod, "read_caption", locked)
+    changed, failed, skipped = win._apply_changes([(0, "a fox sits"), (1, "a fox runs")], "find and replace")
+    assert changed == 1 and len(failed) == 1 and "left as it is" in failed[0] and skipped == []
+    assert _file(tmp_path, 0) == "changed elsewhere, a cat" and _file(tmp_path, 1) == "a fox runs"
+
+
+def test_a_caption_that_arrives_while_a_bulk_edit_saves_is_kept(win, tmp_path, monkeypatch):
+    """The progress dialog lets events in: a job's caption for a later image can land meanwhile. The bulk
+    text was planned from the old caption, so it must not replace the new one."""
+    n = main_window.PROGRESS_FROM + 20
+    _add(win, tmp_path, [f"cat {i}" for i in range(n)])
+    FakeProgress.made = []
+    monkeypatch.setattr(main_window, "QProgressDialog", FakeProgress)
+    monkeypatch.setattr(main_window, "PROGRESS_EVERY", 10)
+    last = n - 1
+    orig = FakeProgress.setValue
+
+    def setvalue(self, v):
+        orig(self, v)
+        if v == 20:  # a job's caption for the last image is saved now
+            win.model.set_caption(last, "a fresh caption from the model")
+    monkeypatch.setattr(FakeProgress, "setValue", setvalue)
+    changed, failed, skipped = win._apply_changes([(i, f"dog {i}") for i in range(n)], "find and replace")
+    assert failed == [] and skipped == [f"{last}.txt"] and changed == n - 1
+    assert _file(tmp_path, last) == "a fresh caption from the model"
+    assert _file(tmp_path, 0) == "dog 0" and _file(tmp_path, last - 1) == f"dog {last - 1}"
+
+
+@pytest.mark.parametrize("action,text,caption", [(START, "cat ", "cat_woman on a roof"),
+                                                 (END, " cat", "a photo of a tom_cat")])
+def test_an_underscore_belongs_to_the_word(action, text, caption):
+    new, n = make_edit(action, text=text)(caption)
+    assert n == 1 and new != caption
+
+
+def test_a_caption_deleted_elsewhere_is_shown_as_having_no_file(win, tmp_path):
+    """The bulk edit leaves it alone; the list must not think the file is still there (an undo would then
+    write an empty file instead of leaving none)."""
+    _add(win, tmp_path, ["a cat sits", "a cat runs"])
+    (tmp_path / "0.txt").unlink()
+    changed, failed, skipped = win._apply_changes([(0, "a fox sits"), (1, "a fox runs")], "find and replace")
+    assert (changed, failed, skipped) == (1, [], ["0.txt"])
+    assert not (tmp_path / "0.txt").exists()
+    assert win.model.items[0]["caption"] == "" and win.model.items[0]["has_file"] is False

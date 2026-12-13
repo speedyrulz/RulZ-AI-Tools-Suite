@@ -544,3 +544,32 @@ def test_a10_the_ssh_wait_keeps_to_the_start_deadline(tmp_path):
     with pytest.raises(RuntimeError, match="ssh"):
         e._wait_ready(api, 4242, tmp_path / "kh", 10**12)
     assert clock[0] <= 1000 + vast_engine.READY_TIMEOUT_S + 60
+
+
+def test_b1_editing_the_custom_model_fields_drops_a_search_under_way(boxes):
+    """The custom repo and file names decide the model's size and so the fit, like slots and context."""
+    from captioner.vast_dialog import VastDialog
+    dlg = VastDialog(dict(DEFAULT_SETTINGS, vast_api_key="k"), 2, 10)
+    for box in (dlg.c_repo, dlg.c_file, dlg.c_mmproj):
+        before = dlg._search_gen
+        box.setText(box.text() + "x")
+        assert dlg._search_gen == before + 1, box.placeholderText()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects")
+def test_b2_cancel_also_ends_what_the_command_started(tmp_path):
+    """scp starts an ssh of its own that holds the output pipes. Killing only scp left it running, and the
+    readers then waited 5 s each for the pipes to close."""
+    r = vast.Remote("203.0.113.5", 22, tmp_path / "kh")
+    marker = tmp_path / "grandchild.pid"
+    child = ("import subprocess, sys, time; "
+             "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+             f"open(r'{marker}', 'w').write(str(p.pid)); time.sleep(60)")
+    asked = threading.Event()
+    threading.Timer(1.5, asked.set).start()
+    t0 = time.monotonic()
+    code, _, _ = r._run([sys.executable, "-c", child], 3600, cancel=asked.is_set)
+    took = time.monotonic() - t0
+    assert code == vast.CANCELLED_RC and took < 4, took
+    pid = int(marker.read_text())
+    assert not vast_reaper.pid_alive(pid)  # the grandchild went with it

@@ -22,7 +22,7 @@ from pathlib import Path
 
 import requests
 
-from . import config, vast_ignore
+from . import config, vast_ignore, winjob
 
 BASE = "https://console.vast.ai/api/v0/"
 # vast.ai's own base image (it has python3), as rulz-llm-suite uses it. llama.cpp comes from a pinned release.
@@ -629,6 +629,13 @@ class Remote:
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
         except OSError as e:
             return 127, b"", str(e).encode()
+        # scp starts an ssh of its own: killing only scp left that ssh running, holding the output pipes (the
+        # readers below then waited 5 s each). A Windows job takes the whole tree down.
+        job = winjob.adopt(p.pid)
+
+        def kill():
+            if job is None or not job.terminate():
+                p.kill()
         bufs, over = [bytearray(), bytearray()], threading.Event()
 
         def drain(stream, buf):
@@ -636,7 +643,7 @@ class Remote:
                 while chunk := stream.read(65536):
                     if len(buf) + len(chunk) > MAX_OUTPUT:
                         over.set()
-                        p.kill()
+                        kill()
                         return
                     buf.extend(chunk)
             except (OSError, ValueError):
@@ -659,16 +666,18 @@ class Remote:
                     break
                 except subprocess.TimeoutExpired:
                     if cancel is not None and cancel():
-                        p.kill()
+                        kill()
                         p.wait()
                         return CANCELLED_RC, b"", b"cancelled"
                     if cancel is None or time.monotonic() >= end:
-                        p.kill()
+                        kill()
                         p.wait()
                         return 124, b"", b"timed out"
         finally:
             for t in readers:
                 t.join(5)
+            if job is not None:
+                job.close()
         if over.is_set():
             return 125, b"", b"the instance sent more output than this app accepts"
         return p.returncode, bytes(bufs[0]), bytes(bufs[1])

@@ -509,7 +509,9 @@ class MainWindow(QMainWindow):
             return 0, [], []
         group = self.model.history.group(label)
         changed, failed, skipped = 0, [], []
-        todo = [(self.model.items[r]["path"], text) for r, text in changes]
+        # with the caption each new text was planned from: one that changes during the loop (a job's
+        # caption arriving while the progress dialog lets events in) is not written over
+        todo = [(self.model.items[r]["path"], text, self.model.items[r]["caption"]) for r, text in changes]
         progress = None
         self.writing = True
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -517,21 +519,27 @@ class MainWindow(QMainWindow):
             if len(todo) > PROGRESS_FROM:
                 progress = QProgressDialog(f"Saving {len(todo):,} captions…", None, 0, len(todo), self)
                 progress.setWindowTitle(label.capitalize())
-                progress.setWindowModality(Qt.WindowModal)
+                # the whole app: Window modality left the Find and Replace dialog (a sibling) clickable
+                progress.setWindowModality(Qt.ApplicationModal)
                 progress.setMinimumDuration(0)
                 progress.setAutoClose(False)
                 progress.setAutoReset(False)
-            for n, (path, text) in enumerate(todo):
+            for n, (path, text, planned_from) in enumerate(todo):
                 if progress and n % PROGRESS_EVERY == 0:
                     progress.setValue(n)
                 row = self.model.index_of.get(path)
                 if row is None:  # taken off the list meanwhile
                     continue
+                if self.model.items[row]["caption"] != planned_from:
+                    name = os.path.basename(caption_path(path))
+                    skipped.append(name)
+                    self._log(f"{name} got a new caption while the edit was saving, so it was left as it is")
+                    continue
                 try:
                     disk = self.model.changed_on_disk(row)
                     if disk is not None:
                         name = os.path.basename(caption_path(path))
-                        self.model.show_caption(row, disk)
+                        self.model.show_caption(row, disk, os.path.exists(caption_path(path)))
                         skipped.append(name)
                         self._log(f"{name} was changed by another program since it was loaded, so it was left as it is")
                         continue
@@ -706,9 +714,10 @@ class MainWindow(QMainWindow):
         if self.pending_job:
             job, self.pending_job = self.pending_job, None
             self._run_engine(eps, *job)
-        elif not self.engine.active:
+        elif not self.engine.active and not self.vast.active:  # a vast.ai job's rows are queued too
             self.a_stop.setEnabled(False)  # its job was cleared away while the model loaded
             self._reset_queued()  # Stop came just as the model finished: its rows still say queued
+            self._update_undo()  # undo was off while Stop was on
 
     def _servers_error(self, msg):
         self.starting = False
