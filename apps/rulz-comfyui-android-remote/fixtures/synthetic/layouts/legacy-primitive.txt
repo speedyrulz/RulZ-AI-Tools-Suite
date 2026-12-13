@@ -1,0 +1,6 @@
+## Settings
+  NUMBER      Steps  [2.steps]
+  NUMBER      CFG  [2.cfg]
+  NUMBER      Denoise  [2.denoise]
+  READ_ONLY   Sampler  [2.sampler_name]
+  READ_ONLY   Scheduler  [2.scheduler]

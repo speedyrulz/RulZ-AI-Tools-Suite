@@ -1,0 +1,14 @@
+{
+ "comfyuiVersion": "0.45.0",
+ "frontendVersion": "1.58.5",
+ "workflows": [
+  "basic",
+  "bypass",
+  "mute",
+  "reroute",
+  "legacy-primitive",
+  "subgraph",
+  "nested-subgraph",
+  "inactive-subgraph"
+ ]
+}

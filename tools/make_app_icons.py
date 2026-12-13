@@ -139,6 +139,14 @@ APPS = {
     # Lucide workflow: two white boxes joined by a red line.
     "comfyui-launcher": ("RulZ ComfyUI Launcher", "workflow", [
         rect(3, 3, 8, 8, 2, W), rect(13, 13, 8, 8, 2, W), p("M7 11v4a2 2 0 0 0 2 2h4", R)], (0, 0)),
+    # Lucide cloud-upload: white cloud (the Hugging Face bucket), red arrow going up into it.
+    "workflow-to-bucket": ("RulZ Workflow to Bucket Helper", "cloud-upload", [
+        p("M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242", W),
+        p("M12 13v8", R), p("m8 17 4-4 4 4", R)], (0, 0)),
+    # A phone with a small Lucide workflow inside (two white boxes, red link), as the launcher's glyph.
+    "comfyui-android-remote": ("RulZ ComfyUI Android Remote", "smartphone", [rect(5, 2, 14, 20, 2, W)] + tf([
+        rect(3, 3, 8, 8, 2, W), rect(13, 13, 8, 8, 2, W), p("M7 11v4a2 2 0 0 0 2 2h4", R)],
+        "translate(12 12) scale(0.5) translate(-12 -12)", 3.6), (0, 0)),
     # Lucide merge: two white strands joining, red arrowhead.
     "model-merger": ("RulZ Model Merger", "merge", [
         p("M12 2v10.3a4 4 0 0 1-1.172 2.872L4 22", W), p("m20 22-5-5", W), p("m8 6 4-4 4 4", R)], (0, 0)),
@@ -267,6 +275,7 @@ APPS_DIR = ROOT / "apps"
 ICO9 = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 RES = "rulz-coding-agent-android/android/app/src/main/res"
 WRITER_RES = "rulz-writer-android/android/app/src/main/res"
+COMFY_REMOTE_RES = "rulz-comfyui-android-remote/app/src/main/res"
 DENSITY = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}   # launcher px; foreground = x 2.25
 
 # (app id, path under apps/, kind, size or frame list); kind: png | ico | favicon (no badge) | round | fg
@@ -313,6 +322,9 @@ INSTALL = [
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.png", "png", 256),
     ("pose-match", "RulZ-Pose-and-Body-Match/assets/icon.ico", "ico", ICO_SIZES),
     ("pose-match", "RulZ-Pose-and-Body-Match/posematch/ui/assets/app-icon.ico", "ico", ICO_SIZES),
+    ("workflow-to-bucket", "RulZ-Workflow-to-Bucket-Helper/assets/icon.png", "png", 256),
+    ("workflow-to-bucket", "RulZ-Workflow-to-Bucket-Helper/assets/icon.ico", "ico", ICO_SIZES),
+    ("workflow-to-bucket", "RulZ-Workflow-to-Bucket-Helper/static/icon.png", "favicon", 64),
 ] + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
   + [("coding-agent-android", f"{RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))
@@ -320,6 +332,11 @@ INSTALL = [
   + [("writer-android", f"{WRITER_RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
   + [("writer-android", f"{WRITER_RES}/mipmap-{d}/ic_launcher_round.png", "round", px) for d, px in DENSITY.items()] \
   + [("writer-android", f"{WRITER_RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))
+     for d, px in DENSITY.items()] \
+  + [("comfyui-android-remote", f"{COMFY_REMOTE_RES}/mipmap-{d}/ic_launcher.png", "png", px) for d, px in DENSITY.items()] \
+  + [("comfyui-android-remote", f"{COMFY_REMOTE_RES}/mipmap-{d}/ic_launcher_round.png", "round", px)
+     for d, px in DENSITY.items()] \
+  + [("comfyui-android-remote", f"{COMFY_REMOTE_RES}/mipmap-{d}/ic_launcher_foreground.png", "fg", round(px * 2.25))
      for d, px in DENSITY.items()]
 
 
