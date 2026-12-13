@@ -13,10 +13,9 @@ import threading
 from email.message import Message
 from pathlib import Path
 
-import numpy as np
 import httpx
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageStat
 from test_service import FakeLlama
 
 import image_detection.cache as cache_mod
@@ -31,23 +30,34 @@ from image_detection.preprocess import PreparedImage, prepare_image
 
 
 def _gradient(mode: str, size=(300, 200)) -> Image.Image:
+    # Pillow only: numpy is not a dependency of the app, and CI does not install it.
     w, h = size
-    x = np.linspace(0, 1, w)[None, :].repeat(h, 0)
-    y = np.linspace(0, 1, h)[:, None].repeat(w, 1)
+    xs = [i / (w - 1) for i in range(w)]
+    ys = [j / (h - 1) for j in range(h)]
+
+    def plane(f) -> Image.Image:
+        im = Image.new("L", size)
+        im.putdata([int(f(x, y)) for y in ys for x in xs])
+        return im
+
     if mode == "I;16":
-        return Image.fromarray((x * 40000 + y * 20000).astype("<u2"))
-    rgb = np.stack([x * 255, y * 255, (x * y) * 255], -1).astype("uint8")
-    base = Image.fromarray(rgb, "RGB")
+        im = Image.new("I;16", size)
+        im.putdata([int(x * 40000 + y * 20000) for y in ys for x in xs])
+        return im
+    base = Image.merge(
+        "RGB",
+        (plane(lambda x, y: x * 255), plane(lambda x, y: y * 255), plane(lambda x, y: x * y * 255)),
+    )
     if mode == "RGB":
         return base
     if mode == "RGBA":
-        base.putalpha(Image.fromarray((x * 255).astype("uint8"), "L"))
+        base.putalpha(plane(lambda x, y: x * 255))
         return base
     if mode == "L":
         return base.convert("L")
     if mode == "LA":
         im = base.convert("L")
-        im.putalpha(Image.fromarray((y * 255).astype("uint8"), "L"))
+        im.putalpha(plane(lambda x, y: y * 255))
         return im
     if mode == "P":
         return base.quantize(64)
@@ -115,8 +125,8 @@ def test_a1_exif_transpose_is_asked_to_work_in_place(monkeypatch):
 
 
 def _stripes(mode: str, n=2000) -> Image.Image:
-    arr = (np.arange(n)[None, :].repeat(n, 0) % 3 == 0).astype("uint8") * 255  # 1 px lines every 3 px
-    im = Image.fromarray(arr, "L")
+    row = bytes(255 if i % 3 == 0 else 0 for i in range(n))  # 1 px lines every 3 px
+    im = Image.frombytes("L", (n, n), row * n)
     if mode == "P":
         return im.convert("RGB").quantize(2)
     if mode == "1":
@@ -125,7 +135,7 @@ def _stripes(mode: str, n=2000) -> Image.Image:
 
 
 def _std_of(prepared) -> float:
-    return float(np.asarray(Image.open(io.BytesIO(prepared.data)).convert("L"), dtype="float64").std())
+    return float(ImageStat.Stat(Image.open(io.BytesIO(prepared.data)).convert("L")).stddev[0])
 
 
 @pytest.mark.parametrize("mode", ["P", "1"])
