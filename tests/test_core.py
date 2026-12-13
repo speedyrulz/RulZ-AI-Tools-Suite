@@ -373,7 +373,7 @@ def test_download_one_file_skips_the_repo_listing(monkeypatch, tmp_path):
     hub.RepoFS('dataset', 'a/d').download([hub.Entry('README.md', False, size=3)], tmp_path)
     assert calls == ['file@abc123']  # one file: no repo-wide listing
     hub.RepoFS('dataset', 'a/d').download([hub.Entry('data', True)], tmp_path)
-    assert calls[-1] == "snapshot ['data/*']"
+    assert calls[-1] == 'file@abc123'  # a folder: its files one by one at the sha, no snapshot_download
 
 
 def test_mirror_push_deletes_last_in_its_own_commit(monkeypatch, tmp_path):

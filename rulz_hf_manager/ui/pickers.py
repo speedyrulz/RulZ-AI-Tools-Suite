@@ -10,7 +10,7 @@ from nicegui import run, ui
 
 from .. import hub
 from ..platform_utils import quick_locations, to_local_path
-from .common import SIZE_FORMAT_JS, fmt_date, notify_error
+from .common import SIZE_FORMAT_JS, KeySelectTable, await_dialog, fmt_date, notify_error
 
 _last_local_dir: Path | None = None
 
@@ -123,9 +123,9 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
                     {'name': 'created', 'label': 'Created', 'field': 'created', 'align': 'left', 'sortable': True},
                     {'name': 'modified', 'label': 'Modified', 'field': 'modified', 'align': 'left', 'sortable': True},
                 ]
-                table = ui.table(columns=columns, rows=[], row_key='path',
-                                 selection=None if folders_only else 'multiple',
-                                 pagination={'rowsPerPage': 0}) \
+                table = KeySelectTable(columns=columns, rows=[], row_key='path',
+                                       selection=None if folders_only else 'multiple',
+                                       pagination={'rowsPerPage': 0}) \
                     .props('flat dense virtual-scroll binary-state-sort') \
                     .classes('w-full flex-1 rulz-table rz-fill-table')
                 table.bind_filter_from(search, 'value')
@@ -184,6 +184,8 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             return
         if not latest.is_current(ticket):  # a newer go() started while this folder was scanned: drop this result
             return
+        if dialog.is_deleted:  # the picker was closed while the folder was scanned
+            return
         state['cwd'] = path
         _last_local_dir = path
         path_input.value = str(path)
@@ -199,7 +201,7 @@ async def pick_local(mode: str = 'any', title: str | None = None, start: str | P
             dialog.submit([r['path'] for r in table.selected]) if table.selected else None
 
     await go(state['cwd'])
-    return await dialog
+    return await await_dialog(dialog)
 
 
 async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Choose destination folder',
@@ -251,11 +253,11 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
         try:
             folders = [] if folder in state['virtual'] else await run.io_bound(fs.list_folders, folder)
         except Exception as e:  # noqa: BLE001
-            if ticket != state['ticket']:
+            if ticket != state['ticket'] or dialog.is_deleted:
                 return
             folders = []
             notify_error(e)
-        if ticket != state['ticket']:
+        if ticket != state['ticket'] or dialog.is_deleted:  # a newer show(), or the picker was closed meanwhile
             return
         folders += [v for v in state['virtual'] if hub.join(folder, v.rsplit('/', 1)[-1]) == v and v not in folders
                     and v != folder]
@@ -275,7 +277,7 @@ async def pick_remote_folder(fs: hub.RemoteFS, start: str = '', title: str = 'Ch
         choose.set_text(f'Choose "{folder or "/ (root)"}"')
 
     await show(state['folder'])
-    return await dialog
+    return await await_dialog(dialog)
 
 
 def _name_error(v: str) -> str | None:
