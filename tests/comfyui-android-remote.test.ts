@@ -7,7 +7,8 @@ import { SUITE_REPO } from '../src/shared/catalog'
 
 const ROOT = join(__dirname, '..')
 const DIR = 'apps/rulz-comfyui-android-remote'
-const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8')
+// Line endings normalized: a Windows checkout has CRLF (text=auto).
+const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
 
 describe('RulZ ComfyUI Android Remote', () => {
   it("is a phone app: its QR code is on RulZ ComfyUI Launcher's page", () => {

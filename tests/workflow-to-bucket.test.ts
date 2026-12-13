@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { findApp } from '@shared/catalog'
 
 const ROOT = join(__dirname, '..')
-const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8')
+// Line endings normalized: a Windows checkout has CRLF (text=auto).
+const read = (rel: string): string => readFileSync(join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
 
 describe('RulZ Workflow to Bucket Helper', () => {
   const app = findApp('workflow-to-bucket')!
