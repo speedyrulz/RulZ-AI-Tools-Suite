@@ -30,6 +30,11 @@ JPEG artifact removal has two modes (switch next to its slider):
   verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`. Without a usable NVIDIA GPU it
   still runs, on the CPU, but takes minutes per picture: the editor and Save all then say so.
 
+On a large photo the editor first shows a quick screen-sized **Draft** of Color noise removal and
+shadow changes, then the full-size result. JPEG artifact removal and Detail recovery can't be shown
+on a shrunken picture, so once a full-size result with either of them is on screen, the editor keeps it
+until the next full-size result instead of showing a draft without them.
+
 ## Shadow areas
 
 Open a photo and paint over a shadow to brighten it to the light level around it:
@@ -107,12 +112,17 @@ NVIDIA GPU (about 2 GB of video memory).
   formats are kept; a file is never written over any picture in the list (`_prepared` is added instead).
   Pictures with nothing to change are copied as they are, so they lose nothing to re-compression.
   JPEGs are saved at quality 97 with full color resolution (4:4:4), so the color edges the clean-up
-  restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG
-  and WebP files, so it looks the same in other apps; other details (camera, date, location) are only
-  kept in pictures copied as they are.
+  restores aren't blurred again. A photo's color profile (Display P3, Adobe RGB…) is kept in JPEG, PNG,
+  WebP and TIFF files, so it looks the same in other apps.
+- Camera details: cleaned-up, shadow-lifted and cropped JPEG, PNG and WebP pictures keep the camera's make
+  and model, the software, artist and copyright, the dates and times taken, and the exposure (shutter speed,
+  aperture, ISO, exposure bias, metering, flash, focal length, lens). Everything else is left out, on
+  purpose: the GPS location, thumbnails, the camera maker's notes, XMP, comments, serial numbers and IDs.
+  The picture is saved upright, so it isn't turned again in other apps. BMP and TIFF pictures get none.
+  Pictures **Save all** copies unchanged keep everything, GPS location included.
 
 Supported: JPG, PNG, WebP, BMP, TIFF (8- and 16-bit, transparency kept for PNG/WebP/TIFF; a gray TIFF
-with transparency loses it when it's cleaned up, and a cleaned-up TIFF loses its color profile).
+with transparency loses it when it's cleaned up).
 
 ## Running
 

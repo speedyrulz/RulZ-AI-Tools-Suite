@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from .. import ai_jpeg, ai_mask, config, imageio
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
 from . import theme
-from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready
+from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downloads
 from .auto_crop import AutoCropDialog, finish_searches
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
@@ -43,6 +43,7 @@ def _thumb_side() -> int:
     return max(64, min(config.THUMB_MAX_SIDE, math.ceil(max(PIC_W, PIC_H) * dpr)))
 
 
+NEAR_SCREENS = 2  # cards this many screens above and below the visible ones keep their preview picture
 THUMB_KEYS = ("color",)  # thumbnails are too small to show JPEG blocks or fine detail (see _thumb_key)
 
 
@@ -194,6 +195,10 @@ class MainWindow(QMainWindow):
         self._thumb_side = _thumb_side()
         self._saver: SaveAll | None = None
         self._closing = False
+        # Only the cards on screen and a couple of screens either side keep their preview picture (3,000 of
+        # them took ~300 MB); the others are made again when they come near. Scrolling starts this, at most
+        # every 40 ms (a timer that restarts on every scroll step would wait until the scrolling stops).
+        self._near_timer = QTimer(self, singleShot=True, interval=40, timeout=self._update_near)
 
         self.stack = QStackedWidget()
         self.setCentralWidget(self.stack)
@@ -208,6 +213,7 @@ class MainWindow(QMainWindow):
         for b in self.findChildren(QPushButton):  # a click doesn't ring a button; Tab still reaches it
             b.setFocusPolicy(Qt.TabFocus)
         self.stack.currentWidget().setFocus()  # start on the content, not on the first button
+        self.grid.verticalScrollBar().valueChanged.connect(self._near_changed)
 
     # ---- layout ----------------------------------------------------------
     def _build_library(self) -> QWidget:
@@ -426,7 +432,48 @@ class MainWindow(QMainWindow):
             if not self.add_paths(paths):
                 self.statusBar().showMessage("No new images in what you dropped", 4000)
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._near_changed()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._near_changed()
+
     # ---- previews --------------------------------------------------------
+    def _near_changed(self, *_):
+        if not self._closing and not self._near_timer.isActive():
+            self._near_timer.start()
+
+    def _near_items(self) -> set[int] | None:
+        """id()s of the cards that keep a preview picture: those on screen and NEAR_SCREENS screens either side,
+        and the picture open in the editor. None when the grid can't say yet (not laid out): every card then."""
+        rows = self._visible_rows(self.grid.viewport().rect())
+        if rows is None:
+            return None
+        lo, hi = rows
+        margin = (hi - lo + 1) * NEAR_SCREENS
+        near = {id(it) for it in self.items[max(0, lo - margin):hi + margin + 1]}
+        if self.editor.item is not None:
+            near.add(id(self.editor.item))
+        return near
+
+    def _update_near(self):
+        """After the view moved: let go of the preview pictures of cards that are far away (preview_key goes
+        too, or the card would never be made again) and make those that came near and aren't up to date."""
+        near = self._near_items()
+        if near is None or self._closing:
+            return
+        due = []
+        for it in self.items:
+            if id(it) in near:
+                if it.thumb is not None and it.preview_key != _thumb_key(it, self.globals):
+                    due.append(it)
+            elif it.preview is not None:
+                it.preview = it.preview_key = None
+        if due:
+            self._queue_render(due)
+
     def _queue_render(self, items):
         items = [it for it in items if it.thumb is not None and id(it) in self._cards]
         if len(items) > 1:
@@ -485,6 +532,7 @@ class MainWindow(QMainWindow):
         there for the next round)."""
         deadline = time.perf_counter() + 0.025
         free = self._render_pool.maxThreadCount() - len(self._in_flight)
+        near = self._near_items()
         waiting = []  # in the queue's order: running ones, and those started now
         while self._render_queue and free > 0 and time.perf_counter() < deadline:
             it = self._render_queue.popleft()
@@ -492,8 +540,9 @@ class MainWindow(QMainWindow):
                 waiting.append(it)
                 continue
             key = _thumb_key(it, self.globals)
-            if it.removed or id(it) not in self._cards or it.preview_key == key:
-                self._queued.discard(id(it))  # gone, or showing the right picture already
+            if it.removed or id(it) not in self._cards or it.preview_key == key \
+                    or (near is not None and id(it) not in near):
+                self._queued.discard(id(it))  # gone, showing the right picture already, or far from the view
                 continue
             self._in_flight[id(it)] = key
             self._render_pool.start(RenderThumb(it, key, it.settings(self.globals), self._render_emitter))
@@ -510,6 +559,10 @@ class MainWindow(QMainWindow):
         if self._closing:
             return
         current = not it.removed and id(it) in self._cards and _thumb_key(it, self.globals) == key
+        if current:
+            near = self._near_items()
+            if near is not None and id(it) not in near:
+                current = False  # scrolled far away while it was made: made again when it comes near
         if current and isinstance(result, Exception):
             # the card keeps its old picture; marked done for this value, or it would be tried again forever
             it.preview_key = key
@@ -629,6 +682,7 @@ class MainWindow(QMainWindow):
         self._render_queue = deque(it for it in self._render_queue if id(it) in self._cards)
         self._queued = set(map(id, self._render_queue))
         self._update_counts()
+        self._near_changed()  # cards that were far away may have moved into view without a scroll
 
     def _clear(self):
         if not self.items:
@@ -676,6 +730,7 @@ class MainWindow(QMainWindow):
         self.editor.close_image()
         self.stack.setCurrentIndex(0)
         self.grid.setFocus()
+        self._near_changed()  # the window may have been resized while the grid was hidden
 
     # ---- auto crop -------------------------------------------------------
     def _auto_crop(self):
@@ -770,10 +825,19 @@ class MainWindow(QMainWindow):
             self._saver.cancel()
             self._saver.wait()
         finish_searches()  # Auto crop searches still ending after their screen closed
+        finish_downloads()  # and AI downloads cancelled a moment ago
         self._render_timer.stop()
         self._pool.clear()
         self._render_pool.clear()
         self._pool.waitForDone()  # running thumbnail loads finish before their receiver goes away
         self._render_pool.waitForDone()
         self.editor.shutdown()
+        # A warm-up still waiting on the global thread pool then does nothing, and one that is running drops its
+        # model as soon as it is done, instead of keeping it for the rest of the exit. (A running warm-up can't
+        # be cut short: PyTorch's import, most of the wait, isn't interruptible.)
+        for release in (ai_jpeg.release, ai_mask.release):
+            try:
+                release()
+            except Exception:  # noqa: BLE001 - while PyTorch is half imported (a warm-up under way) its
+                pass  # cuda module isn't there yet; closing must still go on
         super().closeEvent(e)

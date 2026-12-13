@@ -269,7 +269,10 @@ class ThreadedPreviewTests(_Window):
         return log
 
     def _current(self, w):
-        return all(it.preview_key == main_window._thumb_key(it, w.globals) for it in w.items)
+        # Only the cards near the view keep a preview (far ones are let go to save memory)
+        near = w._near_items()
+        return all(it.preview_key == main_window._thumb_key(it, w.globals)
+                   for it in w.items if near is None or id(it) in near)
 
     def test_previews_are_made_off_the_gui_thread_with_a_few_jobs_out(self):
         w = self.win
