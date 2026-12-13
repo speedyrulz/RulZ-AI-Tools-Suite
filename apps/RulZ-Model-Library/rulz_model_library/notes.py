@@ -129,6 +129,7 @@ class NotesStore:
         self._lock = threading.RLock()
         self._items: dict[str, dict] = {}
         self._raw: bytes | None = None  # what is on disk now, as far as we know
+        self._bak_cache: tuple | None = None  # (.bak mtime_ns, size, ok): status() does not parse the backup again
         self._state = 'missing'
         self._detail = ''
         self._load()
@@ -175,11 +176,23 @@ class NotesStore:
         return self._state in ('unreadable', 'damaged')
 
     def _backup_ok(self) -> bool:
+        """Does notes.json.bak read cleanly? Parsed again only when the file's mtime or size changed (or after a save
+        or a restore), not on every status() call."""
+        try:
+            st = os.stat(self._bak)
+            stamp = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            self._bak_cache = None
+            return False
+        if self._bak_cache is not None and self._bak_cache[:2] == stamp:
+            return self._bak_cache[2]
         try:
             _parse(self._bak.read_bytes())
-            return True
+            ok = True
         except (OSError, ValueError):
-            return False
+            ok = False
+        self._bak_cache = (stamp[0], stamp[1], ok)
+        return ok
 
     # ---- public
 
@@ -260,6 +273,7 @@ class NotesStore:
             log.exception('could not save the notes')
             raise ValueError('The notes could not be saved (%s). Nothing was changed.' % (e.strerror or e))
         self._raw = raw
+        self._bak_cache = None  # the backup was rewritten: look at it again
         self._state, self._detail = 'ok', ''
 
     def restore_backup(self) -> None:
@@ -284,4 +298,5 @@ class NotesStore:
             except OSError as e:
                 raise ValueError('The backup could not be put back (%s). Nothing was changed.' % (e.strerror or e))
             self._items, self._raw = items, raw
+            self._bak_cache = None
             self._state, self._detail = 'ok', ''

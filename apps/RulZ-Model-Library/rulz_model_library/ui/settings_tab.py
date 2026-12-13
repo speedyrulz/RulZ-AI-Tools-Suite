@@ -40,6 +40,8 @@ class SettingsTab:
         self._civitai_auto_switch: Any = None
         self._civitai_previews_switch: Any = None
         self._remove_previews_button: Any = None
+        self._root_wanted: dict[str, bool] = {}  # folder id -> the switch position to save (latest click)
+        self._root_saving: set[str] = set()  # folder ids with a save running
         self._remove_dialog: Any = None
         self._remove_dialog_text: Any = None
         self._theme_toggle: Any = None
@@ -382,6 +384,7 @@ class SettingsTab:
 
                 ui.button('Rebuild at the next start', color=None, on_click=go) \
                     .props('unelevated dense no-caps color=primary')
+        dialog.on('hide', lambda _=None: dialog.delete())  # made on each click: removed when it closes
         dialog.open()
 
     async def _request_rebuild(self) -> None:
@@ -536,13 +539,27 @@ class SettingsTab:
         self._update_rescan_buttons()
 
     async def _toggle_root(self, root_id: str, enabled: bool) -> None:
-        # saved off the event loop (a locked settings.json can take a second); on failure the switch goes back
-        try:
-            await run.io_bound(self.library.set_root_enabled, root_id, enabled)
-        except Exception as exc:
-            notify_error(f'Could not save: {exc}')
-            self.refresh()  # redraws the switches from the saved settings
+        # saved off the event loop (a locked settings.json can take a second); on failure the switch goes back.
+        # One save per folder at a time: a click while one runs only sets the wanted value, which is saved after it, so
+        # the file always ends as the last click left the switch.
+        self._root_wanted[root_id] = enabled
+        if root_id in self._root_saving:
             return
+        self._root_saving.add(root_id)
+        try:
+            while True:
+                value = self._root_wanted[root_id]
+                try:
+                    await run.io_bound(self.library.set_root_enabled, root_id, value)
+                except Exception as exc:
+                    notify_error(f'Could not save: {exc}')
+                    self.refresh()  # redraws the switches from the saved settings
+                    return
+                if self._root_wanted[root_id] == value:
+                    break
+        finally:
+            self._root_saving.discard(root_id)
+            self._root_wanted.pop(root_id, None)
         self._update_rescan_buttons()  # a folder that is turned off cannot be rescanned
         self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
         if self.on_roots_changed:
@@ -893,10 +910,10 @@ class SettingsTab:
         except Exception as exc:
             notify_error(f'Could not start Civitai lookup: {exc}')
 
-    def _on_theme_toggle(self, value: str | None) -> None:
-        if self._syncing_theme:
-            return
-        self.look.set_dark(value != 'light')
+    def _on_theme_toggle(self, value: str | None) -> Any:
+        if self._syncing_theme:  # checked now, not when the coroutine runs: the flag is only set while syncing
+            return None
+        return self.look.set_dark(value != 'light')  # a coroutine: the page runs it
 
     def _on_look_changed(self, dark: bool) -> None:
         # PageLook.set_dark has saved the theme (a save rewrites the whole file): a note about a repeated folder id

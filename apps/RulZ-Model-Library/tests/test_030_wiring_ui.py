@@ -109,7 +109,12 @@ def all_text(page: Any) -> str:
 async def select(user: Any, lib: WiringLibrary, **over: Any) -> tuple[dict[str, Any], Any]:
     rec_of(lib, **over)
     h = await _page(user, lib)
-    h['page'].library_tab.select_file(WIN_KEY)
+    tab = h['page'].library_tab
+    tab.select_file(WIN_KEY)
+    for _ in range(100):  # the picture list arrives off the event loop (audit B14): wait for it
+        if tab._pics_cache is not None and tab._pics_cache[0] == tab._pics_want:
+            break
+        await asyncio.sleep(0.03)
     return h, h['page']
 
 

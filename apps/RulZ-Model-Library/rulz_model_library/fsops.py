@@ -184,6 +184,15 @@ def real_of(path: str) -> str:
     return os.path.join(os.path.realpath(folder), name)
 
 
+def resolved_path(path: str) -> str:
+    """A file's fully resolved path as the scan stores it for a non-link (headers.model_file_item): the real path of
+    its folder (links and junctions resolved) + its name; the path itself when the folder cannot be resolved."""
+    try:
+        return os.path.join(os.path.realpath(os.path.dirname(path) or '.'), os.path.basename(path))
+    except (OSError, ValueError):
+        return path
+
+
 def real_folder(folder: str) -> str:
     """The real path of a folder that may not exist yet: its nearest existing part resolved (links and junctions,
     the last part too), the missing rest appended."""
@@ -532,13 +541,19 @@ def _check_cancel(cancel) -> None:
         raise OpError('cancelled', 'Cancelled.')
 
 
-def sha256_file(path: str, cancel=None, progress=None, phase: str = 'hash') -> tuple:
-    """(sha256, os.stat before reading). OpError('changed') when the file changed while it was read."""
+def sha256_file(path: str, cancel=None, progress=None, phase: str = 'hash', want=None) -> tuple:
+    """(sha256, os.stat before reading). OpError('changed') when the file changed while it was read. want (a
+    confirmed identity: 'size', 'mtime_ns', 'ino'?, 'dev'?): the file must be that very file before, during (the
+    opened handle) and after the read, else OpError('changed')."""
     st = os.stat(path)
+    if want is not None and not _same_file(st, want):
+        raise OpError('changed', '%s changed since it was checked: nothing was copied.' % os.path.basename(path))
     h = hashlib.sha256()
     buf = bytearray(CHUNK)
     view = memoryview(buf)
     with open(path, 'rb', buffering=0) as f:
+        if want is not None and not _same_file(os.fstat(f.fileno()), want):
+            raise OpError('changed', '%s changed since it was checked: nothing was copied.' % os.path.basename(path))
         while True:
             _check_cancel(cancel)
             n = _readinto(f, buf, phase)
@@ -548,7 +563,8 @@ def sha256_file(path: str, cancel=None, progress=None, phase: str = 'hash') -> t
             if progress:
                 progress(n, phase)
     st2 = os.stat(path)
-    if st2.st_size != st.st_size or st2.st_mtime_ns != st.st_mtime_ns:
+    if st2.st_size != st.st_size or st2.st_mtime_ns != st.st_mtime_ns or (want is not None
+                                                                           and not _same_file(st2, want)):
         raise OpError('changed', 'The file changed while it was read.')
     return h.hexdigest(), st
 
@@ -1243,6 +1259,25 @@ def ident_of(path: str) -> dict:
     return {'size': lst.st_size, 'mtime_ns': lst.st_mtime_ns, 'ino': lst.st_ino, 'dev': lst.st_dev}
 
 
+# What the auto-empty compares with a journal's identity. Not the device: on WSL2 the distro's disk can come back as
+# another device after a restart, so a device number from weeks ago says nothing.
+HELD_KEYS = ('size', 'mtime_ns', 'ino')
+
+
+def _held_ident(f: dict):
+    """The identity a journal file had when it was held (ident_of at hold time; a hold is a rename on one
+    filesystem, so it stays): size, mtime_ns, ino. None when the journal has none that is complete (an older
+    journal)."""
+    ident = f.get('ident')
+    if not isinstance(ident, dict) or not all(_is_int(ident.get(k)) for k in HELD_KEYS):
+        return None
+    return {k: ident[k] for k in HELD_KEYS}
+
+
+def _is_held_file(st, held: dict) -> bool:
+    return st.st_size == held['size'] and st.st_mtime_ns == held['mtime_ns'] and st.st_ino == held['ino']
+
+
 def _verifier(paths, verify):
     """None without verify. Otherwise the files must be exactly the ones in verify ([{'name', 'size', 'mtime_ns',
     'ino'?, 'dev'?}], from the plan the user confirmed or from a verified copy), each unchanged (lstat: a file
@@ -1408,7 +1443,7 @@ def held_list(holdings, side: str) -> list:
                             'problem': unsafe or ('This entry cannot be used: %s Its files are left alone.'
                                                   % e.message)})
                 continue
-            files, missing = [], []
+            files, missing, changed, unknown = [], [], [], False
             for f in j['files']:
                 ident = None
                 try:
@@ -1418,6 +1453,11 @@ def held_list(holdings, side: str) -> list:
                 present = ident is not None
                 if not present:
                     missing.append(f['name'])
+                held = _held_ident(f)  # what was held (the auto-empty is bound to it)
+                if held is None:
+                    unknown = True
+                elif present and any(ident[k] != held[k] for k in HELD_KEYS):
+                    changed.append(f['name'])
                 files.append({'name': f['name'], 'orig_path': f['orig_path'], 'size': f.get('size') or 0,
                               'mtime': f.get('mtime'), 'sha256': f.get('sha256'), 'is_link': bool(f.get('is_link')),
                               'model': bool(f.get('model')), 'present': present, 'ident': ident})
@@ -1427,6 +1467,12 @@ def held_list(holdings, side: str) -> list:
                            'old place.')
             elif not problem and missing:
                 problem = 'Files missing from the holding folder: %s' % ', '.join(missing)
+            elif not problem and changed:
+                problem = ('Files in this entry changed since they were held: %s. It is not removed automatically; '
+                           'check them before you empty it.' % ', '.join(changed))
+            elif not problem and unknown:
+                problem = ('This entry was held by an older version, which did not record exactly which files were '
+                           'held: it is not removed automatically.')
             held_at = j.get('held_at')
             out.append({'holding': holding, 'id': eid, 'side': side, 'state': j.get('state'),
                         'reason': j.get('reason') or '', 'root_id': j.get('root_id') or '',
@@ -1560,22 +1606,49 @@ def _check_expected(targets, expect) -> None:
                                  'again. Nothing was removed.')
 
 
-def _check_eligible(j: dict, older_than, present) -> None:
-    """For the auto-empty: the entry must still be 'held', older than the cutoff, with every file present."""
+def _check_finished(j: dict) -> None:
+    """Empty (by the user or automatic) only for an entry whose move into the holding folder finished (state
+    'held'). One stuck in 'moving' can still be restored (Restore puts back what is there). An entry in state 'held'
+    with files missing can be emptied by hand: Empty removes what is there, then the journal."""
+    if j.get('state') != 'held':
+        raise OpError('incomplete', 'The move into the holding folder did not finish for this entry, so Empty is '
+                                    'switched off for it (Restore puts back the files that are there). Nothing was '
+                                    'removed.')
+
+
+def _check_eligible(j: dict, older_than, lstat_name) -> list:
+    """For the auto-empty: the entry must still be 'held', older than the cutoff, with every file present and each
+    the very file that was held (the journal's identity; a journal without one is left alone). Returns those
+    identities ([{'name', 'size', 'mtime_ns', 'ino', 'dev'}]; size, mtime_ns and ino from the journal, the device of
+    the file as found now, see HELD_KEYS): each file is checked against them again right before its own delete."""
     t = j.get('held_at')
     if j.get('state') != 'held' or not _finite_time(t) or not _finite_time(older_than) or t > older_than \
             or t > time.time():
         raise OpError('changed', 'The entry changed since it was listed: left alone.')
-    if not all(present(f['name']) for f in j['files']):
-        raise OpError('changed', 'Files of the entry are missing: left alone.')
+    held = []
+    for f in j['files']:
+        name = _plain(f['name'])
+        lst = lstat_name(name)
+        if lst is None:
+            raise OpError('changed', 'Files of the entry are missing: left alone.')
+        want = _held_ident(f)
+        if want is None:
+            raise OpError('changed', 'The journal of this entry does not record which files were held (an older '
+                                     'version made it): left alone.')
+        if not _is_held_file(lst, want):
+            raise OpError('changed', '%s in the holding entry is not the file that was held: left alone.' % name)
+        held.append(dict(want, dev=lst.st_dev, name=name))
+    return held
 
 
 def empty(holding: str, side: str, eid, older_than=None, expect=None) -> dict:
     """The only permanent delete: unlink the files the journal lists, directly inside the entry folder, never
     following a link; then rmdir the entry folder and unlink the journal. The whole entry is checked before the
-    first unlink. older_than (the auto-empty): the entry must at this moment still be 'held', held before that time
-    and complete, else it is left alone. expect (Empty by the user): the files present must be exactly the ones the
-    user confirmed, unchanged."""
+    first unlink. An entry whose move into the holding folder did not finish (not 'held') is never emptied (code
+    'incomplete'); one with files missing is (what is there, then the journal). older_than (the auto-empty): the
+    entry must at this moment still be 'held', held before that time and complete, each file the very one that was
+    held (journal size, mtime_ns and inode), else it is left alone. expect (Empty by the user): the
+    files present must be exactly the ones the user confirmed, unchanged."""
     holding = check_path(holding, 'The holding folder')
     if not _match(ENTRY_ID, eid):
         raise OpError('invalid', 'That is not a holding entry.')
@@ -1596,8 +1669,11 @@ def _empty_by_path(holding, eid, entry, j, older_than, expect=None) -> dict:
         except FileNotFoundError:
             return None
 
+    _check_finished(j)
     if older_than is not None:
-        _check_eligible(j, older_than, lambda n: lstat_name(n) is not None)
+        held = _check_eligible(j, older_than, lstat_name)
+        if expect is None:
+            expect = held  # the auto-empty deletes only the very files that were held
     targets = _check_entry_files(j, lstat_name)
     _check_expected(targets, expect)
     freed = 0
@@ -1691,8 +1767,11 @@ def _empty_by_fd(holding, eid, j, older_than, expect=None) -> dict:
                 except FileNotFoundError:
                     return None
 
+            _check_finished(j)
             if older_than is not None:
-                _check_eligible(j, older_than, lambda n: lstat_name(n) is not None)
+                held = _check_eligible(j, older_than, lstat_name)
+                if expect is None:
+                    expect = held  # the auto-empty deletes only the very files that were held
             targets = _check_entry_files(j, lstat_name)
             _check_expected(targets, expect)
             freed = 0
@@ -1795,7 +1874,7 @@ def op_rename(req, dry: bool) -> dict:
     check_one = _verifier([src for src, _ in pairs], req.get('verify'))  # exactly what the user confirmed
     _move_all(pairs, before=check_one)
     st = os.stat(pairs[0][1])
-    plan.update(path=pairs[0][1], size=st.st_size, mtime=st.st_mtime)
+    plan.update(path=pairs[0][1], size=st.st_size, mtime=st.st_mtime, real_path=resolved_path(pairs[0][1]))
     return plan
 
 
@@ -1835,7 +1914,7 @@ def op_move(req, dry: bool) -> dict:
         remove_dirs(created)
         raise
     st = os.stat(pairs[0][1])
-    plan.update(path=pairs[0][1], size=st.st_size, mtime=st.st_mtime)
+    plan.update(path=pairs[0][1], size=st.st_size, mtime=st.st_mtime, real_path=resolved_path(pairs[0][1]))
     return plan
 
 
@@ -1877,7 +1956,11 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
     expected = req.get('sha256')
     if not _match(HEX64, expected):
         raise OpError('invalid', 'a copy needs an independent expected SHA-256')
-    _verifier([s for s, _ in pairs], req.get('verify'))  # exactly the files the user confirmed
+    verify = req.get('verify')
+    _verifier([s for s, _ in pairs], verify)  # exactly the files the user confirmed
+    # each side file is hashed only while it is still the very file the user confirmed
+    confirmed = None if verify is None else {v['name']: v for v in verify
+                                             if isinstance(v, dict) and isinstance(v.get('name'), str)}
     created = makedirs_inside(dest_dir, roots, notify)
     staged, committed, results, sources, idents = [], [], {}, [], {}
     try:
@@ -1888,7 +1971,8 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
             if i == 0:
                 sha, exp_size, exp_mtime = expected, req.get('expect_size'), req.get('expect_mtime')
             else:
-                sha, st = sha256_file(s, cancel, progress, 'hash')
+                sha, st = sha256_file(s, cancel, progress, 'hash',
+                                      want=None if confirmed is None else confirmed[os.path.basename(s)])
                 exp_size, exp_mtime = st.st_size, st.st_mtime
             r = copy_verify(s, dest_dir, os.path.basename(d), partials[i], sha, exp_size, exp_mtime, cancel,
                             progress, commit=False, notify=notify)
@@ -1932,7 +2016,8 @@ def op_copy(req, dry: bool, progress=None, cancel=None, notify=None) -> dict:
         st = os.stat(d)
         out.append({'from': s, 'path': d, 'size': st.st_size, 'mtime': st.st_mtime, 'sha256': results.get(i),
                     'model': i == 0})
-    plan.update(path=pairs[0][1], size=out[0]['size'], mtime=out[0]['mtime'], copied=out, sources=sources,
+    plan.update(path=pairs[0][1], size=out[0]['size'], mtime=out[0]['mtime'], real_path=resolved_path(pairs[0][1]),
+                copied=out, sources=sources,
                 created_dirs=created)
     return plan
 

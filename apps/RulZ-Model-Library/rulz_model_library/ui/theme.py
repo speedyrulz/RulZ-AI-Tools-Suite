@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from nicegui import app, ui
+from nicegui import app, run, ui
 
 APP_ROOT = Path(__file__).resolve().parent.parent.parent
 STATIC = Path(__file__).resolve().parent.parent / 'static'
@@ -258,12 +258,13 @@ class PageLook:
     def on_change(self, fn: Callable[[bool], None]) -> None:
         self._listeners.append(fn)
 
-    def set_dark(self, dark: bool, save: bool = True) -> None:
+    async def set_dark(self, dark: bool, save: bool = True) -> None:
         self.dark_mode.set_value(dark)
         if save:
-            # one field, applied under the library's lock to the current settings (never edit the live object)
+            # one field, applied under the library's lock to the current settings (never edit the live object); saved
+            # off the event loop: a locked settings.json is retried for over a second
             try:
-                self._library.update_settings(dark=dark)
+                await run.io_bound(lambda: self._library.update_settings(dark=dark))
             except Exception as exc:  # the look still changes; only saving it failed
                 try:
                     ui.notify('Could not save the theme: %s' % exc, type='warning')
@@ -276,5 +277,5 @@ class PageLook:
         for fn in self._listeners:
             fn(dark)
 
-    def toggle(self) -> None:
-        self.set_dark(not self.dark)
+    async def toggle(self) -> None:
+        await self.set_dark(not self.dark)

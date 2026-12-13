@@ -517,7 +517,7 @@ def test_full_page_renders_and_interacts() -> None:
 
             # Theme toggle persists via Settings.dark
             assert lib.settings().dark is True
-            page.look.toggle()
+            await page.look.toggle()  # saved off the event loop (audit B18)
             assert lib.settings().dark is False
             assert any(c[0] == 'save_settings' for c in lib.calls)
 
