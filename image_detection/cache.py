@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
+
+
+log = logging.getLogger("image_detection.cache")
 
 
 def rubric_hash(rubric: str) -> str:
@@ -23,7 +27,9 @@ class TagResult:
 
 
 class ResultCache:
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, max_rows: int = 0):
+        """`max_rows`: rows kept per table; when a table has more, the oldest are deleted as the cache
+        opens. 0 = no limit."""
         path = Path(path)
         if str(path) != ":memory:":
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -60,9 +66,31 @@ class ResultCache:
                 created_at    REAL NOT NULL,
                 PRIMARY KEY (raw_hash, prep_key)
             );
+            CREATE INDEX IF NOT EXISTS results_created ON results (created_at);
+            CREATE INDEX IF NOT EXISTS prepared_created ON prepared (created_at);
             """
         )
         self._db.commit()
+        if max_rows > 0:
+            self._prune(max_rows)
+
+    def _prune(self, max_rows: int) -> None:
+        """Drop the oldest rows of each table beyond `max_rows`. Never raises: a cache that cannot be
+        trimmed still works. No VACUUM (slow); freed pages are reused by new rows."""
+        for table in ("results", "prepared", "expansions"):
+            try:
+                with self._lock:
+                    (count,) = self._db.execute(f"SELECT count(*) FROM {table}").fetchone()
+                    if count > max_rows:
+                        self._db.execute(
+                            f"DELETE FROM {table} WHERE rowid IN "
+                            f"(SELECT rowid FROM {table} ORDER BY created_at ASC LIMIT ?)",
+                            (count - max_rows,),
+                        )
+                        self._db.commit()
+                        log.info("cache: pruned %d old rows from %s", count - max_rows, table)
+            except Exception as e:  # noqa: BLE001
+                log.warning("cache: could not prune %s: %s: %s", table, type(e).__name__, e)
 
     def get_many(self, image_hash: str, rubric_hashes: Iterable[str], model_id: str) -> dict[str, TagResult]:
         hashes = list(dict.fromkeys(rubric_hashes))

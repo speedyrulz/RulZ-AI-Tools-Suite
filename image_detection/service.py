@@ -29,6 +29,19 @@ PREPARE_VERSION = "r3"
 T = TypeVar("T")
 
 
+def b64_size(n_bytes: int) -> int:
+    """Characters of base64 for n_bytes bytes (padded)."""
+    return (n_bytes + 2) // 3 * 4
+
+
+def b64_limit(max_bytes: int) -> int:
+    """Longest data_b64 accepted for an image of at most max_bytes: its base64 size plus room for a
+    data: prefix and line breaks (4% on top: CRLF every 64 characters is 3.1%). The decoded size is
+    checked again afterwards, so this slack never lets a bigger image through."""
+    size = b64_size(max_bytes)
+    return size + size // 25 + 128
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -145,7 +158,7 @@ class DetectionService:
             self.llamas = [LlamaClient(self.s, url=u) for u in self.s.llama_urls]
         self.llama = self.llamas[0]
         self.pool = LlamaPool(self.llamas, self.s.llama_parallel)
-        self.cache = cache or ResultCache(self.s.cache_path)
+        self.cache = cache or ResultCache(self.s.cache_path, self.s.cache_max_rows)
         self._fetch = fetch_client or httpx.AsyncClient()
         self._owns_fetch = fetch_client is None
         self._fetch_slots = asyncio.Semaphore(self.s.fetch_concurrency)
@@ -257,7 +270,13 @@ class DetectionService:
         if img.data is not None:
             return img.data
         if img.data_b64:
-            return decode_b64(img.data_b64)
+            # base64 is 4 characters per 3 bytes; a little extra for line breaks and a data: prefix
+            if len(img.data_b64) > b64_limit(self.s.max_image_bytes):
+                raise ImageError("image too large")
+            data = await asyncio.to_thread(decode_b64, img.data_b64)
+            if len(data) > self.s.max_image_bytes:  # the length check above leaves room for line breaks
+                raise ImageError("image too large")
+            return data
         if img.url:
             async with self._fetch_slots:
                 return await fetch_url(self._fetch, img.url, self.s.fetch_timeout_s, self.s.max_image_bytes)
