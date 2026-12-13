@@ -2,6 +2,9 @@
 .venv/
 logs/
 output/
+checklists.json
+checklists.json.bad-*
+checklists.json.part
 # The model (about 9.7 GB; scripts\download_model.py fetches it) and the image cache
 image_detection/LLM/
 image_detection/data/
