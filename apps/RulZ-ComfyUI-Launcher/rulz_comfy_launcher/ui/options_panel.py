@@ -159,6 +159,7 @@ class OptionsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._catalog: Catalog | None = None
+        self._built_catalog: Catalog | None = None   # the catalog the rows on screen were built from
         self._options: dict[str, OptionState] | None = None
         self._rows: dict[str, OptionRow] = {}
         self._row_order: list[str] = []
@@ -214,10 +215,14 @@ class OptionsPanel(QWidget):
         self._catalog = catalog
         self._build()
 
-    def set_options(self, options: dict[str, OptionState] | None):
-        """Show a profile's options. The dictionary is edited in place."""
+    def set_options(self, options: dict[str, OptionState] | None, catalog: Catalog | None = None):
+        """Show a profile's options. The dictionary is edited in place. A catalog given here
+        replaces the current one without building first: the rows are built once, for both."""
         self._options = options
-        if self._rows and [s.name for s in self._specs()] == list(self._row_order):
+        if catalog is not None:
+            self._catalog = catalog
+        if self._rows and self._catalog is self._built_catalog \
+                and [s.name for s in self._specs()] == list(self._row_order):
             # Same set of rows as before: only the ticks and values change.
             for name, row in self._rows.items():
                 row.set_state(options.get(name) if options else None)
@@ -255,6 +260,7 @@ class OptionsPanel(QWidget):
         self._sections.clear()
         self._section_rows.clear()
         catalog = self._catalog
+        self._built_catalog = catalog
         if catalog is None:
             return
         self.source_label.setText(f"Option list: {catalog.label()}")

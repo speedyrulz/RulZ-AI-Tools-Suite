@@ -107,7 +107,7 @@ class GpuMonitor(QObject):
             proc.readyReadStandardOutput.disconnect(self._on_output)
             proc.finished.disconnect(self._on_finished)
             proc.kill()
-            proc.waitForFinished(1000)
+            proc.waitForFinished(200)   # kill is immediate; a short wait avoids "destroyed while running"
             proc.deleteLater()
 
     def _start_process(self):
@@ -117,12 +117,12 @@ class GpuMonitor(QObject):
         proc.readyReadStandardOutput.connect(self._on_output)
         proc.finished.connect(self._on_finished)
         proc.errorOccurred.connect(self._on_error)
+        if self._job is not None:
+            proc.started.connect(lambda p=proc: self._job.assign(p.processId()))
         self._proc = proc
         self._buffer = b""
         proc.start(self._exe, [f"--query-gpu={_QUERY}", "--format=csv,noheader,nounits",
                                f"--loop={self._interval}"])
-        if self._job is not None and proc.waitForStarted(3000):
-            self._job.assign(proc.processId())
 
     def _on_output(self):
         if self._proc is None:

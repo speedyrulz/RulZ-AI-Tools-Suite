@@ -255,6 +255,11 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
         error("The listen address must not contain spaces (separate several addresses with commas).")
     if profile.gpu_mode == GPU_SELECT and not profile.gpus:
         error("'Selected GPUs' is chosen, but no GPU is ticked.")
+    if profile.gpu_mode == GPU_SELECT and len(profile.gpus) > 1:
+        cuda = catalog.get("--cuda-device")
+        if cuda is not None and cuda.type == "int":
+            error("This ComfyUI accepts only one GPU in --cuda-device. "
+                  "Pick one card, or update ComfyUI.")
 
     # Options the launcher sets itself are never taken from the option list.
     enabled = {name for name, state in profile.options.items()
