@@ -1,0 +1,98 @@
+"""The Space overview (0.6.0): where the disk space goes. Pure functions over the records Library._assemble() builds
+and the holding entries held() lists: no disk access, no index writes.
+
+Every real file is counted once, by one representative row: a link (symlink, junction) to another indexed file adds no
+bytes, and two links to one file are one file (the same rule as totals() and duplicates()). Hard links are separate real
+paths and count as copies: a known limit. A file is in one source, one kind and one base model, so the entries of one
+list never overlap and add up to the total."""
+from __future__ import annotations
+
+BIGGEST = 20  # the biggest real files listed
+DUPLICATE_TOP = 10  # the duplicate groups listed (most wasted space first)
+
+
+def _size(rec: dict) -> int:
+    return int(rec.get('size') or 0)
+
+
+def representatives(records: list[dict]) -> list[dict]:
+    """One row for each real file, (side, real_path): a row that is not a link when there is one (else the first link
+    row), ties by key. A link to another indexed file is only a second name of that file."""
+    best: dict[tuple, dict] = {}
+    for r in records:
+        real = (r.get('side'), r.get('real_path'))
+        cur = best.get(real)
+        if cur is None:
+            best[real] = r
+            continue
+        mine = (1 if r.get('is_link') else 0, str(r.get('key')))
+        theirs = (1 if cur.get('is_link') else 0, str(cur.get('key')))
+        if mine < theirs:
+            best[real] = r
+    return sorted(best.values(), key=lambda r: str(r.get('key')))
+
+
+def _group(reps: list[dict], name_of) -> dict:
+    out: dict = {}
+    for r in reps:
+        k = name_of(r)
+        e = out.setdefault(k, {'files': 0, 'bytes': 0})
+        e['files'] += 1
+        e['bytes'] += _size(r)
+    return out
+
+
+def emptiable(entry: dict) -> bool:
+    """Empty all removes this entry (the Holding tab's rule: not a damaged entry, not one without a journal, not one in
+    a holding folder that is not private). An entry that does not say follows its state."""
+    flag = entry.get('emptiable')
+    return bool(flag) if flag is not None else entry.get('state') not in ('damaged', 'orphan')
+
+
+def holding_total(entries: list[dict] | None) -> dict:
+    """Exactly what Empty all would remove: the entries it takes and their size."""
+    take = [e for e in (entries or []) if emptiable(e)]
+    return {'bytes': sum(int(e.get('size') or 0) for e in take), 'entries': len(take)}
+
+
+def space(records: list[dict], held: list[dict] | None = None) -> dict:
+    reps = representatives(records)
+    total = {'files': len(reps), 'bytes': sum(_size(r) for r in reps)}
+
+    sources = {}
+    for r in reps:
+        rid = r.get('root_id')
+        e = sources.setdefault(rid, {'root_id': rid, 'label': r.get('root_label') or '', 'side': r.get('side'),
+                                     'files': 0, 'bytes': 0})
+        e['files'] += 1
+        e['bytes'] += _size(r)
+    by_source = sorted(sources.values(), key=lambda e: (-e['bytes'], str(e['label']).lower(), str(e['root_id'])))
+
+    kinds = _group(reps, lambda r: r.get('kind') or 'other')
+    by_kind = sorted(({'kind': k, **v} for k, v in kinds.items()), key=lambda e: (-e['bytes'], e['kind']))
+    bases = _group(reps, lambda r: r.get('base_model') or '')
+    by_base = sorted(({'base_model': k, **v} for k, v in bases.items()),
+                     key=lambda e: (-e['bytes'], e['base_model']))
+
+    big = sorted(reps, key=lambda r: (-_size(r), str(r.get('key'))))[:BIGGEST]
+    biggest = [{'key': r['key'], 'name': r.get('name') or '', 'side': r.get('side'), 'path': r.get('path') or '',
+                'kind': r.get('kind') or 'other', 'size': _size(r)} for r in big]
+
+    # duplicates: the same rule as Library.duplicates(): hashed files with one SHA-256 in two or more real files
+    by_sha: dict[str, list[dict]] = {}
+    for r in records:
+        if r.get('sha256') and r.get('hash_state') == 'done':
+            by_sha.setdefault(r['sha256'], []).append(r)
+    groups = []
+    for sha, members in by_sha.items():
+        real = {(m.get('side'), m.get('real_path')) for m in members}
+        if len(real) < 2:
+            continue
+        size = _size(members[0])
+        groups.append({'sha256': sha, 'name': members[0].get('name') or '', 'count': len(real),
+                       'wasted': size * (len(real) - 1)})
+    groups.sort(key=lambda g: (-g['wasted'], g['sha256']))
+    duplicates = {'bytes': sum(g['wasted'] for g in groups), 'groups': len(groups), 'top': groups[:DUPLICATE_TOP]}
+
+    return {'total': total, 'by_source': by_source, 'by_kind': by_kind, 'by_base': by_base, 'biggest': biggest,
+            'duplicates': duplicates, 'holding': holding_total(held)}

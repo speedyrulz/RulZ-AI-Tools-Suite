@@ -19,6 +19,7 @@ import os
 import posixpath
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, wsl
+from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, verify, wsl
+from . import space as space_calc
 from .config import Root, RootKind, Settings, Side
 from .fileops import OpFailed
 from .hashing import HashQueue
@@ -37,7 +39,7 @@ log = logging.getLogger(__name__)
 
 __all__ = ['Library', 'Root', 'Settings', 'Side', 'RootKind']
 
-FLAG_ORDER = ('damaged?', 'copies differ', 'hash mismatch', 'unsafe pickle', 'duplicate')
+FLAG_ORDER = ('damaged?', 'changed on disk', 'copies differ', 'hash mismatch', 'unsafe pickle', 'duplicate')
 COMMIT_EVERY = 200  # no longer used by the scan (see SCAN_BATCH); kept for old imports
 SCAN_BATCH = 50  # scanned files collected in memory before one short write transaction
 SCAN_FLUSH_SECONDS = 0.5  # ... or this long since the last write, whichever comes first
@@ -213,7 +215,8 @@ class Library:
         self._unanswered = False  # the distro search timed out: WSL did not answer
         # the hash worker's wait for the startup ends when the queue is cancelled (cancel() + wait_idle())
         self._hash = HashQueue(self._index, lambda: self._wsl_distro(self._hash._cancel), on_done=None,
-                               on_idle=self._after_hashing)
+                               on_idle=self._after_hashing, on_verify_done=self._verify_done)
+        self._wall = time.time  # the clock of the re-check schedule (tests replace it)
         self._scan_cancel = threading.Event()
         self._scan = {'running': False, 'root': '', 'files': 0, 'errors': [], 'finished_at': self._index.last_finished()}
         self._cache: tuple | None = None
@@ -734,6 +737,10 @@ class Library:
                 self._auto_rescan_tick()
             except Exception:
                 log.exception('the automatic rescan check failed')
+            try:
+                self._auto_verify_tick()
+            except Exception:
+                log.exception('the scheduled re-check failed')
 
     def _auto_rescan_busy(self) -> bool:
         """A scan, a hashing pass (running or still queued), a file action, an index rebuild request or the start-up
@@ -745,6 +752,8 @@ class Library:
         if not self._ready.is_set() or (init is not None and init.is_alive()):
             return True
         hs = self._hash.status()
+        if hs.get('mode') == 'verify':  # a re-check in progress (it can take hours) does not hold the rescan back
+            return self.index_rebuild_pending()
         return bool(hs.get('running') or hs.get('queue') or self.index_rebuild_pending())
 
     def _auto_rescan_tick(self, now: float | None = None) -> bool:
@@ -904,6 +913,7 @@ class Library:
         rows = [r for r in self._index.all_files() if r['root_id'] in enabled]
         civ = self._index.civitai_map()
         pickles = self._index.pickle_map()
+        vmap = self._index.verify_map()
         done = [r for r in rows if r['sha256'] and r['hash_state'] == 'done']
 
         by_sha: dict[str, set] = {}
@@ -952,6 +962,9 @@ class Library:
             pickle = self._pickle_record(r, pickles.get(r['key']))
             if pickle and pickle['verdict'] == 'danger':
                 flags.append('unsafe pickle')
+            vres = verify.valid_result(r, vmap.get((r['side'], r['real_path'])))
+            if vres and vres['state'] == 'changed':
+                flags.append(verify.FLAG)
             records.append({
                 'key': r['key'], 'side': r['side'], 'path': r['path'], 'name': r['name'], 'folder': r['folder'],
                 'root_id': r['root_id'], 'root_label': r['root_label'], 'rel': r['rel'], 'size': r['size'],
@@ -960,7 +973,7 @@ class Library:
                 'is_link': r['is_link'], 'real_path': r['real_path'], 'sha256': sha,
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
-                'pickle': pickle, 'notes_ok': is_done,
+                'pickle': pickle, 'verify': verify.public(vres), 'notes_ok': is_done,
                 'flags': [f for f in FLAG_ORDER if f in flags],
                 'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
                                     and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
@@ -1087,6 +1100,176 @@ class Library:
     def problems(self) -> list[dict]:
         records, _ = self._assemble()
         return [dict(r) for r in records if any(f != 'duplicate' for f in r['flags'])]
+
+    # ------------------------------------------------------------------ space overview (0.6.0)
+
+    def space(self) -> dict:
+        """Where the disk space goes (see space.py). Lists the holding folders (one WSL agent run when WSL folders are
+        on), so it may block: call it off the UI loop, like held()."""
+        records, _ = self._assemble()
+        try:
+            held = self.held()
+        except Exception:
+            log.exception('the holding folders could not be listed for the space overview')
+            held = []
+        return space_calc.space(records, held)
+
+    # ------------------------------------------------------------------ disk health re-check (0.6.0)
+
+    def _verify_last_start(self) -> float | None:
+        try:
+            raw = self._index.get_meta('verify_last_start')
+            return float(raw) if raw else None
+        except (ValueError, TypeError, sqlite3.Error):
+            return None
+
+    def _verify_last(self) -> dict | None:
+        try:
+            raw = self._index.get_meta('verify_last')
+            data = json.loads(raw) if raw else None
+        except (ValueError, TypeError, sqlite3.Error):
+            return None
+        if not isinstance(data, dict):
+            return None
+        return {k: data.get(k) for k in ('started', 'files', 'bytes', 'changed', 'errors')}
+
+    def verify_status(self) -> dict:
+        st = self._hash.verify_state()
+        days = self._settings.verify_days
+        return {'running': st['running'], 'done': st['done'], 'total': st['total'], 'bytes_done': st['bytes_done'],
+                'bytes_total': st['bytes_total'], 'last': self._verify_last(),
+                'next_due': verify.next_due(days, self._verify_last_start(), self._wall())}
+
+    def _verify_done(self, run: dict) -> None:
+        """The re-check jobs of a run are all over (the hash worker calls this): remember how it went."""
+        last = {'started': run.get('started'), 'files': run.get('files', 0), 'bytes': run.get('bytes', 0),
+                'changed': run.get('changed', 0), 'errors': run.get('errors', 0)}
+        try:
+            self._index.set_meta('verify_last', json.dumps(last))
+        except Exception:
+            log.exception('could not store the result of the re-check run')
+        log.info('re-check finished: %s files, %s bytes, %s changed, %s errors', last['files'], last['bytes'],
+                 last['changed'], last['errors'])
+
+    def _verify_busy_reason(self) -> str:
+        with self._lock:
+            if self._scan['running']:
+                return 'A scan is running: re-check when it has finished.'
+            if self._act['running']:
+                return 'A file action is running: re-check when it has finished.'
+        init = self._init_thread
+        if not self._ready.is_set() or (init is not None and init.is_alive()):
+            return 'The app is still starting: try again in a moment.'
+        if self.index_rebuild_pending():
+            return 'A new index was asked for: restart the app first.'
+        hs = self._hash.status()
+        if hs.get('running') or hs.get('queue'):
+            return 'Hashing is running: re-check when it has finished.'
+        return ''
+
+    def _begin_verify(self, now: float | None = None) -> int:
+        """Pick the files that are due and queue them. Sets verify_last_start. Returns how many were queued."""
+        s = self._settings
+        gb = s.verify_budget_gb if isinstance(s.verify_budget_gb, int) and s.verify_budget_gb > 0 else 200
+        rows = self._index.all_files()
+        vmap = self._index.verify_map()
+        due = verify.due_rows(rows, vmap, set(self._enabled_ids()), gb * verify.GB)
+        now = self._wall() if now is None else now
+        self._index.set_meta('verify_last_start', repr(now))
+        try:
+            self._index.prune_verify()
+        except Exception:
+            log.exception('could not drop old re-check results')
+        if not due:
+            self._index.set_meta('verify_last', json.dumps({'started': now, 'files': 0, 'bytes': 0, 'changed': 0,
+                                                            'errors': 0}))
+            return 0
+        return self._hash.start_verify([verify.job_from_row(r) for r in due])
+
+    def start_verify(self) -> int:
+        """Re-check now, with the budget of the settings. ValueError (a sentence for the user) when something is
+        running. Returns how many files were queued (0: nothing is due)."""
+        self._refuse_if_inert()
+        with self._lock:
+            if self._closed:
+                raise ValueError('The app is closing.')
+        if self._hash.verify_state()['running']:
+            raise ValueError('A re-check is already running.')
+        why = self._verify_busy_reason()
+        if why:
+            raise ValueError(why)
+        return self._begin_verify()
+
+    def verify_again(self, key: str) -> bool:
+        """Re-check just this file now (first in line among the re-check jobs). ValueError when it cannot be."""
+        self._refuse_if_inert()
+        with self._lock:
+            if self._closed:
+                raise ValueError('The app is closing.')
+            if self._act['running']:
+                raise ValueError('A file action is running: re-check when it has finished.')
+        row = self._index.get(key)
+        if row is None:
+            raise ValueError('That file is not in the library any more.')
+        if not verify.hash_is_current(row):
+            raise ValueError('Hash this file first: a re-check compares the file with its stored hash.')
+        return bool(self._hash.start_verify([verify.job_from_row(row)], front=True))
+
+    def accept_new_contents(self, key: str) -> dict:
+        """The file's contents changed on disk and the user says the new contents are right: the hash the re-check
+        found becomes the file's hash, and the notes, tags and favourite of the old hash are copied to it when it has
+        none (the old hash keeps its own). The file itself is not touched. ValueError when the file has no changed
+        result any more. Returns {'ok': True, 'notes': 'copied' | 'exists' | 'none' | 'failed', 'message': text}."""
+        self._refuse_if_inert()
+        rec = self.file(key)
+        if rec is None:
+            raise ValueError('That file is not in the library any more.')
+        v = rec.get('verify')
+        if not v or v.get('state') != 'changed' or not v.get('found'):
+            raise ValueError('This file has no changed contents to accept.')
+        row = self._index.get(key)
+        vrow = self._index.get_verify(row['side'], row['real_path']) if row else None
+        if row is None or vrow is None or vrow.get('state') != 'changed':
+            raise ValueError('This file has no changed contents to accept.')
+        old = row['sha256']
+        taken = self._index.set_hash(row['side'], row['real_path'], vrow['found'], vrow['size'], vrow['mtime'])
+        if not taken:
+            raise ValueError('The file changed since the re-check: check it again.')
+        self._index.set_verify_ok(row['side'], row['real_path'])
+        try:
+            outcome = self._notes.copy_to(old, vrow['found'])
+        except ValueError as e:
+            outcome = 'failed'
+            log.warning('notes were not copied to the new hash: %s', e)
+        self._bump_extra()
+        text = {'copied': 'Notes, tags and favourite were copied from the old checksum.',
+                'exists': 'The new checksum already has notes, so nothing was copied.',
+                'none': '', 'failed': 'The notes could not be copied.'}[outcome]
+        message = 'The new contents are now this file\'s checksum. The file itself was not changed.'
+        return {'ok': True, 'notes': outcome, 'message': (message + ' ' + text).strip()}
+
+    def _auto_verify_tick(self, now: float | None = None, wall: float | None = None) -> bool:
+        """One look at the re-check schedule: due when verify_days > 0 and the last run started more than that many
+        days ago (or never). Starts only when the automatic rescan would be allowed to start: not in the first minute
+        after the start, not while inert, closing or busy. verify_last_start is set when the run starts."""
+        now = self._auto_clock() if now is None else now
+        wall = self._wall() if wall is None else wall
+        days = self._settings.verify_days
+        if self._closed or self._inert or not isinstance(days, int) or days <= 0:
+            return False
+        if not verify.is_due(days, self._verify_last_start(), wall):
+            return False
+        if now - self._started_mono < AUTO_RESCAN_QUIET or self._auto_rescan_busy():
+            return False
+        if self._hash.verify_state()['running']:
+            return False
+        try:
+            queued = self._begin_verify(wall)
+        except Exception:
+            log.exception('the scheduled re-check could not start')
+            return False
+        log.info('scheduled disk health re-check started (%d files)', queued)
+        return True
 
     # ------------------------------------------------------------------ hashing
 

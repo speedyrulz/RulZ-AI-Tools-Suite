@@ -644,6 +644,7 @@ class LibraryTab:
             if rec.get('sha256'):
                 ui.label('SHA-256').classes('text-xs font-semibold rulz-muted uppercase mt-1')
                 ui.label(rec['sha256']).classes('text-xs rulz-mono break-all')
+                self._recheck_lines(rec)
 
             ui.separator()
 
@@ -744,6 +745,28 @@ class LibraryTab:
                                 ui.label(str(meta[mk])).classes('rz-meta-val rulz-mono')
             else:
                 ui.label('No metadata keys in header.').classes('text-xs rulz-muted')
+
+    @staticmethod
+    def _recheck_lines(rec: dict[str, Any]) -> None:
+        """The disk health re-check, in words: when the file was last re-checked, and for a file whose contents changed
+        on disk both hashes. Only for a file with a current hash."""
+        if (rec.get('hash_state') or '') != 'done':
+            return
+        v = rec.get('verify')
+        if not isinstance(v, dict):
+            ui.label('Never re-checked').classes('text-xs rulz-muted')
+            return
+        when = fmt_date(v.get('checked_at'))
+        if v.get('state') == 'changed':
+            ui.label(f'Changed on disk: found at the re-check of {when}. The file was not changed by the app.') \
+                .classes('text-xs rz-err')
+            ui.label(f"Stored hash: {v.get('expected') or ''}").classes('text-xs rulz-mono rulz-muted break-all')
+            ui.label(f"Hash found now: {v.get('found') or ''}").classes('text-xs rulz-mono rz-err break-all')
+        elif v.get('state') == 'error':
+            ui.label(f"Last re-checked: {when}, but the file could not be read ({v.get('error') or 'unknown error'})") \
+                .classes('text-xs rz-warn')
+        else:
+            ui.label(f'Last re-checked: {when}').classes('text-xs rulz-muted')
 
     # ---- pickle check (F8)
 

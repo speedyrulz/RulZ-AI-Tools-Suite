@@ -18,6 +18,7 @@ from .holding_tab import HoldingTab
 from .library_tab import LibraryTab
 from .problems_tab import ProblemsTab
 from .settings_tab import SettingsTab
+from .space_tab import SpaceTab
 from .theme import ICON_URL, STATIC, PageLook
 
 log = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ class ModelLibraryPage:
         self.duplicates_tab: DuplicatesTab | None = None
         self.problems_tab: ProblemsTab | None = None
         self.holding_tab: HoldingTab | None = None
+        self.space_tab: SpaceTab | None = None
         self.actions = ActionDialogs(library, on_started=self._on_action_started)
         self.settings_tab: SettingsTab | None = None
 
@@ -140,6 +142,7 @@ class ModelLibraryPage:
                 with ui.tab('problems', label='Problems', icon='warning_amber'):
                     self._prob_badge = ui.badge('', color='negative').props('rounded').classes('ml-1')
                     self._prob_badge.set_visibility(False)
+                ui.tab('space', label='Space', icon='pie_chart')
                 with ui.tab('holding', label='Holding', icon='inventory'):
                     self._hold_badge = ui.badge('', color='primary').props('rounded').classes('ml-1')
                     self._hold_badge.set_visibility(False)
@@ -149,6 +152,7 @@ class ModelLibraryPage:
             self.library_tab.clear_search_box = self._clear_search_box
             self.duplicates_tab = DuplicatesTab(self.library, on_inspect=self._inspect_file, actions=self.actions)
             self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
+            self.space_tab = SpaceTab(self.library, on_inspect=self._inspect_file, on_goto=self._switch_tab)
             self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
             self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
 
@@ -159,6 +163,8 @@ class ModelLibraryPage:
                     self.duplicates_tab.build()
                 with ui.tab_panel('problems').classes('p-0 pt-2'):
                     self.problems_tab.build()
+                with ui.tab_panel('space').classes('p-0 pt-2'):
+                    self.space_tab.build()
                 with ui.tab_panel('holding').classes('p-0 pt-2'):
                     self.holding_tab.build()
                 with ui.tab_panel('settings').classes('p-0 pt-2'):
@@ -236,6 +242,8 @@ class ModelLibraryPage:
             self.duplicates_tab.refresh()
         elif tab_name == 'problems' and self.problems_tab is not None:
             self.problems_tab.refresh()
+        elif tab_name == 'space' and self.space_tab is not None:
+            self.space_tab.refresh(force=True)
         elif tab_name == 'holding' and self.holding_tab is not None:
             self.holding_tab.refresh()
         elif tab_name == 'settings' and self.settings_tab is not None:
@@ -666,6 +674,8 @@ class ModelLibraryPage:
             self.duplicates_tab.refresh()
         elif active == 'problems' and self.problems_tab is not None:
             self.problems_tab.refresh()
+        elif active == 'space' and self.space_tab is not None:
+            self.space_tab.refresh()
 
     def poll_status(self) -> None:
         scan = self.library.scan_status() or {}
@@ -754,7 +764,9 @@ class ModelLibraryPage:
             elif hash_running or hash_paused:
                 current = hashing.get('current') or ''
                 queue = int(hashing.get('queue') or 0)
-                state_word = 'Hashing paused' if hash_paused else 'Hashing'
+                verifying = hashing.get('mode') == 'verify'  # the disk health re-check shares the worker
+                state_word = ('Re-checking paused' if hash_paused else 'Re-checking') if verifying else \
+                    ('Hashing paused' if hash_paused else 'Hashing')
                 label = f'{state_word}: {current}' if current else state_word
                 self._progress_label.set_text(label)
                 sub = f'{fmt_size(done_bytes)} of {fmt_size(total_bytes)}'
