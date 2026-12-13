@@ -49,6 +49,13 @@ class _Download(QThread):
         total = sum(size for _, _, size, _ in self.files)
         base = 0  # bytes of the files finished before this one
         try:
+            # A download cancelled a moment ago may still be ending (it lets go within SOCKET_TIMEOUT): it must
+            # not write to the same .part file as this one, so wait for it first.
+            for old in list(_orphans):
+                if old is not self:
+                    while not old.wait(200):
+                        if self._cancel:
+                            raise RuntimeError("Cancelled")
             for url, dest, size, check in self.files:
                 part = dest.with_name(dest.name + ".part")
                 self._fetch(url, part, size, base, total)
@@ -94,6 +101,8 @@ class _Download(QThread):
             progressed = False
             try:
                 with urllib.request.urlopen(req, timeout=self.SOCKET_TIMEOUT) as r:
+                    if self._cancel:  # cancelled while waiting for the answer: don't touch the file
+                        raise RuntimeError("Cancelled")
                     if have and r.status == 206:
                         m = re.match(r"bytes (\d+)-", r.headers.get("Content-Range") or "")
                         if not m or int(m.group(1)) != have:  # not the bytes asked for
@@ -153,6 +162,14 @@ class _Restart(Exception):
 # Downloads that Cancel left running (a connect that hasn't timed out yet); kept so Qt doesn't destroy a
 # running thread, dropped when it ends.
 _orphans: list[_Download] = []
+
+
+def finish_downloads():
+    """Before the app exits: wait for cancelled downloads still ending (a few seconds at most), so no running
+    thread is destroyed."""
+    for dl in list(_orphans):
+        dl.cancel()
+        dl.wait(int((_Download.SOCKET_TIMEOUT + 2) * 1000))
 
 
 def _python_exe() -> str:
@@ -313,6 +330,8 @@ class _SetupDialog(QDialog):
                     sig.disconnect()
                 _orphans.append(dl)
                 dl.finished.connect(lambda: _orphans.remove(dl) if dl in _orphans else None)
+                if dl.isFinished() and dl in _orphans:  # it ended before the line above: nothing will remove it
+                    _orphans.remove(dl)
         super().reject()
 
 

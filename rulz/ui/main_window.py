@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from .. import ai_jpeg, ai_mask, config, imageio
 from ..filters import ADJUSTMENTS, BALANCED, BEST, process
 from . import theme
-from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready
+from .ai_setup import cpu_warning, ensure_crop_ready, ensure_ready, finish_downloads
 from .auto_crop import AutoCropDialog, finish_searches
 from .controls import AdjustRow, ModeSwitch
 from .editor_page import EditorPage
@@ -682,6 +682,7 @@ class MainWindow(QMainWindow):
         self._render_queue = deque(it for it in self._render_queue if id(it) in self._cards)
         self._queued = set(map(id, self._render_queue))
         self._update_counts()
+        self._near_changed()  # cards that were far away may have moved into view without a scroll
 
     def _clear(self):
         if not self.items:
@@ -729,6 +730,7 @@ class MainWindow(QMainWindow):
         self.editor.close_image()
         self.stack.setCurrentIndex(0)
         self.grid.setFocus()
+        self._near_changed()  # the window may have been resized while the grid was hidden
 
     # ---- auto crop -------------------------------------------------------
     def _auto_crop(self):
@@ -823,6 +825,7 @@ class MainWindow(QMainWindow):
             self._saver.cancel()
             self._saver.wait()
         finish_searches()  # Auto crop searches still ending after their screen closed
+        finish_downloads()  # and AI downloads cancelled a moment ago
         self._render_timer.stop()
         self._pool.clear()
         self._render_pool.clear()

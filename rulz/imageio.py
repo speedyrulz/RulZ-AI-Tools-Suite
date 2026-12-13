@@ -496,7 +496,7 @@ def _exif_ifd(block: bytes, bo: str, offset: int, keep: dict) -> tuple[dict, int
     if not 8 <= offset <= n - 2:
         raise ValueError("IFD outside the block")
     count_entries = struct.unpack_from(bo + "H", block, offset)[0]
-    if offset + 2 + 12 * count_entries > n:
+    if offset + 2 + 12 * count_entries + 4 > n:  # the entries and the next-IFD link after them
         raise ValueError("IFD cut short")
     kept, pointer = {}, None
     for i in range(count_entries):
