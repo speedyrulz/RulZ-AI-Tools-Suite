@@ -272,10 +272,15 @@ def test_a_pasted_file_still_being_read_is_deleted_at_the_next_input(qapp, tmp_p
             raise PermissionError("in use")
         return real(self, *args, **kwargs)
 
+    decoded: list[int] = []
+    panel._decoded.connect(lambda token, *_rest: decoded.append(token))
     monkeypatch.setattr(Path, "unlink", locked)
     second = _paste(panel, 20)
     assert Path(first).exists()  # could not be deleted yet
     busy["on"] = False
+    # The preview thread may still have the first file open (it decodes in order): wait until the
+    # second preview is done, or the real delete below fails for a real reason and the test flakes.
+    pump(qapp, lambda: panel._decode_token in decoded, what="the second preview")
     third = _paste(panel, 30)
     assert not Path(first).exists() and not Path(second).exists()
     assert _files(tmp_path) == [Path(third).name]
