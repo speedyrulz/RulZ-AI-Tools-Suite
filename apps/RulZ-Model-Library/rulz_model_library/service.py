@@ -753,7 +753,7 @@ class Library:
             return True
         hs = self._hash.status()
         if hs.get('mode') == 'verify':  # a re-check in progress (it can take hours) does not hold the rescan back
-            return self.index_rebuild_pending()
+            return bool(hs.get('hash_queue')) or self.index_rebuild_pending()  # but a queued hash job does
         return bool(hs.get('running') or hs.get('queue') or self.index_rebuild_pending())
 
     def _auto_rescan_tick(self, now: float | None = None) -> bool:
@@ -1142,6 +1142,8 @@ class Library:
 
     def _verify_done(self, run: dict) -> None:
         """The re-check jobs of a run are all over (the hash worker calls this): remember how it went."""
+        if self._closed:
+            return  # closing: the index is about to be closed
         last = {'started': run.get('started'), 'files': run.get('files', 0), 'bytes': run.get('bytes', 0),
                 'changed': run.get('changed', 0), 'errors': run.get('errors', 0)}
         try:
@@ -1163,7 +1165,7 @@ class Library:
         if self.index_rebuild_pending():
             return 'A new index was asked for: restart the app first.'
         hs = self._hash.status()
-        if hs.get('running') or hs.get('queue'):
+        if hs.get('running') or hs.get('queue') or hs.get('hash_queue'):
             return 'Hashing is running: re-check when it has finished.'
         return ''
 
@@ -1215,6 +1217,31 @@ class Library:
             raise ValueError('Hash this file first: a re-check compares the file with its stored hash.')
         return bool(self._hash.start_verify([verify.job_from_row(row)], front=True))
 
+    def _disk_stat(self, row: dict) -> tuple:
+        """(size, mtime) of the file on the disk right now. Reads the disk (WSL: one agent run): call it off the UI
+        loop. ValueError when it cannot be told."""
+        if row['side'] == 'win':
+            try:
+                st = os.stat(row['path'])
+            except OSError as e:
+                raise ValueError('The file could not be looked at (%s): use Hash again first.' % (e.strerror or e))
+            return st.st_size, st.st_mtime
+        got: dict = {}
+
+        def on_line(line: dict) -> None:
+            if line.get('type') == 'stat':
+                got.update(size=int(line['size']), mtime=float(line['mtime']))
+            elif line.get('type') == 'error':
+                got.setdefault('error', line.get('message') or 'error')
+
+        distro = self._wsl_distro()
+        if not distro:
+            raise ValueError('WSL is not available: try again when it is.')
+        wsl.run_agent(distro, ['stat', row['path']], on_line, idle_timeout=30.0)
+        if 'size' not in got:
+            raise ValueError('The file could not be looked at (%s): use Hash again first.' % got.get('error', 'no answer'))
+        return got['size'], got['mtime']
+
     def accept_new_contents(self, key: str) -> dict:
         """The file's contents changed on disk and the user says the new contents are right: the hash the re-check
         found becomes the file's hash, and the notes, tags and favourite of the old hash are copied to it when it has
@@ -1231,6 +1258,9 @@ class Library:
         vrow = self._index.get_verify(row['side'], row['real_path']) if row else None
         if row is None or vrow is None or vrow.get('state') != 'changed':
             raise ValueError('This file has no changed contents to accept.')
+        size, mtime = self._disk_stat(row)  # the file as it is now, not as the index last saw it
+        if not same_stat(size, mtime, vrow['size'], vrow['mtime']):
+            raise ValueError('The file changed since the re-check: use Hash again first.')
         old = row['sha256']
         taken = self._index.set_hash(row['side'], row['real_path'], vrow['found'], vrow['size'], vrow['mtime'])
         if not taken:

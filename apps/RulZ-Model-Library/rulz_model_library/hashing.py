@@ -26,6 +26,19 @@ LOCK_RETRY_PAUSE = 2.0  # seconds between those tries
 WSL_STALL_TIMEOUT = 300.0  # the heartbeat comes even when read() is stuck: the bytes read must keep growing
 
 
+def _identity(f):
+    """(st_dev, st_ino) of the file a reader has open: its own identity() (the Windows unbuffered reader has no
+    descriptor), else os.fstat of its descriptor; None when it cannot be told."""
+    ident = getattr(f, 'identity', None)
+    if callable(ident):
+        return ident()
+    fd = f.fileno()
+    if fd >= 0:
+        st = os.fstat(fd)
+        return (st.st_dev, st.st_ino)
+    return None
+
+
 class HashQueue:
     def __init__(self, index, distro: Callable[[], str], on_done: Callable[[list[str]], None] | None = None,
                  on_idle: Callable[[], None] | None = None,
@@ -55,6 +68,9 @@ class HashQueue:
         self._gate.set()
         self._cancel = threading.Event()
         self._closed = False
+        # held while a re-check result is stored or announced, and by close(): nothing of a re-check touches the index
+        # once close() has returned
+        self._store_guard = threading.Lock()
         self._version = 0  # bumped whenever the queued keys or the current key change (the page redraws on it)
         # disk health re-check jobs (0.6.0): a second kind of job, run only when no hash job is queued. They share the
         # worker, Pause and cancel with hashing and never write a hash.
@@ -243,7 +259,8 @@ class HashQueue:
                 t.join(max(0.0, deadline - time.monotonic()))
 
     def close(self) -> None:
-        self._closed = True
+        with self._store_guard:  # waits for a re-check result being stored; later ones store nothing
+            self._closed = True
         self.cancel()
         self._join_threads(5)
 
@@ -252,6 +269,7 @@ class HashQueue:
             running = self._worker is not None
             if self._vcurrent is not None or (not self._pending and self._vpending):  # re-checking, not hashing
                 return {'running': running, 'paused': not self._gate.is_set(), 'mode': 'verify',
+                        'hash_queue': len(self._pending),  # hash jobs queued meanwhile: they go first
                         'current': self._vcurrent['key'] if self._vcurrent else None,
                         'done_bytes': self._vbytes_done + (self._current_done if self._vcurrent else 0),
                         'total_bytes': self._vbytes_total, 'queue': len(self._vpending),
@@ -423,7 +441,10 @@ class HashQueue:
                 return
             if judged[0] == 'error':
                 self._verify_note('%s: %s' % (job['name'], judged[2]))
-            verify.store(self.index, job, judged)
+            with self._store_guard:
+                if self._closed:
+                    return  # closing: the index may be closed any moment
+                verify.store(self.index, job, judged)
             outcome = judged[0]
         except Exception as e:  # one bad file must not stop the run
             log.exception('re-checking %s failed', job.get('key'))
@@ -459,10 +480,13 @@ class HashQueue:
             run, self._vrun = self._vrun, None
             self._vlast = dict(run, finished=time.time())
         if self._on_verify_done is not None:
-            try:
-                self._on_verify_done(dict(self._vlast))
-            except Exception:
-                log.exception('after-re-check hook failed')
+            with self._store_guard:
+                if self._closed:
+                    return
+                try:
+                    self._on_verify_done(dict(self._vlast))
+                except Exception:
+                    log.exception('after-re-check hook failed')
 
     def _verify_windows(self, job: dict) -> dict | None:
         """Read a Windows file again from the disk (not the file cache): fsops._UncachedReader (a normal read only
@@ -478,9 +502,10 @@ class HashQueue:
             view = memoryview(buf)
             total = 0
             f = fsops._open_verify(path)
+            want = (st0.st_dev, st0.st_ino)
             try:
-                fd = f.fileno()
-                if fd >= 0 and not os.path.samestat(st0, os.fstat(fd)):
+                got = _identity(f)
+                if got is not None and got != want:  # the opened file is not the path's file
                     return {'error': 'the file changed while it was read'}
                 while True:
                     while not self._gate.wait(0.3):
@@ -494,6 +519,10 @@ class HashQueue:
                     h.update(view[:n])
                     total += n
                     self._current_done += n
+                got = _identity(f)  # again after the loop: a fallback to a normal read may have happened meanwhile
+                if got is not None and got != want:
+                    return {'error': 'the file changed while it was read'}
+                fd = f.fileno()
                 st2 = os.fstat(fd) if fd >= 0 else None
             finally:
                 f.close()
