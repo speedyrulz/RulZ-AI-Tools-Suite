@@ -1,4 +1,6 @@
+import type { Job } from '@shared/types'
 import { ImageIcon } from 'lucide-react'
+import { useRef } from 'react'
 import { api } from '../../lib/api'
 import { STATE_LABELS, jobFraction, previewJob, stateTone } from '../../lib/jobs'
 import { useCreate, batchResults } from '../../stores/create'
@@ -7,17 +9,35 @@ import { useJobs } from '../../stores/jobs'
 import { useServers } from '../../stores/servers'
 import { Badge, EmptyState, ProgressBar } from '../ui'
 
+/** Two jobs with the same content. The main process sends fresh copies of every job on each update, so reference
+ *  equality never holds; content equality lets a row or a pane skip a render when its own job did not change. */
+export function sameJob(a: Job, b: Job): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** What a preview pane shows of one batch: the job it follows, how many jobs the batch has, and that job's latest
+ *  preview frame. Each is selected on its own (a job that did not change keeps its reference, the others are
+ *  primitives), so the pane does not render for every other job's progress or preview. */
+export function useBatchPreview(batchId: string | null): { job: Job | undefined; batchCount: number; frame: string | undefined } {
+  const last = useRef<Job | undefined>(undefined)
+  const job = useJobs((s) => {
+    const next = previewJob(s.jobs, batchId)
+    if (next && last.current && sameJob(last.current, next)) return last.current
+    last.current = next
+    return next
+  })
+  const batchCount = useJobs((s) => (batchId ? s.jobs.reduce((n, j) => (j.batchId === batchId ? n + 1 : n), 0) : 0))
+  const frame = useJobs((s) => (job ? s.previews[job.id] : undefined))
+  return { job, batchCount, frame }
+}
+
 export function PreviewPane() {
   const batchId = useCreate((s) => s.batchId)
   const recent = useCreate((s) => s.recent)
-  const jobs = useJobs((s) => s.jobs)
-  const previews = useJobs((s) => s.previews)
   const servers = useServers((s) => s.servers)
-  const job = previewJob(jobs, batchId)
+  const { job, batchCount, frame } = useBatchPreview(batchId)
   const results = batchResults(recent, batchId)
-  const batchJobs = batchId ? jobs.filter((j) => j.batchId === batchId) : []
   const serverName = servers.find((s) => s.id === job?.serverId)?.name
-  const frame = job ? previews[job.id] : undefined
 
   if (!batchId) {
     return (
@@ -35,9 +55,9 @@ export function PreviewPane() {
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="font-[family-name:var(--font-display)] text-[15px] font-semibold">Live preview</h2>
           {job && <Badge tone={stateTone(job.state)}>{STATE_LABELS[job.state]}</Badge>}
-          {job && batchJobs.length > 1 && (
+          {job && batchCount > 1 && (
             <span className="text-xs text-faint tabular-nums">
-              Picture {job.index + 1} of {batchJobs.length}
+              Picture {job.index + 1} of {batchCount}
             </span>
           )}
           {serverName && <span className="text-xs text-faint">{serverName}</span>}

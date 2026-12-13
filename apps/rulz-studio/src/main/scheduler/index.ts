@@ -186,6 +186,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let requestTimer: ReturnType<typeof setTimeout> | undefined
   let saveTimer: ReturnType<typeof setTimeout> | undefined
+  /** The longer debounce for progress-only updates (see touchProgress). */
+  let progressTimer: ReturnType<typeof setTimeout> | undefined
   let emitTimer: ReturnType<typeof setTimeout> | undefined
   let lastEmit = 0
   let pollChain: Promise<unknown> = Promise.resolve()
@@ -228,6 +230,8 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
     if (flushed) return true // after stop()'s final write: the file stays as it was flushed
     if (saveTimer) clearTimeout(saveTimer)
     saveTimer = undefined
+    if (progressTimer) clearTimeout(progressTimer)
+    progressTimer = undefined
     try {
       saveState(jobsFile, persistedState())
       return true
@@ -264,6 +268,13 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   function touch(): void {
     if (!saveTimer) saveTimer = unref(setTimeout(writeNow, 250))
+    emitJobs()
+  }
+
+  /** Progress (job.progress, job.sampling) is transient: the file is written at most every 2 s for it, while the
+   *  window still gets its notices as before. Any other write (touch, writeNow) takes the pending one over. */
+  function touchProgress(): void {
+    if (!saveTimer && !progressTimer) progressTimer = unref(setTimeout(writeNow, 2000))
     emitJobs()
   }
 
@@ -593,7 +604,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
         // for the time-left estimate: when sampling began and ended (a video then decodes for about a minute in silence)
         if (!job.sampling) job.sampling = { startedAt: now() }
         if (e.max > 0 && e.value >= e.max && job.sampling.doneAt === undefined) job.sampling.doneAt = now()
-        touch()
+        touchProgress()
         break
       case 'execution_success':
         toCollecting(job)
@@ -1778,7 +1789,7 @@ export function createScheduler(deps: SchedulerDeps & SchedulerExtras): StudioSc
 
   async function stopNow(): Promise<void> {
     stopped = true
-    for (const t of [pollTimer, requestTimer, emitTimer, saveTimer]) if (t) clearTimeout(t)
+    for (const t of [pollTimer, requestTimer, emitTimer, saveTimer, progressTimer]) if (t) clearTimeout(t)
     for (const rt of rts.values()) rt.disconnect?.()
     writeNow()
     flushed = true
