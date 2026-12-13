@@ -24,7 +24,10 @@ EXPANSION_VERSION = "v2"
 SCORING_VERSION = "p1"
 # Part of the raw-bytes -> prepared-hash key: bump when prepare_image's output for the same input changes.
 # "r3" = 16-bit grayscale is scaled to 8 bits instead of clipped to white, and MIN_SHORT_EDGE joined the key.
-PREPARE_VERSION = "r3"
+# "r4" = palette and 1-bit images are resized smoothly (were nearest-neighbour). Other images prepare to the
+# same bytes as under r3 (checked on Pillow 12.2 and 13.0), so they only get decoded once more and keep
+# their cached verdicts; palette and 1-bit images are judged again.
+PREPARE_VERSION = "r4"
 
 T = TypeVar("T")
 

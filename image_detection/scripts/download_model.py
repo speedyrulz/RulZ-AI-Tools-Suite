@@ -77,8 +77,9 @@ def remote_info(url: str) -> tuple[int, str | None]:
     sha = None
     try:  # Hugging Face puts X-Linked-Etag on its own redirect answer, not on the CDN's final one
         req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "rulz-image-crawler"})
-        urllib.request.build_opener(_NoRedirect).open(req, timeout=60).close()
-    except urllib.error.HTTPError as e:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=60) as r:  # answered without a redirect
+            sha = expected_sha256(r.headers)
+    except urllib.error.HTTPError as e:  # the redirect (the handler refuses to follow it)
         sha = expected_sha256(e.headers)
     req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "rulz-image-crawler"})
     with urllib.request.urlopen(req, timeout=60) as r:
