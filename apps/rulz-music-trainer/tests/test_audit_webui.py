@@ -167,6 +167,19 @@ def test_review_two_updates_at_once_keep_both_fields(env, monkeypatch):
     assert saved["output_dir"] == "D:/out" and saved["dataset_dir"] == "D:/ds"
 
 
+def test_review_accepting_the_licence_keeps_another_tabs_save(env):
+    from rulzmusic.webui import license_dialog
+
+    st = env["state"]
+    st.settings = settings.load(env["app"])  # this tab's copy, from before the other tab saved
+    (env["app"] / settings.SETTINGS_FILE).write_text(json.dumps({"output_dir": "D:/other-tab"}), encoding="utf-8")
+    license_dialog.accept_sa3_license(st, when="2026-12-13")
+    saved = saved_fields(env["app"])
+    assert saved["output_dir"] == "D:/other-tab"  # not undone by this tab's older copy
+    assert saved["sa3_license_accepted"] is True and saved["sa3_license_accepted_at"] == "2026-12-13"
+    assert st.settings.sa3_license_accepted is True and st.form.get("license_accepted") is True
+
+
 def test_a_theme_toggle_does_not_overwrite_the_other_saved_fields(env):
     (env["app"] / settings.SETTINGS_FILE).write_text(json.dumps(
         {"output_dir": "D:/out", "dataset_dir": "D:/ds", "sa3_license_accepted": True,

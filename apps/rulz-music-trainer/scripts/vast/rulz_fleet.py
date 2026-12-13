@@ -2156,14 +2156,17 @@ class Fleet:
         return value if isinstance(value, dict) else None
 
     @staticmethod
-    def clean_start_answer(done, parsed: dict | None) -> bool:
+    def clean_start_answer(done, parsed: dict | None, entry: dict | None = None) -> bool:
         """MT: whether the agent's reply to start is one the run can be judged by without asking the instance: a
         parsed answer with exit 0 (running or queued), or a refusal the agent made (exit 1 with "[refused]" on stderr
         or {"error"} on stdout; a refused start spawned nothing). Anything else (exit 0 with nothing parseable, or a
         crash) may have started the run. An exit 0 counts only with a documented answer: a state of running or queued,
-        a race runner's {"race", ...}, or an {"error"}; any other object (an answer of an unknown shape) is asked about."""
+        a race runner's {"race": <this race's job>, ...}, or an {"error"}; any other object (an answer of an unknown shape,
+        another race's name) is asked about."""
         if done.returncode == 0:
-            return bool(parsed) and (parsed.get("state") in ("running", "queued") or "race" in parsed
+            race_started = bool(entry) and entry.get("kind") == "race" and parsed is not None \
+                and parsed.get("race") == entry.get("job")
+            return bool(parsed) and (parsed.get("state") in ("running", "queued") or race_started
                                      or bool(parsed.get("error")))
         stderr = (done.stderr or b"").decode("utf-8", "replace")
         return "[refused]" in stderr or bool(parsed and parsed.get("error"))
@@ -2208,7 +2211,7 @@ class Fleet:
                     outcome, reply, message = "sent", {"state": state}, "the connection dropped after it was sent"
                 else:  # None: it may be there, so only this instance takes it again (asking first)
                     outcome = "unreachable" if state == "" else "uncertain"
-            elif not self.clean_start_answer(done, parsed):
+            elif not self.clean_start_answer(done, parsed, entry):
                 # MT: an exit 0 with no JSON, or a failure the agent did not say is a refusal ("[refused]" on stderr
                 # or {"error"}): the run may have started anyway, so ask before it can go to another instance
                 state = self.landed(target, entry["job"], started, entry=entry["id"])

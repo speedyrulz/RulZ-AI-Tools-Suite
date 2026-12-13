@@ -490,6 +490,15 @@ def promote(staged: Path, target: Path) -> None:
             time.sleep(0.05)
 
 
+def lands_inside(real_dest: str, real_target: str) -> bool:
+    """MT: whether a resolved path is inside the resolved destination; another drive (a junction from C: to D:, where
+    commonpath raises ValueError) is outside."""
+    try:
+        return os.path.commonpath([real_dest, real_target]) == real_dest
+    except ValueError:
+        return False
+
+
 class PromoteFailed(OSError):
     """MT: a finished download could not be put in place; the staged copy is kept."""
 
@@ -526,8 +535,7 @@ def extract(stream, dest: Path, *, progress=None, allowed=None) -> list[str]:
                 name = member.name.rstrip("/")
                 # MT: the data filter checked the path against the staging folder; check the real place too, so a
                 # folder link inside dest cannot carry the file outside it (the old direct extract refused that)
-                real_dest = os.path.realpath(dest)
-                if os.path.commonpath([real_dest, os.path.realpath(dest / name)]) != real_dest:
+                if not lands_inside(os.path.realpath(dest), os.path.realpath(dest / name)):
                     raise tarfile.TarError(f"{member.name[:120]!r} would land outside {dest} through a link")
                 if member.isdir():
                     (dest / name).mkdir(parents=True, exist_ok=True)
