@@ -523,7 +523,7 @@ def test_a_late_probe_renders_here_from_the_retained_weights_and_a_best_save_wri
     rr, h = _open(tr, tmp_path, clock, monkeypatch)
     seen, finished = [], []
     _fake_rendering(T, tr, monkeypatch, seen)
-    tr._score_probe = lambda jobs, images, step, check=True: (61.0, None, {"face": [61.0], "body": []})
+    tr._score_probe = lambda jobs, images, step, check=True, clarity=True: (61.0, None, {"face": [61.0], "body": []})
     scored = _weights(tr.injected)
 
     def finish(step, face, body, images, seeds, took, opt, sched, injected, now=None):
@@ -563,7 +563,7 @@ def test_a_probe_that_came_back_is_scored_and_labelled_with_the_helper(tmp_path,
     finished = []
     tr._averaged = contextlib.nullcontext
     tr._probe_jobs = lambda step: _jobs(tr.job_dir, 2, step)
-    tr._score_probe = lambda jobs, images, step, check=True: (61.0, None, {"face": [61.0], "body": []})
+    tr._score_probe = lambda jobs, images, step, check=True, clarity=True: (61.0, None, {"face": [61.0], "body": []})
     tr._probe_finish = lambda step, face, body, images, seeds, took, o, s, inj, now=None: (
         finished.append((step, images, took, tr.probe_rendered_on, now)) or step >= 20)
     tr._keel_probe = lambda *a, **k: None
@@ -596,7 +596,7 @@ def test_a_probe_round_waits_for_the_one_still_out_and_renders_the_final_one_her
     order = []
     tr._averaged = contextlib.nullcontext
     tr._probe_jobs = lambda step: _jobs(tr.job_dir, 2, step)
-    tr._score_probe = lambda jobs, images, step, check=True: (60.0, None, {"face": [60.0], "body": []})
+    tr._score_probe = lambda jobs, images, step, check=True, clarity=True: (60.0, None, {"face": [60.0], "body": []})
     tr._probe_finish = lambda step, face, body, images, seeds, took, o, s, inj, now=None: (
         order.append(("acted", step)) or False)
     tr._keel_probe = lambda *a, **k: None
@@ -709,7 +709,7 @@ def test_the_shadow_round_compares_the_helper_with_the_instance(tmp_path, monkey
     tr.last_probe = None
     safely = lambda job: tr._side_job("probe", job, False)  # noqa: E731
     helper_scores = {"face": 60.4}
-    tr._score_probe = lambda jobs, images, step, check=True: (helper_scores["face"], 50.2, {})
+    tr._score_probe = lambda jobs, images, step, check=True, clarity=True: (helper_scores["face"], 50.2, {})
     assert tr._remote_probe_round(None, 10, None, None, tr.injected, False, False, safely) is False
     assert ran == [10] and tr.remote_probe is None and tr.remote_shadow["set"]  # rendered on both: nothing handed on
     shadow = tr.remote_shadow["round"]
@@ -898,7 +898,7 @@ def test_the_next_probe_does_not_wait_for_the_one_out_but_renders_it_here(tmp_pa
     _fake_rendering(T, tr, monkeypatch, seen)
     tr._averaged = contextlib.nullcontext
     tr._probe_jobs = lambda step: _jobs(tr.job_dir, 2, step)
-    tr._score_probe = lambda jobs, images, step, check=True: (60.0, None, {"face": [60.0], "body": []})
+    tr._score_probe = lambda jobs, images, step, check=True, clarity=True: (60.0, None, {"face": [60.0], "body": []})
     tr._probe_finish = lambda step, face, body, images, seeds, took, o, s, inj, now=None: (
         order.append((step, took)) or False)
     tr._keel_probe = lambda *a, **k: None
@@ -934,7 +934,7 @@ def test_the_end_of_training_waits_no_longer_than_the_old_rule(tmp_path, monkeyp
     _fake_rendering(T, tr, monkeypatch, seen)
     tr._averaged = contextlib.nullcontext
     tr._probe_jobs = lambda step: _jobs(tr.job_dir, 2, step)
-    tr._score_probe = lambda jobs, images, step, check=True: (60.0, None, {"face": [60.0], "body": []})
+    tr._score_probe = lambda jobs, images, step, check=True, clarity=True: (60.0, None, {"face": [60.0], "body": []})
     tr._probe_finish = lambda *a, **k: False
     tr._keel_probe = lambda *a, **k: None
     rr.first_round = False

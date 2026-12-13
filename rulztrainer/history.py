@@ -28,7 +28,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import storage, trainclock
+from . import clarity, storage, trainclock
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +131,10 @@ def probe_series(probes: list[dict], names=()) -> dict:
 
     out = {"face": pts("face_norm_ema", "face_ema"), "body": pts("body_norm_ema", "body_ema"),
            "combined": pts("combined_ema")}
+    for key in ("face_clarity", "body_clarity"):  # clarity.py: the step means, only when the run measured any
+        series = pts(key)
+        if series:
+            out[key] = series
     if names:
         by: dict[str, list[dict]] = {}
         for pr in probes:
@@ -191,6 +195,9 @@ def keep_probe_images(run_id: str, status: dict, root: Path | None = None, base:
                     continue
             entry = {"step": int(rec.get("step", m["step"])), "kind": m["kind"], "seed": int(m["seed"]),
                      "racer": racer, "file": f"{run_id}/{name}", **scores}
+            sharp = clarity.picture_named((rec.get("people") or {}).get(person) if person else rec, Path(img).name)
+            if sharp is not None:  # clarity.py: this picture's index and the area it was measured at
+                entry["clarity"], entry["clarity_area"] = sharp
             if person:  # per-person likeness: the render is that person's, with that person's scores
                 own = (rec.get("people") or {}).get(person) or {}
                 own_norm = own.get("face_norm") is not None or own.get("body_norm") is not None
@@ -211,6 +218,9 @@ def probe_raw(status: dict) -> dict:
     for rec in status.get("probes") or []:
         racer = probe_racer(rec, names) if names else ""
         e = {"step": rec.get("step"), "face": rec.get("face"), "body": rec.get("body")}
+        for key in ("face_clarity", "body_clarity", "clarity_seeds", "clarity_detail"):  # clarity.py (when measured)
+            if rec.get(key) is not None:
+                e[key] = rec[key]
         if names:
             e["racer"] = racer
         scale = rec.get("scale")

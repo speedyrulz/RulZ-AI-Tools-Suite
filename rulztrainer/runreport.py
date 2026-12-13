@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import clarity as CL
 from . import combined as CB
 from .caption_text import read_caption_text
 from .history import probe_racer as _probe_racer
@@ -162,6 +163,7 @@ def load(job_dir, root=None) -> Run:
         run.cfg = {}
     run.status = _json(job_dir / "status.json", {})
     run.probes = _jsonl(job_dir / "likeness.jsonl") or list(run.status.get("probes") or [])
+    run.probes = CL.merged_records(job_dir, run.probes)  # (a finished run measured later: clarity.jsonl)
     run.images = probe_images(job_dir / "probes")
     run.person_images = probe_images(job_dir / "probes", per_person=True)
     run.sweeps = [r for r in _jsonl(job_dir / "region_sweep.jsonl") if isinstance(r, dict) and not r.get("first")]
@@ -806,6 +808,67 @@ def likeness_chart(ax, run: Run, legend=True):
         ax.legend(frameon=False, fontsize=7.5, loc="upper left", ncol=3, handlelength=1.6)
 
 
+def clarity_rows(run: Run) -> list[dict]:
+    """The probe records the Clarity chart and table follow: the run's own line (everyone outside a race, the winner's
+    in one)."""
+    owners = best_racers(run)
+    return [r for r in run.probes if r.get("step") is not None and probe_racer(run, r) in owners]
+
+
+def clarity_softer(run: Run, kind: str) -> dict:
+    """{step: percent below the crispest} of the run's checkpoints that are softer than the crispest at the same area
+    (clarity.SOFT_RATIO); step 0 (no LoRA) is not a checkpoint (clarity.run_softer)."""
+    return CL.run_softer(clarity_rows(run))[kind]
+
+
+def has_clarity(run: Run) -> bool:
+    """Is there anything for the Clarity page? The same rows as its chart and table (the run's own line)."""
+    return any(r.get("face_clarity") is not None or r.get("body_clarity") is not None for r in clarity_rows(run))
+
+
+def clarity_notes(rows: list[dict]) -> list[dict]:
+    """Per row {kind: percent below the crispest} for the checkpoints (step above 0) that are softer than the crispest
+    of the rows measured at the same size, from each row's own numbers (a step logged twice, as a resumed run does,
+    labels each of its rows by its own value; the chart and run_softer use the later row of a step)."""
+    out: list[dict] = [{} for _ in rows]
+    for kind in CL.KINDS:
+        values, areas = {}, {}
+        for i, r in enumerate(rows):
+            got = CL.kind_points([r], kind).get(r.get("step"))
+            if got is not None and r["step"] > 0:
+                values[i], areas[i] = got
+        for i, pct in CL.soft_below(values, areas).items():
+            out[i][kind] = pct
+    return out
+
+
+def clarity_chart(ax, run: Run):
+    """Clarity (sharpness, clarity.py) of the face and body probe pictures per step, the step-0 (no LoRA) value dashed as
+    the reference, a softer checkpoint (30% below the crispest) ringed in amber. Logged only: no decision reads it."""
+    drawn = False
+    for label, kind, color, marker in (("Face", "face", BLUE, "o"), ("Body", "body", ORANGE, "s")):
+        pts = sorted((s, v) for s, (v, _a) in CL.kind_points(clarity_rows(run), kind).items())
+        if not pts:
+            continue
+        drawn = True
+        ax.plot(*zip(*pts), color=color, lw=1.4, marker=marker, ms=3.5, label=label)
+        if pts[0][0] == 0:
+            ax.axhline(pts[0][1], color=color, lw=0.9, ls=(0, (4, 3)), alpha=0.7)
+        soft = clarity_softer(run, kind)
+        ring = [(s, v) for s, v in pts if s in soft]
+        if ring:
+            ax.plot(*zip(*ring), ls="none", marker="o", ms=9, mfc="none", mec=YELLOW, mew=1.6,
+                    label=f"{label} softer (30% or more below the crispest)")
+    if not drawn:
+        ax.text(0.5, 0.5, "no clarity measured (Measure clarity in the app)", ha="center", va="center", color=MUTED,
+                transform=ax.transAxes)
+        return
+    ax.set_xlabel("training step (dashed: no LoRA, step 0)", fontsize=7.5)
+    ax.set_ylabel("clarity (index)", fontsize=7.5)
+    ax.set_ylim(bottom=0)
+    ax.legend(frameon=False, fontsize=7.5, loc="upper left", ncol=2, handlelength=1.6)
+
+
 def loss_chart(ax, run: Run):
     losses = [v for v in (run.status.get("losses") or []) if isinstance(v, (int, float)) and math.isfinite(v)]
     if not losses:
@@ -1256,7 +1319,7 @@ def pdf(run: Run, path: Path) -> Path:
             x, y, w, h = page.card(0.5, 0.9, W - 1.0, 2.9, "Loss")
             loss_chart(page.axes(x + 0.5, y, w - 0.55, h - 0.4), run)
             cols = [("step", 0.0), ("face", 0.75), ("body", 1.45), ("score", 2.15), ("smoothed", 2.9), ("best so far", 3.8),
-                    ("copy", 4.85), ("no body", 5.5)]
+                    ("copy", 4.75), ("no body", 5.25), ("clarity f", 5.75), ("clarity b", 6.4)]
             rows_n = len(run.probes)
             x, y, w, h = page.card(0.5, 4.0, W - 1.0, 0.85 + 0.21 * rows_n, "Every probe")
             for label, dx in cols:
@@ -1270,10 +1333,47 @@ def pdf(run: Run, path: Path) -> Path:
                 vals = [str(r.get("step")), _num(face), _num(r.get("body_norm", r.get("body"))), _num(r.get("combined")),
                         _num(r.get("combined_ema")), f"{_num(r.get('best'))} @ {r.get('best_step')}",
                         "" if r.get("copy") is None else f"{r['copy']:.2f}",
-                        f"{r.get('body_missing')}/{r.get('body_probes')}" if r.get("body_probes") else ""]
+                        f"{r.get('body_missing')}/{r.get('body_probes')}" if r.get("body_probes") else "",
+                        "-" if r.get("face_clarity") is None else _num(r["face_clarity"]),
+                        "-" if r.get("body_clarity") is None else _num(r["body_clarity"])]
                 for (label, dx), v in zip(cols, vals):
                     page.text(x + dx, yy, v, size=7.8, weight="bold" if best_row else "normal")
             done(out, page)
+
+            if has_clarity(run):  # Clarity (clarity.py): sharpness of the probe pictures, logged only
+                rows_c = clarity_rows(run)
+                notes_c = clarity_notes(rows_c)
+                cols_c = (("step", 0.0), ("face", 0.9), ("body", 1.9), ("note", 3.0))
+                floor_y = A4[1] - 0.8  # the footer's top
+                page = new("Clarity")
+                x, y, w, h = page.card(0.5, 0.9, W - 1.0, 4.0, "Clarity over the run (sharpness of the probe pictures)")
+                clarity_chart(page.axes(x + 0.45, y, w - 0.5, h - 0.4), run)
+                top, first, start = 5.1, True, 0
+                while True:
+                    fit = max(1, int((floor_y - top - 1.35) / 0.21))  # rows that fit under this card's heading lines
+                    chunk = rows_c[start:start + fit]
+                    x, y, w, h = page.card(0.5, top, W - 1.0, 1.35 + 0.21 * len(chunk),
+                                           "Clarity per probe" + ("" if first else " (continued)"))
+                    for j, line in enumerate(("Higher is crisper. Softer: 30% or more below the crispest checkpoint at the same",
+                                              "picture size (step 0, no LoRA, is the reference). Identical runs differ up to "
+                                              "about 20%; one real pair of runs stands behind the 30%.")):
+                        page.text(x, y + 0.15 * j, line, size=7.2, color=MUTED)
+                    for label, dx in cols_c:
+                        page.text(x + dx, y + 0.45, label, size=7.5, color=MUTED, weight="bold")
+                    for i, r in enumerate(chunk, start):
+                        yy = y + 0.7 + (i - start) * 0.21
+                        notes = [f"{k} softer: {notes_c[i][k]}% below the crispest" for k in CL.KINDS if k in notes_c[i]]
+                        if notes:
+                            page.box(x - 0.06, yy - 0.035, w + 0.12, 0.2, color="#fbeed0", edge="none", radius=0.02)
+                        vals = [str(r["step"]), "-" if r.get("face_clarity") is None else _num(r["face_clarity"]),
+                                "-" if r.get("body_clarity") is None else _num(r["body_clarity"]), "; ".join(notes)]
+                        for (label, dx), v in zip(cols_c, vals):
+                            page.text(x + dx, yy, v, size=7.8)
+                    start += len(chunk)
+                    done(out, page)
+                    if start >= len(rows_c):
+                        break
+                    page, top, first = new("Clarity, continued"), 0.9, False
 
         # 3b: per person (LoRA Isolation with two or more people); both tables paginate by the height left
         if people(run):

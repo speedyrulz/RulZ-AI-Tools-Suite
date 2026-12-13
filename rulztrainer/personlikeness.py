@@ -28,6 +28,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import clarity
+
 log = logging.getLogger("rulztrainer")
 
 MODES = ("auto", "off")
@@ -370,7 +372,9 @@ class PersonLikeness:
             log.info("Probe step %d: no usable likeness score for %s, so the run's best, early stop, step-up, lr "
                      "control and curriculum wait for the next probe", step, ", ".join(missing))
             base = w if w is not None else empty_record(step)
-            flat = dataclasses.replace(base, step=step, images=list(images or []), **standing(agg))
+            flat = dataclasses.replace(base, step=step, images=list(images or []), **standing(agg),
+                                       **clarity.people_fields(recs.values()))
+            self._show_clarity(step, flat)
             return RoundResult(flat, recs, acts, {}, weak, bleed, missing)
         # fed the weakest person's smoothed, normalized scores as they are: nothing of an earlier weakest stays
         agg.face_ema = agg.body_ema = agg.gold_ema = None
@@ -378,8 +382,15 @@ class PersonLikeness:
         seeds = {"gold": [w.gold_norm_ema]} if wc.has_gold else None
         agg_rec, actions = agg.update(step, w.face_norm_ema, w.body_norm_ema, images, seeds, hold=self.held())
         flat = dataclasses.replace(w, images=list(images or []),
-                                   **{k: getattr(agg_rec, k) for k in DECISION_FIELDS})
+                                   **{k: getattr(agg_rec, k) for k in DECISION_FIELDS},
+                                   **clarity.people_fields(recs.values()))  # (the mean over people, not the weakest's)
+        self._show_clarity(step, flat)
         return RoundResult(flat, recs, acts, actions, weak, bleed)
+
+    def _show_clarity(self, step: int, flat) -> None:
+        """The aggregate is the run's (and a race row's) controller: its last_clarity, which a race's table reads, is the
+        flat row's (the mean over people), not what its own update saw (no pictures)."""
+        self.aggregate.last_clarity = {"step": step, **{f: getattr(flat, f, None) for f in clarity.FIELDS}}
 
     def missing(self, recs: dict) -> list[str]:
         """The people without a usable score: not probed this round, nothing of theirs scored at this probe (every

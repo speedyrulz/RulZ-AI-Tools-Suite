@@ -258,7 +258,8 @@ def test_every_write_needs_the_token(world):
     rid = world.info["runs"]["finished"]["id"]
     for method, path in (("POST", f"/runs/{rid}/stop"), ("POST", f"/runs/{rid}/kill"),
                          ("PATCH", f"/runs/{rid}"), ("POST", "/runs/remove"), ("POST", f"/runs/{rid}/trim"),
-                         ("POST", f"/runs/{rid}/report"), ("POST", "/queue/clear"), ("POST", "/queue/pause"),
+                         ("POST", f"/runs/{rid}/report"), ("POST", f"/runs/{rid}/clarity"),
+                         ("POST", "/queue/clear"), ("POST", "/queue/pause"),
                          ("PUT", "/settings/autostop")):
         r = world.client.request(method, "/api/v1" + path, json={})
         assert r.status_code == 401, (method, path)
@@ -315,6 +316,48 @@ def test_report_comfyui_and_exports_answer_errors_not_500s(world):
     gone = world.info["runs"]["gone"]["id"]
     assert post(world, f"/runs/{gone}/trim", {"keep": 1, "apply": False}).status_code == 409
     assert post(world, f"/runs/{gone}/report").status_code == 409
+
+
+def test_measure_clarity_measures_a_finished_run_and_every_reader_merges_it(world):
+    rid = world.info["runs"]["finished"]["id"]
+    folder = Path(world.info["runs"]["finished"]["folder"])
+    assert not (folder / "clarity.jsonl").exists()
+    plain = get(world, f"/runs/{rid}/status").json()["status"]["probes"]
+    assert all(p.get("face_clarity") is None for p in plain)
+    before = {n: (folder / n).read_bytes() for n in ("status.json",) if (folder / n).exists()}
+    r = post(world, f"/runs/{rid}/clarity")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert r.json()["pictures_measured"] > 0 and r.json()["steps_measured"] > 0 and r.json()["pictures_missing"] == 0
+    assert (folder / "clarity.jsonl").is_file()
+    assert {n: (folder / n).read_bytes() for n in before} == before  # the run's own files are not touched
+    ans = get(world, f"/runs/{rid}/status").json()
+    probes = ans["status"]["probes"]
+    assert all(p["face_clarity"] is not None and p["body_clarity"] is not None for p in probes)
+    assert ans["record"]["probes"]["face_clarity"] and ans["record"]["probes"]["body_clarity"]
+    pics = get(world, f"/runs/{rid}/pictures").json()
+    imgs = [i for p in pics["probes"] for i in p["images"] if i.get("kind") in ("face", "body")]
+    assert imgs and all(isinstance(i.get("clarity"), float) and i["clarity_area"] > 0 for i in imgs)
+    other = world.info["runs"]["finished_b"]["id"]
+    assert post(world, f"/runs/{other}/clarity").status_code == 200
+    scale = get(world, f"/compare/scale?runs={rid},{other}").json()
+    assert set(scale["clarity"]["runs"]) == {rid, other}
+    one = scale["clarity"]["runs"][rid]
+    assert one["face_clarity"] and one["body_clarity"] and one["clarity_area"]["face"]
+    assert set(scale["clarity"]["soft"]) == {"face", "body"} and set(scale["clarity"]["mixed"]) == {"face", "body"}
+
+
+def test_measure_clarity_refuses_what_it_cannot_measure(world):
+    gone = world.info["runs"]["gone"]["id"]
+    assert post(world, f"/runs/{gone}/clarity").status_code == 409
+    assert post(world, "/runs/history:nope/clarity").status_code == 404
+    race = world.info["runs"]["race"]
+    sub = f"{race['id']}~{race['names'][0]}" if race.get("names") else None
+    if sub:
+        assert post(world, f"/runs/{sub}/clarity").status_code == 409  # a configuration is not a run of its own
+    rid = go_live(world)
+    r = post(world, f"/runs/{rid}/clarity")
+    assert r.status_code == 409 and r.json()["error"] == "state"
+    assert not (Path(world.info["runs"]["stopped"]["folder"]) / "clarity.jsonl").exists()
 
 
 class FakeProc:

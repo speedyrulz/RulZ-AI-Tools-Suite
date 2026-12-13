@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from rulztrainer import clarity
+
 from . import jobs
 from .runs import Run, contained, safe_parts, state_of, tail_lines
 from .state import Hooks
@@ -198,6 +200,64 @@ def _record_view(rec: dict | None) -> dict | None:
     return {k: rec[k] for k in keep if k in rec}
 
 
+def _record_with_clarity(record: dict | None, merged: list) -> dict | None:
+    """The record view with the sidecar's clarity in every place the record carries probe numbers: probes (the series,
+    and a race's per-configuration series under racers, built the way the likeness series are: every probe of the
+    run together at the top) and probe_raw.records (matched by step and racer). Only what the record lacks is filled."""
+    if record is None:
+        return None
+    from rulztrainer import history as H
+
+    out = dict(record)
+    raw = record.get("probe_raw") if isinstance(record.get("probe_raw"), dict) else None
+    names = list((raw or {}).get("names") or [])
+    series = H.probe_series(merged, names)
+    probes = record.get("probes")
+    if isinstance(probes, dict):
+        probes = dict(probes)
+        for k in ("face_clarity", "body_clarity"):
+            if k not in probes and series.get(k):
+                probes[k] = series[k]
+        probe_racer = H.probe_racer
+
+        def area_of(rows):
+            area = clarity.series_of(rows)["clarity_area"]
+            return area if any(area.values()) else None
+
+        if "clarity_area" not in probes:
+            # a race's top level is its after-race (plain) rows, each configuration's its own (under racers); a
+            # configuration's own view, or a plain run, is every row it has
+            area = area_of([r for r in merged if probe_racer(r, names) == ""] if names else merged)
+            if area:
+                probes["clarity_area"] = area
+        if isinstance(probes.get("racers"), dict):
+            racers = {}
+            for name, own in probes["racers"].items():
+                if not isinstance(own, dict):
+                    racers[name] = own
+                    continue
+                mine = (series.get("racers") or {}).get(name) or {}
+                add = {k: mine[k] for k in ("face_clarity", "body_clarity") if k not in own and mine.get(k)}
+                if "clarity_area" not in own:
+                    area = area_of([r for r in merged if probe_racer(r, names) == ("" if name == "winner" else name)])
+                    if area:
+                        add["clarity_area"] = area
+                racers[name] = {**own, **add} if add else own
+            probes["racers"] = racers
+        out["probes"] = probes
+    if raw is not None and isinstance(raw.get("records"), list):
+        fresh = {}
+        for e in H.probe_raw({"probes": merged, "race": {"names": names}}).get("records") or []:
+            fresh[(e.get("step"), e.get("racer", ""))] = e
+        recs = []
+        for e in raw["records"]:
+            f = fresh.get((e.get("step"), e.get("racer", ""))) if isinstance(e, dict) else None
+            add = {k: f[k] for k in clarity.FIELDS if f and f.get(k) is not None and e.get(k) is None}
+            recs.append({**e, **add} if add else e)
+        out["probe_raw"] = {**raw, "records": recs}
+    return out
+
+
 def notes_of(hooks: Hooks, status: dict | None, live: bool) -> dict:
     st = status or {}
 
@@ -232,7 +292,18 @@ def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
     raw = run.status() if folder is not None else None
     if run.record is not None and folder is not None and raw is not None and not _holds(run, raw):
         raw = None  # the folder holds a later run: its status is not this run's
-    status = clean_status(raw, folder) if raw is not None else None
+    record = _record_view(run.record)
+    shown = raw
+    if raw is not None and folder is not None and isinstance(raw.get("probes"), list):
+        # clarity (clarity.py): a finished run measured later has its numbers in clarity.jsonl, not in its probes.
+        # Merged into the raw rows, before clean_status drops the pictures that are gone: the sidecar's rows are
+        # matched by the picture names as written
+        merged = clarity.merged_records(folder, raw["probes"])
+        if any(a is not b for a, b in zip(merged, raw["probes"])):
+            shown = {**raw, "probes": merged}
+    status = clean_status(shown, folder) if shown is not None else None
+    if shown is not raw:
+        record = _record_with_clarity(record, status["probes"])
     state, interrupted = run_state(run, raw, live)
     activity = None
     sub = getattr(run, "subrun", False)  # a race configuration: the race's activity line is not its own
@@ -250,7 +321,7 @@ def status_answer(run: Run, hooks: Hooks, cpu: bool = True) -> dict:
     queue_config = run.entry().get("config") if run.kind == "queue" and hasattr(run, "entry") else None
     return {"id": run.id, "canonical": run.canonical, "kind": run.kind, "state": state, "interrupted": interrupted,
             "where": where_of(run), "files": folder is not None and raw is not None, "status": status,
-            "record": _record_view(run.record), "activity": activity,
+            "record": record, "activity": activity,
             "notes": notes_of(hooks, raw, live), **({"queued": True} if queue_config is not None else {}),
             **({"race_config": dict(run.info)} if sub else {})}
 
@@ -311,6 +382,10 @@ def _kept_pictures(run: Run) -> list[dict]:
         if e.get("racer"):
             img["racer"] = e["racer"]
         img.update(_probe_scores(e, ""))
+        if isinstance(e.get("clarity"), (int, float)) and not isinstance(e.get("clarity"), bool):
+            img["clarity"] = _round(e["clarity"])
+            if e.get("clarity_area"):
+                img["clarity_area"] = e["clarity_area"]
         by_step.setdefault(int(e.get("step") or 0), []).append(img)
     return [{"step": s, "summary": "", "images": by_step[s]} for s in sorted(by_step)]
 
@@ -329,6 +404,8 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
         out = {"source": "kept" if kept else "none", "probes": kept, "samples": [], "newest": []}
         out["rev"] = _hash(out)
         return out
+    if isinstance(raw.get("probes"), list):  # (a sidecar's numbers too: clarity.py; merged before the missing files go)
+        raw = {**raw, "probes": clarity.merged_records(folder, raw["probes"])}
     status = clean_status(raw, folder)
     from rulztrainer import history as H
 
@@ -355,6 +432,12 @@ def pictures_answer(run: Run, hooks: Hooks) -> dict:
                 if not m:
                     img["prompt"] = group or title
                 img.update(_probe_scores(rec, m["person"] if m and m["person"] else ""))
+                if m:
+                    sharp = clarity.picture_of(rec, name, m["person"] or "")
+                    if sharp is not None:  # clarity.py: this picture's index (and the area it was measured at)
+                        img["clarity"] = _round(sharp[0])
+                        if sharp[1]:
+                            img["clarity_area"] = sharp[1]
                 images.append(img)
             out_probes.append({"step": int(step), "summary": summary, "images": images})
     scores = status.get("face_scores") or []
@@ -447,7 +530,8 @@ def images_rev(run: Run, hooks: Hooks) -> str:
             return None
 
     if folder is not None:
-        for sub in ("samples", "probes", "training_maps", "training_maps/maps.jsonl", "training_maps/probes.json"):
+        for sub in ("samples", "probes", "training_maps", "training_maps/maps.jsonl", "training_maps/probes.json",
+                    "clarity.jsonl"):  # (a measure of the finished run's pictures changes what they show)
             stamps.append(stamp(Path(folder) / sub))
         try:
             stamps.append(sorted((p.name, p.stat().st_size) for p in Path(folder).glob("*.safetensors")))
