@@ -1,0 +1,145 @@
+"""Compare prompts (1.13.0): caption a few images with 2-3 prompts and hand the texts back, nothing is written here.
+
+The runner has no widgets. Its signals are emitted from worker threads, so connect them to methods of a
+QObject that lives in the GUI thread (the default AutoConnection then queues them)."""
+import queue
+import threading
+
+from PySide6.QtCore import QObject, Signal
+
+from . import backend
+
+MAX_WORKERS = 12  # 3 prompts x 4 images; more would only queue behind the servers anyway
+
+
+class CompareRunner(QObject):
+    started = Signal(int, int)           # image index, variant index: the request is going out
+    result = Signal(int, int, str)       # image index, variant index, caption (prefix and suffix included)
+    failed = Signal(int, int, str)       # image index, variant index, message
+    finished = Signal()                  # once per run, after the last result; nothing is emitted after it
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._lock = threading.RLock()
+        self._cancel = threading.Event()
+        self._closed = True              # no run is going (or finished has been emitted)
+        self._threads = []
+
+    @property
+    def active(self):
+        return not self._closed
+
+    def start(self, paths, variants, endpoints, s):
+        """paths: image files; variants: [(system, user)]; endpoints: dicts with url/model/slots/name."""
+        if not self._closed:
+            raise RuntimeError("A comparison is already running")
+        tasks = queue.Queue()
+        for i in range(len(paths)):
+            for v in range(len(variants)):
+                tasks.put((i, v))
+        total = tasks.qsize()
+        self._cancel = threading.Event()  # a fresh flag: a worker of an older run can't see this one
+        self._closed = False
+        if not total or not endpoints:
+            self._close()
+            return
+        # one worker per slot, dealt out over the endpoints in turns, at most MAX_WORKERS
+        slots = {ep["name"]: max(1, int(ep.get("slots", 1))) for ep in endpoints}
+        plan = []
+        while len(plan) < min(MAX_WORKERS, total) and any(slots.values()):
+            for ep in endpoints:
+                if slots[ep["name"]] > 0 and len(plan) < min(MAX_WORKERS, total):
+                    slots[ep["name"]] -= 1
+                    plan.append(ep)
+        run = {"tasks": tasks, "cancel": self._cancel, "paths": list(paths), "variants": list(variants),
+               "s": dict(s), "b64": {}, "b64_lock": threading.Lock(), "running": len(plan),
+               "down": set(), "names": {ep["name"] for ep in endpoints}}
+        self._threads = [threading.Thread(target=self._worker, args=(ep, run), daemon=True) for ep in plan]
+        for t in self._threads:
+            t.start()
+
+    def cancel(self):
+        """Stop at once: requests already sent are abandoned, and finished is emitted now."""
+        self._cancel.set()
+        self._close()
+
+    # ------------------------------------------------------------------ internals
+
+    def _close(self):
+        """Emit finished once. Under the lock, so a result can't slip in behind it."""
+        with self._lock:
+            was_open = not self._closed
+            self._closed = True
+        if was_open:
+            self.finished.emit()
+
+    def _emit(self, cancel, signal, *args):
+        """Emit unless this run was cancelled or already finished."""
+        with self._lock:
+            if cancel.is_set() or self._closed or cancel is not self._cancel:
+                return
+            signal.emit(*args)
+
+    def _image(self, run, i):
+        with run["b64_lock"]:
+            if i not in run["b64"]:
+                try:
+                    run["b64"][i] = backend.encode_image(run["paths"][i], int(run["s"]["max_image_side"]))
+                except Exception as e:  # noqa: BLE001
+                    run["b64"][i] = e
+            got = run["b64"][i]
+        if isinstance(got, Exception):
+            raise RuntimeError(f"Could not read the image: {got}")
+        return got
+
+    def _worker(self, ep, run):
+        cancel, tasks, s = run["cancel"], run["tasks"], run["s"]
+        session = backend.local_session(ep["url"])
+        try:
+            while not cancel.is_set():
+                try:
+                    i, v = tasks.get_nowait()
+                except queue.Empty:
+                    return
+                self._emit(cancel, self.started, i, v)
+                try:
+                    b64 = self._image(run, i)
+                    system, user = run["variants"][v]
+                    sys_p, user_p, s_p = backend.fill_for_image(run["paths"][i], system, user, s,
+                                                                folder_prompts=False)
+                    raw, _finish = backend.request_with_retry(ep, b64, sys_p, user_p, s_p, session,
+                                                              wait=cancel.wait)
+                    text = backend.clean_caption(raw, s_p)
+                except backend.Stopped:
+                    return
+                except backend.EndpointDown as e:
+                    if cancel.is_set():
+                        return
+                    with self._lock:
+                        run["down"].add(ep["name"])
+                        others = bool(run["names"] - run["down"])
+                    if others:
+                        tasks.put((i, v))  # another server takes it
+                        return
+                    self._emit(cancel, self.failed, i, v, str(e))
+                    continue
+                except Exception as e:  # noqa: BLE001
+                    self._emit(cancel, self.failed, i, v, str(e))
+                    continue
+                self._emit(cancel, self.result, i, v, text)
+        finally:
+            session.close()
+            with self._lock:
+                run["running"] -= 1
+                last = run["running"] == 0
+            if last:
+                if not cancel.is_set() and not tasks.empty():
+                    # every worker left (their servers went down) with cells still waiting
+                    while True:
+                        try:
+                            i, v = tasks.get_nowait()
+                        except queue.Empty:
+                            break
+                        self._emit(cancel, self.failed, i, v, "No server is responding")
+                if cancel is self._cancel:
+                    self._close()
