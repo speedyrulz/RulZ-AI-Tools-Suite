@@ -154,8 +154,7 @@ class CropAll(QThread):
 
     def run(self):
         saved, empty, errors = 0, [], []
-        for folder in imageio.part_folders(dst for _, dst, _, _ in self.jobs):  # what a save killed mid-way left
-            imageio.remove_stale_parts(folder)
+        imageio.sweep_parts(dst for _, dst, _, _ in self.jobs)  # what a save killed mid-way left
         for i, (it, dst, cleanup, found) in enumerate(self.jobs):
             if self._cancel:
                 break

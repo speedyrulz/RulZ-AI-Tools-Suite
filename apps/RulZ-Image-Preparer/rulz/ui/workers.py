@@ -254,8 +254,7 @@ class SaveAll(QThread):
                 state["done"] += 1
                 state["saved"] += ok
 
-        for folder in imageio.part_folders(dst for _, dst, _, _ in self.jobs):  # what a save killed mid-way left
-            imageio.remove_stale_parts(folder)
+        imageio.sweep_parts(dst for _, dst, _, _ in self.jobs)  # what a save killed mid-way left
         with ThreadPoolExecutor(self.workers()) as ex:
             list(ex.map(one, enumerate(self.jobs)))
         self.progress.emit(len(self.jobs), "")
