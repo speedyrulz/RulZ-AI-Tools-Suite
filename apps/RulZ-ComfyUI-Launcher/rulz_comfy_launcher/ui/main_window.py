@@ -1244,7 +1244,9 @@ class MainWindow(QMainWindow):
         elif keep is not None and clicked is keep:
             self._hide_to_tray()
 
-    SESSION_STOP_WAIT_MS = 3000   # Windows gives a logoff only a few seconds
+    SESSION_STOP_WAIT_MS = 3000    # Windows gives a logoff only a few seconds
+    SESSION_KILL_WAIT_MS = 1000    # time for the forced stop to reach WSL
+    SESSION_CANCEL_MS = 60000      # still running this long after the request: the logoff was cancelled
 
     def _on_commit_data(self, _session_manager=None):
         """Windows logoff / shutdown (Qt's commitDataRequest): save now and give ComfyUI its Ctrl+C
@@ -1252,17 +1254,39 @@ class MainWindow(QMainWindow):
         if self._session_ending or self._closing_for_real:
             return
         self._session_ending = True
+        # Another program can cancel the logoff, and Qt does not report that. If the launcher is
+        # still running a minute later, the session went on: back to normal closing.
+        QTimer.singleShot(self.SESSION_CANCEL_MS, self, self._session_end_cancelled)
         self._save_timer.stop()
         self._page_opener.stop()
         self._save_now()
         self.manager.stop_all()
+        self._wait_until_idle(self.SESSION_STOP_WAIT_MS)
         if self.manager.any_active():
-            loop = QEventLoop(self)
-            self.manager.state_changed.connect(lambda _pid: loop.quit() if not self.manager.any_active() else None)
-            QTimer.singleShot(self.SESSION_STOP_WAIT_MS, loop.quit)
+            self.manager.force_stop_all()
+            self._wait_until_idle(self.SESSION_KILL_WAIT_MS)
+
+    def _wait_until_idle(self, limit_ms: int) -> None:
+        """Run the event loop until no instance is active, or for at most limit_ms."""
+        if not self.manager.any_active():
+            return
+        loop = QEventLoop(self)
+
+        def check(_pid):
+            if not self.manager.any_active():
+                loop.quit()
+
+        self.manager.state_changed.connect(check)
+        QTimer.singleShot(limit_ms, loop, loop.quit)
+        try:
             loop.exec()
-            if self.manager.any_active():
-                self.manager.force_stop_all()
+        finally:
+            self.manager.state_changed.disconnect(check)
+            loop.deleteLater()
+
+    def _session_end_cancelled(self):
+        if not self._closing_for_real:
+            self._session_ending = False
 
     def _begin_quit(self):
         self._quitting = True

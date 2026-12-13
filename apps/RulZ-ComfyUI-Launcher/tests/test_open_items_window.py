@@ -122,13 +122,50 @@ def test_o4_logoff_accepts_the_close_without_tray_or_question(make, monkeypatch)
 def test_o4_logoff_escalates_to_force_stop_when_instances_do_not_end(make, monkeypatch):
     window = make()
     window.SESSION_STOP_WAIT_MS = 50
+    window.SESSION_KILL_WAIT_MS = 50
     events = []
     monkeypatch.setattr(window, "_save_now", lambda: True)
     monkeypatch.setattr(window.manager, "stop_all", lambda: events.append("stop_all"))
     monkeypatch.setattr(window.manager, "force_stop_all", lambda: events.append("force"))
     monkeypatch.setattr(window.manager, "any_active", lambda: True)
+    original_wait = window._wait_until_idle
+    monkeypatch.setattr(window, "_wait_until_idle",
+                        lambda ms: (events.append(f"wait {ms}"), original_wait(ms))[1])
     window._on_commit_data(_FakeSession())
-    assert events == ["stop_all", "force"]
+    # The forced stop also gets a moment to reach WSL before the handler returns.
+    assert events == ["stop_all", "wait 50", "force", "wait 50"]
+
+
+def _spin(ms):
+    import time
+    end = time.monotonic() + ms / 1000
+    while time.monotonic() < end:
+        QCoreApplication.processEvents()
+        time.sleep(0.01)
+
+
+def test_o4_a_cancelled_logoff_returns_to_normal_closing(make, monkeypatch):
+    window = make()
+    window.SESSION_CANCEL_MS = 50
+    stops = []
+    monkeypatch.setattr(window, "_save_now", lambda: True)
+    monkeypatch.setattr(window.manager, "stop_all", lambda: stops.append(1))
+    monkeypatch.setattr(window.manager, "any_active", lambda: False)
+    window._on_commit_data(_FakeSession())
+    assert window._session_ending
+    _spin(200)   # another program cancelled the logoff: the launcher is still running
+    assert not window._session_ending
+    window._on_commit_data(_FakeSession())   # a later logoff is handled again
+    assert stops == [1, 1]
+
+
+def test_o3_same_interval_does_not_put_the_next_check_off(qapp):
+    watcher = instance_mod.PortWatcher(interval_ms=4000)
+    watcher._timer.start()
+    _spin(300)
+    watcher.set_interval(4000)
+    assert watcher._timer.remainingTime() < 3900
+    watcher.stop()
 
 
 def test_o4_normal_close_still_goes_to_the_tray(make, monkeypatch):

@@ -433,7 +433,10 @@ class PortWatcher(QObject):
 
     def set_interval(self, interval_ms: int) -> None:
         """Change how often the ports are checked (slower while the window is in the tray)."""
-        self._timer.setInterval(int(interval_ms))
+        # setInterval restarts a running timer: only change it when the value changes, or frequent
+        # calls (one per state change) would keep putting the next check off.
+        if self._timer.interval() != int(interval_ms):
+            self._timer.setInterval(int(interval_ms))
 
     def set_ports(self, ports) -> None:
         old = self._ports
