@@ -63,7 +63,9 @@ powershell -ExecutionPolicy Bypass -File start_app.ps1 -Gpu 1 -NoBrowser
    what to keep, then **Generate checklist**.
 2. Read the checklist the model wrote and tighten it if needed (e.g. add "drawings" or "soccer players" to
    EXCLUDE). Set the confidence to save at (0.8 is suggested for small body details like hands or eyes), a
-   **minimum size in megapixels** (0 = any) and the crawl limits.
+   **minimum size in megapixels** (0 = any), the crawl limits and, for a website, which links to follow (see
+   *Link patterns* below). To keep the description and checklist for next time, type a name and press
+   **Save checklist** (see *Saved checklists* below).
 3. **Crawl & Download** (or **Scan & Copy matches**). Matches appear as they're found, each with its size;
    Pause, Resume and Cancel at any time. Anything that went wrong (a page that failed, a site asking to slow
    down) shows under **Problems** as it happens. Reloading or reopening the page brings a running search back
@@ -71,6 +73,23 @@ powershell -ExecutionPolicy Bypass -File start_app.ps1 -Gpu 1 -NoBrowser
 4. Use the slider to hide less certain matches and **Download shown as zip** (it starts at once; the zip is made
    while it downloads, and its `matches.json` lists every match of the run), or grab single images.
 5. **Past searches** lists every earlier run (also from before a restart); **View** reopens its matches.
+
+**Saved checklists** (since 1.10.0): **Save checklist** in step 2 keeps the description, tag name and checklist
+under a name (it starts as the description). Saved checklists then show in step 1 as a list with **Use**,
+**Rename** and **Delete**. **Use** fills the description and step 2 exactly as if the checklist had just been
+generated, without asking the model, for a website or a folder alike. Saving under a name that is taken (capitals
+don't count) asks whether to replace it. Up to 200 are kept, in `checklists.json` in the app folder (change it
+with `CRAWLER_CHECKLISTS`). Deleting one never touches your past searches. A `checklists.json` that can't be read
+is renamed to `checklists.json.bad-<date>-<time>` (never deleted or overwritten) and the list starts empty.
+
+**Link patterns** (since 1.10.0, websites only): with the crawl limits, **Only follow links containing** and
+**Never follow links containing** take one pattern per line, at most 20 lines of 200 characters each. A pattern
+matches anywhere in the full link address, ignoring capitals; `*` matches any run of characters (`/gallery/*2024`),
+and there are no regular expressions. With patterns in the first box a link must match one of them; a link that
+matches the second box is never followed, even if it matches the first. Empty boxes follow every link on the
+site. The start address is never filtered, nor are pictures. The patterns are saved with the run (in
+`matches.json`, shown under a past search's matches), and links left out show as *links skipped (your link
+patterns)*. If that leaves only the start page read, Problems says so. Folder scans ignore link patterns.
 
 **Full-size originals** (on by default): for each picture the app first tries the full-size original — the
 image file a thumbnail links to, or the address with the site's resize markers removed (Wikimedia,
@@ -107,6 +126,7 @@ Expect roughly 1–2 s per new image; images checked before come from the cache 
 | `crawler_app/` | the app: crawler, image fetcher, run pipeline, API and the web page (`static/index.html`) |
 | `image_detection/` | the detection engine and the model files (`LLM/`, downloaded by `scripts/download_model.py`); see its README for the API and tuning knobs |
 | `output/` | saved matches, one folder per run |
+| `checklists.json` | your saved checklists (made when you save the first one) |
 | `logs/` | `llama-server-gpu<N>.log(.err)` and `crawler-app.log` from the launcher |
 | `llama.cpp/` | the llama-server build the model runs in (optional: LM Studio's is used otherwise) |
 | `.venv/` | the app's Python environment |
@@ -120,6 +140,7 @@ number falls back to the default. The detection engine's own knobs (model server
 | Variable | Default | |
 |---|---|---|
 | `CRAWLER_OUTPUT` | `output` here | where each run's folder is saved |
+| `CRAWLER_CHECKLISTS` | `checklists.json` here | the file the saved checklists are kept in |
 | `CRAWLER_FETCH_CONCURRENCY` | `6` | image downloads at once (still at most two per site) |
 | `CRAWLER_FETCH_TIMEOUT_S` | `20` | seconds before one image download gives up |
 | `CRAWLER_MAX_IMAGE_BYTES` | `41943040` (40 MB) | larger images are skipped |
@@ -133,7 +154,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 111 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 143 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 120 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```

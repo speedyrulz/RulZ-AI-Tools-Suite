@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
@@ -98,6 +99,32 @@ def in_path_scope(url: str, scope: str) -> bool:
 
 def looks_like_page(url: str) -> bool:
     return PurePosixPath(urlsplit(url).path.lower()).suffix not in NON_PAGE_EXTS
+
+
+def _pattern_matches(text: str, pattern: str) -> bool:
+    """`pattern` ("*" = any run of characters) found anywhere in `text`: its pieces between the stars
+    must appear in order. Plain string search on purpose (no regular expressions, no fnmatch)."""
+    pos = 0
+    for part in pattern.split("*"):
+        if part:
+            at = text.find(part, pos)
+            if at < 0:
+                return False
+            pos = at + len(part)
+    return True
+
+
+def link_allowed(url: str, include: Iterable[str] = (), exclude: Iterable[str] = ()) -> bool:
+    """Whether a crawl may follow the link `url`. Case-insensitive, against the whole address. A pattern
+    without "*" matches if it appears anywhere in the address; "*" matches any run of characters. With
+    include patterns the link must match at least one; a link matching any exclude pattern is dropped,
+    which wins over include. Empty patterns are ignored; no patterns at all allow every link."""
+    text = url.lower()
+    inc = [p.lower() for p in include if p]
+    exc = [p.lower() for p in exclude if p]
+    if any(_pattern_matches(text, p) for p in exc):
+        return False
+    return not inc or any(_pattern_matches(text, p) for p in inc)
 
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".heic", ".tif", ".tiff"}
