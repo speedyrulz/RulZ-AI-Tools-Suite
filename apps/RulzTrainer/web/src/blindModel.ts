@@ -14,7 +14,7 @@ export const CHOICES: { choice: Exclude<Choice, 'skip'>; label: string; key: str
   { choice: 'bad', label: 'Both bad', key: '4' }
 ]
 
-export const NO_RECORD_NOTE = "Blind compare needs the run's kept pictures in Previous Runs"
+export const NO_RECORD_NOTE = "Blind compare needs the run's kept pictures in its run record"
 export const GONE_TEXT = 'This blind compare ended (the Trainer restarted or it sat unused); votes already cast are kept.'
 
 // ---------- the chooser ----------

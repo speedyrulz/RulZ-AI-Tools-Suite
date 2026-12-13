@@ -67,7 +67,7 @@ export function RemoveDialog({ ids, hasVast, onClose, onDone }: { ids: string[];
         <button type="button" className="rz-btn rz-btn--danger" data-autofocus disabled={busy} onClick={go}>Remove</button>
       </>}
     >
-      {hasVast && <p className="cv-hint">Runs from vast.ai are removed from this list only: the Fleet tab's record of them and the files you downloaded stay.</p>}
+      {hasVast && <p className="cv-hint">Runs from vast.ai are removed from this list only: the vast.ai record of them (shown on GPUs) and the files you downloaded stay.</p>}
     </Dialog>
   )
 }

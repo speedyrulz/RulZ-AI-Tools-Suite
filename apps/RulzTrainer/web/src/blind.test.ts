@@ -12,7 +12,7 @@ const begin = (a = answer(0)): BlindState => blindReduce(startState(), { t: 'beg
 const names = { x: 'Run A step 100', y: 'Run B step 100' }
 
 describe('the chooser', () => {
-  const opt = (id: string, steps: number[], ok = true): BlindOption => ({ id, ok, note: ok ? '' : "Blind compare needs the run's kept pictures in Previous Runs", steps, default: steps[0] ?? null })
+  const opt = (id: string, steps: number[], ok = true): BlindOption => ({ id, ok, note: ok ? '' : "Blind compare needs the run's kept pictures in its run record", steps, default: steps[0] ?? null })
   it('snaps a step to the nearest one with pictures, the lower when two are as near', () => {
     expect(nearestStep([100, 200, 300], 240)).toBe(200)
     expect(nearestStep([100, 200], 150)).toBe(100)
@@ -32,7 +32,7 @@ describe('the chooser', () => {
     const o = { a: opt('a', [100, 200]), b: opt('b', [100]), c: opt('c', [], false) }
     expect(sidesProblem({ run: 'a', step: 100 }, { run: 'a', step: 100 }, o)).toMatch(/different/)
     expect(sidesProblem({ run: 'a', step: 100 }, { run: 'a', step: 200 }, o)).toBeNull()
-    expect(sidesProblem({ run: 'a', step: 100 }, { run: 'c', step: null }, o)).toMatch(/kept pictures in Previous Runs/)
+    expect(sidesProblem({ run: 'a', step: 100 }, { run: 'c', step: null }, o)).toMatch(/kept pictures in its run record/)
     expect(sidesProblem({ run: 'a', step: 100 }, { run: 'b', step: 200 }, o)).toMatch(/Pick a step for Y/)
     expect(sidesProblem({ run: 'a', step: 100 }, { run: 'zzz', step: 1 }, o)).toMatch(/Pick a run for Y/)
   })

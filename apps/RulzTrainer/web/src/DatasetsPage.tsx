@@ -184,7 +184,7 @@ export function DatasetsPage() {
   return (
     <div className="rz-page ds-list">
       <h1 className="rz-h1"><I.Database className="rz-icon rz-icon-lg" aria-hidden />Datasets</h1>
-      <p className="rz-lede">Your image sets: captions, checks and what is in them.{lst.root ? ` New datasets are made in ${lst.root}.` : ''}</p>
+      <p className="rz-lede ds-wrap">Your image sets: captions, checks and what is in them.{lst.root ? ` New datasets are made in ${lst.root}.` : ''}</p>
       <div className="ds-bar">
         <button type="button" className="rz-btn rz-btn--primary" onClick={() => setDialog('create')}><I.Plus className="rz-icon" aria-hidden />Create dataset</button>
         <button type="button" className="rz-btn rz-btn--secondary" onClick={() => setDialog('folder')}><I.FolderOpen className="rz-icon" aria-hidden />Add a folder</button>

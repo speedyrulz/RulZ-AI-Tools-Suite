@@ -80,4 +80,5 @@ new UI.
 Kept or redirected when the classic UI goes: `/rz-image`, `/rz-video`, `/rz-blind/{token}` (pictures stay name-free),
 `/rz-lora`, `/rz-likeness-xlsx`, `/rz-compare-xlsx`, `/rz-history-xlsx`, `/rz-job-zip`, `/rz-upload/{token}`,
 `/rz-test-image`, `/rz-test-file`, `/assets`. Browser storage keys `rulz.theme` (the new UI reads it already),
-`rulz.xaxis`, `rulz.runon`.
+`rulz.xaxis`. Not carried over (owner's choice, 4.107.0): `rulz.runon`, the classic footer's This PC / vast.ai pick;
+the new UI has separate Start and Send to vast.ai buttons, so there is no choice for it to fill.

@@ -262,6 +262,29 @@ def test_pictures_page_and_captions(w):
     assert w.call("GET", f"/datasets/{ident}/image/a.png").headers["content-type"] == "image/png"
 
 
+def test_a_control_folder_that_is_not_set_is_warned_about(w):
+    ds = anna(w)
+    ident = w.ident(ds)
+    plain = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert plain["pairs"] is None and "control_hint" not in plain
+    img(ds / "control" / "a.png")
+    img(ds / "control" / "b.png")
+    body = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert body["pairs"] is None
+    assert body["control_hint"] == webui.unset_control_hint(ds)
+    assert "pictures train as ordinary pictures" in body["control_hint"] and "classic" not in body["control_hint"].lower()
+    # set as the control folder on the dataset's row: pairs are shown and the hint goes
+    w.change({"datasets": [{"path": str(ds), "control_dir": "control"}]})
+    body = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert body["pairs"] is not None and "control_hint" not in body
+    # another folder is the control folder: pairs exist, but `control/` still trains as ordinary pictures
+    img(ds / "references" / "a.png")
+    w.change({"datasets": [{"path": str(ds), "control_dir": "references"}]})
+    body = w.call("GET", f"/datasets/{ident}/pictures?offset=0&limit=24").json()
+    assert body["pairs"] is not None and body["pairs"]["control_dir"] == "references"
+    assert body["control_hint"] == webui.unset_control_hint(ds, "references") and "2 pictures" in body["control_hint"]
+
+
 BAD_NAMES = ["../a.png", "sub/../a.png", ".rulz_cache/thumbs/x.jpg", "excluded_by_look/x.png", "CON.png",
              "lpt1.txt.png", "con .png", ".hidden.png", "/abs.png", "C:/x.png", "sub" + BACKSLASH + "c.png", "a.png/",
              "nul", "", "sub//c.png", "./a.png", "a.png ", "a" + chr(0) + ".png", 5, None]

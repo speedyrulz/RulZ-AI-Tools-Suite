@@ -14,6 +14,11 @@ export function gpuBarModel(g: GpusData | null) {
   return { lines, memory, empty: lines.length === 0 && memory == null }
 }
 
+/** A GPU's label without the maker's words ("GPU 0 NVIDIA GeForce RTX 4090" becomes "GPU 0 RTX 4090"), for a phone. */
+export function shortGpuLabel(label: string): string {
+  return label.replace(/\b(NVIDIA|GeForce|AMD|Radeon)\s+/gi, '').replace(/\s{2,}/g, ' ').trim()
+}
+
 export function GpuBarView({ gpus }: { gpus: GpusData | null }) {
   const m = gpuBarModel(gpus)
   if (m.empty) return null
@@ -22,7 +27,8 @@ export function GpuBarView({ gpus }: { gpus: GpusData | null }) {
       {m.lines.map((g) => (
         <span key={g.key} className="rp-gpu">
           <I.Cpu className="rz-icon" aria-hidden />
-          <b>{g.label}</b>
+          <b className="rz-gpubar__long">{g.label}</b>
+          <b className="rz-gpubar__short">{shortGpuLabel(g.label)}</b>
           <span className="rz-muted">VRAM {g.vram}</span>
           <span className="rp-mini" aria-hidden><i style={{ width: `${Math.round((g.vramFrac ?? 0) * 100)}%` }} /></span>
           <span className="rz-muted">Load {g.load}</span>

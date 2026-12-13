@@ -55,6 +55,9 @@ describe('where the extras sit', () => {
     expect(extrasAfter('still_lora_blocks', ['still_lora_targets', 'still_lora_blocks'])).toEqual(['still'])
     expect(extrasAfter('still_lora_targets', ['still_lora_targets'])).toEqual(['still'])
     expect(extrasAfter('lora_rank', ['lora_rank'])).toEqual([])
+    // the edit-training note: after the datasets
+    expect(extrasAfter('datasets', ['datasets', 'resolutions'])).toEqual(['edit'])
+    expect(extrasAfter('resolutions', ['datasets', 'resolutions'])).toEqual([])
   })
 
   it('writes what the classic buttons write', () => {
@@ -152,6 +155,41 @@ afterEach(async () => {
   await draftStore.settle()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+describe('the edit-training note under the datasets', () => {
+  it('shows the server note as a warning, asking for that readout only', async () => {
+    const f = new Fake()
+    f.answer = extras({ edit: { text: 'Edit training is only supported for FIBO 2.0.', warn: true } })
+    await mount(f, on('datasets', ['datasets']))
+    await until(() => document.querySelector('[data-extra="edit"]') != null, 'the note')
+    expect(q('[data-extra="edit"]').textContent).toBe('Edit training is only supported for FIBO 2.0.')
+    expect(q('[data-extra="edit"]').className).toContain('tf__hint--bad')
+    expect(f.gets).toEqual(['parts=edit'])
+  })
+
+  it('says when the note could not be worked out, instead of showing nothing', async () => {
+    const f = new Fake()
+    f.answer = extras({ edit: { error: 'The note about control folders could not be worked out.' } })
+    await mount(f, on('datasets', ['datasets']))
+    await until(() => document.querySelector('[data-extra="edit"]') != null, 'the failure line')
+    expect(q('[data-extra="edit"]').textContent).toBe('The note about control folders could not be worked out.')
+    expect(q('[data-extra="edit"]').className).toContain('tf__hint--bad')
+  })
+
+  it('shows nothing without a control folder, and follows the draft when one is ticked', async () => {
+    const f = new Fake()
+    f.answer = extras({ edit: null })
+    await mount(f, on('datasets', ['datasets']))
+    await flush()
+    expect(document.querySelector('[data-extra="edit"]')).toBeNull()
+    f.answer = extras({ edit: { text: 'Edit training: each picture trains with its control picture.', warn: false } })
+    f.draft = { ...f.draft, rev: f.draft.rev + 1 }
+    await act(async () => { root!.render(createElement(Ctx.Provider, { value: ctxOf(f.draft) }, on('datasets', ['datasets']))) })
+    await advance(EXTRAS_WAIT_MS)
+    await until(() => document.querySelector('[data-extra="edit"]') != null, 'the note after the tick')
+    expect(q('[data-extra="edit"]').className).not.toContain('tf__hint--bad')
+  })
 })
 
 describe('the steps readout', () => {
