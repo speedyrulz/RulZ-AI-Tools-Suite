@@ -750,3 +750,27 @@ def test_s2_pasted_lines_are_looked_up_at_the_same_time_and_keep_their_order(mon
     added, bad = asyncio.run(vast_page.look_up_pasted(['a/one', 'bad/one', 'c/three', 'd/four']))
     assert added == ['source:a/one', 'source:c/three', 'source:d/four']
     assert bad == ['bad/one: not found']
+
+
+def test_u10_a_failed_switch_to_another_namespace_does_not_show_the_old_rows(monkeypatch):
+    # Review follow-up: keeping rows on a failed load is only right for the namespace those rows belong to.
+    page = Hub(monkeypatch, repo_rows())
+
+    async def main():
+        await page.open_hub()
+        table = page.table
+        assert len(table.rows) == 4
+
+        def fail(ns, kinds=hub.KINDS):
+            raise RuntimeError('Hub is down')
+        monkeypatch.setattr(hub, 'list_namespace', fail)
+        ns_select = page.find(ui.select)[0]
+        handlers, ns_select._change_handlers = ns_select._change_handlers, []
+        with page.client:
+            ns_select.options = ['me', 'someone-else']
+            ns_select.value = 'someone-else'
+        ns_select._change_handlers = handlers
+        await page.load()
+        assert page.errors == ['Hub is down']
+        assert table.rows == []  # me's repos are not shown under someone-else's name
+    asyncio.run(main())

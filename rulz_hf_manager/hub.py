@@ -1275,25 +1275,30 @@ class RepoFS(RemoteFS):
             target = RepoFS(self.kind, self.repo_id, pr or self.revision)
             # Someone may have changed a file on the Hub while the upload ran: look again, delete only the ones that
             # are as they were when the plan was made. A file that is gone already needs no deletion.
-            kept = 0
-            check = [p for p in doomed if any(planned.get(p, ()))]
-            if check:
-                now: dict[str, tuple] = {}
-                for i in range(0, len(check), 500):
-                    for item in target.api.get_paths_info(self.repo_id, check[i:i + 500], repo_type=self.kind,
-                                                          revision=target.revision):
-                        if not isinstance(item, RepoFolder):
-                            now[item.path] = _fingerprint(target._entry(item))
-                changed = {p for p in check if p in now and now[p] != planned[p]}
-                gone = {p for p in check if p not in now}
-                kept = len(changed)
-                doomed = [p for p in doomed if p not in changed and p not in gone]
+            # Every look is at one commit, and the deletion names it as its parent: a change made after the look
+            # makes the Hub refuse the deletion (the friendly "changed meanwhile" error) instead of deleting it.
+            head, now = target._look_at_head(doomed)
+            changed = {p for p in doomed if p in now and any(planned.get(p, ())) and now[p] != planned[p]}
+            kept = len(changed)
+            doomed = [p for p in doomed if p in now and p not in changed]  # one gone already needs no deletion
             if doomed:
                 note = f'; {kept} kept, changed on the Hub meanwhile' if kept else ''
                 target._commit([CommitOperationDelete(path_in_repo=p) for p in doomed],
                                f'{message} (remove {len(doomed)} file(s) gone from the local folder{note})',
-                               create_pr and not pr)
+                               create_pr and not pr, parent_commit=head or None)
         return info
+
+    def _look_at_head(self, paths: list[str]) -> tuple[str | None, dict[str, tuple]]:
+        """The commit this revision points at now, and the checksums (``_fingerprint``) of those of ``paths`` that
+        exist at exactly that commit (500 per call)."""
+        head = self.revision_sha()
+        now: dict[str, tuple] = {}
+        for i in range(0, len(paths), 500):
+            for item in self.api.get_paths_info(self.repo_id, paths[i:i + 500], repo_type=self.kind,
+                                                revision=head or self.revision):
+                if not isinstance(item, RepoFolder):
+                    now[item.path] = _fingerprint(self._entry(item))
+        return head, now
 
     def delete(self, entries, message, create_pr=False):
         ops = [CommitOperationDelete(path_in_repo=e.path + '/' if e.is_dir else e.path, is_folder=e.is_dir)
@@ -1373,8 +1378,12 @@ class RepoFS(RemoteFS):
         def one(f: Entry) -> None:
             if stop.is_set():
                 return
-            self.api.hf_hub_download(self.repo_id, f.path, repo_type=self.kind, revision=revision,
-                                     local_dir=local_dir, tqdm_class=Quiet)
+            try:
+                self.api.hf_hub_download(self.repo_id, f.path, repo_type=self.kind, revision=revision,
+                                         local_dir=local_dir, tqdm_class=Quiet)
+            except BaseException:
+                stop.set()  # at once, here: this worker must not pick up the next queued file first
+                raise
             if job:
                 with lock:
                     state['files'] += 1

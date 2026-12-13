@@ -524,7 +524,7 @@ async def send_dialog(sources: list[vast.Source], on_started=None) -> None:
 
     async def browse() -> None:
         picked = await pick_vast_folder(dest.value or '/workspace', conn=conn)
-        if picked:
+        if picked and not dialog.is_deleted:  # Send may have been closed while the picker was open
             await set_dest(picked)
 
     async def check_space() -> None:

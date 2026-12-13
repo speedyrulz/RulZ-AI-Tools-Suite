@@ -129,6 +129,9 @@ def _mirror(monkeypatch, tmp_path, remote, now, revision=None, pr=None, create_p
     lookups: list[tuple] = []
     api = types.SimpleNamespace(
         upload_folder=lambda **kw: types.SimpleNamespace(pr_revision=pr),
+        # the branch or pull request head after the upload: every look and the deletion are at this commit
+        repo_info=lambda repo, **kw: (lookups.append(('head', kw.get('revision'))),
+                                      types.SimpleNamespace(sha='HEAD1'))[1],
         get_paths_info=lambda repo, paths, **kw: (lookups.append((list(paths), kw.get('revision'))),
                                                   [_file(p, 1, now[p]) for p in paths if p in now])[1])
     monkeypatch.setattr(hub, 'api', lambda: api)
@@ -137,8 +140,8 @@ def _mirror(monkeypatch, tmp_path, remote, now, revision=None, pr=None, create_p
                         lambda self, folder='': [hub.Entry(p, False, size=1, blob_id=b) for p, b in remote.items()])
     commits: list[tuple] = []
     monkeypatch.setattr(hub.RepoFS, '_commit',
-                        lambda self, ops, message, create_pr_: commits.append(([o.path_in_repo for o in ops], message,
-                                                                              self.revision, create_pr_)))
+                        lambda self, ops, message, create_pr_, parent_commit=None: commits.append(
+                            ([o.path_in_repo for o in ops], message, self.revision, create_pr_, parent_commit)))
     hub.RepoFS('model', 'a/m', revision).upload_folder(tmp_path, '', 'msg', mirror=True, create_pr=create_pr)
     return commits, lookups
 
@@ -149,14 +152,22 @@ def test_b3_mirror_deletes_only_files_unchanged_since_the_plan(monkeypatch, tmp_
     commits, lookups = _mirror(monkeypatch, tmp_path, remote, now)
     assert commits[0][0] == ['same.bin']
     assert '1 file(s)' in commits[0][1] and '1 kept' in commits[0][1]
-    assert lookups and set(lookups[0][0]) == set(remote)
+    assert lookups[0] == ('head', None)
+    assert set(lookups[1][0]) == set(remote) and lookups[1][1] == 'HEAD1'  # looked at the head commit
+    assert commits[0][4] == 'HEAD1'  # and the deletion names it: a change made after the look is refused
 
 
 def test_b3_mirror_looks_in_the_pull_request_the_upload_opened(monkeypatch, tmp_path):
     commits, lookups = _mirror(monkeypatch, tmp_path, {'old.bin': 'b1'}, {'old.bin': 'b1'}, pr='refs/pr/7',
                                create_pr=True)
-    assert lookups[0][1] == 'refs/pr/7'
-    assert commits[0][0] == ['old.bin'] and commits[0][2] == 'refs/pr/7'
+    assert lookups[0] == ('head', 'refs/pr/7')
+    assert commits[0][0] == ['old.bin'] and commits[0][2] == 'refs/pr/7' and commits[0][4] == 'HEAD1'
+
+
+def test_b3_a_file_without_known_checksum_is_still_looked_up(monkeypatch, tmp_path):
+    # gone.bin has no checksum in the plan; it is gone at the head, so it is not in the deletion (which would fail)
+    commits, _ = _mirror(monkeypatch, tmp_path, {'a.bin': None, 'gone.bin': None}, {'a.bin': 'x'})
+    assert commits[0][0] == ['a.bin']
 
 
 def test_b3_nothing_left_to_delete_makes_no_commit(monkeypatch, tmp_path):
@@ -395,3 +406,33 @@ def test_u6_add_recent_saves_only_when_the_list_changes(monkeypatch):
     s.add_recent('model', 'b/m')
     s.add_recent('model', 'a/m')  # moves up: a change
     assert len(saves) == 3 and s.recent[0]['id'] == 'a/m'
+
+
+def test_p6_the_worker_that_fails_starts_no_other_file(monkeypatch, tmp_path):
+    # Review follow-up: the stop is set by the failing worker itself, before it can take the next queued file.
+    files = {f'd/{i:03d}.bin': 4 for i in range(10)}
+    fake = DownloadHub(files, fail='d/000.bin')
+    monkeypatch.setattr(hub, 'api', lambda: fake)
+    real = hub.ThreadPoolExecutor
+    monkeypatch.setattr(hub, 'ThreadPoolExecutor', lambda max_workers, **kw: real(max_workers=1, **kw))
+    with pytest.raises(OSError, match='connection lost'):
+        hub.RepoFS('model', 'u/m').download([hub.Entry('d', True)], tmp_path / 'out', FakeJob())
+    assert [c[1] for c in fake.calls] == ['d/000.bin']
+
+
+def test_b1_a_retry_after_forget_starts_nothing(tmp_path, monkeypatch):
+    # Review follow-up: Forget takes the job lock too; a Retry that waited for it finds the job gone.
+    monkeypatch.setattr(remote_agent, 'JOBS', str(tmp_path))
+    folder = tmp_path / 'j1'
+    folder.mkdir()
+    (folder / 'job.json').write_text(json.dumps({'id': 'j1', 'dest': str(tmp_path), 'items': []}))
+    (folder / 'status.json').write_text(json.dumps({'id': 'j1', 'state': 'error', 'finished': 1}))
+    spawned: list = []
+    monkeypatch.setattr(remote_agent, 'spawn', lambda *a: spawned.append(a) or 999999)
+    locks: list = []
+    real_lock = remote_agent.job_lock
+    monkeypatch.setattr(remote_agent, 'job_lock', lambda f: (locks.append(f), real_lock(f))[1])
+    assert remote_agent.cmd_forget({'id': 'j1'}) == {'forgotten': 'j1'}
+    assert locks == [str(folder)]
+    out = remote_agent.cmd_retry({'id': 'j1', 'token': '', 'source': ''})
+    assert 'forgotten' in out['error'] and not spawned
