@@ -14,9 +14,10 @@ import logging
 import time
 import uuid
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit
 
 from image_detection import DetectionService, ImageInput, ModelServerDown, Tag
 from image_detection.preprocess import BROWSER_UA
@@ -109,7 +110,7 @@ def _read_local_image(path: Path, root: Path, max_bytes: int) -> FetchedImage:
 
 
 STAT_KEYS = (
-    "pages_crawled", "pages_queued", "pages_failed", "pages_blocked",
+    "pages_crawled", "pages_queued", "pages_failed", "pages_blocked", "images_blocked",
     "images_found", "images_fetched", "fetch_errors", "duplicates",
     "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches",
 )
@@ -447,6 +448,7 @@ class Run:
         seen_pages = {page_key(start)} if start else set()
         crawled: set[str] = set()
         seen_images: set[str] = set()
+        blocked_origins: set[str] = set()  # sites whose robots.txt blocked a picture: told once each
         site: str | None = None
         scope = "/"
         http_tried = False
@@ -537,6 +539,11 @@ class Run:
                         continue
                     if self.stats["images_found"] >= o.max_images:
                         break
+                    if robots:
+                        cand = await self._robots_filter(robots, cand, blocked_origins)
+                        if cand is None:
+                            self._bump("images_blocked")
+                            continue
                     self._bump("images_found")
                     await fetch_q.put(cand)
 
@@ -557,6 +564,31 @@ class Run:
             self._dirty = True
         for _ in range(self.s.fetch_concurrency):
             await fetch_q.put(None)
+
+    async def _robots_filter(
+        self, robots: Robots, cand: ImageCandidate, blocked_origins: set[str]
+    ) -> ImageCandidate | None:
+        """With Respect robots.txt on, picture downloads follow robots.txt too: each address the download
+        would try (guessed originals, the page's own, the backup) is checked against the robots.txt of
+        the site that serves it, which may be another site than the page's (a CDN). Blocked addresses are
+        dropped; None when none is left. data: pictures are part of the page and always kept."""
+        kept: list[str] = []
+        guesses = 0
+        for i, u in enumerate(cand.urls):
+            if not u.startswith(("http://", "https://")) or await robots.allowed(u):
+                kept.append(u)
+                guesses += i < cand.guesses
+                continue
+            p = urlsplit(u)
+            origin = f"{p.scheme}://{p.netloc}"
+            if origin not in blocked_origins:
+                blocked_origins.add(origin)
+                self._error(f"pictures on {origin} blocked by robots.txt (first: {u[:200]})")
+        if not kept:
+            return None
+        if len(kept) == len(cand.urls):
+            return cand
+        return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
 
     async def _fetch_stage(self, fetch_q: asyncio.Queue, classify_q: asyncio.Queue) -> None:
         async with asyncio.TaskGroup() as tg:
