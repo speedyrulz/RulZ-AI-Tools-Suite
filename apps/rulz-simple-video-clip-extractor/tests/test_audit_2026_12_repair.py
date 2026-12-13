@@ -218,6 +218,14 @@ def test_malformed_warp_grids_are_refused(disp):
         from_json(preset(warp={"enabled": True, "disp": disp}))
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_warp_grid_with_a_blank_point_is_refused(enabled):
+    disp = _grid(4, 4)
+    disp[2][3] = [None, 0.0]
+    with pytest.raises(ValueError, match="reshape grid"):
+        from_json(preset(warp={"enabled": enabled, "disp": disp}))
+
+
 def test_empty_warp_grid_keeps_rows_and_cols():
     c = from_json(preset(warp={"enabled": True, "rows": 12, "cols": 7, "disp": []}))
     assert (c.warp.rows, c.warp.cols, c.warp.disp) == (12, 7, [])

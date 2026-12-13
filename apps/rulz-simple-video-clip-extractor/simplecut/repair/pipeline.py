@@ -236,7 +236,8 @@ def _fit_warp_grid(w) -> None:
     except (ValueError, TypeError):
         d = None
     if d is None or d.ndim != 3 or d.shape[2] != 2 \
-            or not (lo <= d.shape[0] - 1 <= hi and lo <= d.shape[1] - 1 <= hi):
+            or not (lo <= d.shape[0] - 1 <= hi and lo <= d.shape[1] - 1 <= hi) \
+            or not np.isfinite(d).all():   # (a null coordinate becomes NaN here)
         raise ValueError(f"the settings could not be used: the reshape grid is not a grid of "
                          f"{lo + 1} to {hi + 1} rows and columns of x/y points")
     w.rows, w.cols = d.shape[0] - 1, d.shape[1] - 1
