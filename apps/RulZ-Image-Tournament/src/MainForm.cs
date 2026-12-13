@@ -60,10 +60,12 @@ namespace RulZ.ImageTournament
         // _resuming: the saved tournament is being offered or its files checked; adds wait for it.
         // _holdState: leave tournament.txt alone (while resuming, after "not now" on missing images, or when it
         //   couldn't be read at startup) until a new tournament is started.
-        // _heldUnreadable: _holdState is set because tournament.txt couldn't be read, not kept for later.
+        // _heldNote: why tournament.txt is held when it is not a save kept for later (it couldn't be read, or is
+        //   damaged and couldn't be moved aside); null for one kept for later. AddFound shows it before replacing it.
         // _deleteConfirmed: "Delete permanently" was confirmed in this session.
         // _busy: a pick is being carried out (see Choose); _closeWhenDone: the window was closed meanwhile.
-        bool _resuming, _holdState, _heldUnreadable, _deleteConfirmed, _busy, _closeWhenDone;
+        bool _resuming, _holdState, _deleteConfirmed, _busy, _closeWhenDone;
+        string _heldNote;
         string _shownLeft, _shownRight;
         string[] _onScreen = new string[0]; // the images the view is drawing right now
 
@@ -520,16 +522,28 @@ namespace RulZ.ImageTournament
                 case SavedStateKind.Unreadable:
                     // Usually another program (a backup or sync tool) has it open. Leave it alone, and don't write
                     // over it until a new tournament is started, so the next start can still resume it.
-                    _holdState = _heldUnreadable = true;
+                    _holdState = true;
+                    _heldNote = "Your saved tournament couldn't be read when the app started. It will be replaced. "
+                        + "If another program was using it, choose No and start the app again to resume it.";
                     return;
                 case SavedStateKind.Damaged:
-                    // Moved aside before this message opens: the message pumps messages, and images handed in
-                    // meanwhile start a new tournament that gets saved. If it couldn't be moved, it is held instead.
-                    if (string.Equals(keptAs, StatePath, StringComparison.OrdinalIgnoreCase)) _holdState = _heldUnreadable = true;
-                    MessageBox.Show(this,
-                        "Your saved tournament couldn't be read (it is damaged, or was saved by a newer version of the app), "
-                            + "so it can't be resumed.\n\nThe file was kept as:\n" + keptAs,
-                        AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    // Moved aside before this message opens. If it couldn't be moved, it is held instead. Images handed
+                    // in while the message is open wait (it pumps messages) and are added after it.
+                    if (string.Equals(keptAs, StatePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _holdState = true;
+                        _heldNote = "Your saved tournament is damaged and can't be resumed. It will be replaced.";
+                    }
+                    _resuming = true;
+                    try
+                    {
+                        MessageBox.Show(this,
+                            "Your saved tournament couldn't be read (it is damaged, or was saved by a newer version of the app), "
+                                + "so it can't be resumed.\n\nThe file was kept as:\n" + keptAs,
+                            AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    finally { _resuming = false; }
+                    if (!IsDisposed && !_closing) AddPendingPaths();
                     return;
                 default:
                     return;
@@ -741,14 +755,13 @@ namespace RulZ.ImageTournament
                 // when resuming) or that couldn't be read at startup: ask first, so images arriving with the
                 // launch don't quietly overwrite it.
                 if (_holdState && MessageBox.Show(this,
-                        "Start a new tournament with these images?\n\n" + (_heldUnreadable
-                            ? "Your saved tournament couldn't be read when the app started. It will be replaced. "
-                              + "If another program was using it, choose No and start the app again to resume it."
-                            : "The saved tournament you kept for later will be replaced."),
+                        "Start a new tournament with these images?\n\n"
+                            + (_heldNote ?? "The saved tournament you kept for later will be replaced."),
                         AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
                 _history.Clear();
-                _holdState = _heldUnreadable = false;
+                _holdState = false;
+                _heldNote = null;
             }
             _t.Add(fresh);
             SaveStateSoon();
@@ -866,14 +879,14 @@ namespace RulZ.ImageTournament
         }
 
         // A decode that failed (for example a file still being written when it was preloaded) is dropped so it is
-        // tried again, unless the view is showing it right now.
+        // tried again. This is safe even while the view still shows it: a failed image holds no bitmaps, so the
+        // view's copy only draws its error text.
         void DropFailedDecode(string path)
         {
             CacheEntry entry;
             if (path == null || !_cache.TryGetValue(path, out entry) || entry.Task.Status != TaskStatus.RanToCompletion) return;
             LoadedImage image = entry.Task.Result;
             if (image != null && image.Bitmap != null) return;
-            if (_onScreen.Contains(path, StringComparer.OrdinalIgnoreCase)) return;
             _cache.Remove(path);
             entry.Cancel.Dispose();
             if (image != null) image.Dispose();
@@ -887,6 +900,14 @@ namespace RulZ.ImageTournament
             {
                 CacheEntry entry = _cache[path];
                 entry.Cancel.Cancel();
+                // A finished decode is freed right away, so its memory is back before the next preloads start.
+                if (entry.Task.IsCompleted)
+                {
+                    if (entry.Task.Status == TaskStatus.RanToCompletion && entry.Task.Result != null) entry.Task.Result.Dispose();
+                    entry.Cancel.Dispose();
+                    _cache.Remove(path);
+                    continue;
+                }
                 entry.Task.ContinueWith(t =>
                 {
                     if (t.Status == TaskStatus.RanToCompletion && t.Result != null) t.Result.Dispose();

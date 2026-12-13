@@ -384,6 +384,16 @@ static class TournamentTests
         Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Damaged && keptAs == expected + "-2"
               && File.Exists(expected) && File.ReadAllText(expected + "-2") == "RulZImageTournament/2\nround=1\n",
               "a newer version's file is moved aside next to an earlier one");
+
+        // Cut short after its header: it loads as a tournament with no images, which the app never saves, so it is
+        // damaged (moved aside), not a finished tournament (deleted).
+        File.WriteAllText(path, "RulZImageTournament/1\nround=1\n");
+        Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Damaged && saved == null
+              && keptAs == expected + "-3" && File.Exists(expected + "-3"),
+              "a save with no images left is moved aside, not deleted");
+
+        Check(SavedState.Read(Path.Combine(folder, "no such folder", "tournament.txt"), now, out saved, out keptAs) == SavedStateKind.None,
+              "a save in a folder that doesn't exist is absent");
     }
 
     static System.Drawing.Bitmap PArgb(int w, int h, Func<int, int, int> argb)

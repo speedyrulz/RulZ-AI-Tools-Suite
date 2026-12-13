@@ -248,13 +248,19 @@ namespace RulZ.ImageTournament
             keptAs = null;
             try
             {
-                if (!File.Exists(path)) return SavedStateKind.None;
+                // Opened directly rather than asking File.Exists first: File.Exists also says false when the
+                // file can't be reached (access denied), and that save must be held, not taken as absent.
                 using (var r = new StreamReader(path)) saved = Tournament.Load(r);
             }
+            catch (FileNotFoundException) { return SavedStateKind.None; }
+            catch (DirectoryNotFoundException) { return SavedStateKind.None; }
             catch (IOException) { return SavedStateKind.Unreadable; }
             catch (UnauthorizedAccessException) { return SavedStateKind.Unreadable; }
-            if (saved == null)
+            // The app never saves an empty tournament, so one with no images left (e.g. a file cut short after
+            // its header) is damaged, not finished.
+            if (saved == null || saved.IsEmpty)
             {
+                saved = null;
                 keptAs = MoveAside(path, now);
                 return SavedStateKind.Damaged;
             }
