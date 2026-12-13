@@ -12,7 +12,8 @@ Long conversations (plan section 3: at 16k most RE sessions are longer than the 
   keep the latest turns that fit (the most that fit, found by trying every count from the most down, since the render
   length need not grow with the turns kept). Lossy: it trains on contexts the model never sees at inference, so it is
   off by default. A turn is an assistant message with its tool results; a later user message starts the turn it is
-  answered in, so a kept answer always keeps its question.
+  answered in, so a kept answer always keeps its question. A template that needs strict user/assistant alternation
+  refuses head-user + window-user; then (only then) the two user messages are merged into one (`_alternating`).
 Each of them renders what it keeps with the chat template and applies the prefix rule (template.py) to that render.
 
 Plain text: windows of `window` tokens; each window after the first repeats the previous window's last `overlap`
@@ -143,6 +144,21 @@ def turn_units(messages: list[dict]) -> tuple[int, list[list[int]]]:
     return head, units
 
 
+def _alternating(msgs: list[dict], head: int) -> list[dict] | None:
+    """The head's last user message and a window that starts with a user message, made one user turn; None when the
+    messages are not in that shape. Used only after the template refused the plain version (Gemma-style templates
+    need strict user/assistant alternation), so a template that takes two user turns in a row sees the sample
+    unchanged. The two texts are joined by a blank line, so no content is lost. Message parts (a list) are not
+    concatenated: then the head's user message is dropped and the window's first one stays (the system message is
+    kept). The window never starts at an assistant turn here: that turn answered a different question."""
+    if head < 1 or head >= len(msgs) or msgs[head - 1].get("role") != "user" or msgs[head].get("role") != "user":
+        return None
+    a, b = msgs[head - 1], msgs[head]
+    if isinstance(a.get("content"), str) and isinstance(b.get("content"), str):
+        return msgs[:head - 1] + [{**a, "content": a["content"] + "\n\n" + b["content"]}] + msgs[head + 1:]
+    return msgs[:head - 1] + msgs[head:]
+
+
 def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: int,
             max_tokens: int) -> Encoded | Refusal:
     """Keep the head and the most trailing units that fit and still give a trainable turn.
@@ -162,7 +178,15 @@ def _middle(tokenizer, messages: list[dict], tools: list | None, full, total: in
         try:
             ids = r.render(len(msgs))
         except TemplateError:
-            continue
+            fixed = _alternating(msgs, head)
+            if fixed is None:
+                continue
+            msgs = fixed
+            r = Renderer(tokenizer, msgs, tools, cache_limit=2 * max_tokens)
+            try:
+                ids = r.render(len(msgs))
+            except TemplateError:
+                continue
         if len(ids) > max_tokens:
             continue
         kept_turns = len(r.assistant_indices())
