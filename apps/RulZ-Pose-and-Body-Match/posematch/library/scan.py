@@ -36,29 +36,54 @@ def list_source(source: SourceInfo) -> Listing:
     return Listing(found=sorted(found), complete=not problems, problems=problems)
 
 
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT (junctions, mount points)
+
+
+def _is_reparse_dir(entry: os.DirEntry) -> bool:
+    """True for a folder entry whose real path may differ from parent/name (a junction or
+    another reparse point). On Windows the attributes come with the listing, so this costs no
+    extra disk call; elsewhere symlinks are already not entered, so no folder qualifies."""
+    if entry.is_junction():
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        attrs = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    except OSError:
+        return True  # unknown: resolve it later, where any error is reported as before
+    return bool(attrs & _REPARSE_POINT)
+
+
 def _walk(root: str, recursive: bool, problems: list[str]) -> list[str]:
     """Walk with os.scandir so that every listing error is seen. Symlinked folders are not
-    entered, and a folder reached twice (a junction loop) is listed once."""
+    entered, and a folder reached twice (a junction loop) is listed once.
+
+    The real path is asked of the disk only for the root and for junctions or other reparse
+    points; a plain subfolder's real path is its parent's real path plus its name. Asking for
+    every folder cost one slow round trip per folder on network drives."""
     found: list[str] = []
-    stack = [root]
+    stack: list[tuple[str, str | None]] = [(root, None)]  # (path, real path if already known)
     seen: set[str] = set()
     while stack:
-        folder = stack.pop()
-        try:
-            real = os.path.normcase(os.path.realpath(folder))
-        except OSError as exc:
-            problems.append(f"{folder}: {exc}")
+        folder, real = stack.pop()
+        if real is None:
+            try:
+                real = os.path.realpath(folder)
+            except OSError as exc:
+                problems.append(f"{folder}: {exc}")
+                continue
+        key = os.path.normcase(real)
+        if key in seen:
             continue
-        if real in seen:
-            continue
-        seen.add(real)
+        seen.add(key)
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             if recursive:
-                                stack.append(entry.path)
+                                child_real = None if _is_reparse_dir(entry) else os.path.join(real, entry.name)
+                                stack.append((entry.path, child_real))
                         elif is_supported(entry.name) and entry.is_file():
                             found.append(entry.path)
                     except OSError as exc:
