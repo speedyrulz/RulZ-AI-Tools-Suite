@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from bisect import bisect_left, bisect_right
 import subprocess
 from dataclasses import dataclass, field
 from fractions import Fraction
+
+import av
 
 CREATE_NO_WINDOW = 0x08000000  # keep console windows from popping up on Windows
 
@@ -169,13 +172,178 @@ def _tag_seconds(tags: dict, name: str) -> float | None:
     return None
 
 
-def scan_keyframes(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
-    """Keyframe timestamps: walk the packets of the first video stream (reads the whole file).
+# Top-level boxes that mean an MP4/MOV is fragmented (its index is spread over the file, so a
+# seek only knows the pieces read so far) or carries a streaming index we do not walk.
+_FRAGMENT_BOXES = (b"moof", b"mfra", b"sidx", b"ssix", b"styp", b"emsg")
 
-    Returns the sorted keyframe pts and a pts -> dts map. -fflags +genpts fills in pts that the
+
+def _is_plain_mov(path: str) -> bool:
+    """True when `path` is an unfragmented MP4/MOV: a complete moov index, no movie fragments.
+    Reads a few box headers only (the size field of each box says where the next one starts)."""
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        pos, seen_moov = 0, False
+
+        def header(at: int, limit: int):
+            f.seek(at)
+            h = f.read(16)
+            if len(h) < 8:
+                return None
+            n, kind, hl = int.from_bytes(h[:4], "big"), h[4:8], 8
+            if n == 1:
+                if len(h) < 16:
+                    return None
+                n, hl = int.from_bytes(h[8:16], "big"), 16
+            elif n == 0:
+                n = limit - at
+            return (n, kind, hl) if hl <= n <= limit - at else None
+
+        for _ in range(100000):
+            if pos >= size:
+                break
+            box = header(pos, size)
+            if box is None:
+                return False
+            n, kind, hl = box
+            if kind in _FRAGMENT_BOXES:
+                return False
+            if kind == b"moov":
+                seen_moov = True
+                at, end = pos + hl, pos + n
+                for _ in range(100000):
+                    if at >= end:
+                        break
+                    child = header(at, end)
+                    if child is None:
+                        return False
+                    if child[1] == b"mvex":
+                        return False
+                    at += child[0]
+                else:
+                    return False
+            pos += n
+        else:
+            return False
+        return seen_moov and pos == size
+
+
+def _keyframes_from_index(path: str) -> tuple[list[float], dict[float, float]] | None:
+    """The keyframes of an unfragmented MP4/MOV read from the container's own index, without
+    reading the file's packets. A seek (forward, to a keyframe) lands on the first keyframe whose
+    index time is at least the one asked for. That index time is not the keyframe's pts or dts (it
+    is shifted by the edit list and the B-frame delay, by a different amount in different files),
+    so it is found by searching: the times that land on keyframe N are an unbroken range ending at
+    its index time T, and one step past T lands on keyframe N + 1. Each T is searched for starting
+    from the length of the last range, which for a regular GOP takes two seeks per keyframe.
+    Times are rounded to six decimals like ffprobe prints them. None when the file is not one
+    this is known to give the same list for."""
+    if not _is_plain_mov(path):
+        return None
+    with av.open(path) as c:
+        if not {"mov", "mp4"} & set(c.format.name.split(",")):
+            return None
+        st = c.streams.video[0]
+        tb = st.time_base
+        q = tb.numerator / tb.denominator   # (the double ffprobe multiplies by)
+        seeks = 0
+
+        def packet_at(ts=None):
+            """(pts, dts, is keyframe) of the first packet of the stream, after a seek to `ts`
+            (none: from the start); None when there is no keyframe to land on."""
+            nonlocal seeks
+            if ts is not None:
+                seeks += 1
+                if seeks > 400_000:
+                    raise ValueError("too many seeks")
+                try:
+                    c.seek(ts, stream=st, backward=False, any_frame=False)
+                except av.error.FFmpegError:
+                    return None
+            pk = next((p for p in c.demux(st) if p.size), None)
+            if pk is None:
+                return None
+            pts, dts = pk.pts, pk.dts
+            if pts is None and dts is None:
+                raise ValueError("a keyframe without a timestamp")
+            if pts is None:
+                pts = dts
+            return pts, (pts if dts is None else dts), pk.is_keyframe
+
+        first = packet_at()
+        if first is None or not first[2]:
+            return None
+        cur = first
+        lo = min(cur[0], cur[1]) - 1     # a time that lands on the first keyframe (checked below)
+        if packet_at(lo) != cur:
+            return None
+        probe = max(cur[0], lo)
+        kfs: dict[float, float] = {}
+        for _ in range(10_000_000):
+            kfs[float(f"{cur[0] * q:.6f}")] = float(f"{cur[1] * q:.6f}")
+            seen: dict[int, tuple | None] = {}
+
+            def lands_on_cur(ts: int) -> bool:
+                seen[ts] = packet_at(ts)
+                return seen[ts] == cur
+
+            # lo lands on `cur`: find the first time that does not, hi
+            start = lo
+            if probe > lo and not lands_on_cur(probe):
+                hi = probe
+            else:
+                if probe > lo:
+                    lo = probe
+                step = 1
+                while True:
+                    if lands_on_cur(lo + step):
+                        lo += step
+                        step *= 2
+                        if step > 2 ** 40:
+                            raise ValueError("no end to a keyframe's range")
+                    else:
+                        hi = lo + step
+                        break
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if lands_on_cur(mid):
+                    lo = mid
+                else:
+                    hi = mid
+            nxt = seen[hi]
+            if nxt is None:      # nothing after this keyframe: it was the last
+                break
+            if not nxt[2] or nxt[0] <= cur[0] or nxt[1] <= cur[1]:
+                raise ValueError("the index does not step from keyframe to keyframe")
+            probe = hi + (hi - start) - 1   # (the next keyframe's range is probably as long as this one's)
+            lo, cur = hi, nxt
+        else:
+            return None
+        if st.duration and tb:
+            end = float(f"{(st.start_time or 0) * q:.6f}") + st.duration * q
+            if max(kfs) > end + 1.0:   # a keyframe past the end of the video: the index is not to be trusted
+                return None
+    return sorted(kfs), kfs
+
+
+def scan_keyframes(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
+    """Keyframe timestamps of the first video stream.
+
+    Returns the sorted keyframe pts and a pts -> dts map. An unfragmented MP4/MOV gives them from
+    its index at once; any other file (or one the index does not give a sane list for) has its
+    packets walked by ffprobe, which reads the whole file. -fflags +genpts fills in pts that the
     container doesn't store (AVI with B-frames), the same way the decoder labels those frames;
     files that do store pts give the same list either way.
     """
+    try:
+        found = _keyframes_from_index(path)
+    except Exception:  # noqa: BLE001  (any trouble with the index: ffprobe has the last word)
+        found = None
+    if found is not None and found[0]:
+        return found
+    return _scan_keyframes_ffprobe(path, on_start)
+
+
+def _scan_keyframes_ffprobe(path: str, on_start=None) -> tuple[list[float], dict[float, float]]:
     out = _run([
         "ffprobe", "-v", "error", "-fflags", "+genpts", "-select_streams", "v:0",
         "-show_entries", "packet=pts_time,dts_time,flags",

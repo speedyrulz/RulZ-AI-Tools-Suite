@@ -21,9 +21,11 @@ import traceback
 from array import array
 from bisect import bisect_left
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import av
+import cv2
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
@@ -39,6 +41,8 @@ MIN_SCENE = 0.5             # seconds: of two cuts closer than this, only the st
 SENSITIVITY = {"low": 16.0, "normal": 10.0, "high": 6.0}   # the score a cut needs
 SENSITIVITY_LABELS = {"low": "Low", "normal": "Normal", "high": "High"}
 DEFAULT_SENSITIVITY = "normal"
+THUMB_WORKERS = 4           # threads that shrink the decoded frames to thumbnails
+THUMB_BACKLOG = 8           # frames waiting for (or in) the shrinking at most; scores stay in frame order
 
 
 @dataclass
@@ -89,8 +93,13 @@ def _thumb_size(width: int, height: int) -> tuple[int, int]:
 
 
 def _diff(a: np.ndarray, b: np.ndarray) -> float:
-    """Mean absolute difference of two thumbnails, 0-100."""
-    return float(np.abs(a.astype(np.int16) - b).mean()) * (100.0 / 255.0)
+    """Mean absolute difference of two thumbnails, 0-100. The sum is an exact integer, so the
+    score is the same to the last bit as np.abs(a.astype(np.int16) - b).mean() * (100 / 255)."""
+    return int(cv2.absdiff(a, b).sum(dtype=np.int64)) / a.size * (100.0 / 255.0)
+
+
+def _thumb(frame, tw: int, th: int) -> np.ndarray:
+    return frame.reformat(width=tw, height=th, format="rgb24", interpolation="AREA").to_ndarray()
 
 
 class Cancelled(Exception):
@@ -113,14 +122,9 @@ def scan(path: str, progress=None, cancelled=None) -> SceneScores:
         times, mafd = array("d"), array("f")
         recent: deque[np.ndarray] = deque(maxlen=SETTLE_FRAMES + LOOKBACK_FRAMES)   # the last thumbnails
         settle = array("f")
-        last_report = 0.0
-        for frame in _frames(container, stream):
-            if frame.time is None:
-                continue
-            if cancelled is not None and cancelled():
-                raise Cancelled
-            thumb = frame.reformat(width=tw, height=th, format="rgb24", interpolation="AREA").to_ndarray()
-            times.append(frame.time)
+
+        def add(frame_time: float, thumb: np.ndarray) -> None:
+            times.append(frame_time)
             mafd.append(_diff(thumb, recent[-1]) if recent else 0.0)
             # The frame SETTLE_FRAMES back gets its settle value now: how much this frame still
             # differs from the frames before that one, the least of up to LOOKBACK_FRAMES of them
@@ -129,11 +133,32 @@ def scan(path: str, progress=None, cancelled=None) -> SceneScores:
                 before = list(recent)[:len(recent) - SETTLE_FRAMES][-LOOKBACK_FRAMES:]
                 settle.append(min(_diff(thumb, b) for b in before))
             recent.append(thumb)
-            if progress is not None and dur > 0:
-                now = time.monotonic()
-                if now - last_report > 0.25:
-                    last_report = now
-                    progress(min(max((frame.time - t0) / dur, 0.0), 1.0))
+
+        last_report = 0.0
+        # The frames are shrunk by a few threads (the work runs outside Python's lock) but their
+        # thumbnails are scored strictly in frame order, at most THUMB_BACKLOG frames ahead.
+        pool = ThreadPoolExecutor(THUMB_WORKERS, thread_name_prefix="scene-thumb")
+        pending: deque = deque()   # (frame time, future of its thumbnail), oldest first
+        try:
+            for frame in _frames(container, stream):
+                if frame.time is None:
+                    continue
+                if cancelled is not None and cancelled():
+                    raise Cancelled
+                pending.append((frame.time, pool.submit(_thumb, frame, tw, th)))
+                while len(pending) >= THUMB_BACKLOG:
+                    ft, fut = pending.popleft()
+                    add(ft, fut.result())
+                if progress is not None and dur > 0:
+                    now = time.monotonic()
+                    if now - last_report > 0.25:
+                        last_report = now
+                        progress(min(max((frame.time - t0) / dur, 0.0), 1.0))
+            while pending:
+                ft, fut = pending.popleft()
+                add(ft, fut.result())
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)   # (no thread outlives the scan, stopped or failed)
     n = len(times)
     # The last frames have no frame SETTLE_FRAMES later: their own difference stands in.
     settle_arr = np.zeros(n, dtype=np.float32)
