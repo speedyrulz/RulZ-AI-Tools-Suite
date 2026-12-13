@@ -15,8 +15,30 @@ PING_PATH = "/api/rulz-ping"
 DEFAULT_PORT = 8775
 
 
+def _bare_host(host: str) -> str:
+    """The listen address as the server takes it: "[::1]" -> "::1" (uvicorn wants IPv6 without brackets)."""
+    v = (host or "").strip()
+    if v.startswith("[") and v.endswith("]"):
+        v = v[1:-1].strip()
+    return v
+
+
+def _is_ipv6(host: str) -> bool:
+    return ":" in host
+
+
+def _local_url(host: str, port: int, name: str | None = None) -> str:
+    """Base URL to reach the server from this PC: "[::1]" for an IPv6 listen address, else `name` (127.0.0.1)."""
+    return f"http://{'[::1]' if _is_ipv6(host) else (name or '127.0.0.1')}:{port}"
+
+
 def _port_free(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    family = socket.AF_INET6 if _is_ipv6(host) else socket.AF_INET
+    try:
+        s = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:  # no IPv6 on this PC
+        return False
+    with s:
         if sys.platform != "win32":
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -26,9 +48,9 @@ def _port_free(host: str, port: int) -> bool:
             return False
 
 
-def _already_running(port: int) -> bool:
+def _already_running(port: int, host: str = "127.0.0.1") -> bool:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}{PING_PATH}", timeout=1.5) as r:
+        with urllib.request.urlopen(f"{_local_url(host, port)}{PING_PATH}", timeout=1.5) as r:
             return json.loads(r.read().decode()).get("app") == APP_NAME
     except Exception:  # noqa: BLE001
         return False
@@ -47,15 +69,16 @@ def main(argv: list[str] | None = None) -> None:
     for noisy in ("httpx", "httpx2", "httpcore", "httpcore2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    host = args.host or cfg.host or "127.0.0.1"
+    host = _bare_host(args.host or cfg.host or "127.0.0.1")
     port = args.port or cfg.port or DEFAULT_PORT
-    url = f"http://localhost:{port}"
+    url = _local_url(host, port, "localhost")
 
     if not _port_free(host, port):
         # an earlier start may have fallen back to a later port: look for it on the whole fallback range
-        running = next((p for p in range(port, port + 30) if not _port_free(host, p) and _already_running(p)), None)
+        running = next((p for p in range(port, port + 30)
+                        if not _port_free(host, p) and _already_running(p, host)), None)
         if running is not None:
-            url = f"http://localhost:{running}"
+            url = _local_url(host, running, "localhost")
             print(f"{APP_NAME} is already running at {url} - opening it.")
             if not args.no_browser:
                 import webbrowser
@@ -64,7 +87,7 @@ def main(argv: list[str] | None = None) -> None:
         for candidate in range(port + 1, port + 30):
             if _port_free(host, candidate):
                 print(f"Port {port} is busy, using {candidate} instead.")
-                port, url = candidate, f"http://localhost:{candidate}"
+                port, url = candidate, _local_url(host, candidate, "localhost")
                 break
 
     from nicegui import app, ui
