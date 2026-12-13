@@ -174,6 +174,9 @@ class UnclearCreate(RuntimeError):
     """vast.ai's answer to the rental was unclear and no instance could be confirmed gone: one may exist."""
 
 
+NO_RETRY = (401, 403)  # the key is wrong, expired or not allowed: the same call will not work a minute later
+
+
 class VastError(RuntimeError):
     def __init__(self, message, status=None):
         super().__init__(message)
@@ -278,6 +281,8 @@ class VastApi:
             except VastError as e:
                 if e.status == 404:
                     return True
+                if e.status in NO_RETRY:  # a bad or expired key: retrying only delays the warning
+                    return False
             if attempt + 1 < attempts:
                 self.sleep(wait)
                 wait = min(wait * 2, 60)
@@ -298,8 +303,9 @@ class VastApi:
                             state == "stopped" and str(info.get("actual_status") or "") in ("exited", "stopped")):
                         return True
                     self.sleep(3)
-            except VastError:
-                pass
+            except VastError as e:
+                if e.status in NO_RETRY:
+                    return False
             if attempt + 1 < attempts:
                 self.sleep(5)
         return False
@@ -600,6 +606,8 @@ def ssh_opts(known_hosts):
 
 
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
+CANCELLED_RC = 130   # Remote._run: the command was killed because the run was cancelled (124 = timed out)
+CANCEL_STEP_S = 0.5
 
 
 class Remote:
@@ -612,9 +620,10 @@ class Remote:
             raise ValueError(f"vast.ai gave an ssh address the app does not use: {host}:{port}")
         self.host, self.port, self.known_hosts = host, port, str(known_hosts)
 
-    def _run(self, args, timeout, data=None):
+    def _run(self, args, timeout, data=None, cancel=None):
         """Run ssh/scp. The instance is someone else's machine, so this PC caps what it reads back: more than
-        MAX_OUTPUT bytes on stdout or stderr kills the command (code 125) instead of filling memory."""
+        MAX_OUTPUT bytes on stdout or stderr kills the command (code 125) instead of filling memory.
+        `cancel`: a callable looked at every CANCEL_STEP_S; when it is true the command is killed (CANCELLED_RC)."""
         try:
             p = subprocess.Popen(args, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
@@ -642,12 +651,21 @@ class Remote:
                 p.stdin.close()
             except OSError:
                 pass
+        end = time.monotonic() + timeout
         try:
-            p.wait(timeout)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait()
-            return 124, b"", b"timed out"
+            while True:
+                try:
+                    p.wait(timeout if cancel is None else max(0.0, min(CANCEL_STEP_S, end - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel is not None and cancel():
+                        p.kill()
+                        p.wait()
+                        return CANCELLED_RC, b"", b"cancelled"
+                    if cancel is None or time.monotonic() >= end:
+                        p.kill()
+                        p.wait()
+                        return 124, b"", b"timed out"
         finally:
             for t in readers:
                 t.join(5)
@@ -655,13 +673,14 @@ class Remote:
             return 125, b"", b"the instance sent more output than this app accepts"
         return p.returncode, bytes(bufs[0]), bytes(bufs[1])
 
-    def ssh(self, command, timeout=60):
+    def ssh(self, command, timeout=60, cancel=None):
         return self._run(["ssh"] + ssh_opts(self.known_hosts) + ["-p", str(self.port), "root@" + self.host, command],
-                         timeout)
+                         timeout, cancel=cancel)
 
-    def put(self, local, remote_path, timeout=6 * 3600):
+    def put(self, local, remote_path, timeout=6 * 3600, cancel=None):
         return self._run(["scp"] + ssh_opts(self.known_hosts) + ["-P", str(self.port), "--", str(local),
-                                                                  f"root@{self.host}:{remote_path}"], timeout)
+                                                                  f"root@{self.host}:{remote_path}"], timeout,
+                         cancel=cancel)
 
 
 def poll_command(offset=None):

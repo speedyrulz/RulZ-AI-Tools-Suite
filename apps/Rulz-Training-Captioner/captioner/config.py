@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -131,17 +132,37 @@ def _load(path):
         return BAD
 
 
+REPLACE_TRIES = 5     # another program reading the file (RulZ Image Organizer) blocks replacing it
+REPLACE_WAIT = 0.05   # meanwhile; this runs on the UI thread, so the wait is short
+
+
 def _save(path, data):
     """Write `data` as JSON. Returns False, writing nothing, for a file that is protected during this
-    run (see _load): it may hold settings worth keeping."""
+    run (see _load): it may hold settings worth keeping. Also False when it can't be written (the
+    file is held open by another program, a full disk): the old file stays as it was, and a quitting
+    app is not stopped by an error."""
     if path in _protected:
         return False
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
-    return True
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:
+                if attempt + 1 == REPLACE_TRIES:
+                    raise
+                time.sleep(REPLACE_WAIT)
+    except (OSError, ValueError, TypeError):
+        return False
+    finally:
+        try:
+            os.remove(tmp)  # gone after a good replace; left behind by a failed one
+        except OSError:
+            pass
 
 
 def _fits(value, default):
