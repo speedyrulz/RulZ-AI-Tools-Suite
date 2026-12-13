@@ -486,8 +486,23 @@ export const useMix = create<MixStore>((set, get) => ({
 
   init: () => {
     const off = window.rulz.on('quant:reportsChanged', () => void get().loadReports())
-    // Edits waiting for the save delay are sent when the window closes or reloads.
-    const onUnload = (): void => void get().flushSave()
+    // Unsaved mix edits (waiting for the save delay, a failed save, or edits made while a save is out) cannot be awaited
+    // while the page unloads, and the unload is never cancelled (a reload or close must go on). They are handed to the main
+    // process with a synchronous call; it answers at once and writes after any save already sent, and waits for the write
+    // on quit. A save that is out with no newer edits behind it needs nothing: the main process finishes it.
+    const onUnload = (): void => {
+      if (!pendingSave) return
+      window.clearTimeout(saveTimer)
+      saveTimer = undefined
+      const reportId = get().reportId
+      if (!reportId) return
+      pendingSave = false
+      try {
+        window.rulz.saveMixesOnUnload(reportId, get().mixes)
+      } catch {
+        // The window is going: nothing more can be done here.
+      }
+    }
     window.addEventListener?.('beforeunload', onUnload)
     return () => {
       off()

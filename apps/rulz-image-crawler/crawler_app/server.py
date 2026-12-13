@@ -324,6 +324,19 @@ def create_app(
     async def health(request: Request):
         return await _manager(request).svc.health()
 
+    @app.get("/_rulz/status")
+    async def rulz_status(request: Request):
+        """What the tray supervisor (rulz_tray.py) asks before it quits the app: {"busy", "what", "urls"}. Busy = a
+        search or folder scan that is still going (running or paused; a finished one is saved on disk). Cheap, and
+        never raises: whatever cannot be read counts as not busy."""
+        count = 0
+        try:
+            count = sum(1 for r in list(_manager(request).runs.values()) if not r.finished)
+        except Exception:  # noqa: BLE001 - e.g. the app is still starting and has no manager yet
+            pass
+        what = "" if count == 0 else ("A search or folder scan" if count == 1 else f"{count} searches or folder scans")
+        return {"busy": count > 0, "what": what, "urls": []}
+
     @app.post("/api/rubric")
     async def rubric(body: RubricIn, request: Request):
         try:

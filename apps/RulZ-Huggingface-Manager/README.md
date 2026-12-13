@@ -16,8 +16,9 @@ it is the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/RulZ
 ### With the RulZ AI Tools Suite launcher
 
 Open *RulZ Huggingface Manager* in the launcher and click **Install**. It installs Python if needed, makes a
-Python environment in the app folder (`.venv`) and installs the app's two packages. Then **Launch**: a console
-window opens and the app opens in your browser. Closing the console stops it.
+Python environment in the app folder (`.venv`) and installs the app's packages. Then **Launch**: the app starts
+with an icon in the notification area (system tray) and opens in your browser. Right-click the icon and choose
+**Quit** to stop it. In the launcher, **Show console window** runs it in a console window instead.
 
 ### Windows
 
@@ -26,6 +27,11 @@ Double-click **`start-windows.bat`**.
 The first run creates a virtual environment (`.venv`) and installs the dependencies. After that the app opens
 in your browser at <http://localhost:8765>. You need Python 3.10 or newer
 (<https://www.python.org/downloads/>, tick "Add python.exe to PATH" during install).
+
+On Windows the app runs with an icon in the notification area (system tray) and no console window. Right-click the
+icon for **Open in browser**, **Open log** and **Quit**; Quit asks first while an upload, a download, a sync, a copy or a
+delete on the Hub is still running. The log is `logs\hf-manager.log`. To run it in a console window as before (closing
+the window stops it), start it with `start-windows.bat --console` (or set `RULZ_CONSOLE=1`).
 
 ### WSL / Ubuntu
 
@@ -49,13 +55,16 @@ sudo apt update && sudo apt install -y python3 python3-venv
 --port 8765       use another port (also configurable in Settings)
 --host 0.0.0.0    listen on the network (not recommended: anyone who can reach it can use your token)
 --no-browser      don't open a browser window
+--console         (start-windows.bat only) run in a console window instead of the tray icon
 --version         print the version and exit
 ```
 
 Example: `start-windows.bat --port 9000` or `./start-linux.sh --no-browser`.
 
 Starting the app a second time just opens the already-running instance, also when that one runs on another port.
-If something else has the port, the app takes the next free one and the console says which.
+If another program has the port: with the tray icon the app does not start and says so ("Port N is in use by another
+program." in an error box and in `logs\hf-manager.log`), so free the port or start it on another one; in a console
+window (`--console`) the app takes the next free port and the console says which.
 
 Each start checks that the installed libraries are the versions `requirements.txt` asks for, and installs the
 right ones when they are not.

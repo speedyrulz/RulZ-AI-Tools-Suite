@@ -10,7 +10,8 @@ const api: RulzApi = {
     return () => {
       ipcRenderer.removeListener(channel, wrapped)
     }
-  }
+  },
+  saveMixesOnUnload: (reportId, mixes) => ipcRenderer.sendSync('quant:saveMixesOnUnload', reportId, mixes) === true
 }
 
 contextBridge.exposeInMainWorld('rulz', api)

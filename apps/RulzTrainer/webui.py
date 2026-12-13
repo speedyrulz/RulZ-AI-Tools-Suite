@@ -360,6 +360,45 @@ def after_queue_tick() -> None:
     print(f"[after queue] {status}: {text}", flush=True)
 
 
+TAILSCALE_URLS: list[str] = []  # the https address(es) `tailscale serve` published (set at start-up), for the tray menu
+
+
+def rulz_status() -> dict:
+    """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = work this
+    process started, which ending it would kill or cut off: its training run, a LoRA test or scoring run, a Send to a
+    vast.ai instance, Render on this PC. Runs on a vast.ai instance (the Fleet) and the waiting queue are not busy. Cheap
+    and never raises: whatever cannot be read counts as not busy."""
+    what: list[str] = []
+    try:
+        proc = JOB.proc  # only a run this process started: Quit's taskkill does not reach one adopted from an earlier WebUI
+        if proc is not None and proc.poll() is None:
+            what.append("A training run")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if lt_live_test() is not None or scoreruns.holder(sf_root()) is not None:
+            what.append("A LoRA test")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        mgr = getattr(vastui.SERVICES, "manager", None) if vastui is not None else None
+        if mgr is not None and len(mgr.sends(active=True)) > 0:
+            what.append("A send to a vast.ai instance")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if _RENDER_HELPERS is not None and any(_RENDER_HELPERS.running(i) for i in list(_RENDER_HELPERS._procs)):
+            what.append("Render on this PC")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"busy": bool(what), "what": " and ".join(what), "urls": list(TAILSCALE_URLS)}
+
+
+@app.get("/_rulz/status")
+def _serve_rulz_status():
+    return rulz_status()
+
+
 # ---------------------------------------------------------------- backend helpers
 
 
@@ -28115,6 +28154,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
             raise SystemExit(f"[tailscale] {e}") from e
         print(f"Tailscale: open {url} on any of your Tailscale devices (tailnet only)")
+        TAILSCALE_URLS[:] = [url]
         parked = threading.Event()
 
         def park():

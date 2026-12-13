@@ -38,8 +38,11 @@ Double-click **`Start Image Crawler.bat`**. It:
 2. waits for the model to load (about 10–20 s); a card that fails (e.g. busy with another program) is skipped,
 3. starts the app (port 8000) and opens <http://127.0.0.1:8000> in your browser.
 
-Close that window (or press Ctrl+C) to stop everything it started. A model server that was already running
-before you launched is left running.
+It runs with a system tray icon and no console window. Right-click the icon for Open in browser, Open log and Quit;
+Quit asks first while a search or folder scan is still going, then stops the app and the model servers it started. A
+model server that was already running before you launched is left running. Starting it again while it runs just opens
+the browser. To run it in a console window as before, start it with `--console` (`Start Image Crawler.bat --console`),
+or use the launcher's **Show console window** switch: closing that window (or pressing Ctrl+C) stops everything.
 
 From a terminal, with options:
 

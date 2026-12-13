@@ -129,8 +129,8 @@ export async function freeMemoryBytes(wsl: WslRunner, distro: string): Promise<n
  *
  * On the same filesystem the file is renamed with `mv -n` (atomic). Across filesystems (ext4 -> /mnt/c) a killed `mv`
  * leaves a truncated file under the real name, so the file is copied to a hidden part file in the target folder
- * (`.<name>.rulz-part`, which ComfyUI does not list and the free-name loop never picks), its size checked, renamed with
- * `mv -n`, and only when the target is proven to be a regular file of the source's size is the source deleted. A
+ * (`.rulz-part-<hash of the source path>`, which ComfyUI does not list and the free-name loop never picks), its size
+ * checked, renamed with `mv -n`, and only when the target is proven to be a regular file of the source's size is the source deleted. A
  * stopped copy removes its part file (trap); a leftover one from a killed earlier move is removed first.
  */
 export function buildMoveScript(from: string, toDir: string): string {
@@ -160,8 +160,13 @@ export function buildMoveScript(from: string, toDir: string): string {
     '  mv -n -- "$SRC" "$TARGET" || { echo "RULZ_ERR=The move failed."; exit 4; }',
     '  if [ -e "$SRC" ] || [ ! -f "$TARGET" ]; then echo "RULZ_ERR=The move could not be verified."; exit 4; fi',
     'else',
-    '  PART="$DIRABS/.$BASE.rulz-part"',
-    '  rm -f -- "$PART"',
+    // The part name is a hash of the source path (128 bits), not the model's name: two moves of files with the same
+    // name from different folders never share a part file, a retry of the same source still finds (and removes) its
+    // own leftover, and the name's length does not depend on the model's name (filesystems allow 255 bytes).
+    `  SRCKEY="$(printf '%s' "$SRCDIR/$BASE" | sha256sum | cut -c 1-32)"`,
+    '  [ ${#SRCKEY} -eq 32 ] || { echo "RULZ_ERR=Could not name the part file."; exit 4; }',
+    '  PART="$DIRABS/.rulz-part-$SRCKEY"',
+    '  rm -f -- "$PART" "$DIRABS/.$BASE.rulz-part"',
     // cp runs in the background and the script waits on it: bash runs a trap only once its foreground command ends, so
     // a foreground cp kept copying for minutes after the app stopped the move (seen 2026-12-13), and a retry then
     // collided with it. `wait` returns at the signal, so the trap stops cp at once and removes the part file.

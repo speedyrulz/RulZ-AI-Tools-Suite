@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
 import type { GridJob } from '@shared/grid'
 import type { HistoryEntry } from '@shared/history'
 import type { LoraMergeJob } from '@shared/loraMerge'
@@ -20,6 +20,7 @@ import { MergeRunner } from './merge/runner'
 import { QuantReportStore } from './quant/reports'
 import { addFavorite, addIgnored, readMachines, removeFavorite, removeIgnored } from './quant/ignoredMachines'
 import { QuantService } from './quant/service'
+import { UnloadSaves } from './quant/unloadSave'
 import { OwnServer } from './server/ownServer'
 import { runPreflight } from './server/preflight'
 import { cleanupOldTempScripts, createWslRunner } from './server/wsl'
@@ -45,6 +46,11 @@ let history!: HistoryStore
 let keyStore!: KeyStore
 /** history.json writes still in progress (awaited before the app quits). */
 const pendingHistoryWrites = new Set<Promise<void>>()
+/** Mix saves handed over while a window unloaded (awaited before the app quits); a failed one is shown in a dialog. */
+const unloadSaves = new UnloadSaves({
+  save: (reportId, mixes) => quant.saveMixes(reportId, mixes),
+  fail: (message) => dialog.showErrorBox('Quantization mixes not saved', message)
+})
 /** Servers the app did not start whose queue the user agreed to share, this session only. */
 const acceptedSharedQueues = new Set<string>()
 
@@ -218,7 +224,14 @@ function registerIpc(): void {
   handle('quant:report', (id) => quant.report(id))
   handle('quant:importReport', (path) => quant.importReport(path))
   handle('quant:setReportSource', (id, source) => quant.setReportSource(id, source))
-  handle('quant:saveMixes', (id, mixes) => quant.saveMixes(id, mixes))
+  // Tracked so the quit waits for a save still being written when the last window closes.
+  handle('quant:saveMixes', (id, mixes) =>
+    unloadSaves.track(quant.saveMixes(id, mixes), () => BrowserWindow.getAllWindows().every((w) => w.isDestroyed()))
+  )
+  // Unsaved mix edits at unload (close or reload): answered at once, written in the background and waited for on quit. The
+  // write goes through the report store's queue, after any save the renderer sent before. quant.dispose() does not stop
+  // saveMixes (it is not guarded by `disposed`), so a hand-over during quit still lands.
+  ipcMain.on('quant:saveMixesOnUnload', (event, reportId, mixes) => unloadSaves.handle(event, reportId, mixes))
   handle('quant:deleteReport', (id) => quant.deleteReport(id))
   handle('quant:exportRecipe', (reportId, mixId) => quant.exportRecipe(reportId, mixId))
   handle('quant:buildMix', (req) => quant.buildMix(req))
@@ -497,9 +510,16 @@ async function main(): Promise<void> {
     // A running LoRA merge is cancelled so its partial file in the staging folder is removed (a move is waited for).
     void Promise.all([ownServer.dispose(), quant.dispose(), loraMerge.dispose()])
       .catch(() => undefined)
-      .then(() => Promise.all([...pendingHistoryWrites]))
+      .then(() => Promise.all([...pendingHistoryWrites, unloadSaves.whenIdle()]))
       .catch(() => undefined)
       .finally(() => app.quit())
+  })
+  // When the quit starts in the app (menu Exit), the windows close only after before-quit has run, so a hand-over made
+  // while a window unloads starts after that wait. will-quit comes once every window is closed: hold it for those writes.
+  app.on('will-quit', (e) => {
+    if (unloadSaves.size === 0) return
+    e.preventDefault()
+    void unloadSaves.whenIdle().finally(() => app.quit())
   })
 }
 

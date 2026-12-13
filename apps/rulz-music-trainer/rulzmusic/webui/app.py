@@ -109,6 +109,43 @@ def make_vast_ui(active: str = "", local: bool | None = None) -> vastui.VastUI |
     return vastui.VastUI(build_kit(active, local=local))
 
 
+def _own_process_alive(job) -> bool:
+    """True while a process this WebUI started for `job` is still running. A job found again from its record after a
+    restart is not counted: it is not a child of this process, so Quit would not end it."""
+    proc = getattr(job, "_proc", None) or getattr(job, "proc", None)
+    return proc is not None and proc.poll() is None
+
+
+def rulz_status() -> dict:
+    """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = work
+    this process started, which ending it would kill or cut off: a training run, a race, a dataset preparation, an
+    encode, a send to a vast.ai instance, Render on this PC. Runs on a vast.ai instance (the Fleet) and the waiting
+    queue are not busy. Cheap and never raises: whatever cannot be read counts as not busy."""
+    what: list[str] = []
+    try:
+        st = state.get()
+        for job, label in ((st.jobs, "A training run"), (st.race, "A race"), (st.prep, "A dataset preparation"),
+                           (st.encoder, "An encode")):
+            if _own_process_alive(job):
+                what.append(label)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        mgr = getattr(vastui.SERVICES, "manager", None)
+        if mgr is not None and len(mgr.sends(active=True)) > 0:
+            what.append("A send to a vast.ai instance")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fleet_page = sys.modules.get(f"{__package__}.fleet_page")
+        helpers = getattr(fleet_page, "RENDER_HELPERS", None)
+        if helpers is not None and any(helpers.running(i) for i in list(helpers._procs)):
+            what.append("Render on this PC")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"busy": bool(what), "what": " and ".join(what), "urls": []}
+
+
 def register_pages() -> None:
     """Register the pages and routes with NiceGUI. Safe to call again after NiceGUI's globals were reset (the tests)."""
     from nicegui import app, ui
@@ -144,6 +181,10 @@ def register_pages() -> None:
     @app.get(PING_PATH)
     def ping() -> dict:
         return {"app": APP_NAME, "version": WEBUI_VERSION}
+
+    @app.get("/_rulz/status")
+    def status() -> dict:
+        return rulz_status()
 
 
 def favicon() -> Path | None:
