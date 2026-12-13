@@ -87,7 +87,7 @@ def build(state: AppState) -> None:
 
     knowledge, kerr = common.get_knowledge()
     cur: dict[str, Any] = {"proposals": [], "checks": [], "visual": set()}
-    written: set[str] = set()  # the config files this page wrote: only these are replaced without asking
+    written: dict[str, tuple[int, int] | None] = {}  # the config files this page wrote: only these are replaced without asking
 
     # ------------------------------------------------------------------ run list
     with common.section("Find runs", "folder_open",
@@ -357,9 +357,13 @@ def build(state: AppState) -> None:
             def target(job: str) -> Path:
                 return common.export_dir() / f"{job}.yaml"
 
-            def make(job: str, path: Path, overwrite: bool) -> Path:
-                chosen = [i for i, on in enumerate(cur["checks"]) if on]
-                cfg = diagnose.next_config(run, cur["proposals"], chosen)
+            class RunChanged(Exception):
+                pass
+
+            def make(job: str, path: Path, overwrite: bool, proposals: list, chosen: list[int], gen: int) -> Path:
+                if opened["n"] != gen:  # another run was picked while this export waited
+                    raise RunChanged
+                cfg = diagnose.next_config(run, proposals, chosen)
                 cfg["job_name"] = job  # checked by act(); passed in so a later edit cannot change the path
                 trainer = common.get_trainer()
                 m = knowledge.models.get(mid) if knowledge else None
@@ -378,11 +382,18 @@ def build(state: AppState) -> None:
                 buttons = (save_btn, val_btn, q_local, q_vast)
                 for b in buttons:
                     b.disable()  # a second click must not queue (or copy the dataset) twice
+                gen = opened["n"]  # what this export is for: the run and its ticked fixes, as they are now
+                proposals = list(cur["proposals"])
+                chosen = [i for i, on in enumerate(cur["checks"]) if on]
                 try:
                     path = await common.io(target, job)
-                    path = await common.write_config(lambda p, overwrite: make(job, p, overwrite), path, written)
+                    path = await common.write_config(
+                        lambda p, overwrite: make(job, p, overwrite, proposals, chosen, gen), path, written)
                     if path is None:
                         out.show("Not saved: the existing file was kept.", None)
+                        return
+                    if opened["n"] != gen:
+                        out.show("The run changed; export again.", False)
                         return
                     if kind == "save":
                         out.show(f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True)
@@ -403,6 +414,8 @@ def build(state: AppState) -> None:
                             return
                         ok, msg = await common.io(bridge.queue_vast, trainer, path, job, folders)
                     out.show(f"{path}\n{msg}", ok)
+                except RunChanged:
+                    out.show("The run changed; export again.", False)
                 except Exception as e:  # noqa: BLE001
                     out.show(f"Failed: {e}", False)
                 finally:

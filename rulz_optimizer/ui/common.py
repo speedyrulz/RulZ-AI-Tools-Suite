@@ -309,18 +309,28 @@ def _path_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 
-async def write_config(write: Callable[[Path, bool], Path], path: Path, written: set[str]) -> Path | None:
+def _fingerprint(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+async def write_config(write: Callable[[Path, bool], Path], path: Path, written: dict[str, tuple[int, int] | None]) -> Path | None:
     """Write a config file without silently replacing one. `write(path, overwrite)` does the writing (off the UI
-    thread). A file this page already wrote (it is in `written`) is replaced as before; any other existing file is
-    only replaced after the user says so. Returns the path, or None when the user kept the existing file."""
+    thread). A file this page wrote and that is still as it left it (`written` holds its mtime and size) is replaced
+    as before; any other existing file, also one that changed or was put there since, is only replaced after the user
+    says so. Returns the path, or None when the user kept the existing file."""
     key = _path_key(path)
     try:
-        result = await io(write, path, key in written)
+        silent = key in written and (not await io(os.path.exists, path) or await io(_fingerprint, path) == written[key])
+        result = await io(write, path, silent)
     except FileExistsError:
         if not await confirm(f"Replace {path.name}?", "Replace", f"It is already in {path.parent}.\nThe old file is lost."):
             return None
         result = await io(write, path, True)
-    written.add(key)
+    written[key] = await io(_fingerprint, path)
     return result
 
 

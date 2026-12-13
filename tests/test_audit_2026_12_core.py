@@ -442,3 +442,53 @@ def test_write_without_overwrite_does_not_replace_a_file_created_in_between(monk
         export.write({'job_name': 'job'}, target, 'header', overwrite=False)
     assert target.read_text(encoding='utf-8') == 'hand: made\n'
     assert not list(tmp_path.glob('*.tmp'))
+
+
+# ---------------------------------------------------------------- R2: the POSIX fallback reserves the name atomically
+
+def test_r2_posix_fallback_never_replaces_a_file_that_appears_in_between(tmp_path, monkeypatch):
+    target = tmp_path / 'job.yaml'
+    real_open = os.open
+
+    def appear_then_open(path, flags, mode=0o777, **kw):  # another program creates the file just before the reserve
+        if Path(path) == target and not target.exists():
+            target.write_text('theirs', encoding='utf-8')
+        return real_open(path, flags, mode, **kw)
+
+    monkeypatch.setattr(os, 'link', lambda *a, **k: (_ for _ in ()).throw(OSError('no hard links')))
+    monkeypatch.setattr(export.sys, 'platform', 'linux')
+    monkeypatch.setattr(os, 'open', appear_then_open)
+    with pytest.raises(FileExistsError):
+        export.write({'job_name': 'job'}, target, 'header', overwrite=False)
+    assert target.read_text(encoding='utf-8') == 'theirs', 'a file created in between was replaced'
+    assert not list(tmp_path.glob('*.tmp'))
+
+
+def test_r2_posix_fallback_writes_a_new_file_and_removes_the_placeholder_on_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, 'link', lambda *a, **k: (_ for _ in ()).throw(OSError('no hard links')))
+    monkeypatch.setattr(export.sys, 'platform', 'linux')
+    new = export.write({'job_name': 'job'}, tmp_path / 'new.yaml', 'h', overwrite=False)
+    assert 'job_name: job' in new.read_text(encoding='utf-8')
+
+    def broken_replace(*a, **k):
+        raise OSError('disk full')
+
+    monkeypatch.setattr(os, 'replace', broken_replace)
+    with pytest.raises(OSError):
+        export.write({'job_name': 'x'}, tmp_path / 'other.yaml', 'h', overwrite=False)
+    assert not (tmp_path / 'other.yaml').exists(), 'the empty placeholder was left behind'
+
+
+# ---------------------------------------------------------------- R5: the no-timeout cap counts from the exit
+
+def test_r5_a_long_command_without_a_timeout_is_not_reported_as_timed_out(monkeypatch):
+    from rulz_optimizer import _proc
+    monkeypatch.setattr(_proc, '_NO_TIMEOUT_CAP', 1)
+    # runs 2 s (longer than the cap), then leaves a grandchild that holds the pipes for 0.3 s more and prints
+    script = ("import subprocess, sys, time\n"
+              "time.sleep(2)\n"
+              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.3); print(\"done\")'])\n")
+    result = _proc.run_capture([sys.executable, '-c', script])
+    assert result.timed_out is False
+    assert result.returncode == 0
+    assert result.stdout.strip() == 'done'

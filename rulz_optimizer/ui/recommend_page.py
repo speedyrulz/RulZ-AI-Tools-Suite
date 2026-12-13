@@ -30,7 +30,7 @@ def build(state: AppState) -> None:
     knowledge, kerr = common.get_knowledge()
     last = settings.get().last if isinstance(settings.get().last, dict) else {}
     models = knowledge.models if knowledge else {}
-    written: set[str] = set()  # the config files this page wrote: only these are replaced without asking
+    written: dict[str, tuple[int, int] | None] = {}  # the config files this page wrote: only these are replaced without asking
     newest = {"n": 0}  # bumped when the model or the dataset changes: a recommendation made before is dropped
 
     if kerr:
@@ -118,6 +118,7 @@ def build(state: AppState) -> None:
                 return
             scan_btn.disable()
             rec_btn.disable()  # a recommendation made while the scan runs would be for the old dataset
+            reset_result()  # and the old Export card is for the old dataset: hide it while the scan runs
             scan_spinner.set_visibility(True)
             try:
                 missing = await common.io(_missing_folders, folders)
@@ -126,7 +127,6 @@ def build(state: AppState) -> None:
                     return
                 trigger = (trigger_in.value or "").strip() or _trigger_from(folders)
                 state.scan = await common.io(dataset_scan.scan, folders, trigger)
-                reset_result()  # the old recommendation was for the previous dataset
                 state.folders = folders
                 if not trigger_in.value:
                     trigger_in.set_value(trigger)

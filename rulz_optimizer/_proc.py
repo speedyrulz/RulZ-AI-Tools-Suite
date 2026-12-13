@@ -89,6 +89,7 @@ def run_capture(args: list[str], cwd: str | os.PathLike | None = None, timeout: 
     started = time.monotonic()
     try:
         proc.wait(timeout=timeout)
+        waited = time.monotonic()
     except subprocess.TimeoutExpired:
         timed_out = True
         kill_tree(proc)
@@ -104,10 +105,11 @@ def run_capture(args: list[str], cwd: str | os.PathLike | None = None, timeout: 
             t.join(_GRACE)
     else:
         # The direct child exited, but a grandchild that inherited the pipes may still be writing. Keep reading until
-        # the overall deadline (start + timeout); with no timeout wait at most _NO_TIMEOUT_CAP seconds. If a reader is
-        # still open then, report a timeout. The grandchild is not killed: its parent is gone, so taskkill /T and the
-        # process group can no longer find it, and a Windows job object is not used here.
-        deadline = started + (timeout if timeout is not None else _NO_TIMEOUT_CAP)
+        # the overall deadline (start + timeout); with no timeout wait at most _NO_TIMEOUT_CAP seconds after the command
+        # exited (a long command still gets its whole drain time). If a reader is still open then, report a timeout.
+        # The grandchild is not killed: its parent is gone, so taskkill /T and the process group can no longer find it,
+        # and a Windows job object is not used here.
+        deadline = started + timeout if timeout is not None else waited + _NO_TIMEOUT_CAP
         for t in threads:
             t.join(max(0.0, deadline - time.monotonic()))
         if any(t.is_alive() for t in threads):

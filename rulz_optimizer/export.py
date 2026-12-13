@@ -42,9 +42,23 @@ def _publish_new(temp: str, path: Path) -> None:
         except FileExistsError:
             raise FileExistsError(message) from None
     else:
-        if path.exists():
-            raise FileExistsError(message)
+        _publish_new_posix(temp, path, message)
+
+
+def _publish_new_posix(temp: str, path: Path, message: str) -> None:
+    """Reserve the name atomically (O_EXCL), then replace only our own empty placeholder with the finished file."""
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    except FileExistsError:
+        raise FileExistsError(message) from None
+    try:
         os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
 
 
 def write(cfg: dict, path: Path, header: str, overwrite: bool = True) -> Path:
