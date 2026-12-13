@@ -487,16 +487,14 @@ namespace RulZ.ImageTournament
         bool Stopping { get { return _closing || _closeWhenDone || IsDisposed; } }
 
         // Windows asked to shut down and closing started (OnFormClosing saved everything), but another program
-        // cancelled the shutdown: the window stays open, so it goes back to normal.
+        // cancelled the shutdown, so the window would stay open. A pick or undo under way may have been left half
+        // applied, so rather than carry on, the app finishes closing; the next start resumes the saved tournament.
         protected override void WndProc(ref Message m)
         {
             const int WM_ENDSESSION = 0x16;
             base.WndProc(ref m);
             if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero && _closing && !IsDisposed)
-            {
-                _closing = false;
-                ShowCurrent(); // a pick or undo finished while closing was recorded without showing the next match
-            }
+                BeginInvoke(new Action(Close));
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -505,7 +503,8 @@ namespace RulZ.ImageTournament
             // A pick still being carried out (the Recycle Bin keeps the window responsive meanwhile) finishes
             // first and the window closes after it; otherwise its loser could be gone while the saved
             // tournament still lists it.
-            if (_busy && e.CloseReason == CloseReason.UserClosing)
+            // (Not when a cancelled shutdown already saved and is finishing the close: see WndProc.)
+            if (_busy && e.CloseReason == CloseReason.UserClosing && !_closing)
             {
                 e.Cancel = true;
                 _closeWhenDone = true;
@@ -1420,7 +1419,17 @@ namespace RulZ.ImageTournament
             _history.Clear();
             _stateDue = false;
             if (!_settingsUnsaved) _saveTimer.Stop(); // a settings retry keeps the timer going
-            if (!_holdState) DeleteState(); // a saved tournament kept for later stays until a new one starts
+            if (!_holdState) // a saved tournament kept for later stays until a new one starts
+            {
+                // If it can't be deleted (another program has it open), the save timer tries again and warns, so
+                // the old tournament isn't silently offered again at the next start.
+                string error;
+                if (!DeleteState(out error))
+                {
+                    _stateDue = true;
+                    if (!_saveTimer.Enabled) _saveTimer.Start();
+                }
+            }
             ShowCurrent();
             _view.Focus();
         }
