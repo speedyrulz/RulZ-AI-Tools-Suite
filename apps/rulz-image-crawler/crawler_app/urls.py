@@ -191,10 +191,13 @@ def parse_srcset(srcset: str) -> list[tuple[str, float]]:
 
 
 def best_from_srcsets(srcsets: list[str]) -> str | None:
-    """The largest candidate across several srcset strings (an <img> plus its <picture> sources)."""
+    """The largest candidate across several srcset strings (an <img> plus its <picture> sources). SVG
+    entries are passed over: they are never fetched, and a raster entry of the same picture may follow."""
     best: tuple[str, float] | None = None
     for s in srcsets:
         for url, score in parse_srcset(s):
+            if url[:15].lower() == "data:image/svg+" or urlsplit(url).path.lower().endswith((".svg", ".svgz")):
+                continue
             if best is None or score > best[1]:
                 best = (url, score)
     return best[0] if best else None

@@ -55,6 +55,7 @@ IMAGES_DONE_JS = """async (ms) => {
 }"""
 IMAGES_WAIT_MS = 1500
 PAGE_CLOSE_TIMEOUT_S = 10.0  # the longest page.close() is waited for
+ROBOTS_MAX_BYTES = 500 * 1024  # robots.txt is read up to here
 
 EXTRACT_JS = r"""() => {
   const imgs = [...document.images].map(i => {
@@ -272,6 +273,28 @@ def _normalize_pct(s: str) -> str:
     return _PCT.sub(one, s)
 
 
+def _wild_match(compiled: tuple[list[str], bool], target: str) -> bool:
+    """Does `target` start with the pattern (its literal parts in order, `*` between them), and end with it
+    when anchored? Each part is found leftmost after the previous one, which is enough for `*`-only
+    patterns and never backtracks: at most one str.find per part."""
+    parts, anchored = compiled
+    first, *rest = parts
+    if not rest:  # no `*`
+        return target == first if anchored else target.startswith(first)
+    if not target.startswith(first):
+        return False
+    pos = len(first)
+    *middle, last = rest
+    for part in middle:
+        i = target.find(part, pos)
+        if i < 0:
+            return False
+        pos = i + len(part)
+    if anchored:
+        return len(target) - len(last) >= pos and target.endswith(last)
+    return target.find(last, pos) >= 0
+
+
 class RobotsRules:
     """The "*" group of one robots.txt, matched the way RFC 9309 says: the longest matching pattern wins,
     Allow wins a tie, `*` matches any run of characters, a final `$` anchors the end. Patterns are compared
@@ -279,7 +302,7 @@ class RobotsRules:
 
     def __init__(self, text: str = "", *, disallow_all: bool = False):
         self.disallow_all = disallow_all
-        self._rules: list[tuple[bool, int, re.Pattern]] = []  # (allow, pattern length, compiled)
+        self._rules: list[tuple[bool, int, tuple[list[str], bool]]] = []  # (allow, pattern length, compiled)
         self._delay: float | None = None
         if text:
             self._parse(text)
@@ -304,7 +327,8 @@ class RobotsRules:
                 continue
             if field in ("allow", "disallow"):
                 if value:  # an empty Disallow allows everything: no rule
-                    self._rules.append((field == "allow", len(value), self._compile(value)))
+                    # Specificity is the length of the normalized pattern, so /%61 and /a weigh the same.
+                    self._rules.append((field == "allow", len(_normalize_pct(value)), self._compile(value)))
             elif field == "crawl-delay":
                 try:
                     self._delay = float(value)
@@ -312,12 +336,13 @@ class RobotsRules:
                     pass
 
     @staticmethod
-    def _compile(pattern: str) -> re.Pattern:
+    def _compile(pattern: str) -> tuple[list[str], bool]:
+        """(the literal parts between the `*`s, anchored at the end). Matched by _wild_match, not a regex:
+        a site's robots.txt is untrusted, and a pattern like /a*a*a*a*...$ makes a regex backtrack for minutes."""
         anchored = pattern.endswith("$")
         if anchored:
             pattern = pattern[:-1]
-        body = ".*".join(re.escape(part) for part in _normalize_pct(pattern).split("*"))
-        return re.compile(body + (r"\Z" if anchored else ""), re.DOTALL)
+        return _normalize_pct(pattern).split("*"), anchored
 
     def can_fetch(self, url: str) -> bool:
         if self.disallow_all:
@@ -325,8 +350,8 @@ class RobotsRules:
         p = urlsplit(url)
         target = _normalize_pct((p.path or "/") + ("?" + p.query if p.query else ""))
         best_len, allow = -1, True
-        for is_allow, length, rx in self._rules:
-            if rx.match(target) and (length > best_len or (length == best_len and is_allow)):
+        for is_allow, length, pat in self._rules:
+            if (length > best_len or (length == best_len and is_allow)) and _wild_match(pat, target):
                 best_len, allow = length, is_allow
         return allow
 
@@ -356,7 +381,8 @@ class Robots:
                     if resp.ok:
                         # Not resp.text(): it decodes strictly, and one Latin-1 comment ("# Café") would
                         # raise and end the whole run.
-                        text = (await resp.body()).decode("utf-8", "replace")
+                        # Only the first 500 KiB is read, as RFC 9309 allows (and Google does).
+                        text = (await resp.body())[:ROBOTS_MAX_BYTES].decode("utf-8", "replace")
                         parser = RobotsRules(text)
                     elif resp.status >= 500:
                         parser = RobotsRules(disallow_all=True)

@@ -250,3 +250,90 @@ def test_a_page_that_never_closes_does_not_hang_load_page(monkeypatch):
     start = time.monotonic()
     asyncio.run(go())
     assert time.monotonic() - start < 4
+
+
+# ---- S3 follow-up: robots.txt patterns cannot make matching backtrack ------------------------------------
+
+
+def test_robots_hostile_wildcard_pattern_is_matched_fast():
+    from crawler_app.crawler import RobotsRules
+
+    rules = RobotsRules("User-agent: *\nDisallow: /" + "a*" * 40 + "b$\n")
+    start = time.monotonic()
+    assert rules.can_fetch("https://s.com/" + "a" * 5000)  # a regex .*-chain backtracks for minutes here
+    assert time.monotonic() - start < 1
+
+
+def test_robots_wildcard_matcher_agrees_with_a_regex_on_random_patterns():
+    import random
+    import re
+
+    from crawler_app.crawler import _wild_match
+
+    rng = random.Random(4)
+    for _ in range(5000):
+        pat = "/" + "".join(rng.choice("ab*") for _ in range(rng.randint(0, 6)))
+        anchored = rng.random() < 0.5
+        target = "/" + "".join(rng.choice("ab") for _ in range(rng.randint(0, 8)))
+        rx = re.compile(".*".join(re.escape(p) for p in pat.split("*")) + (r"\Z" if anchored else ""), re.DOTALL)
+        assert _wild_match((pat.split("*"), anchored), target) == bool(rx.match(target)), (pat, anchored, target)
+
+
+# ---- review follow-ups ----------------------------------------------------------------------------------
+
+
+def test_robots_specificity_uses_the_normalized_pattern_length():
+    from crawler_app.crawler import RobotsRules
+
+    # /%61 and /a are the same rule: equal length, so Allow wins the tie.
+    assert RobotsRules("User-agent: *\nDisallow: /%61\nAllow: /a\n").can_fetch("https://s.com/a")
+
+
+def test_an_svg_as_the_largest_srcset_entry_gives_way_to_a_raster_entry():
+    from crawler_app.urls import best_from_srcsets
+
+    assert best_from_srcsets(["https://s.com/p-400.jpg 400w, https://s.com/p.svg 2000w"]) == "https://s.com/p-400.jpg"
+    assert best_from_srcsets(["https://s.com/only.svg 2x"]) is None
+
+
+def test_stale_resume_with_a_failed_health_check_reports_no_error(tmp_path, fake_service):
+    src = tmp_path / "photos"
+    src.mkdir()
+    _shape(src / "red-a.jpg", "circle", "red")
+    hold_classify, hold_health, started = threading.Event(), threading.Event(), threading.Event()
+    real_health, real_classify = fake_service.health, fake_service.classify
+
+    async def health():
+        if hold_health.is_set():  # only the Resume's check: it waits, then finds the model down
+            started.set()
+            while hold_health.is_set():
+                await asyncio.sleep(0.01)
+            return {**(await real_health()), "server": "down"}
+        return await real_health()
+
+    async def classify(images, tags, threshold=None):
+        while not hold_classify.is_set():
+            await asyncio.sleep(0.01)
+        return await real_classify(images, tags, threshold)
+
+    fake_service.health, fake_service.classify = health, classify
+    app = create_app(AppSettings(output_dir=tmp_path / "out"), service=fake_service, browser=object())
+    with TestClient(app, base_url=LOCAL) as c:
+        rid = c.post("/api/runs", json={"folder": str(src), "tag": TAG, "threshold": 0.8}).json()["run_id"]
+        assert c.post(f"/api/runs/{rid}/pause").json()["status"] == "paused"
+        hold_health.set()
+        answer: dict = {}
+
+        def resume():
+            r = c.post(f"/api/runs/{rid}/resume")
+            answer.update(code=r.status_code, body=r.json())
+
+        t = threading.Thread(target=resume)
+        t.start()
+        assert started.wait(10)
+        c.post(f"/api/runs/{rid}/pause")  # the user's later choice, while the health check runs
+        hold_health.clear()
+        t.join(10)
+        assert answer["code"] == 200 and answer["body"]["status"] == "paused"
+        hold_classify.set()
+        c.post(f"/api/runs/{rid}/cancel")

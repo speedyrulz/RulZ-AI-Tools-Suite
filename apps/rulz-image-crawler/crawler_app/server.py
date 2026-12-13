@@ -441,12 +441,13 @@ def create_app(
         run = _run(request, run_id)
         if run.status == "paused":
             seen = run.control_count
-            if (await run.svc.health())["server"] != "up":
-                raise ModelServerDown("health check failed on resume")
+            up = (await run.svc.health())["server"] == "up"
             if run.control_count != seen:
                 # Pause, Cancel or another Resume came in while the health check ran: this stale Resume
-                # must not undo the user's later choice.
+                # must not undo the user's later choice (nor report an error for it).
                 return {"status": run.status}
+            if not up:
+                raise ModelServerDown("health check failed on resume")
         run.resume()
         return {"status": run.status}
 
