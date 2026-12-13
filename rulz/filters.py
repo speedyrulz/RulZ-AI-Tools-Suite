@@ -93,13 +93,13 @@ def _jpeg_balanced(lab: np.ndarray, strength: float) -> None:
     _smooth_chroma(lab, round(3 + 5 * s), 5e-5 + 9.5e-4 * s * s, 1.0)
 
 
-def _jpeg_best(bgr: np.ndarray, strength: float) -> np.ndarray:
-    """AI model (see ai_jpeg.py); bgr is float32 0..1."""
+def _jpeg_best(bgr: np.ndarray, strength: float, cancel=None) -> np.ndarray:
+    """AI model (see ai_jpeg.py); bgr is float32 0..1. cancel: see ai_jpeg.remove_artifacts."""
     from . import ai_jpeg
 
     if ai_jpeg.status() != ai_jpeg.READY:
         raise RuntimeError("The AI JPEG model isn't set up yet (Best quality mode)")
-    return ai_jpeg.remove_artifacts(bgr[:, :, ::-1], strength)[:, :, ::-1]
+    return ai_jpeg.remove_artifacts(bgr[:, :, ::-1], strength, cancel=cancel)[:, :, ::-1]
 
 
 def _detail(lab: np.ndarray, strength: float) -> None:
@@ -141,12 +141,14 @@ def _color_setting(img: np.ndarray, settings: dict) -> int:
 
 
 def process(img: np.ndarray, settings: dict, mode: str = BALANCED, full_size: bool = True,
-            shadow=None) -> np.ndarray:
+            shadow=None, cancel=None) -> np.ndarray:
     """Return a cleaned copy of a BGR/BGRA/gray image (8-bit, 16-bit or float).
 
     settings maps adjustment name -> strength 0..100. full_size=False marks a shrunken preview:
     JPEG blocks and fine detail don't survive shrinking, so those two steps are skipped there.
     shadow is the picture's shadows.ShadowEdit (painted areas to lift), or None.
+    cancel: a callable that returns True once Cancel was pressed, or None. Best quality checks it between
+    tiles and raises ai_jpeg.Cancelled.
     """
     shadow = shadow if shadow is not None and shadow.active else None
     if img is None or (is_noop(settings) and shadow is None):
@@ -156,7 +158,7 @@ def process(img: np.ndarray, settings: dict, mode: str = BALANCED, full_size: bo
     detail = settings.get("detail", 0) if full_size else 0
     if not (color or jpeg or detail or shadow):
         return img
-    return _finish(_prepare(img, jpeg, mode, shadow)[0], color, detail)
+    return _finish(_prepare(img, jpeg, mode, shadow, cancel=cancel)[0], color, detail)
 
 
 @dataclass
@@ -177,7 +179,7 @@ def _float_bgr(img: np.ndarray, gray: bool) -> np.ndarray:
 
 
 def _prepare(img: np.ndarray, jpeg: int, mode: str, shadow, cleaned: np.ndarray | None = None,
-             lighting=None, keep_lighting: bool = False):
+             lighting=None, keep_lighting: bool = False, cancel=None):
     """(Stage, cleaned, lighting): the picture after JPEG clean-up and shadow lift, plus the picture after JPEG
     clean-up alone when it was made in BGR on the way (Best quality, or Balanced before a shadow lift), else
     None. Pass that back as `cleaned` for the same picture, jpeg and mode to skip the JPEG step.
@@ -192,7 +194,7 @@ def _prepare(img: np.ndarray, jpeg: int, mode: str, shadow, cleaned: np.ndarray 
         if cleaned is None:
             f = _float_bgr(img, gray)
             if mode == BEST:
-                cleaned = np.ascontiguousarray(_jpeg_best(f, jpeg))
+                cleaned = np.ascontiguousarray(_jpeg_best(f, jpeg, cancel))
             else:
                 lab = cv2.cvtColor(f, cv2.COLOR_BGR2Lab)
                 _jpeg_balanced(lab, jpeg)
@@ -260,19 +262,19 @@ REGION_MARGIN = 64
 
 
 def process_crop(img: np.ndarray, box: tuple[int, int, int, int], settings: dict, mode: str = BALANCED,
-                 shadow=None) -> np.ndarray:
+                 shadow=None, cancel=None) -> np.ndarray:
     """process(img)[box], but when it gives the same picture only the box plus a margin is cleaned up.
 
     Color noise removal (its filter size follows the picture size) and shadow areas (measured over the
-    whole picture) need the whole picture.
+    whole picture) need the whole picture. cancel: see process().
     """
     x0, y0, x1, y1 = box
     shadow = shadow if shadow is not None and shadow.active else None
     if shadow is not None or _color_setting(img, settings) > 0:
-        return np.ascontiguousarray(process(img, settings, mode, shadow=shadow)[y0:y1, x0:x1])
+        return np.ascontiguousarray(process(img, settings, mode, shadow=shadow, cancel=cancel)[y0:y1, x0:x1])
     h, w = img.shape[:2]
     # snapped to the 8-px grid so JPEG blocks stay where the filters expect them
     mx0, my0 = max(0, x0 - REGION_MARGIN) // 8 * 8, max(0, y0 - REGION_MARGIN) // 8 * 8
     mx1, my1 = min(w, x1 + REGION_MARGIN), min(h, y1 + REGION_MARGIN)
-    out = process(np.ascontiguousarray(img[my0:my1, mx0:mx1]), settings, mode)
+    out = process(np.ascontiguousarray(img[my0:my1, mx0:mx1]), settings, mode, cancel=cancel)
     return np.ascontiguousarray(out[y0 - my0:y1 - my0, x0 - mx0:x1 - mx0])

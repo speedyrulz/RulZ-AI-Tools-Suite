@@ -35,6 +35,10 @@ BYTES_PER_PIXEL = 1024
 READY, NO_TORCH, NO_MODEL = "ready", "no_torch", "no_model"
 
 
+class Cancelled(Exception):
+    """Cancel was pressed while a picture was being cleaned up (raised between tiles)."""
+
+
 def model_path() -> Path:
     return config.models_dir() / MODEL_FILE
 
@@ -194,9 +198,14 @@ def _drop() -> None:
     global _model, _release_pending
     _model, _release_pending = None, False
     gc.collect()
-    torch = sys.modules.get("torch")
-    if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
-        torch.cuda.empty_cache()
+    # A release() while a warm-up is in its first `import torch` finds the module only half set up (no `cuda`
+    # yet): nothing has reached the GPU then, so there is nothing to hand back.
+    cuda = getattr(sys.modules.get("torch"), "cuda", None)
+    try:
+        if cuda is not None and cuda.is_available() and cuda.is_initialized():
+            cuda.empty_cache()
+    except AttributeError:
+        pass
 
 
 def release() -> None:
@@ -222,7 +231,9 @@ def _tile_size(torch, dev) -> int:
     return max(MIN_TILE, min(TILE, side))
 
 
-def _run(rgb: np.ndarray, damage: float, tile: int | None = None) -> np.ndarray:
+def _run(rgb: np.ndarray, damage: float, tile: int | None = None, cancel=None) -> np.ndarray:
+    """cancel: a callable that returns True once Cancel was pressed, or None; checked before each tile, as one
+    picture takes seconds on a GPU and minutes on the CPU."""
     import torch
 
     net, dev = _load()
@@ -234,6 +245,8 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None) -> np.ndarray:
     step = tile - 2 * OVERLAP
     for y0 in range(0, h, step):
         for x0 in range(0, w, step):
+            if cancel is not None and cancel():
+                raise Cancelled()
             # tile with margin, snapped to the 8x8 grid so JPEG blocks line up
             ty0, tx0 = max(0, y0 - OVERLAP) // 8 * 8, max(0, x0 - OVERLAP) // 8 * 8
             ty1, tx1 = min(h, y0 + step + OVERLAP), min(w, x0 + step + OVERLAP)
@@ -251,8 +264,11 @@ def _run(rgb: np.ndarray, damage: float, tile: int | None = None) -> np.ndarray:
     return out
 
 
-def remove_artifacts(rgb: np.ndarray, strength: float, _released: int | None = None) -> np.ndarray | None:
+def remove_artifacts(rgb: np.ndarray, strength: float, _released: int | None = None, *,
+                     cancel=None) -> np.ndarray | None:
     """rgb: float32 HxWx3 in 0..1. Returns the cleaned image, same shape.
+    cancel: a callable that returns True once Cancel was pressed (Save all, Crop), or None; then Cancelled is
+    raised before the next tile.
     _released is for warm_up(): the release count it was queued at; if release() was called since, nothing is run
     (None comes back). It is checked with the lock held, so a release() between the check and the lock can't be missed."""
     # FBCNN control = 1 - JPEG quality: higher cleans harder. 100 treats it like a quality-10 JPEG.
@@ -265,11 +281,13 @@ def remove_artifacts(rgb: np.ndarray, strength: float, _released: int | None = N
                 return None
             import torch
 
+            if _released is not None and _released != _releases:  # released during the import: skip the load
+                return None
             with torch.inference_mode():
                 tile = None
                 while True:
                     try:
-                        return _run(rgb, damage, tile)
+                        return _run(rgb, damage, tile, cancel)
                     except torch.cuda.OutOfMemoryError:
                         if _model is None:  # not even the model fits
                             raise

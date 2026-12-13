@@ -627,8 +627,8 @@ class SetupDialogTests(unittest.TestCase):
             def cancel(self):
                 self.cancelled = True
 
-            def wait(self):
-                pass
+            def wait(self, ms=None):
+                return True
 
         dlg = AISetupDialog()
         dlg._dl = dl = Download()

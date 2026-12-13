@@ -129,9 +129,14 @@ def _drop() -> None:
     global _model, _release_pending
     _model, _release_pending = None, False
     gc.collect()
-    torch = sys.modules.get("torch")
-    if torch is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
-        torch.cuda.empty_cache()
+    # A release() while a warm-up is in its first `import torch` finds the module only half set up (no `cuda`
+    # yet): nothing has reached the GPU then, so there is nothing to hand back.
+    cuda = getattr(sys.modules.get("torch"), "cuda", None)
+    try:
+        if cuda is not None and cuda.is_available() and cuda.is_initialized():
+            cuda.empty_cache()
+    except AttributeError:
+        pass
 
 
 def release() -> None:
@@ -196,6 +201,8 @@ def find(img: np.ndarray, prompt: str, confidence: float = 0.5, mask_threshold: 
                 return np.zeros(rgb.shape[:2], bool), []
             import torch
 
+            if _released is not None and _released != _releases:  # released during the import: skip the load
+                return np.zeros(rgb.shape[:2], bool), []
             with torch.inference_mode():
                 return _run(rgb, prompt, confidence, mask_threshold, best_only)
         finally:
