@@ -43,6 +43,16 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   words, and a live count of what would change before you apply it.
 - **Undo and redo** (Ctrl+Z / Ctrl+Y) for caption changes: typing, bulk edits, clearing captions and captions
   written by a captioning run, one step per edit or per run (the last 30 steps).
+- **Large preview**: press **Space** on the grid, double-click a thumbnail, or use **View ▸ Preview** (or
+  **Preview** in the right-click menu) to see the image at full size next to its caption. Edit the caption there;
+  only text you typed is saved. **Page Down / Page Up** go to the next / previous image (so do **Left / Right**
+  when the caption box is not selected), **Ctrl+Enter** saves and goes to the next one, **Tab** switches between
+  the image and the caption box, **Esc** closes. It steps through the images in the order and filter the grid
+  shows, and the caption check's findings for the image are listed under the caption.
+- **View ▸ Tags and words** opens a panel that counts the tags (comma-separated) or the words in all captions.
+  Click a row to show only the images with it in the grid, **Clear** shows all again. **Rename…** and
+  **Delete…** change that tag or word in every caption that has it: each lists before and after first, and is
+  one undo step.
 
 ## Run
 
