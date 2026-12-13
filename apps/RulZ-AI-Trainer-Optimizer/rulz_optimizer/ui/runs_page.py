@@ -3,13 +3,12 @@ flaws, flaws ticked from the images, proposed fixes and the exported next config
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
 from nicegui import ui
 
-from .. import bridge, settings
+from .. import bridge, runs, settings
 from . import common, theme
 from .common import AppState, Output
 
@@ -17,16 +16,20 @@ from .common import AppState, Output
 def chart_options(run: Any, light: bool = False) -> dict:
     """ECharts options: face, body and combined likeness against step, in the colours of the current look.
 
-    The colours are the --rz-* tokens read from the theme (a canvas cannot use CSS variables). The three lines differ in
-    lightness, dash and marker as well as colour: face in the red link colour, body in the text colour, combined in grey.
+    The colours are the --rz-* tokens read from the theme (a canvas cannot use CSS variables). Data lines never use red
+    (the design guide), and the lines match RulZ AI Trainer's own likeness chart: face solid and body dashed, both in
+    the muted tone at width 1.5, combined in the text tone at width 2.5. The markers differ too. The points are those
+    of the racer that owns the result (runs.main_probes), so a race does not zigzag between its racers.
     """
     def tok(name: str) -> str:
         return theme.token(name, light)
 
-    def series(name: str, attr: str, color: str, dash: str, symbol: str) -> dict:
-        data = [[p.step, round(getattr(p, attr), 4)] for p in run.probes if getattr(p, attr) is not None]
+    probes = runs.main_probes(run)
+
+    def series(name: str, attr: str, color: str, dash: str, symbol: str, width: float) -> dict:
+        data = [[p.step, round(getattr(p, attr), 4)] for p in probes if getattr(p, attr) is not None]
         return {"name": name, "type": "line", "showSymbol": True, "symbol": symbol, "symbolSize": 6, "data": data,
-                "lineStyle": {"color": color, "width": 2, "type": dash}, "itemStyle": {"color": color}}
+                "lineStyle": {"color": color, "width": width, "type": dash}, "itemStyle": {"color": color}}
 
     muted, text, border = tok("muted"), tok("text"), tok("border")
     return {
@@ -44,10 +47,21 @@ def chart_options(run: Any, light: bool = False) -> dict:
         "yAxis": {"type": "value", "scale": True, "axisLabel": {"color": muted},
                   "axisLine": {"lineStyle": {"color": tok("border-strong")}},
                   "splitLine": {"lineStyle": {"color": border}}},
-        "series": [series("face", "face", tok("link"), "solid", "circle"),
-                   series("body", "body", text, "dashed", "triangle"),
-                   series("combined", "combined", muted, "dotted", "diamond")],
+        "series": [series("face", "face", muted, "solid", "circle", 1.5),
+                   series("body", "body", muted, "dashed", "triangle", 1.5),
+                   series("combined", "combined", text, "solid", "diamond", 2.5)],
     }
+
+
+def chart_note(run: Any) -> str:
+    """For a race: whose probes the chart shows. Empty for a run without a race."""
+    names = sorted({p.racer for p in runs.main_probes(run) if p.racer})
+    return f"the chart shows the winning configuration: {names[0]}" if names else ""
+
+
+def best_images(run: Any, point: Any) -> tuple[int | None, list[Path]]:
+    """The probe images nearest to a best point, from the same racer as the point (not the mixed list of a race)."""
+    return nearest(runs.probe_images_of(run, point.racer), point.step)
 
 
 def nearest(items: dict[int, list[Path]], step: int | None) -> tuple[int | None, list[Path]]:
@@ -73,6 +87,7 @@ def build(state: AppState) -> None:
 
     knowledge, kerr = common.get_knowledge()
     cur: dict[str, Any] = {"proposals": [], "checks": [], "visual": set()}
+    written: set[str] = set()  # the config files this page wrote: only these are replaced without asking
 
     # ------------------------------------------------------------------ run list
     with common.section("Find runs", "folder_open",
@@ -117,23 +132,37 @@ def build(state: AppState) -> None:
     detail_box = ui.column().classes("w-full gap-3")
 
     # ------------------------------------------------------------------ one run
+    opened = {"n": 0}  # the newest pick: a slower, older load must not render over it
+
     async def open_run(path_text: str) -> None:
+        opened["n"] += 1
+        mine = opened["n"]
         detail_box.clear()
+        state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
+        cur.update(proposals=[], checks=[], visual=set())
+        state.changed()
         if not path_text:
             return
         try:
             run = await common.io(runs.load_run, Path(path_text))
+            if mine != opened["n"]:
+                return
             findings = await common.io(diagnose.detect, run)
+            if mine != opened["n"]:
+                return
             findings += await common.io(diagnose.alpha_findings, run, knowledge)
-        except Exception as e:  # noqa: BLE001
+            if mine != opened["n"]:
+                return
+            common.run_token(run.path)
             with detail_box:
-                common.banner(f"Could not read this run: {e}", "error", "info")
+                render_run(run, findings)
+        except Exception as e:  # noqa: BLE001
+            if mine == opened["n"]:
+                detail_box.clear()
+                with detail_box:
+                    common.banner(f"Could not read this run: {e}", "error", "info")
             return
-        state.run, state.findings, state.proposals = run, findings, []
-        cur.update(proposals=[], checks=[], visual=set())
-        common.run_token(run.path)
-        with detail_box:
-            render_run(run, findings)
+        state.run, state.findings = run, findings
         state.changed()
 
     run_select.on_value_change(lambda e: open_run(e.value))
@@ -143,9 +172,11 @@ def build(state: AppState) -> None:
 
     def render_run(run: Any, findings: list[Any]) -> None:
         mid = model_of(run)
+        note = chart_note(run) if run.probes else ""
         with common.section(run.job or run.path.name, "show_chart",
                             f"{mid or 'unknown model'} | {'finished' if run.finished else 'not finished (or still running)'}"
-                            f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"):
+                            f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"
+                            + (f" | {note}" if note else "")):
             ui.label(str(run.path)).classes("text-xs rulz-muted rulz-mono")
             for err in run.errors[:5]:
                 ui.label(err).classes("text-xs rz-warn")
@@ -177,7 +208,7 @@ def build(state: AppState) -> None:
                         continue
                     value = {"face": p.face, "body": p.body, "combined": p.combined}[name]
                     ck = _checkpoint_near(run, p.step)
-                    step_key, images = nearest(run.probe_images, p.step)
+                    step_key, images = best_images(run, p)
                     with ui.column().classes("gap-1 w-full"):
                         ui.label(f"Best {name}: step {p.step}, score {common.fmt_num(value)}"
                                  + (f" | checkpoint {ck.path.name}" if ck else "")).classes("text-sm font-semibold")
@@ -323,22 +354,36 @@ def build(state: AppState) -> None:
                 web_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new")
             out = Output()
 
-            def make(job: str) -> Path:
+            def target(job: str) -> Path:
+                return common.export_dir() / f"{job}.yaml"
+
+            def make(job: str, path: Path, overwrite: bool) -> Path:
                 chosen = [i for i, on in enumerate(cur["checks"]) if on]
                 cfg = diagnose.next_config(run, cur["proposals"], chosen)
                 cfg["job_name"] = job  # checked by act(); passed in so a later edit cannot change the path
                 trainer = common.get_trainer()
                 m = knowledge.models.get(mid) if knowledge else None
                 header = common.export_header(m.name if m else mid, trainer.version if trainer else None)
-                return export.write(cfg, common.export_dir() / f"{cfg['job_name']}.yaml", header)
+                return export.write(cfg, path, header, overwrite=overwrite)
+
+            def datasets_of(path: Path) -> list[Path]:
+                return run_datasets(export.load_trainer_config(path))
 
             async def act(kind: str) -> None:
                 job = (job_in.value or "").strip()
-                if not re.fullmatch(r"[A-Za-z0-9_.-]+", job):
-                    ui.notify("Job name: letters, digits, _ . - only.", type="warning")
+                problem = common.job_name_problem(job)
+                if problem:
+                    ui.notify(problem, type="warning")
                     return
+                buttons = (save_btn, val_btn, q_local, q_vast)
+                for b in buttons:
+                    b.disable()  # a second click must not queue (or copy the dataset) twice
                 try:
-                    path = await common.io(make, job)
+                    path = await common.io(target, job)
+                    path = await common.write_config(lambda p, overwrite: make(job, p, overwrite), path, written)
+                    if path is None:
+                        out.show("Not saved: the existing file was kept.", None)
+                        return
                     if kind == "save":
                         out.show(f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True)
                         return
@@ -351,7 +396,7 @@ def build(state: AppState) -> None:
                     elif kind == "local":
                         ok, msg = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
                     else:
-                        folders = run_datasets(export.load_trainer_config(path))
+                        folders = await common.io(datasets_of, path)
                         if not folders:
                             out.show("The config's dataset folders are not on this PC, so there is nothing to copy "
                                      "to vast.ai.", False)
@@ -360,11 +405,12 @@ def build(state: AppState) -> None:
                     out.show(f"{path}\n{msg}", ok)
                 except Exception as e:  # noqa: BLE001
                     out.show(f"Failed: {e}", False)
+                finally:
+                    for b in buttons:
+                        b.enable()
 
             async def open_trainer() -> None:
-                trainer = common.get_trainer()
-                out.show(await common.io(bridge.open_webui, trainer) if trainer else
-                         "RulZ AI Trainer not found: set its folder in Settings.", None)
+                await common.start_webui(web_btn, out)
 
             save_btn.on_click(lambda: act("save"))
             val_btn.on_click(lambda: act("validate"))
@@ -388,12 +434,16 @@ def probe_images(run: Any, images: list[Path]) -> None:
             url = common.probe_url(run.path, img)
             if url is None:
                 continue
-            image = ui.element("img").props(f'src="{url}" alt="{img.name}" loading="lazy"')
-            image.on("click", lambda _, u=url: _zoom(u))
+            # focusable and a button for a screen reader; Enter and Space open it like a click
+            image = common.image_element(url, img.name, loading="lazy", tabindex=0, role="button",
+                                         **{"aria-label": f"Enlarge {img.name}"})
+            for event in ("click", "keydown.enter", "keydown.space.prevent"):
+                image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))
 
 
-def _zoom(url: str) -> None:
+def _zoom(url: str, name: str = "") -> None:
     with ui.dialog() as dialog, ui.card().classes("rulz-card p-2"):
-        ui.element("img").props(f'src="{url}"').style("max-width: 90vw; max-height: 85vh")
+        common.image_element(url, name).style("max-width: 90vw; max-height: 85vh")
         common.secondary_button("Close", on_click=dialog.close)
+    dialog.on("hide", dialog.delete)  # closed by Close, Esc or a click outside: gone, so they do not pile up
     dialog.open()

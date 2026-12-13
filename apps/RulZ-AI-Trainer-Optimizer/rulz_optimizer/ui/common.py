@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
+import os
+import re
 import subprocess
 import sys
 import threading
@@ -123,10 +126,22 @@ class AppState:
 # Small helpers
 # ---------------------------------------------------------------------------------------------------------------------
 
+def image_element(src: str, alt: str, **attrs: Any) -> ui.element:
+    """An <img> whose attributes are set as values, never parsed from a props string: a file name with a quote or a
+    backslash would break (or add to) the attributes otherwise."""
+    img = ui.element("img")
+    img.props["src"] = src
+    img.props["alt"] = alt
+    for key, value in attrs.items():
+        img.props[key.replace("_", "-")] = value
+    return img
+
+
 def conf_chip(conf: str | None) -> ui.element:
     conf = (conf or "GUESS").upper()
     word, icon = CONF_LOOK.get(conf, (conf.capitalize(), "help_outline"))
-    chip = ui.element("span").classes(f"rz-conf {conf}").props(f'aria-label="{CONF_HELP.get(conf, word)}"')
+    chip = ui.element("span").classes(f"rz-conf {conf}")
+    chip.props["aria-label"] = CONF_HELP.get(conf, word)
     with chip:
         ui.icon(icon)
         ui.label(word)
@@ -251,6 +266,79 @@ class Output:
 async def io(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     """Run a blocking function off the UI thread."""
     return await run.io_bound(fn, *args, **kwargs)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Exporting a config: the job name, and never replacing a file without asking
+# ---------------------------------------------------------------------------------------------------------------------
+
+_WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+JOB_NAME_HELP = ("Job name: letters, digits, _ . - only; it cannot start with - or ., end with ., or be a Windows "
+                 "device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9).")
+
+
+def job_name_problem(name: str) -> str | None:
+    """None when `name` is fine as a job name (it becomes <job>.yaml and is passed to rulz_fleet.py --job), else the
+    reason to show."""
+    name = name or ""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name[0] in "-." or name.endswith("."):
+        return JOB_NAME_HELP
+    if name.split(".")[0].upper() in _WINDOWS_DEVICES:  # Windows reads CON.txt as the console too
+        return JOB_NAME_HELP
+    return None
+
+
+async def confirm(question: str, yes: str, detail: str = "", no: str = "Cancel") -> bool:
+    """A small question with two buttons. Cancel is the default (it has the focus) and Esc closes the dialog as Cancel."""
+    with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+        ui.label(question).classes("rz-dialog-title")
+        if detail:
+            ui.label(detail).classes("text-sm rulz-muted rz-pre")
+        with ui.row().classes("w-full justify-end gap-2"):
+            secondary_button(no, on_click=lambda: dialog.submit(False)).props("autofocus")
+            secondary_button(yes, on_click=lambda: dialog.submit(True))
+    try:
+        result = await dialog
+    finally:
+        if not dialog.is_deleted:
+            dialog.delete()
+    return result is True
+
+
+def _path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+async def write_config(write: Callable[[Path, bool], Path], path: Path, written: set[str]) -> Path | None:
+    """Write a config file without silently replacing one. `write(path, overwrite)` does the writing (off the UI
+    thread). A file this page already wrote (it is in `written`) is replaced as before; any other existing file is
+    only replaced after the user says so. Returns the path, or None when the user kept the existing file."""
+    key = _path_key(path)
+    try:
+        result = await io(write, path, key in written)
+    except FileExistsError:
+        if not await confirm(f"Replace {path.name}?", "Replace", f"It is already in {path.parent}.\nThe old file is lost."):
+            return None
+        result = await io(write, path, True)
+    written.add(key)
+    return result
+
+
+# Starting the RulZ AI Trainer WebUI takes a while before webui_running() says so: the button stays off meanwhile.
+WEBUI_COOLDOWN_S = 10.0
+
+
+async def start_webui(button: ui.button, out: Output) -> None:
+    trainer = get_trainer()
+    if trainer is None:
+        out.show("RulZ AI Trainer not found: set its folder in Settings.", False)
+        return
+    button.disable()
+    try:
+        out.show(await io(bridge.open_webui, trainer), None)
+        await asyncio.sleep(WEBUI_COOLDOWN_S)
+    finally:
+        button.enable()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
