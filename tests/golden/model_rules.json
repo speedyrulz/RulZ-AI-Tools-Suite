@@ -271,7 +271,7 @@
      "model_file_quant": "bf16",
      "model_path": "Tongyi-MAI/Z-Image-Turbo",
      "sample_cfg": 4.0,
-     "sample_steps": 25,
+     "sample_steps": 30,
      "text_encoder_file_quant": "bf16"
     },
     "enabled": ["zimage_variant"],
@@ -541,7 +541,7 @@
      "model_file_quant": "bf16",
      "model_path": "Tongyi-MAI/Z-Image",
      "sample_cfg": 4.0,
-     "sample_steps": 25,
+     "sample_steps": 30,
      "text_encoder_file_quant": "bf16"
     },
     "enabled": ["zimage_variant"],
