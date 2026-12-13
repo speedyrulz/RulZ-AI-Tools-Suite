@@ -2,7 +2,7 @@
 id: wan22_5b
 name: Wan 2.2 TI2V-5B
 kind: video
-updated: 2026-12-01
+updated: 2026-12-12
 summary: >-
   Wan 2.2 TI2V-5B is a 5B video model supported for text-to-video LoRAs on stills and clips.
   It has never been run on the real model in RulZ AI Trainer. Character likeness, step counts and resolution
@@ -25,6 +25,9 @@ facts:
   - text: "Character likeness, steps and resolution are untested guesses; RulZ AI Trainer has never run this on the real model."
     confidence: GUESS
     sources: [trainer_wan]
+  - text: "Batch 4 with gradient accumulation 8 fit 24 GB for one user, and the model trains fast, but users call its quality and prompt adherence weak next to the A14B models. Community reports, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [wan_5b_community_2026_01]
 base:
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ai_toolkit]}
   lora_rank: {value: 32, why: "ai-toolkit's default; untested for character likeness here.", confidence: GUESS, sources: [ai_toolkit]}
@@ -72,3 +75,10 @@ sources:
     where: "RulZ AI Trainer Wan 2.2 TI2V-5B documentation and configuration"
     date: "2026-12"
     url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite
+  wan_5b_community_2026_01:
+    kind: community
+    where: "banodoco Discord #wan_training"
+    date: "2026-01"
+    people: 2
+    url: null
+    note: "Batch 4 with accumulation 8 fits 24 GB; users call the 5B model's quality and prompt adherence weak; it trains fast."

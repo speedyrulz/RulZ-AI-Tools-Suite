@@ -5202,8 +5202,8 @@ VAE (16 channels; the FLUX.2 VAE, also called `ae.safetensors`, is refused). LoR
   ai-toolkit: rank 32, 1e-4; OneTrainer: 3e-4 with alpha 1), and for a full fine-tune 5e-5 with Adafactor (Fizgig: 1e-5
   changed nothing, 1e-4 was strong). A fine-tune of Turbo loses its few-step behaviour: fine-tune Base. Since 4.86.0 a Turbo
   fine-tune keeps the training adapter on, as Fizgig does (never in the saved changes or the extracted LoRA).
-- **Samples.** Turbo 8 steps at CFG 1; Base 25 steps at CFG 4 with a negative prompt (ComfyUI's template; Tongyi's own
-  pipeline uses shift 6 and 28 to 50 steps).
+- **Samples.** Turbo 8 steps at CFG 1; Base 30 steps at CFG 4 with a negative prompt (AI Toolkit's Base template; ComfyUI's
+  template uses 25; Tongyi's own pipeline uses shift 6 and 28 to 50 steps).
 - **Memory.** Fizgig's peaks for a rank-16 LoRA at 1 MP with gradient checkpointing and a preview included, on its own
   code (not measured on this port): bf16 17.2 GB, int8 12.3 GB, 4-bit 10.1 GB. `transformer_quant: auto` follows them:
   bf16 from 24 GB, int8 from 11 GB, else nvfp4; a 12 GB card needs int8 with block swap. A block is about 0.36 GB in

@@ -2,7 +2,7 @@
 id: anima
 name: Anima
 kind: image
-updated: 2026-12-05
+updated: 2026-12-12
 summary: >-
   Anima is CircleStone Labs' 2 billion parameter anime and illustration model (Cosmos-Predict2 DiT with an LLM
   adapter, Qwen3 0.6B text features, Qwen-Image VAE). Train a LoRA on Anima Base (the model card says so); previews
@@ -60,6 +60,18 @@ facts:
   - text: "ComfyUI files: circlestone-labs/Anima has split_files/diffusion_models/anima-base-v1.0.safetensors, anima-turbo-v1.2.safetensors (and v1.2b), split_files/text_encoders/qwen_3_06b_base.safetensors and split_files/vae/qwen_image_vae.safetensors (the Qwen-Image VAE Krea 2 uses). Anima 2.9B (Gazingstars123/Anima-2.9B, Anima-2.9B-preview-v1.safetensors, 40 blocks) is a community expansion of Base, not affiliated with CircleStone Labs; a LoRA trained on it loads on 2.9B, not on Base."
     confidence: DOC
     sources: [hf_anima_2026_12, fizgig_anima_2026_12]
+  - text: "The Turbo preview file (anima-turbo-v1.2.safetensors, also v1.2b) is in the circlestone-labs/Anima repository; there is no separate Anima-Turbo repository, and circlestone-labs/Anima-Turbo is only RulZ AI Trainer's release name for that file. Checked against the repository's file list on 2026-12-12."
+    confidence: DOC
+    sources: [hf_anima_2026_12]
+  - text: "Captions: users write a line of booru tags (the defining features first), then 2 to 3 natural-language sentences on light, composition and action; trigger words work poorly on Anima unless training uses large batches and a low rate. One developer says the 2.9B expansion may have been trained on tags only (unverified), so try tag-only captions there. Community reports, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [anima_community_2026_07]
+  - text: "Learning rates: every community number is AdamW-class, from 2e-5 for styles up to 5e-4 for characters, and LoKr at about 5e-4. None is for Muon, so Fizgig's 1e-4 Muon rate here has no community check. Community reports, not measured here."
+    confidence: DISP
+    sources: [anima_community_2026_07, fizgig_anima_2026_12]
+  - text: "Resolution: 1024 works best and a 768 LoRA looked blurry (one user), and training at a single aspect ratio locks the LoRA to that ratio at inference, so vary the aspect ratios in the set. One or two users' reports, not measured here."
+    confidence: REP
+    sources: [anima_community_2026_07]
 base:
   network_type: {value: lora, why: "A plain LoRA is the starting point of Fizgig's Anima presets; no other adapter type has been tried here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
   lora_rank: {value: 16, why: "Fizgig's Anima Character and Style presets; unmeasured here.", confidence: GUESS, sources: [fizgig_anima_2026_12]}
@@ -139,3 +151,10 @@ sources:
     people: 1
     url: https://github.com/shootthesound/Fizgig
     note: "Character rank 16, Muon 1e-4, 50 epochs; Style 5e-5 on CAME; peaks bf16 8.9 / int8 7.3 / 4-bit 6.6 GB (2.9B: 8.3 / 6.0 / 5.0 GB); the adapter is never trained; fp8 bases train badly."
+  anima_community_2026_07:
+    kind: community
+    where: "Discord training channels of the AI Toolkit and OneTrainer servers (including a SimpleTuner author's remark)"
+    date: "2026-07"
+    people: 5
+    url: null
+    note: "Booru tags then 2 to 3 sentences; triggers weak; 2.9B possibly tag-only (one developer, unverified); AdamW-class rates from 2e-5 (styles) to 5e-4 (characters), LoKr about 5e-4; 1024 best and single-ratio training locks the aspect ratio. Reports from 2026-03 to 2026-11."

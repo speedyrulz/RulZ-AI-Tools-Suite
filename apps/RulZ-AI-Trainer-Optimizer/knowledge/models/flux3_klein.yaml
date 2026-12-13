@@ -3,7 +3,7 @@
 id: flux3_klein
 name: FLUX.3 Klein
 kind: image
-updated: 2026-11-16
+updated: 2026-12-12
 summary: >-
   Do not start a person here if another model is an option: in the first weeks after release (October 2026) several
   independent users got no likeness or a poor one on FLUX.3 Klein where FLUX.2 Klein 9B, Krea 2 and Qwen-Image 2.1 worked
@@ -38,6 +38,12 @@ facts:
   - text: "RulZ AI Trainer has no turbo LoRA and no training adapter for FLUX.3 Klein: nobody publishes a turbo LoRA that loads without custom nodes, so previews and probes run on Base at full steps (about 2.5 min for a 1 MP preview on a 16 GB card). The trainer's wizard recipe is the vendor's (about 200 epochs of the set, up to 4,000 steps, warm-up 200, save every 250)."
     confidence: DOC
     sources: [doc_trainer_3_28]
+  - text: "SimpleTuner's author says a LoRA trained on Klein Base works poorly on the distilled model, while training on the distilled model with an assistant LoRA works well. One report; RulZ AI Trainer trains on Base, so race the two before changing any default. Not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [f3_simpletuner_2026_10]
+  - text: "FLUX.2 was trained at lower timestep shifts than the ones used at inference (about 4.63 against 6.93 in a blog figure relayed by users, and a OneTrainer developer says training at the inference shifts fails completely), which bears on this recipe's guessed shift of 6.93; it is not known whether FLUX.3 Klein did the same. One relayed report, not measured here."
+    confidence: REP
+    sources: [f3_shift_2026_07]
 base:
   network_type:
     value: lora
@@ -331,3 +337,17 @@ sources:
     people: null
     url: https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio
     note: "Fixed timestep shift 6.93 and previews at 28 steps, CFG 3.5; defaults tested to work, not tuned."
+  f3_simpletuner_2026_10:
+    kind: community
+    where: "Discord training channels (SimpleTuner's author)"
+    date: "2026-10"
+    people: 1
+    url: null
+    note: "A LoRA trained on Klein Base works poorly on the distilled model; training the distilled model with an assistant LoRA works well (2026-10-17)."
+  f3_shift_2026_07:
+    kind: community
+    where: "OneTrainer Discord #training-discussion and other Discord training channels (a OneTrainer developer; a blog figure relayed by another user)"
+    date: "2026-07"
+    people: 2
+    url: null
+    note: "FLUX.2 was trained at much lower shifts than it uses at inference (4.63 against 6.93 at 256 px), and training at the inference shifts fails completely; the figure was relayed in 2026-01 and the statement made in 2026-07; the model version (dev or Klein) is not stated."

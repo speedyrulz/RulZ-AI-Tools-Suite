@@ -2,7 +2,7 @@
 id: zimage
 name: Z-Image
 kind: image
-updated: 2026-11-17
+updated: 2026-12-12
 summary: >-
   Z-Image is one model entry with two checkpoints: Base (Tongyi-MAI/Z-Image, the default here) and the 8-step
   distilled Turbo (Tongyi-MAI/Z-Image-Turbo). Train a LoRA on either; on Turbo the trainer keeps a frozen training
@@ -17,9 +17,9 @@ variants:
     model_path: Tongyi-MAI/Z-Image
     base:
       training_adapter: {value: "", why: "Base is not distilled, so it takes no training adapter; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
-      sample_steps: {value: 25, why: "ComfyUI's Z-Image template and Fizgig's Base previews; Tongyi's own pipeline runs 28 to 50. Unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11, hf_zimage_2026_11]}
+      sample_steps: {value: 30, why: "AI Toolkit's Z-Image Base template samples at 30 steps and CFG 4 (its author), and users run 30 to 40 steps with a LoRA loaded; AI Toolkit's Base samples also under-read next to ComfyUI renders. Raised from 25 (ComfyUI's template, Fizgig's previews; Tongyi's own pipeline runs 28 to 50). Community reports, not measured in RulZ AI Trainer.", confidence: CONF, sources: [atk_zimage_base_2026_01, fizgig_zimage_2026_11, hf_zimage_2026_11]}
       sample_cfg: {value: 4.0, why: "The same template and Fizgig's Base CFG (with a negative prompt); unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
-      probe_steps: {value: 25, why: "Match Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
+      probe_steps: {value: 30, why: "Match the Base previews (30 steps, CFG 4: AI Toolkit's Base template); community reports, not measured here.", confidence: CONF, sources: [atk_zimage_base_2026_01, fizgig_zimage_2026_11]}
       probe_cfg: {value: 4.0, why: "Match Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
   - id: turbo
     label: Z-Image Turbo (8-step distilled; trains with the training adapter)
@@ -58,6 +58,33 @@ facts:
   - text: "ComfyUI files: Comfy-Org/z_image_turbo has split_files/diffusion_models/z_image_turbo_bf16.safetensors, split_files/text_encoders/qwen_3_4b.safetensors and split_files/vae/ae.safetensors; Comfy-Org/z_image has split_files/diffusion_models/z_image_bf16.safetensors. ae.safetensors is the FLUX.1 VAE, not the FLUX.2 one."
     confidence: DOC
     sources: [hf_zimage_2026_11]
+  - text: "Base, Turbo and De-Turbo LoRAs are not interchangeable (AI Toolkit's author and several users; community reports, not measured here). A Base LoRA works on Turbo only at about 2 to 2.5 strength; a Turbo LoRA fails on Base; a De-Turbo LoRA works on Turbo and De-Turbo but not on Base (one user). For use on Turbo, train Turbo with the training adapter."
+    confidence: CONF
+    sources: [atk_zimage_cross_2026_03]
+  - text: "Base: tensorwise int8 breaks Z-Image Base (a OneTrainer developer); fp8, float W8A8 and int8 with a high SVD rank worked. In RulZ AI Trainer the default ComfyUI file is bf16, but transformer_quant auto can load Base as int8_convrot on a smaller GPU, and plain int8 is used only when picked; the Trainer now warns in both cases. One developer's statement, not measured here."
+    confidence: REP
+    sources: [ot_zimage_2026_02]
+  - text: "Batch above 1 is broken in OneTrainer for Z-Image (a caption-length masking bug, per a OneTrainer developer); AI Toolkit users are split on batch above 1. Community reports, not measured here."
+    confidence: DISP
+    sources: [ot_zimage_2026_02, atk_zimage_base_2026_01]
+  - text: "Base optimizer is disputed. A relayed report that cites the model team says adamw8bit and plain AdamW train Base poorly and recommends prodigy_adv with stochastic rounding; one user locked likeness at 3 to 4k steps with Adafactor against 8 to 9k with Adam; another says adamw8bit works at 8e-5 with LoKr factor 4; AI Toolkit's author says the optimizer is not the cause. No value changed here; race it before choosing."
+    confidence: DISP
+    sources: [atk_zimage_optim_2026_02]
+  - text: "Turbo and De-Turbo (not Base): about 100 steps per image is the common target (4 or more users), and in one user's face-recognition scores rank 32 to 128 beat rank 16 on Turbo. Base step reports are scattered, from 750 to 1,500 up to 8,000. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_steps_2026_06]
+  - text: "LoKr factor 4 at full rank is a common likeness choice on Z-Image (several users; files of about 1.5 GB; it mixes worse with other LoRAs). Community reports, not measured here."
+    confidence: DISP
+    sources: [atk_zimage_lokr_2026_09]
+  - text: "Dynamic timestep shift on Base is disputed: one A/B in OneTrainer (multi-concept run, same data) said never use it and a constant shift of 5 converged much better; a OneTrainer developer says dynamic shift (about 1.8 at 512 px) works well. RulZ AI Trainer uses a static shift of 3. Community reports, not measured here."
+    confidence: DISP
+    sources: [ot_zimage_2026_02]
+  - text: "EMA blocked tattoo learning on Z-Image in one report. One user's report, not measured here."
+    confidence: REP
+    sources: [atk_zimage_captions_2026_05]
+  - text: "Captions: caption what you do NOT want learned (several users); on Turbo a class word ('woman') together with the trigger beat a bare trigger token in one user's face-recognition check. Community reports, not measured here."
+    confidence: CONF
+    sources: [atk_zimage_captions_2026_05]
 base:
   network_type: {value: lora, why: "A plain LoRA is the starting point every compared trainer uses; no other adapter type has been tried on Z-Image here.", confidence: GUESS, sources: [fizgig_zimage_2026_11, atk_zimage_2026_11]}
   lora_rank: {value: 16, why: "Fizgig's and OneTrainer's rank (ai-toolkit uses 32); unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11, onetrainer_zimage_2026_11]}
@@ -72,9 +99,9 @@ base:
   isolation: {value: false, why: "Start without isolation; its benefit on Z-Image is unmeasured here.", confidence: GUESS, sources: []}
   turbo_lora: {value: "", why: "No sampling-speed LoRA applies: Turbo is its own checkpoint.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
   training_adapter: {value: "", why: "Base needs none; the turbo variant sets Fizgig's adapter.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
-  sample_steps: {value: 25, why: "ComfyUI's Z-Image template and Fizgig's Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
+  sample_steps: {value: 30, why: "AI Toolkit's Z-Image Base template samples at 30 steps and CFG 4 (its author), and users run 30 to 40 steps with a LoRA loaded; AI Toolkit's Base samples also under-read next to ComfyUI renders. Raised from 25 (ComfyUI's template, Fizgig's previews; Tongyi's own pipeline runs 28 to 50). Community reports, not measured in RulZ AI Trainer.", confidence: CONF, sources: [atk_zimage_base_2026_01, fizgig_zimage_2026_11, hf_zimage_2026_11]}
   sample_cfg: {value: 4.0, why: "The same template and Fizgig's Base CFG with a negative prompt; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
-  probe_steps: {value: 25, why: "Match Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
+  probe_steps: {value: 30, why: "Match the Base previews (30 steps, CFG 4: AI Toolkit's Base template); community reports, not measured here.", confidence: CONF, sources: [atk_zimage_base_2026_01, fizgig_zimage_2026_11]}
   probe_cfg: {value: 4.0, why: "Match Base previews; unmeasured here.", confidence: GUESS, sources: [fizgig_zimage_2026_11]}
   probe_seeds: {value: 4, why: "Several seeds help compare checkpoints; unmeasured here.", confidence: GUESS, sources: []}
 steps:
@@ -103,11 +130,11 @@ adjust:
     note: "Write descriptive captions of the scene and what changes."
 evaluate:
   strength: "Start at 1.0; compare the same strength across checkpoints."
-  sampler: "Compare on the checkpoint you trained: Base previews at 25 steps and CFG 4, Turbo at 8 and CFG 1. Samples render without the training adapter."
-  steps: "Base: 25 (ComfyUI's template; Tongyi's pipeline runs 28 to 50) as an unmeasured starting point. Turbo: 8."
+  sampler: "Compare on the checkpoint you trained: Base previews at 30 steps and CFG 4, Turbo at 8 and CFG 1. Samples render without the training adapter."
+  steps: "Base: 30 (AI Toolkit's Base template; users run 30 to 40 with a LoRA loaded; Tongyi's pipeline runs 28 to 50), a community starting point not measured here. Turbo: 8."
   cfg: "Base: 4 with a negative prompt as an unmeasured starting point. Turbo: 1."
   notes:
-    - "A LoRA trained on Turbo with the adapter loads on plain Turbo; one trained on Base also loads on Turbo in ComfyUI, but that pairing has not been compared here."
+    - "A LoRA trained on Turbo with the adapter loads on plain Turbo. A Base LoRA works on Turbo only at about 2 to 2.5 strength (community reports, not compared here): test it at that strength, not at 1.0. A Turbo LoRA fails on Base, and a De-Turbo LoRA works on Turbo and De-Turbo but not on Base."
     - "Test a new prompt, a full-body shot and another person."
 flaws:
   - symptom: out_of_memory
@@ -120,7 +147,7 @@ flaws:
 open_questions:
   - "Which rank, learning rate, step budget and optimizer work best for Z-Image character LoRAs in RulZ AI Trainer? None has been measured here."
   - "Does Fizgig's adapter gain (78.1 against 72.3 and 54.8 likeness) repeat on another set and on this port?"
-  - "Does a LoRA trained on Base work as well on Turbo as one trained on Turbo with the adapter?"
+  - "Does a Base LoRA at about 2 to 2.5 strength on Turbo match one trained on Turbo with the adapter? Community reports say it works at that strength; RulZ AI Trainer has not compared the two."
   - "Actual training VRAM and speed on real weights, and the file names of the ComfyUI downloads, are unchecked here."
 sources:
   hf_zimage_2026_11:
@@ -151,3 +178,52 @@ sources:
     people: 1
     url: https://github.com/Nerogar/OneTrainer
     note: "LoRA 3e-4, rank 16, alpha 1, 512 px, AdamW; fine-tune 1e-5 with Adafactor; no Turbo adapter path. Read second-hand and not rechecked."
+  atk_zimage_base_2026_01:
+    kind: community
+    where: "AI Toolkit Discord #general, #new_models and #training and banodoco Discord #z-image (the AI Toolkit author and several users)"
+    date: "2026-01"
+    people: 5
+    url: null
+    note: "The author's Base template samples at 30 steps and CFG 4; users run 30 to 40 steps with a LoRA loaded; AI Toolkit's Base samples under-read next to ComfyUI; users split on batch above 1."
+  atk_zimage_cross_2026_03:
+    kind: community
+    where: "AI Toolkit Discord #general, #new_models and #training and banodoco Discord #z-image (the AI Toolkit author and several users)"
+    date: "2026-03"
+    people: 5
+    url: null
+    note: "Base LoRAs on Turbo need about 2 to 2.5 strength; Turbo LoRAs fail on Base; one user: De-Turbo LoRAs work on Turbo and De-Turbo, not Base; train Turbo with the training adapter for Turbo use. Statements from 2026-01 to 2026-03."
+  ot_zimage_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion (a OneTrainer developer and users)"
+    date: "2026-02"
+    people: 3
+    url: null
+    note: "A developer: tensorwise int8 breaks Z-Image Base (fp8, float W8A8 and int8 with high SVD rank fine), batch above 1 broken by a caption-length masking bug, dynamic shift about 1.8 at 512 px works; one user's A/B against dynamic shift."
+  atk_zimage_optim_2026_02:
+    kind: community
+    where: "AI Toolkit Discord #general and #training and OneTrainer Discord #training-discussion"
+    date: "2026-02"
+    people: 5
+    url: null
+    note: "A relayed report with the model team (adamw8bit and AdamW poor on Base, prodigy_adv plus stochastic rounding recommended); Adafactor 3 to 4k steps against Adam 8 to 9k for one user; adamw8bit fine at 8e-5 with LoKr 4 for another; the AI Toolkit author says the optimizer is not the cause."
+  atk_zimage_steps_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #general and #training and banodoco Discord #z-image"
+    date: "2026-06"
+    people: 5
+    url: null
+    note: "About 100 steps per image on Turbo and De-Turbo (4 or more users); rank 32 to 128 raised face-recognition scores on Turbo for one user; Base reports run 750 to 1,500 up to 8,000 steps."
+  atk_zimage_lokr_2026_09:
+    kind: community
+    where: "AI Toolkit Discord #general and #training and banodoco Discord #z-image"
+    date: "2026-09"
+    people: 4
+    url: null
+    note: "LoKr factor 4 full rank as the likeness choice (compared with LoRA on Z-Image and Klein by one user); files about 1.5 GB; caveat from others: it mixes worse with other LoRAs."
+  atk_zimage_captions_2026_05:
+    kind: community
+    where: "AI Toolkit Discord #general and #training and banodoco Discord #z-image"
+    date: "2026-05"
+    people: 4
+    url: null
+    note: "Caption what you do not want learned (several users, 2026-02); class word plus trigger beat a bare token on Turbo in one face-recognition check (2026-05); EMA blocked tattoo learning for one user (2026-06)."

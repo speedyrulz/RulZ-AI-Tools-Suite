@@ -1,6 +1,6 @@
 # RulZ AI Trainer Optimizer: knowledge shared by every model (character / person-likeness LoRAs).
 # Read docs/DESIGN.md "Knowledge base" for the schema. Public file: no handles, no personal details, no dataset names.
-updated: 2026-11-16
+updated: 2026-12-12
 
 symptoms:
   # --- metric symptoms (diagnose.py detects them from a run folder) ---
@@ -181,13 +181,13 @@ general_facts:
   - text: "Sigmoid timesteps are the usual choice for faces and characters; linear was clearly worse for likeness among about 15 settings tried on one model, and the model author says the target (style vs character) matters more than the model."
     confidence: CONF
     sources: [atk_timestep_2026_07]
-  - text: "Low rank or LoKr factor 4-8 is enough for one person. A big rank overfits small sets (rank 64 on 20 images never reached likeness in 8,000 steps on one model). Keep alpha equal to rank. A LoKr file of 1.4 GB means the factor was not set (full matrix)."
+  - text: "Low rank or LoKr factor 4-8 is enough for one person. A big rank overfits small sets (rank 64 on 20 images never reached likeness in 8,000 steps on one model). Keep alpha equal to rank. LoKr file size depends on the factor: at factor 4 with full rank (AI Toolkit's default) a file of about 1 to 1.6 GB is normal, not a sign of a mistake. RulZ AI Trainer's own Krea 2 LoKr factor 4 race files were 1.56 GB and were the best measured row. An 'auto' factor gives files of a few MB."
     confidence: CONF
-    sources: [atk_rank_lokr_2026]
-  - text: "Alpha only scales the learning rate: a LoRA update is multiplied by alpha / rank, so the same run at alpha 1 and rank 16 with 3e-4 acts like 1.9e-5 at alpha = rank, not like 3e-4. OneTrainer's presets use rank 16, alpha 1, 3e-4. RulZ AI Trainer keeps alpha = rank, so a rate quoted from a preset with another alpha must be converted (rate x alpha / rank) before it is compared with the rates here. Community members also keep alpha at 1 or sqrt(rank) so one learning rate works across ranks. Community report, not measured here; the Optimizer's Runs tab shows the alpha = rank equivalent for runs where alpha differs from rank."
-    confidence: REP
-    sources: [ot_alpha_2026_11]
-  - text: "Batch size and gradient accumulation do not scale the learning rate in AI Toolkit; a larger batch needs about 1.5-2.5x more steps. Batch 1 is the common choice for characters (an averaged gradient dulls likeness)."
+    sources: [atk_rank_lokr_2026, meas_krea_race_2026_12]
+  - text: "Alpha only scales the learning rate: a LoRA update is multiplied by alpha / rank, so the same run at alpha 1 and rank 16 with 3e-4 acts like 1.9e-5 at alpha = rank, not like 3e-4. OneTrainer's presets use rank 16, alpha 1, 3e-4. RulZ AI Trainer keeps alpha = rank, so a rate quoted from a preset with another alpha must be converted (rate x alpha / rank) before it is compared with the rates here. Community members also keep alpha at 1 or sqrt(rank) so one learning rate works across ranks, and two OneTrainer developers train at alpha 1 themselves and advise leaving it unchanged when rank or rate changes. Community report, not measured here; the Optimizer's Runs tab shows the alpha = rank equivalent for runs where alpha differs from rank."
+    confidence: CONF
+    sources: [ot_alpha_2026_11, ot_alpha_devs_2026_03]
+  - text: "Batch size and gradient accumulation do not scale the learning rate in AI Toolkit (a user read this in its code); a larger batch needs about 1.5-2.5x more steps. Batch 1 is the common choice for characters (an averaged gradient dulls likeness)."
     confidence: REP
     sources: [atk_lr_scaling_2026_11]
   - text: "Steps per image: about 100 steps per image (about 100 epochs) is the common start for Z-Image-class models; faster models (Krea 2, FIBO 2, MiniMax-H3-Image) need only 30-70 per image and burn if run long. More than 10,000 steps for a LoRA means something is off."
@@ -199,6 +199,30 @@ general_facts:
   - text: "Automagic v4 is an unsafe default: it fried a P-H3-Image run where v3 did not, cranks LR up and fries MOSS, and spikes then turns to noise for others; a few users find it better on FIBO 2 and in production tests. Stay on automagic3 or AdamW unless you are testing v4."
     confidence: DISP
     sources: [atk_automagic4_2026_11]
+  - text: "Automagic v3 start and ceiling (AI Toolkit's author): start low (1e-6 was suggested; it climbs fast) and delete the old optimizer state when you restart a run. An adapted learning rate that goes above about 4e-4 generally means it is destroying the model, so check the effective rate. Community reports, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [atk_automagic3_2026_06]
+  - text: "EMA with automagic gave pure-noise samples in one AI Toolkit report (two models, v3, EMA on; fine with EMA off); the author suspects EMA does not play well with automagic. One report, not measured here."
+    confidence: REP
+    sources: [atk_automagic3_2026_06]
+  - text: "Prodigy overestimates its learning rate on recent models (about 10x at times, a OneTrainer developer) and needs lr 1. Its final rate is a hint for finding a usable AdamW range, not a value to copy into AdamW. With a cosine schedule Prodigy can also decay to near zero and waste thousands of steps. Community reports, not measured here."
+    confidence: CONF
+    sources: [ot_prodigy_2026_02]
+  - text: "OneTrainer's validation loss samples only timestep 500, so it favours a timestep shift of 1 and can mislead when you compare shifts (a OneTrainer developer). Community report, not measured here."
+    confidence: REP
+    sources: [ot_validation_2026_02]
+  - text: "Shift and weighted timesteps are close in effect (AI Toolkit's author: shift picks early timesteps more often, weighted scales their loss). The best shift is disputed and rises with resolution: reports run about 1 to 1.8 at 512 px and about 3 at 1024 px on Z-Image, and one OneTrainer developer says the default dynamic shift follows the same trend. Community reports, not measured here."
+    confidence: DISP
+    sources: [atk_shift_2026_10, ot_dynamic_shift_2026_02, ot_resshift_2026_11]
+  - text: "OFT: use AdamW; Muon is sub-optimal for it (an optimizer author). Community report, not measured here."
+    confidence: REP
+    sources: [ot_oft_2026_03]
+  - text: "Weight decay made no difference for LoRA runs of about 2,500 steps (two users). Community reports, not measured here."
+    confidence: REP
+    sources: [ot_weight_decay_2026_09]
+  - text: "DOP (differential output preservation) needs the trigger string set in the config to appear word for word in the captions: it swaps that string for the preservation class, so a caption without it just trains twice on the caption. One user's report, not measured here."
+    confidence: REP
+    sources: [atk_dop_trigger_2026_06]
   - text: "Regularisation and DOP against identity bleed are disputed. DOP worked 'amazingly' on one model and badly on another, was incompatible with cached text embeddings on some builds, and is slower. A 1:1 regularisation set was reported to work by one user and not by another. The lighter the LoRA that still reaches the likeness, the less it bleeds."
     confidence: DISP
     sources: [atk_dop_reg_2026_08]
@@ -923,7 +947,7 @@ sources:
     date: "2026-08"
     people: 6
     url: null
-    note: "LoKr factor 4-8 or LoRA rank 8-16 for one person; big rank overfits small sets; auto factor makes tiny files; a 1.4 GB LoKr is full-matrix."
+    note: "LoKr factor 4-8 or LoRA rank 8-16 for one person; big rank overfits small sets; auto factor makes tiny files (a few MB); at factor 4 with full rank a LoKr of about 1 to 1.6 GB is normal (four users, 2026-12 re-check of the logs)."
   atk_lr_scaling_2026_11:
     kind: community
     where: "AI Toolkit Discord #general"
@@ -1159,3 +1183,66 @@ sources:
     people: null
     url: null
     note: "OneTrainer's Klein presets shipped a learning rate 10x too high for a while; the exact figures were not recorded here. A reminder to check a quoted Klein rate against its alpha and rank before trusting it."
+  ot_alpha_devs_2026_03:
+    kind: community
+    where: "OneTrainer Discord training-discussion (two OneTrainer developers)"
+    date: "2026-03"
+    people: 2
+    url: null
+    note: "Both train at alpha 1 and say to leave alpha unchanged even when rank or rate changes, so OneTrainer learning rates are not comparable with alpha = rank rates without converting."
+  atk_automagic3_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #general, #new_models and #training (the AI Toolkit author among them)"
+    date: "2026-06"
+    people: 3
+    url: null
+    note: "The author: start automagic v3 low (1e-6), delete old optimizer state, an adapted rate above about 4e-4 means it is destroying the model; one user saw pure-noise samples with EMA on (author suspects EMA). Statements from 2026-06 and 2026-09."
+  ot_prodigy_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion and AI Toolkit Discord #general and #training"
+    date: "2026-02"
+    people: 3
+    url: null
+    note: "A OneTrainer developer: Prodigy strongly overestimates on recent models (about 10x at times) but is useful to find an AdamW range; AI Toolkit users: Prodigy with cosine can decay to near zero and waste thousands of steps. Others found it fast on one model (see the FLUX.2 Klein file)."
+  ot_validation_2026_02:
+    kind: community
+    where: "OneTrainer Discord training-discussion"
+    date: "2026-02"
+    people: 1
+    url: null
+    note: "A OneTrainer developer: validation loss always samples timestep 500, so it is best when the distribution prefers that timestep (shift 1)."
+  atk_shift_2026_10:
+    kind: community
+    where: "AI Toolkit Discord #general (the AI Toolkit author)"
+    date: "2026-10"
+    people: 1
+    url: null
+    note: "Shift and weighted are pretty similar: shift draws early timesteps more often, weighted scales the loss of those timesteps."
+  ot_dynamic_shift_2026_02:
+    kind: community
+    where: "OneTrainer Discord training-discussion (a OneTrainer developer and users)"
+    date: "2026-02"
+    people: 3
+    url: null
+    note: "Dynamic shift follows Flux's parameters (about 1.8 at 512 px, about 3 at 1024 px); one developer found shift 5.5 clearly worse than 1 at 512 px; users say above 512 you must experiment with shift."
+  ot_oft_2026_03:
+    kind: community
+    where: "OneTrainer Discord training-discussion (an optimizer author)"
+    date: "2026-03"
+    people: 1
+    url: null
+    note: "Just use AdamW for OFT, Muon is sub-optimal for it; OFT learning rate is troublesome to tune."
+  ot_weight_decay_2026_09:
+    kind: community
+    where: "OneTrainer Discord training-discussion"
+    date: "2026-09"
+    people: 2
+    url: null
+    note: "Weight decay did not matter and 0.01 did nothing for about 2,500 steps (AdamW, cosine, 34 images at 512 px)."
+  atk_dop_trigger_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #general"
+    date: "2026-06"
+    people: 1
+    url: null
+    note: "DOP replaces the trigger string in the caption with the preservation class; if the string is not in the caption the replacement fails and the caption trains twice."

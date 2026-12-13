@@ -1,7 +1,7 @@
 """Flow-matching Euler sampler for Z-Image. Both checkpoints use ComfyUI's static shift 3 (ModelSamplingAuraFlow):
 s = linspace(1, 0, steps + 1), sigma = shift * s / (1 + (shift - 1) * s). Z-Image Turbo samples 8 steps without
-guidance; Base 25 steps at CFG 4 against a negative prompt (ComfyUI's template; Tongyi's own reference is shift 6 and
-28-50 steps). The model predicts the velocity (noise - x0) in the trainer's convention (zimage.model negates
+guidance; Base 30 steps at CFG 4 against a negative prompt (AI Toolkit's Base template; ComfyUI's is 25; Tongyi's own
+reference is shift 6 and 28-50 steps). The model predicts the velocity (noise - x0) in the trainer's convention (zimage.model negates
 Z-Image's own output), so one Euler step is latents + (sigma_next - sigma) * velocity.
 
 Guidance follows the trainer's convention for every family: uncond + cfg * (cond - uncond), cfg 1 = off. A distilled
@@ -24,7 +24,7 @@ def model_shift(model) -> float:
 
 
 @torch.no_grad()
-def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=25, cfg=4.0, shift=None,
+def sample(model, pos_embeds, pos_mask, neg_embeds, neg_mask, *, width, height, steps=30, cfg=4.0, shift=None,
            seed=0, skip_layer=-1, device="cuda", progress=None) -> torch.Tensor:
     """Returns normalized, patchified latents [1, 64, H/16, W/16] (fp32), the trainer's layout. `shift` and
     `skip_layer` are accepted for the shared sampler signature and ignored (the shift is the checkpoint's)."""
