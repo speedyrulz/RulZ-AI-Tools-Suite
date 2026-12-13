@@ -283,6 +283,7 @@ static class TournamentTests
             catch (UnauthorizedAccessException) { }
         }
         DecodeBudgetTests();
+        HalvingTests();
 
         Console.WriteLine(_failures == 0 ? "All tournament tests passed." : _failures + " failure(s).");
         return _failures == 0 ? 0 : 1;
@@ -383,6 +384,103 @@ static class TournamentTests
         Check(SavedState.Read(path, now, out saved, out keptAs) == SavedStateKind.Damaged && keptAs == expected + "-2"
               && File.Exists(expected) && File.ReadAllText(expected + "-2") == "RulZImageTournament/2\nround=1\n",
               "a newer version's file is moved aside next to an earlier one");
+    }
+
+    static System.Drawing.Bitmap PArgb(int w, int h, Func<int, int, int> argb)
+    {
+        var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        var bits = bmp.LockBits(new System.Drawing.Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            var row = new int[w];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++) row[x] = argb(x, y);
+                System.Runtime.InteropServices.Marshal.Copy(row, 0, bits.Scan0 + y * bits.Stride, w);
+            }
+        }
+        finally { bmp.UnlockBits(bits); }
+        return bmp;
+    }
+
+    static int[] Pixels(System.Drawing.Bitmap bmp)
+    {
+        var bits = bmp.LockBits(new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        try
+        {
+            var all = new int[bmp.Width * bmp.Height];
+            for (int y = 0; y < bmp.Height; y++)
+                System.Runtime.InteropServices.Marshal.Copy(bits.Scan0 + y * bits.Stride, all, y * bmp.Width, bmp.Width);
+            return all;
+        }
+        finally { bmp.UnlockBits(bits); }
+    }
+
+    // The halved copies are a 2x2 box average, within 1 per channel of GDI+, and tiny images don't throw.
+    static void HalvingTests()
+    {
+        // 5x3 -> 2x1: the odd last column and row are dropped. Channels 0-3 are B, G, R, A.
+        using (var src = PArgb(5, 3, (x, y) => unchecked((int)(uint)((x * 40 + y) << 24 | (x * 10 + y * 3) << 16 | (200 - x * 20) << 8 | (x + y * 100)))))
+        using (var half = LoadedImage.Half(src))
+        {
+            Check(half.Width == 2 && half.Height == 1, "5x3 halves to 2x1 (got " + half.Width + "x" + half.Height + ")");
+            int[] got = Pixels(half);
+            for (int x = 0; x < 2; x++)
+            {
+                int[] ch = new int[4];
+                for (int dy = 0; dy < 2; dy++)
+                    for (int dx = 0; dx < 2; dx++)
+                    {
+                        int px = x * 2 + dx, py = dy;
+                        ch[0] += px + py * 100; ch[1] += 200 - px * 20; ch[2] += px * 10 + py * 3; ch[3] += px * 40 + py;
+                    }
+                int expected = ((ch[3] + 2) >> 2) << 24 | ((ch[2] + 2) >> 2) << 16 | ((ch[1] + 2) >> 2) << 8 | ((ch[0] + 2) >> 2);
+                Check(got[x] == expected, "5x3 pixel " + x + " is the exact 2x2 average (got " + got[x].ToString("X8") + ", want " + expected.ToString("X8") + ")");
+            }
+        }
+
+        // Random 1000x700: within 1 per channel of the GDI+ result.
+        var rnd = new Random(7);
+        using (var src = PArgb(1000, 700, (x, y) => { int a = rnd.Next(256); return a << 24 | rnd.Next(a + 1) << 16 | rnd.Next(a + 1) << 8 | rnd.Next(a + 1); }))
+        using (var box = LoadedImage.Half(src))
+        using (var gdi = LoadedImage.HalfGdi(src))
+        {
+            Check(box.Width == 500 && box.Height == 350 && gdi.Width == 500 && gdi.Height == 350, "1000x700 halves to 500x350");
+            int[] p = Pixels(box), q = Pixels(gdi);
+            int worst = 0;
+            for (int i = 0; i < p.Length; i++)
+                for (int s = 0; s < 32; s += 8) worst = Math.Max(worst, Math.Abs(((p[i] >> s) & 255) - ((q[i] >> s) & 255)));
+            Check(worst <= 1, "box halving is within 1 per channel of GDI+ (worst " + worst + ")");
+        }
+
+        // One-pixel-thin images take the GDI+ path and keep working, all the way down.
+        using (var wide = PArgb(3000, 1, (x, y) => unchecked((int)0xFF000000) | x))
+        using (var wideHalf = LoadedImage.Half(wide))
+        using (var tall = PArgb(1, 3000, (x, y) => unchecked((int)0xFF000000) | y))
+        using (var tallHalf = LoadedImage.Half(tall))
+        {
+            Check(wideHalf.Width == 1500 && wideHalf.Height == 1, "3000x1 halves to 1500x1");
+            Check(tallHalf.Width == 1 && tallHalf.Height == 1500, "1x3000 halves to 1x1500");
+        }
+
+        // A full Load of a 4000x3000 PNG: the mips run down to a longest side of at most 1024.
+        string png = Path.Combine(Path.GetTempPath(), "RulZTournamentMips-" + Guid.NewGuid().ToString("N") + ".png");
+        try
+        {
+            using (var big = PArgb(4000, 3000, (x, y) => unchecked((int)0xFF000000) | (x & 255) << 16 | (y & 255) << 8 | ((x + y) & 255)))
+                big.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+            using (var img = LoadedImage.Load(png))
+            {
+                Check(img.Error == null && img.Mips.Count == 3, "4000x3000 PNG loads with 3 mips (error: " + img.Error + ", mips: " + img.Mips.Count + ")");
+                if (img.Mips.Count > 0)
+                {
+                    var last = img.Mips[img.Mips.Count - 1];
+                    Check(Math.Max(last.Width, last.Height) <= 1024 && last.Width == 1000 && last.Height == 750,
+                          "last mip is 1000x750 (got " + last.Width + "x" + last.Height + ")");
+                }
+            }
+        }
+        finally { try { File.Delete(png); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
     }
 
     // Preloads stop once the cached decodes reach the budget; the arithmetic must not overflow for huge images.
