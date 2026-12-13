@@ -101,7 +101,11 @@ def _point(row):
     check = row.get('prompt_check') if isinstance(row.get('prompt_check'), dict) else {}
     best_step = _number(row.get('best_step'))
     missing = _number(row.get('body_missing'))
-    scale = 'norm' if any(_number(row.get(k)) is not None for k in ('combined_norm_ema', 'combined_norm')) else 'raw' if score('combined') is not None else 'missing'
+    # RulZ AI Trainer (likeness_normalize) writes face_norm / body_norm (+ _ema) and a "scale" dict, never combined_norm*,
+    # and puts the normalised value into combined / combined_ema; older logs carry combined_norm*
+    normalised = (any(_number(row.get(k)) is not None for k in ('combined_norm_ema', 'combined_norm', 'face_norm', 'body_norm', 'face_norm_ema', 'body_norm_ema'))
+                  or (isinstance(row.get('scale'), dict) and bool(row.get('scale'))))
+    scale = 'norm' if normalised else 'raw' if score('combined') is not None else 'missing'
     racer = str(row.get('racer') or '')
     if not racer:
         images = row.get('images')

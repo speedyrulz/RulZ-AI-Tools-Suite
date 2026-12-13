@@ -1,5 +1,6 @@
 """Build and atomically write trainer configuration files."""
 import os
+import sys
 from pathlib import Path
 import tempfile
 import yaml
@@ -25,6 +26,27 @@ def to_yaml(cfg: dict, header: str) -> str:
     return comments + yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
 
 
+def _publish_new(temp: str, path: Path) -> None:
+    """Move the finished temp file to path without replacing a file that appeared after the early exists() check."""
+    message = f'{path} already exists; it was not replaced.'
+    try:
+        os.link(temp, path)  # fails with FileExistsError atomically; the caller removes temp afterwards
+        return
+    except FileExistsError:
+        raise FileExistsError(message) from None
+    except OSError:
+        pass  # hard links are not supported here (some network shares, FAT)
+    if sys.platform.startswith('win'):
+        try:
+            os.rename(temp, path)  # on Windows rename refuses an existing target
+        except FileExistsError:
+            raise FileExistsError(message) from None
+    else:
+        if path.exists():
+            raise FileExistsError(message)
+        os.replace(temp, path)
+
+
 def write(cfg: dict, path: Path, header: str, overwrite: bool = True) -> Path:
     """Write the config atomically. With overwrite=False an existing file is never replaced: FileExistsError (the
     default job name repeats, and the default folder is the trainer's own configs folder, where a hand-made
@@ -39,7 +61,10 @@ def write(cfg: dict, path: Path, header: str, overwrite: bool = True) -> Path:
                                          delete=False, suffix='.tmp') as handle:
             temp = handle.name
             handle.write(to_yaml(cfg, header))
-        os.replace(temp, path)
+        if overwrite:
+            os.replace(temp, path)
+        else:
+            _publish_new(temp, path)
     finally:
         if temp and os.path.exists(temp):
             os.unlink(temp)

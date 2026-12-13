@@ -15,10 +15,12 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from typing import NamedTuple
 
 IS_WINDOWS = sys.platform.startswith("win")
 _GRACE = 5  # seconds to wait for the pipes to close after a kill
+_NO_TIMEOUT_CAP = 60  # timeout=None: longest wait for a grandchild that still holds the pipes after the command exited
 
 
 class RunResult(NamedTuple):
@@ -84,6 +86,7 @@ def run_capture(args: list[str], cwd: str | os.PathLike | None = None, timeout: 
     for t in threads:
         t.start()
     timed_out = False
+    started = time.monotonic()
     try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -96,6 +99,17 @@ def run_capture(args: list[str], cwd: str | os.PathLike | None = None, timeout: 
     except BaseException:  # e.g. KeyboardInterrupt: do not leave the tree running
         kill_tree(proc)
         raise
-    for t in threads:  # a grandchild that outlives the command may hold the pipes open: give up after the grace time
-        t.join(_GRACE)
+    if timed_out:  # the tree was killed: the pipes close at once, a short grace is enough
+        for t in threads:
+            t.join(_GRACE)
+    else:
+        # The direct child exited, but a grandchild that inherited the pipes may still be writing. Keep reading until
+        # the overall deadline (start + timeout); with no timeout wait at most _NO_TIMEOUT_CAP seconds. If a reader is
+        # still open then, report a timeout. The grandchild is not killed: its parent is gone, so taskkill /T and the
+        # process group can no longer find it, and a Windows job object is not used here.
+        deadline = started + (timeout if timeout is not None else _NO_TIMEOUT_CAP)
+        for t in threads:
+            t.join(max(0.0, deadline - time.monotonic()))
+        if any(t.is_alive() for t in threads):
+            timed_out = True
     return RunResult(None if timed_out else proc.returncode, _text(out_chunks), _text(err_chunks), timed_out)
