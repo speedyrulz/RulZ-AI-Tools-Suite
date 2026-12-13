@@ -56,6 +56,9 @@ class AppSettings:
     fetch_concurrency: int = field(default_factory=lambda: _env_int("CRAWLER_FETCH_CONCURRENCY", 6, 1))
     fetch_timeout_s: float = field(default_factory=lambda: _env_float("CRAWLER_FETCH_TIMEOUT_S", 20.0))
     max_image_bytes: int = field(default_factory=lambda: _env_int("CRAWLER_MAX_IMAGE_BYTES", 40 * 1024 * 1024, 1))
+    # Megabytes of image data held at once between fetching and judging (queued or being classified);
+    # fetching waits when it is full. An image bigger than this takes the whole budget and runs alone.
+    max_inflight_mb: int = field(default_factory=lambda: _env_int("CRAWLER_MAX_INFLIGHT_MB", 512, 16))
     page_timeout_s: float = field(default_factory=lambda: _env_float("PAGE_TIMEOUT_S", 30.0))
     # Scroll steps per page to trigger lazy loading.
     max_scroll_steps: int = field(default_factory=lambda: _env_int("MAX_SCROLL_STEPS", 30, 0))

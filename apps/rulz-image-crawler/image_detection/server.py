@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Iterable, Optional
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -13,9 +15,18 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .config import Settings
 from .llm import ModelError, ModelServerDown
 from .rubrics import TAG_ID_RE
-from .service import DetectionService, ImageInput, Tag
+from .service import DetectionService, ImageInput, Tag, b64_size
 
 log = logging.getLogger("image_detection.server")
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _host_name(host_header: str) -> str:
+    try:
+        return (urlsplit("//" + host_header).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 class ImageIn(BaseModel):
@@ -61,8 +72,19 @@ class ExpandIn(BaseModel):
     text: str = Field(min_length=1, max_length=300)
 
 
-def create_app(settings: Settings | None = None, service: DetectionService | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    service: DetectionService | None = None,
+    allowed_hosts: Iterable[str] | None = None,
+) -> FastAPI:
+    """`allowed_hosts`: host names the app answers to besides this PC's own (127.0.0.1, localhost, ::1);
+    "*" allows any. Default: IMAGE_DETECTION_ALLOWED_HOSTS, comma-separated."""
     settings = settings or Settings()
+    if allowed_hosts is None:
+        allowed_hosts = os.environ.get("IMAGE_DETECTION_ALLOWED_HOSTS", "").split(",")
+    hosts = LOOPBACK_HOSTS | {h.strip().lower() for h in allowed_hosts if h.strip()}
+    # the largest honest body: every image at the size cap in base64, plus 1 MB for the JSON around it
+    max_body = settings.max_images_per_call * b64_size(settings.max_image_bytes) + 1024 * 1024
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -73,6 +95,23 @@ def create_app(settings: Settings | None = None, service: DetectionService | Non
             await app.state.service.aclose()
 
     app = FastAPI(title="Qwen3-VL Image Tag Matching", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def _guard(request: Request, call_next):
+        """Host check (stops DNS rebinding), Origin check (stops other sites' pages from POSTing here)
+        and a body size cap that is applied before the body is read."""
+        if "*" not in hosts:
+            host = request.headers.get("host", "")
+            if _host_name(host) not in hosts:
+                return JSONResponse(status_code=403, content={"error": "unknown host"})
+            origin = request.headers.get("origin")
+            if origin is not None and request.method not in ("GET", "HEAD", "OPTIONS"):
+                if urlsplit(origin).netloc.lower() != host.lower():
+                    return JSONResponse(status_code=403, content={"error": "cross-site request refused"})
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > max_body:
+            return JSONResponse(status_code=413, content={"error": "request too large"})
+        return await call_next(request)
 
     @app.exception_handler(ModelServerDown)
     async def _down(_: Request, exc: ModelServerDown):
@@ -119,7 +158,12 @@ def main() -> None:
     p.add_argument("--log-level", default="info")
     args = p.parse_args()
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    uvicorn.run(create_app(), host=args.host, port=args.port, log_level=args.log_level)
+    # Listening on another address means the person wants to reach it by that name (or, for 0.0.0.0,
+    # from anywhere on the network): let those requests through the host check.
+    extra = os.environ.get("IMAGE_DETECTION_ALLOWED_HOSTS", "").split(",")
+    if args.host not in LOOPBACK_HOSTS:
+        extra.append("*" if args.host in ("0.0.0.0", "::") else args.host)
+    uvicorn.run(create_app(allowed_hosts=extra), host=args.host, port=args.port, log_level=args.log_level)
 
 
 if __name__ == "__main__":

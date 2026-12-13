@@ -59,6 +59,10 @@ class Settings:
         )
     )
 
+    # Rows kept per cache table (results, prepared, expansions); the oldest are dropped when the cache
+    # opens. 0 = no limit. About 84 MB per 100,000 images.
+    cache_max_rows: int = field(default_factory=lambda: _env_int("IMAGE_CACHE_MAX_ROWS", 300000))
+
     def __post_init__(self) -> None:
         if self.llama_urls is None:
             env = os.environ.get("LLAMA_URLS", "")
