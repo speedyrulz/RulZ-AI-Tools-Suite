@@ -38,8 +38,11 @@ Double-click **`Start Image Crawler.bat`**. It:
 2. waits for the model to load (about 10–20 s); a card that fails (e.g. busy with another program) is skipped,
 3. starts the app (port 8000) and opens <http://127.0.0.1:8000> in your browser.
 
-Close that window (or press Ctrl+C) to stop everything it started. A model server that was already running
-before you launched is left running.
+It runs with a system tray icon and no console window. Right-click the icon for Open in browser, Open log and Quit;
+Quit asks first while a search or folder scan is still going, then stops the app and the model servers it started. A
+model server that was already running before you launched is left running. Starting it again while it runs just opens
+the browser. To run it in a console window as before, start it with `--console` (`Start Image Crawler.bat --console`),
+or use the launcher's **Show console window** switch: closing that window (or pressing Ctrl+C) stops everything.
 
 From a terminal, with options:
 
@@ -83,6 +86,12 @@ but never `/gallery/dogs/` or the site's home page. Off, the crawler follows any
 Either way, a link that redirects off the site (or out of the folder) is skipped once the crawler sees where
 it landed, and so is a page **Respect robots.txt** rules out at its new address; they count as *pages skipped*.
 
+**Respect robots.txt** (off by default): skips pages the site's robots.txt asks robots not to visit, and
+(since 1.8.0) pictures too: each picture address is checked against the robots.txt of the site that serves it,
+which may be another site than the page's (an image CDN). A blocked full-size original falls back to the page's
+own copy; a picture with no allowed address is not downloaded and counts as *pictures skipped (robots.txt)*.
+Problems names each site that blocked a picture, once.
+
 **Confidence** is the model's own probability for its yes/no answer, so clear-cut images score ~1.00 and
 borderline ones lower; the slider is most useful for subtle prompts.
 
@@ -124,7 +133,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 107 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 111 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 120 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```

@@ -24,7 +24,8 @@ photos only to the AI server you choose, and asks before sending any to another 
 - **Library**: add any number of folders (subfolders included). Scans run in the background on startup,
   or when you click **Scan now** (F5). New, changed, deleted and *moved/renamed* photos are picked up;
   files moved or renamed within the same library folder keep their face tags (a move to another library
-  folder counts as a deletion plus a new photo). A photo whose file date changes but whose picture doesn't
+  folder in Explorer counts as a deletion plus a new photo; a move done inside RulZ with **Copy to folder…**
+  below keeps names and tags across library folders). A photo whose file date changes but whose picture doesn't
   (a backup or copy tool, a clock change on a memory card) keeps its tags, and a folder that can't be read
   during a scan (access denied, a network drop) keeps its photos until it can be read again. A photo
   that can't be opened while it is being analyzed (a drive or share that went away) is tried again on the
@@ -55,6 +56,16 @@ photos only to the AI server you choose, and asks before sending any to another 
   up/down is less reliable than left/right). Standing and sitting are only decided when the person's ankles
   are in the photo, so head-and-shoulders and waist-up shots never get those; lying down and arms raised
   need only the upper body. Only people whose face was found are covered.
+- **Copy to folder…**: select photos (the selection bar, or a photo's right-click menu) to copy them to a
+  folder on your PC. Pick the folder with **Browse…** (it can make a new one). **Keep the originals where
+  they are** is ticked by default; untick it to move the photos instead. RulZ never overwrites anything: if a
+  name is taken, the new file becomes `photo (2).jpg`, `photo (3).jpg` and so on. A move into a library
+  folder (or one of its subfolders) keeps the photo's names, faces and AI tags, unlike a move in Explorer,
+  which RulZ sees as a deletion plus a new photo. A move to a folder outside your library takes the photo
+  out of RulZ. A move to another drive copies first and removes the original only once the copy reads back
+  identical. A copy never changes the original; if it lands in a library folder, the next scan adds it as
+  a new photo. Photos that were skipped (a missing file, or a move into the folder they are already in) are
+  listed when it finishes. The last folder and the tick box are remembered.
 - **People**: automatic face groups. Click a group, then its name, to name it. Select several groups (hover → tick the
   circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging, since a merge
   can't be undone). Naming a group with an existing name offers to merge them. Hide people you

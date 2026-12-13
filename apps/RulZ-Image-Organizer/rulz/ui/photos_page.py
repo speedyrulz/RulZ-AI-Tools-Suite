@@ -132,6 +132,9 @@ class PhotosPage(QWidget):
         self.sel_bar = SelectionBar()
         self.sel_bar.add(button("Show in folder", "open_folder")).clicked.connect(self._show_selected)
         self.sel_bar.add(button("Copy paths", "tag")).clicked.connect(self._copy_paths)
+        self.sel_bar.add(button("Copy to folder…", "open_folder",
+                                tooltip="Copy or move these photos to a folder on this PC")
+                         ).clicked.connect(lambda: self._transfer(self.grid.selected_tiles()))
         self.sel_bar.add(button("Look for…", "search", tooltip="Have the AI look for something in these photos")
                          ).clicked.connect(lambda: self._ai("look"))
         self.sel_bar.add(button("Tag with AI", "tag", tooltip="Have the AI tag these photos")
@@ -244,6 +247,8 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("photos"), "Open with default app", lambda: open_default(tile.data.path))
         m.addSeparator()
         m.addAction(theme.icon("tag"), "Copy path", lambda: QGuiApplication.clipboard().setText(tile.data.path))
+        picked = self.grid.selected_tiles() if tile.key in self.grid.selected else [tile]
+        m.addAction(theme.icon("open_folder"), "Copy to folder…", lambda: self._transfer(picked))
         m.addSeparator()
         m.addAction(theme.icon("search"), "Look for something in this photo…",
                     lambda: self.ctx.ai_dialog("look", current=tile.key))
@@ -259,6 +264,11 @@ class PhotosPage(QWidget):
     def _ai_settings(self):
         self.ctx.navigate(self.ctx.LIBRARY)
         self.ctx.library.show_ai_card()
+
+    def _transfer(self, tiles: list):
+        ids = [t.key for t in tiles]
+        if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
+            self.grid.clear_selection()
 
     def _selected_paths(self) -> list[str]:
         return [t.data.path for t in self.grid.selected_tiles()]

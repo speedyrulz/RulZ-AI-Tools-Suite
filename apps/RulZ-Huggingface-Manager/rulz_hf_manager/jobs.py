@@ -35,6 +35,7 @@ class Job:
     started: float | None = None
     finished: float | None = None
     result: Any = None
+    limited: bool = True  # False: a follow that only watches work on an instance (ending the app does not stop that work)
     result_is_dir: bool = False  # set by the worker thread when fn returns: result is a folder (Path.is_dir touches the disk)
 
     def set(self, progress: float | None = None, message: str | None = None, detail: str | None = None) -> None:
@@ -106,7 +107,7 @@ class JobManager:
                on_success: Callable[[Job], Any] | None = None,
                on_error: Callable[[Job], Any] | None = None, limited: bool = True) -> Job:
         """Run ``fn(job)`` in a worker thread. Callbacks run on the event loop afterwards."""
-        job = Job(id=self._next_id, title=title, icon=icon)
+        job = Job(id=self._next_id, title=title, icon=icon, limited=limited)
         self._next_id += 1
         self.jobs.insert(0, job)
         # Only finished jobs are trimmed (oldest first): a running or queued one must stay in the drawer.

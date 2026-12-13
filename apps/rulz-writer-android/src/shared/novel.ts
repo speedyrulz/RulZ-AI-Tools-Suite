@@ -508,8 +508,9 @@ export interface RecordRequestLine {
   guided?: RecordGuidedRef
 }
 
-/** S4: a guided request's place (12.8); variant is 'guided'. beat: 1-based, null for a whole-scene draft; changeId: a
- * change request. */
+/** S4: a guided request's place (12.8); variant is 'guided'. beat: the beat's index (0-based: beat k of the plan is
+ * k - 1), null for a whole-scene draft and a change; versionId: the drafted version (null for a change); changeId: a
+ * selected-part change request. */
 export interface RecordGuidedRef {
   sceneId: string
   versionId: string | null

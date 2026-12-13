@@ -1,2 +1,4 @@
 nicegui>=4.0,<5
 huggingface_hub>=2.4,<3
+pillow>=10; sys_platform == "win32"
+pystray>=0.19; sys_platform == "win32"
