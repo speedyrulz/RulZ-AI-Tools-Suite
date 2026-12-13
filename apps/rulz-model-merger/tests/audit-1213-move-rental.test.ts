@@ -363,3 +363,14 @@ describe('B12: a model file added after the node lists were cached', () => {
     await runner.cancel(job.id).catch(() => undefined)
   })
 })
+
+// ------------------------------------------------------------------ B9 review: a stopped move stops its copy
+
+describe('B9 the copy stops with the script', () => {
+  it('runs cp in the background and waits, so the stop trap kills it at once', () => {
+    const s = buildMoveScript('/tmp/a b/m.safetensors', '/mnt/d/models/checkpoints')
+    // A foreground cp kept copying for minutes after wsl.exe was killed (bash defers traps until it ends).
+    expect(s).toMatch(/cp -- "\$SRC" "\$PART" &\n\s*CPPID=\$!\n\s*wait "\$CPPID"/)
+    expect(s).toMatch(/trap '[^']*kill "\$CPPID"[^']*rm -f -- "\$PART"; exit 5' HUP INT TERM/)
+  })
+})

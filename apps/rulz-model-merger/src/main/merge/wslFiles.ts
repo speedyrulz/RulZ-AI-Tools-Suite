@@ -162,9 +162,16 @@ export function buildMoveScript(from: string, toDir: string): string {
     'else',
     '  PART="$DIRABS/.$BASE.rulz-part"',
     '  rm -f -- "$PART"',
+    // cp runs in the background and the script waits on it: bash runs a trap only once its foreground command ends, so
+    // a foreground cp kept copying for minutes after the app stopped the move (seen 2026-12-13), and a retry then
+    // collided with it. `wait` returns at the signal, so the trap stops cp at once and removes the part file.
+    '  CPPID=""',
     `  trap 'rm -f -- "$PART"' EXIT`,
-    `  trap 'rm -f -- "$PART"; exit 5' HUP INT TERM`,
-    '  cp -- "$SRC" "$PART" || { echo "RULZ_ERR=The copy into the models folder failed."; exit 4; }',
+    `  trap '[ -n "$CPPID" ] && kill "$CPPID" 2>/dev/null; [ -n "$CPPID" ] && wait "$CPPID" 2>/dev/null; rm -f -- "$PART"; exit 5' HUP INT TERM`,
+    '  cp -- "$SRC" "$PART" &',
+    '  CPPID=$!',
+    '  wait "$CPPID" || { echo "RULZ_ERR=The copy into the models folder failed."; exit 4; }',
+    '  CPPID=""',
     '  SRCSIZE="$(stat -c %s -- "$SRC" 2>/dev/null)"',
     '  PARTSIZE="$(stat -c %s -- "$PART" 2>/dev/null)"',
     '  if [ -z "$SRCSIZE" ] || [ "$SRCSIZE" != "$PARTSIZE" ]; then echo "RULZ_ERR=The copy is incomplete."; exit 4; fi',

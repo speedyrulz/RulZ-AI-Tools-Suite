@@ -34,6 +34,8 @@ export interface WorkerHandle {
 export interface LoraMergeServiceDeps {
   wsl: WslRunner
   settings: () => OwnServerSettings
+  /** How long app quit waits for a LoRA merge that is being moved into loras/ (default 60 s). */
+  disposeWaitMs?: number
   appVersion: string
   /** Path of the bundled worker file (used by the default runWorker). */
   workerPath?: string
@@ -415,6 +417,7 @@ export class LoraMergeService extends EventEmitter {
         // It entered the saving stage meanwhile: wait for it below.
       }
     }
-    await a.finished.catch(() => undefined)
+    // A LoRA file moves in seconds; never hold the quit for long (the move script stops cleanly when WSL is closed).
+    await Promise.race([a.finished.catch(() => undefined), new Promise<void>((r) => setTimeout(r, this.d.disposeWaitMs ?? 60_000).unref?.())])
   }
 }

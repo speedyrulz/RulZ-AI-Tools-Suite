@@ -485,7 +485,7 @@ describe('B13 ipc handle() checks the sender', () => {
     vi.resetModules()
     const registered = new Map<string, (event: unknown, ...a: unknown[]) => unknown>()
     vi.doMock('electron', () => ({
-      BrowserWindow: { getAllWindows: () => [] },
+      BrowserWindow: { getAllWindows: () => [], fromWebContents: (wc: unknown) => (wc === 'ours' ? {} : null) },
       ipcMain: { handle: (ch: string, fn: (event: unknown, ...a: unknown[]) => unknown) => registered.set(ch, fn) }
     }))
     const { handle } = await import('../src/main/ipc')
@@ -494,9 +494,11 @@ describe('B13 ipc handle() checks the sender', () => {
     const h = registered.get('app:version')!
     expect(h({ senderFrame: { parent: null } })).toBe('ok')
     expect(() => h({ senderFrame: { parent: {} } })).toThrow(/did not come from the app window/)
-    expect(() => h({ senderFrame: null })).toThrow(/did not come from the app window/)
-    expect(() => h({})).toThrow(/did not come from the app window/)
-    expect(fn).toHaveBeenCalledTimes(1)
+    expect(() => h({ senderFrame: null, sender: 'other' })).toThrow(/did not come from the app window/)
+    expect(() => h({ sender: 'other' })).toThrow(/did not come from the app window/)
+    // A frame already gone (a save sent while the page unloads) from one of our windows still counts.
+    expect(h({ senderFrame: null, sender: 'ours' })).toBe('ok')
+    expect(fn).toHaveBeenCalledTimes(2)
     vi.doUnmock('electron')
   })
 })
