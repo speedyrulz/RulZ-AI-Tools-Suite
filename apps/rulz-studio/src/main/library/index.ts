@@ -1,6 +1,6 @@
 // The picture library: pictures + settings files on disk are the truth, the sqlite index is a cache of them.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, rm } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LibraryItem, LibraryPage, LibraryQuery, StudioSettings, TestRun, VideoInfo } from '@shared/types'
 import { VIDEO_FPS } from '@shared/video'
@@ -34,6 +34,8 @@ export interface LibraryOptions {
 type Skipped = { file: string; reason: string }
 
 const THUMB_PX = 384
+/** The form of an item id (same as ITEM_ID in files.ts, without the job-id match). */
+const ITEM_ID_FORM = /^\d{8}-\d{6}-[0-9a-z]{4}-[1-9]\d{0,5}$/
 
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
@@ -175,6 +177,34 @@ export function createLibrary(opts: LibraryOptions): Library {
     }
   }
 
+  /** After a scan of a readable folder: removes thumbnails of pictures that are gone (deleted outside Studio). Only
+   *  files named '<item id>.jpg' directly in the thumbnail folder, whose id is in the library's form and not in the
+   *  index, are touched; it runs in the background and errors are only logged. */
+  function pruneThumbs(): void {
+    void (async () => {
+      let names: string[]
+      try {
+        names = await readdir(thumbsDir)
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'ENOENT') console.warn(`RulZ Studio: could not list the thumbnails: ${msg(e)}`)
+        return
+      }
+      for (const name of names) {
+        if (closed) return
+        const m = /^(.+)\.jpg$/.exec(name)
+        if (!m || !ITEM_ID_FORM.test(m[1])) continue
+        const file = insideDir(thumbsDir, name)
+        if (!file) continue
+        try {
+          // checked again here: a thumbnail made meanwhile for an item added since the listing is kept
+          if (!index.get(m[1])) await rm(file, { force: true })
+        } catch (e) {
+          console.warn(`RulZ Studio: could not remove the thumbnail ${name}: ${msg(e)}`)
+        }
+      }
+    })()
+  }
+
   const index = LibraryIndex.open(join(opts.appDataDir, 'library.sqlite'))
   if (index.fresh) {
     // The index counts as current only after a scan of a readable folder: a missing or unreadable folder leaves it
@@ -186,6 +216,7 @@ export function createLibrary(opts: LibraryOptions): Library {
         if (folderReadable()) {
           index.replaceAll(found)
           index.markScanned()
+          pruneThumbs()
         } else console.warn(`RulZ Studio: the library folder ${libDir()} went away during the scan; the index will be rebuilt at the next start`)
       } else if (existsSync(libDir())) {
         console.warn(`RulZ Studio: the library folder ${libDir()} cannot be read; the index will be rebuilt at the next start`)
@@ -553,7 +584,10 @@ export function createLibrary(opts: LibraryOptions): Library {
         throw new Error(`The library folder ${dir} cannot be read; the index was kept as it was`)
       }
       index.replaceAll(r.items)
-      if (readable && stillReadable) index.markScanned()
+      if (readable && stillReadable) {
+        index.markScanned()
+        pruneThumbs()
+      }
       return { items: r.items.length, skipped: r.skipped }
     },
     close: () => {

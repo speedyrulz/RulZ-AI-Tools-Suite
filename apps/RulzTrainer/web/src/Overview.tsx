@@ -18,6 +18,8 @@ import type { GpusData, PictureImage, PictureStep, Pictures, RunActivity, Status
 import type { Machine, Run } from './types'
 import type { Loaded } from './useRuns'
 import { RemoteImg } from './RemoteFile'
+import { ClarityCard } from './ClarityParts'
+import { hasClarity, pictureClarityText } from './clarityModel'
 
 const SMOOTHING = 0.8
 
@@ -169,7 +171,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
   const items = useMemo<ViewerItem[]>(() => {
     const out: ViewerItem[] = []
     sample?.images.forEach((i, n) => out.push({ url: i.url, media: i.media, caption: `Sample ${n + 1}, step ${groupInt(sample.step)}${i.prompt ? `: ${i.prompt}` : ''}` }))
-    probe?.images.forEach((i, n) => { const s = scoreOf(i); out.push({ url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(probe.step)}`, score: s != null ? `likeness ${s.toFixed(1)}` : undefined }) })
+    probe?.images.forEach((i, n) => { const s = scoreOf(i); out.push({ url: i.url, caption: `${pictureCaption(i, n, 'probe')}, step ${groupInt(probe.step)}`, score: [s != null ? `likeness ${s.toFixed(1)}` : '', pictureClarityText(i)].filter(Boolean).join(' | ') || undefined }) })
     return out
   }, [sample, probe])
   const step = Math.max(sample?.step ?? 0, probe?.step ?? 0)
@@ -212,7 +214,7 @@ function Newest({ pictures, answer, job, isLive, state }: { pictures: Loaded<Pic
                 {probe.images.map((i, n) => {
                   const s = scoreOf(i)
                   return (
-                    <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}`} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
+                    <button key={i.url} type="button" className="rp-pic" aria-label={`${pictureCaption(i, n, 'probe')}, step ${probe.step}`} title={pictureClarityText(i) || undefined} onClick={() => setAt((sample?.images.length ?? 0) + n)}>
                       <RemoteImg url={i.url} />
                       {s != null && <span className="rp-pic__score">{s.toFixed(1)}</span>}
                     </button>
@@ -283,6 +285,7 @@ export function Overview(p: OverviewProps) {
               </>
             )}
           </div>
+          {(now.has || hasClarity(st, record)) && <ClarityCard answer={p.answer} />}
         </dl>
         <Banners list={bannerList} />
         <RaceStrip answer={p.answer} job={p.job} running={p.isLive} />

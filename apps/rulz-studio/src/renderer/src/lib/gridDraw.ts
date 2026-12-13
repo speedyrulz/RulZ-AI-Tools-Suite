@@ -8,6 +8,7 @@ import {
   ellipsize,
   gridHeader,
   layoutGrid,
+  rowY,
   wrapLabel,
   type GridLayout
 } from './grid'
@@ -73,10 +74,43 @@ async function canvasToPng(canvas: AnyCanvas): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer())
 }
 
-async function loadBitmap(url: string): Promise<ImageBitmap> {
+/** The size a picture of bw x bh is drawn at inside a w x h cell (fit inside, shape kept). */
+export function fitSize(bw: number, bh: number, w: number, h: number): { w: number; h: number } {
+  const k = Math.min(w / bw, h / bh)
+  return { w: Math.max(1, Math.round(bw * k)), h: Math.max(1, Math.round(bh * k)) }
+}
+
+/** Width and height from the header of a PNG (the pictures ComfyUI makes), or null for any other format. */
+export async function pngSize(blob: Blob): Promise<{ w: number; h: number } | null> {
+  const head = new DataView(await blob.slice(0, 24).arrayBuffer())
+  if (head.byteLength < 24 || head.getUint32(0) !== 0x89504e47 || head.getUint32(4) !== 0x0d0a1a0a || head.getUint32(12) !== 0x49484452) {
+    return null
+  }
+  const w = head.getUint32(16)
+  const h = head.getUint32(20)
+  return w > 0 && h > 0 ? { w, h } : null
+}
+
+/** Loads a cell picture. With the cell size it is decoded at the size it is drawn at, not at its full size. */
+export async function loadBitmap(url: string, cell?: { w: number; h: number }): Promise<ImageBitmap> {
   const res = await fetch(url)
   if (!res.ok) throw new Error(`Picture not found (${res.status})`)
-  return createImageBitmap(await res.blob())
+  const blob = await res.blob()
+  if (cell) {
+    try {
+      const size = await pngSize(blob)
+      if (size) {
+        const to = fitSize(size.w, size.h, cell.w, cell.h)
+        // only ever smaller: a picture that is smaller than its cell is drawn up from its own pixels as before
+        if (to.w < size.w || to.h < size.h) {
+          return await createImageBitmap(blob, { resizeWidth: to.w, resizeHeight: to.h, resizeQuality: 'high' })
+        }
+      }
+    } catch {
+      // the resize options are not supported here: decode at full size as before
+    }
+  }
+  return createImageBitmap(blob)
 }
 
 function font(size: number, weight = 400): string {
@@ -117,11 +151,15 @@ function drawLabels(ctx: Canvas2D, layout: GridLayout, cols: string[], rows: str
     lines.forEach((line, i) => ctx.fillText(line, cellX(layout, c) + layout.cellW / 2, top + (i + 1) * m.labelLine - 6))
   })
   ctx.textAlign = 'left'
+  // crowded rows (hundreds of them) get fewer lines and a smaller font so a label stays inside its own row
+  ctx.font = font(layout.rowLabelSize, 500)
+  const line = layout.rowLabelLine
+  const baseline = Math.min(6, Math.floor(line / 4))
   rows.forEach((label, r) => {
-    const lines = wrapLabel(label, layout.rowLabelW - m.gap, m.rowLabelLines, measure)
-    const block = lines.length * m.labelLine
-    const top = cellY(layout, r) + Math.max(0, (layout.cellH - block) / 2)
-    lines.forEach((line, i) => ctx.fillText(line, m.pad, top + (i + 1) * m.labelLine - 6))
+    const lines = wrapLabel(label, layout.rowLabelW - m.gap, layout.rowLabelLines, measure)
+    const block = lines.length * line
+    const top = rowY(layout, r) + Math.max(0, (layout.rowH - block) / 2)
+    lines.forEach((text, i) => ctx.fillText(text, m.pad, top + (i + 1) * line - baseline))
   })
 }
 
@@ -146,9 +184,7 @@ function drawPicture(ctx: Canvas2D, bmp: ImageBitmap, x: number, y: number, w: n
   ctx.fillStyle = GRID_COLORS.panel2
   ctx.fillRect(x, y, w, h)
   // Fit inside the cell, keeping the picture's shape.
-  const k = Math.min(w / bmp.width, h / bmp.height)
-  const dw = Math.max(1, Math.round(bmp.width * k))
-  const dh = Math.max(1, Math.round(bmp.height * k))
+  const { w: dw, h: dh } = fitSize(bmp.width, bmp.height, w, h)
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(bmp, x + Math.floor((w - dw) / 2), y + Math.floor((h - dh) / 2), dw, dh)
@@ -187,7 +223,7 @@ export async function renderGridPng(status: TestStatus, opts: GridDrawOptions): 
       const itemId = st.itemId
       jobs.push(async () => {
         try {
-          const bmp = await loadWithRetry(() => loadBitmap(opts.mediaUrl(itemId)), LOAD_TRIES, opts.retryDelayMs ?? 400)
+          const bmp = await loadWithRetry(() => loadBitmap(opts.mediaUrl(itemId), { w: layout.cellW, h: layout.cellH }), LOAD_TRIES, opts.retryDelayMs ?? 400)
           try {
             drawPicture(ctx, bmp, x, y, layout.cellW, layout.cellH)
           } finally {

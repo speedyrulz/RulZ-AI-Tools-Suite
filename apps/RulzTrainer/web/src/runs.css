@@ -138,6 +138,8 @@
 .rp-like { display: flex; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; }
 .rp-like span { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .rp-like span b { color: var(--text); font-weight: 600; }
+.rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 2.6fr) minmax(0, 1.3fr); }
+.rp-num--clarity dd { font-size: 20px; }
 .rp-plain { margin: 2px 0 0; font-size: 12px; line-height: 15px; color: var(--faint); overflow-wrap: anywhere; }
 
 /* overview: numbers and charts left, newest pictures right (mock R1) */
@@ -235,6 +237,8 @@
   .rp-nums { order: 2; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
   .rp-num--stage { display: none; }
   .rp-num--like { grid-column: 1 / -1; }
+  .rp-nums:has(.rp-num--clarity) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .rp-num--clarity { grid-column: 1 / -1; }
   .rp-num { padding: var(--space-2) var(--space-2\.5); }
   .rp-num dd { font-size: 17px; line-height: 22px; }
   .rp-num--like dd { font-size: 22px; line-height: 26px; }
@@ -477,3 +481,15 @@
   .fq-row .rz-iconbtn { width: var(--control-lg); height: var(--control-lg); }
 }
 .rp-note--warn { color: var(--warn-text); }
+
+/* ---------- clarity (4.106.0): the Softer badge, Measure clarity, the softer list ---------- */
+.cl-softer { gap: var(--space-1); white-space: nowrap; }
+.cl-softer .rz-icon { width: 12px; height: 12px; }
+.cl-softlist { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1\.5); }
+.cl-softlist li { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; color: var(--warn-text); min-width: 0; }
+.cl-actions { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-2); }
+.cl-measure { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
+.cl-measure__t { color: var(--muted); overflow-wrap: anywhere; }
+.cl-measure__t--bad { color: var(--danger-text); }
+.cl-mixed { display: inline-flex; align-items: center; gap: var(--space-1); font-size: 12px; }
+.cl-mixed .rz-icon { width: 12px; height: 12px; }

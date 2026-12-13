@@ -23,6 +23,7 @@ import { COMPARE_READY, compareHref, replaceRunAddress, RUNS_HREF, runHref, View
 import { navigate } from './nav'
 import { placeHref } from './router'
 import { isRaceAnswer } from './compareModel'
+import { canMeasureClarity, measureClarity, measureError, measureText } from './clarityModel'
 import { useSnapshot } from './store'
 import { useGpus, useRunPictures, useRunRoute, useRunsList, useRunStatus } from './useRuns'
 import { toast } from './toast'
@@ -202,6 +203,13 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           .catch((e: unknown) => toast(e instanceof ApiError ? e.message : 'The request failed', 'error'))
       }
     })
+    if (canMeasureClarity(answer, state)) {
+      items.push({
+        label: 'Measure clarity', icon: 'Activity', note: 'How crisp the probe pictures on disk are', onClick: () => {
+          measureClarity(answer.canonical).then((r) => { toast(measureText(r)); q.reload(); pictures.reload() }, (e: unknown) => toast(measureError(e), 'error'))
+        }
+      })
+    }
     if (COMPARE_READY) items.push({ label: 'Compare with other runs', icon: 'GitCompare', href: compareHref([answer.canonical]) })
     if (answer.kind === 'history' && row && !isLive) items.push({ sep: true, label: '' }, { label: 'Remove from the list', icon: 'Trash', danger: true, onClick: () => setDialog('remove') })
     return items
@@ -293,7 +301,7 @@ export function RunPage({ id, view }: { id: string; view: View }) {
           />
         )}
         {answer && view === 'pictures' && state && <PicturesView id={canonical ?? id} pictures={pictures} state={state} sampleEvery={Number(answer.status?.sample_every ?? 0) || null} />}
-        {answer && view === 'charts' && state !== 'queued' && <ChartsView answer={answer} job={row?.job ?? queueRow?.job ?? ''} />}
+        {answer && view === 'charts' && state !== 'queued' && <ChartsView answer={answer} job={row?.job ?? queueRow?.job ?? ''} state={state} reload={() => { q.reload(); pictures.reload() }} />}
         {answer && view === 'charts' && state === 'queued' && <div className="rp-empty rp-empty--page"><I.Clock className="rz-icon" aria-hidden /><span>Charts appear when the run starts.</span></div>}
         {answer && view === 'maps' && state && !remote && <MapsView id={canonical ?? id} maps={maps} state={state} />}
         {answer && view === 'maps' && remote && <div className="rp-empty rp-empty--page"><I.Info className="rz-icon" aria-hidden /><span>Maps are not shown for a run on a vast.ai instance. Use Download now with Maps ticked, then look at them in the Fleet's downloads folder.</span></div>}

@@ -70,7 +70,7 @@ export interface CompareChartInput {
 export function compareSpecs(lines: RunLine[], c: ChartColors): Spec[] {
   return lines.filter((l) => l.data.length).map((l) => {
     const look = slotLook(l.slot)
-    return { name: l.name, data: l.data, tone: 'text', color: c.chart[look.index], dash: look.dash, width: 2, dots: l.data.length <= 40 } as Spec
+    return { name: l.name, data: l.data, tone: 'text', color: c.chart[look.index], dash: look.dash, width: 2, dots: l.data.length <= 40, soft: l.soft } as Spec
   })
 }
 

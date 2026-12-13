@@ -47,6 +47,9 @@ import { selectOnlineIds, useServers } from './servers'
 
 type Values = Partial<Record<ParamKey, string | number>>
 
+/** Start found the picture or mask changed while it checked or uploaded: nothing was queued. */
+export const CHANGED_WHILE_SENDING_MESSAGE = 'The picture or mask changed while it was being sent. Press Start again.'
+
 /** Values the Edit page sets itself (from the source picture and the mask), never carried over from a recipe or item. */
 const MANAGED: ParamKey[] = ['image', 'mask', 'width', 'height', 'seed']
 
@@ -463,6 +466,10 @@ export const useEdit = create<EditState>()((set, get) => {
         const c = get()
         return c.source?.ref === snap.source.ref && c.source === snap.source && c.tab === snap.tab && c.recipeId === snap.recipeId && c.variantId === snap.variantId && c.mask === snap.mask && (c.mask?.version ?? 0) === snap.maskVersion
       }
+      const changedWhileSending = (): false => {
+        notifyError(new Error(CHANGED_WHILE_SENDING_MESSAGE))
+        return false
+      }
       // Fails early (before any upload) when the size cannot be made.
       const early = buildEditRequest({ ...snap, recipe, maskRef: snap.tab === 'inpaint' ? 'input:' + '0'.repeat(64) : null, sourceItemId: snap.source.itemId ?? undefined })
       if (!early.ok) {
@@ -479,7 +486,7 @@ export const useEdit = create<EditState>()((set, get) => {
           return false
         }
         const checks = result ?? get().checks
-        if (!unchanged()) return false
+        if (!unchanged()) return changedWhileSending()
         const online = selectOnlineIds(useServers.getState())
         const gpu = effectiveGpu(snap.gpu, online)
         if (!canGenerate(checks, gpu)) {
@@ -490,7 +497,7 @@ export const useEdit = create<EditState>()((set, get) => {
         if (snap.tab === 'inpaint' && snap.mask) {
           const info = await api().inputs.add(await exportMask(snap.mask), 'mask')
           maskRef = info.ref
-          if (!unchanged()) return false
+          if (!unchanged()) return changedWhileSending()
         }
         const seed = seedForBatch(snap.seedMode, snap.seed)
         const built = buildEditRequest({ ...snap, recipe, maskRef, seed, gpu, sourceItemId: snap.source.itemId ?? undefined })

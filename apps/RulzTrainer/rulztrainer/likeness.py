@@ -54,6 +54,8 @@ import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import clarity
+
 log = logging.getLogger("rulztrainer")
 
 
@@ -221,6 +223,13 @@ class ProbeRecord:
     # where this probe's pictures were rendered once remote render is on ("instance", or "<host> <gpu>" of the helper
     # on the user's PC); "" without it and in records before it
     rendered_on: str = ""
+    # clarity (clarity.py): how sharp the probe pictures are, logged only and never read by a decision. The step mean of
+    # the index per kind (None: nothing measured, and in records before 4.106.0), the index per picture in seed order
+    # ({"face": [index | None], "body": [...]}) and [raw Laplacian variance, contrast, area] per picture
+    face_clarity: float | None = None
+    body_clarity: float | None = None
+    clarity_seeds: dict | None = None
+    clarity_detail: dict | None = None
 
 
 # what a training state keeps of the controller (ceilings and shapes come back from the references and the config)
@@ -264,6 +273,7 @@ class LikenessController:
         self.stopped = False
         self.n_probes = 0
         self.last_step: int | None = None  # the step of the latest probe (the configuration's own, in a race)
+        self.last_clarity: dict | None = None  # the latest probe's clarity fields and step (clarity.py; logged only)
         self.last_seeds: list = []  # the latest probe's combined score per seed (normalized, unsmoothed)
         # resolution step-up: stage index into cfg.training_sides(), per-stage best and stall counter
         self.step_up = bool(getattr(cfg, "resolution_step_up", False))
@@ -597,6 +607,14 @@ class LikenessController:
         if self.has_gold:
             rec.gold, rec.gold_ema, rec.gold_norm = gold, self.gold_ema, self.norm("gold", gold)
             rec.gold_norm_ema, rec.gold_select, rec.arc_combined_ema = gold_n, self.gold_select, arc_comb
+        try:  # logged only: nothing here reads it again, and it never breaks a probe
+            fields = clarity.record_fields(seeds)
+        except Exception as e:  # noqa: BLE001
+            log.debug("Clarity: %s", e)
+            fields = {}
+        for name, value in fields.items():
+            setattr(rec, name, value)
+        self.last_clarity = {"step": step, **{f: getattr(rec, f) for f in clarity.FIELDS}}  # (a race's table shows it)
         rec.face_over, rec.body_over = self.over("face", face), self.over("body", body_measured)
         rec.gold_over = self.over("gold", gold) if self.has_gold else None
         past = [f"{k} {v:.2f}x" for k, v in (("face", rec.face_over), ("body", rec.body_over),

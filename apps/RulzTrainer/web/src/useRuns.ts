@@ -162,7 +162,7 @@ export function useRunStatus(id: string): Loaded<StatusAnswer> & { notFound: boo
   return { ...st, reload: load }
 }
 
-export function useRunPictures(id: string, enabled: boolean): Loaded<Pictures> {
+export function useRunPictures(id: string, enabled: boolean): Loaded<Pictures> & { reload: () => void } {
   useLiveTopics(enabled ? ['run.images'] : [], enabled ? id : undefined)
   const [st, setSt] = useState<Loaded<Pictures>>(() => {
     const k = enabled ? picturesKeep.get(id) : undefined
@@ -197,7 +197,7 @@ export function useRunPictures(id: string, enabled: boolean): Loaded<Pictures> {
       if (r != null && r !== rev.current) load()
     })
   }, [id, enabled, load])
-  return st
+  return { ...st, reload: load }
 }
 
 /** This PC's GPUs and memory (the `gpus` topic), only while the page shows the live job. */

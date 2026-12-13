@@ -766,9 +766,15 @@ class RaceConfigRun(Run):
         if self.facts.joined == self.name and after and "winner" not in self.facts.names:
             parts.append(racers.get("winner") or {})
         out = {}
-        for k in ("face", "body", "combined"):
+        for k in ("face", "body", "combined", "face_clarity", "body_clarity"):
             pts = [p for s in parts for p in (s.get(k) or []) if isinstance(p, list) and len(p) == 2]
-            out[k] = sorted(pts, key=lambda p: p[0])
+            if pts or k in ("face", "body", "combined"):  # (clarity series only when the run measured any)
+                out[k] = sorted(pts, key=lambda p: p[0])
+        area = {kind: sorted((p for part in parts if isinstance(part, dict)
+                              for p in ((part.get("clarity_area") or {}).get(kind) or [])
+                              if isinstance(p, list) and len(p) == 2), key=lambda p: p[0]) for kind in ("face", "body")}
+        if any(area.values()):  # (clarity.series_of's clarity_area, per configuration)
+            out["clarity_area"] = area
         return out
 
 
