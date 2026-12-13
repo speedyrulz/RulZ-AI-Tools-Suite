@@ -128,7 +128,7 @@ def load(data_dir: str | os.PathLike) -> tuple[Settings, list[str]]:
     """Read ``settings.json`` from ``data_dir``. Never raises."""
     path = settings_path(data_dir)
     try:
-        text = path.read_text(encoding="utf-8-sig")  # a BOM (Notepad adds one) is fine
+        text = _read_with_retry(path)  # a BOM (Notepad adds one) is fine
     except FileNotFoundError:
         return Settings(), []
     except UnicodeDecodeError as exc:
@@ -142,6 +142,20 @@ def load(data_dir: str | os.PathLike) -> tuple[Settings, list[str]]:
         return Settings(), [f"{SETTINGS_NAME} is not valid JSON ({exc}); using the defaults"
                             + _set_aside(path)]
     return from_mapping(raw)
+
+
+def _read_with_retry(path: Path, tries: int = 6, delay: float = 0.1) -> str:
+    """Read the file as UTF-8 (BOM allowed), tried again for about half a second on
+    PermissionError: an antivirus scanner may hold it open for a moment, and giving up at once
+    would start the app on the defaults and let the next save replace the user's file."""
+    for attempt in range(tries):
+        try:
+            return path.read_text(encoding="utf-8-sig")
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def _set_aside(path: Path) -> str:

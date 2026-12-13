@@ -124,9 +124,30 @@ def test_briefly_locked_file_is_not_set_aside(tmp_path, monkeypatch):
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(type(path), "read_text", locked)
+    monkeypatch.setattr(s.time, "sleep", lambda _s: None)
     loaded, warnings = s.load(tmp_path)
     assert loaded == s.Settings() and len(warnings) == 1
     assert sorted(p.name for p in tmp_path.iterdir()) == ["settings.json"]
+
+
+def test_a_lock_that_clears_quickly_still_loads_the_settings(tmp_path, monkeypatch):
+    """Giving up at the first PermissionError would start on the defaults, and the next save
+    would replace the user's file."""
+    path = tmp_path / "settings.json"
+    path.write_text('{"theme": "light", "custom": 1}', encoding="utf-8")
+    real = type(path).read_text
+    calls = {"n": 0}
+
+    def flaky(self, *args, **kwargs):
+        if self.name == "settings.json" and calls["n"] < 2:
+            calls["n"] += 1
+            raise PermissionError("in use by another program")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", flaky)
+    monkeypatch.setattr(s.time, "sleep", lambda _s: None)
+    loaded, warnings = s.load(tmp_path)
+    assert warnings == [] and loaded.theme == "light" and loaded.extra == {"custom": 1}
 
 
 def test_missing_file_and_single_bad_field_are_not_set_aside(tmp_path):

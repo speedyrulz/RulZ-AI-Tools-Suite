@@ -123,16 +123,19 @@ def _prune(conn: sqlite3.Connection, data_dir: Path) -> PruneResult:
             )
         }
     folder = thumbs_dir(data_dir)
-    if folder.is_dir():
-        try:
-            with os.scandir(folder) as entries:
-                doomed = [
-                    e.path for e in entries
-                    if e.name not in keep and e.is_file(follow_symlinks=False)
-                ]
-        except OSError:
-            doomed = []
-            result.thumbnails_failed += 1
+    try:
+        with os.scandir(folder) as entries:
+            doomed = [
+                e.path for e in entries
+                if e.name not in keep and e.is_file(follow_symlinks=False)
+            ]
+    except (FileNotFoundError, NotADirectoryError):
+        doomed = []  # no thumbnails folder: nothing to delete
+    except OSError:
+        # The database delete above is committed: report the folder, do not raise.
+        doomed = []
+        result.thumbnails_failed += 1
+    if doomed:
         for path in doomed:
             try:
                 os.unlink(path)
