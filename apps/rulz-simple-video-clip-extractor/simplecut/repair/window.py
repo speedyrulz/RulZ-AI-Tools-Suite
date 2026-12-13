@@ -52,7 +52,9 @@ def _render_pool() -> QThreadPool:
     global _POOL
     if _POOL is None:
         _POOL = QThreadPool()
-        _POOL.setMaxThreadCount(2)
+        # a window runs at most two jobs at once (its render and "Show original"); room for
+        # four means a window opened again never waits behind the last one's unfinished renders
+        _POOL.setMaxThreadCount(4)
         app = QCoreApplication.instance()
         if app is not None:
             # a render still running when the app quits must end before Python shuts down
@@ -62,7 +64,7 @@ def _render_pool() -> QThreadPool:
 
 def _wait_for_renders():
     if _POOL is not None:
-        _POOL.waitForDone(15000)
+        _POOL.waitForDone()   # no timeout: renders are finite, and Python must not shut down under one
 
 
 class RenderJob(QRunnable):

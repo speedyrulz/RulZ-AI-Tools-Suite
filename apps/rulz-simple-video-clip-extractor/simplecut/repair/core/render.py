@@ -180,9 +180,10 @@ class Renderer:
 
     def set_pixels(self, pixels: np.ndarray):
         """Swap in a new source picture of the same kind (e.g. the current video frame)."""
-        self.image.pixels = pixels
-        self._orient_key = None
-        self._cached = None
+        with self._sources_lock:   # a sources() call building from the old pixels finishes first
+            self.image.pixels = pixels
+            self._orient_key = None
+            self._cached = None
 
     def mapper(self, c: Corrections, src_size: tuple[int, int], max_side: int | None = None,
                full: bool = False) -> "FrameMapper":

@@ -10,7 +10,7 @@ import numpy as np
 from test_core import APP  # noqa: F401  (sets up Qt, the settings file and sys.path)
 
 from simplecut.repair.core.params import Corrections, Orientation  # noqa: E402
-from simplecut.repair.core.render import Renderer, StillImage  # noqa: E402
+from simplecut.repair.core.render import Renderer, StillImage, orient  # noqa: E402
 from simplecut.repair.window import AdjustmentsWindow  # noqa: E402
 
 
@@ -35,12 +35,14 @@ def _wait(cond, ms=5000):
     return cond()
 
 
-def _slow_render(monkeypatch, delay, calls=None, gate=None):
+def _slow_render(monkeypatch, delay, calls=None, gate=None, entered=None):
     real = Renderer.render
 
     def slow(self, c, *a, **k):
         if calls is not None:
             calls.append(threading.current_thread())
+        if entered is not None:
+            entered.set()
         if gate is not None:
             gate.wait(10)
         else:
@@ -113,23 +115,23 @@ def test_done_returns_fast_while_a_render_runs_and_the_late_result_is_ignored(mo
     win = AdjustmentsWindow(_frame())
     win.show()
     assert _wait(lambda: win.last_result is not None and not win.busy)
-    gate = threading.Event()
-    _slow_render(monkeypatch, 0, gate=gate)
+    gate, entered = threading.Event(), threading.Event()
+    _slow_render(monkeypatch, 0, gate=gate, entered=entered)
     win.request_render(draft=False)
-    assert _wait(lambda: win.busy)
-    time.sleep(0.1)                              # the job is inside render() now
+    assert _wait(entered.is_set)                 # the job is inside render() now
+    errors = []
+    monkeypatch.setattr("traceback.print_exc", lambda *a, **k: errors.append(1))
     try:
         t0 = time.perf_counter()
         win.reject()
         took = time.perf_counter() - t0
         assert took < 0.5, f"done() blocked the UI thread for {took:.2f} s"
         assert win.result is None
+        win.deleteLater()
+        _process(200)                            # the dialog is deleted while the job still runs
     finally:
         gate.set()
-    win.deleteLater()
-    errors = []
-    monkeypatch.setattr("traceback.print_exc", lambda *a, **k: errors.append(1))
-    _process(500)                                # the job ends after the window is closed
+    _process(500)                                # the job ends after the window is gone
     assert not errors
 
 
@@ -143,15 +145,25 @@ def test_done_keeps_the_saved_result():
 
 
 def test_renderer_sources_is_safe_to_use_from_several_threads():
-    r = Renderer(StillImage(np.zeros((2200, 3900, 3), np.uint8)))
+    px = np.zeros((2200, 3900, 3), np.uint8)
+    px[:1100, :1950] = 255                      # bright top-left quarter: shows rotation and flips
+    r = Renderer(StillImage(px))
     orients = [Orientation(), Orientation(rot90=1), Orientation(flip_h=True)]
     bad = []
 
+    def bright_corner(a):
+        h, w = a.shape[:2]
+        q = [a[:h // 2, :w // 2], a[:h // 2, w // 2:], a[h // 2:, :w // 2], a[h // 2:, w // 2:]]
+        return int(np.argmax([x.mean() for x in q]))
+
     def work(o):
+        want = orient(px, o)
         for _ in range(6):
             full, prev = r.sources(o)
-            # full and preview must be of the same orientation
-            if (full.shape[1] >= full.shape[0]) != (prev.shape[1] >= prev.shape[0]):
+            # full and preview must both be this orientation, pixels included
+            if full.shape != want.shape or bright_corner(full) != bright_corner(want) \
+                    or bright_corner(prev) != bright_corner(want) \
+                    or (full.shape[1] >= full.shape[0]) != (prev.shape[1] >= prev.shape[0]):
                 bad.append((o, full.shape, prev.shape))
     ts = [threading.Thread(target=work, args=(o,)) for o in orients for _ in range(2)]
     for t in ts:
