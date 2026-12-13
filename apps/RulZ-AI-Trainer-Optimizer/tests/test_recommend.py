@@ -34,7 +34,7 @@ def test_zimage_base_and_turbo():
     assert base['lora_rank'] == 16 and base['lora_alpha'] == 16.0
     assert base['learning_rate'] == 1e-4
     assert base['timestep_sampling'] == 'reference'
-    assert (base['sample_steps'], base['sample_cfg']) == (25, 4.0)
+    assert (base['sample_steps'], base['sample_cfg']) == (30, 4.0)
     assert base['training_adapter'] == ''
     turbo = recommend(knowledge, model.id, None, Goals(variant='turbo')).config()
     assert turbo['model_path'] == 'Tongyi-MAI/Z-Image-Turbo'

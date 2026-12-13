@@ -1016,8 +1016,8 @@ def wizard_recommendations(cfg: TrainConfig, goal: str | None, gpus: list[dict],
         r["sample_steps"] = (8, "Z-Image Turbo is an 8-step distill (shift 3)")
         r["sample_cfg"] = (1.0, "Turbo samples without guidance")
     elif zimage:
-        r["sample_steps"] = (25, "ComfyUI's Z-Image template and Fizgig's Base samples: 25 steps (Tongyi's own run "
-                                 "28-50)")
+        r["sample_steps"] = (30, "AI Toolkit's Z-Image Base template samples 30 steps and users run 30-40 with a LoRA "
+                                 "(ComfyUI's template 25; Tongyi's own run 28-50)")
         r["sample_cfg"] = (4.0, "the Z-Image template's CFG 4 for Base, with a negative prompt")
     elif wan22:
         r["sample_steps"] = (40, "Wan 2.2 TI2V-5B flow-match Euler preview (shift 5.0; Wan's own pipeline uses UniPC)")

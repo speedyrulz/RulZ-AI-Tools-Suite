@@ -504,7 +504,9 @@ def test_arch_data_sampler_and_memory_plan():
     arch = arch_by_name("zimage")
     assert (arch.label, arch.n_blocks, arch.latent_tag, arch.size_multiple, arch.lora_format) == (
         "Z-Image", 30, "_flux1vae", 16, "comfy_ab")
-    assert (arch.default_sample_steps, arch.default_sample_cfg) == (25, 4.0) and arch.default_negative
+    assert (arch.default_sample_steps, arch.default_sample_cfg) == (30, 4.0) and arch.default_negative
+    assert (C.ZIMAGE_VARIANT_DATA["base"]["steps"], C.ZIMAGE_VARIANT_DATA["base"]["cfg"]) == (30, 4.0)
+    assert C.ARCH_FULL_SAMPLE["zimage"] == (30, 4.0)
     assert arch.distilled_sample_model("Tongyi-MAI/Z-Image-Turbo") and not arch.distilled_sample_model("Z-Image-De-Turbo")
     assert C.ZIMAGE_VARIANT_DATA["turbo"]["steps"] == 8 and C.ZIMAGE_VARIANT_DATA["turbo"]["cfg"] == 1.0
     sig = sampler.zimage_sigmas(8)
@@ -539,3 +541,66 @@ def test_checkrun_has_a_z_image_turbo_case():
 
     case = checkrun.case_named("zimage_turbo_lora")
     assert case.families == ("zimage",) and case.overrides["training_adapter"] == "auto"
+
+
+def test_int8_on_z_image_base_warns(monkeypatch):
+    """A OneTrainer developer reported Z-Image Base breaking at tensorwise int8 (2026-02-26): plain int8 gets the strong
+    warning, int8_convrot (also the Comfy int8_convrot file under auto) the milder one; Turbo, bf16 and nvfp4 none."""
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # (auto by GPU memory: its own test)
+    def cfg(**kw):
+        return C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image", **kw)
+
+    strong = C.int8_zimage_base_warning(cfg(transformer_quant="int8"))
+    assert strong and "reported to break" in strong and "bf16 or nvfp4" in strong
+    mild = C.int8_zimage_base_warning(cfg(transformer_quant="int8_convrot"))
+    assert mild and "untested" in mild and "first samples" in mild and mild != strong
+    file_cfg = cfg(model_source="files", transformer_file="C:/m/z_image_int8_convrot.safetensors")
+    assert C.int8_zimage_base_warning(file_cfg) == mild  # auto keeps the file's format
+    assert C.int8_zimage_base_warning(cfg(model_source="files", transformer_file="C:/m/z_image_bf16.safetensors")) is None
+    for quant in ("auto", "none", "nvfp4"):
+        assert C.int8_zimage_base_warning(cfg(transformer_quant=quant)) is None
+    turbo = C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image-Turbo", transformer_quant="int8")
+    assert C.int8_zimage_base_warning(turbo) is None
+    forced = C.TrainConfig(model_arch="zimage", model_path="x/y", zimage_variant="base", transformer_quant="int8")
+    assert C.int8_zimage_base_warning(forced) == strong
+    other = C.TrainConfig(model_arch="krea2", model_path="x/krea", transformer_quant="int8")
+    assert C.int8_zimage_base_warning(other) is None
+
+
+def test_int8_z_image_base_warning_reaches_start_warnings(tmp_path):
+    import webui
+    from PIL import Image
+
+    ds = tmp_path / "ds"
+    ds.mkdir()
+    Image.new("RGB", (64, 48)).save(ds / "a.png")
+    (ds / "a.txt").write_text("a photo", encoding="utf-8")
+    base = dict(model_arch="zimage", model_path="Tongyi-MAI/Z-Image", dataset_dir=str(ds))
+    assert any("reported to break" in w for w in webui.start_warnings(C.TrainConfig(transformer_quant="int8", **base)))
+    assert not any("Z-Image Base with int8" in w for w in webui.start_warnings(C.TrainConfig(**base)))
+
+
+def test_int8_z_image_base_auto_by_gpu_memory(monkeypatch):
+    """transformer_quant auto picks int8_convrot for 10 to 22 GB of GPU memory at load: the warning follows that rule on
+    this PC's GPUs, and says nothing on a big GPU, without CUDA, or for a prequantized file not named int8."""
+    def cfg(**kw):
+        return C.TrainConfig(model_arch="zimage", model_path="Tongyi-MAI/Z-Image", **kw)
+
+    state = {"gb": 16.0, "cuda": True}
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: state["cuda"])
+    monkeypatch.setattr(torch.cuda, "get_device_properties",
+                        lambda i: type("P", (), {"total_memory": int(state["gb"] * 2**30)})())
+    w = C.int8_zimage_base_warning(cfg())
+    assert w and "may load as int8_convrot on this GPU" in w
+    bf16_file = cfg(model_source="files", transformer_file="C:/m/z_image_bf16.safetensors")
+    assert C.int8_zimage_base_warning(bf16_file) == w
+    other_file = cfg(model_source="files", transformer_file="C:/m/z_image_nvfp4.safetensors")
+    assert C.int8_zimage_base_warning(other_file) is None  # prequantized, name does not say int8
+    state["gb"] = 24.0
+    assert C.int8_zimage_base_warning(cfg()) is None  # bf16 fits: auto keeps bf16
+    state["gb"] = 8.0
+    assert C.int8_zimage_base_warning(cfg()) is None  # nvfp4 territory
+    state.update(gb=16.0, cuda=False)
+    assert C.int8_zimage_base_warning(cfg()) is None
+    state["cuda"] = True
+    assert C.int8_zimage_base_warning(cfg(transformer_quant="none")) is None

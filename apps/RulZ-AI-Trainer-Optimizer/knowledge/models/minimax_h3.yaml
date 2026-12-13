@@ -3,7 +3,7 @@
 id: minimax_h3
 name: MiniMax H3 (video + audio)
 kind: video
-updated: 2026-11-16
+updated: 2026-12-12
 summary: >-
   H3 is CFG-distilled: plain flow-match training slowly erases the distillation (washed colour, clipped highlights,
   broken motion and audio), so keep the training adapter on, train only blocks 20-49 on stills, and save often because
@@ -80,6 +80,9 @@ facts:
   - text: "Generating: H3 at 0.5 MP then SeedVR2 upscaling was more coherent for motion and likeness than native high resolution (one user); EasyCache chops the sampler schedule tail and looks like a failed LoRA; Euler beta beat res_multistep for skin. Judge in ComfyUI."
     confidence: REP
     sources: [atk_h3_gen_2026_08]
+  - text: "The other side of the recipe's step cap and erosion claim: one user training video action LoRAs on H3 needed 5,000 to 6,000 steps per 25 clips and 10,000 to 12,000 for a combined set, and says he has not overtrained H3 with too many steps. Those are one user's settings (AI Toolkit, automagic v3, shift timesteps) and not person runs, so the recipe's 3,500 maximum is not overturned. One user's report, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [h3_steps_2026_12]
 base:
   network_type:
     value: lora
@@ -616,3 +619,10 @@ sources:
     people: null
     url: null
     note: "400-step clip run and 100-step clip probes; stills runs on the H3 family used AdamW at 1e-4; block swap, real footage and ComfyUI loading were not tested."
+  h3_steps_2026_12:
+    kind: community
+    where: "AI Toolkit Discord #minimax_h3"
+    date: "2026-12"
+    people: 1
+    url: null
+    note: "Video action LoRAs: 5,000 to 6,000 steps per 25 clips, 10,000 to 12,000 for a combined set, never overtrained; shift timesteps preferred to weighted/balanced (2026-12-01)."

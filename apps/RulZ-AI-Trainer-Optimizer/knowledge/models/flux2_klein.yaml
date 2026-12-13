@@ -3,13 +3,13 @@
 id: flux2_klein
 name: FLUX.2 Klein (9B)
 kind: image
-updated: 2026-11-16
+updated: 2026-12-12
 summary: >-
   FLUX.2 Klein 9B Base is the character model of the Klein family and still beat FLUX.3 Klein on the same photos in
   October 2026 (a checkpoint at 200 steps beat FLUX.3 at 7,500). Train on Base and judge on Base: the distilled model looks
   too polished and the likeness slips. The best-supported start is a LOW learning rate (1e-5 to 2e-5 gave likeness at
   1,000-1,500 steps on about 30 images) against the vendor and the trainer's 1e-4, so the file starts between them at
-  5e-5 and notes both sides. High rates, Prodigy and 3e-4 collapse or deform bodies. Prefer 9B for characters: one report
+  5e-5 and notes both sides. High rates and 3e-4 collapse or deform bodies; Prodigy is disputed. Prefer 9B for characters: one report
   says a 4B finetune's editing died after about 20 epochs (4B has its own, unmeasured file, flux2_klein4b).
 model_preset: FLUX-2-Klein-9B-Base
 model_path: black-forest-labs/FLUX.2-klein-base-9B
@@ -23,9 +23,9 @@ facts:
   - text: "Learning rate is disputed. Low side: 1e-5 to 2e-5 (one user, likeness from 1,000-1,500 steps), lowering the rate on a retrain fixed deformed bodies and collapses (several), Klein 'crumbles' at 3e-4 and one run collapsed by step 250-500 with an unshared config, and the vendor's own page says to lower to 5e-5 if it collapses. High side: the vendor's character guidance of 8e-5 to 1e-4 ('higher for characters'), Fizgig's 1e-4 'Old Reliable' recipe for rank 16 (the trainer's wizard) and one web default of 3e-4."
     confidence: DISP
     sources: [f2_lowlr_2026_01, atk_klein_lr_2026_07, web_bfl_f2_training_2026_01, web_academia_2026_11, doc_trainer_3_28]
-  - text: "Deformed hands and bodies, big heads on tiny bodies and extra legs were seen on Klein 9B with high learning rates and with Prodigy; the fix was a lower rate and more full-body shots."
-    confidence: CONF
-    sources: [atk_klein_lr_2026_07]
+  - text: "Deformed hands and bodies, big heads on tiny bodies and extra legs were seen on Klein 9B with high learning rates and with Prodigy; the fix was a lower rate and more full-body shots. The Prodigy part is disputed: one OneTrainer user found Prodigy with cosine, lr 1 and shift 3 learned about twice as fast as AdamW (likeness from about 50 steps per image), while a OneTrainer developer says Prodigy overestimates its rate on recent models. Community reports, not measured in RulZ AI Trainer."
+    confidence: DISP
+    sources: [atk_klein_lr_2026_07, flux2_ot_2026_02]
   - text: "FLUX.2 Klein 9B beat FLUX.3 for identity in two same-settings comparisons in October; the 4B model's four-week finetune got worse and its editing dies after about 20 epochs: stay on 9B. Likeness versus other models is disputed (Klein 85% against Z-Image Base 95-99% for one user; 'plainly superior' to Krea 2 for another)."
     confidence: DISP
     sources: [f2_vs_f3_2026_10, f2_4b_2026_06, atk_klein_compare_2026_07]
@@ -41,6 +41,12 @@ facts:
   - text: "RulZ AI Trainer samples with Base at 20 steps and CFG 3.5 when the turbo LoRA is off; its default turbo LoRA (a rank-256 extraction, 4 steps) shows static noise above strength 0.5 on its card and has not been tried on real weights here."
     confidence: DOC
     sources: [doc_trainer_3_28]
+  - text: "OneTrainer's learning-rate basis is alpha 1 (two OneTrainer developers train at alpha 1), so its numbers are not directly comparable with the alpha-equals-rank rates quoted here: convert them (rate x alpha / rank) before comparing. Community statements, not measured in RulZ AI Trainer."
+    confidence: CONF
+    sources: [flux2_ot_2026_02, ot_alpha_devs_2026_03]
+  - text: "OneTrainer pull request 1319 (2026-02) cut its Flux2 LoRA presets from 3e-4 to 3e-5 as 'off by an order of magnitude'. The pull request does not say whether that means FLUX.2 dev, Klein or both, and it is at OneTrainer's alpha, so it does not by itself confirm the 5e-5 used here at alpha equal to rank; it only shows the old 3e-4 was too high."
+    confidence: DOC
+    sources: [onetrainer_pr_1319_2026_02]
 base:
   network_type:
     value: lora
@@ -64,7 +70,7 @@ base:
     sources: [f2_lowlr_2026_01, atk_klein_lr_2026_07, doc_trainer_3_28]
   learning_rate:
     value: 5.0e-5
-    why: "Both sides: 1e-5 to 2e-5 gave likeness at 1,000-1,500 steps and 3e-4 collapses, but the vendor says 8e-5 to 1e-4 for characters and the wizard uses 1e-4. 5e-5 is the vendor's own 'if training collapses' value, between the two. All of these are quoted at alpha equal to rank, so none needs converting. OneTrainer's Klein presets once shipped a rate 10x too high (community report); that is one more reason the high end is disputed."
+    why: "Both sides: 1e-5 to 2e-5 gave likeness at 1,000-1,500 steps and 3e-4 collapses, but the vendor says 8e-5 to 1e-4 for characters and the wizard uses 1e-4. 5e-5 is the vendor's own 'if training collapses' value, between the two. The AI Toolkit reports, the vendor and the wizard are quoted at alpha equal to rank, so none of them needs converting; OneTrainer's own numbers are at alpha 1 and do (see the OneTrainer facts). OneTrainer's Klein presets once shipped a rate 10x too high (community report); that is one more reason the high end is disputed."
     confidence: DISP
     sources: [f2_lowlr_2026_01, atk_klein_lr_2026_07, web_bfl_f2_training_2026_01, doc_trainer_3_28, ot_klein_lr_2026_11]
   lr_scheduler:
@@ -222,7 +228,7 @@ flaws:
       - "too few full-body shots"
     fixes:
       - set: {learning_rate: {op: min, value: 5.0e-5}, optimizer: {value: adamw8bit}}
-        why: "Retraining at a lower rate fixed deformed hands and bodies for several users; Prodigy and high rates were the common cause."
+        why: "Retraining at a lower rate fixed deformed hands and bodies for several users; high rates were the common cause, and Prodigy was named too (disputed: one user found it twice as fast as AdamW)."
         confidence: CONF
         sources: [atk_klein_lr_2026_07, f2_lowlr_2026_01]
       - action: "Add more full-body shots with the body in different poses."
@@ -379,3 +385,17 @@ sources:
     people: null
     url: https://github.com/AcademiaSD/AcademiaSD_LoRAlab-TrainerStudio
     note: "Klein 9B defaults: rank 16, 3e-4, 768 px, 1,000 steps on 14 images, likeness from about 500 steps; defaults tested to work, not tuned."
+  flux2_ot_2026_02:
+    kind: community
+    where: "OneTrainer Discord #training-discussion (a OneTrainer developer and users)"
+    date: "2026-02"
+    people: 3
+    url: null
+    note: "A user: Prodigy with cosine, lr 1 and shift 3 learned about twice as fast as AdamW on Klein 9B (likeness from about 50 steps per image); a developer: Prodigy overestimates on recent models; both developers train at alpha 1."
+  onetrainer_pr_1319_2026_02:
+    kind: official
+    where: "OneTrainer pull request 1319 (FLUX.2 LoRA presets)"
+    date: "2026-02"
+    people: null
+    url: https://github.com/Nerogar/OneTrainer/pull/1319
+    note: "Cut the Flux2 LoRA presets from 3e-4 to 3e-5, 'off by an order of magnitude'; the text does not say whether it means FLUX.2 dev or Klein."

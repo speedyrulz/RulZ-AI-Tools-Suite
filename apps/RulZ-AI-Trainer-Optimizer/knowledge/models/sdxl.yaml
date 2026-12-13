@@ -4,7 +4,7 @@
 id: sdxl
 name: SDXL
 kind: image
-updated: 2026-11-16
+updated: 2026-12-12
 summary: >-
   SDXL is the old bar, not a model people are still tuning: there is no October or November 2026 character recipe, and
   RulZ AI Trainer's SDXL support (3.23.0, a LoRA on the UNet only) has never run on real weights or a GPU. The starting
@@ -42,6 +42,30 @@ facts:
   - text: "Memory: the UNet is 2.6B parameters (about 5 GB in bf16) and trains on a 12 GB card; int8 or int8_convrot would cut it to about 3 GB if a card is short (NVFP4 is not available); the two CLIP encoders are about 1.6 GB together; there is no block swap for SDXL."
     confidence: DOC
     sources: [doc_trainer_3_28]
+  - text: "Text encoders: keep them frozen for a person LoRA. Training them speeds learning a little but does damage (a OneTrainer maintainer), and a multi-concept OFT test found UNet-only converged slower but ended at clearly higher quality; full fine-tuners disagree and report that text-encoder training helps them learn new concepts. RulZ AI Trainer trains the UNet only. Community reports, not measured in RulZ AI Trainer."
+    confidence: CONF
+    sources: [sdxl_community_2026_07]
+  - text: "Min-SNR gamma 5 was reported essential on one SDXL full fine-tune (constant loss weighting fried the model); it is untested for a LoRA, and one other user advises against combining it with flow-style timesteps. One report, not measured here."
+    confidence: REP
+    sources: [sdxl_community_2026_07]
+  - text: "Train at 1024 only: one emphatic user ran many multi-resolution SDXL experiments and says they never made a LoRA better, and that lower sizes cost a lot of quality. One user's report, not measured here."
+    confidence: REP
+    sources: [sdxl_community_2026_07]
+  - text: "Rank 8 works for almost all characters on SDXL, and rank 4 has worked (a OneTrainer maintainer and two other users). For a realistic person on an anime-family base (Illustrious, NoobAI) one user found rank 32 to 64 better. Community reports, not measured here."
+    confidence: CONF
+    sources: [sdxl_community_2026_07]
+  - text: "Base checkpoint for the anime family: train on the checkpoint you will generate on is the common advice, but some users train on a clean parent (NoobAI-XL or Illustrious) rather than on a merge, and say the LoRA then works on most descendants; others say training on base SDXL gives bad results on fine-tunes. Disputed; community reports, not measured here."
+    confidence: DISP
+    sources: [sdxl_community_2026_07]
+  - text: "A normal first name or word also works as the trigger (one user), not only a rare token. One user's report, not measured here."
+    confidence: REP
+    sources: [sdxl_community_2026_07]
+  - text: "Quantising the UNet costs quality (one user), so use int8 only when memory forces it. One user's report, not measured here."
+    confidence: REP
+    sources: [sdxl_community_2026_07]
+  - text: "Steps: 3,000 steps is too few for a set above about 100 images (one user training Illustrious on 350 images). Community report, not measured here."
+    confidence: REP
+    sources: [sdxl_community_2026_07]
 base:
   network_type:
     value: lora
@@ -191,7 +215,7 @@ adjust:
   - id: low_median_mp
     when: {median_mp_max: 0.4}
     set:
-      resolutions: {value: [0.5625], why: "The photos are under 0.4 MP: training above their size only upscales them; 768 px is the smallest size SDXL trains well at. Upscale the photos first if you can.", confidence: GUESS, sources: [web_sdxl_guide_2026]}
+      resolutions: {value: [0.5625], why: "The photos are under 0.4 MP: training above their size only upscales them; 768 px is a fallback for small photos, not a recommendation: one emphatic user trains SDXL at 1024 only because lower sizes cost a lot of quality and multi-resolution never helped. Upscale the photos first if you can.", confidence: GUESS, sources: [web_sdxl_guide_2026, sdxl_community_2026_07]}
   - id: no_captions
     when: {has_captions: false}
     set:
@@ -332,8 +356,8 @@ flaws:
 open_questions:
   - "Nothing here has run on real SDXL weights, a GPU or a ComfyUI/A1111 LoRA load in RulZ AI Trainer; the first run is the test."
   - "Does a DMD2 or LCM LoRA stack with a character LoRA without changing likeness? No source tested it; the file samples without it."
-  - "Alpha: dim/2 or equal to dim; and whether min-SNR loss weighting helps SDXL characters (suggested in one Illustrious guide)."
-  - "Whether the text encoders should be trained (RulZ AI Trainer refuses it) for a person; the guides use 5e-5 or freeze them for the first baseline."
+  - "Alpha: dim/2 or equal to dim."
+  - "Does min-SNR gamma 5 help SDXL character LoRAs? One SDXL full fine-tune reported it essential and one Illustrious guide suggests it; there is no LoRA test."
   - "Whether to use Prodigy instead of AdamW; no SDXL test here."
   - "How many steps a larger set needs; the 1,500-3,000 range is for 20-30 photos."
 sources:
@@ -393,3 +417,10 @@ sources:
     people: null
     url: null
     note: "DMD2 4-step LoRA at about 0.7-1.0 and a character LoRA at 0.6-0.8, one LoRA at a time with a fixed seed; no page tested DMD2 stacked with a character LoRA for likeness."
+  sdxl_community_2026_07:
+    kind: community
+    where: "Stable Diffusion Discord #sdxl and OneTrainer Discord #training-discussion (a OneTrainer maintainer and several users)"
+    date: "2026-07"
+    people: 8
+    url: null
+    note: "Text encoders frozen for a LoRA (2025-12 and 2026-07, with the dissent of full fine-tuners); rank 8 works; 1024 only; min-SNR 5 on one full fine-tune; clean-parent versus same-checkpoint training for anime bases; quantising costs quality; 3,000 steps too few above about 100 images. Reports from 2025-12 to 2026-09."
