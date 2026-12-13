@@ -10,10 +10,11 @@ from PySide6.QtWidgets import (
     QSlider, QVBoxLayout, QWidget,
 )
 
-from .. import config, imageio
+from .. import ai_jpeg, config, imageio
 from ..filters import ADJUSTMENTS, BALANCED, BEST
 from ..shadows import ShadowEdit
 from . import theme
+from .ai_setup import cpu_warning
 from .compare_view import ERASE, PAINT, SIDE, SLIDER, CompareView
 from .controls import AdjustRow, ModeSwitch
 from .workers import FullLoad, ImageItem, Process, make_emitter
@@ -318,9 +319,7 @@ class EditorPage(QWidget):
         self.message.setText("")
         self.title.setText(item.path.name)
         self.title.setToolTip(str(item.path))
-        self.counter.setText(f"{index + 1} / {total}")
-        self.prev_btn.setEnabled(index > 0)
-        self.next_btn.setEnabled(index < total - 1)
+        self.set_position(index, total)
         self._sync_controls()
         thumb = _pixmap(item.thumb) if item.thumb is not None else None
         self.view.set_shadow(None)
@@ -329,6 +328,12 @@ class EditorPage(QWidget):
         self.view.set_busy(True)
         self._loader.start(FullLoad(item, self._load_emitter, (self._gen, item)))
         self.view.setFocus()
+
+    def set_position(self, index: int, total: int):
+        """The "i / total" counter and the Previous/Next buttons; also after pictures were added while open."""
+        self.counter.setText(f"{index + 1} / {total}")
+        self.prev_btn.setEnabled(index > 0)
+        self.next_btn.setEnabled(index < total - 1)
 
     def set_globals(self, globals_: dict, mode: str):
         self.globals = dict(globals_)
@@ -417,9 +422,22 @@ class EditorPage(QWidget):
         self._running = True
         self.view.set_busy(True)
         if key[1] == BEST:
-            self.message.setText("AI is working… a few seconds")
+            self._show_ai_busy()
+            if ai_jpeg.device() is None:  # the model is still loading: look again once it knows its device
+                QTimer.singleShot(1000, self._refresh_ai_busy)
         self._pool.start(Process((self._gen, key), self._full, dict(key[0]), key[1], self._emitter, key[2],
                                  self._cache))
+
+    def _show_ai_busy(self):
+        # On the CPU (no CUDA) a picture takes minutes, not seconds: say so, or it looks stuck.
+        warning = cpu_warning()
+        self.message.setText(f"AI is working… {warning}" if warning else "AI is working… a few seconds")
+
+    def _refresh_ai_busy(self):
+        if self._running and self.mode == BEST and ai_jpeg.device() is None:
+            QTimer.singleShot(1000, self._refresh_ai_busy)  # still loading
+        if self._running and self.message.text().startswith("AI is working"):
+            self._show_ai_busy()
 
     def _on_loaded(self, key, result):
         gen, _item = key

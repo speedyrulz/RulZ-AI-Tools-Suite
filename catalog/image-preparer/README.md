@@ -27,7 +27,8 @@ JPEG artifact removal has two modes (switch next to its slider):
   Apache-2.0), a neural network made for JPEG artifact removal, run on your NVIDIA GPU. Much
   cleaner results; about 1 s per 2 MP and 6–8 s per 24 MP photo. The first time you pick it, the
   app offers a one-time setup: PyTorch with CUDA (~3 GB) and the model file (288 MB, checksum
-  verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`.
+  verified), stored in `%LOCALAPPDATA%\RulZ\Image Preparer\models`. Without a usable NVIDIA GPU it
+  still runs, on the CPU, but takes minutes per picture: the editor and Save all then say so.
 
 ## Shadow areas
 

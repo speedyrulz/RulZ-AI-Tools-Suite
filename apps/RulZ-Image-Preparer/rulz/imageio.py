@@ -1,7 +1,10 @@
 """Reading, writing and converting images (Unicode-safe paths, 8/16-bit, alpha)."""
 from __future__ import annotations
 
+import os
 import struct
+import time
+import uuid
 import zlib
 from pathlib import Path
 
@@ -377,6 +380,40 @@ def save(path: str | Path, img: np.ndarray, icc: bytes | None = None) -> None:
     if not ok:
         raise ValueError(f"Can't encode {Path(path).name}")
     if icc and ext in (".jpg", ".png", ".webp") and _icc_fits(icc, img):
-        Path(path).write_bytes(_with_icc(ext, buf.tobytes(), icc))
+        write_atomic(path, _with_icc(ext, buf.tobytes(), icc))
     else:
-        buf.tofile(str(path))
+        write_atomic(path, buf)
+
+
+REPLACE_TRIES = 5  # Windows refuses to replace a file a viewer or virus scanner has open, for a moment
+REPLACE_WAIT = 0.15  # seconds between those tries
+
+
+def write_atomic(path: str | Path, data: bytes | np.ndarray) -> None:
+    """Write `data` to `path` so that the file is either the old one or the whole new one, never half of
+    it: a crash or a full disk mid-write used to leave a cut-off picture on the final name, after the user
+    had agreed to replace the good one. Written to a side file in the same folder (a different name for every
+    call, as two pictures are saved at once, and no picture extension, so nothing else picks it up), then
+    moved over the target in one step. The side file is removed whenever anything fails."""
+    path = Path(path)
+    # the name cut short: a picture whose name is near Windows' 255-character limit must still fit
+    tmp = path.with_name(f".{path.stem[:40]}.{uuid.uuid4().hex}.part")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(memoryview(data) if isinstance(data, np.ndarray) else data)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(REPLACE_WAIT)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise

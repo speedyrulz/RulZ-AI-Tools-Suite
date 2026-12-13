@@ -281,6 +281,15 @@ def ensure_ready(parent) -> bool:
     return AISetupDialog(parent).exec() == QDialog.Accepted and ai_jpeg.status() == ai_jpeg.READY
 
 
+def cpu_warning() -> str:
+    """A sentence to add to "AI is working" texts when Best quality runs on the CPU (PyTorch has no CUDA): about
+    a minute per megapixel, so a big photo takes many minutes and looked stuck. Empty on a GPU or while the
+    model isn't loaded yet (device() is None; asking torch here would import it on the GUI thread)."""
+    if ai_jpeg.device() == "cpu":
+        return "It runs on the CPU and is very slow (minutes per picture)."
+    return ""
+
+
 def ensure_crop_ready(parent) -> bool:
     """True when Auto crop can run; otherwise offers the setup and returns its outcome."""
     if ai_mask.status() == ai_mask.READY:
