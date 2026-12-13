@@ -161,6 +161,36 @@ def test_b2_a_stream_cut_mid_member_never_truncates_a_good_local_file(tmp_path):
     assert not [p for p in dest.iterdir() if p.name.startswith(".rulz_partial-")]  # no staging left
 
 
+def _folder_link(link, target):
+    """A directory symlink, or on Windows without the symlink right a junction; None when neither can be made."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return link
+    except (OSError, NotImplementedError):
+        pass
+    if os.name == "nt":
+        try:
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+            return link
+        except OSError:
+            pass
+    return None
+
+
+def test_b2_review_a_folder_link_inside_dest_cannot_carry_a_file_outside(tmp_path):
+    dest, outside = tmp_path / "d", tmp_path / "outside"
+    dest.mkdir()
+    outside.mkdir()
+    (outside / "model.safetensors").write_bytes(b"precious")
+    if _folder_link(dest / "checkpoints", outside) is None:
+        pytest.skip("cannot make a folder link here")
+    with pytest.raises(tarfile.TarError, match="outside"):
+        remote.extract(io.BytesIO(tar_of([("checkpoints/model.safetensors", b"evil")])), dest)
+    assert (outside / "model.safetensors").read_bytes() == b"precious"
+
+
 def test_b2_a_file_that_cannot_be_replaced_stays_staged_and_the_error_says_where(tmp_path, monkeypatch):
     dest = tmp_path / "d"
     (dest / "job").mkdir(parents=True)
@@ -305,6 +335,7 @@ def _wrap_start(machine, code, out, err):
 
 
 @pytest.mark.parametrize("code,out,err", [(0, b"garbage, no json", b""), (0, b"", b""),
+                                          (0, b'{"message": "started"}', b""),  # review: an answer of unknown shape
                                           (1, b"", b"Traceback (most recent call last): boom")])
 def test_f1_a_run_that_started_is_not_sent_to_another_instance(tmp_path, code, out, err):
     world = World(tmp_path, 1, 2)

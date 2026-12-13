@@ -130,6 +130,43 @@ def test_a_damaged_settings_file_is_kept_and_warned_about_once(env):
     assert settings.take_warning() == ""  # shown once
 
 
+def test_review_two_damaged_files_in_one_second_keep_both_copies(env, tmp_path):
+    path = env["app"] / settings.SETTINGS_FILE
+    for text in ('{"output_dir": "first", ', '{"output_dir": "second", '):
+        path.write_text(text, encoding="utf-8")
+        settings.load(env["app"])  # the same second: the second copy must not replace the first
+    kept = sorted(p.read_text(encoding="utf-8") for p in env["app"].iterdir()
+                  if p.name.startswith(settings.SETTINGS_FILE + ".corrupt-"))
+    assert len(kept) == 2 and any("first" in k for k in kept) and any("second" in k for k in kept)
+    settings.take_warning()
+    for text in ("{bad", "{worse"):  # the votes file the same way
+        votes.votes_path(tmp_path).write_text(text, encoding="utf-8")
+        votes.record(tmp_path, X, Y, "p1", 1, "a", True)
+    assert sorted(p.read_text(encoding="utf-8") for p in tmp_path.iterdir()
+                  if p.name.startswith(votes.VOTES_FILE + ".corrupt-")) == ["{bad", "{worse"]
+
+
+def test_review_two_updates_at_once_keep_both_fields(env, monkeypatch):
+    import threading
+
+    real_load = settings.load
+
+    def slow_load(folder=None):  # both updates read the file before either writes, unless update holds a lock
+        got = real_load(folder)
+        time.sleep(0.3)
+        return got
+
+    monkeypatch.setattr(settings, "load", slow_load)
+    threads = [threading.Thread(target=settings.update, args=(env["app"],), kwargs=kw)
+               for kw in ({"output_dir": "D:/out"}, {"dataset_dir": "D:/ds"})]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    saved = saved_fields(env["app"])
+    assert saved["output_dir"] == "D:/out" and saved["dataset_dir"] == "D:/ds"
+
+
 def test_a_theme_toggle_does_not_overwrite_the_other_saved_fields(env):
     (env["app"] / settings.SETTINGS_FILE).write_text(json.dumps(
         {"output_dir": "D:/out", "dataset_dir": "D:/ds", "sa3_license_accepted": True,
@@ -208,29 +245,36 @@ def test_list_deltas_survives_a_run_folder_that_vanishes(tmp_path, monkeypatch):
 # ---- U15: the GPU name ------------------------------------------------------------------------------------------------
 
 def test_detect_gpu_reads_torch_not_an_nvidia_smi_row(monkeypatch):
-    class Props:
-        name = "NVIDIA GeForce RTX 4060 Ti"
-        total_memory = 16 * 1024 ** 3
-
     class Cuda:
         @staticmethod
         def is_available():
             return True
 
         @staticmethod
-        def get_device_properties(index):
-            assert index == 0  # training's GPU is the visible device 0
-            return Props
+        def get_device_properties(index):  # review: this initializes CUDA, so never in the WebUI's own process
+            pytest.fail("the WebUI process must not initialize CUDA")
 
     class FakeTorch:
         cuda = Cuda
 
+    asked = []
+
+    def run(cmd, **kw):  # the child process answers with torch's device 0
+        if cmd[0] != sys.executable:
+            pytest.fail("nvidia-smi must not be asked")
+        asked.append(cmd)
+        assert "get_device_properties(0)" in cmd[-1]  # training's GPU is the visible device 0
+
+        class Done:
+            stdout = 'some warning\n{"name": "NVIDIA GeForce RTX 4060 Ti", "gb": 16.0}\n'
+        return Done
+
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     monkeypatch.setitem(sys.modules, "torch", FakeTorch)
     monkeypatch.setattr(state.shutil, "which", lambda name: "nvidia-smi")  # would name another card first
-    monkeypatch.setattr(state.subprocess, "run", lambda *a, **k: pytest.fail("nvidia-smi must not be asked"))
+    monkeypatch.setattr(state.subprocess, "run", run)
     gpu = state.detect_gpu()
-    assert gpu == {"name": "NVIDIA GeForce RTX 4060 Ti", "gb": 16.0}
+    assert gpu == {"name": "NVIDIA GeForce RTX 4060 Ti", "gb": 16.0} and len(asked) == 1
 
 
 # ---- U20: the picker ---------------------------------------------------------------------------------------------------
@@ -365,6 +409,40 @@ async def test_unsaved_edits_survive_a_filter_and_show_more_only_adds_rows(env):
         rows_after = [e for e in user.find(kind=ui.expansion).elements]
         assert all(any(old is new for new in rows_after) for old in rows_before)  # the same elements: not rebuilt
         assert len(rows_after) == 105
+
+
+async def test_review_edits_survive_a_redraw_while_the_waveform_loads(env, monkeypatch):
+    from rulzmusic.webui import dataset_page
+
+    ds = make_dataset(env["tmp"] / "ds", names=["s000", "s001"])
+    env["state"].dataset_dir = str(ds)
+    async with simulate() as user:
+        await user.open("/dataset")
+        await user.should_see("s000.wav", retries=100)
+        row_expansion(user, "s000.wav").open()
+        await user.should_see("Save writes the caption", retries=50)
+        next(iter(user.find(kind=ui.textarea, content="Caption").elements)).set_value("typed but not saved")
+        flt = [e for e in user.find(kind=ui.input).elements if e.props.get("placeholder", "").startswith("Filter")][0]
+        flt.set_value("s001")  # s000 hidden: its edit is kept as a draft
+        await user.should_see("1 hidden song with unsaved edits", retries=50)
+        real_player = dataset_page.audio_player
+
+        async def slow_player(*a, **k):  # a long file: the waveform takes a while
+            await asyncio.sleep(1.5)
+            return await real_player(*a, **k)
+
+        monkeypatch.setattr(dataset_page, "audio_player", slow_player)
+        flt.set_value("")  # s000 shows again and reopens with its draft, its waveform loading...
+        await asyncio.sleep(0.6)
+        flt.set_value("s00")  # ...when another redraw comes
+
+        def draft_shown() -> bool:
+            try:
+                return any(e.value == "typed but not saved" for e in user.find(kind=ui.textarea).elements)
+            except AssertionError:  # no editor on the page yet
+                return False
+
+        assert await wait_until(draft_shown, seconds=15)
 
 
 async def test_a_slow_older_folder_does_not_paint_over_the_newer_one(env, monkeypatch):

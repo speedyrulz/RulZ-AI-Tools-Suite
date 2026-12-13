@@ -50,6 +50,7 @@ class Settings:
 
 
 _lock = threading.Lock()
+_update_lock = threading.Lock()  # held by update() around its read-change-write (save and _set_aside take _lock)
 _warnings: list[str] = []  # sentences for the user, shown once by the page frame (take_warning)
 
 
@@ -61,11 +62,22 @@ def take_warning() -> str:
     return text
 
 
+def unique_aside(path: Path) -> Path:
+    """`<name>.corrupt-<time>`, with `-2`, `-3`... added when a copy of that second is already there (two damaged
+    files in one second must not share a name: the second would replace the first kept copy)."""
+    base = f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
+    aside, n = path.with_name(base), 1
+    while aside.exists():
+        n += 1
+        aside = path.with_name(f"{base}-{n}")
+    return aside
+
+
 def _set_aside(path: Path) -> Path | None:
     """Move a damaged settings file to `<name>.corrupt-<time>` so the next save cannot overwrite it."""
-    aside = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    aside = unique_aside(path)
     try:
-        os.replace(path, aside)
+        os.rename(path, aside)  # never over an existing copy (rename refuses on Windows; the name is unused anyway)
     except OSError:
         return None
     with _lock:
@@ -114,21 +126,23 @@ def update(folder: Path | None = None, **fields: object) -> Settings:
     but cannot be read raises OSError and nothing is written. Returns what was saved."""
     root = folder or app_dir()
     path = root / SETTINGS_FILE
-    if path.exists():
-        try:
-            path.read_bytes()
-        except OSError as e:
-            raise OSError(f"The settings file {path} cannot be read, so nothing was saved: "
-                          f"{e.strerror or type(e).__name__}") from e
-    current = load(root)
     known = {f.name for f in dataclasses.fields(Settings)}
-    for key, value in fields.items():
-        if key not in known:
-            raise KeyError(key)
-        setattr(current, key, value)
-    if current.theme not in LOOKS:
-        current.theme = "dark"
-    save(current, folder)
+    unknown = [k for k in fields if k not in known]
+    if unknown:
+        raise KeyError(unknown[0])
+    with _update_lock:  # the whole read-change-write: two updates at once cannot drop each other's fields
+        if path.exists():
+            try:
+                path.read_bytes()
+            except OSError as e:
+                raise OSError(f"The settings file {path} cannot be read, so nothing was saved: "
+                              f"{e.strerror or type(e).__name__}") from e
+        current = load(root)
+        for key, value in fields.items():
+            setattr(current, key, value)
+        if current.theme not in LOOKS:
+            current.theme = "dark"
+        save(current, folder)
     return current
 
 

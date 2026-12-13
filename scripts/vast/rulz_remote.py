@@ -524,6 +524,11 @@ def extract(stream, dest: Path, *, progress=None, allowed=None) -> list[str]:
                     raise tarfile.TarError(f"the instance sent a link or a special file: {member.name[:120]!r}")
                 tar.extract(member, stage, filter="data")
                 name = member.name.rstrip("/")
+                # MT: the data filter checked the path against the staging folder; check the real place too, so a
+                # folder link inside dest cannot carry the file outside it (the old direct extract refused that)
+                real_dest = os.path.realpath(dest)
+                if os.path.commonpath([real_dest, os.path.realpath(dest / name)]) != real_dest:
+                    raise tarfile.TarError(f"{member.name[:120]!r} would land outside {dest} through a link")
                 if member.isdir():
                     (dest / name).mkdir(parents=True, exist_ok=True)
                     continue

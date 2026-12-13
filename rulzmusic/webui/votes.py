@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from ..prep import store
+from .settings import unique_aside
 
 log = logging.getLogger(__name__)
 
@@ -61,9 +62,9 @@ def record(output_root: str | Path, a: dict, b: dict, probe: str, seed: int, win
             raise OSError(f"The votes file {votes_path(root)} cannot be read, so this vote was not saved "
                           "(earlier votes are untouched).")
         if status == "corrupt":
-            aside = votes_path(root).with_name(f"{VOTES_FILE}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+            aside = unique_aside(votes_path(root))  # never the name of an earlier kept copy
             try:
-                os.replace(votes_path(root), aside)
+                os.rename(votes_path(root), aside)
             except OSError as e:
                 raise OSError(f"The votes file {votes_path(root)} is damaged and could not be moved aside "
                               f"({e.strerror or type(e).__name__}), so this vote was not saved.") from e

@@ -2160,9 +2160,11 @@ class Fleet:
         """MT: whether the agent's reply to start is one the run can be judged by without asking the instance: a
         parsed answer with exit 0 (running or queued), or a refusal the agent made (exit 1 with "[refused]" on stderr
         or {"error"} on stdout; a refused start spawned nothing). Anything else (exit 0 with nothing parseable, or a
-        crash) may have started the run."""
+        crash) may have started the run. An exit 0 counts only with a documented answer: a state of running or queued,
+        a race runner's {"race", ...}, or an {"error"}; any other object (an answer of an unknown shape) is asked about."""
         if done.returncode == 0:
-            return bool(parsed)
+            return bool(parsed) and (parsed.get("state") in ("running", "queued") or "race" in parsed
+                                     or bool(parsed.get("error")))
         stderr = (done.stderr or b"").decode("utf-8", "replace")
         return "[refused]" in stderr or bool(parsed and parsed.get("error"))
 
