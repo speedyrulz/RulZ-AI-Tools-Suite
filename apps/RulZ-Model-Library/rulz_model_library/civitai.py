@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import __version__
@@ -17,6 +18,9 @@ URL = 'https://civitai.com/api/v1/model-versions/by-hash/%s'
 TIMEOUT = 15
 MIN_INTERVAL = 1.0  # seconds between two requests
 CACHE_DAYS = 30
+MAX_BODY = 1024 * 1024  # an answer larger than this is refused
+MAX_REDIRECTS = 3
+_NSFW_NAMES = {'none': 1, 'soft': 2, 'mature': 4, 'x': 8}  # the older API's words for nsfwLevel
 
 _lock = threading.Lock()
 _last_request = 0.0
@@ -58,6 +62,26 @@ def fresh(entry: dict | None, now: float | None = None) -> bool:
     return isinstance(checked, (int, float)) and (now or time.time()) - checked < CACHE_DAYS * 86400
 
 
+def _civitai_host(url: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or '').lower()
+        return parts.scheme == 'https' and (host == 'civitai.com' or host.endswith('.civitai.com'))
+    except ValueError:
+        return False
+
+
+class _SameSiteRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to https on civitai.com or a subdomain (the answer is not read from anywhere else)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _civitai_host(urllib.parse.urljoin(req.full_url, newurl)):
+            raise urllib.error.URLError('Civitai redirected to another site')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    max_redirections = MAX_REDIRECTS
+
+
 def _preview(images) -> tuple[str, int | float | bool | None]:
     """(url, nsfw) of the first entry of the answer's images list that is a picture (type 'image' or no type) with a
     URL; nsfw is its nsfwLevel (else nsfw) as given, None when there is none. ('', None) when there is no picture."""
@@ -74,6 +98,8 @@ def _preview(images) -> tuple[str, int | float | bool | None]:
             value = img.get(key)
             if isinstance(value, (bool, int, float)):
                 return url, value
+            if isinstance(value, str) and value.strip().lower() in _NSFW_NAMES:
+                return url, _NSFW_NAMES[value.strip().lower()]
         return url, None
     return '', None
 
@@ -101,6 +127,28 @@ def parse(data: dict, now: float | None = None) -> dict:
     }
 
 
+def _read_capped(resp) -> bytes:
+    """The answer, at most MAX_BODY bytes: CivitaiError when there is more."""
+    try:
+        body = resp.read(MAX_BODY + 1)
+    except TypeError:  # a reader that cannot be given a size
+        body = resp.read()
+    if len(body) > MAX_BODY:
+        raise CivitaiError('Civitai sent an answer that is too large')
+    return body
+
+
+_STOCK_URLOPEN = urllib.request.urlopen
+
+
+def _open(req):
+    """Open the request; redirects are followed only within civitai.com. (When urllib's urlopen has been replaced, as
+    tests do, that replacement is used as it is.)"""
+    if urllib.request.urlopen is not _STOCK_URLOPEN:
+        return urllib.request.urlopen(req, timeout=TIMEOUT)
+    return urllib.request.build_opener(_SameSiteRedirect).open(req, timeout=TIMEOUT)
+
+
 def fetch(sha256: str) -> dict:
     """One request. Returns the parsed answer or {'not_found': True, 'checked_at': ...}; raises CivitaiError."""
     _wait_turn()
@@ -108,8 +156,8 @@ def fetch(sha256: str) -> dict:
                                  headers={'User-Agent': 'RulZ-Model-Library/%s' % __version__,
                                           'Accept': 'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-            body = resp.read()
+        with _open(req) as resp:
+            body = _read_capped(resp)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return {'not_found': True, 'checked_at': time.time()}

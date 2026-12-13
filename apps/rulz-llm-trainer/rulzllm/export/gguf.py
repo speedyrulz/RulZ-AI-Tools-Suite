@@ -93,7 +93,7 @@ def suite_engine_path(appdata: str | os.PathLike | None = None) -> Path | None:
     """`enginePath` from LLM Suite's settings file, or None when the file or key is missing or unreadable."""
     p = suite_settings_path(appdata)
     try:
-        value = json.loads(p.read_text(encoding="utf-8")).get("enginePath")
+        value = json.loads(p.read_text(encoding="utf-8-sig")).get("enginePath")
     except (OSError, ValueError, AttributeError):
         return None
     return Path(value) if isinstance(value, str) and value.strip() else None
@@ -321,11 +321,41 @@ TOKENIZER_FILE_NAMES = ("tokenizer.json", "tokenizer_config.json", "tokenizer.mo
                         "chat_template.jinja", "chat_template.json")
 
 
-def base_fingerprint(base_path: str | os.PathLike) -> str:
+FINGERPRINT_SIDECAR = "fingerprints.json"
+FINGERPRINT_SIDECAR_MAX = 200
+
+
+def _sidecar_read(path: Path) -> dict[str, str]:
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8")).get("entries")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(entries, dict):
+        return {}
+    return {k: v for k, v in entries.items() if isinstance(k, str) and isinstance(v, str)}
+
+
+def _sidecar_write(path: Path, entries: dict[str, str]) -> None:
+    """Best effort: a cache that cannot be written only costs the next call a full read."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(f"{path.name}.{os.getpid()}.part")
+        part.write_text(json.dumps({"version": 1, "entries": dict(list(entries.items())[-FINGERPRINT_SIDECAR_MAX:])}),
+                        encoding="utf-8")
+        os.replace(part, path)
+    except OSError:
+        pass
+
+
+def base_fingerprint(base_path: str | os.PathLike, cache_dir: str | os.PathLike | None = None) -> str:
     """sha256 over config.json, every tokenizer / metadata file the converter reads (name and content) and every
     safetensors file (name and full content), 16 hex chars: the cache key. The conversion embeds the vocab and
     metadata, so a changed tokenizer or chat template must not reuse a cached GGUF. Reads the weights once (about
-    a minute for 16 GB)."""
+    a minute for 16 GB).
+
+    With `cache_dir`, the result is remembered in `<cache_dir>/fingerprints.json` under the hash of everything read
+    before the weights plus each weight file's name, size and modification time (ns); the same files then give the
+    same string without reading the weights again. Never stored in the model folder (it may be read-only)."""
     base_path = Path(base_path)
     h = hashlib.sha256()
     cfg = base_path / "config.json"
@@ -335,12 +365,36 @@ def base_fingerprint(base_path: str | os.PathLike) -> str:
         if f.is_file():
             h.update(b"|" + name.encode("utf-8") + b"|")
             h.update(f.read_bytes())
-    for p in weight_files(base_path):
+    weights = weight_files(base_path)
+    key = None
+    sidecar = Path(cache_dir) / FINGERPRINT_SIDECAR if cache_dir else None
+    if sidecar is not None:
+        try:
+            stats = [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in weights]
+        except OSError:
+            stats = None
+        if stats is not None:
+            key = hashlib.sha256(json.dumps([h.hexdigest(), stats]).encode("utf-8")).hexdigest()
+            known = _sidecar_read(sidecar).get(key)
+            if known:
+                return known
+    for p in weights:
         h.update(p.name.encode("utf-8"))
         with open(p, "rb") as f:
             while chunk := f.read(16 * 1024 * 1024):
                 h.update(chunk)
-    return h.hexdigest()[:16]
+    fingerprint = h.hexdigest()[:16]
+    if sidecar is not None and key is not None:
+        try:  # remember it only when the files did not change while they were read
+            unchanged = stats == [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in weights]
+        except OSError:
+            unchanged = False
+        if unchanged:
+            entries = _sidecar_read(sidecar)
+            entries.pop(key, None)
+            entries[key] = fingerprint
+            _sidecar_write(sidecar, entries)
+    return fingerprint
 
 
 def base_gguf(base_path, *, llama_cpp_dir=None, cache_dir=None, appdata=None, outtype: str | None = None,
@@ -353,7 +407,7 @@ def base_gguf(base_path, *, llama_cpp_dir=None, cache_dir=None, appdata=None, ou
                           f"unquantized base folder")
     outtype = outtype or ("f32" if base_weights_bytes(base_path) < F32_BASE_LIMIT_BYTES else "f16")
     cache = Path(cache_dir) if cache_dir else default_cache_dir()
-    final = cache / f"{base_path.name}-{base_fingerprint(base_path)}-{outtype}.gguf"
+    final = cache / f"{base_path.name}-{base_fingerprint(base_path, cache)}-{outtype}.gguf"
     if final.is_file():
         return final
     lc = find_llama_cpp(llama_cpp_dir, appdata=appdata)

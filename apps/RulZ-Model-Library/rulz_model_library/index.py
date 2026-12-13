@@ -647,10 +647,17 @@ class Index:
         return int(conn.execute('SELECT COUNT(*) AS n FROM files WHERE side=? AND real_path=?',
                                 (side, real_path)).fetchone()['n'])
 
-    def set_hash_error(self, side: str, real_path: str, message: str) -> None:
+    def set_hash_error(self, side: str, real_path: str, message: str, size=None, mtime=None) -> None:
+        """Mark the rows of this real file as failed. With size and mtime (the ones the failed attempt started from)
+        only the rows that still have them are marked: a row a rescan has since changed keeps its newer state."""
         conn = self._conn()
-        conn.execute("UPDATE files SET hash_state='error', hash_error=? WHERE side=? AND real_path=?",
-                     (message[:300], side, real_path))
+        if size is not None and mtime is not None:
+            conn.execute("UPDATE files SET hash_state='error', hash_error=? WHERE side=? AND real_path=? "
+                         "AND size=? AND ABS(mtime-?) < ?",
+                         (message[:300], side, real_path, int(size), float(mtime), HASH_MTIME_TOLERANCE))
+        else:
+            conn.execute("UPDATE files SET hash_state='error', hash_error=? WHERE side=? AND real_path=?",
+                         (message[:300], side, real_path))
         conn.commit()
         self._bump()
 
@@ -686,12 +693,17 @@ class Index:
 
     # ---- pickle check cache (0.3.0): one row per file key, valid while the file keeps its size and mtime
 
-    def put_pickle(self, key: str, size: int, mtime: float, verdict: str, result: dict) -> None:
+    def put_pickle(self, key: str, size: int, mtime: float, verdict: str, result: dict, rules=None) -> None:
+        """rules: the version of the scanner rules that made the verdict; it is kept in the json column under
+        '_rules' (no schema change: an old row simply has none, and pickle_map reports rules None for it)."""
         if not self._repair:
             return  # the settings-problem state: the index is not changed
         conn = self._conn()
+        stored = dict(result)
+        if rules is not None:
+            stored['_rules'] = rules
         conn.execute('INSERT OR REPLACE INTO pickle_scans(key, size, mtime, verdict, json, checked_at) '
-                     'VALUES (?, ?, ?, ?, ?, ?)', (key, int(size), float(mtime), verdict, json.dumps(result), time.time()))
+                     'VALUES (?, ?, ?, ?, ?, ?)', (key, int(size), float(mtime), verdict, json.dumps(stored), time.time()))
         conn.commit()
         self._bump()
 
@@ -709,8 +721,9 @@ class Index:
             except (ValueError, TypeError):
                 continue
             if isinstance(result, dict):
+                rules = result.pop('_rules', None)  # None: a row made before the rules were versioned
                 out[row['key']] = {'size': row['size'], 'mtime': row['mtime'], 'verdict': row['verdict'],
-                                   'result': result}
+                                   'result': result, 'rules': rules}
         return out
 
     def clear_unchecked_pickle(self) -> int:

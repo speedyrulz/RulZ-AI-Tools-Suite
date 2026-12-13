@@ -210,3 +210,71 @@ def test_dataset_list_does_not_keep_a_report_read_that_failed(tmp_path, monkeypa
     assert len(calls) == 2
     third = webui.dataset_list(root=root)  # (read well now: kept, the report not read again)
     assert third == second and len(calls) == 2
+
+
+def _ltx_cfg(ds, **kw):
+    return TrainConfig(model_arch="ltx2", model_path="Lightricks/LTX-2.3", dataset_dir=str(ds), **kw)
+
+
+def test_ltx_silent_warning(tmp_path, monkeypatch):
+    """AI Toolkit's author (2026-06-03): LTX trained on stills or silent clips still changes the audio side. A clip
+    counts as sound only by the scan's rule: readable header and clip_audio_window not None."""
+    from rulztrainer import clips
+    from rulztrainer import dataset as D
+
+    ds = tmp_path / "ltx"
+    _img(ds / "a.png", "a photo")
+    (ds / "clip.mp4").write_bytes(b"x")
+    window = {"value": None}
+    info = {"ok": True}
+
+    def video_info(p):
+        if not info["ok"]:
+            raise OSError("unreadable")
+        return 64, 64, 100, 24.0
+
+    monkeypatch.setattr(clips, "video_info", video_info)
+    monkeypatch.setattr(D, "clip_audio_window", lambda *a, **k: window["value"])
+    # stills only (train_frames 1): never any sound
+    assert D.ltx_silent_warning(_ltx_cfg(ds)) == D.LTX_SILENT_WARNING
+    assert "garble" in D.LTX_SILENT_WARNING and "not built yet" in D.LTX_SILENT_WARNING
+    # clips on, the clip has no usable sound window (no stream, too short, or spread): still warns
+    assert D.ltx_silent_warning(_ltx_cfg(ds, train_frames=25)) == D.LTX_SILENT_WARNING
+    # clips on, an eligible clip with sound: no warning
+    window["value"] = (0.0, 1.0)
+    assert D.ltx_silent_warning(_ltx_cfg(ds, train_frames=25)) is None
+    # a clip whose header cannot be read is skipped by the scan, so it does not suppress the warning
+    info["ok"] = False
+    assert D.ltx_silent_warning(_ltx_cfg(ds, train_frames=25)) == D.LTX_SILENT_WARNING
+    # LTX-2.5 too; other families never
+    cfg25 = TrainConfig(model_arch="ltx25", model_path="x/ltx25", dataset_dir=str(ds))
+    assert D.ltx_silent_warning(cfg25) == D.LTX_SILENT_WARNING
+    assert D.ltx_silent_warning(TrainConfig(model_arch="zimage", model_path="x/y", dataset_dir=str(ds))) is None
+
+
+def test_ltx_silent_warning_empty_missing_and_bounded(tmp_path, monkeypatch):
+    from rulztrainer import dataset as D
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert D.ltx_silent_warning(_ltx_cfg(empty)) is None  # no usable item: dataset validation explains it
+    assert D.ltx_silent_warning(_ltx_cfg(tmp_path / "missing")) is None
+    only_video = tmp_path / "vid"
+    only_video.mkdir()
+    (only_video / "c.mp4").write_bytes(b"x")
+    assert D.ltx_silent_warning(_ltx_cfg(only_video)) is None  # stills mode: videos are left out, nothing usable
+    ds = tmp_path / "many"
+    _img(ds / "a.png", "x")
+    _img(ds / "b.png", "x")
+    _img(ds / "c.png", "x")
+    monkeypatch.setattr(D, "LTX_SILENT_MAX_FILES", 2)  # the walk gives up: unknown, not a definite warning
+    assert D.ltx_silent_warning(_ltx_cfg(ds, train_frames=25)) is None
+
+
+def test_ltx_silent_warning_in_start_warnings(tmp_path):
+    from rulztrainer import dataset as D
+
+    ds = tmp_path / "ltx"
+    _img(ds / "a.png", "a photo")
+    assert D.LTX_SILENT_WARNING in webui.start_warnings(_ltx_cfg(ds))
+    assert D.LTX_SILENT_WARNING not in webui.start_warnings(TrainConfig(dataset_dir=str(ds)))

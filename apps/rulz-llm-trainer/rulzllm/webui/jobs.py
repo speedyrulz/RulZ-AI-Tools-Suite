@@ -79,6 +79,9 @@ def job_name_error(name: str) -> str | None:
     if not JOB_NAME_RE.match(name or ""):
         return ("A run name uses letters, digits, dot, dash and underscore only (up to 64), and starts with a "
                 "letter or digit.")
+    if not windows_safe_part(name):
+        return ("Windows cannot use that run name (a device name such as CON, NUL, AUX, PRN, COM1 or LPT1, with or "
+                "without an extension, or a name that ends in a dot). Use another name.")
     return None
 
 
@@ -630,8 +633,13 @@ class JobManager:
             if check_taken and job_taken(job_dir.parent, job_dir.name):
                 raise JobError(f"The run folder {job_dir} already holds a run (it is not empty). "
                                "Use another run name.")
-            job_dir.mkdir(parents=True, exist_ok=True)
+            made_dir = not job_dir.exists()
             config = job_dir / CONFIG_FILE
+            made_config = config_text is not None and not config.exists()
+            log_path = job_dir / self.log_name
+            made_log = not log_path.exists()
+            earlier = read_json(self.record_path)  # what a failed start puts back
+            job_dir.mkdir(parents=True, exist_ok=True)
             if config_text is not None:
                 config.write_bytes(config_text.replace("\r\n", "\n").encode("utf-8"))
             if clear_stop:
@@ -646,11 +654,16 @@ class JobManager:
                                                  "create_time": None, "mode": mode or "start", "starting": True})
             except OSError as e:
                 raise JobError(f"The {self.kind} job could not be recorded ({e}); nothing was started.") from e
-            with open(job_dir / self.log_name, "ab" if append_log else "wb") as log:
-                if append_log:
-                    log.write(f"\n--- {mode or 'start'} {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode("utf-8"))
-                    log.flush()
-                proc = _popen(self.command(config, job_dir, **(kwargs or {})), self.cwd, log, self.env)
+            try:
+                with open(log_path, "ab" if append_log else "wb") as log:
+                    if append_log:
+                        log.write(f"\n--- {mode or 'start'} {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n".encode("utf-8"))
+                        log.flush()
+                    proc = _popen(self.command(config, job_dir, **(kwargs or {})), self.cwd, log, self.env)
+            except OSError as e:  # the process could not be created: undo this start, say why
+                self._undo_start(job_dir, earlier, made_dir, config if made_config else None,
+                                 log_path if made_log else None)
+                raise JobError(f"The {self.kind} job could not be started: {e}") from e
             create_time = _create_time(proc.pid)
             rec = {"pid": proc.pid, "job_dir": str(job_dir), "started": started, "create_time": create_time,
                    "mode": mode or "start"}
@@ -665,6 +678,35 @@ class JobManager:
                 self._proc = proc
             threading.Thread(target=self._watch, args=(proc, rec), daemon=True).start()
             return rec
+
+    def _undo_start(self, job_dir: Path, earlier: dict | None, made_dir: bool, config: Path | None,
+                    log_path: Path | None) -> None:
+        """Take back a start whose process was never created: the "starting" record gives way to the one before it (or
+        goes), and only what this start wrote is removed: its config.yaml and still-empty log, and the folder when this
+        start made it and it is empty again. A folder that already held a run is never touched."""
+        try:
+            if earlier is not None:
+                _write_record(self.record_path, earlier)
+            else:
+                self.record_path.unlink()
+        except OSError:
+            pass
+        if log_path is not None:
+            try:
+                if log_path.stat().st_size == 0:
+                    log_path.unlink()
+            except OSError:
+                pass
+        if config is not None:
+            try:
+                config.unlink()
+            except OSError:
+                pass
+        if made_dir:
+            try:
+                job_dir.rmdir()
+            except OSError:
+                pass
 
     def _watch(self, proc: subprocess.Popen, rec: dict) -> None:
         """Note the exit code in the record when the process ends (the Monitor shows why a start or resume ended at

@@ -3,7 +3,7 @@
 id: qwen_image21
 name: Qwen-Image 2.1
 kind: image
-updated: 2026-11-16
+updated: 2026-12-12
 summary: >-
   Qwen-Image 2.1 is heavily RL-distilled and breaks without a training adapter (garbage from the first step on the
   turbo weights), so the adapter stays on and is removed at inference. For a person, sigmoid timesteps (RulZ AI Trainer's
@@ -53,6 +53,9 @@ facts:
   - text: "Memory: the trainer picks bf16 (14.2 GB) from 24 GB, int8 (7.3 GB) from 11 GB, else NVFP4; the Qwen3-VL-8B text encoder is 17 GB in bf16. A 0.25 MP rank-32 step peaked at 14.1 GB and a trigger-attention capture cost about 9% of step time. Sage-attention builds that drop attn_mask ignore the causal mask on the text prefix and change composition and faces (measured on a 5090): keep the mask in any attention swap."
     confidence: MEAS
     sources: [meas_region_2026_11, qa_sage_2026_10, doc_trainer_3_28]
+  - text: "A OneTrainer developer's warning that Qwen has large outliers and is hard to int8-quantize (tilewise int8 suits training better; plain int8 only with SVD) is about Qwen-Image 2512 and the original model, not 2.1. The recipe's int8 at 16 GB is therefore unverified either way for 2.1. One developer's statement, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [qwen_ot_int8_2026_08]
 base:
   network_type:
     value: lora
@@ -493,3 +496,10 @@ sources:
     people: null
     url: https://www.orcarouter.ai/blog/qwen-image-2-1-lora
     note: "Reference recipe rank 32, 1e-4; an edit-adapter run at 3e-4 degraded all validation prompts by update 500; quality was non-monotonic across thousands of updates."
+  qwen_ot_int8_2026_08:
+    kind: community
+    where: "OneTrainer Discord #training-discussion (a OneTrainer developer)"
+    date: "2026-08"
+    people: 1
+    url: null
+    note: "Qwen-Image 2512 / original: large outliers, hard to int8-quantize, tilewise int8 more suitable for training; earlier (2025-12 to 2026-01) major issues with int8 unless SVD is used. Not about 2.1."

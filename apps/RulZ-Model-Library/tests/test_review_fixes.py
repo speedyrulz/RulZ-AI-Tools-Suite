@@ -218,10 +218,10 @@ def test_codex5_empty_with_a_cutoff_rechecks_state_age_and_files(tree):
     edit_journal(tree, eid, lambda j: j.update(held_at=now - 3600, state='held'))  # too young now
     assert empty_old()['ok'] is False
     edit_journal(tree, eid, lambda j: j.update(held_at=now - 40 * 86400))
-    os.unlink(tree['holding'] / eid / 'face.json')  # a file went missing
+    os.rename(tree['holding'] / eid / 'face.json', tree['tmp'] / 'face.json.aside')  # a file went missing
     assert empty_old()['ok'] is False
     assert (tree['holding'] / eid / 'face.safetensors').exists()
-    (tree['holding'] / eid / 'face.json').write_bytes(b'{}')
+    os.rename(tree['tmp'] / 'face.json.aside', tree['holding'] / eid / 'face.json')  # the held file is back
     assert empty_old()['ok'] is True
 
 

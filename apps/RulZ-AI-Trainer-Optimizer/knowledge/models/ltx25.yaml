@@ -2,7 +2,7 @@
 id: ltx25
 name: LTX-2.5
 kind: video
-updated: 2026-12-01
+updated: 2026-12-12
 summary: >-
   LTX-2.5 is Lightricks' 22B audio-video model supported for text-to-video LoRAs with sound on stills and clips
   from its gated Hugging Face diffusers repo (Lightricks/LTX-2.5-Diffusers, model_source: hf only). It has never
@@ -39,6 +39,12 @@ facts:
   - text: "Memory estimates (unmeasured): transformer_full bf16 ~38 GB, int8 ~19 GB, nvfp4 ~11 GB (auto: bf16 from 64 GB, int8 from 32 GB, else nvfp4). Character likeness, step counts and resolution are untested guesses; RulZ AI Trainer has never run this on the real model and real 2.5 tensor names have not been seen."
     confidence: GUESS
     sources: [trainer_ltx25]
+  - text: "LTX-2.3 LoRAs keep the identity on LTX-2.5 but break the motion (two users; a third was pleased with the result): retrain per version rather than reuse them. Community reports, not measured in RulZ AI Trainer."
+    confidence: REP
+    sources: [ltx25_community_2026_08]
+  - text: "AI Toolkit defaults LTX-2.5 to int8 with convrot for both the transformer and the text encoder (its author says to set convrot8 for both). Community statement, not measured here."
+    confidence: REP
+    sources: [ltx25_community_2026_08]
 base:
   model_source: {value: hf, why: "LTX-2.5 reads Lightricks/LTX-2.5-Diffusers only; single files and split ComfyUI files are refused.", confidence: DOC, sources: [trainer_ltx25]}
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ltx_trainer]}
@@ -95,3 +101,10 @@ sources:
     where: "RulZ AI Trainer LTX-2.5 documentation and configuration"
     date: "2026-12"
     url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite
+  ltx25_community_2026_08:
+    kind: community
+    where: "AI Toolkit Discord #ltx2 and banodoco Discord #ltx_training (the AI Toolkit author among them)"
+    date: "2026-08"
+    people: 4
+    url: null
+    note: "The author on 2026-08-12: the default download is convrot8, best set for both text encoder and transformer; users 2026-08-11 to 2026-08-14 on reusing 2.3 LoRAs (identity kept, motion broken for two, one pleased)."

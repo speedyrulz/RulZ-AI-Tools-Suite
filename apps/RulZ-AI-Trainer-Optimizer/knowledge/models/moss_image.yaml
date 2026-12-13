@@ -3,7 +3,7 @@
 id: moss_image
 name: MOSS-Image
 kind: image
-updated: 2026-11-19
+updated: 2026-12-12
 summary: >-
   Train on the Base transformer, not SFT (SFT gives a smooth, bright, artificial look), judge on Base without the 8-step
   DMD2 turbo LoRA at about 25 steps and CFG 3.5-4, and train on mixed 512/768/1024 buckets (512-only is terrible for skin
@@ -56,6 +56,12 @@ facts:
   - text: "Memory: the 5B DiT's bf16 file is about 10 GB, the Qwen3.5-9B text encoder about 19 GB; the trainer uses int8 for the transformer on 11-22 GB cards and for the text encoder under about 23 GB. AdamW 8-bit with a copied 'fused' keyword in another trainer raised a TypeError."
     confidence: DOC
     sources: [doc_trainer_3_28]
+  - text: "SimpleTuner's author says MOSS SFT converges faster than Base and that 512 px works better, which disputes this recipe's 'train on Base' (a OneTrainer-side report and the recipe's own sources favour Base and mixed 512/768/1024 buckets). Community reports, not measured in RulZ AI Trainer."
+    confidence: DISP
+    sources: [moss_community_2026_10]
+  - text: "JSON captions converge slowly or blow up on MOSS: SimpleTuner's author says JSON structured captions take forever to converge and trigger tokens worked better, and a OneTrainer maintainer relayed a MOSS fine-tune that blew up on long JSON captions; plain natural-language captions worked fine for another user. This is against the one user whose likeness hole JSON captions fixed (above). Community reports, not measured here."
+    confidence: CONF
+    sources: [moss_community_2026_10]
 base:
   network_type:
     value: lora
@@ -464,3 +470,10 @@ sources:
     people: null
     url: https://github.com/bghira/SimpleTuner/blob/main/documentation/quickstart/MOSS_IMAGE.md
     note: "Rank 32, alpha 32, 1e-4; 4,000 steps at 512-px area; validation shift 5, 50 steps, CFG 3; an aggregator entry (min LR 2e-5 to 3e-5, wd 1e-5, 3,000 steps, 40-100+ images, EMA 0.99); one tool's defaults say train on SFT (disputed)."
+  moss_community_2026_10:
+    kind: community
+    where: "Discord training channels of the AI Toolkit, OneTrainer and banodoco servers (SimpleTuner's author and a OneTrainer maintainer among them)"
+    date: "2026-10"
+    people: 3
+    url: null
+    note: "SFT converges faster than Base and 512 px works better (2026-10); JSON captions converge slowly or blow up (2026-10 and 2026-11); natural-language captions fine for another user."

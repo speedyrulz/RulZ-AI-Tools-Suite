@@ -2,7 +2,7 @@
 id: ltx2
 name: LTX-2.3
 kind: video
-updated: 2026-12-01
+updated: 2026-12-12
 summary: >-
   LTX-2.3 is Lightricks' 22B audio-video model supported for text-to-video LoRAs with sound on stills and clips.
   It has never been run on the real model in RulZ AI Trainer. Character likeness, step counts and resolution
@@ -31,6 +31,33 @@ facts:
   - text: "Character likeness, step counts and resolution are untested guesses; RulZ AI Trainer has never run this on the real model."
     confidence: GUESS
     sources: [trainer_ltx2]
+  - text: "Stills-only or silent runs can garble the audio: AI Toolkit's author says disabling audio skips its loss but the model still cross-attends to audio, so training without it breaks things in unexpected ways. Several users reported garbled audio from image-only or silent runs. Community report, not measured in RulZ AI Trainer."
+    confidence: CONF
+    sources: [ltx_ait_2026_06]
+  - text: "A workaround that worked for one AI Toolkit user: skip the audio layers in silent runs (audio attention, audio feed-forward and the audio-to-video and video-to-audio attention). One user's report; RulZ AI Trainer does not offer this switch yet."
+    confidence: REP
+    sources: [ltx_ait_2026_06]
+  - text: "Audio tends to overtrain before video. Musubi users keep the audio learning rate at about 0.2 to 0.5 times the video rate, while one AI Toolkit user found an audio loss multiplier of 2 fixed corrupted audio. Community reports, not measured here."
+    confidence: DISP
+    sources: [ltx_musubi_2026_07, ltx_ait_2026_06]
+  - text: "Steps: characters lock at about 1,250 to 1,500 steps; motion and style runs go to 10k steps and beyond. Community reports (several users), not measured here; the recipe's 2,000 maximum is a guess."
+    confidence: CONF
+    sources: [ltx_ait_2026_06, ltx_musubi_2026_07]
+  - text: "Low memory: int8 with convrot beat fp8 in quality and speed for two Musubi users; nvfp4 gave static in one report and NF4 on 16 GB gave a poor result in another. Community reports, not measured here."
+    confidence: CONF
+    sources: [ltx_musubi_2026_07, ltx_ait_2026_06]
+  - text: "LoKr files broke in ComfyUI for several users on LTX-2.3 (black output or load errors, and some found LoKr slower); a plain LoRA is the safe choice. Community reports, not measured here."
+    confidence: CONF
+    sources: [ltx_ait_2026_06]
+  - text: "Sigmoid timesteps gave bad results on LTX-2.3 for one user; the shifted logit-normal default matches Lightricks' trainer. One report plus the trainer's docs, not measured here."
+    confidence: REP
+    sources: [ltx_musubi_2026_07, ltx_trainer]
+  - text: "Captions: short, visible-only captions worked best for users, with the trigger once and no man or woman class word. Community reports (one or two users), not measured here."
+    confidence: REP
+    sources: [ltx_ait_2026_06]
+  - text: "Train the bf16 dev checkpoint, never the distilled one: the LTX repo note recommends training the bf16 model, and users found fp8 checkpoints fell apart with a LoRA."
+    confidence: DOC
+    sources: [ltx_trainer, ltx_musubi_2026_07]
 base:
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ltx_trainer]}
   lora_rank: {value: 32, why: "Lightricks' ltx-trainer t2v LoRA example default; untested for character likeness here.", confidence: DOC, sources: [ltx_trainer]}
@@ -84,3 +111,17 @@ sources:
     where: "RulZ AI Trainer LTX-2.3 documentation and configuration"
     date: "2026-12"
     url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite
+  ltx_ait_2026_06:
+    kind: community
+    where: "AI Toolkit Discord #ltx2 and banodoco Discord #ltx_training (the AI Toolkit author among them)"
+    date: "2026-06"
+    people: 8
+    url: null
+    note: "The author on audio cross-attention in silent runs (2026-06); a user's skip-audio-layers workaround (2026-07); characters lock at 1,250 to 1,500 steps; LoKr broke in ComfyUI for several users; short visible-only captions; audio loss multiplier 2 for one user (2026-08)."
+  ltx_musubi_2026_07:
+    kind: community
+    where: "banodoco Discord #ltx_training (Musubi users)"
+    date: "2026-07"
+    people: 6
+    url: null
+    note: "Audio learning rate at 0.2 to 0.5 times the video rate; int8 convrot better than fp8 (2 users); bf16 dev checkpoint, not fp8 files; sigmoid timesteps bad on 2.3 (one user, 2026-03); motion runs of 10k steps and beyond."

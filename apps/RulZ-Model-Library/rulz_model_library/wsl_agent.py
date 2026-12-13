@@ -26,6 +26,7 @@ import glob
 import hashlib
 import json
 import os
+import stat
 import sys
 import threading
 
@@ -126,11 +127,11 @@ def cmd_scan_list(args) -> int:
     return _walk(args, False)
 
 
-def _fresh_item(path: str, on_error):
+def _fresh_item(path: str, on_error, real_dir=None):
     """What iter_model_files would have yielded for this path right now, or None when it would not list it (gone, not
     a model format, a small .bin/.pt): the walker's own per-file rules (headers.model_file_item); a file that is gone
     is silent, as a scan now would not list it."""
-    return headers.model_file_item(path, on_error, missing_ok=True)
+    return headers.model_file_item(path, on_error, missing_ok=True, real_dir=real_dir)
 
 
 def _through_folder_link(root: str, path: str) -> bool:
@@ -174,10 +175,14 @@ def cmd_scan_headers(args) -> int:
                 continue
             wanted.append((str(obj.get('root') or ''), obj['path']))
         on_error = lambda p, m: emit({'type': 'error', 'path': p, 'message': m})  # noqa: E731
+        real_dirs = {}  # folder -> its realpath, resolved once per folder
         for root, path in wanted:
             if _through_folder_link(root, path):
                 continue
-            item = _fresh_item(path, on_error)
+            folder = os.path.dirname(path)
+            if folder not in real_dirs:
+                real_dirs[folder] = headers._real_dir(folder or '.')
+            item = _fresh_item(path, on_error, real_dirs[folder])
             if item is None:
                 continue
             emit(_file_line(root, item, True))
@@ -197,13 +202,20 @@ def cmd_hash(args) -> int:
         state = {'done': 0}
         # The checks use the OPENED file (fstat of the handle) and then confirm that the path still names that very
         # file (same device and inode): a rename over the path during the read leaves the old bytes under a new name.
-        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0))
+        # O_NONBLOCK: opening a FIFO named like a model file must not wait for a writer (no effect on a regular file).
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
         try:
             st = os.fstat(fd)
-            f = open(fd, 'rb')  # takes over the descriptor: it is closed with the file
+            regular = stat.S_ISREG(st.st_mode)
+            if regular:
+                f = open(fd, 'rb')  # takes over the descriptor: it is closed with the file
         except BaseException:
             os.close(fd)
             raise
+        if not regular:
+            os.close(fd)  # closed once, before the emit (a broken pipe there must not close it again)
+            emit({'type': 'error', 'path': path, 'message': 'not a regular file'})
+            return 0
         with f:
             if not os.path.samestat(st, os.stat(path)):  # replaced between the open and now
                 emit(changed)
@@ -305,14 +317,6 @@ def cmd_fileop(args) -> int:
         threading.Thread(target=watch_stdin, name='stdin-cancel', daemon=True).start()
 
     state = {'done': 0, 'total': 0, 'phase': str(req.get('op') or '')}
-    if req.get('op') == 'copy' and not req.get('dry_run'):
-        try:
-            plan = fsops.run_op(dict(req, dry_run=True))
-            sizes = sum(int(f.get('size') or 0) for f in plan['files'])
-            side_sizes = sum(int(f.get('size') or 0) for f in plan['files'] if not f.get('model'))
-            state['total'] = 2 * sizes + side_sizes
-        except Exception:  # only for the progress total: the real run reports any problem properly
-            pass
 
     def progress(n, phase) -> None:
         state['done'] += n
@@ -336,8 +340,16 @@ def cmd_fileop(args) -> int:
             safe_emit({'type': 'progress', 'done': state['done'], 'total': state['total'], 'phase': state['phase']})
 
     beater = threading.Thread(target=beat, name='heartbeat', daemon=True)
-    beater.start()
+    beater.start()  # before the dry-run below: a plan over a big tree can take a while
     try:
+        if req.get('op') == 'copy' and not req.get('dry_run'):
+            try:
+                plan = fsops.run_op(dict(req, dry_run=True))
+                sizes = sum(int(f.get('size') or 0) for f in plan['files'])
+                side_sizes = sum(int(f.get('size') or 0) for f in plan['files'] if not f.get('model'))
+                state['total'] = 2 * sizes + side_sizes
+            except Exception:  # only for the progress total: the real run reports any problem properly
+                pass
         result = fsops.run_op(req, progress=progress, cancel=cancel, notify=notify)
         out = dict(result, type='result')
     except fsops.OpError as e:

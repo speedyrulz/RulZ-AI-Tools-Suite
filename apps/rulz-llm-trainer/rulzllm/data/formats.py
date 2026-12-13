@@ -26,9 +26,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+
+log = logging.getLogger("rulzllm")
 
 KINDS = ("re", "chat", "sharegpt", "alpaca", "writing", "text")
 TEXT_SUFFIXES = (".txt", ".md")
@@ -128,17 +131,19 @@ def resolve(path: str | Path, kind: str = "auto") -> tuple[str, Path]:
 
 def detect_rows(file: Path) -> str:
     """The format of a JSONL / JSON file from its first rows (see the module docstring for the rules)."""
-    rows = []
-    for _, obj, _ in iter_json_rows(file):
-        if isinstance(obj, dict):
-            rows.append(obj)
-            if len(rows) >= DETECT_ROWS:
-                break
+    rows = _head_rows(file)
+    if rows is None:  # one JSON array (or a JSONL file that begins with "["): the whole file decides
+        rows = []
+        for _, obj, _ in iter_json_rows(file):
+            if isinstance(obj, dict):
+                rows.append(obj)
+                if len(rows) >= DETECT_ROWS:
+                    break
     if not rows:
         raise DataError(f"{file}: no JSON object rows to detect the format from")
     if any(isinstance(r.get("conversations"), list) for r in rows):
         return "sharegpt"
-    if any("instruction" in r and "output" in r for r in rows):
+    if any(isinstance(r.get("instruction"), str) and isinstance(r.get("output"), str) for r in rows):
         return "alpaca"
     if any(isinstance(r.get("messages"), list) for r in rows):
         metas = [r.get("meta") for r in rows if isinstance(r.get("meta"), dict)]
@@ -150,6 +155,37 @@ def detect_rows(file: Path) -> str:
     keys = sorted({k for r in rows[:5] for k in r})[:12]
     raise DataError(f"{file}: unknown row format (keys {', '.join(keys)}); expected messages, conversations or "
                     f"instruction/output rows, or set the source's kind")
+
+
+def _head_rows(file: Path) -> list[dict] | None:
+    """The first DETECT_ROWS object rows of a JSONL file, reading only as much of it as that takes (the same rows
+    iter_json_rows gives: lines split on "\\n" only, a BOM dropped, lines that are not JSON skipped). None when the
+    first character is "[": that file may be one JSON array, which only the whole text can tell."""
+    rows: list[dict] = []
+    first = True
+    try:
+        # newline=None: the same newline translation as Path.read_text in iter_json_rows (a bare "\r" ends a line
+        # there too); U+2028 / U+2029 / U+0085 never split a line in either
+        with open(file, encoding="utf-8-sig", newline=None) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                if first:
+                    if line.startswith("["):
+                        return None
+                    first = False
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    rows.append(obj)
+                    if len(rows) >= DETECT_ROWS:
+                        break
+    except UnicodeDecodeError:
+        raise DataError(f"{file}: {REFUSE_NOT_UTF8}") from None
+    return rows
 
 
 def is_writing_folder(folder: Path) -> bool:
@@ -192,12 +228,21 @@ def iter_json_rows(file: Path):
     array (index = element number); anything else is JSONL (index = line number, blank lines skipped). Lines are
     split on "\\n" only: JSON strings may hold U+2028, U+2029 or U+0085 raw (JSON.stringify and json.dumps write
     them so), and str.splitlines() would cut such a row in two."""
-    text = file.read_text(encoding="utf-8-sig")
+    try:
+        text = file.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise DataError(f"{file}: {REFUSE_NOT_UTF8}") from None
     if text.lstrip().startswith("["):
         try:
             items = json.loads(text)
         except ValueError:
-            yield 1, None, REFUSE_JSON
+            # not one array: a JSONL file whose first row is itself an array (or a broken array). By lines when any
+            # line parses; else the one refusal of the whole file, as before
+            rows = list(_json_lines(text))
+            if any(err is None for _, _, err in rows):
+                yield from rows
+            else:
+                yield 1, None, REFUSE_JSON
             return
         if not isinstance(items, list):
             yield 1, None, REFUSE_NOT_OBJECT
@@ -205,6 +250,10 @@ def iter_json_rows(file: Path):
         for i, obj in enumerate(items, 1):
             yield i, obj, None
         return
+    yield from _json_lines(text)
+
+
+def _json_lines(text: str):
     for i, line in enumerate(text.split("\n"), 1):
         line = line.strip()
         if not line:
@@ -395,13 +444,17 @@ def writing_extras(folder: Path) -> dict:
     pairs = folder / "pairs.jsonl"
     if pairs.is_file():
         good = bad = 0
-        for _, obj, err in iter_json_rows(pairs):
-            if not err and isinstance(obj, dict) and all(k in obj for k in ("prompt", "chosen", "rejected")):
-                good += 1
-            else:
-                bad += 1
-        out["pairs"] = good
-        out["pairs_invalid"] = bad
+        try:
+            for _, obj, err in iter_json_rows(pairs):
+                if not err and isinstance(obj, dict) and all(k in obj for k in ("prompt", "chosen", "rejected")):
+                    good += 1
+                else:
+                    bad += 1
+        except DataError as e:  # report-only: the pairs are left out, the build goes on
+            log.warning("%s: left out of the report (%s)", pairs, e)
+        else:
+            out["pairs"] = good
+            out["pairs_invalid"] = bad
     manifest = _read_manifest(folder)
     if manifest is not None:
         out["manifest"] = {k: manifest[k] for k in ("format", "project", "created", "files", "dropped")

@@ -117,25 +117,44 @@ def probe_suite(client: Any | None = None) -> dict[str, Any]:
 # Reading and summarizing <job>/taskscores/*.json (pure helpers)
 # ------------------------------------------------------------------------------------------------------------------
 
+_parsed: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # file -> ((mtime_ns, size), parsed content)
+
+
 def list_taskscores(job_dir: str | Path) -> list[dict[str, Any]]:
-    """All `<job>/taskscores/*.json` comparison files, newest first."""
+    """All `<job>/taskscores/*.json` comparison files, newest first. A file whose modification time and size have not
+    changed since the last call is not parsed again (the page lists them every 2 seconds); callers only read the dicts."""
     folder = Path(job_dir) / "taskscores"
     try:
         files = [p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".json"]
     except OSError:
         return []
     out: list[dict[str, Any]] = []
+    seen: set[str] = set()
     for p in files:
-        data = read_json(p)
-        if not data:
-            continue
         try:
-            mtime = p.stat().st_mtime
+            info = p.stat()
+            key: tuple[int, int] | None = (info.st_mtime_ns, info.st_size)
+            mtime = info.st_mtime
         except OSError:
-            mtime = 0.0
-        data.setdefault("_file", str(p))
+            key, mtime = None, 0.0
+        name = str(p)
+        hit = _parsed.get(name)
+        if key is not None and hit is not None and hit[0] == key:
+            data = dict(hit[1])
+            seen.add(name)
+        else:
+            data = read_json(p)
+            if not data:
+                continue
+            if key is not None:
+                _parsed[name] = (key, dict(data))
+                seen.add(name)
+        data.setdefault("_file", name)
         data.setdefault("_mtime", mtime)
         out.append(data)
+    prefix = str(folder)
+    for name in [n for n in _parsed if n.startswith(prefix) and n not in seen]:
+        del _parsed[name]
     out.sort(key=lambda d: float(d.get("updated") or d.get("created") or d.get("_mtime") or 0.0), reverse=True)
     return out
 
@@ -276,11 +295,12 @@ def batch_in_file(path: str | Path) -> str | None:
     return None
 
 
-def active_batch_id(job_dir: Path | None) -> str | None:
-    """The LLM Suite run the newest task-scores file of this run says is under way, else None."""
+def active_batch_id(job_dir: Path | None, items: list[dict[str, Any]] | None = None) -> str | None:
+    """The LLM Suite run the newest task-scores file of this run says is under way, else None. `items`: the run's
+    `list_taskscores(job_dir)` when the caller has it already (the files are then not read again)."""
     if job_dir is None:
         return None
-    for item in list_taskscores(job_dir)[:1]:
+    for item in (list_taskscores(job_dir) if items is None else items)[:1]:
         if str(item.get("status") or "") in ("starting", "running") and item.get("active_batch_id"):
             return str(item["active_batch_id"])
     return None
@@ -481,9 +501,10 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         fill_results()
         tick()
 
-    def fill_results() -> None:
+    def fill_results(items: list[dict[str, Any]] | None = None) -> None:
         job_dir = get_run_dir()
-        items = list_taskscores(job_dir) if job_dir else []
+        if items is None:
+            items = list_taskscores(job_dir) if job_dir else []
         sig = (str(job_dir), [(i.get("_file"), i.get("_mtime")) for i in items])
         if ts_state["sig"] == sig:
             return
@@ -569,12 +590,14 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
         tick()
 
     def tick() -> None:
+        job_dir = get_run_dir()
+        items = list_taskscores(job_dir) if job_dir else []  # read once for the whole tick
         running = st.taskscores.is_running()
         start_btn.set_enabled(not running and ts_state["suite_ok"] and not ts_state["busy"]
                               and bool(adapter_sel.value) and bool(model_sel.value))
         # Stop shows for this WebUI's own job, and for a run the selected folder's file says is still going (a CLI that
         # outlived a restart)
-        stop_btn.set_visibility(running or active_batch_id(get_run_dir()) is not None)
+        stop_btn.set_visibility(running or active_batch_id(job_dir, items) is not None)
         if running:
             job_status.set_text("Running task scores on LLM Suite (base, then base + adapter)...")
             log_box.set_visibility(True)
@@ -594,7 +617,7 @@ def build_section(st: Any, get_run_dir: Callable[[], Path | None]) -> Callable[[
             else:
                 job_status.set_text("")
                 log_box.set_visibility(False)
-        fill_results()
+        fill_results(items)
 
     refresh_suite_btn.on_click(refresh_suite)
     start_btn.on_click(do_start)

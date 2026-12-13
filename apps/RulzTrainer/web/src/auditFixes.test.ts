@@ -1,4 +1,4 @@
-// The audit fixes of 4.107.0 that are plain rules rather than pages: the run's settings group title, old place names in
+// The audit fixes of 4.109.0 that are plain rules rather than pages: the run's settings group title, old place names in
 // the new UI's text, and the datasets folder path that wraps.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'

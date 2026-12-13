@@ -7,7 +7,7 @@ from datetime import datetime
 from urllib.parse import quote
 from typing import Any
 
-from nicegui import ui
+from nicegui import run, ui
 
 try:
     from .. import APP_NAME, __version__
@@ -144,10 +144,11 @@ def notify_error(message: str) -> None:
     ui.notify(message, type='negative', multi_line=True, close_button=True, timeout=8000)
 
 
-def copy_path(library: Any, key: str) -> None:
-    """Copy a file's Windows/UNC path to the browser clipboard."""
+async def copy_path(library: Any, key: str) -> None:
+    """Copy a file's Windows/UNC path to the browser clipboard (the path is asked for off the event loop: it can wait
+    while the Library starts up)."""
     try:
-        text = library.windows_path(key)
+        text = await run.io_bound(library.windows_path, key)
     except Exception as exc:
         notify_error(f'Could not get path: {exc}')
         return
@@ -158,9 +159,9 @@ def copy_path(library: Any, key: str) -> None:
     notify_ok('Path copied to clipboard.')
 
 
-def open_in_explorer(library: Any, key: str) -> None:
-    """Open Explorer at the file via Library.open_folder."""
+async def open_in_explorer(library: Any, key: str) -> None:
+    """Open Explorer at the file via Library.open_folder (off the event loop: it looks the path up first)."""
     try:
-        library.open_folder(key)
+        await run.io_bound(library.open_folder, key)
     except Exception as exc:
         notify_error(f'Could not open folder: {exc}')

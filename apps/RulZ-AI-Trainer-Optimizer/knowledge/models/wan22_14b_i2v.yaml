@@ -2,7 +2,7 @@
 id: wan22_14b_i2v
 name: Wan 2.2 I2V-A14B
 kind: video
-updated: 2026-12-02
+updated: 2026-12-12
 summary: >-
   Wan 2.2 I2V-A14B is Wan-AI's two-expert 14B image-to-video model (a high-noise expert and a low-noise expert,
   switched at noise level 0.9) supported for LoRAs on clips (first frame as start picture) and stills (trained with
@@ -39,6 +39,9 @@ facts:
   - text: "Character likeness, step counts and resolution are untested guesses; RulZ AI Trainer has never run this on the real models."
     confidence: GUESS
     sources: [trainer_wan14b]
+  - text: "A T2V-A14B LoRA is the usual way to carry a character into I2V (6 or more users); I2V-A14B LoRAs are for motion tied to a start frame. One user combined a T2V LoRA at about 0.5 with an I2V LoRA at 1.0 and it worked. Community reports, not measured in RulZ AI Trainer."
+    confidence: CONF
+    sources: [wan_community_2025_12]
 base:
   network_type: {value: lora, why: "An untested character LoRA starting point.", confidence: GUESS, sources: [ai_toolkit]}
   lora_rank: {value: 32, why: "ai-toolkit's Wan 2.2 A14B example default; untested for character likeness here.", confidence: DOC, sources: [ai_toolkit]}
@@ -101,3 +104,10 @@ sources:
     where: "RulZ AI Trainer Wan 2.2 A14B documentation and configuration"
     date: "2026-12"
     url: https://github.com/speedyrulz/RulZ-AI-Tools-Suite
+  wan_community_2025_12:
+    kind: community
+    where: "banodoco Discord #wan_training (AI Toolkit and musubi-tuner users)"
+    date: "2025-12"
+    people: 8
+    url: null
+    note: "Steps of 1,000 to 3,000 for likeness and a tutorial value of 3,000; training the low expert on the full noise range when previews use a 4-step Lightning LoRA (3 users); characters trained on T2V-A14B and used in I2V (6 or more users); evaluate low, then high, then both. Reports from 2025-12 to 2026-02."

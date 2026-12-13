@@ -168,6 +168,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+_IMPORTED_AT = time.time()  # before the heavy imports: the fallback for process_start_time()
+
 import torch
 import yaml
 
@@ -2820,16 +2822,31 @@ def check_resume_data(ckpt: Path, state: dict, build) -> None:
                             f"them back, or start a new run in another job dir.")
 
 
+def process_start_time() -> float:
+    """When this process started (epoch seconds): psutil's creation time, else when this module was first imported."""
+    try:
+        import psutil
+
+        return float(psutil.Process().create_time())
+    except Exception:  # noqa: BLE001  (psutil missing or refusing: the import time is close enough)
+        return _IMPORTED_AT
+
+
 def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device | None = None,
         dtype: torch.dtype | None = None, min_dim: int | None = None, on_step: Callable | None = None,
-        devices: list | None = None) -> dict:
+        devices: list | None = None, started_at: float | None = None) -> dict:
     """Train `cfg` (a RunConfig) in `job_dir` (default cfg.output_dir). Returns the run's result (state done or
     stopped, steps, losses, held-out losses, exports); raises TrainError (state failed in status.json) otherwise.
 
     The cards: resolve_devices (gpus.devices; `device` = --device, one card only). `dtype` defaults to bf16 on CUDA
     and fp32 on the CPU (CPU runs are tests: fp32 makes a resume bit-identical); `devices` (a device list replacing
     gpus.devices, e.g. ["cpu", "cpu"]), `min_dim` (the smallest Linear side that is quantized) and
-    `on_step(trainer, step)` (called after every optimizer step) are for tests."""
+    `on_step(trainer, step)` (called after every optimizer step) are for tests.
+
+    `started_at` is when the run began (epoch seconds; the CLI passes the process's start, a call from Python the moment
+    it is made): a STOP file older than that is left by an earlier stop and removed, a newer one is the user's, pressed
+    during the resume's base-model and data checks, and is kept so the run stops."""
+    started = time.time() if started_at is None else float(started_at)
     job = Path(job_dir or cfg.output_dir)
     # refusals first: a refused run leaves the job dir as it was
     check_gpus_mode(cfg)
@@ -2853,9 +2870,17 @@ def run(cfg, job_dir=None, *, resume: bool = False, device: str | torch.device |
     job.mkdir(parents=True, exist_ok=True)
     handler = _attach_log(job)
     try:
-        if (job / STOP_NAME).exists():
-            (job / STOP_NAME).unlink()
-            log.info("Removed a STOP file left by an earlier stop")
+        try:
+            stop_mtime = (job / STOP_NAME).stat().st_mtime
+        except OSError:
+            stop_mtime = None
+        if stop_mtime is not None:
+            if stop_mtime < started:
+                with contextlib.suppress(OSError):
+                    (job / STOP_NAME).unlink()
+                log.info("Removed a STOP file left by an earlier stop")
+            else:
+                log.info("A STOP file was put here after this run started: kept, the run will stop")
         if not resume:
             evals.clear_outputs(job)  # the answers of an earlier run in this folder are not this run's
         write_config_copy(cfg, job)
@@ -3224,7 +3249,7 @@ def main(argv: list[str] | None = None) -> int:
         return fit_check_main(a.config, job_dir=a.job_dir, out_path=a.out, device=a.device)
     try:
         cfg = rcfg.load(a.config)
-        result = run(cfg, a.job_dir, resume=a.resume, device=a.device)
+        result = run(cfg, a.job_dir, resume=a.resume, device=a.device, started_at=process_start_time())
     except KeyboardInterrupt:
         log.error("interrupted")
         return 130

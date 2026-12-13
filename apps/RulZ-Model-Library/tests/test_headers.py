@@ -119,7 +119,7 @@ def test_inspect_file(tmp_path, make_st):
     assert headers.inspect_file(str(zipish), 'ckpt', 104)[1] == ''
     bad = tmp_path / 'b.pt'
     bad.write_bytes(b'junk' + bytes(100))
-    assert headers.inspect_file(str(bad), 'pt', 104)[1]
+    assert headers.inspect_file(str(bad), 'pt', 104)[1] == ''  # protocol 0/1 pickles start anyhow (audit B13)
     onnx = tmp_path / 'o.onnx'
     onnx.write_bytes(b'x' * 10)
     assert headers.inspect_file(str(onnx), 'onnx', 10) == (None, '')

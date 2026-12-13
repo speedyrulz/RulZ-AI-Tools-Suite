@@ -974,7 +974,7 @@ ARCH_FULL_SAMPLE = {'moss_image': (25, 3.5),
  'wan22_14b_i2v': (40, 3.5),
  'ltx2': (30, 3.0),
  'ltx25': (30, 3.0),
- 'zimage': (25, 4.0),
+ 'zimage': (30, 4.0),
  'anima': (20, 4.5),
  'sdxl': (30, 6.0)}
 

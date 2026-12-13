@@ -195,6 +195,9 @@ def local_candidates(model_path) -> list[str]:
 
 
 def _pictures_in(folder: Path, depth: int, root: Path | None = None) -> list[tuple[float, str]]:
+    """(mtime, path) of the picture-named files under folder, from one scandir per folder. Links and paths outside
+    `root` are NOT checked for the files here (that costs a realpath each: run_samples checks the newest few only);
+    sub-folders are checked before they are entered."""
     found: list[tuple[float, str]] = []
     root = root or folder
     try:
@@ -203,16 +206,25 @@ def _pictures_in(folder: Path, depth: int, root: Path | None = None) -> list[tup
         return found
     for e in entries:
         try:
-            if e.is_symlink() or not _plain_in(e.path, root):
-                continue  # links are not followed, and nothing outside the folder it was found in is listed
+            if e.is_symlink():
+                continue  # links are not followed
             if e.is_file():
                 if e.name.lower().endswith(_RUN_SUFFIXES):
                     found.append((e.stat().st_mtime, e.path))
-            elif depth > 0 and e.is_dir():
+            elif depth > 0 and e.is_dir() and _plain_in(e.path, root):
                 found.extend(_pictures_in(Path(e.path), depth - 1, root))
         except OSError:
             continue
     return found
+
+
+def _inside_real(path, real_base) -> bool:
+    """_inside() with the real path of the folder already worked out."""
+    try:
+        real = os.path.realpath(path)
+        return os.path.commonpath([os.path.normcase(real), real_base]) == real_base
+    except (OSError, ValueError):
+        return False
 
 
 def run_samples(run_record, limit: int = MAX_RUN_SAMPLES) -> list[str]:
@@ -221,17 +233,18 @@ def run_samples(run_record, limit: int = MAX_RUN_SAMPLES) -> list[str]:
         return []
     limit = max(0, min(int(limit), MAX_RUN_SAMPLES))
     base = Path(job_dir)
-    found: list[tuple[float, str]] = []
+    found: list[tuple[float, str, str]] = []  # (mtime, path, real path of the folder it was found in)
     for sub, depth in (('samples', 0), ('probes', 1)):
         folder = base / sub
         if _plain_in(folder, base):  # the folder itself may not be a link to somewhere else
-            found.extend(_pictures_in(folder, depth))
+            real_folder = os.path.normcase(os.path.realpath(folder))  # once per folder, not once per picture
+            found.extend((m, p, real_folder) for m, p in _pictures_in(folder, depth))
     found.sort(key=lambda t: (-t[0], t[1]))
     out: list[str] = []
-    for _mtime, path in found:
+    for _mtime, path, real_folder in found:  # the link and realpath checks run on the newest candidates only
         if len(out) >= limit:
             break
-        if servable(path):
+        if not _is_link(path) and _inside_real(path, real_folder) and servable(path):
             out.append(path)
     return out
 

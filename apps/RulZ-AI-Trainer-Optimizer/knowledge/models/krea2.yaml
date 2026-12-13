@@ -3,7 +3,7 @@
 id: krea2
 name: Krea 2
 kind: image
-updated: 2026-12-09
+updated: 2026-12-12
 summary: >-
   Train on Raw and judge on Raw with the turbo LoRA at about 0.45-0.7: Turbo is a sampling aid, and a LoRA trained on
   the distilled weights looks plastic and low in variety. Krea 2 learns a person fast (likeness often by 500-1,500
@@ -58,6 +58,9 @@ facts:
   - text: "Memory and speed: int8 showed no quality gap to bf16 (two users). Measured here on a 32 GB card: Raw in int8 at 0.25 MP, rank 32, peaked at 20.7 GB; a LoRA-16 step at 0.25/0.5/1 MP took 16.5 GB and about 0.65 s (37 min for 2,000 steps, probes included); by the trainer's own count (not measured) the adapter with its gradients and optimizer state holds 0.54 GB for LoRA 16 with automagic v3 on blocks 4-23 and 5.08 GB for LoKr 4 (7.81 GB with AdamW on all blocks); a trigger-attention capture cost 2.2 s; Krea's own text-fusion and attention-gate layers are in the default targets because boosting them lifted likeness 2-7 points in another trainer's tests. The model's safety training sits in the text projector, which any normal LoRA erases."
     confidence: MEAS
     sources: [meas_krea_race_2026_11, doc_trainer_3_28]
+  - text: "One user said OFTv2 'seems to break' the Turbo LoRA and trains and judges on Raw only. Our December races sampled every row, the OFT b32 row included, with the Turbo LoRA at 0.6, and OFT b32 scored +12.6 and +13.0 above the base row (measured here), so the claim does not hold for this setup and the measured result stands."
+    confidence: DISP
+    sources: [krea_oft_turbo_2026_07, meas_krea_race_2026_12]
 base:
   network_type:
     value: lora
@@ -626,3 +629,10 @@ sources:
     people: 1
     url: null
     note: "LoKr factor 8, automagic v3 1e-4, sigmoid, differential guidance 3, caption dropout 0.05, 34 images, about 160 epochs."
+  krea_oft_turbo_2026_07:
+    kind: community
+    where: "banodoco Discord #krea-2-image"
+    date: "2026-07"
+    people: 1
+    url: null
+    note: "OFTv2 block 32 trained with Adafactor at 1.5e-4, 768 px, batch 2; the user says OFTv2 seems to break the Turbo LoRA and uses Raw only (2026-07-16)."
