@@ -31,9 +31,19 @@ class ModelLoadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "fbcnn.pth"
             torch.save(saved, path)
+            calls = []
+            real_load = torch.nn.Module.load_state_dict
+
+            def spy(module, state, *args, **kwargs):
+                calls.append(({p.is_meta for p in module.parameters()}, kwargs.get("assign")))
+                return real_load(module, state, *args, **kwargs)
+
             with mock.patch.object(ai_jpeg, "model_path", return_value=path), \
-                    mock.patch.object(torch.cuda, "is_available", return_value=False):
+                    mock.patch.object(torch.cuda, "is_available", return_value=False), \
+                    mock.patch.object(torch.nn.Module, "load_state_dict", spy):
                 net, dev = ai_jpeg._load()
+        # the fast way: built without start values (meta) and handed the saved tensors, not copied into them
+        self.assertEqual(calls, [({True}, True)])
         self.assertEqual(dev.type, "cpu")
         self.assertFalse(any(p.is_meta for p in net.parameters()))
         got = net.state_dict()
