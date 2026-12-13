@@ -372,7 +372,8 @@ def test_p4_detect_reads_the_head_and_sees_the_same_rows_as_the_full_reader(tmp_
     lines = ['{"messages": [{"role": "user", "content": "a\u2028b"}, {"role": "assistant", "content": "c"}]}',
              "", "{oops", "[1, 2]", "3", '{"instruction": "i", "output": "o"}']
     lines += [json.dumps({"n": i}) for i in range(120)]
-    for name, sep, bom in (("lf.jsonl", "\n", ""), ("crlf.jsonl", "\r\n", ""), ("bom.jsonl", "\n", "\ufeff")):
+    for name, sep, bom in (("lf.jsonl", "\n", ""), ("crlf.jsonl", "\r\n", ""), ("bom.jsonl", "\n", "\ufeff"),
+                           ("cr.jsonl", "\r", "")):  # bare CR: read_text translates it, so must the head reader
         p = tmp_path / name
         p.write_bytes((bom + sep.join(lines) + sep).encode("utf-8"))
         want = [o for _, o, _ in formats.iter_json_rows(p) if isinstance(o, dict)][:formats.DETECT_ROWS]

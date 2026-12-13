@@ -238,6 +238,24 @@ def test_b6_corrupt_votes_file_is_moved_aside_before_writing(tmp_path):
     assert len(list(tmp_path.glob("votes.json.corrupt-*"))) == 2
 
 
+def test_b6_non_utf8_votes_file_is_moved_aside_and_a_bom_is_read(tmp_path):
+    (tmp_path / "votes.json").write_bytes(b"\xff\xfe[")  # not UTF-8 text
+    _vote(tmp_path, "p1")
+    assert [v["probe_id"] for v in votes.load(tmp_path)] == ["p1"]
+    assert len(list(tmp_path.glob("votes.json.corrupt-*"))) == 1
+    kept = (tmp_path / "votes.json").read_text(encoding="utf-8")
+    (tmp_path / "votes.json").write_bytes(b"\xef\xbb\xbf" + kept.encode("utf-8"))  # the same votes with a BOM
+    _vote(tmp_path, "p2")
+    assert [v["probe_id"] for v in votes.load(tmp_path)] == ["p1", "p2"]
+    assert len(list(tmp_path.glob("votes.json.corrupt-*"))) == 1  # a BOM is not damage
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive-relative paths exist on Windows only")
+def test_b11_a_drive_relative_folder_gets_its_drive():
+    stored = settings_mod._stored_output_dir("/runs")
+    assert stored[1:3] == ":\\" and stored.lower().endswith("runs")
+
+
 def test_b6_missing_file_is_empty_and_load_stays_lenient(tmp_path):
     assert votes.load(tmp_path) == []
     _vote(tmp_path)
@@ -298,6 +316,13 @@ def test_b9_corrupt_settings_file_is_moved_aside_once(env, caplog):
     assert any("corrupt" in r.getMessage().lower() for r in caplog.records)
     settings_mod.load()  # a missing file now: defaults, nothing more is moved
     assert len(list(env["app"].glob(settings_mod.SETTINGS_FILE + ".corrupt-*"))) == 1
+
+
+def test_b9_a_settings_file_that_is_not_utf8_is_moved_aside_not_a_crash(env):
+    path = env["app"] / settings_mod.SETTINGS_FILE
+    path.write_bytes(b'{"output_dir": "D:/caf\xe9"}')  # cp1252, not UTF-8
+    assert settings_mod.load() == settings_mod.Settings()
+    assert len(list(env["app"].glob(settings_mod.SETTINGS_FILE + ".corrupt-*"))) == 1 and not path.exists()
 
 
 def test_b9_a_file_that_is_not_an_object_counts_as_corrupt(env):
@@ -531,13 +556,31 @@ def test_p3_detect_gpu_with_a_cpu_build_of_torch_finds_none(monkeypatch):
     assert state.detect_gpu() is None
 
 
-def test_p3_torch_build_is_read_from_the_package_metadata(monkeypatch):
+def test_p3_torch_build_is_read_from_torch_version_py_without_importing_it(monkeypatch, tmp_path):
     import importlib.metadata as md
+    import importlib.util
+    from types import SimpleNamespace
 
+    def torch_at(cuda_line):
+        folder = tmp_path / f"t{abs(hash(cuda_line))}"
+        folder.mkdir()
+        (folder / "version.py").write_text(f"from typing import Optional\n__version__ = '2.9.0'\n{cuda_line}\n",
+                                           encoding="utf-8")
+        return SimpleNamespace(submodule_search_locations=[str(folder)])
+
+    real_find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a: spec if name == "torch" else real_find(name, *a))
+    spec = torch_at("cuda: Optional[str] = '13.0'")
+    assert state._torch_is_cuda_build() is True
+    spec = torch_at("cuda: Optional[str] = None")  # a plain PyPI wheel on Windows: CPU only, no "+cpu" in its version
+    monkeypatch.setattr(md, "version", lambda name: "2.9.0")
+    assert state._torch_is_cuda_build() is False
+    spec = None  # no torch folder to read: the package version decides
     monkeypatch.setattr(md, "version", lambda name: "2.9.0+cpu")
     assert state._torch_is_cuda_build() is False
     monkeypatch.setattr(md, "version", lambda name: "2.9.0+cu130")
-    assert state._torch_is_cuda_build() is True
+    assert state._torch_is_cuda_build() is None
 
     def missing(name):
         raise md.PackageNotFoundError(name)

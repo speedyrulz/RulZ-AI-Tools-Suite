@@ -82,10 +82,12 @@ def load(folder: Path | None = None) -> Settings:
     path = (folder or app_dir()) / SETTINGS_FILE
     try:
         text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        text = None  # not UTF-8 text: damaged, moved aside below
     except OSError:
         return Settings()
     try:
-        data = json.loads(text)
+        data = json.loads(text) if text is not None else None
     except ValueError:
         data = None
     if not isinstance(data, dict):
@@ -118,7 +120,9 @@ def _stored_output_dir(text: str) -> str:
     if not text:
         return ""
     expanded = os.path.expanduser(text)
-    return expanded if os.path.isabs(expanded) and expanded == text else os.path.abspath(expanded)
+    # Path.is_absolute, not os.path.isabs: on Windows before Python 3.13 isabs("/runs") is True, though that path
+    # has no drive and resolves against the current one
+    return expanded if Path(expanded).is_absolute() and expanded == text else os.path.abspath(expanded)
 
 
 def save(settings: Settings, folder: Path | None = None) -> Path:

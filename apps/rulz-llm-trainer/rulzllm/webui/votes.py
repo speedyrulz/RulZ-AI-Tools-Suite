@@ -70,7 +70,7 @@ def _atomic_write(path: Path, data: list[dict]) -> None:
 def load(job_dir: str | Path) -> list[dict]:
     """All saved votes for `job_dir`; a missing or unreadable file gives an empty list."""
     try:
-        data = json.loads(votes_path(job_dir).read_text(encoding="utf-8"))
+        data = json.loads(votes_path(job_dir).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
     return [v for v in data if isinstance(v, dict)] if isinstance(data, list) else []
@@ -83,7 +83,10 @@ def _load_for_write(job_dir: str | Path) -> list[dict]:
     path = votes_path(job_dir)
     for attempt in range(15):
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8-sig")
+            break
+        except UnicodeDecodeError:
+            text = ""  # not UTF-8 text: damaged, moved aside below
             break
         except FileNotFoundError:
             return []

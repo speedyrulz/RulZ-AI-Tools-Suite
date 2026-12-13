@@ -30,11 +30,26 @@ def _smi_gpu(smi: str, index: int) -> dict[str, Any] | None:
 
 def _torch_is_cuda_build() -> bool | None:
     """Whether the installed torch is a CUDA build, from its package metadata (importing torch takes several seconds
-    and hundreds of MB in this process): False for a `+cpu` build, None when that cannot be told."""
+    and hundreds of MB in this process): torch's own `version.py` (`cuda = '13.0'` or `None`; found without importing
+    torch), else the package version (False for `+cpu`), None when that cannot be told. A plain PyPI wheel on Windows
+    is a CPU build without `+cpu` in its version: version.py tells it."""
+    try:
+        import importlib.util
+        import re
+
+        spec = importlib.util.find_spec("torch")
+        for folder in (spec.submodule_search_locations or []) if spec else []:
+            vf = Path(folder) / "version.py"
+            if vf.is_file():
+                m = re.search(r"^cuda\s*(?::[^=\n]*)?=\s*(.+)$", vf.read_text(encoding="utf-8"), re.M)
+                if m:
+                    return m.group(1).strip() != "None"
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from importlib.metadata import version
 
-        return "+cpu" not in version("torch")
+        return False if "+cpu" in version("torch") else None
     except Exception:  # noqa: BLE001
         return None
 
