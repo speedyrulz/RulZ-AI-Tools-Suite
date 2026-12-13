@@ -479,13 +479,6 @@ class MainWindow(QMainWindow):
         self.list.blockSignals(False)
         self._refresh_start_checked()
 
-    def _free_port(self, start: int = 8188) -> int:
-        """The first port from `start` that no configuration uses and nothing is listening on."""
-        port = self.store.free_port(start)
-        while port < 65535 and self.watcher.is_open(port):
-            port = self.store.free_port(port + 1)
-        return port
-
     def _drop_list_row(self, profile_id: str):
         item = self._items.pop(profile_id, None)
         self._rows.pop(profile_id, None)
@@ -574,7 +567,7 @@ class MainWindow(QMainWindow):
 
     def _new_profile(self):
         base = self._current
-        profile = Profile(name=self.store.unique_name("New configuration"), port=self._free_port())
+        profile = Profile(name=self.store.unique_name("New configuration"), port=self.store.free_port())
         if base is not None:
             profile.distro, profile.user = base.distro, base.user
             profile.comfy_dir, profile.python = base.comfy_dir, base.python
@@ -593,7 +586,7 @@ class MainWindow(QMainWindow):
         if base is None:
             return
         profile = base.clone(self.store.unique_name(f"{base.name} copy"))
-        profile.port = self._free_port(base.port)
+        profile.port = self.store.free_port(base.port)
         profile.checked = False
         self.store.add(profile, after=base)
         self._insert_list_row(profile)
@@ -936,6 +929,7 @@ class MainWindow(QMainWindow):
         for stale in [k for k in raw if k not in in_use]:
             del raw[stale]
             self.catalogs.pop(stale, None)
+            self._catalog_tried.discard(stale)   # so Start reads it again if a profile returns to it
         self._catalog_raw = raw
         try:
             self._catalog_path.parent.mkdir(parents=True, exist_ok=True)

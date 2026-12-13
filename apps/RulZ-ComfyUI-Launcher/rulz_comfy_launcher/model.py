@@ -247,7 +247,7 @@ class ConfigStore:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("the file does not hold a JSON object")
-            if data.get("profiles") is not None and not isinstance(data["profiles"], list):
+            if "profiles" in data and not isinstance(data["profiles"], list):
                 raise ValueError("'profiles' is not a list")
         except (OSError, ValueError) as exc:
             # Keep the unreadable file instead of overwriting it on the next save.

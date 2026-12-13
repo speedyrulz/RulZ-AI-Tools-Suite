@@ -55,6 +55,7 @@ def _take_lock(lock, server_name: str) -> bool:
 
 def _install_crash_log(folder: Path) -> None:
     seen: dict[str, int] = {}
+    shown: set[str] = set()   # texts the user has seen in a dialog
     dialog_open = [False]
 
     def log(text: str) -> None:
@@ -73,12 +74,12 @@ def _install_crash_log(folder: Path) -> None:
         # shown, the same error again is only counted (in the log at 10, 100, 1000 ...).
         if count == 1:
             log(text)
-        else:
-            if count in (10, 100, 1000, 10000, 100000):
-                log(f"[the error above has happened {count} times]")
-            return
+        elif count in (10, 100, 1000, 10000, 100000):
+            log(f"[the error above has happened {count} times]")
         # One dialog at a time: its own event loop runs the timers that would pile up more.
-        if QApplication.instance() is not None and not dialog_open[0]:
+        # An error that came while another dialog was open is shown the next time it happens.
+        if QApplication.instance() is not None and not dialog_open[0] and text not in shown:
+            shown.add(text)
             dialog_open[0] = True
             try:
                 QMessageBox.critical(None, APP_NAME, "Something went wrong:\n\n" + text[-1500:])

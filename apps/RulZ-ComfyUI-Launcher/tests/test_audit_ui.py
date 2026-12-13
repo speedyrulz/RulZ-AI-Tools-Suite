@@ -181,6 +181,11 @@ def test_b6_one_dialog_at_a_time_and_no_repeats(qapp, tmp_path, monkeypatch):
     assert len(dialogs.shown) == 1
     _raise_and_hook(hook, "third")
     assert len(dialogs.shown) == 2
+    # The error that came while the first dialog was open is shown when it happens again.
+    _raise_and_hook(hook, "other")
+    assert len(dialogs.shown) == 3
+    _raise_and_hook(hook, "other")
+    assert len(dialogs.shown) == 3
 
 
 def test_b6_identical_repeats_do_not_flood_the_log(qapp, tmp_path, monkeypatch):
@@ -256,11 +261,13 @@ def test_b9_unused_catalog_keys_are_dropped(make):
     window = make([profile])
     key = window._catalog_key(profile)
     window.catalogs["old|key"] = builtin_catalog()
+    window._catalog_tried.add("old|key")
     window._catalog_raw = {"old|key": {"fetched": 1, "data": {}}, "another|gone": {"fetched": 1, "data": {}}}
     window._store_catalog(key, {"options": []})
     saved = json.loads(window._catalog_path.read_text(encoding="utf-8"))
     assert list(saved) == [key]
     assert "old|key" not in window.catalogs
+    assert "old|key" not in window._catalog_tried   # read again on Start if a profile returns to it
 
 
 def test_b9_the_stored_key_stays_even_when_no_profile_uses_it(make):
@@ -305,18 +312,6 @@ def test_b11_catalog_error_names_the_configuration(make, monkeypatch):
     window._on_catalog(window._catalog_key(profile), True, 1, "", "boom")
     assert "My Special Install" in shown[0]
     assert "boom" in shown[0]
-
-
-# ---------------------------------------------------------------- B12
-def test_b12_new_configuration_skips_ports_other_programs_use(make):
-    window = make([_profile("A", 8188)])
-    ui_support.FakePortWatcher.open_ports = {8189, 8190}
-    window._new_profile()
-    assert window._current.port == 8191
-    ui_support.FakePortWatcher.open_ports = {8189, 8190, 8192}
-    window._select_profile(window.store.profiles[0])
-    window._duplicate_profile()
-    assert window._current.port == 8193
 
 
 # ---------------------------------------------------------------- P5

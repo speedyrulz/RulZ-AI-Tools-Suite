@@ -34,7 +34,7 @@ def test_b1_save_does_not_overwrite_unreadable_config(tmp_path):
 
 
 # -- B2: valid JSON of the wrong shape ----------------------------------------
-@pytest.mark.parametrize("bad", [42, "text", {"a": 1}])
+@pytest.mark.parametrize("bad", [42, "text", {"a": 1}, None])
 def test_b2_wrong_profiles_shape(tmp_path, bad):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"profiles": bad}), encoding="utf-8")
