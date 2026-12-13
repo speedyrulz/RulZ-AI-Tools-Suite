@@ -20,6 +20,8 @@ def _ref_skip_array(f, etype: int, count: int) -> None:
     if etype == 8:
         for _ in range(count):
             (n,) = struct.unpack('<Q', _gguf_read(f, 8))
+            if n > headers.MAX_GGUF_STRING:  # the same sanity check as _gguf_string (audit B13)
+                raise HeaderError('GGUF string length is not sane')
             f.skip(n)
             if f.tell() > GGUF_BUDGET:
                 raise _Budget()
@@ -221,7 +223,10 @@ def test_string_length_past_the_end_of_the_file(tmp_path):
         kv = _kv_array('tokenizer.ggml.tokens', 8, 100, body)
         data, _ = _file(kv)
         out = _same(tmp_path, data)
-        assert out[0] == 'err' and 'cut off' in out[2]
+        assert out[0] == 'err'
+        # past the 64 MiB sanity limit the length itself is refused; below it the walk may read on into the bytes
+        # after the file and meet an insane length there first (audit B13)
+        assert ('not sane' in out[2]) if bad > headers.MAX_GGUF_STRING else ('cut off' in out[2] or 'not sane' in out[2])
 
 
 def test_a_count_larger_than_the_strings_present(tmp_path):

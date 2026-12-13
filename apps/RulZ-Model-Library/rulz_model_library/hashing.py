@@ -250,7 +250,7 @@ class HashQueue:
                         # closed: the hash was fine, only the write was cut short; the row stays as it is and the
                         # file is hashed at the next start
                         try:
-                            self.index.set_hash_error(row['side'], row['real_path'], str(e))
+                            self.index.set_hash_error(row['side'], row['real_path'], str(e), row['size'], row['mtime'])
                         except Exception:  # the index is still locked: go on with the next file
                             log.exception('could not store the hash error of %s', key)
                 finally:
@@ -285,7 +285,7 @@ class HashQueue:
             return
         if 'error' in result:
             self._error('%s: %s' % (row['name'], result['error']))
-            self.index.set_hash_error(side, real, result['error'])
+            self.index.set_hash_error(side, real, result['error'], row['size'], row['mtime'])
             return
         keys = self._store_hash(side, real, result)
         log.info('hashed %s in %.1f s', row['key'], time.monotonic() - started)

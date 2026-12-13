@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from typing import Any
 
@@ -18,6 +19,7 @@ class ProblemsTab:
         self.on_inspect = on_inspect
         self._summary: Any = None
         self._list_box: Any = None
+        self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -41,6 +43,9 @@ class ProblemsTab:
             n = len(items)
             self._summary.set_text(f'{n:,} file with issues' if n == 1 else f'{n:,} files with issues')
 
+        if items == self._drawn_sig:
+            return  # nothing changed (the page's poll comes every second): the cards stay as they are
+        self._drawn_sig = copy.deepcopy(items)
         self._list_box.clear()
         with self._list_box:
             if not items:

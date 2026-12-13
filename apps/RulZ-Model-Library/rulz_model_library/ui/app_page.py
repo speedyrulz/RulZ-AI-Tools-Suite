@@ -50,6 +50,7 @@ class ModelLibraryPage:
         self._progress_sub: Any = None
 
         self._last_scan_running = False
+        self._shown_scan_errors: tuple[str, ...] = ()  # the scan errors already reported to this page
         self._last_hash_running = False
         self._last_hash_done = -1
         self._last_action_running = False
@@ -601,6 +602,7 @@ class ModelLibraryPage:
                     await self._settings_way_out(which)
 
                 ui.button(label, color=None, on_click=go).props('unelevated dense no-caps color=primary')
+        dialog.on('hide', lambda _=None: dialog.delete())  # made on each click: removed when it closes
         dialog.open()
 
     async def _settings_way_out(self, which: str) -> None:
@@ -616,6 +618,24 @@ class ModelLibraryPage:
         else:
             notify_ok('Done. Restart RulZ Model Library.')
         self._render_notices()
+
+    MAX_SCAN_ERRORS_SHOWN = 5
+
+    def _report_scan_errors(self, scan: dict[str, Any], scan_running: bool) -> None:
+        """Say what went wrong in a scan that has ended ("WSL did not answer", "folder not found", ...): the first few
+        errors and how many more there are. Each set of errors is reported once per page."""
+        if scan_running:
+            return
+        errors = tuple(str(e) for e in (scan.get('errors') or []) if str(e).strip())
+        if errors == self._shown_scan_errors:
+            return
+        self._shown_scan_errors = errors
+        if not errors:
+            return
+        shown = list(errors[:self.MAX_SCAN_ERRORS_SHOWN])
+        if len(errors) > len(shown):
+            shown.append(f'and {len(errors) - len(shown)} more')
+        notify_error('The scan had problems:\n' + '\n'.join(shown))
 
     def _update_badges(self) -> None:
         dup_count = len(self.library.duplicates() or [])
@@ -672,6 +692,8 @@ class ModelLibraryPage:
                 self.holding_tab.set_busy(busy)
             if self.settings_tab is not None:
                 self.settings_tab.set_busy(busy)  # the folders' Rescan buttons
+
+        self._report_scan_errors(scan, scan_running)
 
         # Settings that could not be read: nothing may be scanned or hashed in this run
         self._render_notices()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from typing import Any
 
@@ -22,6 +23,7 @@ class DuplicatesTab:
         self.busy = False
         self._summary: Any = None
         self._list_box: Any = None
+        self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -45,6 +47,9 @@ class DuplicatesTab:
         if self._list_box is None:
             return
         groups = self.library.duplicates() or []
+        sig = (groups, self.busy,
+               [action_block_reason(self.library, rec) for g in groups if len(g.get('files') or []) > 1
+                for rec in g.get('files') or []])
         total_wasted = sum(int(g.get('wasted') or 0) for g in groups)
         total_copies = sum(int(g.get('count') or len(g.get('files') or [])) for g in groups)
 
@@ -56,6 +61,9 @@ class DuplicatesTab:
             else:
                 self._summary.set_text('0 duplicate groups')
 
+        if sig == self._drawn_sig:
+            return  # nothing changed (the page's poll comes every second): the cards stay as they are
+        self._drawn_sig = copy.deepcopy(sig)
         self._list_box.clear()
         with self._list_box:
             if not groups:
