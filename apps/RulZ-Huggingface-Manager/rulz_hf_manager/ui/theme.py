@@ -320,6 +320,7 @@ class PageLook:
 
 def choose_look(look: PageLook) -> None:
     """First start: pick Dark (the default) or Light. Picking previews it; closing the dialog keeps Dark."""
+    from .common import delete_when_hidden  # here: common imports this module
     picked = {'light': False, 'saved': False}
     with ui.dialog() as dialog, ui.card().classes('rulz-card gap-4 p-6').style('width: 540px; max-width: 94vw'):
         ui.label('Choose your look').classes('rz-page-title')
@@ -362,6 +363,7 @@ def choose_look(look: PageLook) -> None:
         with ui.row().classes('w-full justify-end'):
             ui.button('Continue', on_click=done).props('unelevated color=primary')
         dialog.on('hide', closed)
+        delete_when_hidden(dialog)  # closing only hides it
     cards[False].classes(add='selected')
     look.set(False, save=False)
     dialog.open()
