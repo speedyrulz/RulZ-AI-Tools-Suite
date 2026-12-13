@@ -164,7 +164,9 @@ def _head_rows(file: Path) -> list[dict] | None:
     rows: list[dict] = []
     first = True
     try:
-        with open(file, encoding="utf-8-sig", newline="\n") as f:
+        # newline=None: the same newline translation as Path.read_text in iter_json_rows (a bare "\r" ends a line
+        # there too); U+2028 / U+2029 / U+0085 never split a line in either
+        with open(file, encoding="utf-8-sig", newline=None) as f:
             for line in f:
                 line = line.strip()
                 if not line:
