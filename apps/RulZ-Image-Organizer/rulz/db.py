@@ -564,6 +564,27 @@ class Database:
         return self._ai_todo("LEFT JOIN ai_answers x ON x.photo_id=p.id AND x.search_id=?", [search_id],
                              photo_ids, force)
 
+    def _ai_todo_count(self, join: str, params: list, photo_ids: list[int] | None, force: bool) -> int:
+        """How many photos _ai_todo would list, counted by SQLite without loading the rows."""
+        sql = f"SELECT COUNT(*) FROM photos p {join} WHERE p.error IS NULL"
+        if not force:
+            sql += " AND (x.photo_id IS NULL OR x.fp IS NOT p.fp)"
+        if photo_ids is None:
+            return self.q(sql, params)[0][0]
+        total = 0
+        for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+            total += self.q(sql + f" AND p.id IN ({','.join('?' * len(chunk))})", params + chunk)[0][0]
+        return total
+
+    def ai_todo_tags_count(self, photo_ids: list[int] | None, force: bool = False) -> int:
+        """len(ai_todo_tags(...)) without loading the rows."""
+        return self._ai_todo_count("LEFT JOIN ai_tags x ON x.photo_id=p.id", [], photo_ids, force)
+
+    def ai_todo_search_count(self, search_id: int, photo_ids: list[int] | None, force: bool = False) -> int:
+        """len(ai_todo_search(...)) without loading the rows."""
+        return self._ai_todo_count("LEFT JOIN ai_answers x ON x.photo_id=p.id AND x.search_id=?", [search_id],
+                                   photo_ids, force)
+
     def ai_save_tags(self, results: list[tuple[int, str, list[str], str]]) -> None:
         """Save (photo id, fingerprint it was tagged from, tags, model). Photos deleted meanwhile are skipped."""
         now = time.time()

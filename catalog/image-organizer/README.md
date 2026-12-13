@@ -26,10 +26,14 @@ photos only to the AI server you choose, and asks before sending any to another 
   files moved or renamed within the same library folder keep their face tags (a move to another library
   folder counts as a deletion plus a new photo). A photo whose file date changes but whose picture doesn't
   (a backup or copy tool, a clock change on a memory card) keeps its tags, and a folder that can't be read
-  during a scan (access denied, a network drop) keeps its photos until it can be read again.
+  during a scan (access denied, a network drop) keeps its photos until it can be read again. A photo
+  that can't be opened while it is being analyzed (a drive or share that went away) is tried again on the
+  next scan, and the scan's closing message says how many are waiting.
 - **Photos**: a timeline of all photos grouped by month (by EXIF date taken, or the file date if there is
   none). Ctrl + mouse wheel zooms
-  the grid. Search by person, facial expression, head direction and body pose. Words in one
+  the grid. The grids work from the keyboard too: arrow keys, Home/End and Page Up/Down move, Enter opens,
+  Space selects (Shift + arrows extends the selection), the Menu key or Shift+F10 opens the menu, and Esc
+  clears the selection. Search by person, facial expression, head direction and body pose. Words in one
   comma-separated group describe one person:
 
   | Search | Finds |
@@ -52,7 +56,8 @@ photos only to the AI server you choose, and asks before sending any to another 
   are in the photo, so head-and-shoulders and waist-up shots never get those; lying down and arms raised
   need only the upper body. Only people whose face was found are covered.
 - **People**: automatic face groups. Click a group, then its name, to name it. Select several groups (hover → tick the
-  circle) and **Merge** them. Naming a group with an existing name offers to merge them. Hide people you
+  circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging, since a merge
+  can't be undone). Naming a group with an existing name offers to merge them. Hide people you
   don't care about. **Ungroup** dissolves a wrong group.
 - **Corrections** (on a person's page):
   - **Faces** tab: select faces → **Not {name}**, **Move to…**, **Use as profile photo**, **Not a face**.
@@ -118,7 +123,7 @@ they are found. Searching for the same text later shows the results straight awa
 were already tagged or checked are skipped unless you tick **Tag again** / **Check again**. An edited photo
 (a changed file) counts as not tagged or checked yet, a deleted photo takes its results with it, and
 **Forget the selected search** (in the Look for dialog) or **Clear AI results…** (Library) remove them.
-Answers that can't be read (neither YES nor NO, a hedge like "not sure", or a reply cut off at the token
+Answers that can't be read (neither YES nor NO, a hedge like "not sure" or "yes, maybe", or a reply cut off at the token
 limit) and failed requests are not kept, so the next run asks again. When everything was checked before,
 the dialog's button reads **Show results** and nothing is sent (and no llama-server is started).
 

@@ -7,8 +7,10 @@ Set-Location $PSScriptRoot
 
 if (-not (Test-Path .venv)) {
     python -m venv .venv
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 .\.venv\Scripts\python.exe -m pip install --quiet -r requirements.txt pyinstaller
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $models = "models"
 New-Item -ItemType Directory -Force $models | Out-Null
@@ -31,9 +33,11 @@ if (-not (Test-Path "$models\emotion-ferplus-8.onnx")) {
 
 if ($Test -or $env:GITHUB_ACTIONS -eq "true") {
     .\.venv\Scripts\python.exe -m pip install --quiet pytest
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
     .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 }
 
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean RulZImageOrganizer.spec
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Host "`nBuilt: $PSScriptRoot\dist\RulZ Image Organizer\RulZ Image Organizer.exe"
