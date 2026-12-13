@@ -465,11 +465,20 @@ def test_b12_save_asks_before_replacing_a_file_on_the_runs_tab(env):
         await wait_for(lambda: h.open_dialogs(), what='the replace question again')
         h.click(h.dialog_button('Replace'))
         await wait_for(lambda: target.read_text(encoding='utf-8') != 'mine', what='the replaced file')
-        # this app wrote it in this page, so saving again needs no question
+        # this app wrote it in this page and nobody touched it since, so saving again needs no question
+        h.click(save)
+        await settle(0.6)  # the file stamp can stay the same within one clock tick, so wait instead of polling it
+        assert not h.open_dialogs(), 'an unchanged file of this page asked again'
+        assert save.enabled
+        # another program changes it: the question comes back and the file is kept until the user says so
         target.write_text('mine again', encoding='utf-8')
         h.click(save)
-        await wait_for(lambda: target.read_text(encoding='utf-8') != 'mine again', what='the silent re-save')
-        assert not h.open_dialogs()
+        await wait_for(lambda: h.open_dialogs(), what='the replace question after an outside change')
+        assert 'Replace myjob.yaml?' in h.dialog_labels()
+        assert target.read_text(encoding='utf-8') == 'mine again'
+        h.click(h.dialog_button('Cancel'))
+        await settle(0.3)
+        assert target.read_text(encoding='utf-8') == 'mine again', 'an outside change was replaced silently'
     env(scenario)
 
 
@@ -698,7 +707,7 @@ def test_b12_save_asks_before_replacing_a_file_on_the_recommend_tab(env):
         await wait_for(lambda: h.open_dialogs(), what='the replace question again')
         h.click(h.dialog_button('Replace'))
         await wait_for(lambda: target.read_text(encoding='utf-8') != 'keep me', what='the replaced file')
-        assert save.enabled
+        await wait_for(lambda: save.enabled, what='the buttons to come back')
     env(scenario)
 
 
@@ -830,4 +839,71 @@ def test_b15_reload_knowledge_runs_off_the_event_loop(env):
         h.click(h.button('Reload knowledge', 'settings'))
         await wait_for(lambda: threads, what='the reload')
         assert threads[0] != h.loop_thread, 'the knowledge was loaded on the event loop thread'
+    env(scenario)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Review round: R3 export is for the run it was started on, R4 scan hides the old export card, R1 outside changes
+# ---------------------------------------------------------------------------------------------------------------------
+
+def test_r3_an_export_that_waits_is_not_written_for_another_run(env):
+    tmp = env.tmp
+    base = tmp / 'runs'
+    base.mkdir()
+    for name in ('runA', 'runB'):
+        make_run(base, name)
+    export_dir = tmp / 'export'
+    queued = []
+    with_trainer(env, tmp)
+    env.monkeypatch.setattr(bridge, 'queue_local', lambda *a: queued.append(a) or (True, 'queued'))
+    gate = threading.Event()
+    waiting = []
+    real_export_dir = common.export_dir
+
+    def slow_export_dir():  # the export is held at its first await (resolving the folder)
+        if not gate.is_set():
+            waiting.append(1)
+            gate.wait(8)
+        return real_export_dir()
+
+    async def scenario(h):
+        await open_run_and_propose(h, base)
+        h.field('Job name', ui.input, 'runs').set_value('runA_next')
+        env.monkeypatch.setattr(common, 'export_dir', slow_export_dir)
+        h.click(runs_buttons(h)['Queue locally'])
+        await wait_for(lambda: waiting, what='the export to wait')
+        select = h.field('Run', ui.select, 'runs')
+        select.set_value(str(base / 'runB'))  # another run is picked while the export waits
+        await wait_for(lambda: 'runB' in h.labels('runs'), what='run B')
+        gate.set()
+        await settle(0.6)
+        assert sorted(p.name for p in export_dir.glob('*')) == [], 'the old run export was written after a new pick'
+        assert not queued, 'the old run export was queued'
+    env(scenario)
+
+
+def test_r4_the_old_export_card_is_hidden_while_a_new_scan_runs(env):
+    gate = threading.Event()
+    original = dataset_scan.scan
+    started = []
+
+    def slow_scan(*args):
+        started.append(1)
+        if len(started) > 1:
+            gate.wait(8)
+        return original(*args)
+
+    env.monkeypatch.setattr(dataset_scan, 'scan', slow_scan)
+
+    async def scenario(h):
+        await recommend_ready(h)
+        save = h.button('Save YAML', 'recommend')
+        assert shown(save) and h.state.rec is not None
+        h.click(h.button('Scan folders', 'recommend'))
+        await wait_for(lambda: len(started) > 1, what='the second scan to start')
+        await settle(0.2)
+        assert h.state.rec is None, 'the old recommendation stays during the scan'
+        assert not shown(save), 'the old Export card can still be used during the scan'
+        gate.set()
+        await wait_for(lambda: h.button('Scan folders', 'recommend').enabled, what='the scan to end')
     env(scenario)
