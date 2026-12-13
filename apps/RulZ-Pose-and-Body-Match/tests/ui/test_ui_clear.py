@@ -84,6 +84,7 @@ def test_clearing_deletes_the_results_and_the_window_shows_none_of_them(qapp, tm
 
     settings, confirm = _to_confirm(window)
     confirm.confirm_button.click()
+    pump(qapp, lambda: not window.clearing, what="the clearing")  # it runs in a thread
 
     assert _counts(data) == (0, 0) and _thumbs(data) == []
     assert sorted(p.name for p in (tmp_path / "refs").iterdir()) == images
@@ -110,6 +111,7 @@ def test_a_held_lock_gives_the_error_note_and_deletes_nothing(qapp, tmp_path, re
     settings, confirm = _to_confirm(window)
     with DataLock(data):
         confirm.confirm_button.click()
+        pump(qapp, lambda: not window.clearing, what="the clearing")  # it runs in a thread
     assert window.note.text() == (
         "An analysis is running, so nothing was cleared. Try again when it ends.")
     assert (_counts(data), _thumbs(data)) == before
@@ -139,6 +141,7 @@ def test_a_thumbnail_that_cannot_be_deleted_gives_a_warning_but_the_window_is_cl
     monkeypatch.setattr(maintenance.os, "unlink", unlink)
     settings, confirm = _to_confirm(window)
     confirm.confirm_button.click()
+    pump(qapp, lambda: not window.clearing, what="the clearing")  # it runs in a thread
     monkeypatch.undo()
     assert _counts(data) == (0, 0) and _thumbs(data) == [stuck]
     assert "1 thumbnail could not be deleted; analysing the library again replaces them." in window.note.toolTip()
@@ -160,6 +163,7 @@ def test_a_sqlite_error_from_the_clear_becomes_a_note_and_changes_nothing(qapp, 
 
     monkeypatch.setattr(mw, "clear_analyses", boom)
     window._clear_results()
+    pump(qapp, lambda: not window.clearing, what="the clearing")  # it runs in a thread
     assert window.note.toolTip() == "The saved results could not be cleared: database is locked"
     assert window.results.model.rowCount() == shown
     assert "7 of 7 analysed" in window.library_panel.info.text()
@@ -172,4 +176,5 @@ def test_the_note_says_one_analysis_and_one_thumbnail_in_the_singular(qapp, tmp_
     window = ready
     monkeypatch.setattr(mw, "clear_analyses", lambda _data: ClearResult(1, 2, 1, True))
     window._clear_results()
+    pump(qapp, lambda: not window.clearing, what="the clearing")  # it runs in a thread
     assert window.note.text() == "Cleared 1 saved analysis and 1 thumbnail."

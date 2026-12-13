@@ -15,6 +15,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QItemSelectionModel,
     QMimeData,
     QModelIndex,
     QPoint,
@@ -314,13 +315,13 @@ class ResultsPanel(QFrame):
     def set_filters(self, min_score: int, top_n: int) -> None:
         """Filter the grid. Only reorders and refilters rows: thumbnails stay cached."""
         self._min_score = min_score
-        self.model.set_filters(min_score, top_n)
+        self._keeping_current(lambda: self.model.set_filters(min_score, top_n))
         self._refresh()
 
     def set_result(self, result: RankResult | None) -> None:
         self._result = result
         self._message = None
-        self.model.set_entries([] if result is None else result.ranked)
+        self._keeping_current(lambda: self.model.set_entries([] if result is None else result.ranked))
         if self._group != MATCHES_KEY and (result is None or not result.groups.get(self._group)):
             self._group = MATCHES_KEY
         self._refresh()
@@ -350,6 +351,26 @@ class ResultsPanel(QFrame):
             self._refresh()
 
     # -- internals --------------------------------------------------------------------------
+    def _keeping_current(self, change: Callable[[], None]) -> None:
+        """Run a model change (it resets the model) and make the tile that was current, and
+        selected if it was, current again when its file is still shown. The scroll position is
+        left as the reset made it."""
+        view = self.grid
+        index = view.currentIndex()
+        entry = self._entry_at(index)
+        was_selected = entry is not None and view.selectionModel().isSelected(index)
+        change()
+        if entry is None:
+            return
+        row = next((i for i, e in enumerate(self.model.entries()) if e.path == entry.path), None)
+        if row is None:
+            return
+        bar = view.verticalScrollBar()
+        value = bar.value()
+        flags = QItemSelectionModel.SelectionFlag.ClearAndSelect if was_selected else QItemSelectionModel.SelectionFlag.NoUpdate
+        view.selectionModel().setCurrentIndex(self.model.index(row, 0), flags)
+        bar.setValue(value)
+
     def _refresh(self) -> None:
         self._rebuild_chips()
         result = self._result
@@ -374,20 +395,32 @@ class ResultsPanel(QFrame):
             self.stack.setCurrentIndex(1)
 
     def _rebuild_chips(self) -> None:
+        result = self._result
+        entries = []
+        if result is not None:
+            entries = [(MATCHES_KEY, "Matches", self.model.rowCount())]
+            for key in GROUP_ORDER:
+                n = len(result.groups.get(key, ()))
+                if n:
+                    entries.append((key, GROUP_TITLES[key], n))
+        if result is not None and [k for k, _t, _n in entries] == list(self._chips):
+            # The same chips as before (every slider tick lands here): only the counts and the
+            # checked one change, so no widget is destroyed or made.
+            for key, _title, count in entries:
+                chip = self._chips[key]
+                if chip.count() != count:
+                    chip.setCount(count)
+                chip.setChecked(key == self._group)
+            self.chip_widget.setVisible(len(entries) > 1)
+            return
         while self.chip_row.count():
             item = self.chip_row.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         self._chips = {}
-        result = self._result
         if result is None:
             self.chip_widget.setVisible(False)
             return
-        entries = [(MATCHES_KEY, "Matches", self.model.rowCount())]
-        for key in GROUP_ORDER:
-            n = len(result.groups.get(key, ()))
-            if n:
-                entries.append((key, GROUP_TITLES[key], n))
         for key, title, count in entries:
             chip = Chip(title, count)
             chip.setChecked(key == self._group)
