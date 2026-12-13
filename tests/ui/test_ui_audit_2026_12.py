@@ -230,3 +230,26 @@ def test_badge_stays_analysing_after_a_search_inside_a_run(qapp, tmp_path, make_
     assert ev.of("input_ready"), "the search was never answered"
     later = [status for _done, status in seen[6:]]
     assert later and set(later) == {"analysing"}, seen
+
+
+# -- preview thread after the panel is gone -----------------------------------------------
+
+
+def test_preview_thread_ends_quietly_when_the_panel_signal_is_gone(tmp_path, monkeypatch):
+    """PySide raises TypeError ("only accepts 0 argument(s)") instead of RuntimeError when a
+    deleted panel's signal is emitted mid-teardown; the preview thread must just end."""
+    import threading
+
+    from posematch.ui import input_panel
+
+    monkeypatch.setattr(input_panel, "decode_preview", lambda path: (None, 1, 1))
+    errors: list = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: errors.append(args.exc_value))
+
+    def gone(*_args):
+        raise TypeError(" only accepts 0 argument(s), 4 given!")
+
+    jobs = input_panel._PreviewJobs(gone)
+    jobs.submit(1, str(tmp_path / "a.png"))
+    jobs._thread.join(timeout=5)
+    assert not jobs._thread.is_alive() and errors == []
