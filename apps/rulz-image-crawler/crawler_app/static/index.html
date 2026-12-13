@@ -456,6 +456,7 @@
     runThreshold = threshold;
     runSource = source;
     liveFolder = null;
+    status = null;  // the previous run's final status must not leak into this one (renderCounts, onerror)
     problems = [];
     matches.clear();
     showLive();
@@ -494,6 +495,10 @@
     es.onerror = () => {
       // The server closes the stream after a final status; EventSource would reconnect forever.
       if (FINAL.has(status)) { es.close(); es = null; }
+      else if (es && es.readyState === EventSource.CLOSED) {
+        // The browser gave up reconnecting (the app restarted mid-run, so /events now answers 404).
+        $("statusMsg").textContent = "Lost the connection to the app. Reload the page.";
+      }
     };
   }
 
