@@ -336,6 +336,17 @@ def create_app(
             raise ModelServerDown("health check failed")
         if not folder:
             await mgr.ensure_browser()
+        # No await from here to create(): two identical Start clicks cannot both pass. A page reloaded
+        # during a slow start would otherwise start a second run on the same GPUs.
+        source = os.path.normcase(folder) if folder else body.url
+        for other in mgr.runs.values():
+            if (
+                other.status not in FINAL_STATUSES
+                and (os.path.normcase(other.opts.folder) if other.opts.folder else other.opts.url) == source
+                and other.opts.tag_id == body.tag.id
+                and other.opts.rubric == body.tag.rubric
+            ):
+                raise HTTPException(409, "This search is already running.")
         run = mgr.create(
             RunOptions(
                 url=body.url or "",
