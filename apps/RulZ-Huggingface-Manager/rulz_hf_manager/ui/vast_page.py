@@ -1264,7 +1264,9 @@ async def vast_page() -> None:
             render_jobs(note=note)
         return bool(note)
 
-    async def load_jobs() -> None:
+    async def load_jobs(shared: bool = False) -> None:
+        """``shared``: the 5 s timer's refresh, which may reuse what another tab of this instance just fetched. Every
+        refresh a person or an action asks for makes its own call."""
         state['jobs_ticket'] += 1
         ticket = state['jobs_ticket']
         if attached_elsewhere_shown():
@@ -1284,7 +1286,7 @@ async def vast_page() -> None:
         state['jobs_conn'] = conn
         state['jobs_inflight'] = ticket  # the newest request; an older one still hanging does not count
         try:
-            r = await run.io_bound(lambda: vast.Remote(conn).call('jobs', timeout=45))
+            r = await run.io_bound(lambda: vast.shared_jobs(conn, fresh=not shared))
             if ticket == state['jobs_ticket'] and not attached_elsewhere_shown():
                 state['jobs'] = r.get('jobs', [])
                 render_jobs()
@@ -1512,7 +1514,7 @@ async def vast_page() -> None:
         if state.get('jobs_inflight') is not None and state['jobs_inflight'] == state['jobs_ticket']:
             return  # a slow instance: do not stack a new ssh call every 5 s behind the one still running
         if any(j.get('state') in ACTIVE_STATES for j in state['jobs']):
-            await load_jobs()
+            await load_jobs(shared=True)
 
     async def init() -> None:
         render_key_box()
