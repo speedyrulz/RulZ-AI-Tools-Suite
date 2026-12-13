@@ -22,7 +22,7 @@ from rulzllm import config as rcfg
 
 from . import runconfig, state
 from .data_page import show_problem, step_shape_lines, step_shape_of
-from .frame import frame, notify_error, notify_ok
+from .frame import confirm, frame, notify_error, notify_ok
 from .jobs import (check_dir, job_name_error, job_taken, safe_job_name, suggest_free_name, tail_lines)
 from .theme import button
 from .widgets import bound_fields, card, file_input, folder_input, page_title
@@ -764,6 +764,8 @@ def build() -> None:
             with ui.row().classes("items-center gap-3"):
                 plan_btn = button("Estimate fit", icon="calculate")
                 fit_btn = button("Check fit on the GPU", icon="speed")
+                fit_stop_btn = button("Force stop", icon="stop_circle").mark("fit-force-stop")
+                fit_stop_btn.set_visibility(False)
             fit_status = ui.label("").classes("text-sm")
             fit_log_box = ui.element("div").classes("rz-well w-full").style("max-height: 180px; overflow: auto")
             with fit_log_box:
@@ -905,8 +907,27 @@ def build() -> None:
             fit_box.clear()
             refresh()
 
+        async def force_stop_fit() -> None:
+            if not st.fit.is_running():
+                refresh()
+                return
+            if not await confirm("Stop the fit check now?", "Its result is not kept.", ok_label="Stop now",
+                                 primary=False):
+                return
+            try:
+                stopped = await run.io_bound(st.fit.force_stop)
+            except Exception as e:  # noqa: BLE001
+                notify_error(e)
+                return
+            if stopped:
+                notify_ok("Fit check stopped")
+            else:
+                ui.notify("The fit check had already ended.")
+            refresh()
+
         plan_btn.on_click(start_plan)
         fit_btn.on_click(start_fit)
+        fit_stop_btn.on_click(force_stop_fit)
 
         def refresh() -> None:
             plan_running, fit_running = st.plan.is_running(), st.fit.is_running()
@@ -920,6 +941,7 @@ def build() -> None:
                 messages.append("Loading the model and running one step on the GPU...")
             fit_status.set_text(" ".join(messages))
             fit_log_box.set_visibility(fit_running)
+            fit_stop_btn.set_visibility(fit_running)
             if fit_running:
                 fit_log.set_text(st.fit.tail(FIT_LOG_LINES))
             for key, job, render, summarize in (("plan", st.plan, render_plan, lambda r: plan_summary(r, form.get("base_format"))),
@@ -928,12 +950,17 @@ def build() -> None:
                 if work is None or job.is_running():
                     continue
                 result = job.result()
-                sig = (str(work), repr(result)[:200], form.get("base_format") if key == "plan" else None)
+                forced = bool((job.last_exit() or {}).get("forced")) if result is None else False
+                sig = (str(work), repr(result)[:200], form.get("base_format") if key == "plan" else None, forced)
                 if shown.get(key) == sig:
                     continue
                 shown[key] = sig
                 box = plan_box if key == "plan" else fit_box
-                if result is None:
+                if result is None and forced:
+                    box.clear()
+                    with box:
+                        ui.label(f"The {job.kind} was stopped.").classes("text-sm")
+                elif result is None:
                     box.clear()
                     last = tail_lines(work / job.log_name, FIT_LOG_LINES)
                     if last:
