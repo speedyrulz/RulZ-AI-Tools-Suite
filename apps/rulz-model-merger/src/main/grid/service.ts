@@ -668,6 +668,7 @@ export class GridService extends EventEmitter {
     const outputs = new Set(ctx.info.imageOutputs)
     let found: { nodeId: string; image: HistoryImage } | undefined
     let historyFailures = 0
+    let lastHistoryError = ''
     for (let attempt = 0; attempt < 8; attempt++) {
       if (attempt > 0) {
         await sleep(this.d.historyRetryMs ?? 250)
@@ -680,12 +681,14 @@ export class GridService extends EventEmitter {
         found = history?.images.find((i) => outputs.has(i.nodeId))
       } catch (e) {
         if (++historyFailures >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+        lastHistoryError = (e as Error).message
         continue
       }
       if (found) break
     }
     if (!found) {
-      fail('ComfyUI finished without returning an image.')
+      // The last looks failed: say so, rather than claiming ComfyUI returned no image.
+      fail(historyFailures > 0 ? `ComfyUI's history could not be read: ${lastHistoryError}` : 'ComfyUI finished without returning an image.')
       return
     }
     let bytes: Buffer | undefined
@@ -958,9 +961,9 @@ export class GridService extends EventEmitter {
 
   /** Saves the starred cells in grid.json and tells listeners (the 'job' event). Rejects for a running or unknown grid. */
   async setFavourites(id: string, cells: GridCellRef[]): Promise<GridJob> {
-    const dir = await this.knownFolder(id)
     const ctx = this.jobs.find((c) => c.job.id === id)
     if (ctx) {
+      await this.knownFolder(id)
       if (ctx.job.status === 'running') throw new Error('This grid is still running. Wait for it to finish first.')
       ctx.job.favourites = this.cleanFavourites(ctx.job, cells)
       await this.persist(ctx)
@@ -969,8 +972,10 @@ export class GridService extends EventEmitter {
     }
     // A grid from an earlier session: rewrite its grid.json, keeping the rest of the record as it is. Calls for the same
     // grid run one after the other (like persist() does for this session's grids), so two of them never write at once.
+    // The call takes its place in that queue before anything is awaited, so the queue keeps the order of the calls.
     const previous = this.oldGridWrites.get(id) ?? Promise.resolve()
     const run = previous.then(async () => {
+      const dir = await this.knownFolder(id)
       const file = join(dir, 'grid.json')
       let raw: Record<string, unknown>
       try {

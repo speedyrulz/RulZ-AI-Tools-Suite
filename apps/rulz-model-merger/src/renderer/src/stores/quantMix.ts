@@ -30,6 +30,8 @@ import { useVerify } from './quantVerify'
 import { verifyJobIsActive } from '../lib/quantVerify'
 
 export const SAVE_DELAY_MS = 600
+/** The longest a close waits for the mixes to be saved; after it the window closes even if the save hangs. */
+export const CLOSE_SAVE_TIMEOUT_MS = 5000
 
 export type HeatMode = 'format' | 'sensitivity'
 export type SaveState = 'idle' | 'saving' | 'saved' | 'error'
@@ -486,13 +488,39 @@ export const useMix = create<MixStore>((set, get) => ({
 
   init: () => {
     const off = window.rulz.on('quant:reportsChanged', () => void get().loadReports())
-    // Edits waiting for the save delay are sent when the window closes or reloads.
-    const onUnload = (): void => void get().flushSave()
+    // Unsaved mix edits (waiting for the save delay, or a save that is out with newer edits behind it) must reach the main
+    // process before the window goes: an async save started during unload is not waited for. So the close is cancelled
+    // (Electron cancels silently), the saves are awaited, and the window is closed again. The second close passes through;
+    // a save that hangs or fails holds the close for CLOSE_SAVE_TIMEOUT_MS at most.
+    let closeAllowed = false
+    let closeWaiting = false
+    let closeTimer: number | undefined
+    const onUnload = (e?: { preventDefault?: () => void; returnValue?: unknown }): void => {
+      if (closeAllowed) return
+      if (!pendingSave && !inflight) return
+      if (e) {
+        e.preventDefault?.()
+        e.returnValue = false
+      }
+      if (closeWaiting) return
+      closeWaiting = true
+      let finished = false
+      const finish = (): void => {
+        if (finished) return
+        finished = true
+        window.clearTimeout(closeTimer)
+        closeAllowed = true
+        window.close()
+      }
+      closeTimer = window.setTimeout(finish, CLOSE_SAVE_TIMEOUT_MS)
+      get().flushSave().then(finish, finish)
+    }
     window.addEventListener?.('beforeunload', onUnload)
     return () => {
       off()
       window.removeEventListener?.('beforeunload', onUnload)
       window.clearTimeout(saveTimer)
+      window.clearTimeout(closeTimer)
     }
   }
 }))
