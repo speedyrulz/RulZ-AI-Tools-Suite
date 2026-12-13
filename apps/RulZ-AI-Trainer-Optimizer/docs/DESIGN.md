@@ -12,8 +12,9 @@ with the code that depends on it.
    - queues it in a local RulZ AI Trainer (`output/_queue.json`, through the trainer's own `TrainQueue`), or
    - queues it on vast.ai through the trainer's own `scripts/vast/rulz_fleet.py queue add` (which pushes the
      dataset and repoints its paths).
-   The app never writes the trainer's files by hand: every write goes through the trainer's own Python code, run
-   with the trainer's own interpreter, so the formats stay owned by the trainer.
+   The app writes the config YAML itself (`export.write`, flat `TrainConfig` keys). Validating and queueing go
+   through the trainer's own Python code, run with the trainer's own interpreter, so the queue and fleet formats stay
+   owned by the trainer.
 3. **Analyse runs**: reads RulZ AI Trainer run folders (local `output/<job>/`, pulled vast runs in
    `~/.rulz_vast/runs/` and `~/.rulz_vast/fleet/runs/`, or any folder), shows the best checkpoint by face, body and
    combined likeness with its probe images, detects flaws from the numbers, lets the user tick flaws they see in the
@@ -35,7 +36,7 @@ apps/RulZ-AI-Trainer-Optimizer/
     general.yaml
     models/<arch>.yaml           # one per RulZ AI Trainer arch
   rulz_optimizer/
-    __init__.py                  # __version__ = "0.1.0", APP_NAME = "RulZ AI Trainer Optimizer"
+    __init__.py                  # __version__ (the app version, bumped per release), APP_NAME = "RulZ AI Trainer Optimizer"
     __main__.py  main.py         # NiceGUI app, port search from 8775, /api/rulz-ping
     settings.py                  # app settings (see "Settings")
     knowledge.py                 # load + validate the knowledge base
@@ -47,7 +48,11 @@ apps/RulZ-AI-Trainer-Optimizer/
     diagnose.py                  # run -> flaws -> fixes -> next config
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
     advisor.py                   # run Claude Code / Codex / Grok Build / Antigravity read-only
-    ui/ theme.py  recommend_page.py  runs_page.py  advisor_page.py  settings_page.py  common.py
+    _proc.py                     # run a command with a timeout that kills the whole process tree (advisor, bridge)
+    _trainer_helper.py           # run with the trainer's own Python: validate / queue (called by bridge.py)
+    static/                      # icon.png, logo-dark.png, logo-light.png (served by the app)
+    ui/ __init__.py  theme.py  common.py  recommend_page.py  runs_page.py  advisor_page.py  knowledge_page.py
+        settings_page.py
   tools/snapshot_trainer_keys.py # regenerates trainer_keys.py from apps/RulzTrainer/rulztrainer/config.py
   tests/                         # pytest, no network, no GPU, no real CLIs
 ```
@@ -109,7 +114,9 @@ base:                             # the character starting recipe: TrainConfig k
   network_type: {value: lora, why: ..., confidence: ..., sources: [...]}
   lora_rank: {...}
   learning_rate: {...}
-steps:                            # how many steps; total = clamp(round_to(epochs * images * repeats / batch))
+steps:                            # how many steps; total = clamp(round_to(epochs * count * repeats / batch)), where
+                                  # count = images * crop factor + videos; the factor comes from the recommended
+                                  # crop_augment (face 1.6, face+bust 2.2, otherwise 1; always 1 for ideogram4)
   epochs: 100
   min: 1000
   max: 4000
@@ -194,8 +201,8 @@ list), `median_mp_max`, `median_mp_min`.
 - `focus`: `face` (face only) or `face_body` (face and body).
 - `target`: `local` or `vast`; `vram_gb` (number; from nvidia-smi when local, typed for vast).
 - `trigger`: trigger word (default: from the folder name, lower-case, no spaces).
-- `base_config`: optional path to an existing RulZ AI Trainer `config.yaml` (from a previous run or the WebUI).
-  Its model / hardware keys (model paths, quant, block swap, attention, devices) are kept; the recommendation
+- `base_config`: optional path to an existing RulZ AI Trainer `config.yaml` (from a previous run or the WebUI); a
+  field under the goals on the Recommend tab, not in the Export panel. Its model / hardware keys (model paths, quant, block swap, attention, devices) are kept; the recommendation
   overlays training keys only.
 
 ## Module APIs (Python)
@@ -249,7 +256,7 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     # -> model_arch, model_path (unless base_config gives model keys)
 
 # trainer_keys.py  (generated; do not edit by hand)
-TRAINER_VERSION = "3.28.0"
+TRAINER_VERSION = "4.69.0"   # the trainer version the snapshot was taken from (the current value is in the file)
 KEYS: dict[str, str]        # key -> python type name ("int", "float", "str", "bool", "list", "dict")
 DEFAULTS: dict[str, Any]
 OPTIMIZERS: tuple[str, ...]; TIMESTEP_SAMPLING: tuple[str, ...]; LR_SCHEDULERS: tuple[str, ...]
@@ -261,24 +268,31 @@ def build_config(rec: Recommendation, job_name: str, base_config: dict | None = 
                  extra: dict | None = None) -> dict        # only KEYS; floats written so YAML reads them as numbers
 def to_yaml(cfg: dict, header: str) -> str                 # header = comment lines: app version, trainer version,
                                                             # model, date, "made by RulZ AI Trainer Optimizer"
-def write(cfg: dict, path: Path, header: str) -> Path      # atomic (tmp + os.replace)
+def write(cfg: dict, path: Path, header: str, overwrite: bool = True) -> Path
+    # atomic (tmp + os.replace); overwrite=False raises FileExistsError when the file exists (the UI asks first)
 def load_trainer_config(path: Path) -> dict                # lenient read of a trainer config.yaml
 
 # runs.py
 @dataclass class ProbePoint: step: int; face: float|None; body: float|None; combined: float|None;
     face_seeds: list[float]; body_seeds: list[float]; best: float|None; best_step: int|None;
     body_missing: int|None; drift_share: float|None; kept_share: float|None; copy: float|None;
-    face_over: float|None; body_over: float|None
+    face_over: float|None; body_over: float|None; scale: str = "raw"   # "norm" | "raw" | "missing"
+    racer: str = ""                                                    # race configuration ("" outside a race)
 @dataclass class Checkpoint: path: Path; step: int | None; kind: str   # "periodic" | "final" | "best" | "best_face"
                                                                         # | "best_body" | "racer"
 @dataclass class Run: path: Path; job: str; arch: str | None; config: dict; status: dict; probes: list[ProbePoint];
     checkpoints: list[Checkpoint]; probe_images: dict[int, list[Path]]; samples: list[Path];
     lr_series: list[tuple[int, float]]; loss_series: list[tuple[int, float]]; errors: list[str];
-    finished: bool; race: dict | None
+    finished: bool; race: dict | None; probe_images_by_racer: dict[tuple[str, int], list[Path]]
+    # probe_images mixes the racers' images of one step; probe_images_by_racer is {(racer, step): images}
 def find_runs(roots: list[Path]) -> list[Path]   # folders holding config.yaml plus status.json or likeness.jsonl
 def default_roots(trainer_dir: Path | None) -> list[Path]   # <trainer>/output, ~/.rulz_vast/runs, ~/.rulz_vast/fleet/runs
 def load_run(path: Path) -> Run                  # tolerant: missing files give empty fields, never raises on bad lines
-def best_points(run: Run) -> dict[str, ProbePoint | None]   # "face", "body", "combined" (normalised scores preferred)
+def main_probes(run: Run) -> list[ProbePoint]    # the probes of the racer(s) that own the run's result (the race winner,
+    # with the probes after the race when it is the race's "last"); only the normalised ones when it has any
+def probe_images_of(run: Run, racer: str = "") -> dict[int, list[Path]]   # one racer's probe images by step
+def best_points(run: Run) -> dict[str, ProbePoint | None]   # "face", "body", "combined" over main_probes(run)
+def recorded_best_point(run: Run) -> ProbePoint | None      # the trainer's recorded best, else the best normalised
 
 # diagnose.py
 @dataclass class Finding: symptom: str; detail: str; evidence: dict; severity: str  # "info" | "warn" | "bad"
@@ -302,9 +316,11 @@ def validate(inst: TrainerInstall, cfg_path: Path) -> tuple[bool, str]   # Train
 def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool, str]  # TrainQueue(output).add(...)
 def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path]) -> tuple[bool, str]
     # rulz_fleet.py queue add ... in the trainer's python; exit codes 0 ok, 1 refused, 2 timeout, 3 unreachable
-def open_webui(inst: TrainerInstall) -> None     # starts run_webui.bat / run_webui.sh if not already running
+def open_webui(inst: TrainerInstall) -> str      # starts run_webui.bat / run_webui.sh if not already running;
+                                                 # returns the message to show the user
 # All subprocesses: list args (no shell), timeout, capture output, never block the UI thread (run in a thread /
-# nicegui run.io_bound).
+# nicegui run.io_bound). validate / queue_* run through _proc.run_capture, which on a timeout kills the whole process
+# tree (not only the direct child) and returns what was printed so far.
 
 # advisor.py
 PROVIDERS = ("claude", "codex", "grok", "agy")
@@ -328,15 +344,19 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
 `settings.json` in `%APPDATA%/RulZ-AI-Trainer-Optimizer/` (Windows) or `~/.config/rulz-ai-trainer-optimizer/`:
 `trainer_dir`, `advisor` (`claude|codex|grok|agy|none`), `advisor_model` per provider, `export_dir` (default
 `<trainer_dir>/configs` when known, else `~/Documents/RulZ AI Trainer Optimizer`), `run_roots` (extra folders),
-`last` (last model, folders, goals). Written atomically.
+`last` (last model, folders, goals). Written atomically (a unique temporary file in the same folder, then
+`os.replace`). A damaged or unreadable file is kept aside (`settings.json.broken-<time>` / `.unread-<time>`: renamed,
+else copied); when that fails too the file is left untouched, `settings.save()` returns `False` instead of writing
+(`True` when written) and `settings.is_protected()` is true.
 
 ## UI (NiceGUI, the suite's one look)
 
 Dark default and light theme from the suite tokens (`--rz-*`, red `#ED000D`, Segoe UI Variable / Cascadia Code,
 32/36/44 px buttons, 6/8/12 px radii, red primary button, 2 px focus ring); copy `rulz_hf_manager/ui/theme.py`.
 Tabs: **Recommend** (model picker with summary, dataset folders + scan results and warnings, goals, the settings
-table with value / why / confidence chip / sources, evaluation advice, Export panel: job name, base config, Save
-YAML, Validate, Queue locally, Queue on vast.ai, Open RulZ AI Trainer), **Runs** (run list from roots, run detail:
+table with value / why / confidence chip / sources, evaluation advice, Export panel: job name, Save
+YAML, Validate, Queue locally, Queue on vast.ai, Open RulZ AI Trainer; the goals above it include the optional base
+config), **Runs** (run list from roots, run detail:
 likeness chart, best face/body/combined with probe images, findings, visual-flaw checkboxes, proposals with
 checkboxes, Export next config; a Samples section with a step picker, the best checkpoint's step marked), **Ask AI**
 (provider + model, context preview, question, answer), **Knowledge** (browse per model, the dataset rules, and the
