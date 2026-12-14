@@ -11,6 +11,7 @@ file actions (rename, move, verified copy, holding folder) there.
     python3 wsl_agent.py find-hf-cache
     python3 wsl_agent.py workflows <folder>...        stdin: one JSON line per file already known {"path", "size", "mtime"}
     python3 wsl_agent.py fileop '<json>'
+    python3 wsl_agent.py fileop -                     stdin: the JSON (hold-plan only: a list of hold dry runs)
 
 One JSON object per line on stdout, flushed after each. scan, hash and the find commands only read. fileop changes
 files, always through fsops.py (the same code the app runs on Windows): {"op": ..., ...} as one argument, answered by
@@ -355,17 +356,26 @@ def cmd_fileop(args) -> int:
     copy obeys before its commit (and cleans up its own partials); every other operation runs to its end. With
     "cancel_on_eof": true the app keeps stdin open and closes it to cancel a copy cleanly. Lines
     {"type": "partial-created" | "partial-removed" | "dir-created" | "dir-removed", "path"} report what a copy made
-    and took away, so the app cleans up only what this run made."""
+    and took away, so the app cleans up only what this run made.
+
+    The argument "-" (0.9.0): the JSON object is read from standard input instead (all of it, UTF-8), for a request
+    too long for wsl.exe's command line (the batch's hold-plan). Only for an operation that never changes a file:
+    hold-plan; and never with "cancel_on_eof", which needs the standard input for itself."""
     if len(args) != 1:
         sys.stderr.write('fileop needs exactly one JSON argument\n')
         return 2
+    from_stdin = args[0] == '-'
     try:
-        req = json.loads(args[0])
-    except ValueError:
+        raw = sys.stdin.buffer.read().decode('utf-8') if from_stdin else args[0]
+        req = json.loads(raw)
+    except (ValueError, OSError):
         sys.stderr.write('fileop: the argument is not JSON\n')
         return 2
     if not isinstance(req, dict):
         sys.stderr.write('fileop: the argument is not a JSON object\n')
+        return 2
+    if from_stdin and (req.get('op') != 'hold-plan' or req.get('cancel_on_eof')):
+        sys.stderr.write('fileop: only hold-plan is read from standard input\n')
         return 2
     req['side'] = 'wsl'
     cancel = threading.Event()

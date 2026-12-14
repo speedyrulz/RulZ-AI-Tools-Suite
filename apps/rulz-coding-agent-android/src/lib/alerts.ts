@@ -1,4 +1,5 @@
 import type { AgentEvent, PendingPrompt, TimelineItem } from '@shared/types'
+import { detailLine, MAX_ALLOW_DETAIL, waitingButtons, type WaitingButtons } from './notificationAnswer'
 
 // Which agent events become phone notifications. Kept free of the phone's plugins so it can be tested.
 
@@ -22,7 +23,8 @@ const FINISHED_SLOTS = 20
 export type AlertChannel = 'waiting' | 'finished'
 
 export type AlertAction =
-  | { kind: 'show'; id: number; channel: AlertChannel; title: string; body: string }
+  /** `buttons`: a waiting notification that can be answered from its buttons (only while the app stays connected in the background). */
+  | { kind: 'show'; id: number; channel: AlertChannel; title: string; body: string; buttons?: WaitingButtons }
   | { kind: 'cancel'; id: number }
 
 export interface AlertContext {
@@ -32,6 +34,8 @@ export interface AlertContext {
   timeline: TimelineItem[]
   /** Counts finished notifications, for their ids. */
   finishedCount: number
+  /** Given while the app stays connected in the background: waiting notifications get answer buttons. */
+  answerFrom?: { computerId: string; projectPath: string }
 }
 
 const clip = (s: string, n = 180): string => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
@@ -84,7 +88,12 @@ export function alertFor(e: AgentEvent, ctx: AlertContext): AlertAction[] {
         : p.kind === 'question'
           ? [`Question · ${project}`, p.question]
           : [`Paused · ${project}`, p.message]
-    return [{ kind: 'show', id: WAITING_ID, channel: 'waiting', title, body: clip(plainText(body), 300) }]
+    const shown = clip(plainText(body), 300)
+    if (!ctx.answerFrom) return [{ kind: 'show', id: WAITING_ID, channel: 'waiting', title, body: shown }]
+    // The command or file goes on its own line exactly as the Allow check saw it: not cut, no markdown removed.
+    // Longer than MAX_ALLOW_DETAIL it is cut, but then Allow opens the app anyway.
+    const detail = p.kind === 'approval' ? clip(detailLine(p), MAX_ALLOW_DETAIL) : ''
+    return [{ kind: 'show', id: WAITING_ID, channel: 'waiting', title, body: detail ? `${shown}\n${detail}` : shown, buttons: waitingButtons(p, ctx.answerFrom) }]
   }
   if (e.type === 'task-end') {
     const actions: AlertAction[] = [{ kind: 'cancel', id: WAITING_ID }]

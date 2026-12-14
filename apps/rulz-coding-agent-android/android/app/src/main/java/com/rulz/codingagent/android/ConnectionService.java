@@ -82,6 +82,11 @@ public class ConnectionService extends Service {
             .build();
     }
 
+    /** Whether the background connection runs now (notification buttons are offered only then). */
+    static synchronized boolean isRunning() {
+        return running != null && !running.destroyed;
+    }
+
     /** Changes what the ongoing notification says. Works while the app is in the background. */
     static synchronized boolean update(Context context, String newTitle, String newText) {
         // Kept even while the service isn't running: the next start shows it.
@@ -144,6 +149,8 @@ public class ConnectionService extends Service {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
             wakeLock = null;
         }
+        // Outside the lock above: WaitingNotification takes its own lock and may ask isRunning().
+        WaitingNotification.backgroundStopped(getApplicationContext());
         super.onDestroy();
     }
 

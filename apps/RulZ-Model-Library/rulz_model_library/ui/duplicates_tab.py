@@ -22,6 +22,7 @@ class DuplicatesTab:
         self.actions = actions or ActionDialogs(library)
         self.busy = False
         self._summary: Any = None
+        self._keep_btn: Any = None
         self._list_box: Any = None
         self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
 
@@ -33,7 +34,14 @@ class DuplicatesTab:
                          'until you empty it on the Holding tab (or after the days set in Settings).') \
                     .classes('text-sm')
 
-            self._summary = ui.label('').classes('text-xs rulz-muted')
+            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                self._summary = ui.label('').classes('text-xs rulz-muted')
+                if callable(getattr(self.library, 'keep_one_plan', None)):
+                    self._keep_btn = ui.button('Keep one copy of each', icon='filter_1', color=None,
+                                               on_click=self.actions.open_keep_one) \
+                        .props('outline dense no-caps size=sm')
+                    self._keep_btn.tooltip('Pick which copy of every duplicate stays; the others go to Holding '
+                                           'and can be restored one at a time.')
             self._list_box = ui.column().classes('w-full gap-3')
 
         self.refresh()
@@ -41,6 +49,11 @@ class DuplicatesTab:
     def set_busy(self, busy: bool) -> None:
         if busy != self.busy:
             self.busy = busy
+            if self._keep_btn is not None:
+                if busy:
+                    self._keep_btn.disable()
+                else:
+                    self._keep_btn.enable()
             self.refresh()
 
     def refresh(self) -> None:

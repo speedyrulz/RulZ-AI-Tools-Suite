@@ -4,7 +4,7 @@ A Windows desktop app for running local LLMs, modelled on LM Studio's feature se
 llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`.
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
-Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md)).
+Document folders (RAG) and the other features still to come are planned (see [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md)).
 
 | Dark (default) | Light |
 | --- | --- |
@@ -23,6 +23,12 @@ Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/
 - **My Models** — scans a folder (default `C:\LLM`) for `.gguf` files, reads GGUF metadata (architecture,
   parameters, quantization, trained context, layers), pairs vision projectors (`mmproj`) and MTP draft files with
   their model, joins split shards, and watches the folder for changes.
+- **Discover** — searches Hugging Face for GGUF models, lists each repository's quantizations (split shards as one
+  choice, projectors and MTP draft files as extras) with a fits / partly on CPU / won't fit verdict for your GPUs,
+  read from the GGUF header before anything is downloaded, and downloads into the models folder
+  (`<models folder>\<owner>\<repo>\`): several connections per large file, pause, resume (also after a restart),
+  a free-space check, and a sha256 check against the Hub before the file is added; a file is never overwritten, and a
+  partial or bad file goes to the Recycle Bin. Gated repositories use the Hugging Face token set on the vast.ai page.
 - **Model loading** (`Ctrl+L`) — context length, GPU offload (auto-fit / all / N layers), MoE expert offload
   (`--cpu-moe` / `--n-cpu-moe`: keep all experts, or those of the first N layers, in system RAM while attention stays
   on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU or split across GPUs, flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
