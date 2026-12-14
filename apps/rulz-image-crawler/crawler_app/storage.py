@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from image_detection.rubrics import TAG_ID_RE
+
 from .fetcher import FetchedImage
 from .urls import file_stem, site_key, slug
 
@@ -34,6 +36,64 @@ def _unlink_quietly(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+MATCHES_FORMAT = 2  # matches.json: 2 = several descriptions per run ("tags"), 1 (no "format") = one
+
+# Windows device names: a zip subfolder named like one can't be unpacked on Windows.
+_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+def run_dir_tag(tag_ids: list[str]) -> str:
+    """The tag part of a run folder's name: the first description's id, plus "-and-<N>" for N more."""
+    if len(tag_ids) <= 1:
+        return tag_ids[0] if tag_ids else "x"
+    return f"{slug(tag_ids[0], 22)}-and-{len(tag_ids) - 1}"  # within slug's 30 for make_run_dir
+
+
+def zip_folder_name(tag_id: str) -> str:
+    """A description's subfolder in a zip: its id, with "tag-" before a Windows device name."""
+    return f"tag-{tag_id}" if tag_id.lower() in _RESERVED else tag_id
+
+
+def is_visible(entry: dict[str, Any]) -> bool:
+    """False for a match hidden behind a larger copy of the same picture (near-duplicates)."""
+    return not entry.get("replaced_by")
+
+
+def run_tags(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """A run's descriptions [{id, rubric, threshold, prompt}], also for format-1 runs (one, from "tag")."""
+    tags = meta.get("tags")
+    if isinstance(tags, list) and tags and all(isinstance(t, dict) and isinstance(t.get("id"), str) for t in tags):
+        return tags
+    tag = meta.get("tag")
+    if isinstance(tag, dict) and isinstance(tag.get("id"), str):
+        return [{"id": tag["id"], "rubric": tag.get("rubric", ""), "threshold": meta.get("threshold"), "prompt": ""}]
+    return []
+
+
+def entry_tags(entry: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    """An entry's per-description results; a format-1 entry is read as its run's one description, passed."""
+    tags = entry.get("tags")
+    if isinstance(tags, dict):
+        return tags
+    first = run_tags(meta)
+    if not first:
+        return {}
+    return {first[0]["id"]: {"match": True, "confidence": entry.get("confidence"), "evidence": entry.get("evidence", ""),
+                             "passed": True}}
+
+
+def _area(entry: dict[str, Any]) -> int:
+    w, h = entry.get("width"), entry.get("height")
+    return w * h if isinstance(w, int) and isinstance(h, int) else 0
+
+
+def _passed(entry: dict[str, Any]) -> set[str]:
+    tags = entry.get("tags")
+    if not isinstance(tags, dict):
+        return {""}  # a one-description entry: it passed its one description
+    return {k for k, v in tags.items() if isinstance(v, dict) and v.get("passed")}
 
 
 def make_run_dir(
@@ -85,6 +145,57 @@ class RunStorage:
         """Content-hash naming means one file per distinct image; the caller already dedupes by hash."""
         with self._lock:
             return self._save(img, confidence, evidence)
+
+    def save_match(
+        self,
+        img: FetchedImage,
+        confidence: float,
+        evidence: str,
+        tags: dict[str, Any] | None = None,
+        group: int | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Saves a match; (its entry, the entries it hid). `tags`: the per-description results (format 2).
+        `group`: its near-duplicate group. Within a group, of two visible matches the smaller one is hidden
+        (`replaced_by` the larger one's file) only when the larger one passed every description the smaller
+        one passed; otherwise both stay. The new entry itself can be the one hidden (a smaller copy that
+        finished after the larger). Hidden files stay on disk."""
+        # The lock (re-entrant) is held across save() and the additions, so no flush writes the entry
+        # half done; save() does the writing, as it always has.
+        with self._lock:
+            entry = self.save(img, confidence, evidence)
+            if tags is not None:
+                entry["tags"] = tags
+            hidden: list[dict[str, Any]] = []
+            if group is not None:
+                entry["group"] = group
+                for other in self.entries:
+                    if other is entry or other.get("group") != group or not is_visible(other):
+                        continue
+                    if not is_visible(entry):
+                        break
+                    small, large = sorted((other, entry), key=_area)
+                    if _area(small) == _area(large) or not _passed(small) <= _passed(large):
+                        continue
+                    small["replaced_by"] = large["file"]
+                    if small is other:
+                        hidden.append(other)
+            return entry, hidden
+
+    def visible_count(self) -> int:
+        with self._lock:
+            return sum(1 for e in self.entries if is_visible(e))
+
+    def view(self) -> dict[str, Any]:
+        """The run as the API gives it: format-1 runs read as one description ("tags", "mode", and each
+        entry's "tags" filled in). Nothing on disk changes."""
+        with self._lock:
+            meta = dict(self.meta)
+            entries = list(self.entries)
+        if not isinstance(meta.get("tags"), list):
+            meta["tags"] = run_tags(meta)
+        meta.setdefault("mode", "any")
+        meta["matches"] = [e if isinstance(e.get("tags"), dict) else {**e, "tags": entry_tags(e, meta)} for e in entries]
+        return meta
 
     def _save(self, img: FetchedImage, confidence: float, evidence: str) -> dict[str, Any]:
         name = f"{file_stem(img.url)}_{img.sha256[:10]}{img.ext}"
@@ -152,28 +263,52 @@ class RunStorage:
     def has_file(self, name: str) -> bool:
         return name in self._names
 
-    def iter_zip(self, min_confidence: float) -> Iterator[bytes]:
+    def tag_ids(self) -> list[str]:
+        return [t["id"] for t in run_tags(self.meta)]
+
+    def iter_zip(self, min_confidence: float, tag: str | None = None) -> Iterator[bytes]:
         """Zip of saved files at or above min_confidence, plus matches.json, made while it is sent: the
         download starts at once, and no temporary copy of the matches is written (a big run's zip used
         to be built in full on disk first). Images are already compressed, so they are stored as-is.
-        A plain (blocking) generator: the web server runs it in a worker thread."""
+        A plain (blocking) generator: the web server runs it in a worker thread.
+
+        A run with one description (and every format-1 run): the files at the top, by the top-level
+        confidence. Several descriptions: one subfolder per description (zip_folder_name), holding each
+        file that passed it with at least min_confidence, so a file can be in two subfolders; `tag` keeps
+        only that description's subfolder. Matches hidden behind a larger copy are never included."""
         # Snapshot under the lock, zip outside it: saves (and the manifest flush) carry on meanwhile.
         # Saved image files are never rewritten, so reading them unlocked is safe.
         with self._lock:
             doc = self._doc()
+            # copies: a near-duplicate save can add "replaced_by" to an entry while this zip is sent
+            doc["matches"] = [dict(e) for e in doc["matches"]]
+        several = len(run_tags(doc)) > 1
         out = _ZipStream()
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
             for e in doc["matches"]:
-                conf = e.get("confidence")
-                # A hand-edited entry without a number is left out: an error here would cut off a
-                # download that has already started.
-                if not isinstance(conf, (int, float)) or conf < min_confidence:
+                if not is_visible(e):
                     continue
-                try:
-                    zf.write(self.folder / e["file"], e["file"])
-                except OSError:  # deleted (or locked) by hand since it was saved
-                    continue
-                yield out.take()
+                if several:
+                    tags = e.get("tags") if isinstance(e.get("tags"), dict) else {}
+                    names = [
+                        f"{zip_folder_name(tid)}/{e['file']}"
+                        for tid, r in tags.items()
+                        if (tag is None or tid == tag)
+                        and isinstance(tid, str) and TAG_ID_RE.match(tid)  # a hand-edited "../x" never names a folder
+                        and isinstance(r, dict) and r.get("passed")
+                        and isinstance(r.get("confidence"), (int, float)) and r["confidence"] >= min_confidence
+                    ]
+                else:
+                    conf = e.get("confidence")
+                    # A hand-edited entry without a number is left out: an error here would cut off a
+                    # download that has already started.
+                    names = [e["file"]] if isinstance(conf, (int, float)) and conf >= min_confidence else []
+                for name in names:
+                    try:
+                        zf.write(self.folder / e["file"], name)
+                    except OSError:  # deleted (or locked) by hand since it was saved
+                        break
+                    yield out.take()
             zf.writestr("matches.json", json_bytes(doc, indent=2))
         yield out.take()
 
