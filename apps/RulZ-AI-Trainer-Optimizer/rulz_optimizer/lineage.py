@@ -96,13 +96,15 @@ def find_parent(job: str, path=None) -> ExportRecord | None:
         with target.open('rb') as handle:
             size = handle.seek(0, 2)
             start = max(0, size - TAIL_BYTES)
+            if start > 0:  # read one byte before the tail: a newline there means the tail starts on a whole line
+                start -= 1
             handle.seek(start)
             data = handle.read()
     except OSError:
         return None
-    lines = data.decode('utf-8', errors='replace').splitlines()
+    lines = data.decode('utf-8', errors='replace').split('\n')
     if start > 0 and lines:
-        lines = lines[1:]  # the first line of the tail is probably cut in the middle
+        lines = lines[1:]  # the part before the first newline: a cut line, or empty when the tail starts on a line
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -127,14 +129,26 @@ def _config_job(folder: Path):
     return cfg.get('job_name') if isinstance(cfg, dict) else None
 
 
-def locate_parent_run(record: ExportRecord, candidates: list[Path] = ()) -> Path | None:
+def _same_folder(a: Path, b) -> bool:
+    if b is None:
+        return False
+    try:
+        return a.resolve() == Path(b).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return str(a) == str(b)
+
+
+def locate_parent_run(record: ExportRecord, candidates: list[Path] = (), exclude=None) -> Path | None:
     """The parent run's folder: where the record says when it still holds a run, else the first candidate folder whose
-    name or config job_name is the parent job."""
+    name or config job_name is the parent job. `exclude` (the child run's folder) is never returned, so a next config
+    that kept its parent's job name is not compared with itself."""
     direct = Path(record.parent_path)
-    if record.parent_path and _holds_run(direct):
+    if record.parent_path and not _same_folder(direct, exclude) and _holds_run(direct):
         return direct
     for candidate in candidates:
         folder = Path(candidate)
+        if _same_folder(folder, exclude):
+            continue
         try:
             if folder.name == record.parent_job or _config_job(folder) == record.parent_job:
                 return folder
@@ -177,8 +191,11 @@ def _side(run: Run):
 
 
 def _spread(point: ProbePoint | None) -> float:
-    seeds = (point.face_seeds + point.body_seeds) if point else []
-    return max(seeds) - min(seeds) if len(seeds) >= 2 else 0.0
+    """The larger of the face seeds' range and the body seeds' range (face and body scores are never mixed: a steady
+    face at 90 and a steady body at 50 have no spread)."""
+    if point is None:
+        return 0.0
+    return max((max(s) - min(s) for s in (point.face_seeds, point.body_seeds) if len(s) >= 2), default=0.0)
 
 
 def _delta(a, b):

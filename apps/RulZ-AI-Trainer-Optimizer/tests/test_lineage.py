@@ -1,7 +1,6 @@
 import json
 from datetime import datetime
 from pathlib import Path
-from types import SimpleNamespace as NS
 
 import pytest
 import yaml
@@ -206,3 +205,32 @@ def test_settings_diff_and_fixes(tmp_path):
     assert result.settings == [('flag', True, 1), ('gone', 1, None), ('new', None, 'a')]
     assert result.fixes == [{'symptom': 'S', 'set': {}}]
     assert lineage.compare(parent, child).fixes == []
+
+
+def test_face_and_body_seeds_are_not_mixed(tmp_path):
+    """A steady face at 90 and a steady body at 50 have no seed spread: a 10-point gain is Better, not too close."""
+    steady = row(100, combined=50, face_seeds=[90, 90], body_seeds=[50, 50])
+    result = compare_runs(tmp_path, [steady], [row(200, combined=60)])
+    assert result.verdict.startswith('Better')
+
+
+def test_child_is_never_its_own_parent(tmp_path):
+    """A next config that kept its parent's job name: the child folder is skipped, by recorded path and by name."""
+    child = tmp_path / 'pj'
+    make_run(child, job='pj')
+    assert lineage.locate_parent_run(record(child), [child], exclude=child) is None
+    other = tmp_path / 'older'
+    make_run(other, job='pj')
+    assert lineage.locate_parent_run(record(child), [child, other], exclude=child) == other
+
+
+def test_tail_starting_on_a_whole_line_keeps_it(tmp_path, monkeypatch):
+    log = tmp_path / 'e.jsonl'
+    parent = make_run(tmp_path / 'p')
+    lineage.record_export('first', parent, [], [], 'c.yaml', path=log)
+    lineage.record_export('wanted', parent, [], [], 'c.yaml', path=log)
+    last = log.read_bytes().split(b'\n')[-2] + b'\n'  # the whole 'wanted' line
+    monkeypatch.setattr(lineage, 'TAIL_BYTES', len(last))  # the tail starts exactly at its first byte
+    assert lineage.find_parent('wanted', path=log) is not None
+    monkeypatch.setattr(lineage, 'TAIL_BYTES', len(last) - 1)  # one byte short: a cut line, skipped
+    assert lineage.find_parent('wanted', path=log) is None
