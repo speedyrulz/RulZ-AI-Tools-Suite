@@ -140,6 +140,9 @@ def _find_running(host: str, port: int) -> int | None:
 
 
 RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
 _QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 # a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
@@ -155,11 +158,21 @@ def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
     import os
     import secrets
 
-    token = (os.environ if env is None else env).get(RULZ_TRAY_TOKEN_ENV, "")
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
     if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
         return False
     host = (headers.get("host") or "").strip().lower()
-    name = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
     if name not in _QUIT_LOOPBACK_NAMES:
         return False
     return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())

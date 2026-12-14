@@ -410,6 +410,44 @@ def test_request_quit_sends_the_token_and_reads_the_answer():
     assert rulz_tray.request_quit(srv.server_address[1], "tok", timeout=0.5) is False  # nothing listens
 
 
+def test_request_quit_does_not_follow_a_redirect():
+    seen = []
+
+    class H(_QuitHandler):
+        def do_POST(self):
+            seen.append((self.path, self.headers.get(rulz_tray.TOKEN_HEADER)))
+            if self.path == rulz_tray.QUIT_PATH:
+                self.send_response(307)
+                self.send_header("Location", "/elsewhere")
+            else:
+                self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert rulz_tray.request_quit(srv.server_address[1], "tok") is False
+        assert seen == [(rulz_tray.QUIT_PATH, "tok")]  # the token went nowhere else
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_failed_quit_puts_the_tooltip_back(tmp_path, monkeypatch):
+    proc = _FakeProc(ends_on_kill=False)
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    tray.token, tray.ready = "tok", True
+    tips = []
+    tray.icon = type("I", (), {"stop": lambda self: None})()
+    monkeypatch.setattr(tray, "set_tip", lambda ready, note="": tips.append((ready, note)))
+    monkeypatch.setattr(tray, "restart_monitor", lambda: None)
+    _graceful(monkeypatch)  # accepted, but the server never ends
+    _fake_run(monkeypatch, proc, returncode=5)
+    tray.quit(ask=False)
+    assert tips == [(False, "stopping\u2026"), (True, "")]
+
+
 def _graceful(monkeypatch, accepted=True):
     """A fake ProcessTree and request_quit. `ended` lists each end() (with the tree's pid), `closed` each close()."""
     asked, ended, closed = [], [], []

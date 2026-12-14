@@ -636,6 +636,9 @@ def create_app(
 
 
 RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
 _QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 # a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
@@ -651,11 +654,21 @@ def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
     import os
     import secrets
 
-    token = (os.environ if env is None else env).get(RULZ_TRAY_TOKEN_ENV, "")
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
     if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
         return False
     host = (headers.get("host") or "").strip().lower()
-    name = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
     if name not in _QUIT_LOOPBACK_NAMES:
         return False
     return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
@@ -696,7 +709,10 @@ def main() -> None:
         extra.append("*" if args.host in ("0.0.0.0", "::") else args.host)
     app = create_app(allowed_hosts=extra)
     # uvicorn.Server, not uvicorn.run: POST /_rulz/quit (the tray's Quit) stops it gracefully through this handle
-    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level=args.log_level))
+    # timeout_graceful_shutdown: an open tab's progress stream (/api/runs/{id}/events) never ends by itself, and
+    # uvicorn would wait for it forever before the lifespan's cleanup (saving runs, closing Chromium) could run
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level=args.log_level,
+                                           timeout_graceful_shutdown=5))
     app.state.uvicorn_server = server
     server.run()
     if not server.started:  # (as uvicorn.run: the port was taken, or the start failed)

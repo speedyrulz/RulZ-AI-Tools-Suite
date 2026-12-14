@@ -72,9 +72,21 @@ QUIT_ENV = {"RULZ_TRAY_TOKEN": QUIT_TOKEN}
     ("127.0.0.1", {**QUIT_OK, "x-forwarded-for": "10.0.0.2"}, QUIT_ENV, False),  # a reverse proxy
     ("127.0.0.1", {**QUIT_OK, "host": "pc.tailnet.ts.net"}, QUIT_ENV, False),
     ("127.0.0.1", {**QUIT_OK, "host": "127.0.0.1.example.com:80"}, QUIT_ENV, False),
+    ("::1", {**QUIT_OK, "host": "[::1]evil.example.com"}, QUIT_ENV, False),
+    ("::1", {**QUIT_OK, "host": "[::1x"}, QUIT_ENV, False),
+    ("127.0.0.1", {**QUIT_OK, "host": "localhost:bogus"}, QUIT_ENV, False),
 ])
 def test_quit_allowed(client_host, headers, env, ok):
     assert QUIT_MODULE.rulz_quit_allowed(client_host, headers, env) is ok
+
+
+def test_the_token_is_taken_out_of_the_environment(monkeypatch):
+    # what the module took from the environment as it loaded still counts; the programs it starts do not get it
+    monkeypatch.delenv("RULZ_TRAY_TOKEN", raising=False)
+    monkeypatch.setattr(QUIT_MODULE, "_RULZ_TRAY_TOKEN", QUIT_TOKEN)
+    assert QUIT_MODULE.rulz_quit_allowed("127.0.0.1", QUIT_OK) is True
+    monkeypatch.setattr(QUIT_MODULE, "_RULZ_TRAY_TOKEN", "")
+    assert QUIT_MODULE.rulz_quit_allowed("127.0.0.1", QUIT_OK) is False
 
 
 def _quit_client(app):
