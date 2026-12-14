@@ -77,6 +77,7 @@ export class ModelGate implements ModelGateLike {
 
   private sentence(): string {
     if (this.holder?.startsWith('reload:')) return 'LLM Suite is loading a model.'
+    if (this.holder?.startsWith('engine:')) return 'LLM Suite is switching the llama.cpp engine.'
     // A load from the window outside any job (src/main/gateIpc.ts, guardLoad).
     if (this.holder?.startsWith('load:')) return 'LLM Suite is loading a model on the computer.'
     return `LLM Suite is already writing ${describe(this.holder ?? '')} on the computer.`

@@ -90,8 +90,18 @@ export class EngineService {
     }
   }
 
+  /** Set while the llama.cpp updater switches builds (src/main/engine/updater.ts): no load may start on either one. */
+  private switching = false
+
+  setSwitching(on: boolean): void {
+    this.switching = on
+  }
+
   async resolveExe(): Promise<string> {
+    // Not every load path takes the model gate, so this is the backstop.
+    if (this.switching) throw new Error('The llama.cpp engine is being switched. Try again in a moment.')
     const info = await this.getInfo()
+    if (this.switching) throw new Error('The llama.cpp engine is being switched. Try again in a moment.')
     if (!info.ok || !info.exePath) throw new Error(info.error ?? 'llama-server is not available')
     return info.exePath
   }
