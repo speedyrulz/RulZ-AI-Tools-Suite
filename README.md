@@ -202,7 +202,7 @@ Options: a trigger word at the start of each caption, skip pictures smaller than
 enlarged), crop to a square around the subject (the model finds the subject's box; a centre crop when it gives
 none), and the caption prompt (saved, with **Reset to default**). A picture that needs no change is copied byte for
 byte; others stay JPEG (quality 95) or become PNG. Nothing in the folder is ever overwritten and the originals are
-never changed. Expect about 2 s per picture on the GPU (about 2.5 s with crop). Exports can only be started from
+never changed. Expect about 3 s per picture on the GPU (about 3.5 s with crop). Exports can only be started from
 this PC itself.
 
 **Confidence** is the model's own probability for its yes/no answer, so clear-cut images score ~1.00 and

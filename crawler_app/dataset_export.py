@@ -46,8 +46,8 @@ log = logging.getLogger("crawler_app.dataset_export")
 
 # The page's estimate, in seconds per picture at 2 model slots (measured on Qwen3-VL-8B, 2026-12-14: a caption
 # call takes about 4 s on one slot; the box call about 0.55 s).
-SECONDS_PER_IMAGE = 2.2
-SECONDS_PER_IMAGE_CROP = 0.3  # added per picture when the square crop (the box call) is on
+SECONDS_PER_IMAGE = 3.0  # measured 2026-12-14: 3.5 s a picture with crop, Qwen3-VL-8B Q8_0, RTX 5060 Ti, 2 slots
+SECONDS_PER_IMAGE_CROP = 0.5  # added per picture when the square crop (the box call) is on
 EXPORT_PARALLEL = 2  # pictures in progress at once (the engine's own gate limits the model calls)
 JPEG_QUALITY = 95
 KEEP_JOBS = 10  # finished exports kept for the progress route
@@ -142,6 +142,7 @@ class Item:
     file: str  # the file's name in the run folder
     path: Path | None  # its real path (inside the run folder); None: missing, or a link leaving the folder
     stem: str  # the exported files' name without extension, unique in this export
+    ident: tuple[int, int] | None = None  # (device, file id) of `path` when it was checked: the read must find the same file
 
 
 def shown_matches(st: RunStorage, min_confidence: float, tag: str | None = None) -> list[str]:
@@ -202,7 +203,8 @@ def select_items(st: RunStorage, min_confidence: float, tag: str | None) -> list
     items = []
     for name, stem in zip(names, stems):
         # None: not one of the run's files, or a link leaving the folder; counted as failed, never read
-        items.append(Item(name, st.file_path(name), stem))
+        path = st.file_path(name)
+        items.append(Item(name, path, stem, _ident(path)))
     return items
 
 
@@ -440,12 +442,27 @@ class Job:
         }
 
 
-def _read_still_inside(path: Path) -> bytes:
-    """The file's bytes, checked again just before the read: `path` is the real path the run folder check gave at
-    the start; a file swapped for a link to somewhere else since then no longer resolves to it, and is refused."""
+def _ident(path: Path | None) -> tuple[int, int] | None:
+    if path is None:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _read_still_inside(path: Path, ident: tuple[int, int] | None = None) -> bytes:
+    """The file's bytes, from the very file the run folder check found: `path` is the real path that check gave and
+    `ident` that file's (device, file id) then. The file is opened first and the open handle compared, so a file (or a
+    folder above it) swapped for a link to somewhere else, even at the last moment, is refused, never read."""
     if Path(os.path.realpath(path)) != path:
         raise OSError("the file changed into a link since the export started")
-    return path.read_bytes()
+    with open(path, "rb") as f:
+        st = os.fstat(f.fileno())
+        if ident is not None and (st.st_dev, st.st_ino) != ident:
+            raise OSError("the file was replaced since the export started")
+        return f.read()
 
 
 async def _export_one(job: Job, item: Item, svc: Any) -> None:
@@ -455,7 +472,7 @@ async def _export_one(job: Job, item: Item, svc: Any) -> None:
         job.skipped["failed"] += 1
         return
     try:
-        data = await asyncio.to_thread(_read_still_inside, item.path)
+        data = await asyncio.to_thread(_read_still_inside, item.path, item.ident)
         w, h, rotated = await asyncio.to_thread(inspect_image, data)
         if min(w, h) < opts.min_side:
             job.skipped["small"] += 1
