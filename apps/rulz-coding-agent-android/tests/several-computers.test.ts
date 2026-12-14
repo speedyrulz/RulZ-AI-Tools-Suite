@@ -120,8 +120,11 @@ describe('comparing states, not trusting events', () => {
   it('reports a task that ended meanwhile once, does not repeat a question, and removes one that went away', () => {
     const n = new Notifier()
     const base = { project: { path: 'C:\\p', name: 'Phone Test' }, timeline: [{ id: 'x', kind: 'assistant' as const, text: 'Your page is ready.', taskId: 'A' }] }
-    // Last seen (as the screen showed it, app open): task A running, question q1 waiting.
-    expect(n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }, ctx(0, { quiet: true }))).toEqual([])
+    // Last seen (as the screen showed it, app open): task A running, question q1 waiting. Nothing is shown; a
+    // waiting notification left from before (another question) is removed.
+    expect(n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }, ctx(0, { quiet: true }))).toEqual([
+      { kind: 'cancel', id: WAITING_ID }
+    ])
     // Watched after a switch, same state: the question was only seen on screen, so it is notified now, once.
     const watched: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
     expect(shows(n.observe('a', watched, ctx(0)))).toMatchObject([{ id: WAITING_ID, channel: 'waiting' }])
@@ -313,6 +316,53 @@ describe('a watcher', () => {
     w.stop()
   })
 
+  it('hands tasks that ended before the observer came to it, once', async () => {
+    // Nobody takes the reports yet (the app is still starting).
+    const w = new Watcher(pc('b', 1), 'Pixel', { ...hooks, observed: () => false }, makeLink)
+    w.start()
+    lastSocket().welcome()
+    lastSocket().answer('projects:current', projectState([task('A', 'running')], null))
+    await vi.advanceTimersByTimeAsync(0)
+    lastSocket().event('agent:event', { type: 'task-end', projectPath: 'C:\\p', task: task('A', 'done') })
+    lastSocket().answer('projects:current', projectState([task('A', 'done')], null))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.summary.running).toBe(false)
+    // The observer comes: A's end is told, once.
+    const n = new Notifier()
+    const notes: AlertAction[] = []
+    w.replay((o) => notes.push(...n.observe('b', o, ctx(1))))
+    expect(shows(notes)).toMatchObject([{ id: 1100, title: 'Done: Task A' }])
+    notes.length = 0
+    w.replay((o) => notes.push(...n.observe('b', o, ctx(1))))
+    expect(notes).toEqual([])
+    w.stop()
+  })
+
+  it('hands over tasks seen running when it stops mid-request, so the screen’s state still reports them', async () => {
+    const n = new Notifier()
+    const notes: AlertAction[] = []
+    const w = new Watcher(
+      pc('b', 1),
+      'Pixel',
+      { ...hooks, observed: (_, o) => notes.push(...n.observe('b', o, ctx(1))), unreported: (_, ids) => n.carry('b', ids) },
+      makeLink
+    )
+    w.start()
+    lastSocket().welcome()
+    lastSocket().answer('projects:current', projectState([task('A', 'running')], null))
+    await vi.advanceTimersByTimeAsync(0)
+    // A ends; B starts and ends before the full state comes back; then the owner chooses this computer.
+    lastSocket().event('agent:event', { type: 'task-end', projectPath: 'C:\\p', task: task('A', 'done') })
+    lastSocket().event('agent:event', { type: 'task-start', projectPath: 'C:\\p', task: task('B', 'running'), item: { id: 'u', kind: 'user', text: 'x', taskId: 'B' } })
+    lastSocket().event('agent:event', { type: 'task-end', projectPath: 'C:\\p', task: task('B', 'done') })
+    w.stop()
+    expect(shows(notes)).toEqual([])
+    // The workspace's state of that computer, as the screen reads it (the app in the background).
+    const selected: Observation = { project: { path: 'C:\\p', name: 'Phone Test' }, running: false, runningTaskId: null, prompt: null, tasks: [task('A', 'done'), task('B', 'done')], timeline: [] }
+    expect(shows(n.observe('b', selected, ctx(1))).map((a) => (a.kind === 'show' ? a.title : ''))).toEqual(['Done: Task A', 'Done: Task B'])
+    expect(n.observe('b', selected, ctx(1))).toEqual([])
+  })
+
   it('holds a computer that turned the phone away without trying it, until the owner tries', async () => {
     const l = makeLink()
     const states: string[] = []
@@ -476,6 +526,32 @@ describe('the waiting notification within one observation', () => {
       expect(ids).toEqual(['show'])
       expect(shows(actions).map((a) => (a.kind === 'show' ? a.channel : ''))).toEqual(['finished', 'waiting'])
     }
+  })
+
+  it('removes the notification of an older question when a new one is on screen', () => {
+    for (const slot of [0, 1]) {
+      const waiting = alertIds(slot).waiting
+      const n = new Notifier()
+      const o: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+      // q1 notified while the app was in the background (or on another computer's screen).
+      expect(shows(n.observe('a', o, ctx(slot)))).toMatchObject([{ id: waiting }])
+      // Back on screen, q2 is asked instead: q2 isn't notified (the app shows it), and q1's notification goes.
+      const onScreen = n.observe('a', { ...o, prompt: question('q2') }, ctx(slot, { quiet: true }))
+      expect(onScreen).toEqual([{ kind: 'cancel', id: waiting }])
+      expect(n.observe('a', { ...o, prompt: question('q2') }, ctx(slot, { quiet: true }))).toEqual([])
+      // The app goes to the background with q2 unanswered: q2 is notified now.
+      expect(shows(n.observe('a', { ...o, prompt: question('q2') }, ctx(slot)))).toMatchObject([{ id: waiting, channel: 'waiting' }])
+    }
+    // After a restart, Android may still show an old question: the first state on screen with another one removes it.
+    const fresh = new Notifier()
+    expect(fresh.observe('a', { ...base, running: false, runningTaskId: null, prompt: question('q2'), tasks: [] }, ctx(0, { quiet: true }))).toEqual([{ kind: 'cancel', id: WAITING_ID }])
+  })
+
+  it('still never cancels a question in the same observation that posts it', () => {
+    const n = new Notifier()
+    n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: null, tasks: [task('A', 'running')] }, ctx(0))
+    const actions = n.observe('a', { ...base, running: true, runningTaskId: 'B', prompt: question('q2'), tasks: [task('A', 'done'), task('B', 'running')] }, ctx(0))
+    expect(actions.filter((a) => a.id === WAITING_ID).map((a) => a.kind)).toEqual(['show'])
   })
 
   it('removes a waiting notification left from before the app started, once, when there is no question', () => {

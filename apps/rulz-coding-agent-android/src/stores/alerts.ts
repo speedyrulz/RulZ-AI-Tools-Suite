@@ -160,6 +160,17 @@ export const useAlerts = create<AlertsState>((set, get) => {
     }, 10_000)
   }
 
+  // Set up as the store is made, not in init (which waits for the saved settings first): a connection that drops,
+  // comes back or fails its first resync before init still counts.
+  useLink.subscribe((s, prev) => {
+    if (s.currentId !== prev.currentId) syncedAtSelect = useWorkspace.getState().synced
+  })
+  link.onState((s) => {
+    // A dropped connection: what the workspace shows is old until the next resync after reconnecting.
+    if (s.kind !== 'connected') syncedAtSelect = useWorkspace.getState().synced
+    else ensureSelectedSynced()
+  })
+
   /** The computer on screen, as the workspace shows it. */
   const observeSelected = (): void => {
     if (!selectedReady()) return
@@ -329,7 +340,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       started = true
       set({ prefs: { ...DEFAULT_ALERT_PREFS, ...(await loadPref<Partial<AlertPrefs>>('alerts', {})) } })
       syncWatchersBackground()
-      setWatchObserver(observeWatched)
+      setWatchObserver({ observe: observeWatched, carry: (id, taskIds) => notifier.carry(id, taskIds) })
 
       if (isNative) {
         void KeepAlive.addListener('notificationAction', (press) => void onPress(press))
@@ -340,9 +351,14 @@ export const useAlerts = create<AlertsState>((set, get) => {
             void syncBackground()
             void get().refreshStatus()
           }
+          // Going to the background: a question seen on screen and not answered gets its notification now.
+          else observeSelected()
         })
       } else {
-        document.addEventListener('visibilitychange', () => (active = document.visibilityState === 'visible'))
+        document.addEventListener('visibilitychange', () => {
+          active = document.visibilityState === 'visible'
+          if (!active) observeSelected()
+        })
       }
 
       useWorkspace.subscribe((s, prev) => {
@@ -355,7 +371,6 @@ export const useAlerts = create<AlertsState>((set, get) => {
         refreshOngoing()
       })
       useLink.subscribe((s, prev) => {
-        if (s.currentId !== prev.currentId) syncedAtSelect = useWorkspace.getState().synced
         if (s.state.kind !== prev.state.kind) syncBusy()
         // A forgotten computer's notifications go with it.
         if (s.computers !== prev.computers) {
@@ -365,12 +380,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
         else if (s.state !== prev.state || s.computers !== prev.computers) refreshOngoing()
       })
       link.onState((s) => {
-        // A dropped connection: what the workspace shows is old until the next resync after reconnecting.
-        if (s.kind !== 'connected') {
-          syncedAtSelect = useWorkspace.getState().synced
-          return
-        }
-        ensureSelectedSynced()
+        if (s.kind !== 'connected') return
         // Ask once, when the app first connects to a computer.
         if (active) void syncBackground()
         void loadPref<boolean>('alertsAsked', false).then(async (asked) => {

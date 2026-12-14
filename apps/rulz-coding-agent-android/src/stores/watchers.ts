@@ -20,7 +20,15 @@ interface WatchersState {
 
 export const useWatchers = create<WatchersState>(() => ({ summaries: {} }))
 
-let observer: ((computer: Computer, o: Observation) => void) | null = null
+/** Where the watchers report to: their states, and tasks a stopped watcher saw running but couldn't report. */
+export interface WatchObserver {
+  observe: (computer: Computer, o: Observation) => void
+  carry: (computerId: string, taskIds: string[]) => void
+}
+
+let observer: WatchObserver | null = null
+/** Tasks handed over by watchers that stopped before the observer was set. */
+const pendingCarry = new Map<string, string[]>()
 let active = true
 let keepInBackground = false
 
@@ -33,11 +41,19 @@ const hooks = {
     w.link.backgroundIdle = !active && !w.summary.running
     useWatchers.setState((s) => ({ summaries: { ...s.summaries, [w.computer.id]: w.summary } }))
   },
-  observed: (w: Watcher, o: Observation): void => {
-    if (watchers.watchers.get(w.computer.id) === w) observer?.(w.computer, o)
+  observed: (w: Watcher, o: Observation): boolean => {
+    if (watchers.watchers.get(w.computer.id) !== w) return true
+    if (!observer) return false
+    observer.observe(w.computer, o)
+    return true
   },
   denied: (w: Watcher, reason: string): void => {
     if (watchers.watchers.get(w.computer.id) === w) useLink.getState().setDenied(w.computer.id, reason)
+  },
+  unreported: (w: Watcher, taskIds: string[]): void => {
+    if (watchers.watchers.get(w.computer.id) !== w) return
+    if (observer) observer.carry(w.computer.id, taskIds)
+    else pendingCarry.set(w.computer.id, [...(pendingCarry.get(w.computer.id) ?? []), ...taskIds])
   }
 }
 
@@ -64,9 +80,11 @@ useLink.subscribe((s, prev) => {
 })
 
 /** Where the watchers' observations go (the notifications). What watchers saw before it was set is handed over now. */
-export function setWatchObserver(fn: (computer: Computer, o: Observation) => void): void {
-  observer = fn
-  watchers.replay((w, o) => fn(w.computer, o))
+export function setWatchObserver(o: WatchObserver): void {
+  observer = o
+  for (const [id, ids] of pendingCarry) o.carry(id, ids)
+  pendingCarry.clear()
+  watchers.replay((w, obs) => o.observe(w.computer, obs))
 }
 
 /** Whether the watchers keep running while the app is in the background (owner's Decision 5). */

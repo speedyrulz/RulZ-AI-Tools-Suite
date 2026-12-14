@@ -35,10 +35,12 @@ export const WATCHER_MAX_BACKOFF_MS = 60_000
 export interface WatcherHooks {
   /** The summary changed (the Computers page, the ongoing notification). */
   changed: (w: Watcher) => void
-  /** A state to compare with the last one (notifications). */
-  observed: (w: Watcher, o: Observation) => void
+  /** A state to compare with the last one (notifications). false: nobody took it yet (the observer comes later). */
+  observed: (w: Watcher, o: Observation) => unknown
   /** The computer turned the phone away (wrong code, locked): saved, so it isn't tried again by itself. */
   denied: (w: Watcher, reason: string) => void
+  /** The watcher stopped with tasks seen running that no full state reported yet: whoever reads the computer next must. */
+  unreported?: (w: Watcher, taskIds: string[]) => void
 }
 
 /**
@@ -60,6 +62,8 @@ export class Watcher {
   private resyncing = 0
   /** Tasks seen starting since the last full state: one can start and end before the next full state arrives. */
   private readonly seen = new Set<string>()
+  /** Tasks seen running in full states nobody took yet (no observer then). */
+  private readonly missed = new Set<string>()
   /** The last full state reported, for an observer that came late (replay). */
   private lastFull: Observation | null = null
   private stopped = false
@@ -101,18 +105,27 @@ export class Watcher {
   }
 
   stop(): void {
+    if (this.stopped) return
     this.stopped = true
     for (const off of this.offs) off()
     this.link.disconnect()
+    // Tasks seen starting while a full state was on its way (or before anyone took the reports): handed over, so
+    // the one that ended meanwhile is still reported once the computer's next state is read (on screen, say).
+    const unreported = [...new Set([...this.missed, ...this.seen])]
+    if (unreported.length) this.hooks.unreported?.(this, unreported)
   }
 
   /**
-   * Reports the computer as it is now (the last full state's tasks, with what changed since), to an observer that
-   * started late. Not while reconnecting: the next full state is reported anyway.
+   * Reports the computer as it is now (the last full state's tasks, with what changed since, and every task seen
+   * running that nobody took yet), to an observer that started late. Not while reconnecting: the next full state
+   * is reported anyway.
    */
   replay(fn: (o: Observation) => void): void {
     if (this.stopped || !this.lastFull || !this.summary.ready) return
-    fn({ ...this.lastFull, ...this.current() })
+    // Only what nobody took: tasks reported already must not be reported again.
+    const seenRunning = [...this.missed]
+    this.missed.clear()
+    fn({ ...this.lastFull, ...this.current(), seenRunning })
   }
 
   /** What a notification button press is checked against: only after the whole state arrived on this connection. */
@@ -174,11 +187,16 @@ export class Watcher {
       prompt: this.summary.prompt,
       tasks: state?.tasks ?? [],
       timeline: state?.timeline ?? [],
-      seenRunning: [...this.seen]
+      seenRunning: [...new Set([...this.missed, ...this.seen])]
     }
     this.seen.clear()
+    this.missed.clear()
     this.lastFull = o
-    this.hooks.observed(this, o)
+    if (this.hooks.observed(this, o) === false) {
+      // Nobody took it: its running tasks are handed to the next report (or replay), so their end is still told.
+      for (const id of o.seenRunning ?? []) this.missed.add(id)
+      if (o.runningTaskId) this.missed.add(o.runningTaskId)
+    }
   }
 
   private onEvent(e: AgentEvent): void {

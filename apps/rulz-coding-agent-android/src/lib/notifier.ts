@@ -62,10 +62,9 @@ const samePath = (a: string | null | undefined, b: string | null | undefined): b
 
 /**
  * A cancel of the waiting notification must never follow a show of it in the same batch (it would remove the
- * question just posted): such cancels are dropped, and so is any cancel of it while a question is waiting now,
- * and a second cancel of it.
+ * question just posted): such cancels are dropped, and so is a second cancel of it.
  */
-export function orderWaiting(actions: AlertAction[], waitingId: number, promptWaiting: boolean): AlertAction[] {
+export function orderWaiting(actions: AlertAction[], waitingId: number): AlertAction[] {
   let shown = false
   let cancelled = false
   return actions.filter((a) => {
@@ -74,7 +73,7 @@ export function orderWaiting(actions: AlertAction[], waitingId: number, promptWa
       shown = true
       return true
     }
-    if (shown || promptWaiting || cancelled) return false
+    if (shown || cancelled) return false
     cancelled = true
     return true
   })
@@ -112,7 +111,8 @@ export class Notifier {
     if (o.runningTaskId) t.running.add(o.runningTaskId)
     if (o.tasks) {
       const tasks = o.tasks
-      const sameProject = samePath(t.projectPath, o.project?.path)
+      // Not seen before (a late observer, or after no project was open): the tasks seen running belong to this project.
+      const sameProject = t.projectPath === null ? !!o.project : samePath(t.projectPath, o.project?.path)
       for (const id of [...t.running]) {
         if (id === o.runningTaskId) continue
         const task = sameProject ? tasks.find((x) => x.id === id) : undefined
@@ -136,11 +136,15 @@ export class Notifier {
     const unnotified = promptId !== null && !ctx.quiet && t.notified !== promptId
     if (promptId !== t.promptId || unnotified || t.recheck) {
       const answerFrom = ctx.buttons && o.project ? { computerId, projectPath: o.project.path } : undefined
-      const actions = own(visible(alertFor({ type: 'prompt', projectPath: o.project?.path ?? '', prompt: o.prompt }, { ...base, finishedCount: t.finishedCount, answerFrom })), promptId)
+      const alert = visible(alertFor({ type: 'prompt', projectPath: o.project?.path ?? '', prompt: o.prompt }, { ...base, finishedCount: t.finishedCount, answerFrom }))
+      // On screen a new question isn't notified, so a waiting notification still up (an older question, or one
+      // left from before the app started) is about another question: it goes.
+      if (ctx.quiet && promptId !== null && t.notified !== promptId) alert.push({ kind: 'cancel', id: waitingId })
+      const actions = own(alert, promptId)
       out.push(...actions)
       if (actions.some((a) => a.kind === 'show' && a.id === waitingId)) t.notified = promptId
       // Gone only once its notification went too: a press being answered keeps it (and says how it went there).
-      if (promptId === null && t.shown === null) t.notified = null
+      else if (t.shown === null) t.notified = null
       t.promptId = promptId
       t.recheck = false
     } else if (t.fresh && promptId === null) {
@@ -149,7 +153,16 @@ export class Notifier {
     }
     t.fresh = false
     t.projectPath = o.project?.path ?? null
-    return orderWaiting(out, waitingId, promptId !== null)
+    return orderWaiting(out, waitingId)
+  }
+
+  /**
+   * Tasks a computer's watcher saw running but couldn't report yet (it stopped while waiting for the full state,
+   * e.g. the owner chose that computer): the next full state of `computerId`, from whichever side, reports their end.
+   */
+  carry(computerId: string, taskIds: string[]): void {
+    const t = this.tracker(computerId)
+    for (const id of taskIds) t.running.add(id)
   }
 
   /** A notification button press for `computerId` is being answered (until pressEnd). */

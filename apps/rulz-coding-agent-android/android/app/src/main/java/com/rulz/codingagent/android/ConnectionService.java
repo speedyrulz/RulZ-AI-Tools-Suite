@@ -77,6 +77,10 @@ public class ConnectionService extends Service {
     static Intent openIntent(Context context, String what, String computerId) {
         Uri.Builder uri = new Uri.Builder().scheme("rulzagent").authority("open").appendPath(what);
         if (computerId != null && !computerId.isEmpty()) uri.appendQueryParameter("c", computerId);
+        // A one-time mark: the app counts a tap as the owner's own try only the first time it sees it, so the same
+        // intent handed over again (the activity restored from Recents) never tries a refused computer. The status
+        // (ongoing notification, tile, widget) never tries one, so it has none.
+        if (!"status".equals(what)) uri.appendQueryParameter("tap", java.util.UUID.randomUUID().toString());
         return new Intent(context, MainActivity.class)
             .setAction(Intent.ACTION_VIEW)
             .setData(uri.build())
@@ -93,15 +97,13 @@ public class ConnectionService extends Service {
         return PendingIntent.getActivity(context, requestCode, openIntent(context, what, computerId), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
-    /** What the tile and the widget show: { state, project }, or null while the background connection isn't running. */
+    /**
+     * What the tile and the widget show, read at once so they never mix two computers: { state, project, computer id }
+     * (the id "" when not known: a tap then opens the app as it is), or null while the background connection isn't running.
+     */
     static synchronized String[] agentState() {
         if (running == null || running.destroyed) return null;
-        return new String[] { state, project };
-    }
-
-    /** The computer the tile and the widget show, or "" (then a tap opens the app as it is). */
-    static synchronized String shownComputer() {
-        return computerId;
+        return new String[] { state, project, computerId };
     }
 
     /** Tells the tile and the widget that the state changed (or that the connection stopped). */

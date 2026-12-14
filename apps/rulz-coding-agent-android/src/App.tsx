@@ -7,7 +7,7 @@ import { ShareHost } from './components/ShareHost'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
-import { isNative, onBackButton, onPairingLink, onResume } from './lib/native'
+import { isNative, loadPref, onBackButton, onPairingLink, onResume, savePref } from './lib/native'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
 import { Settings } from './pages/Settings'
@@ -35,15 +35,36 @@ function refreshModes(reconnected: boolean): void {
   void (reconnected ? modes.reconnected() : modes.refreshWanted())
 }
 
-/** The computer a tapped notification is about (rulzagent://open/project?c=<computer id>), if it says. */
-function notificationComputer(url: string): string | null {
-  const m = /[?&]c=([^&#]*)/.exec(url)
+/** A value of a tapped notification's link (rulzagent://open/project?c=<computer id>&tap=<mark>), if it has it. */
+function linkParam(url: string, name: string): string | null {
+  const m = new RegExp(`[?&]${name}=([^&#]*)`).exec(url)
   if (!m) return null
   try {
     return decodeURIComponent(m[1]) || null
   } catch {
     return null
   }
+}
+
+/** Taps already handled (their one-time marks), kept across restarts: Android hands the same link over again when it restores the app. */
+let handledTaps: Promise<string[]> | null = null
+
+/**
+ * Whether a tapped link is new: true the first time its one-time mark is seen, false after (the activity restored
+ * from Recents, or the link delivered twice at start), and null when it has no mark (the status: ongoing
+ * notification, tile, widget; or a link from before 0.23.0), which opens the app but never tries a refused computer.
+ */
+async function firstTap(url: string): Promise<boolean | null> {
+  const mark = linkParam(url, 'tap')
+  if (!mark) return null
+  handledTaps ??= loadPref<string[]>('handledTaps', []).catch(() => [])
+  const list = await handledTaps
+  if (list.includes(mark)) return false
+  // Marked before the save: a second delivery of the same link meanwhile sees it.
+  list.push(mark)
+  if (list.length > 50) list.splice(0, list.length - 50)
+  await savePref('handledTaps', list).catch(() => undefined)
+  return true
 }
 
 /** Goes to the open project, once the workspace has it. */
@@ -129,9 +150,13 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   })
   onPairingLink((url) => {
     // A tapped notification (rulzagent://open/project?c=<computer>): choose that computer and go to its project; a pending approval shows itself.
-    // The ongoing notification, the tile and the widget (open/status) only open it: they don't try a refused computer again.
+    // Only a new tap counts as the owner's own try of a refused computer; one handled before (the app restored from
+    // Recents hands the same link over again) does nothing. The status (open/status, no mark) only opens the app.
     if (/^rulzagent:\/\/open\b/i.test(url)) {
-      openFromNotification(notificationComputer(url), !/^rulzagent:\/\/open\/status\b/i.test(url))
+      void firstTap(url).then((fresh) => {
+        if (fresh === false) return
+        openFromNotification(linkParam(url, 'c'), fresh === true && !/^rulzagent:\/\/open\/status\b/i.test(url))
+      })
       return
     }
     const parsed = parsePairingLink(url)

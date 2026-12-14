@@ -35,10 +35,14 @@ public class AgentTileService extends TileService {
         update();
     }
 
+    /** The computer the tile shows now: a tap opens that one, even if another one needs the owner more since. */
+    private String shownComputer = "";
+
     private void update() {
         Tile tile = getQsTile();
         if (tile == null) return;
         String[] now = ConnectionService.agentState();
+        shownComputer = now == null ? "" : now[2];
         String label = getString(R.string.tile_label);
         String word;
         if (now == null) {
@@ -65,7 +69,7 @@ public class AgentTileService extends TileService {
     public void onClick() {
         super.onClick();
         // Opens the computer the tile shows (the one that needs the owner most).
-        Intent open = ConnectionService.openIntent(this, "status", ConnectionService.agentState() == null ? "" : ConnectionService.shownComputer()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent open = ConnectionService.openIntent(this, "status", shownComputer).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             PendingIntent pending = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             startActivityAndCollapse(pending);
