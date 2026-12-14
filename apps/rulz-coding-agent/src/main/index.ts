@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
-import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, Theme, ToolServersInfo } from '@shared/types'
+import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
 import { ToolServers } from './mcp/toolServers'
 import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
@@ -326,6 +326,8 @@ async function main(): Promise<void> {
       snapshotter,
       trash,
       checkPage: checkPageInWindow,
+      // The saved checks use the app "Run my app" runs, when it is this project's.
+      appRun: (): RunState | null => (session === created && runner ? runner.get() : null),
       toolServers,
       pdf: { reader: pdfReader, attachments }
     })
@@ -586,6 +588,15 @@ async function main(): Promise<void> {
     batch.assertIdle()
     requireSession(path).startFixCheck(String(taskId))
   })
+
+  // ---- Saved checks (the list and Run/Delete are on this computer only; see remote/server.ts) ----
+  handle('checks:list', (path) => requireSession(path).listChecks())
+  handle('checks:run', (path, ids) => {
+    batch.assertIdle()
+    requireSession(path).runChecksNow(ids)
+  })
+  handle('checks:delete', (path, id) => requireSession(path).deleteCheck(id))
+  handle('checks:changedOnPurpose', (path, taskId) => requireSession(path).changedOnPurpose(taskId))
 
   // ---- Lifecycle ----
   mainWindow = createWindow(settings.get().theme)

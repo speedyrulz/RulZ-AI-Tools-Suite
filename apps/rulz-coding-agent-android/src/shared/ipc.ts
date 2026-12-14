@@ -22,6 +22,7 @@ import type {
   RemoteStatus,
   RunEvent,
   RunState,
+  SavedCheckInfo,
   ToolServersInfo
 } from './types'
 
@@ -152,6 +153,15 @@ export interface IpcInvoke {
   'run:check': (projectPath: string) => void
   /** Starts a normal task that fixes the problems a "Check my app" task (`taskId`) found; the text is rebuilt from that check's report. */
   'run:fixCheck': (projectPath: string, taskId: string) => void
+
+  /** The project's active saved checks, with their last results (this computer only). */
+  'checks:list': (projectPath: string) => SavedCheckInfo[]
+  /** Starts a small task that runs the saved checks now: the ones named, or all of them (this computer only). */
+  'checks:run': (projectPath: string, ids?: string[]) => void
+  /** Retires a saved check, so it no longer runs (this computer only). */
+  'checks:delete': (projectPath: string, id: string) => void
+  /** "This changed on purpose": retires the checks the saved-checks run of task `taskId` found broken. */
+  'checks:changedOnPurpose': (projectPath: string, taskId: string) => void
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */

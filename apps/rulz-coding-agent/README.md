@@ -68,7 +68,20 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   window it starts them and reads their output for errors, but it can't click buttons in those windows. Commands ask
   first, as usual. When it finds problems, the conversation shows **Fix these**, which starts a normal task that
   fixes them. If something did change while it ran (a command can), a warning names the files and **Undo last
-  task** puts them back.
+  task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files)
+  are not seen or undone, and without Git for Windows (a copy restore point) changes made by commands are not seen at
+  all, which the check then says. Commands it started in the background are stopped when it ends.
+- **Saved checks** ("Keep what works working"): once the agent gets a feature of a web app working, it saves a short
+  check for it: a page (a local address or an HTML file in the project), a few steps (type, click, ...) and texts that
+  must then be on the page, with no errors. It is saved only if it passes right away. After every later coding task
+  that changes files, the app runs the project's checks itself (one at a time, two minutes at most) and posts one
+  notice: "3 of 4 saved checks still work.", with a line for each broken one in plain words and for each that could
+  not run (the app could not start, time ran out). **Fix these** starts a task to fix the broken ones; **This changed
+  on purpose** retires them when you asked for the change. **Checks** in the top bar lists the checks with their last
+  result; **Run now**, **Run all now** and **Delete** are there (not during a task, and not from the phone). For pages
+  of a server, the app uses **Run my app** when it is running (and leaves it running), otherwise it starts the app with
+  the Run my app command and stops it again afterwards. Undo of a task also undoes the checks it saved or retired. At
+  most 20 checks per project; checks are kept in the app's data, not in the project.
 - **Share my app** packages the project into one file to give to other people: a single `.exe` for Electron
   apps (electron-builder, portable) and Python apps (PyInstaller, one file), or a `.zip` for websites. When it's
   done, the conversation names the file with a **Show in folder** button. Commands ask first, as usual.
@@ -184,6 +197,14 @@ or repartition disks, delete outside the project, edit the registry, turn off se
 restart or sign out of the PC, change its user accounts, or download and run scripts unchecked, however the
 command is written (quotes, escape characters,
 aliases, line breaks and encoded scripts are all seen through). Deleted files go to the Recycle Bin.
+
+Saved checks: saving one needs no approval; trying out its page the first time asks at the careful level, like the
+agent's own page checks (one question per run when the app runs them). Starting your app for them is asked like any
+command: at balanced and careful, and every time when the command has risks. A start command the safety rules refuse
+never runs, and a check that needed it says it could not run. The question offers **Always allow for saved checks**
+(only for a command with no risks): the yes is then kept for this project, tied to the exact command and the start
+script it runs (`package.json` scripts, or the size and time of the file the command names), and asked again as soon as
+either changes.
 
 The question starts on **Don't allow**, and its buttons wait a moment before they work, so a key pressed while
 typing can never approve anything. `Esc` in a dialog or menu only closes it; it stops the task only when nothing

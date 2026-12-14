@@ -22,7 +22,7 @@ export function ApprovalDialog() {
 
   const open = prompt?.kind === 'approval'
   const req = open ? prompt : null
-  const decide = (decision: 'allow' | 'allow-task' | 'deny'): void => {
+  const decide = (decision: 'allow' | 'allow-task' | 'allow-always' | 'deny'): void => {
     if (armed) answer({ kind: 'approval', decision })
   }
 
@@ -44,6 +44,11 @@ export function ApprovalDialog() {
           <Button className="h-10 px-4 text-sm" onClick={() => decide('allow-task')} aria-disabled={!armed}>
             Allow for this task
           </Button>
+          {req?.remember && (
+            <Button className="h-10 px-4 text-sm" onClick={() => decide('allow-always')} aria-disabled={!armed}>
+              {req.remember}
+            </Button>
+          )}
           <Button variant="primary" className="h-10 px-5 text-sm" onClick={() => decide('allow')} aria-disabled={!armed}>
             Allow
           </Button>

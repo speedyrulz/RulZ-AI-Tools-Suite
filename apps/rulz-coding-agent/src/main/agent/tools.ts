@@ -198,7 +198,35 @@ export const SKILL_TOOL_DEF = tool(
   ['name']
 )
 
-export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL, SKILL_TOOL])
+/**
+ * Saves a check the app runs again by itself after later tasks ("Keep what works working"). Offered only in normal
+ * coding tasks (not in Check my app, Share my app, how-to-run, reverse-engineering, practice or batch tasks).
+ */
+export const SAVE_CHECK_TOOL = 'save_check'
+export const SAVE_CHECK_DEF = tool(
+  SAVE_CHECK_TOOL,
+  'Save a short check of a feature that works now, so the app runs it again by itself after every later task that changes files and tells the owner ' +
+    'when it breaks. Use it once you have seen the feature work with check_page and its actions. The check is run once right away and saved only if it passes; ' +
+    'otherwise the report says why, so you can fix the check (or the app). Rules: one feature per check; write checks that still pass when run again, because ' +
+    'the app\'s saved data on its server is NOT reset between runs (expect "milk" to appear, not "the list has exactly 1 item"); the page\'s own storage in the browser ' +
+    'starts empty each time. For a local address, keep the app running while you save the check; later the app starts it itself with the Run my app command. ' +
+    'When the owner asks for a change that makes a saved check wrong, save a new check with "replaces" set to the old check\'s id: that retires the old one.',
+  {
+    name: { type: 'string', description: 'A few plain words for the feature, for the owner, e.g. "Adding an item to the list".' },
+    page: { type: 'string', description: 'A local address of the running app, like "http://localhost:5173/cart", or an HTML file in the project, like "index.html".' },
+    actions: {
+      type: 'string',
+      description: 'The steps, exactly like check_page\'s "actions": a JSON list of 1 to 20 steps, e.g. [{"do": "type", "target": "New item", "text": "milk"}, {"do": "click", "target": "Add"}].'
+    },
+    expect_text: { type: 'string', description: 'A JSON list of 1 to 10 texts that must be on the page after the steps, e.g. ["milk"]. Having no errors in the page is always expected too.' },
+    expect_absent: { type: 'string', description: 'Optional: a JSON list of texts that must NOT be on the page after the steps, e.g. ["Something went wrong"].' },
+    replaces: { type: 'string', description: 'Optional: the id of a saved check this one replaces (because the owner asked for a change); the old one is retired.' },
+    summary: summaryParam
+  },
+  ['name', 'page', 'actions', 'expect_text', 'summary']
+)
+
+export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL, SKILL_TOOL, SAVE_CHECK_TOOL])
 
 /**
  * Offered only when tool servers are set up in RulZ LLM Suite: the model finds and loads their
@@ -354,6 +382,8 @@ export function describeStep(name: string, args: Record<string, unknown>): strin
     case 'check_page':
       // The same rule as the approval: valid steps make it a try-out ("[]" or blank text is a look).
       return hasPageActions(args) ? 'Trying out the page' : 'Looking at the page'
+    case 'save_check':
+      return typeof args.name === 'string' && args.name.trim() ? `Saving a check: ${args.name.trim().slice(0, 60)}` : 'Saving a check for later'
     case 'ask_user':
       return 'Asking you a question'
     case 'set_plan':

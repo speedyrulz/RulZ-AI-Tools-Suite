@@ -423,6 +423,7 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
       <Markdown text={item.text} />
       {item.reveal && <p className="mt-1 font-mono text-[11px] break-all text-faint">{item.reveal}</p>}
       {item.fixCheck && item.taskId && <FixCheckButton taskId={item.taskId} />}
+      {item.changedOnPurpose && item.taskId && <ChangedOnPurposeButton taskId={item.taskId} />}
     </div>
   )
 })
@@ -434,6 +435,17 @@ function FixCheckButton({ taskId }: { taskId: string }) {
   return (
     <Button className="mt-2" disabled={running} onClick={() => void fixCheck(taskId)}>
       <Wrench size={15} /> Fix these
+    </Button>
+  )
+}
+
+/** "This changed on purpose" on saved checks that broke: retires them (the owner asked for that change). */
+function ChangedOnPurposeButton({ taskId }: { taskId: string }) {
+  const running = useWorkspace((s) => s.running)
+  const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
+  return (
+    <Button className="mt-2 ml-2" disabled={running} onClick={() => void changedOnPurpose(taskId)}>
+      <Check size={15} /> This changed on purpose
     </Button>
   )
 }

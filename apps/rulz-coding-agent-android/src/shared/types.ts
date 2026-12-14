@@ -276,8 +276,13 @@ export type TimelineItem =
       taskId?: string
       /** A file to show with a "Show in folder" button (e.g. the packaged app). */
       reveal?: string
-      /** Set on the notice of a "Check my app" task that found problems: it gets a "Fix these" button (channel `run:fixCheck`, with `taskId`). */
+      /**
+       * Set on the notice of a "Check my app" task that found problems, and on the results notice of saved checks that found
+       * broken ones: it gets a "Fix these" button (channel `run:fixCheck`, with `taskId`).
+       */
       fixCheck?: boolean
+      /** Set on a saved-checks results notice with broken checks: it gets a "This changed on purpose" button (channel `checks:changedOnPurpose`, with `taskId`). */
+      changedOnPurpose?: boolean
     }
 
 /** How much of the model's context the conversation uses (the "Memory" meter). */
@@ -324,7 +329,7 @@ export interface TaskRecord {
   snapshot?: { kind: 'git'; commit: string } | { kind: 'copy'; dir: string }
   undone?: boolean
   /** What the model was asked when it differs from the shown request (a button's task), for running it again. */
-  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[] }
+  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[]; /** A task that only runs saved checks (no model): their ids, empty for all. */ savedChecks?: string[] }
   /** Set for a reverse-engineering task (from the RE panel). */
   re?: ReTaskInfo
   steps: Step[]
@@ -372,6 +377,8 @@ export interface ApprovalRequest {
   risk?: string
   /** The exact command or file under "Show details". */
   detail: string
+  /** When set, a third button with this label lets the owner say yes for good (answer `allow-always`); only offered where the app can remember it. */
+  remember?: string
 }
 
 export interface QuestionRequest {
@@ -391,7 +398,8 @@ export interface StuckRequest {
 export type PendingPrompt = ApprovalRequest | QuestionRequest | StuckRequest
 
 export type PromptAnswer =
-  | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'deny' }
+  /** `allow-always` only counts for a question that offered it (`remember`); otherwise it is taken as `allow`. */
+  | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'allow-always' | 'deny' }
   | { kind: 'question'; text: string }
   | { kind: 'stuck'; decision: 'continue' | 'change' | 'stop'; text?: string }
 
@@ -445,6 +453,23 @@ export interface ToolServersInfo {
   configured: string[]
   /** Servers started so far (they start the first time the agent needs a tool). */
   servers: ToolServerStatus[]
+}
+
+// ---------- Saved checks ("Keep what works working") ----------
+
+/** How a saved check went: its steps ran and everything it expects was there, something failed, or it could not be run at all. */
+export type CheckResultKind = 'works' | 'broken' | 'could-not-run'
+
+/** A saved check as the Checks dialog lists it (this computer only; the phone gets only the results notices). */
+export interface SavedCheckInfo {
+  id: string
+  name: string
+  /** The page as stored: a path on the app's server ("/", "/cart?x=1") or an HTML file in the project. */
+  page: string
+  pageKind: 'file' | 'server'
+  steps: number
+  createdAt: number
+  last?: { at: number; result: CheckResultKind; detail: string }
 }
 
 // ---------- Run my app ----------

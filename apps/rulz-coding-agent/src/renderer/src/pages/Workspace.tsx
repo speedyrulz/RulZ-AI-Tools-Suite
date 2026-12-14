@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, ListChecks, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -7,6 +7,7 @@ import { CostMeter } from '../components/CostMeter'
 import { DraftMeter } from '../components/DraftMeter'
 import { HistoryDialog } from '../components/HistoryDialog'
 import { NotesDialog } from '../components/NotesDialog'
+import { ChecksDialog } from '../components/ChecksDialog'
 import { PdfChip } from '../components/PdfChips'
 import { ReDialog, useReOverview } from '../components/ReDialog'
 import { LogoMark } from '../components/Logo'
@@ -90,6 +91,7 @@ function TopBar() {
   const [confirmUndo, setConfirmUndo] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
+  const [checksOpen, setChecksOpen] = useState(false)
   const [reOpen, setReOpen] = useState(false)
   const [confirmShare, setConfirmShare] = useState(false)
   const undoTask = undoableTask(tasks)
@@ -155,6 +157,11 @@ function TopBar() {
           <NotebookPen size={15} /> {label('Notes')}
         </Button>
       </Tooltip>
+      <Tooltip content="Saved checks: features that worked, tried again after every task that changes files">
+        <Button className="h-9.5 px-3 text-sm" aria-label="Checks" onClick={() => setChecksOpen(true)}>
+          <ListChecks size={15} /> {label('Checks')}
+        </Button>
+      </Tooltip>
       <Tooltip content="Reverse engineering: analyse or clone a program, practice tasks, and the sessions done so far">
         <Button className="h-9.5 px-3 text-sm" aria-label="Reverse engineering" onClick={() => setReOpen(true)}>
           <Binary size={15} /> {label('Reverse engineering')}
@@ -163,6 +170,7 @@ function TopBar() {
       <ReDialog open={reOpen} onOpenChange={setReOpen} />
       <HistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} />
       <NotesDialog open={notesOpen} onOpenChange={setNotesOpen} />
+      <ChecksDialog open={checksOpen} onOpenChange={setChecksOpen} />
       <Dialog
         open={confirmShare}
         onOpenChange={setConfirmShare}
@@ -291,6 +299,7 @@ function Conversation() {
   const timeline = useWorkspace((s) => s.timeline)
   const running = useWorkspace((s) => s.running)
   const fixCheck = useWorkspace((s) => s.fixCheck)
+  const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
   const status = useWorkspace((s) => s.status)
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -365,6 +374,11 @@ function Conversation() {
               {item.fixCheck && item.taskId && (
                 <Button size="sm" className="mt-1.5" disabled={running} onClick={() => void fixCheck(item.taskId!)}>
                   <Wrench size={13} /> Fix these
+                </Button>
+              )}
+              {item.changedOnPurpose && item.taskId && (
+                <Button size="sm" className="mt-1.5 ml-1.5" disabled={running} onClick={() => void changedOnPurpose(item.taskId!)}>
+                  <Check size={13} /> This changed on purpose
                 </Button>
               )}
             </div>

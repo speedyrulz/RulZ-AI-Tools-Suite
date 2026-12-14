@@ -70,6 +70,8 @@ interface WorkspaceState {
   check: () => Promise<void>
   /** "Fix these": a task that fixes the problems the check task `taskId` found. */
   fixCheck: (taskId: string) => Promise<void>
+  /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
+  changedOnPurpose: (taskId: string) => Promise<void>
   setMemory: (text: string) => Promise<boolean>
   setRunCommand: (command: string | null) => Promise<boolean>
   selectTask: (id: string | null) => void
@@ -477,6 +479,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (!project) return
       try {
         await invoke('run:fixCheck', project.path, taskId)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    changedOnPurpose: async (taskId) => {
+      const project = get().project
+      if (!project) return
+      try {
+        await invoke('checks:changedOnPurpose', project.path, taskId)
       } catch (e) {
         toast.error(errorMessage(e))
       }
