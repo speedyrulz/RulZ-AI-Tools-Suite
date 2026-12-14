@@ -1039,11 +1039,12 @@
   }
 
   $("startBtn").addEventListener("click", async () => {
+    if ($("startBtn").disabled) return;
+    $("startBtn").disabled = true;  // at once: a second click while the sign-in check runs starts nothing
     await signinChecked();  // the "Use my saved sign-in" box must describe the address being started
     const req = buildRequest();
-    if (!req) return;
+    if (!req) { $("startBtn").disabled = false; return; }
     const { body, folderMode } = req;
-    $("startBtn").disabled = true;
     try {
       const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
       startWatching(r.run_id, body, folderMode ? "folder" : "web");
@@ -1054,10 +1055,11 @@
   });
 
   $("queueBtn").addEventListener("click", async () => {
+    if ($("queueBtn").disabled) return;
+    $("queueBtn").disabled = true;
     await signinChecked();
     const req = buildRequest();
-    if (!req) return;
-    $("queueBtn").disabled = true;
+    if (!req) { $("queueBtn").disabled = false; return; }
     try {
       await api("/api/queue", { method: "POST", body: JSON.stringify(req.body) });
       $("startNote").textContent = "Added to the queue.";
@@ -1808,9 +1810,12 @@
   }
   // Before a search starts: when the box's answer is not about the address as it is now, ask again at once.
   async function signinChecked() {
-    if (sourceMode() === "folder" || $("signinUse").dataset.url === $("url").value.trim()) return;
-    clearTimeout(checkTimer);
-    await checkSignin();
+    // The address can still change while a check runs: ask again until the answer is about the address as it is.
+    for (let i = 0; i < 5; i++) {
+      if (!signinsAllowed || sourceMode() === "folder" || $("signinUse").dataset.url === $("url").value.trim()) return;
+      clearTimeout(checkTimer);
+      await checkSignin();
+    }
   }
   $("url").addEventListener("input", scheduleCheck);
   document.querySelectorAll('input[name="source"]').forEach(r => r.addEventListener("change", scheduleCheck));

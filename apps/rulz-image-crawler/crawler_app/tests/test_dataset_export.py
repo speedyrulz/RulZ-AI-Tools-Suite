@@ -368,7 +368,7 @@ def test_the_estimate_counts_the_shown_matches_and_names_its_constants(tmp_path)
         assert c.post("/api/export/estimate", json={"run": "nope"}).status_code == 404
         assert c.post("/api/export/estimate", json={"run": "../x"}).status_code == 404
         assert c.post("/api/export/estimate", json={"run": "run1", "tag": "zzz"}).status_code == 422
-    assert (de.SECONDS_PER_IMAGE, de.SECONDS_PER_IMAGE_CROP) == (2.2, 0.3)
+    assert (de.SECONDS_PER_IMAGE, de.SECONDS_PER_IMAGE_CROP) == (3.0, 0.5)
 
 
 # ---- settings --------------------------------------------------------------------------------------------
@@ -632,3 +632,16 @@ def test_saving_export_settings_is_for_this_pc_only(tmp_path):
     with client(tmp_path, svc) as c:
         assert c.post("/api/export-settings", json={"trigger": "x"}, headers={"x-forwarded-for": "1.2.3.4"}).status_code == 403
         assert c.post("/api/export-settings", json={"trigger": "x"}).status_code == 200
+
+
+def test_a_file_replaced_after_the_check_is_refused_not_read(tmp_path):
+    a = tmp_path / "a.png"
+    a.write_bytes(solid(RED))
+    ident = de._ident(a.resolve())
+    assert de._read_still_inside(a.resolve(), ident) == a.read_bytes()
+    other = tmp_path / "other.png"
+    other.write_bytes(solid(BLUE))
+    a.unlink()
+    other.rename(a)  # same name, another file
+    with pytest.raises(OSError):
+        de._read_still_inside(a.resolve(), ident)
