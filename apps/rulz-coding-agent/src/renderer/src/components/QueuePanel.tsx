@@ -12,7 +12,7 @@ import { Badge, Button, IconButton, Tooltip } from './ui'
 
 const STATUS: Record<QueueItem['status'], { label: string; icon: typeof Clock; tone: string }> = {
   waiting: { label: 'Waiting', icon: Clock, tone: 'text-faint' },
-  'paused-here': { label: 'Not started: the queue paused here', icon: Pause, tone: 'text-warn' },
+  'paused-here': { label: 'Paused here: runs again on Start', icon: Pause, tone: 'text-warn' },
   running: { label: 'Running now', icon: LoaderCircle, tone: 'text-accent-text' },
   done: { label: 'Done', icon: Check, tone: 'text-ok' },
   stopped: { label: 'Stopped', icon: Ban, tone: 'text-muted' },

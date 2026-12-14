@@ -6,16 +6,19 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
-import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type ModelChoice } from '@shared/modes'
-import type { AgentEvent, AppSettings, PendingPrompt, QueueState, TaskRecord } from '@shared/types'
+import { chooseModel, CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, RENTAL_OLD_APP, type ModelChoice } from '@shared/modes'
+import type { AgentEvent, AppSettings, ModelInfo, PendingPrompt, QueueState, TaskRecord } from '@shared/types'
 import { BATCH_ACTIVE_MESSAGE } from '../src/main/agent/batch'
 import {
   MAX_QUEUE_ITEMS,
   MAX_QUEUE_TEXT,
   QUEUE_ACTIVE_MESSAGE,
   QUEUE_FINISHED,
+  QUEUE_LOST_TASK,
+  QUEUE_SETTINGS_REFUSAL,
   QUEUE_START_NOTICE,
   QueueRunner,
+  queueRefusesSettings,
   type SleepBlocker
 } from '../src/main/agent/queue'
 import { ProjectSession } from '../src/main/agent/session'
@@ -46,10 +49,17 @@ class FakeSession {
   stops = 0
   listener: (e: AgentEvent) => void = () => undefined
   failNextStart: string | null = null
+  /** Like ProjectSession.lastErrorRetryable: the last error was not the request's doing. */
+  lastErrorRetryable = false
+  /** The options the last start() got. */
+  lastOpts: { modelCheck?: (c: { model: string; rental: boolean; cloud?: true }) => string | null } = {}
+  /** Throws from postNotice once (a broken listener, say). */
+  failNotice = false
   constructor(readonly root: string) {
     this.data = emptyProject(root)
   }
-  start(text: string): void {
+  start(text: string, opts: FakeSession['lastOpts'] = {}): void {
+    this.lastOpts = opts
     if (this.failNextStart) {
       const m = this.failNextStart
       this.failNextStart = null
@@ -75,10 +85,23 @@ class FakeSession {
   }
   async saveNow(): Promise<void> {}
   postNotice(text: string, tone: string, taskId?: string): void {
+    if (this.failNotice) {
+      this.failNotice = false
+      throw new Error('the notice broke')
+    }
     this.notices.push({ text, tone, taskId })
     this.data.timeline.push({ id: randomUUID(), kind: 'notice', text, tone: tone as 'info', taskId })
   }
 }
+
+const until = async (test: () => boolean, ms = 15_000): Promise<void> => {
+  const end = Date.now() + ms
+  while (!test()) {
+    if (Date.now() > end) throw new Error('timed out waiting')
+    await sleepMs(10)
+  }
+}
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 function fakeSleep() {
   const held = new Set<number>()
@@ -95,7 +118,7 @@ function fakeSleep() {
   return { sleep, held, starts: () => starts }
 }
 
-function setup(opts: { model?: () => ModelChoice; batchActive?: () => boolean } = {}) {
+function setup(opts: { model?: () => ModelChoice; batchActive?: () => boolean; watchdogMs?: number } = {}) {
   const root = join(base, `fake-${++counter}`)
   const session = new FakeSession(root)
   const states: QueueState[] = []
@@ -106,7 +129,8 @@ function setup(opts: { model?: () => ModelChoice; batchActive?: () => boolean } 
     model: () => model(),
     batchActive: opts.batchActive ?? (() => false),
     broadcast: (st) => states.push(st),
-    sleep: s.sleep
+    sleep: s.sleep,
+    watchdogMs: opts.watchdogMs
   })
   session.listener = (e) => queue.onAgentEvent(e)
   return {
@@ -461,6 +485,112 @@ describe('the queue (runner)', () => {
     expect(() => h.queue.start(h.root, false)).toThrow('The app is closing.')
   })
 
+  it('refuses changing the model or the server while the queue runs, and nothing else', () => {
+    const before = { model: 'm', serverUrl: 'http://a', apiKey: 'k' }
+    expect(queueRefusesSettings(true, before, { model: 'other' })).toBe(QUEUE_SETTINGS_REFUSAL)
+    expect(queueRefusesSettings(true, before, { serverUrl: 'http://b' })).toBe(QUEUE_SETTINGS_REFUSAL)
+    expect(queueRefusesSettings(true, before, { apiKey: 'x' })).toBe(QUEUE_SETTINGS_REFUSAL)
+    expect(queueRefusesSettings(true, before, { model: 'm', serverUrl: 'http://a' })).toBeNull()
+    expect(queueRefusesSettings(true, before, {})).toBeNull()
+    expect(queueRefusesSettings(false, before, { model: 'other' })).toBeNull()
+  })
+
+  it("hands each task a model check with the queue's yes", () => {
+    const h = setup()
+    h.queue.add(h.root, 'a')
+    h.queue.start(h.root, false)
+    const check = h.session.lastOpts.modelCheck!
+    expect(check({ model: 'local-model', rental: false })).toBeNull()
+    expect(check({ model: 'openai/gpt-x', rental: false, cloud: true })).toMatch(/runs on OpenRouter, and the queue was not started with the yes/)
+    expect(check({ model: 'rented', rental: true })).toMatch(/rented computer/)
+  })
+
+  it('runs a request again on Start when its error was not its own doing (server, refusal); a real failure is skipped', () => {
+    const h = setup()
+    h.queue.add(h.root, 'a')
+    h.queue.add(h.root, 'b')
+    h.queue.start(h.root, false)
+    h.session.lastErrorRetryable = true
+    h.session.data.timeline.push({ id: 'n', kind: 'notice', text: 'I lost the connection to RulZ LLM Suite.', tone: 'error', taskId: h.session.data.tasks[0].id })
+    h.session.end('error')
+    expect(h.statuses()).toEqual(['paused-here', 'waiting'])
+    expect(h.queue.state(h.root).pausedWhy).toBe('The request could not run: I lost the connection to RulZ LLM Suite.')
+    h.session.lastErrorRetryable = false
+    h.queue.start(h.root, false)
+    expect(h.session.started).toEqual(['a', 'a'])
+    h.session.end('error')
+    expect(h.statuses()).toEqual(['failed', 'waiting'])
+    h.queue.start(h.root, false)
+    expect(h.session.started).toEqual(['a', 'a', 'b'])
+  })
+
+  it('finishes instead of pausing when Pause was pressed during the last request', () => {
+    const h = setup()
+    h.queue.add(h.root, 'only')
+    h.queue.start(h.root, false)
+    expect(h.queue.pause(h.root).pausing).toBe(true)
+    h.session.end('done')
+    expect(h.queue.state(h.root)).toMatchObject({ state: 'idle' })
+    expect(h.queue.state(h.root).pausing).toBeUndefined()
+    expect(h.session.notices.at(-1)!.text).toBe(QUEUE_FINISHED)
+    expect(h.sleep.held.size).toBe(0)
+  })
+
+  it('a failed last request pauses with the reason, without "press Start", and Start or Clear finished end it', () => {
+    for (const how of ['start', 'clear'] as const) {
+      const h = setup()
+      h.queue.add(h.root, 'only')
+      h.queue.start(h.root, false)
+      h.session.end('error')
+      const st = h.queue.state(h.root)
+      expect(st.state).toBe('paused')
+      expect(h.session.notices.at(-1)!.text).toMatch(/Nothing else is waiting in it\.$/)
+      expect(h.session.notices.at(-1)!.text).not.toMatch(/press Start/)
+      const after = how === 'start' ? h.queue.start(h.root, false) : h.queue.clearDone(h.root)
+      expect(after.state).toBe('idle')
+      expect(after.pausedWhy).toBeUndefined()
+    }
+  })
+
+  it('never stays running when something throws while starting', () => {
+    const h = setup()
+    h.queue.add(h.root, 'a')
+    h.session.failNotice = true
+    const st = h.queue.start(h.root, false)
+    expect(st.state).toBe('paused')
+    expect(st.pausedWhy).toMatch(/Something went wrong in the queue: the notice broke/)
+    expect(() => h.queue.assertIdle()).not.toThrow()
+    expect(h.sleep.held.size).toBe(0)
+    // The model check throwing is caught the same way.
+    const g = setup({ model: () => { throw new Error('no model list') } })
+    g.queue.add(g.root, 'a')
+    expect(() => g.queue.start(g.root, false)).toThrow('no model list')
+    expect(g.queue.state(g.root).state).toBe('idle')
+  })
+
+  it('settles a request whose task-end never came (watchdog), and frees everything', async () => {
+    const h = setup({ watchdogMs: 60 })
+    h.queue.add(h.root, 'a')
+    h.queue.add(h.root, 'b')
+    h.queue.start(h.root, false)
+    // The task ends, but task-end is lost (a listener before the queue threw).
+    h.session.isRunning = false
+    h.session.data.tasks[0].outcome = 'error'
+    await until(() => h.queue.state(h.root).state === 'paused', 3000)
+    expect(h.statuses()).toEqual(['stopped', 'waiting'])
+    expect(h.queue.state(h.root).pausedWhy).toBe(QUEUE_LOST_TASK)
+    expect(() => h.queue.assertIdle()).not.toThrow()
+    expect(h.sleep.held.size).toBe(0)
+    // A task still running is never settled by it.
+    const g = setup({ watchdogMs: 40 })
+    g.queue.add(g.root, 'a')
+    g.queue.start(g.root, false)
+    await sleepMs(200)
+    expect(g.queue.state(g.root).state).toBe('running')
+    g.session.end('done')
+    expect(g.queue.state(g.root).state).toBe('idle')
+  })
+
   it('comes back paused after a restart, its running request stopped, and never resumes on its own', async () => {
     const dir = join(base, `store-${++counter}`)
     const root = join(base, `restart-${counter}`)
@@ -491,22 +621,15 @@ describe('the queue (runner)', () => {
 // ---------- With the real session and the mock model server ----------
 
 const MODEL = 'Qwen3-Coder-30B-A3B-Instruct-Q5_K_M'
-const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-const until = async (test: () => boolean, ms = 15_000): Promise<void> => {
-  const end = Date.now() + ms
-  while (!test()) {
-    if (Date.now() > end) throw new Error('timed out waiting')
-    await sleepMs(10)
-  }
-}
 
-async function realHarness(turns: MockTurn[], approval: AppSettings['approval'] = 'handsoff') {
+async function realHarness(turns: MockTurn[], approval: AppSettings['approval'] = 'handsoff', opts: { models?: ModelInfo[] } = {}) {
   const mock = await startMockRulz({ turns })
   const root = join(base, `project-${++counter}`)
   mkdirSync(root, { recursive: true })
   const dataDir = join(base, `data-${counter}`)
   const store = new ProjectStore(dataDir)
-  const settings = { ...DEFAULT_SETTINGS, firstRunDone: true, model: MODEL, approval }
+  const settings: AppSettings = { ...DEFAULT_SETTINGS, firstRunDone: true, model: MODEL, approval }
+  const models: ModelInfo[] = opts.models ?? [{ id: MODEL, loaded: true, loadedContext: 65536 }]
   const prompts: PendingPrompt[] = []
   const ends: TaskEnd[] = []
   const trash = async (abs: string): Promise<void> => {
@@ -524,15 +647,16 @@ async function realHarness(turns: MockTurn[], approval: AppSettings['approval'] 
       queue.onAgentEvent(e)
     },
     activity: () => undefined,
-    models: () => [{ id: MODEL, loaded: true, loadedContext: 65536 }],
+    models: () => models,
     refreshModels: () => undefined,
     snapshotter: async () => new CopySnapshots(store.backupDir(root), root, trash),
     trash
   })
   const s = fakeSleep()
-  queue = new QueueRunner({ session: () => session, model: () => ({ ok: true, model: MODEL, rental: false }), batchActive: () => false, broadcast: () => undefined, sleep: s.sleep })
+  queue = new QueueRunner({ session: () => session, model: () => chooseModel(settings.model, settings.modelRental, models, settings.modelCloud), batchActive: () => false, broadcast: () => undefined, sleep: s.sleep })
   return {
     root,
+    settings,
     session,
     queue,
     prompts,
@@ -605,6 +729,29 @@ describe('the queue with the real session', () => {
     }
   })
 
+  it('refuses, inside the task, a model that became off this computer after the queue checked it', async () => {
+    const CLOUD_ID = 'openai/gpt-x'
+    const h = await realHarness([{ content: 'Never asked.' }], 'handsoff', {
+      models: [
+        { id: MODEL, loaded: true, loadedContext: 65536 },
+        { id: CLOUD_ID, loaded: true, loadedContext: 65536, cloud: { provider: 'openai', free: false } }
+      ]
+    })
+    try {
+      h.queue.add(h.root, 'Do it')
+      h.queue.start(h.root, false)
+      // Between the queue's check and the task resolving its model (it saves a restore point first).
+      h.settings.model = CLOUD_ID
+      h.settings.modelCloud = true
+      await until(() => h.session.data.queueState === 'paused')
+      expect(h.mock.requests.filter((r) => r.body.stream)).toHaveLength(0)
+      expect(h.session.data.queue![0].status).toBe('paused-here')
+      expect(h.session.data.queuePausedWhy).toMatch(/runs on OpenRouter, and the queue was not started with the yes/)
+    } finally {
+      await h.close()
+    }
+  })
+
   it('pauses on a task that fails', async () => {
     const h = await realHarness([{ status: 500, error: 'The server broke.' }])
     try {
@@ -612,8 +759,10 @@ describe('the queue with the real session', () => {
       h.queue.add(h.root, 'Then this')
       h.queue.start(h.root, false)
       await until(() => h.session.data.queueState === 'paused')
-      expect(h.session.data.queue!.map((i) => i.status)).toEqual(['failed', 'waiting'])
-      expect(h.session.data.queuePausedWhy).toMatch(/^The task failed: /)
+      // A server error is not the request's doing: Start runs it again.
+      expect(h.session.data.queue!.map((i) => i.status)).toEqual(['paused-here', 'waiting'])
+      expect(h.session.data.queuePausedWhy).toMatch(/^The request could not run: /)
+      expect(h.session.lastErrorRetryable).toBe(true)
     } finally {
       await h.close()
     }

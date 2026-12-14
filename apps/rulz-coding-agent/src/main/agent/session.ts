@@ -159,6 +159,11 @@ type StartOptions = {
   attachments?: PdfAttachment[]
   /** A task that only runs saved checks, without the model: their ids, empty for all. */
   savedChecks?: string[]
+  /**
+   * Checked against the model the task resolves, right where it does (the queue): a sentence refuses that model, and the task
+   * ends with it before anything is sent. Closes the gap between the queue's own check and the model the task really uses.
+   */
+  modelCheck?: (choice: { model: string; rental: boolean; cloud?: true }) => string | null
 }
 
 /** Why the app asks to start the owner's app or try out its pages for the saved checks (the model's last words are not the reason). */
@@ -352,6 +357,10 @@ export class ProjectSession {
   private taskModel: { model: string; rental: boolean; cloud: boolean } | null = null
   /** Set when the running task switched models: its RE recording stopped there, so a training sample never mixes models. */
   private recordingStopped = false
+  /** The running task's model check (StartOptions.modelCheck); null between tasks. */
+  private modelCheck: StartOptions['modelCheck'] | null = null
+  /** See lastErrorRetryable. */
+  private errorRetryable = false
   /** Set when the server refused the last task's requests for a rental (a batch run stops on it). */
   private refusal: string | null = null
   /** The refusal was a fatal OpenRouter error (a batch run keeps that task pending, since it never got its try). */
@@ -413,6 +422,14 @@ export class ProjectSession {
   /** True when `modelRefusal` is a fatal OpenRouter error: the same request would fail again, so a batch run stops and leaves the task pending. */
   get modelRefusalIsCloud(): boolean {
     return this.refusal !== null && this.refusalCloud
+  }
+
+  /**
+   * The last task ended in an error that was not the request's doing (the server, the connection, a rental or OpenRouter
+   * refusing, the model unusable): the queue runs that request again on Start instead of skipping it.
+   */
+  get lastErrorRetryable(): boolean {
+    return this.errorRetryable
   }
 
   state(name: string, lastOpened: number): ProjectState {
@@ -553,6 +570,8 @@ export class ProjectSession {
     this.data.timeline.push(item)
     this.running = true
     this.unattended = opts.batch === true
+    this.modelCheck = opts.modelCheck ?? null
+    this.errorRetryable = false
     this.rentalOk = opts.batch === true && opts.rentalOk === true
     this.refusal = null
     this.refusalCloud = false
@@ -919,6 +938,8 @@ export class ProjectSession {
       this.taskChecks = this.savingOffered() ? this.activeChecks().map((c) => ({ id: c.id, name: c.name, page: pageLabel(c.page) })) : null
 
       const choice = this.resolveModel()
+      const refused = this.modelCheck?.(choice)
+      if (refused) throw new FriendlyError(refused, true)
       const model = choice.model
       this.taskModel = { model, rental: choice.rental, cloud: !!choice.cloud }
       // The token-count correction is the model's own (a task before may have switched to another model).
@@ -991,6 +1012,8 @@ export class ProjectSession {
         )
       } else {
         task.outcome = 'error'
+        // Only an error the agent itself decided on (no vision for these pictures, skills missing, stuck in a batch) is the request's own.
+        this.errorRetryable = !(e instanceof FriendlyError) || e.rental
         const message = e instanceof FriendlyError ? e.message : friendlyServerError(e)
         if (isCloudFatal(e)) {
           this.refusal = message
@@ -999,6 +1022,7 @@ export class ProjectSession {
         this.notice(message, 'error', task.id)
       }
     } finally {
+      this.modelCheck = null
       this.taskMode = null
       this.taskModel = null
       this.recordingStopped = false
@@ -1060,6 +1084,10 @@ export class ProjectSession {
         this.setStatus({ phase: 'idle' })
         this.deps.activity('idle')
         this.deps.refreshModels()
+      } catch {
+        // Only the screens' status: task-end below must still go out (a batch run or the queue waits for it).
+      }
+      try {
         this.emit({
           type: 'task-end',
           task,

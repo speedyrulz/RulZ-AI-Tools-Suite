@@ -1,5 +1,5 @@
 // The task queue in the built app: two requests run one after another (each waiting for its approval at Careful), each
-// its own undoable task; a queue pauses on a failed task and leaves the next request waiting.
+// its own undoable task; a queue pauses on a task the server failed (keeping it to run again) and leaves the next request waiting.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -112,15 +112,15 @@ describe('The task queue', () => {
     expect(existsSync(join(project, 'a.txt'))).toBe(false)
   })
 
-  it('pauses on a failed task and leaves the next request waiting', async () => {
+  it('pauses on a server error, keeps that request to run again and leaves the next one waiting', async () => {
     await queuePanel().getByRole('button', { name: 'Clear finished' }).click()
     await addToQueue('Break please')
     await addToQueue('After the break')
     await queuePanel().getByRole('button', { name: 'Start queue' }).click()
-    await queuePanel().getByText(/^Paused: The task failed/).waitFor({ timeout: 60_000 })
-    await queuePanel().getByRole('listitem', { name: /^Failed: Break please/ }).waitFor()
+    await queuePanel().getByText(/^Paused: The request could not run/).waitFor({ timeout: 60_000 })
+    await queuePanel().getByRole('listitem', { name: /^Paused here: runs again on Start: Break please/ }).waitFor()
     await queuePanel().getByRole('listitem', { name: /^Waiting: After the break/ }).waitFor()
-    await page.getByText(/^The queue paused\. The task failed/).waitFor()
+    await page.getByText(/^The queue paused\. The request could not run/).waitFor()
     // The next request never went to the model, and a typed task is allowed again.
     await new Promise((r) => setTimeout(r, 500))
     expect(asked('After the break')).toBe(0)

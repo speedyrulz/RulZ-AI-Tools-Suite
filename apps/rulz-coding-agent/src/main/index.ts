@@ -10,7 +10,7 @@ import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
-import { QueueRunner } from './agent/queue'
+import { QueueRunner, queueRefusesSettings } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
@@ -333,9 +333,24 @@ async function main(): Promise<void> {
       settings: () => settings.get(),
       store,
       emit: (e) => {
-        broadcast('agent:event', e)
-        batch.onAgentEvent(e)
-        queue.onAgentEvent(e)
+        // Each listener on its own: a screen (or a phone connection) that throws must not keep task-end from a batch run or
+        // the queue, which would then wait for ever. The screens still hear it first: the queue starts the next request
+        // inside its task-end, and that task-start must reach them after this task-end, not before.
+        try {
+          broadcast('agent:event', e)
+        } catch (err) {
+          console.error('[agent:event] broadcast:', err)
+        }
+        try {
+          queue.onAgentEvent(e)
+        } catch (err) {
+          console.error('[queue] task-end:', err)
+        }
+        try {
+          batch.onAgentEvent(e)
+        } catch (err) {
+          console.error('[batch] task-end:', err)
+        }
       },
       activity: setActivity,
       models: () => connection.models,
@@ -379,6 +394,9 @@ async function main(): Promise<void> {
     const before = settings.get()
     // Whether the chosen model is a rental's is worked out here, from the model list, never taken from the caller.
     const { modelRental: _ignored, modelCloud: _ignoredCloud, ...patch } = rawPatch
+    // The queue's yes was given for the model and server it started with: those wait until it is paused.
+    const refused = queueRefusesSettings(queue.running, before, patch)
+    if (refused) throw new Error(refused)
     // Before the save: settings.update() takes the new address or key at once and then waits for the disk, and a
     // poll finishing meanwhile must not publish what the old address said.
     const addressChange = (patch.serverUrl !== undefined && patch.serverUrl !== before.serverUrl) || (patch.apiKey !== undefined && patch.apiKey !== before.apiKey)
@@ -497,8 +515,8 @@ async function main(): Promise<void> {
   // The skills are read next to the overview, and a failed read never fails the overview: it is said in `skills.reason`.
   handle('re:overview', (model) => reOverviewWithSkills(client, typeof model === 'string' && model ? model : undefined))
   handle('re:setKit', (kitDir) => {
-    // A run's tasks were planned from the kit it started with.
-    batch.assertIdle()
+    // A run's tasks were planned from the kit it started with (and nothing changes under the queue either).
+    assertIdle()
     return client.setReKit(kitDir)
   })
   handle('batch:state', () => batch.state())

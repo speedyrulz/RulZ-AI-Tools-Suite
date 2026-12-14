@@ -181,16 +181,20 @@ The **Queue** list above the message box shows each request with its state (wait
   stopped, failed, ended because the model's replies kept getting cut off, or when the saved checks after it found
   something broken or could not run: later requests usually build on earlier ones, so have a look, then press
   **Start again** to go on with the next request (the one that failed is not run again; add it again if you want).
-  When the list is done, the conversation says "The queue is finished."
+  When the error was not the request's own (the connection or the server, the model could not be used, a rented
+  computer or OpenRouter refused), the queue pauses too, but **Start again** runs that request again.
+  When the list is done (also when you pressed **Pause** during the last request), the conversation says "The queue is
+  finished."
 - **Pause** pauses once the running task has finished; **Stop queue** stops it now and pauses. **Clear finished** takes
   the done, stopped and failed requests off the list.
 - While the queue runs, also between two requests, everything that would start other work is refused with "The queue is
   running. Pause it first.": typing a task, Undo, Redo, Delete, Run again, Fix this, Share my app, Check my app, Fix
   these, Run now in Checks, batch runs and opening another project. Answering approvals and questions, notes, Stop and
-  adding to the queue keep working. A batch run and the queue never run together.
+  adding to the queue keep working. A batch run and the queue never run together. Settings stay open, but the model, the
+  server address and the API key can only change once the queue is paused.
 - With a model on a rented computer or at OpenRouter, Start asks for your yes first (every time; the app checks it
-  itself). Before each request the model is checked again: the queue pauses if the model went off this computer
-  without that yes, or changed while it was off it.
+  itself). Before each request, and again where the task picks its model, the model is checked: the queue pauses if the
+  model went off this computer without that yes, or changed while it was off it.
 - The computer is kept from going to sleep while the queue runs (Windows' "prevent app suspension"); the display may
   still turn off.
 - Up to 30 requests of up to 4,000 characters, text only (no attachments). The list is saved with the project. If the

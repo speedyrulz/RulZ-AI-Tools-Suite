@@ -36,6 +36,21 @@ export interface QueueDeps {
   batchActive: () => boolean
   broadcast: (state: QueueState) => void
   sleep?: SleepBlocker
+  /** How long a request's task may look ended without its task-end reaching the queue before the queue settles it itself. */
+  watchdogMs?: number
+}
+
+/** The default for QueueDeps.watchdogMs. */
+export const QUEUE_WATCHDOG_MS = 5000
+export const QUEUE_LOST_TASK = 'The task ended without the queue hearing how.'
+/** The refusal for settings:update while the queue runs. */
+export const QUEUE_SETTINGS_REFUSAL = 'The queue is running. Pause it first to change the model or the server.'
+
+/** Whether a settings change must wait for the queue: the model, the server address or its API key change (other settings may). */
+export function queueRefusesSettings(running: boolean, before: { model: string; serverUrl: string; apiKey: string }, patch: Partial<{ model: string; serverUrl: string; apiKey: string }>): string | null {
+  if (!running) return null
+  const changes = (k: 'model' | 'serverUrl' | 'apiKey'): boolean => patch[k] !== undefined && patch[k] !== before[k]
+  return changes('model') || changes('serverUrl') || changes('apiKey') ? QUEUE_SETTINGS_REFUSAL : null
 }
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -56,6 +71,9 @@ export class QueueRunner {
   /** The model the queue was started with. */
   private startModel: { model: string; offMachine: boolean } | null = null
   private blockId: number | null = null
+  /** Watches that the running request's task-end arrives (see QueueDeps.watchdogMs). */
+  private watchdog: ReturnType<typeof setInterval> | null = null
+  private seenRunningAt = 0
 
   constructor(private readonly deps: QueueDeps) {}
 
@@ -190,7 +208,15 @@ export class QueueRunner {
     if (this.deps.batchActive()) throw new Error(BATCH_ACTIVE_MESSAGE)
     if (s.isRunning) throw new Error('A task is running. Start the queue once it has finished, or press Stop.')
     if (s.busyWith) throw new Error(`Wait for ${s.busyWith} to finish first.`)
-    if (!s.data.queue!.some(startable)) throw new Error('There is nothing waiting in the queue. Add a request first.')
+    if (!s.data.queue!.some(startable)) {
+      // A paused queue with nothing left (its last request failed): Start ends it.
+      if (s.data.queueState === 'paused') {
+        s.data.queueState = 'idle'
+        delete s.data.queuePausedWhy
+        return this.changed(s)
+      }
+      throw new Error('There is nothing waiting in the queue. Add a request first.')
+    }
     const chosen = this.deps.model()
     if (!chosen.ok) throw new Error(chosen.reason)
     if (chosen.cloud && offMachineOk !== true) throw new Error(offMachineOk === undefined ? CLOUD_OLD_APP : CLOUD_NEEDS_YES)
@@ -202,15 +228,20 @@ export class QueueRunner {
     const fresh = (s.data.queueState ?? 'idle') === 'idle'
     s.data.queueState = 'running'
     delete s.data.queuePausedWhy
-    for (const i of s.data.queue!) {
-      if (i.status === 'paused-here') {
-        i.status = 'waiting'
-        delete i.note
+    // Whatever goes wrong from here, the queue is never left "running" with nothing going.
+    try {
+      for (const i of s.data.queue!) {
+        if (i.status === 'paused-here') {
+          i.status = 'waiting'
+          delete i.note
+        }
       }
+      if (fresh) s.postNotice(QUEUE_START_NOTICE, 'info')
+      // In the same tick as the checks above: nothing else can start in between.
+      this.startNext(s)
+    } catch (err) {
+      this.rescue(s, err)
     }
-    if (fresh) s.postNotice(QUEUE_START_NOTICE, 'info')
-    // In the same tick as the checks above: nothing else can start in between.
-    this.startNext(s)
     return this.snapshot(s)
   }
 
@@ -241,6 +272,7 @@ export class QueueRunner {
   /** Quitting: a running queue is left paused (with the same reason a restart gives) and the computer may sleep again. */
   dispose(): void {
     this.closing = true
+    this.stopWatchdog()
     const s = this.deps.session()
     if (s && s.data.queueState === 'running') {
       s.data.queueState = 'paused'
@@ -259,17 +291,71 @@ export class QueueRunner {
     if (!cur || cur.taskId !== e.task.id) return
     this.current = null
     const s = cur.session
+    this.stopWatchdog()
     // Never leave the queue "running" with nothing going: every guard would refuse for ever.
     try {
       this.settle(s, cur.itemId, e)
     } catch (err) {
-      try {
-        if (s.data.queueState === 'running') this.pauseWith(s, `Something went wrong in the queue: ${errorText(err)}`)
-      } catch {
-        s.data.queueState = 'paused'
-        this.syncSleep()
-      }
+      this.rescue(s, err)
     }
+  }
+
+  /** Something threw while the queue was deciding: it pauses with that, whatever else fails. */
+  private rescue(s: ProjectSession, err: unknown): void {
+    if (s.data.queueState !== 'running') return
+    if (this.current?.session === s && s.isRunning) {
+      // The request's task did start: its task-end settles it.
+      this.pauseAfter = true
+      return
+    }
+    this.current = null
+    this.stopWatchdog()
+    try {
+      this.pauseWith(s, `Something went wrong in the queue: ${errorText(err)}`)
+    } catch {
+      s.data.queueState = 'paused'
+      s.data.queuePausedWhy = `Something went wrong in the queue: ${errorText(err)}`
+      this.syncSleep()
+    }
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdog) clearInterval(this.watchdog)
+    this.watchdog = null
+  }
+
+  /**
+   * Started with each request: if its task has ended but no task-end came (a listener before the queue threw, say), the queue
+   * settles the request as stopped and pauses, instead of staying "running" with every guard refusing and the computer awake.
+   */
+  private startWatchdog(): void {
+    this.stopWatchdog()
+    const limit = this.deps.watchdogMs ?? QUEUE_WATCHDOG_MS
+    this.seenRunningAt = Date.now()
+    this.watchdog = setInterval(() => {
+      const cur = this.current
+      if (!cur) return this.stopWatchdog()
+      if (cur.session.isRunning) {
+        this.seenRunningAt = Date.now()
+        return
+      }
+      if (Date.now() - this.seenRunningAt < limit) return
+      this.stopWatchdog()
+      this.current = null
+      const s = cur.session
+      try {
+        const item = s.data.queue?.find((i) => i.id === cur.itemId)
+        if (item && item.status === 'running') {
+          item.status = 'stopped'
+          item.note = QUEUE_LOST_TASK
+        }
+        if (s.data.queueState === 'running') this.pauseWith(s, QUEUE_LOST_TASK, { taskId: cur.taskId })
+        else this.changed(s)
+      } catch (err) {
+        this.rescue(s, err)
+      }
+    }, Math.max(20, Math.min(1000, Math.floor(limit / 4))))
+    ;(this.watchdog as { unref?: () => void }).unref?.()
   }
 
   private settle(s: ProjectSession, itemId: string, e: Extract<AgentEvent, { type: 'task-end' }>): void {
@@ -287,6 +373,11 @@ export class QueueRunner {
       status = 'stopped'
       note = stopAsked ? QUEUE_STOPPED_BY_OWNER : 'The task was stopped.'
       why = note
+    } else if (task.outcome !== 'done' && s.lastErrorRetryable) {
+      // Not the request's doing (the server, the connection, the model refused or unusable, OpenRouter credits): Start runs it again.
+      status = 'paused-here'
+      note = lastProblem(s, task.id)
+      why = `The request could not run: ${note}`
     } else if (task.outcome !== 'done') {
       status = 'failed'
       note = lastProblem(s, task.id)
@@ -321,19 +412,21 @@ export class QueueRunner {
   /** Starts the next request, or ends the queue when none is left. Called in the tick that decided to carry on. */
   private startNext(s: ProjectSession): void {
     if (s.data.queueState !== 'running') return
-    if (this.pauseAfter) {
-      this.pauseWith(s, QUEUE_PAUSED_BY_OWNER, { owner: true })
-      return
-    }
     const item = s.data.queue?.find(startable)
     if (!item) {
+      // Also when Pause was pressed during the last request: there is nothing left to pause.
+      this.pauseAfter = false
       s.data.queueState = 'idle'
       delete s.data.queuePausedWhy
       s.postNotice(QUEUE_FINISHED, 'ok')
       this.changed(s)
       return
     }
-    const problem = this.modelProblem()
+    if (this.pauseAfter) {
+      this.pauseWith(s, QUEUE_PAUSED_BY_OWNER, { owner: true })
+      return
+    }
+    const problem = this.modelProblem(this.deps.model())
     if (problem) {
       item.status = 'paused-here'
       item.note = problem
@@ -342,7 +435,8 @@ export class QueueRunner {
     }
     try {
       if (s.isClosed) throw new Error('The project was closed.')
-      s.start(item.text)
+      // The task checks the model it really resolves against the queue's yes (the settings may change in between).
+      s.start(item.text, { modelCheck: (choice) => this.modelProblem({ ok: true, ...choice }) })
     } catch (err) {
       item.status = 'paused-here'
       item.note = errorText(err)
@@ -360,12 +454,12 @@ export class QueueRunner {
     item.taskId = task.id
     delete item.note
     this.current = { itemId: item.id, taskId: task.id, session: s }
+    this.startWatchdog()
     this.changed(s)
   }
 
   /** Why the next request must not start: there is no model, or it is off this computer without the yes, or it changed while off it. */
-  private modelProblem(): string | null {
-    const c = this.deps.model()
+  private modelProblem(c: ModelChoice): string | null {
     if (!c.ok) return c.reason
     const off = !!c.cloud || c.rental
     const was = this.startModel
@@ -383,10 +477,13 @@ export class QueueRunner {
     s.data.queueState = 'paused'
     s.data.queuePausedWhy = why
     this.pauseAfter = false
+    const left = s.data.queue?.some(startable) ?? false
     s.postNotice(
-      opts.owner
-        ? `${why === QUEUE_STOPPED_BY_OWNER ? 'You stopped the queue.' : 'You paused the queue.'} Press Start in the queue to go on with the next request.`
-        :`The queue paused. ${why} Later requests may build on this one, so have a look first, then press Start in the queue to go on.`,
+      !left
+        ? `The queue paused. ${why} Nothing else is waiting in it.`
+        : opts.owner
+          ? `${why === QUEUE_STOPPED_BY_OWNER ? 'You stopped the queue.' : 'You paused the queue.'} Press Start in the queue to go on with the next request.`
+          : `The queue paused. ${why} Later requests may build on this one, so have a look first, then press Start in the queue to go on.`,
       opts.owner ? 'info' : 'warn',
       opts.taskId
     )

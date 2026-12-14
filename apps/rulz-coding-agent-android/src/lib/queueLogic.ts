@@ -13,7 +13,7 @@ export const queueFinished = (i: QueueItem): boolean => i.status === 'done' || i
 
 export const QUEUE_STATUS_LABEL: Record<QueueItem['status'], string> = {
   waiting: 'Waiting',
-  'paused-here': 'Not started: the queue paused here',
+  'paused-here': 'Paused here: runs again on Start',
   running: 'Running now',
   done: 'Done',
   stopped: 'Stopped',
