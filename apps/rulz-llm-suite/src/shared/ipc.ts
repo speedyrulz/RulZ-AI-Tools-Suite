@@ -31,6 +31,8 @@ import type {
   InstanceErrorEvent,
   LoadConfig,
   LoadedInstance,
+  LoadNeedsUnload,
+  LoadUnloadChoice,
   McpConfigState,
   McpServerStatus,
   MemoryEstimate,
@@ -145,9 +147,11 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   // `gateToken` on the four below: the window job that holds the model gate (gate:take) loading its own model. Without it
   // they are refused while the gate is held (docs/guided-writing-design.md, section 3).
   'instances:list': () => LoadedInstance[]
-  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string) => LoadedInstance
+  // `choice` (VRAM-aware auto-unload): with { mode: 'ask' } a load that would only fit after unloading idle models answers
+  // LoadNeedsUnload and changes nothing; the window then loads again with { mode: 'unload', instanceIds } or 'anyway'.
+  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string, choice?: LoadUnloadChoice) => LoadedInstance | LoadNeedsUnload
   /** The model's running or loading instance whatever its settings, or else a new one with its defaults for the mode. */
-  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string) => LoadedInstance
+  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice) => LoadedInstance | LoadNeedsUnload
   'instances:unload': (instanceId: string, gateToken?: string) => void
   'instances:unloadAll': (gateToken?: string) => void
   'instances:log': (instanceId: string) => string[]

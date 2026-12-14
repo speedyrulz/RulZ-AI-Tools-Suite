@@ -28,6 +28,8 @@ export class HardwareMonitor {
   /** Bumped by start(), so a refresh still finishing from before a stop() can't restart its chain. */
   private generation = 0
   private pending: Promise<HardwareSnapshot> | null = null
+  /** Whether the last nvidia-smi run answered (on an error or timeout the previous GPU reading is kept). */
+  private lastReadOk = false
 
   constructor(
     private readonly onUpdate: (s: HardwareSnapshot) => void,
@@ -83,7 +85,20 @@ export class HardwareMonitor {
     return this.pending
   }
 
+  /**
+   * A GPU reading taken from now on, for a decision that must not rest on an older one (VRAM-aware auto-unload). A
+   * refresh already running may have started before the caller's change, so it is waited for and one more is run; in the
+   * common case (none running) this is a single nvidia-smi run. True when that run answered, false when it failed or
+   * nvidia-smi is missing (the snapshot then still holds the previous reading).
+   */
+  async readFresh(): Promise<boolean> {
+    if (this.pending) await this.pending.catch(() => undefined)
+    await this.refresh()
+    return this.lastReadOk
+  }
+
   private async doRefresh(): Promise<HardwareSnapshot> {
+    if (!this.smiAvailable) this.lastReadOk = false
     const gpus = this.smiAvailable ? await this.queryGpus() : []
     const total = totalmem()
     this.latest = { gpus, ramUsedBytes: total - freemem(), ramTotalBytes: total, at: Date.now() }
@@ -100,9 +115,11 @@ export class HardwareMonitor {
         (err, stdout) => {
           if (err) {
             if ((err as NodeJS.ErrnoException).code === 'ENOENT') this.smiAvailable = false
+            this.lastReadOk = false
             resolve(this.latest.gpus)
             return
           }
+          this.lastReadOk = true
           resolve(parseNvidiaSmi(stdout))
         }
       )

@@ -191,6 +191,13 @@ export function DeveloperPage() {
             </Field>
             <Field
               inline
+              label="Let the API server unload idle models to make room"
+              hint="When a requested model won't fit in GPU memory, unload the least recently used idle models on this PC first. Off: the request is refused with model_wont_fit and nothing is unloaded"
+            >
+              <Switch checked={s.autoUnloadIdle === true} onCheckedChange={(v) => set('autoUnloadIdle', v)} />
+            </Field>
+            <Field
+              inline
               label="Answer any model name"
               hint="A request for a model you don't have (like Claude Code asking for a Claude model) gets the loaded model, or the default model below, instead of an error"
             >
