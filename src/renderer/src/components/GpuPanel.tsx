@@ -30,11 +30,27 @@ export function GpuPanel({ onClose }: { onClose: () => void }) {
         reading = false
       }
     }
-    void read()
-    const timer = setInterval(() => void read(), GPU_EVERY_MS)
+    // The reads run only while the window can be seen: nvidia-smi is not asked for a hidden or minimized window.
+    let timer: ReturnType<typeof setInterval> | null = null
+    const stop = (): void => {
+      if (timer) clearInterval(timer)
+      timer = null
+    }
+    const sync = (): void => {
+      if (document.visibilityState === 'visible') {
+        if (timer) return
+        void read()
+        timer = setInterval(() => void read(), GPU_EVERY_MS)
+      } else {
+        stop()
+      }
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
     return () => {
       alive = false
-      clearInterval(timer)
+      stop()
+      document.removeEventListener('visibilitychange', sync)
     }
   }, [])
 

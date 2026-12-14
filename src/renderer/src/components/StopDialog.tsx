@@ -1,12 +1,13 @@
 import { Loader2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { stopWarning } from '@shared/running'
+import { leftRunningText, stopWarning } from '@shared/running'
 import type { AppView, StopInfo, StopResult } from '@shared/types'
 import { errorMessage, invoke } from '../lib/api'
 import { Button, Dialog } from './ui'
 
-type Phase = 'checking' | 'ask' | 'stopping' | 'failed'
+/** `done`: stopped, with something to say (programs left running, or the check could not be made). */
+type Phase = 'checking' | 'ask' | 'stopping' | 'failed' | 'done'
 
 /**
  * The question before a Stop (the app's page, its buttons and its tile ask the same one), and what follows: the
@@ -20,17 +21,20 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
   const [error, setError] = useState<string | null>(null)
   const [forced, setForced] = useState(false)
   const alive = useRef(true)
+  /** The dialog was cancelled or closed: a late answer to the question must not bring it back to the "ask" step. */
+  const cancelled = useRef(false)
 
   useEffect(() => {
     alive.current = true
+    cancelled.current = false
     void invoke('apps:stopInfo', app.id)
       .then((i) => {
-        if (!alive.current) return
+        if (!alive.current || cancelled.current) return
         setInfo(i)
         setPhase('ask')
       })
       .catch((e) => {
-        if (!alive.current) return
+        if (!alive.current || cancelled.current) return
         setError(errorMessage(e))
         setPhase('failed')
       })
@@ -39,19 +43,31 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
     }
   }, [app.id])
 
+  const close = (): void => {
+    cancelled.current = true
+    onClose()
+  }
+
   const go = (force: boolean): void => {
+    // A new try starts clean: the error of the last one is gone.
+    setError(null)
+    setResult(null)
     setForced(force)
     setPhase('stopping')
     void invoke('apps:stop', app.id, force)
       .then((r) => {
-        if (r.stopped) {
+        if (r.stopped && !r.unchecked && !r.leftRunning.length) {
           toast.success(`${app.name} stopped`)
-          onClose()
+          close()
           return
         }
-        if (!alive.current) return
+        if (!alive.current) {
+          // Closed while it ran: the notes still reach the user.
+          if (r.stopped) toast.success(`${app.name} stopped`)
+          return
+        }
         setResult(r)
-        setPhase('failed')
+        setPhase(r.stopped ? 'done' : 'failed')
       })
       .catch((e) => {
         if (!alive.current) return
@@ -69,7 +85,7 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
   if (phase === 'ask' && !nothing) {
     footer = (
       <>
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" onClick={close}>
           Cancel
         </Button>
         <Button variant="primary" onClick={() => go(false)}>
@@ -80,7 +96,7 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
   } else if (phase === 'failed' && result?.canForce) {
     footer = (
       <>
-        <Button variant="ghost" onClick={onClose}>
+        <Button variant="ghost" onClick={close}>
           Leave it running
         </Button>
         <Button variant="danger" onClick={() => go(true)}>
@@ -89,14 +105,14 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
       </>
     )
   } else if (!wait) {
-    footer = <Button onClick={onClose}>Close</Button>
+    footer = <Button onClick={close}>Close</Button>
   }
 
   return (
     <Dialog
       open
       // The stop can't be taken back once it has begun: the window stays until it ends.
-      onOpenChange={(o) => !o && phase !== 'stopping' && onClose()}
+      onOpenChange={(o) => !o && phase !== 'stopping' && close()}
       title={`Stop ${app.name}?`}
       footer={footer}
     >
@@ -138,6 +154,20 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
             </p>
             {result.canForce && info && <p className="text-warn-text">{stopWarning(app, info).force}</p>}
             {!result.canForce && <p>Close it yourself, or end it in the Task Manager.</p>}
+          </>
+        )}
+        {phase === 'done' && result && (
+          <>
+            {result.unchecked ? (
+              <p>Stopped, but couldn&apos;t check that it closed.</p>
+            ) : (
+              <p>{app.name} stopped.</p>
+            )}
+            {result.leftRunning.length > 0 && (
+              <p className="text-warn-text">
+                Not stopped, because they are not in its folder: {leftRunningText(result.leftRunning)}.
+              </p>
+            )}
           </>
         )}
       </div>

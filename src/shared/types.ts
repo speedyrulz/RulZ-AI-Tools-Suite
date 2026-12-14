@@ -279,6 +279,10 @@ export interface StopResult {
   remaining: string[]
   /** Window apps: a forced stop may help (the clean close did not end it in time). */
   canForce: boolean
+  /** Programs the app started from outside its folder (a browser, a model server) that a stop does not end: they are still running. */
+  leftRunning: string[]
+  /** The stop was done, but the check that the programs closed could not be made (the list of programs could not be read). */
+  unchecked?: boolean
 }
 
 /** One graphics card, from nvidia-smi. A number is null where nvidia-smi says [N/A]. */

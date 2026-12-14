@@ -72,19 +72,25 @@ Three settings, all off at first, keep the launcher close at hand:
 
 An app that runs from its install folder shows a green **Running** dot on its card, row, tile and page, whoever started
 it. The launcher looks again every 10 seconds while its window is showing (not while it is hidden, minimized or in the
-tray); one look covers every app, because listing a PC's programs takes a few seconds on a busy machine.
+tray); one look covers every app, because listing a PC's programs takes a few seconds on a busy machine. An app the
+launcher installed is recognised by its folder (which must lie at least two levels below a drive, such as `D:\Apps\X`);
+one you added by hand only by its own program file (an .exe) and what that started inside its folder. The launcher's
+own programs never count.
 
 A running app has a **Stop** button, also in a tile's "..." menu, and it always asks first. A browser app (RulZ AI
-Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging Face Manager, Image Crawler) is ended the
-way its tray icon's Quit does it, after the launcher asks the app if it is busy; for the three trainers that also ends
-a training run in progress, and the work since its last checkpoint is lost. Any other app is asked to close like its
-window's close button does (its own "are you sure" questions may appear) and, if it is still open after 10 seconds,
-**Force stop** is offered, with a stronger warning for apps that run long jobs. Only programs that run from that app's
-folder are touched.
+Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging Face Manager, Image Crawler) has every
+program of its folder ended one by one, the tray first, after the launcher asks the app if it is busy; for the three
+trainers that also ends a training run in progress (it runs from the same folder), and the work since its last
+checkpoint is lost. Any other app is asked to close like its window's close button does (its own "are you sure"
+questions may appear) and, if it is still open after 10 seconds, **Force stop** is offered, with a stronger warning for
+apps that run long jobs. Only programs that run from that app's folder are touched, and only while they are still the
+program that was found. What the app started elsewhere (a browser, a model server) is not ended, and the answer says
+"left running" with their names.
 
 A browser app that is running and answers on its port also gets **Open in browser**. The launcher takes the port from
-the app's own command line, then from the app's saved port setting, then the default, and opens only
-`http://127.0.0.1:<port>/`.
+the command line of the app's tray program or server, then from the app's saved port setting, then the default, and
+opens only `http://127.0.0.1:<port>/`. A port from a command line only has to accept a connection; a saved or default
+one must also answer the app's status page.
 
 The **GPU** button in the top bar shows each NVIDIA card's memory in use and load (from `nvidia-smi`, every 5 seconds
 while the panel is open) and which of the suite's GPU apps are running. Windows does not give a memory figure per app.

@@ -3,7 +3,16 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { powershell, programsInside, programsRunningFrom, quoteCmdArg, runCommand, spawnArgs } from '../src/main/process'
+import {
+  listProcessesIn,
+  powershell,
+  programsInside,
+  programsRunningFrom,
+  psString,
+  quoteCmdArg,
+  runCommand,
+  spawnArgs
+} from '../src/main/process'
 
 describe('programsInside', () => {
   const dir = 'C:\\Users\\me\\AppData\\Local\\Programs\\RulZ AI Tools\\RulZ Huggingface Manager'
@@ -84,4 +93,57 @@ describe.runIf(process.platform === 'win32')('Windows programs and folders with 
       await new Promise((r) => child.once('exit', r))
     }
   }, 30_000)
+
+  it('keeps a folder name out of the script: typographic quotes and an injected command do nothing', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'rulz-quote-'))
+    const quote = String.fromCharCode(0x2019)
+    const names = [`it${quote}s here`, `x${quote}; Write-Host pwned; ${quote}`, "it's; Write-Host pwned; 'x"]
+    for (const name of names) {
+      const folder = join(dir, name)
+      await mkdir(folder)
+      await copyFile(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'), join(folder, 'rulzping.exe'))
+      const child = spawn(join(folder, 'rulzping.exe'), ['-n', '30', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
+      try {
+        await new Promise((r) => setTimeout(r, 500))
+        const procs = await listProcessesIn([folder])
+        expect(procs?.map((p) => p.path), name).toEqual([join(folder, 'rulzping.exe')])
+        expect(await programsRunningFrom(folder), name).toEqual(['rulzping.exe'])
+      } finally {
+        child.kill()
+        await new Promise((r) => child.once('exit', r))
+      }
+    }
+  }, 60_000)
+
+  it('psString keeps a quoted name one string, whatever quote characters it holds', async () => {
+    const quote = String.fromCharCode(0x2018, 0x2019, 0x201a, 0x201b)
+    const evil = `a'b${quote}; Write-Output pwned; ${quote}'c`
+    expect(await powershell(`Write-Output ${psString(evil)}`)).toBe(evil)
+  }, 30_000)
+
+  it('a detailed listing gives the start time and the programs started outside the folder', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'rulz-detail-'))
+    const folder = join(dir, 'app')
+    await mkdir(folder)
+    const sys = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+    await copyFile(join(sys, 'cmd.exe'), join(folder, 'rulzcmd.exe'))
+    // rulzcmd.exe (in the folder) starts the real ping.exe (outside it) and waits for it: about 25 seconds, which the
+    // ping ends by itself (only the test's own cmd is ended below).
+    const child = spawn(join(folder, 'rulzcmd.exe'), ['/c', 'ping', '-n', '25', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
+    try {
+      await new Promise((r) => setTimeout(r, 1500))
+      const detailed = await listProcessesIn([folder], true)
+      const inside = detailed?.filter((p) => !p.outside)
+      expect(inside?.map((p) => p.pid)).toEqual([child.pid])
+      expect(inside?.[0].created).toMatch(/^\d{4}-\d\d-\d\dT/)
+      const outside = detailed?.filter((p) => p.outside)
+      expect(outside?.map((p) => p.path.toLowerCase())).toContain(join(sys, 'PING.EXE').toLowerCase())
+      expect(outside?.every((p) => p.ppid === child.pid || outside.some((o) => o.pid === p.ppid))).toBe(true)
+    } finally {
+      if (child.exitCode === null) {
+        child.kill()
+        await new Promise((r) => child.once('exit', r))
+      }
+    }
+  }, 90_000)
 })

@@ -12,6 +12,29 @@ export interface ProcInfo {
   cmd: string
   /** The program shows a window of its own (a window app has one; a hidden or tray program does not). */
   window: boolean
+  /** When it started (UTC, ISO text; empty when unknown): with the id and the program file it tells a program from a later one that got the same id. */
+  created: string
+  /** A program from outside every app folder that an app's own program started (a browser, a model server): never stopped. */
+  outside?: boolean
+}
+
+/** What this launcher is: its own programs are never taken for an app's. */
+export interface SelfInfo {
+  pid: number
+  /** The launcher's program file (process.execPath). */
+  exe: string
+  /** Programs the launcher started on purpose (an app it launched): left in even though they are its children. */
+  keep?: number[]
+}
+
+/** One installed app that can be looked for among the running programs. */
+export interface RunTarget {
+  id: string
+  dir: string
+  /** The launcher installed it (so everything under its folder is its own); false for an install found or located by hand. */
+  managed: boolean
+  /** The program file Launch starts (an .exe), the only program an unmanaged install is recognised by; null for a .bat. */
+  exe: string | null
 }
 
 /** How often the running apps are looked for while the launcher's window is showing. */
@@ -34,7 +57,7 @@ export function parseProcessLines(out: string | null): ProcInfo[] {
   for (const raw of out?.split(/\r?\n/) ?? []) {
     const line = raw.trim()
     if (!line.startsWith('{')) continue
-    let o: { p?: unknown; q?: unknown; x?: unknown; c?: unknown; w?: unknown }
+    let o: { p?: unknown; q?: unknown; x?: unknown; c?: unknown; w?: unknown; d?: unknown }
     try {
       o = JSON.parse(line) as typeof o
     } catch {
@@ -46,21 +69,68 @@ export function parseProcessLines(out: string | null): ProcInfo[] {
       ppid: typeof o.q === 'number' ? o.q : 0,
       path: o.x,
       cmd: typeof o.c === 'string' ? o.c : '',
-      window: o.w === 1 || o.w === true
+      window: o.w === 1 || o.w === true,
+      created: typeof o.d === 'string' ? o.d : ''
     })
   }
   return list
+}
+
+/**
+ * The all-programs table of a detailed listing: one line per program, "T", id, parent, start time and program file,
+ * separated by tabs. Programs without a file (System, Idle) are skipped.
+ */
+export function parseProcessTable(out: string | null): ProcInfo[] {
+  const list: ProcInfo[] = []
+  for (const raw of out?.split(/\r?\n/) ?? []) {
+    if (!raw.startsWith('T\t')) continue
+    const [, p, q, d, x] = raw.split('\t')
+    const pid = Number(p)
+    if (!Number.isInteger(pid) || !x?.trim()) continue
+    list.push({ pid, ppid: Number(q) || 0, path: x.trim(), cmd: '', window: false, created: d?.trim() ?? '' })
+  }
+  return list
+}
+
+/** The programs of `rows` that `roots` started, directly or through other programs of `rows` (a program is never its own). */
+export function descendantsOf(roots: ProcInfo[], rows: ProcInfo[]): ProcInfo[] {
+  const ids = new Set(roots.map((p) => p.pid))
+  const found: ProcInfo[] = []
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const p of rows) {
+      if (ids.has(p.pid) || !ids.has(p.ppid)) continue
+      ids.add(p.pid)
+      found.push(p)
+      grew = true
+    }
+  }
+  return found
 }
 
 function norm(path: string): string {
   return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
 }
 
-/** A folder worth looking in: not a drive root, so no app "runs from" half the PC. */
-export function usableDir(dir: string | null | undefined): dir is string {
-  if (!dir) return false
+/** How many folders `dir` lies below its drive (or share): "C:\Apps" is 1, "C:\Apps\Trainer" is 2, "C:\" is 0. */
+export function dirDepth(dir: string | null | undefined): number {
+  if (!dir) return 0
   const d = norm(dir)
-  return /^[a-z]:\\.+/.test(d) || /^\\\\[^\\]+\\[^\\]+\\.+/.test(d)
+  const rest = /^[a-z]:\\(.*)$/.exec(d)?.[1] ?? /^\\\\[^\\]+\\[^\\]+\\(.*)$/.exec(d)?.[1]
+  return rest === undefined ? 0 : rest.split('\\').filter(Boolean).length
+}
+
+/** A folder worth looking in: not a drive root, so no app "runs from" half the PC. `minDepth` asks for a deeper one. */
+export function usableDir(dir: string | null | undefined, minDepth = 1): dir is string {
+  return !!dir && dirDepth(dir) >= minDepth
+}
+
+/** A launcher-installed app's folder must lie at least this deep (D:\Apps\Trainer, not D:\Apps) to be searched or stopped by folder. */
+export const MANAGED_MIN_DEPTH = 2
+
+/** The folder of a target is one its programs may be told apart by. */
+export function targetUsable(t: { dir: string; managed: boolean }): boolean {
+  return usableDir(t.dir, t.managed ? MANAGED_MIN_DEPTH : 1)
 }
 
 /** True when `path` is a file inside `dir` (or deeper). Case and slash direction do not matter. */
@@ -68,19 +138,58 @@ export function insideDir(path: string, dir: string): boolean {
   return norm(path).startsWith(norm(dir) + '\\')
 }
 
+/** The same program file (case and slash direction do not matter). */
+export function sameFile(a: string, b: string): boolean {
+  return norm(a) === norm(b)
+}
+
 /**
- * Hands each program to the app whose folder it runs from. An app whose folder lies inside another's (a nested
- * install) gets the programs of the deepest folder only.
+ * Takes the launcher's own programs out of a listing: the launcher itself and what it started (except the apps it
+ * launched on purpose, `keep`, and what they started), and any program that is the launcher's own program file.
  */
-export function assignProcesses(procs: ProcInfo[], apps: { id: string; dir: string }[]): Map<string, ProcInfo[]> {
+export function excludeSelf(procs: ProcInfo[], self: SelfInfo): ProcInfo[] {
+  const keep = new Set(self.keep ?? [])
+  const own = new Set([self.pid])
+  for (let grew = true; grew; ) {
+    grew = false
+    for (const p of procs) {
+      if (own.has(p.pid) || keep.has(p.pid) || !own.has(p.ppid)) continue
+      own.add(p.pid)
+      grew = true
+    }
+  }
+  return procs.filter((p) => !own.has(p.pid) && !sameFile(p.path, self.exe))
+}
+
+/**
+ * Hands each program to the app it belongs to. A launcher-installed app owns every program under its folder; an
+ * install made outside the launcher owns only its own program file and what that started from inside its folder
+ * ("anything under the folder" could be half of Program Files). An app whose folder lies inside another's (a nested
+ * install) gets the programs of the deepest folder only. Targets whose folder is too broad get nothing.
+ */
+export function assignProcesses(procs: ProcInfo[], targets: RunTarget[]): Map<string, ProcInfo[]> {
+  const owner = new Map<number, string>()
+  const ordered = targets.filter(targetUsable).sort((a, b) => norm(b.dir).length - norm(a.dir).length)
+  for (const t of ordered) {
+    let ids: Set<number>
+    if (t.managed) {
+      ids = new Set(procs.filter((p) => insideDir(p.path, t.dir)).map((p) => p.pid))
+    } else {
+      const exe = t.exe
+      if (!exe) continue
+      const roots = procs.filter((p) => sameFile(p.path, exe))
+      const inFolder = procs.filter((p) => insideDir(p.path, t.dir))
+      ids = new Set([...roots, ...descendantsOf(roots, inFolder)].map((p) => p.pid))
+    }
+    for (const id of ids) if (!owner.has(id)) owner.set(id, t.id)
+  }
   const by = new Map<string, ProcInfo[]>()
-  const ordered = [...apps].sort((a, b) => norm(b.dir).length - norm(a.dir).length)
   for (const p of procs) {
-    const owner = ordered.find((a) => insideDir(p.path, a.dir))
-    if (!owner) continue
-    const list = by.get(owner.id)
+    const id = owner.get(p.pid)
+    if (!id) continue
+    const list = by.get(id)
     if (list) list.push(p)
-    else by.set(owner.id, [p])
+    else by.set(id, [p])
   }
   return by
 }
@@ -100,10 +209,23 @@ export function portFromCommandLine(cmd: string): number | null {
   return port >= 1 && port <= 65535 ? port : null
 }
 
-/** The tray program of a browser app (rulz_tray.py) names the port of its server; any program of the app that names one will do. */
+/** The tray program of a browser app: rulz_tray.py, which starts the server and names its port. */
+export function isTray(p: ProcInfo): boolean {
+  return /rulz_tray\.py/i.test(p.cmd)
+}
+
+/**
+ * The port named on the command line of the app's tray program or of its server. The server is the tray's own child;
+ * without a tray (started with --console) it is a program that nothing else in the folder started. No other program of
+ * the folder is asked: a training run or a helper may carry a --port of its own that is not the page's.
+ */
 export function portFromProcesses(procs: ProcInfo[]): number | null {
-  const tray = procs.filter((p) => /rulz_tray\.py/i.test(p.cmd))
-  for (const p of [...tray, ...procs.filter((p) => !tray.includes(p))]) {
+  const own = procs.filter((p) => !p.outside)
+  const ids = new Set(own.map((p) => p.pid))
+  const trays = own.filter(isTray)
+  const trayIds = new Set(trays.map((p) => p.pid))
+  const servers = trays.length ? own.filter((p) => trayIds.has(p.ppid) && !trayIds.has(p.pid)) : own.filter((p) => !ids.has(p.ppid))
+  for (const p of [...trays, ...servers]) {
     const port = portFromCommandLine(p.cmd)
     if (port) return port
   }
@@ -126,6 +248,12 @@ export function chooseBrowserPort(fromCommandLine: number | null, saved: number 
   return fromCommandLine ?? saved ?? fallback
 }
 
+/** How an app's port was found: a port from a command line is certainly the app's; a saved or default one is only a guess. */
+export interface BrowserPort {
+  port: number
+  fromCommandLine: boolean
+}
+
 /** The only address ever opened: this PC. */
 export function browserUrl(port: number): string {
   return `http://127.0.0.1:${port}/`
@@ -145,6 +273,42 @@ export function parseBusy(body: string | null): string | null {
   }
 }
 
+/** What GET /_rulz/status answered: the status code, whether the body was a JSON object, and the work it names (null: idle). */
+export interface StatusAnswer {
+  status: number
+  json: boolean
+  busy: string | null
+}
+
+/** Reads a status answer's body: JSON or not, and the busy text. */
+export function readStatusAnswer(status: number, body: string): StatusAnswer {
+  let json = false
+  try {
+    const o = JSON.parse(body) as unknown
+    json = !!o && typeof o === 'object' && !Array.isArray(o)
+  } catch {
+    json = false
+  }
+  return { status, json, busy: json ? parseBusy(body) : null }
+}
+
+/** The status page is a real one: 200 and a JSON object. Only then is a port that was merely guessed taken for the app's. */
+export function statusPageAnswers(answer: StatusAnswer | null): boolean {
+  return !!answer && answer.status === 200 && answer.json
+}
+
+/**
+ * What the status answer says about work going on. On a port named on the command line, an app without the route (a
+ * 404, or a page that is not JSON) is simply idle, as the tray's Quit reads it. On a guessed port the same answer may
+ * be another program's, so it says nothing: unknown, and the Stop question warns that a running job would end.
+ */
+export function busyFromStatus(answer: StatusAnswer | null, fromCommandLine: boolean): { busy: string | null; unknown: boolean } {
+  if (!answer) return { busy: null, unknown: true }
+  if (statusPageAnswers(answer)) return { busy: answer.busy, unknown: false }
+  const noRoute = answer.status === 404 || (answer.status === 200 && !answer.json)
+  return { busy: null, unknown: !(fromCommandLine && noRoute) }
+}
+
 // ---------- Stop ----------
 
 export type StopKind = 'browser' | 'window'
@@ -160,20 +324,40 @@ export function rootProcesses(procs: ProcInfo[]): ProcInfo[] {
 }
 
 /**
- * The processes a stop of one app works on, taken from the programs found running from its folder. A browser app is
- * stopped like its tray's Quit does it: the tray program and everything it started (taskkill /T /F); without a tray
- * (started with --console) the programs that nothing else in the folder started. A window app is closed through its
- * windows; Force stop takes the same roots as a browser app.
+ * The processes a stop of one app works on, taken from the programs found running from its folder (never one from
+ * outside it, and never with taskkill /T, which would follow the process tree out of the folder). A browser app, and
+ * a Force stop, end every program of the folder one by one (the tray first, so it cannot start the server again):
+ * the server and anything it started there, such as a training run. A window app is first asked to close through
+ * the programs that own a window (without one, through the roots, which will refuse: the wait runs out and Force
+ * stop is offered).
  */
 export function stopTargets(kind: StopKind, procs: ProcInfo[], force: boolean): { close: number[]; kill: number[] } {
-  const roots = rootProcesses(procs)
-  const trays = procs.filter((p) => /rulz_tray\.py/i.test(p.cmd))
-  const kill = (trays.length ? trays : roots).map((p) => p.pid)
-  if (kind === 'browser' || force) return { close: [], kill }
-  // A clean close is asked of the programs that own a window; without one, of the roots (which will refuse: the
-  // wait runs out and Force stop is offered).
-  const windowed = procs.filter((p) => p.window)
-  return { close: (windowed.length ? windowed : roots).map((p) => p.pid), kill: [] }
+  const own = procs.filter((p) => !p.outside)
+  if (kind === 'browser' || force) {
+    const trays = own.filter(isTray)
+    return { close: [], kill: [...trays, ...own.filter((p) => !trays.includes(p))].map((p) => p.pid) }
+  }
+  const windowed = own.filter((p) => p.window)
+  return { close: (windowed.length ? windowed : rootProcesses(own)).map((p) => p.pid), kill: [] }
+}
+
+/** The very program that was listed: same id, same program file, same start time (an id is handed out again after a program ends). */
+export function sameProcess(a: ProcInfo, b: ProcInfo): boolean {
+  return a.pid === b.pid && sameFile(a.path, b.path) && a.created === b.created
+}
+
+/** Of the planned ids, the ones that are still the same program in a fresh listing: the only ones that may be ended. */
+export function stillThere(planned: number[], before: ProcInfo[], fresh: ProcInfo[]): number[] {
+  return planned.filter((pid) => {
+    const was = before.find((p) => p.pid === pid)
+    const now = fresh.find((p) => p.pid === pid)
+    return !!was && !!now && sameProcess(was, now)
+  })
+}
+
+/** "left running: a.exe, b.exe", for what an app started outside its folder that a stop does not end; null when there is none. */
+export function leftRunningText(names: string[]): string | null {
+  return names.length ? `left running: ${[...new Set(names)].sort().join(', ')}` : null
 }
 
 /** The question's text parts, so the dialog and the tests agree on what is said. */
@@ -190,7 +374,7 @@ export function stopWarning(app: CatalogApp, info: { kind: StopKind; busy: strin
   const long = !!(app.longJob || app.gpuHeavy)
   const lead =
     info.kind === 'browser'
-      ? `${app.name} and its tray icon are closed.`
+      ? `${app.name} and its tray icon are closed, with every program it started from its own folder.`
       : `${app.name} is asked to close, as if you closed its window. It may ask you first.`
   let work: string | null = null
   if (info.busy) {

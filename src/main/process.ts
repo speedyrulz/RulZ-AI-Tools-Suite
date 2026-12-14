@@ -1,18 +1,22 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { get as httpGet } from 'node:http'
+import { connect as tcpConnect } from 'node:net'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import {
+  descendantsOf,
   gpuErrorText,
   insideDir,
-  parseBusy,
   parseNvidiaCsv,
   parseProcessLines,
+  parseProcessTable,
   programNames,
   PROBE_TIMEOUT_MS,
+  readStatusAnswer,
   usableDir,
-  type ProcInfo
+  type ProcInfo,
+  type StatusAnswer
 } from '@shared/running'
 import type { GpuStatus } from '@shared/types'
 
@@ -125,9 +129,10 @@ export function runCommand(run: string[], opts: RunOptions): Promise<number> {
 }
 
 /** Runs a short command and returns its trimmed stdout, or null if it fails or isn't found. */
-export function capture(file: string, args: string[], timeoutMs = 8000): Promise<string | null> {
+export function capture(file: string, args: string[], timeoutMs = 8000, env?: Record<string, string>): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+    const options = { timeout: timeoutMs, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }
+    execFile(file, args, options, (err, stdout, stderr) => {
       if (err) resolve(null)
       else resolve((stdout || stderr).toString().trim())
     })
@@ -161,17 +166,25 @@ export function launchDetached(target: string, args: string[], cwd: string, env?
  * Runs a PowerShell script and returns its trimmed output (null when it fails). The output is UTF-8: by default
  * PowerShell writes the console's code page, which turns "C:\Users\José" into "C:\Users\Jos?" (reg.exe does too).
  */
-export function powershell(script: string, timeoutMs = 20000): Promise<string | null> {
+export function powershell(script: string, timeoutMs = 20000, env?: Record<string, string>): Promise<string | null> {
   return capture(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`],
-    timeoutMs
+    timeoutMs,
+    env
   )
 }
 
-/** A single-quoted PowerShell string. */
+/** The quote characters PowerShell reads as a single quote: ' and the typographic U+2018, U+2019, U+201A and U+201B. */
+const PS_QUOTES = new RegExp(`['${String.fromCharCode(0x2018, 0x2019, 0x201a, 0x201b)}]`, 'g')
+
+/**
+ * A single-quoted PowerShell string. Each quote character is doubled, the typographic ones too: PowerShell ends the
+ * string at one of those as it does at a plain '. (Text that came from outside should go in through the environment
+ * instead, as the process listing does.)
+ */
 export function psString(text: string): string {
-  return `'${text.replace(/'/g, "''")}'`
+  return `'${text.replace(PS_QUOTES, (q) => q + q)}'`
 }
 
 /** Separates the machine and user PATH in refreshPath's PowerShell output. */
@@ -228,41 +241,65 @@ export async function programsRunningFrom(dir: string): Promise<string[]> {
 /** The listings wait for each other: two PowerShell + WMI runs at once would only slow both (and the PC) down. */
 let listingGate: Promise<unknown> = Promise.resolve()
 
-/** The WQL condition for one folder: LIKE has \ and ' escaped, and its own wildcards ([ and %) made harmless. */
-export function likeClause(dir: string): string {
+/**
+ * The WQL LIKE pattern for the programs under one folder: \ and ' escaped, and the wildcards of LIKE itself ([ and %)
+ * made harmless. It goes to the script in the environment, as data (see listingScript).
+ */
+export function likePattern(dir: string): string {
   const d = dir.replace(/\//g, '\\').replace(/\\+$/, '').replace(/[[%]/g, '_')
-  return `ExecutablePath LIKE '${d.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}\\\\%'`
+  return `${d.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}\\\\%`
 }
 
-/** The PowerShell script of listProcessesIn: one JSON line per program running from one of the folders. */
-export function listingScript(dirs: string[], windows: boolean): string {
-  const query = `SELECT ProcessId,ParentProcessId,ExecutablePath,CommandLine FROM Win32_Process WHERE ${dirs.map(likeClause).join(' OR ')}`
-  // Which of them show a window is only asked for a Stop (it costs another look at the PC's programs).
-  const win = windows
+/**
+ * The PowerShell script of listProcessesIn: one JSON line per program running from one of the folders. The script is
+ * the same for every call: the folders arrive as JSON in the RULZ_DIRS environment variable ({"dirs": [LIKE patterns]})
+ * and are read with ConvertFrom-Json, so no folder name is ever part of the script's text. With `detail` it also says
+ * which programs show a window (only a Stop asks: it costs another look at the PC's programs) and adds the table of
+ * every program with a file ("T", id, parent, start, file, tab-separated) to find what the app's programs started
+ * outside its folder.
+ */
+export function listingScript(detail: boolean): string {
+  const query =
+    "'SELECT ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate FROM Win32_Process WHERE ' + " +
+    '(($dirs | ForEach-Object { "ExecutablePath LIKE \'$_\'" }) -join \' OR \')'
+  const win = detail
     ? '$win = @{}; if ($rows.Count) { foreach ($p in @(Get-Process -Id @($rows | ForEach-Object { $_.ProcessId }) -ErrorAction SilentlyContinue)) ' +
       '{ if ($p.MainWindowHandle.ToInt64() -ne 0) { $win[[int]$p.Id] = 1 } } }; '
     : '$win = @{}; '
+  const started = "$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' })"
+  const table = detail
+    ? "; Get-CimInstance -Query 'SELECT ProcessId,ParentProcessId,ExecutablePath,CreationDate FROM Win32_Process' | " +
+      `ForEach-Object { if ($_.ExecutablePath) { 'T' + [char]9 + $_.ProcessId + [char]9 + $_.ParentProcessId + [char]9 + ${started} + [char]9 + $_.ExecutablePath } }`
+    : ''
   return (
-    `$rows = @(Get-CimInstance -Query ${psString(query)}); ${win}` +
+    '$dirs = @(($env:RULZ_DIRS | ConvertFrom-Json).dirs); ' +
+    `$rows = @(Get-CimInstance -Query (${query})); ${win}` +
     'foreach ($r in $rows) { ConvertTo-Json -Compress @{ p = [int]$r.ProcessId; q = [int]$r.ParentProcessId; ' +
-    'x = [string]$r.ExecutablePath; c = [string]$r.CommandLine; w = [int]$win.ContainsKey([int]$r.ProcessId) } }'
+    "x = [string]$r.ExecutablePath; c = [string]$r.CommandLine; w = [int]$win.ContainsKey([int]$r.ProcessId); " +
+    "d = $(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } }" +
+    table
   )
 }
 
 /**
- * The programs running from inside any of the folders, with their parent and command line (and, with `windows`,
- * whether they show a window): one look for all of them (the apps' folders are told apart afterwards). Null when the
- * list can't be read. One look at a time, in turn.
+ * The programs running from inside any of the folders, with their parent, command line and start time: one look for
+ * all of them (the apps' folders are told apart afterwards). With `detail` also whether they show a window, and the
+ * programs from outside the folders that they started (flagged `outside`). Null when the list can't be read. One look
+ * at a time, in turn.
  */
-export function listProcessesIn(dirs: string[], windows = false): Promise<ProcInfo[] | null> {
+export function listProcessesIn(dirs: string[], detail = false): Promise<ProcInfo[] | null> {
   if (process.platform !== 'win32') return Promise.resolve([])
-  const usable = [...new Set(dirs.filter(usableDir))]
+  const usable = [...new Set(dirs.filter((d) => usableDir(d)))]
   if (!usable.length) return Promise.resolve([])
   const run = async (): Promise<ProcInfo[] | null> => {
-    const out = await powershell(listingScript(usable, windows), 30_000)
+    const out = await powershell(listingScript(detail), 60_000, { RULZ_DIRS: JSON.stringify({ dirs: usable.map(likePattern) }) })
     if (out === null) return null
     // WQL LIKE is a superset (an underscore matches any one character): the exact test is made here.
-    return parseProcessLines(out).filter((p) => usable.some((d) => insideDir(p.path, d)))
+    const inside = parseProcessLines(out).filter((p) => usable.some((d) => insideDir(p.path, d)))
+    if (!detail) return inside
+    const ids = new Set(inside.map((p) => p.pid))
+    const table = parseProcessTable(out).filter((p) => !ids.has(p.pid))
+    return [...inside, ...descendantsOf(inside, table).map((p) => ({ ...p, outside: true }))]
   }
   const turn = listingGate.then(run, run)
   listingGate = turn.catch(() => undefined)
@@ -276,10 +313,13 @@ export function closeProcess(pid: number): Promise<boolean> {
   })
 }
 
-/** Ends a program and everything it started (taskkill /T /F). True when it is gone or was not there (exit code 128). */
-export function killProcessTree(pid: number): Promise<boolean> {
+/**
+ * Ends one program (taskkill /PID /F): never what it started, which may lie outside the app's folder (no /T). True when
+ * it is gone or was not there (exit code 128).
+ */
+export function killProcess(pid: number): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 30_000 }, (err) => {
+    execFile('taskkill', ['/pid', String(pid), '/f'], { windowsHide: true, timeout: 30_000 }, (err) => {
       const code = (err as (Error & { code?: unknown }) | null)?.code
       resolve(!err || code === 128)
     })
@@ -317,17 +357,34 @@ export function localGet(port: number, path: string, timeoutMs: number): Promise
   })
 }
 
-/** Any answer to GET / on this PC's port counts (a 404 is an answer) as long as it comes within `timeoutMs`. */
-export async function portAnswers(port: number, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<boolean> {
-  return (await localGet(port, '/', timeoutMs)) !== null
+/** Something listens on this PC's port: a TCP connect to 127.0.0.1 succeeds within `timeoutMs`. No request is sent. */
+export function tcpConnects(port: number, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = tcpConnect({ host: '127.0.0.1', port })
+    const done = (ok: boolean): void => {
+      socket.destroy()
+      resolve(ok)
+    }
+    socket.setTimeout(timeoutMs, () => done(false))
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+  })
 }
 
-/** What /_rulz/status of a browser app says: the work that is going on (null: idle), and whether it could be read at all. */
-export async function appBusy(port: number): Promise<{ busy: string | null; unknown: boolean }> {
+/** What GET /_rulz/status of a browser app on this PC's port answers; null when nothing answers within the time. */
+export async function statusPage(port: number): Promise<StatusAnswer | null> {
   const r = await localGet(port, '/_rulz/status', 2500)
-  if (!r) return { busy: null, unknown: true }
-  // A 404 is how an app without the route answers: not busy, as the tray's Quit reads it.
-  return { busy: r.status === 200 ? parseBusy(r.body) : null, unknown: r.status !== 200 }
+  return r ? readStatusAnswer(r.status, r.body) : null
+}
+
+/** Is a program with this id there (a signal of 0 sends nothing)? A program that may not be touched is still there. */
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM'
+  }
 }
 
 /** nvidia-smi's cards, or why there are none: not installed ("No NVIDIA GPU found") or its short error. */
