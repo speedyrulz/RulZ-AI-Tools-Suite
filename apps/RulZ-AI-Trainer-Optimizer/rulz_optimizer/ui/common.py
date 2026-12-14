@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterator
 
 from nicegui import app, run, ui
 from starlette.responses import FileResponse, Response
+from starlette.requests import Request
 
 from .. import APP_NAME, __version__, bridge, settings
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook
@@ -146,6 +147,18 @@ def conf_chip(conf: str | None) -> ui.element:
         ui.icon(icon)
         ui.label(word)
         ui.tooltip(CONF_HELP.get(conf, word))
+    return chip
+
+
+def your_run_chip(job: str) -> ui.element:
+    """The chip of a setting copied from one of the user's runs (a word and an icon, neutral): it is not a rating."""
+    tip = f"Copied from your run {job}" if job else "Copied from your run"
+    chip = ui.element("span").classes("rz-conf YOURRUN")
+    chip.props["aria-label"] = tip
+    with chip:
+        ui.icon("person")
+        ui.label("Your run")
+        ui.tooltip(tip)
     return chip
 
 
@@ -300,6 +313,60 @@ async def io(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     finally:
         with _inflight_lock:
             _inflight.pop(token, None)
+
+
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
 
 
 def rulz_status() -> dict:
@@ -464,6 +531,14 @@ def register_routes() -> None:
     def rulz_status_route() -> dict:
         return rulz_status()
 
+    @app.post("/_rulz/quit")
+    def rulz_quit_route(request: Request):
+        return rulz_quit_answer(request, lambda: _quit_server())
+
+
+def _quit_server() -> None:
+    app.shutdown()
+
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Page frame
@@ -526,8 +601,10 @@ def section(title: str, icon: str, subtitle: str = "") -> ui.card:
     return card
 
 
-def settings_table(rows: list[tuple[str, str, str, str, str]]) -> None:
-    """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection)."""
+def settings_table(rows: list[tuple]) -> None:
+    """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection). A row may
+    carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
+    confidence column shows the "Your run" chip instead of a rating)."""
     with ui.element("table").classes("rz-set-table"):
         with ui.element("thead"):
             with ui.element("tr"):
@@ -535,13 +612,22 @@ def settings_table(rows: list[tuple[str, str, str, str, str]]) -> None:
                     with ui.element("th"):
                         ui.label(head)
         with ui.element("tbody"):
-            for key, value, why, conf, sources in rows:
+            for key, value, why, conf, sources, *extra in rows:
+                note = extra[0] if extra else None
+                run_job = extra[1] if len(extra) > 1 else None
                 with ui.element("tr"):
-                    for css, text in (("key", key), ("val", value), ("why", why)):
+                    for css, text in (("key", key), ("val", value)):
                         with ui.element("td").classes(css):
                             ui.label(text)
+                    with ui.element("td").classes("why"):
+                        ui.label(why)
+                        if note:
+                            ui.label(note).classes("text-xs rulz-muted")
                     with ui.element("td"):
-                        conf_chip(conf)
+                        if run_job is not None:
+                            your_run_chip(run_job)
+                        else:
+                            conf_chip(conf)
                     with ui.element("td").classes("src"):
                         ui.label(sources)
 

@@ -1,4 +1,4 @@
-import { ArrowDown, Forward, PanelRight, PanelRightClose, Upload } from 'lucide-react'
+import { ArrowDown, Database, Download, Forward, PanelRight, PanelRightClose, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useFileDrop } from '../../hooks/useFileDrop'
 import { cn, formatCompact, formatTokens } from '../../lib/format'
@@ -7,7 +7,8 @@ import { isPoolChat, useChat } from '../../stores/chat'
 import { useModels } from '../../stores/models'
 import { LogoWordmark } from '../Logo'
 import { ModeReloadBar } from '../models/ModeReloadBar'
-import { IconButton, Tooltip } from '../ui'
+import { DropdownMenu, IconButton, Tooltip } from '../ui'
+import { exportItems } from './ConversationList'
 import { Composer, type ComposerHandle } from './Composer'
 import { HandoffDialogs, useHandoffTrigger } from './Handoff'
 import { MessageItem } from './MessageItem'
@@ -18,6 +19,7 @@ export function ChatView() {
   const generation = useChat((s) => s.generation)
   const rename = useChat((s) => s.rename)
   const setHandoffConfirm = useChat((s) => s.setHandoffConfirm)
+  const exportTraining = useChat((s) => s.exportTraining)
   const handoffBusy = useChat((s) => s.handoff)
   const poolOwned = useChat((s) => isPoolChat(s, s.current?.id))
   const activeModelId = useModels((s) => s.activeModelId)
@@ -89,6 +91,18 @@ export function ChatView() {
         )}
         <div className="flex-1" />
         <ContextMeter />
+        <DropdownMenu
+          trigger={
+            <IconButton label="Export" disabled={!current.messages.length}>
+              <Download size={17} />
+            </IconButton>
+          }
+          items={[
+            ...exportItems({ type: 'chat', id: current.id }),
+            'sep',
+            { label: 'Export training data from all chats…', icon: <Database size={13} />, onSelect: () => void exportTraining({ type: 'all' }) }
+          ]}
+        />
         <IconButton
           label="Hand off to a new chat"
           onClick={() => setHandoffConfirm('manual')}

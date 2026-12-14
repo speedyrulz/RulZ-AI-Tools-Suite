@@ -153,7 +153,8 @@ export const settingsSchema = z.object({
       cors: z.boolean().catch(D.apiServer.cors),
       idleUnloadMinutes: z.number().min(0).max(100000).catch(D.apiServer.idleUnloadMinutes),
       defaultModelId: z.string().catch(D.apiServer.defaultModelId),
-      unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback)
+      unknownModelFallback: z.boolean().catch(D.apiServer.unknownModelFallback),
+      autoUnloadIdle: z.boolean().optional().catch(false)
     })
     .catch(D.apiServer),
   re: z

@@ -79,8 +79,12 @@ def test_full_crawl_finds_saves_and_filters(tmp_path, site_url, fake_service):
     assert len(fake_service.seen_ids) == len(set(fake_service.seen_ids))
 
     folder = run.storage.folder
-    on_disk = sorted(p.name for p in folder.iterdir() if p.suffix != ".json")
+    # the matches only: matches.json, seen.json.gz and the _review folder (1.12.0) are not matches
+    on_disk = sorted(p.name for p in folder.iterdir() if p.is_file() and p.suffix not in (".json", ".gz"))
     assert on_disk == files
+    assert (folder / "seen.json.gz").is_file()
+    # the green square (yes at 0.75, under this run's 0.8) is a near-miss: kept for review, not a match
+    assert [p.name.split("_")[0] for p in (folder / "_review").glob("*.png")] == ["green-square"]
     manifest = json.loads((folder / "matches.json").read_text(encoding="utf-8"))
     assert len(manifest["matches"]) == 7
     assert all(m["confidence"] >= 0.8 for m in manifest["matches"])
@@ -149,7 +153,8 @@ def test_api_end_to_end(tmp_path, site_url, fake_service):
         host_only = site_url.removeprefix("http://").rstrip("/")  # no scheme: https first, then http fallback
         run_id = client.post(
             "/api/runs",
-            json={"url": host_only, "tag": {"id": r["id"], "rubric": r["rubric"]}, "threshold": 0.8, "page_delay_s": 0},
+            json={"url": host_only, "tag": {"id": r["id"], "rubric": r["rubric"]}, "threshold": 0.8, "page_delay_s": 0,
+                  "near_duplicates": "off"},  # the test site is the same circle in several colours and sizes
         ).json()["run_id"]
 
         events = []
