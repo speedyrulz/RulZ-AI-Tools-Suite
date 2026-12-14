@@ -635,3 +635,65 @@ def test_close_waits_for_a_workflow_scan(world):
     lib.rescan_workflow_folder('wf-1')
     lib.close()
     assert not lib._scan_thread.is_alive()
+
+
+# ---------------------------------------------------------------- review fixes: scanned marker, distro change
+def test_a_scanned_folder_with_no_workflows_still_says_not_used(libs, tmp_path, make_st):
+    models = tmp_path / 'models'
+    make_st(models / 'loras' / 'x.safetensors', {'x.lora_A.weight': ('F32', [4])})
+    wf = tmp_path / 'wf'
+    wf.mkdir()
+    lib = libs([Root('r', 'Models', 'win', str(models), 'custom')],
+               workflow_folders=[WorkflowFolder('wf-1', 'W', 'win', str(wf))])
+    wait_until(lib._ready.is_set)
+    scanned(lib)
+    assert lib._index.workflow_rows() == [] and lib.files()[0]['used_by'] == []
+    assert lib.facets()['workflows'] == {'never_used': 1} and len(lib.files(never_used=True)) == 1
+
+
+def test_the_last_workflow_deleted_gives_never_used_not_unknown(world):
+    lib, _, wfdir = world
+    for p in list(wfdir.rglob('*.json')):
+        os.remove(p)
+    scanned(lib)
+    assert lib._index.workflow_rows() == []
+    assert used(lib, 'plain.safetensors') == [] and lib.facets()['workflows']['never_used'] == 3
+
+
+def test_the_scanned_marker_goes_with_off_removed_and_an_incomplete_read(world):
+    lib, _, wfdir = world
+    assert lib._index.workflow_scanned_ids() == {'wf-1'}
+    lib._settings.workflow_folders[0] = WorkflowFolder('wf-1', 'Workflows', 'win', str(wfdir / 'gone'))
+    scanned(lib)  # cannot be read: no longer "scanned", the rows stay
+    assert lib._index.workflow_scanned_ids() == set() and used(lib, 'plain.safetensors') is None
+    lib._settings.workflow_folders[0] = WorkflowFolder('wf-1', 'Workflows', 'win', str(wfdir))
+    scanned(lib)
+    assert lib._index.workflow_scanned_ids() == {'wf-1'}
+    lib.set_workflow_folder_enabled('wf-1', False)
+    assert lib._index.workflow_scanned_ids() == set()
+    lib.set_workflow_folder_enabled('wf-1', True)
+    workflows_scanned(lib, 'wf-1')
+    assert lib._index.workflow_scanned_ids() == {'wf-1'}
+    lib.remove_workflow_folder('wf-1')
+    assert lib._index.workflow_scanned_ids() == set()
+
+
+def test_the_scanned_marker_is_not_written_when_inert(tmp_path):
+    ix = index.Index(tmp_path / 'i.db', repair=False)
+    ix.set_workflow_scanned('wf-1', 'win', True)
+    assert ix.workflow_scanned_ids() == set() and ix.delete_workflow_side('wsl') == 0
+
+
+def test_a_distro_change_drops_the_wsl_workflows_and_their_marker(libs, monkeypatch):
+    lib = libs([], workflow_folders=[WorkflowFolder('wf-1', 'WSL workflows', 'wsl', '/w'),
+                                     WorkflowFolder('wf-2', 'Win workflows', 'win', 'C:\\nowhere')])
+    wait_until(lib._ready.is_set)
+    ref = {'name': 'x.safetensors', 'node': 'LoraLoader', 'directory': 'loras', 'url': ''}
+    fake_agent(lib, monkeypatch, lambda n, a, d: [wf_line('/w/a.json', [ref]), {'type': 'done', 'count': 1}])
+    workflows_scanned(lib, 'wf-1')
+    lib._index.put_workflows('wf-2', 'win', [{'path': 'C:\\nowhere\\b.json', 'size': 1, 'mtime': 1.0, 'refs': []}], 1)
+    assert len(lib._index.workflow_rows()) == 2 and 'wf-1' in lib._index.workflow_scanned_ids()
+    lib._index.set_meta('wsl_distro', 'Old')
+    lib._sync_wsl_rows('Ubuntu')
+    assert [r['side'] for r in lib._index.workflow_rows()] == ['win']
+    assert 'wf-1' not in lib._index.workflow_scanned_ids()

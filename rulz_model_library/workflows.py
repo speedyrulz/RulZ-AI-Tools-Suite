@@ -66,40 +66,32 @@ def _norm(name: str) -> str:
 
 
 class _Refs:
-    """The refs of one file, with the duplicates folded together (same name and directory: listed once; a ref with no
-    directory that names a file another ref gives a directory for is the same ref) and the cap on their number."""
+    """The refs of one file, with the duplicates folded together (same name and directory: listed once) and the cap
+    on their number. Lookups are by a dict, so a file with very many names costs time in step with its size."""
 
     def __init__(self) -> None:
         self.items = []  # type: list
         self.full = False
+        self._seen = {}  # type: dict
 
     def add(self, name, node, directory, url) -> None:
-        if not isinstance(name, str) or not name.strip():
+        if self.full or not isinstance(name, str) or not name.strip():
             return
         directory = directory if isinstance(directory, str) else ''
         url = url if isinstance(url, str) else ''
         node = node if isinstance(node, str) else ''
-        key = _norm(name)
-        same = [r for r in self.items if _norm(r['name']) == key]
-        for r in same:
-            if r['directory'] == directory:
-                r['url'] = r['url'] or url
-                r['node'] = r['node'] or node
-                return
-        if same and directory == '':  # the plain name of a file that already has a ref with a directory
-            r = same[0]
-            r['url'] = r['url'] or url
-            return
-        if same and any(r['directory'] == '' for r in same):  # now it has a directory: that ref becomes this one
-            r = next(r for r in same if r['directory'] == '')
-            r['directory'] = directory
+        key = (_norm(name), directory)
+        r = self._seen.get(key)
+        if r is not None:
             r['url'] = r['url'] or url
             r['node'] = r['node'] or node
             return
         if len(self.items) >= MAX_REFS:
             self.full = True
             return
-        self.items.append({'name': name, 'node': node, 'directory': directory, 'url': url})
+        r = {'name': name, 'node': node, 'directory': directory, 'url': url}
+        self._seen[key] = r
+        self.items.append(r)
 
 
 def _ui_refs(obj: dict, refs: _Refs) -> None:
@@ -114,6 +106,8 @@ def _ui_refs(obj: dict, refs: _Refs) -> None:
         if not isinstance(nodes, list):
             continue
         for node in nodes:
+            if refs.full:
+                return
             if not isinstance(node, dict):
                 continue
             ntype = node.get('type')
@@ -124,12 +118,16 @@ def _ui_refs(obj: dict, refs: _Refs) -> None:
                 values = list(values.values())
             if isinstance(values, list):
                 for v in values:
+                    if refs.full:
+                        return
                     if _is_model_name(v):
                         refs.add(v, ntype, hint, '')
             props = node.get('properties')
             models = props.get('models') if isinstance(props, dict) else None
             if isinstance(models, list):
                 for m in models:
+                    if refs.full:
+                        return
                     if isinstance(m, dict) and isinstance(m.get('name'), str):
                         refs.add(m['name'], ntype, m.get('directory'), m.get('url'))
 
@@ -140,6 +138,8 @@ def _is_api(obj) -> bool:
 
 def _api_refs(obj: dict, refs: _Refs) -> None:
     for node in obj.values():
+        if refs.full:
+            return
         if not isinstance(node, dict):
             continue
         ctype = node.get('class_type')
@@ -148,6 +148,8 @@ def _api_refs(obj: dict, refs: _Refs) -> None:
         if not isinstance(inputs, dict):
             continue
         for v in inputs.values():
+            if refs.full:
+                return
             if _is_model_name(v):
                 refs.add(v, ctype, NODE_DIRS.get(ctype, ''), '')
 

@@ -105,7 +105,7 @@ files under 1 MB are skipped).
   nodes inside subgraphs): a file counts when its path ends with the model folder and the name the workflow gives
   (`loras/flux/x.safetensors` for `flux/x.safetensors`; `\` in a name is read as `/`; case is ignored for Windows files
   and respected for WSL files). A file that only has the same bare name somewhere else is marked **possible**.
-  **Never used** (a chip, shown only when a workflow folder has been read) lists files that no workflow names. **It
+  **Never used** (a chip, shown only once a workflow folder has been read completely, even when it holds no workflow) lists files that no workflow names. **It
   only knows the workflow folders listed in Settings.** It cannot know about models named only in prompt text, models
   that a custom node loads by another file name, workflows kept somewhere else or on another PC, or workflows you have
   not saved, so check before you delete. Rename, Move and Delete name up to 10 of the workflows that use the file in

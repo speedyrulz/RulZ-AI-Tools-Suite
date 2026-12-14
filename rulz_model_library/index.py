@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, s
 SCHEMA_WORKFLOWS = """
 CREATE TABLE IF NOT EXISTS workflows (side TEXT, path TEXT, folder_id TEXT, name TEXT, size INTEGER, mtime REAL,
     kind TEXT, refs TEXT, error TEXT, seen INTEGER, PRIMARY KEY (side, path));
+CREATE TABLE IF NOT EXISTS workflow_scanned (folder_id TEXT PRIMARY KEY, side TEXT);
 """
 SCHEMA_BASE = SCHEMA
 SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY + SCHEMA_WORKFLOWS
@@ -915,19 +916,61 @@ class Index:
         return cur.rowcount
 
     def delete_workflow_folder(self, folder_id: str) -> int:
-        """Forget every stored file of a folder that was turned off or removed (rows only)."""
+        """Forget every stored file of a folder that was turned off or removed, and its scanned marker (rows only)."""
         if not self._repair:
             return 0
         conn = self._conn()
         try:
             cur = conn.execute('DELETE FROM workflows WHERE folder_id=?', (folder_id,))
+            mark = conn.execute('DELETE FROM workflow_scanned WHERE folder_id=?', (folder_id,))
             conn.commit()
         except sqlite3.OperationalError:
             conn.rollback()
             return 0
-        if cur.rowcount:
+        if cur.rowcount or mark.rowcount:
             self._bump()
         return cur.rowcount
+
+    def delete_workflow_side(self, side: str) -> int:
+        """Forget the stored workflow files and scanned markers of one side (the WSL distro changed; rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM workflows WHERE side=?', (side,))
+            mark = conn.execute('DELETE FROM workflow_scanned WHERE side=?', (side,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount or mark.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def workflow_scanned_ids(self) -> set:
+        """The ids of the workflow folders whose last scan was complete."""
+        try:
+            return {r['folder_id'] for r in self._conn().execute('SELECT folder_id FROM workflow_scanned').fetchall()}
+        except sqlite3.OperationalError:
+            return set()
+
+    def set_workflow_scanned(self, folder_id: str, side: str, scanned: bool) -> None:
+        """Record (or clear) that a folder was read completely. Nothing in the settings-problem state."""
+        if not self._repair:
+            return
+        conn = self._conn()
+        try:
+            if scanned:
+                cur = conn.execute('INSERT OR REPLACE INTO workflow_scanned(folder_id, side) VALUES (?, ?)',
+                                   (folder_id, side))
+            else:
+                cur = conn.execute('DELETE FROM workflow_scanned WHERE folder_id=?', (folder_id,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return
+        if cur.rowcount:
+            self._bump()
 
     def keep_workflow_folders(self, folder_ids) -> int:
         """Forget the stored files of every folder not in `folder_ids` (turned off, or removed from the settings)."""
@@ -937,14 +980,17 @@ class Index:
         conn = self._conn()
         try:
             if ids:
-                cur = conn.execute('DELETE FROM workflows WHERE folder_id NOT IN (%s)' % ','.join('?' * len(ids)), ids)
+                marks = ','.join('?' * len(ids))
+                cur = conn.execute('DELETE FROM workflows WHERE folder_id NOT IN (%s)' % marks, ids)
+                mark = conn.execute('DELETE FROM workflow_scanned WHERE folder_id NOT IN (%s)' % marks, ids)
             else:
                 cur = conn.execute('DELETE FROM workflows')
+                mark = conn.execute('DELETE FROM workflow_scanned')
             conn.commit()
         except sqlite3.OperationalError:
             conn.rollback()
             return 0
-        if cur.rowcount:
+        if cur.rowcount or mark.rowcount:
             self._bump()
         return cur.rowcount
 
