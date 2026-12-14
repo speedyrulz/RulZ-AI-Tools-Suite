@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .knowledge import RACE_REFUSED, Knowledge, RaceSide
 from .race_keys import ALLOWED, NAME_PATTERN
@@ -279,6 +279,15 @@ def race_verdict(run) -> RaceVerdict | None:
     steps = int(steps)
     half = steps / 2
     probes = [p for p in run.probes if p.racer in names and p.combined is not None]
+    # When one row is left, the trainer trains it on under the run's own file names (rulztrainer/race.py: "the last
+    # one racing ... with the run's own file names"), so its later probes carry no racer: they are that row's.
+    alive = [n for n in (race_state.get('alive') or []) if n in names] if isinstance(race_state.get('alive'), list) else []
+    if len(alive) == 1:
+        lone = alive[0]
+        labelled = max((p.step for p in probes if p.racer == lone), default=None)
+        if labelled is not None:
+            probes += [replace(p, racer=lone) for p in run.probes
+                       if not p.racer and p.combined is not None and p.step > labelled]
     if any(p.scale == 'norm' for p in probes):  # raw and normalised scores are not comparable
         probes = [p for p in probes if p.scale == 'norm']
     # Rows probe in turn: while a race runs, compare only the steps every row still racing has reached, so a row

@@ -528,8 +528,9 @@ def test_ai_look_always_confirms_and_cancel_sends_nothing(env):
             await wait_for(lambda: h.open_dialogs(), what='the confirm')
             labels = h.dialog_labels()
             assert f'Send 6 images to {label}?' in labels
-            assert (f"These 6 images leave this PC and go to {label}'s servers. Only the images and the flaw list "
-                    "are sent.") in labels
+            company = advisor.PROVIDER_COMPANY[provider.value]
+            assert (f"These 6 images leave this PC and go to {company}'s servers ({label}). Only the images and the "
+                    "flaw list are sent.") in labels
             dialog = h.open_dialogs()[0]
             assert len([e for e in dialog.descendants() if getattr(e, 'tag', '') == 'img']) == 6
             h.click(h.dialog_button('Cancel'))

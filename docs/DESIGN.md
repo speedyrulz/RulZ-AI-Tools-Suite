@@ -15,8 +15,9 @@ with the code that depends on it.
    The app writes the config YAML itself (`export.write`, flat `TrainConfig` keys). Validating and queueing go
    through the trainer's own Python code, run with the trainer's own interpreter, so the queue and fleet formats stay
    owned by the trainer.
-3. **Analyse runs**: reads RulZ AI Trainer run folders (local `output/<job>/`, pulled vast runs in
-   `~/.rulz_vast/runs/` and `~/.rulz_vast/fleet/runs/`, or any folder), shows the best checkpoint by face, body and
+3. **Analyse runs**: reads RulZ AI Trainer run folders (local `output/<job>/`, downloaded vast runs in
+   `<download folder>/<instance>/<job>/`: the Fleet page's folder (`settings.pulls_dir` in
+   `~/.rulz_vast/fleet/state.json`, older ones in `pulls_roots`) and `~/.rulz_vast/runs/`, or any folder), shows the best checkpoint by face, body and
    combined likeness with its probe images, detects flaws from the numbers, lets the user tick flaws they see in the
    images, and proposes a corrected next config (exportable like above).
 4. **Ask an AI**: sends the knowledge for the chosen model, the dataset summary, the recommendation and/or the run
@@ -332,7 +333,8 @@ def load_trainer_config(path: Path) -> dict                # lenient read of a t
     finished: bool; race: dict | None; probe_images_by_racer: dict[tuple[str, int], list[Path]]
     # probe_images mixes the racers' images of one step; probe_images_by_racer is {(racer, step): images}
 def find_runs(roots: list[Path]) -> list[Path]   # folders holding config.yaml plus status.json or likeness.jsonl
-def default_roots(trainer_dir: Path | None) -> list[Path]   # <trainer>/output, ~/.rulz_vast/runs, ~/.rulz_vast/fleet/runs
+def default_roots(trainer_dir: Path | None) -> list[Path]   # <trainer>/output, pulled_roots(), ~/.rulz_vast/fleet/runs
+def pulled_roots() -> list[Path]   # the Fleet download folders (pulls_dir, pulls_roots, ~/.rulz_vast/runs) and each <instance> folder in them
 def load_run(path: Path) -> Run                  # tolerant: missing files give empty fields, never raises on bad lines
 def main_probes(run: Run) -> list[ProbePoint]    # the probes of the racer(s) that own the run's result (the race winner,
     # with the probes after the race when it is the race's "last"); only the normalised ones when it has any

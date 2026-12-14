@@ -20,6 +20,8 @@ from . import _proc
 
 PROVIDERS = ("claude", "codex", "grok", "agy")
 PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok Build", "agy": "Antigravity (agy)"}
+# whose servers a prompt (and any image) goes to
+PROVIDER_COMPANY = {"claude": "Anthropic", "codex": "OpenAI", "grok": "xAI", "agy": "Google"}
 CONTEXT_FILE = "advisor_context.md"
 
 # No quotes or shell characters in it: on Windows a .cmd shim goes through cmd.exe.
