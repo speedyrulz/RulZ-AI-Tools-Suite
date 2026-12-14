@@ -1,6 +1,6 @@
 // The llama.cpp updater (src/main/engine/updater.ts). git, cmake, the exe, GitHub and the disk are all faked: no test
 // runs a real program or touches a real llama.cpp checkout.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,8 +12,14 @@ import { EngineService } from '../src/main/engine/engine'
 import { parseVersion } from '../src/main/engine/engine'
 import {
   buildConfigOf,
+  captureMsvcEnv,
   cmakeArgsFromCache,
   EngineUpdater,
+  findVcvars,
+  isLlamaCheckout,
+  locateCheckout,
+  mergeEnv,
+  parseSetOutput,
   isUpstreamUrl,
   makeSpawnProc,
   parseRemotes,
@@ -21,7 +27,10 @@ import {
   nextBuildFolder,
   parseBuild,
   pickNewestBuildRelease,
+  reserveBuildFolder,
+  VCVARS_COMMAND_LINE,
   type ProcResult,
+  type RunCmd,
   type SpawnProc,
   type UpdaterDeps
 } from '../src/main/engine/updater'
@@ -33,6 +42,38 @@ const CO = 'C:\\ll'
 const OLD_BUILD = join(CO, 'build-cuda')
 const OLD_EXE_DIR = join(OLD_BUILD, 'bin', 'Release')
 const OLD_EXE = join(OLD_EXE_DIR, 'llama-server.exe')
+/** A Ninja build outside the checkout, made with MSVC 14.44 of VS 2022 (the user's real layout, shortened). */
+const WORK = 'C:\\work'
+const NINJA_BUILD = join(WORK, 'build-release')
+const NINJA_EXE = join(NINJA_BUILD, 'bin', 'llama-server.exe')
+const VS2022 = 'C:\\Program Files\\Microsoft Visual Studio\\2022\\Community'
+const CL = join(VS2022, 'VC', 'Tools', 'MSVC', '14.44.35207', 'bin', 'Hostx64', 'x64', 'cl.exe')
+const VCVARS = join(VS2022, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat')
+const NINJA_PROGRAM = 'C:/PROGRA~1/MICROS~1/2022/COMMUN~1/Common7/IDE/COMMON~1/MICROS~1/CMake/Ninja/ninja.exe'
+const LINK = 'C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/link.exe'
+const NVCC = 'C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3/bin/nvcc.exe'
+const NINJA_CACHE = [
+  'CMAKE_HOME_DIRECTORY:INTERNAL=C:/ll',
+  'CMAKE_GENERATOR:INTERNAL=Ninja',
+  'CMAKE_GENERATOR_PLATFORM:INTERNAL=',
+  'CMAKE_GENERATOR_TOOLSET:INTERNAL=',
+  'CMAKE_BUILD_TYPE:STRING=Release',
+  `CMAKE_MAKE_PROGRAM:FILEPATH=${NINJA_PROGRAM}`,
+  `CMAKE_C_COMPILER:FILEPATH=${CL.split('\\').join('/')}`,
+  `CMAKE_CXX_COMPILER:FILEPATH=${CL.split('\\').join('/')}`,
+  `CMAKE_LINKER:FILEPATH=${LINK}`,
+  `CMAKE_CUDA_COMPILER:FILEPATH=${NVCC}`,
+  'CMAKE_CUDA_ARCHITECTURES:UNINITIALIZED=89;120',
+  'GGML_CCACHE:BOOL=ON',
+  'GGML_CCACHE_FOUND:FILEPATH=C:/tools/ccache.exe',
+  'BUILD_SHARED_LIBS:BOOL=ON',
+  'LLAMA_OPENSSL:BOOL=ON',
+  'LLAMA_CURL:UNINITIALIZED=OFF',
+  'GGML_CUDA:BOOL=ON',
+  ''
+].join('\r\n')
+/** What `cmd /c "vcvars64.bat >nul && set"` prints. */
+const SET_OUTPUT = ['=C:=C:\\work', 'Path=C:\\msvc\\bin;C:\\ninja', 'INCLUDE=C:\\msvc\\include', 'VCToolsInstallDir=C:\\msvc\\', 'VCToolsVersion=14.44.35207', ''].join('\r\n')
 const CACHE = [
   '# This is the CMakeCache file.',
   '//Flag',
@@ -61,13 +102,28 @@ const versionText = (build: number): string => `version: 1.0.0-dev (build ${buil
 
 const key = (p: string): string => resolve(p).toLowerCase()
 
-/** A fake disk: paths that exist, and the files that can be read. */
+/** A fake disk: paths that exist, and the files that can be read. `alias` makes realpath answer another path (8.3, junction). */
 function fakeFs(paths: string[], files: Record<string, string> = {}) {
   const set = new Set(paths.map(key))
+  const aliases = new Map<string, string>()
+  const made: string[] = []
   return {
     set,
+    made,
     add: (p: string) => set.add(key(p)),
+    alias: (from: string, to: string) => aliases.set(key(from), to),
     fs: {
+      realpath: (p: string): string => {
+        const a = aliases.get(key(p))
+        if (a) return a
+        if (!set.has(key(p))) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        return resolve(p)
+      },
+      mkdir: async (p: string): Promise<void> => {
+        if (set.has(key(p))) throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
+        set.add(key(p))
+        made.push(p)
+      },
       exists: (p: string) => set.has(key(p)),
       readText: async (p: string) => {
         const f = Object.entries(files).find(([k]) => key(k) === key(p))
@@ -128,12 +184,28 @@ const ORIGIN = 'origin\thttps://github.com/speedyrulz/llama.cpp (fetch)\norigin\
 const WITH_UPSTREAM = ORIGIN + 'upstream\tgit@github.com:ggml-org/llama.cpp.git (fetch)\nupstream\tgit@github.com:ggml-org/llama.cpp.git (push)\n'
 
 /** The whole fake world of one update: the checkout, git, cmake, the new exe and GitHub. */
-function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string; versionCode?: number; cmakeGate?: Promise<ProcResult>; settings?: Partial<AppSettings>; releases?: unknown[][]; exeRel?: string[] } = {}) {
+function world(
+  opts: Partial<GitWorld> & {
+    smokeBuild?: number
+    devices?: string
+    versionCode?: number
+    cmakeGate?: Promise<ProcResult>
+    settings?: Partial<AppSettings>
+    releases?: unknown[][]
+    exeRel?: string[]
+    /** The Ninja build outside the checkout (NINJA_BUILD) instead of the Visual Studio one inside it. */
+    ninja?: boolean
+    runCmd?: RunCmd
+  } = {}
+) {
   const git: GitWorld = { head: 12990, remotes: WITH_UPSTREAM, dirty: '', shallow: 'false', branch: 'master', headInTag: 0, tagInHead: 1, ...opts }
-  const oldExe = opts.exeRel ? join(OLD_BUILD, ...opts.exeRel, 'llama-server.exe') : OLD_EXE
-  const disk = fakeFs([join(CO, '.git'), join(CO, 'CMakeLists.txt'), join(OLD_BUILD, 'CMakeCache.txt'), oldExe, 'C:/Program Files/CMake/bin/cmake.exe'], {
-    [join(OLD_BUILD, 'CMakeCache.txt')]: CACHE
-  })
+  const buildDir = opts.ninja ? NINJA_BUILD : OLD_BUILD
+  const oldExe = opts.ninja ? NINJA_EXE : opts.exeRel ? join(OLD_BUILD, ...opts.exeRel, 'llama-server.exe') : OLD_EXE
+  const disk = fakeFs(
+    [join(CO, '.git'), join(CO, 'CMakeLists.txt'), join(CO, 'include', 'llama.h'), join(CO, 'ggml', 'CMakeLists.txt'), join(buildDir, 'CMakeCache.txt'), oldExe, 'C:/Program Files/CMake/bin/cmake.exe', ...(opts.ninja ? [CL, VCVARS, NINJA_PROGRAM, LINK, NVCC] : [])],
+    { [join(buildDir, 'CMakeCache.txt')]: opts.ninja ? NINJA_CACHE : CACHE }
+  )
+  const cmdLines: { line: string; env: Record<string, string> }[] = []
   const calls: { cmd: string; args: string[]; env?: NodeJS.ProcessEnv; timeoutMs?: number }[] = []
   const settings = fakeSettings(opts.settings)
   /** Settings as they were when cmake configure started. */
@@ -176,7 +248,7 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
       }
       if (args[0] === '--build') {
         const r = opts.cmakeGate ? await opts.cmakeGate : ok('Build succeeded.')
-        if (r.code === 0) disk.add(join(args[1], 'bin', args[args.indexOf('--config') + 1], 'llama-server.exe'))
+        if (r.code === 0) disk.add(opts.ninja ? join(args[1], 'bin', 'llama-server.exe') : join(args[1], 'bin', args[args.indexOf('--config') + 1], 'llama-server.exe'))
         return r
       }
       return { code: 1, output: 'unexpected cmake', stdout: '' }
@@ -187,7 +259,7 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
     })
     return { pid: ++pid, done }
   }
-  const info: EngineInfo = { ok: true, exePath: oldExe, version: '1.0.0-dev (build 12681, commit d141011c2)', devices: [{ id: 'CUDA0', name: 'a' }, { id: 'CUDA1', name: 'b' }] as EngineInfo['devices'], searched: [] }
+  const info: EngineInfo = { ok: true, exePath: oldExe, version: opts.ninja ? '1.1.1-dev (build 12990, commit 15dd330d5)' : '1.0.0-dev (build 12681, commit d141011c2)', devices: [{ id: 'CUDA0', name: 'a' }, { id: 'CUDA1', name: 'b' }] as EngineInfo['devices'], searched: [] }
   const engine = { getInfo: vi.fn(async (_refresh?: boolean): Promise<EngineInfo> => info), setSwitching: vi.fn() }
   const killTree = vi.fn(async (_pid: number | undefined) => undefined)
   const trash = vi.fn(async (_p: string) => undefined)
@@ -213,13 +285,19 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
       return { ok: true, status: 200, json: async () => pages[page - 1] ?? [] }
     }) as unknown as typeof fetch,
     fs: disk.fs,
-    env: () => ({ PATH: 'x' })
+    env: () => ({ PATH: 'x', Foo: '1' }),
+    runCmd:
+      opts.runCmd ??
+      (async (line, env) => {
+        cmdLines.push({ line, env })
+        return { code: 0, stdout: Buffer.from(SET_OUTPUT, 'utf16le') }
+      })
   }
   const updater = new EngineUpdater(deps)
   const gitCalls = (): string[] => calls.filter((c) => c.cmd === 'git').map((c) => c.args.join(' '))
   const cmakeCalls = () => calls.filter((c) => c.cmd !== 'git')
   const finished = () => vi.waitFor(() => expect(updater.status().running).toBe(false))
-  return { git, disk, calls, gitCalls, cmakeCalls, settings, engine, killTree, trash, lock, updater, deps, finished, fetched, atConfigure: () => atConfigure }
+  return { git, disk, calls, gitCalls, cmakeCalls, settings, engine, killTree, trash, lock, updater, deps, finished, fetched, cmdLines, atConfigure: () => atConfigure }
 }
 
 describe('pure helpers', () => {
@@ -265,9 +343,10 @@ describe('pure helpers', () => {
     expect(r.cmake).toBe('C:/Program Files/CMake/bin/cmake.exe')
   })
 
-  it('refuses a build made with a generator other than Visual Studio', () => {
-    const r = cmakeArgsFromCache(CACHE.replace('Visual Studio 17 2022', 'Ninja'), CO, 'x')
-    expect('error' in r && r.error).toMatch(/Ninja/)
+  it('refuses a build made with a generator it cannot run', () => {
+    const r = cmakeArgsFromCache(CACHE.replace('Visual Studio 17 2022', 'Xcode'), CO, 'x')
+    expect('error' in r && r.error).toMatch(/"Xcode" generator/)
+    expect('error' in cmakeArgsFromCache(CACHE.replace('Visual Studio 17 2022', 'Ninja'), CO, 'x')).toBe(false)
     expect('error' in cmakeArgsFromCache('GGML_CUDA:BOOL=ON', CO, 'x')).toBe(true)
   })
 
@@ -699,7 +778,7 @@ describe('resolveExe during a switch', () => {
       onStatus: () => undefined,
       onLog: () => undefined,
       runExe: async (exe, args) => (args[0] === '--version' ? { code: 0, output: versionText(exe.includes('new') ? 13171 : 12681) } : { code: 0, output: DEVICES }),
-      fs: { exists: (p) => existsSync(p), readText: async () => '', dirSize: async () => 0 }
+      fs: { exists: (p) => existsSync(p), readText: async () => '', dirSize: async () => 0, realpath: (p) => realpathSync.native(p), mkdir: async () => undefined }
     })
     const switching = updater.switchTo({ kind: 'build', dir: dirname(newDir) + '\\build-x' }, false)
     await vi.waitFor(() => expect(updater.isSwitching()).toBe(true))
@@ -1326,5 +1405,262 @@ describe('third review', () => {
     // A duplicate event after the snapshot is dropped; a snapshot of another run is ignored.
     expect(applyLogLine(late, { runId: 4, index: 7, line: 'g' })).toBe(late)
     expect(applyLogSnapshot(late, { runId: 3, lines: ['old'], lastIndex: 1 }, 4)).toBe(late)
+  })
+})
+
+describe('builds outside the checkout (Ninja + MSVC)', () => {
+  const LLAMA = [join(CO, '.git'), join(CO, 'CMakeLists.txt'), join(CO, 'include', 'llama.h'), join(CO, 'ggml', 'CMakeLists.txt')]
+  const VCVER = '14.44.35207'
+  const ok = (r: { checkout: string; buildDir: string } | { error: string }) => {
+    if ('error' in r) throw new Error(r.error)
+    return r
+  }
+
+  it('reads the build number from a 1.1.1-dev version line', () => {
+    expect(parseBuild('version: 1.1.1-dev (build 12990, commit 15dd330d5)')).toEqual({ build: 12990, commit: '15dd330d5' })
+  })
+
+  it('takes the checkout from CMAKE_HOME_DIRECTORY, and walks up only when the cache names none', () => {
+    const disk = fakeFs([join(NINJA_BUILD, 'CMakeCache.txt'), NINJA_EXE, ...LLAMA])
+    expect(ok(locateCheckout(NINJA_EXE, disk.fs.exists, NINJA_CACHE))).toEqual({ checkout: resolve(CO), buildDir: NINJA_BUILD })
+    expect(locateCheckout(NINJA_EXE, disk.fs.exists, '')).toMatchObject({ error: expect.stringMatching(/not built from a llama.cpp checkout/) })
+    // In-tree build whose cache names another checkout: the cache wins.
+    const other = 'C:\\other-llama'
+    const tree = fakeFs([join(OLD_BUILD, 'CMakeCache.txt'), OLD_EXE, ...LLAMA, join(other, '.git'), join(other, 'CMakeLists.txt'), join(other, 'include', 'llama.h'), join(other, 'ggml', 'CMakeLists.txt')])
+    expect(ok(locateCheckout(OLD_EXE, tree.fs.exists, 'CMAKE_HOME_DIRECTORY:INTERNAL=C:/other-llama'))).toEqual({ checkout: other, buildDir: OLD_BUILD })
+    // No CMAKE_HOME_DIRECTORY: the checkout above the build folder.
+    expect(ok(locateCheckout(OLD_EXE, tree.fs.exists, CACHE))).toEqual({ checkout: CO, buildDir: OLD_BUILD })
+  })
+
+  it('refuses a source folder that is a share, has no drive, or is not llama.cpp', () => {
+    const disk = fakeFs([join(NINJA_BUILD, 'CMakeCache.txt'), NINJA_EXE, ...LLAMA, 'C:\\notllama\\.git', 'C:\\notllama\\CMakeLists.txt'])
+    const home = (h: string) => locateCheckout(NINJA_EXE, disk.fs.exists, `CMAKE_HOME_DIRECTORY:INTERNAL=${h}`)
+    expect(home('//host/share/llama.cpp')).toMatchObject({ error: expect.stringMatching(/not a folder on a local drive/) })
+    expect(home('\\\\host\\share\\llama.cpp')).toMatchObject({ error: expect.stringMatching(/not a folder on a local drive/) })
+    expect(home('\\ll')).toMatchObject({ error: expect.stringMatching(/not a folder on a local drive/) })
+    expect(home('C:/notllama')).toMatchObject({ error: expect.stringMatching(/not a llama.cpp git checkout/) })
+    expect(home('C:/missing')).toMatchObject({ error: expect.stringMatching(/not a llama.cpp git checkout/) })
+    expect(isLlamaCheckout(CO, disk.fs.exists)).toBe(true)
+    expect(isLlamaCheckout('C:\\notllama', disk.fs.exists)).toBe(false)
+  })
+
+  it('names the new folder beside the build folder in use, and reserves it with a non-recursive mkdir', async () => {
+    expect(nextBuildFolder(dirname(NINJA_BUILD), 13171, () => false)).toBe(join(WORK, 'build-cuda-b13171'))
+    const disk = fakeFs([join(WORK, 'build-cuda-b13171')])
+    expect(await reserveBuildFolder(WORK, 13171, disk.fs.mkdir)).toBe(join(WORK, 'build-cuda-b13171-2'))
+    expect(await reserveBuildFolder(WORK, 13171, disk.fs.mkdir)).toBe(join(WORK, 'build-cuda-b13171-3'))
+    expect(disk.made).toEqual([join(WORK, 'build-cuda-b13171-2'), join(WORK, 'build-cuda-b13171-3')])
+    const denied = async () => {
+      throw Object.assign(new Error('EACCES: denied'), { code: 'EACCES' })
+    }
+    await expect(reserveBuildFolder(WORK, 1, denied)).rejects.toThrow(/could not be created: EACCES/)
+  })
+
+  it('keeps bin for single-config generators and builds CMAKE_BUILD_TYPE', () => {
+    expect(buildConfigOf('bin', false, 'Release')).toEqual({ config: 'Release', exeRel: 'bin' })
+    expect(buildConfigOf('bin', false, 'RelWithDebInfo')).toEqual({ config: 'RelWithDebInfo', exeRel: 'bin' })
+    expect(buildConfigOf('bin', false, '')).toEqual({ config: 'Release', exeRel: 'bin' })
+    expect(buildConfigOf(join('bin', 'Release'))).toEqual({ config: 'Release', exeRel: join('bin', 'Release') })
+  })
+
+  it('copies a Ninja build: no -A/-T, build type, make program and compilers, never *_FOUND', () => {
+    const r = cmakeArgsFromCache(NINJA_CACHE, CO, join(WORK, 'build-cuda-b13171'))
+    if ('error' in r) throw new Error(r.error)
+    expect(r.args.slice(0, 6)).toEqual(['-S', CO, '-B', join(WORK, 'build-cuda-b13171'), '-G', 'Ninja'])
+    expect(r.args).not.toContain('-A')
+    expect(r.args).not.toContain('-T')
+    for (const a of [
+      '-DCMAKE_BUILD_TYPE:STRING=Release',
+      `-DCMAKE_MAKE_PROGRAM:FILEPATH=${NINJA_PROGRAM}`,
+      `-DCMAKE_C_COMPILER:FILEPATH=${CL.split('\\').join('/')}`,
+      `-DCMAKE_CXX_COMPILER:FILEPATH=${CL.split('\\').join('/')}`,
+      `-DCMAKE_LINKER:FILEPATH=${LINK}`,
+      `-DCMAKE_CUDA_COMPILER:FILEPATH=${NVCC}`,
+      '-DCMAKE_CUDA_ARCHITECTURES=89;120',
+      '-DGGML_CCACHE:BOOL=ON',
+      '-DBUILD_SHARED_LIBS:BOOL=ON',
+      '-DLLAMA_OPENSSL:BOOL=ON',
+      '-DLLAMA_CURL=OFF'
+    ]) {
+      expect(r.args).toContain(a)
+    }
+    expect(r.args.join(' ')).not.toContain('_FOUND')
+    expect(r.args.join(' ')).not.toContain('CMAKE_HOME_DIRECTORY')
+    expect(r).toMatchObject({ generator: { name: 'Ninja', visualStudio: false, multiConfig: false }, buildType: 'Release', needsMsvcEnv: true })
+    expect(r.toolPaths.map((t) => t.name)).toEqual(['CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER', 'CMAKE_CUDA_COMPILER', 'CMAKE_LINKER', 'CMAKE_MAKE_PROGRAM'])
+  })
+
+  it('a Visual Studio build copies no tool paths or build type, but still the CUDA compiler', () => {
+    const vsTools = [
+      'CMAKE_C_COMPILER:FILEPATH=C:/VS/cl.exe',
+      'CMAKE_CXX_COMPILER:FILEPATH=C:/VS/cl.exe',
+      'CMAKE_LINKER:FILEPATH=C:/VS/link.exe',
+      'CMAKE_MAKE_PROGRAM:FILEPATH=C:/VS/MSBuild.exe',
+      'CMAKE_CUDA_COMPILER:FILEPATH=C:/CUDA/nvcc.exe'
+    ].join('\r\n')
+    const r = cmakeArgsFromCache(`${CACHE}${vsTools}\r\n`, CO, 'x')
+    if ('error' in r) throw new Error(r.error)
+    const joined = r.args.join(' ')
+    for (const n of ['CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER', 'CMAKE_LINKER', 'CMAKE_MAKE_PROGRAM', 'CMAKE_BUILD_TYPE']) expect(joined).not.toContain(`-D${n}`)
+    expect(r.args).toContain('-DCMAKE_CUDA_COMPILER:FILEPATH=C:/CUDA/nvcc.exe')
+    expect(r.needsMsvcEnv).toBe(false)
+    expect(r.toolPaths).toEqual([])
+  })
+
+  it('refuses in the check when a tool the Ninja build used is gone, and never runs vcvars or git for it', async () => {
+    for (const gone of [CL, LINK, NINJA_PROGRAM, NVCC]) {
+      const w = world({ ninja: true })
+      w.disk.set.delete(key(gone))
+      const s = await w.updater.checkNow()
+      expect(s.check?.problem).toMatch(/is no longer installed .*Reconfigure the build once by hand/)
+      expect(s.check?.problem).toContain(gone.split('\\').join('/'))
+      await expect(w.updater.start({ build: 13171, addUpstream: false })).rejects.toThrow(/no longer installed/)
+      expect(w.cmdLines).toEqual([])
+      expect(w.gitCalls().some((c) => c.startsWith('fetch') || c.startsWith('merge'))).toBe(false)
+    }
+  })
+
+  it('finds vcvars64.bat from the long form of the cached compiler, with the full toolset version', () => {
+    const short = 'C:\\PROGRA~1\\MICROS~1\\2022\\COMMUN~1\\VC\\Tools\\MSVC\\1444~1.352\\bin\\Hostx64\\x64\\cl.exe'
+    const disk = fakeFs([CL, VCVARS])
+    disk.alias(short, CL)
+    expect(findVcvars(short, disk.fs.exists, disk.fs.realpath)).toEqual({ bat: VCVARS, version: VCVER })
+    expect(findVcvars(CL, disk.fs.exists, disk.fs.realpath)).toEqual({ bat: VCVARS, version: VCVER })
+    // Gone, no version folder, no vcvars: refused, never run without a version.
+    expect(findVcvars('C:\\gone\\cl.exe', disk.fs.exists, disk.fs.realpath)).toMatchObject({ error: expect.stringMatching(/no longer installed/) })
+    const odd = 'C:\\tools\\cl.exe'
+    disk.add(odd)
+    expect(findVcvars(odd, disk.fs.exists, disk.fs.realpath)).toMatchObject({ error: expect.stringMatching(/MSVC version .* could not be read/) })
+    const noBat = fakeFs([CL])
+    expect(findVcvars(CL, noBat.fs.exists, noBat.fs.realpath)).toMatchObject({ error: expect.stringMatching(/No vcvars64.bat/) })
+  })
+
+  it('passes the bat and version through the environment and reads UTF-16 set output', async () => {
+    const calls: { line: string; env: Record<string, string> }[] = []
+    const out = ['=C:=C:\\work', 'Path=C:\\msvc\\bin', 'TEMP=C:\\Users\\M\u00fcller\\Temp', 'VCToolsInstallDir=C:\\msvc\\', '__RZ_VCVARS=x', ''].join('\r\n')
+    const r = await captureMsvcEnv(VCVARS, VCVER, async (line, env) => {
+      calls.push({ line, env })
+      return { code: 0, stdout: Buffer.from(out, 'utf16le') }
+    })
+    expect(calls).toEqual([{ line: '/d /u /s /c ""%__RZ_VCVARS%" -vcvars_ver=%__RZ_VCVER% >nul && set"', env: { __RZ_VCVARS: VCVARS, __RZ_VCVER: VCVER } }])
+    expect(calls[0].line).toBe(VCVARS_COMMAND_LINE)
+    expect(calls[0].line).not.toContain(VCVARS)
+    expect(r).toEqual({ env: { Path: 'C:\\msvc\\bin', TEMP: 'C:\\Users\\M\u00fcller\\Temp', VCToolsInstallDir: 'C:\\msvc\\' } })
+    expect(parseSetOutput('=C:=C:\\x\r\nA=b=c\r\n')).toEqual({ A: 'b=c' })
+    expect(mergeEnv({ PATH: 'old', Foo: '1' }, { Path: 'new' })).toEqual({ Foo: '1', Path: 'new' })
+  })
+
+  it('refuses a bat or version with a quote, and says why when vcvars fails or sets up nothing', async () => {
+    const run = vi.fn(async () => ({ code: 0, stdout: Buffer.from('', 'utf16le') }))
+    expect(await captureMsvcEnv('C:\\x"y\\vcvars64.bat', VCVER, run)).toMatchObject({ error: expect.any(String) })
+    expect(await captureMsvcEnv(VCVARS, '14.44"&calc', run)).toMatchObject({ error: expect.any(String) })
+    expect(run).not.toHaveBeenCalled()
+    const failed = await captureMsvcEnv(VCVARS, VCVER, async () => ({ code: 1, stdout: Buffer.alloc(0) }))
+    expect('error' in failed && failed.error).toMatch(/Visual Studio build tools failed .*-vcvars_ver=14\.44\.35207.*exit code 1/)
+    const noPath = await captureMsvcEnv(VCVARS, VCVER, async () => ({ code: 0, stdout: Buffer.from('VCToolsInstallDir=C:\\m\\\r\n', 'utf16le') }))
+    expect('error' in noPath && noPath.error).toMatch(/gave no MSVC environment/)
+    // Keys are matched without case.
+    const lower = await captureMsvcEnv(VCVARS, VCVER, async () => ({ code: 0, stdout: Buffer.from('PATH=C:\\x\r\nvctoolsinstalldir=C:\\m\\\r\n', 'utf16le') }))
+    expect('env' in lower).toBe(true)
+  })
+
+  it('shows the generator and the new folder in the check', async () => {
+    const w = world({ ninja: true })
+    const s = await w.updater.checkNow()
+    expect(s.check?.problem).toBeNull()
+    expect(s.check?.installed.build).toBe(12990)
+    expect(s.check?.checkout?.dir).toBe(resolve(CO))
+    expect(s.check?.generator).toBe('Ninja')
+    expect(s.check?.newFolder).toBe(join(WORK, 'build-cuda-b13171'))
+  })
+
+  it('updates a Ninja build in a folder it created beside the one in use, inside the MSVC environment', async () => {
+    const w = world({ ninja: true })
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    const st = w.updater.status()
+    expect(st.outcome?.ok).toBe(true)
+    const dir = join(WORK, 'build-cuda-b13171')
+    expect(w.disk.made).toEqual([dir])
+    expect(st.outcome?.build).toMatchObject({ dir, exeDir: join(dir, 'bin'), state: 'ready' })
+    expect(w.cmdLines).toEqual([{ line: VCVARS_COMMAND_LINE, env: { __RZ_VCVARS: VCVARS, __RZ_VCVER: VCVER } }])
+    const [configure, build] = w.cmakeCalls()
+    expect(configure.args.slice(0, 6)).toEqual(['-S', resolve(CO), '-B', dir, '-G', 'Ninja'])
+    expect(build.args).toEqual(['--build', dir, '--config', 'Release', '--target', 'llama-server', '-j'])
+    for (const c of [configure, build]) {
+      expect(c.env).toMatchObject({ Path: 'C:\\msvc\\bin;C:\\ninja', VCToolsInstallDir: 'C:\\msvc\\', Foo: '1', MSBUILDDISABLENODEREUSE: '1' })
+      expect(c.env?.PATH).toBeUndefined()
+    }
+  })
+
+  it('never builds into a folder that appeared after the check: it takes the next free name', async () => {
+    const w = world({ ninja: true })
+    await w.updater.checkNow()
+    w.disk.add(join(WORK, 'build-cuda-b13171'))
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    expect(w.updater.status().outcome?.build?.dir).toBe(join(WORK, 'build-cuda-b13171-2'))
+    expect(w.disk.made).toEqual([join(WORK, 'build-cuda-b13171-2')])
+  })
+
+  it('records nothing and builds nothing when the folder cannot be created', async () => {
+    const w = world({ ninja: true })
+    w.disk.fs.mkdir = async () => {
+      throw Object.assign(new Error('EACCES: denied'), { code: 'EACCES' })
+    }
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    expect(w.updater.status().outcome).toMatchObject({ ok: false, build: null })
+    expect(w.updater.status().outcome?.message).toMatch(/could not be created/)
+    expect(w.settings.get().engineBuilds).toEqual([])
+    expect(w.cmakeCalls()).toEqual([])
+  })
+
+  it('refuses before changing anything when vcvars fails', async () => {
+    const w = world({ ninja: true, runCmd: async () => ({ code: 1, stdout: Buffer.alloc(0) }) })
+    await expect(w.updater.start({ build: 13171, addUpstream: false })).rejects.toThrow(/Visual Studio build tools failed.*Nothing was changed/)
+    expect(w.gitCalls().some((c) => c.startsWith('fetch') || c.startsWith('merge'))).toBe(false)
+    expect(w.cmakeCalls()).toEqual([])
+  })
+
+  it('a Visual Studio build never runs vcvars', async () => {
+    const w = world()
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    expect(w.updater.status().outcome?.ok).toBe(true)
+    expect(w.cmdLines).toEqual([])
+  })
+
+  it('Clean up offers build-cuda-b<N> records beside the build folder in use, and nothing else there', async () => {
+    const w = world({ ninja: true })
+    const rec = (dir: string): EngineBuildRecord => ({ ...readyRecord(dir, join(dir, 'bin')), build: 13171 })
+    const sibling = join(WORK, 'build-cuda-b13171')
+    const sibling2 = join(WORK, 'build-cuda-b13171-2')
+    const elsewhere = join('C:\\other', 'build-cuda-b13171')
+    const oddName = join(WORK, 'build-release-copy')
+    w.disk.add(sibling)
+    await w.settings.update({ engineBuilds: [rec(sibling), rec(sibling2), rec(elsewhere), rec(oddName), rec(NINJA_BUILD)] })
+    const list = await w.updater.cleanupList()
+    expect(list.map((i) => i.dir)).toEqual([sibling, sibling2])
+  })
+
+  it('Clean up compares canonical paths, so an 8.3 alias or a junction cannot reach a protected folder', async () => {
+    const w = world({ ninja: true })
+    const rec = (dir: string): EngineBuildRecord => ({ ...readyRecord(dir, join(dir, 'bin')), build: 13171 })
+    const prevBuild = join(WORK, 'build-cuda-b13000')
+    const junction = join(WORK, 'build-cuda-b13001')
+    const shortAlias = join(WORK, 'BUILD-~1')
+    const fine = join(WORK, 'build-cuda-b13002')
+    for (const d of [prevBuild, join(prevBuild, 'bin'), junction, fine]) w.disk.add(d)
+    // The previous build is set through an 8.3 name; a record is a junction to the build folder in use.
+    w.disk.alias(shortAlias, prevBuild)
+    w.disk.alias(join(shortAlias, 'bin'), join(prevBuild, 'bin'))
+    w.disk.alias(junction, NINJA_BUILD)
+    await w.settings.update({ previousEngineDir: join(shortAlias, 'bin'), engineBuilds: [rec(prevBuild), rec(junction), rec(fine)] })
+    const list = await w.updater.cleanupList()
+    expect(list.map((i) => i.dir)).toEqual([fine])
+    const r = await w.updater.cleanup([prevBuild, junction])
+    expect(r.removed).toEqual([])
+    expect(w.trash).not.toHaveBeenCalled()
   })
 })
