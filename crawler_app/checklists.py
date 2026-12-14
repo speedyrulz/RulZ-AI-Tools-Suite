@@ -56,7 +56,7 @@ def _clean(name: object, prompt: object, tag_id: object, rubric: object) -> tupl
     rubric = rubric.strip() if isinstance(rubric, str) else ""
     if not rubric or len(rubric) > RUBRIC_MAX:
         raise ChecklistError(422, f"The checklist must be 1 to {RUBRIC_MAX} characters.")
-    if not isinstance(tag_id, str) or not TAG_ID_RE.match(tag_id):
+    if not isinstance(tag_id, str) or not TAG_ID_RE.fullmatch(tag_id):
         raise ChecklistError(422, "The tag name must be snake_case: lowercase letters, digits, underscores (max 64).")
     return name, prompt, tag_id, rubric
 
