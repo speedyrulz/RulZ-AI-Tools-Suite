@@ -75,8 +75,10 @@ import {
   leftAlone,
   portFromProcesses,
   portFromSettings,
+  newcomers,
   programNames,
   remainingOf,
+  sameProcess,
   RUNNING_EVERY_MS,
   statusPageAnswers,
   stopKind,
@@ -97,6 +99,7 @@ import {
   actOnProcesses,
   capture,
   launchDetached,
+  listenerOwners,
   listProcessesIn,
   powershell,
   processAlive,
@@ -264,6 +267,8 @@ export interface ProcessTools {
   act(items: ActItem[]): Promise<ActOutcome[] | null>
   /** The real path of a file or folder (links followed); null when it can't be resolved. */
   realpath(path: string): string | null
+  /** The ids of the programs listening on a port of this PC (null: not readable, or nothing listens). */
+  listeners(port: number): Promise<number[] | null>
   /** Something listens on this PC's port (a TCP connect; no request is made). */
   connects(port: number): Promise<boolean>
   /** What GET /_rulz/status answers on this PC's port; null when nothing answers. */
@@ -279,6 +284,7 @@ const realTools: ProcessTools = {
   list: listProcessesIn,
   act: actOnProcesses,
   realpath: realPathOf,
+  listeners: listenerOwners,
   connects: (port) => tcpConnects(port),
   status: statusPage,
   alive: processAlive,
@@ -291,6 +297,14 @@ const realTools: ProcessTools = {
 }
 
 /** What the last look at the PC found of one app. */
+/** What a listing after a Stop shows: the planned programs still running, the app's programs now, and ones the plan did not hold. */
+interface Look {
+  left: ProcInfo[]
+  own: ProcInfo[]
+  raw: ProcInfo[]
+  fresh: ProcInfo[]
+}
+
 interface FoundApp {
   /** The page of a browser app that answered on its port (always 127.0.0.1); null otherwise. */
   browserUrl: string | null
@@ -2103,7 +2117,7 @@ export class AppManager {
    */
   private async browserPort(app: CatalogApp, procs: ProcInfo[]): Promise<BrowserPort> {
     const web = app.webui!
-    const fromCommandLine = portFromProcesses(procs, web.entry)
+    const fromCommandLine = portFromProcesses(procs, web.entry, this.rootsFor(app.id))
     if (fromCommandLine) return { port: fromCommandLine, fromCommandLine: true }
     const saved = web.settingsDir ? portFromSettings(await this.tools.readSettings(web.settingsDir)) : null
     return { port: chooseBrowserPort(null, saved, web.port), fromCommandLine: false }
@@ -2189,7 +2203,34 @@ export class AppManager {
       throw new Error(`${app.name}'s page isn't answering any more.`)
     }
     if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(f.browserUrl)) throw new Error(`${app.name}'s page isn't answering.`)
+    // Whatever answers must be the app's own program: the one that listens on the port is one of its recognised programs
+    // (an id from the listener table, an identity from the same listing).
+    if (!(await this.ownsListener(app, f.port))) throw new Error(`${app.name}'s page isn't answering any more.`)
     await shell.openExternal(f.browserUrl)
+  }
+
+  /** Every spelling of an install's folder (as recorded, its aliases and its real path). */
+  private rootsOf(t: RunTarget): string[] {
+    return [...new Set([...targetDirs(t), ...(t.canonical ? [t.canonical] : [])])]
+  }
+
+  private rootsFor(id: string): string[] {
+    const t = this.targetOf(id)
+    return t ? this.rootsOf(t) : []
+  }
+
+  /** Does one of the app's own programs (found by a listing made now) listen on the port? Only asked on a click. */
+  private async ownsListener(app: CatalogApp, port: number): Promise<boolean> {
+    try {
+      const owners = await this.tools.listeners(port)
+      if (!owners?.length) return false
+      const target = this.stopTarget(app)
+      const l = await this.programsOf(app, target, true)
+      const mine = [...l.own, ...descendantsOf(l.own, l.outside)]
+      return owners.some((pid) => mine.some((p) => p.pid === pid && !!p.created))
+    } catch {
+      return false
+    }
   }
 
   /** The installed app as a Stop sees it, or the plain reason it can't be stopped from here. */
@@ -2235,7 +2276,7 @@ export class AppManager {
   /** What the Stop question says about the app's programs, with the record of what was shown (kept for stop()). */
   private async describe(app: CatalogApp, own: ProcInfo[]): Promise<{ info: StopInfo; scope: ProcInfo[]; others: ProcInfo[]; record: ConfirmRecord }> {
     const kind = stopKind(app)
-    const plan = stopTargets(kind, own, false, app.webui?.entry)
+    const plan = stopTargets(kind, own, false, app.webui?.entry, this.rootsFor(app.id))
     let busy: string | null = null
     let statusUnknown = false
     if (kind === 'browser' && plan.scope.length) {
@@ -2320,7 +2361,8 @@ export class AppManager {
       return { ...none, stopped: false, remaining: programNames(d.scope), canForce: true }
     }
 
-    const plan = stopTargets(kind, first.own, force, app.webui?.entry)
+    const dirs = this.rootsOf(target)
+    const plan = stopTargets(kind, first.own, force, app.webui?.entry, dirs)
     // Only programs whose real file lies inside the app's real folder are acted on; the others are left alone and named.
     const real = target.canonical!
     const inRoot = (p: ProcInfo): boolean => {
@@ -2328,19 +2370,23 @@ export class AppManager {
       return !!rp && insideDir(rp, real)
     }
     const refused = plan.scope.filter((p) => !inRoot(p))
-    const scope = plan.scope.filter(inRoot)
+    // What is verified afterwards is everything the stop is about, the refused programs too: while one runs, it is not stopped.
+    const scope = plan.scope
     const items = (list: ProcInfo[], mode: ActMode): ActItem[] =>
       list.filter(inRoot).map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode }))
 
-    // The programs of the stop that a listing made after acting still shows, by exact identity (not by ownership now).
-    const look = async (): Promise<{ left: ProcInfo[]; own: ProcInfo[]; raw: ProcInfo[] } | null> => {
+    // The programs of the stop that a listing made after acting still shows, by exact identity (not by ownership now),
+    // and the recognised programs of the app in it that the plan did not hold (it started again).
+    const look = async (): Promise<Look | null> => {
       try {
         const l = await this.programsOf(app, target, false)
-        return { left: remainingOf(scope, l.raw), own: l.own, raw: l.raw }
+        const now = stopTargets(kind, l.own, false, app.webui?.entry, dirs).scope
+        return { left: remainingOf(scope, l.raw), own: l.own, raw: l.raw, fresh: newcomers(now, scope) }
       } catch {
         return null
       }
     }
+    const actable = (l: Look): ProcInfo[] => l.left.filter(inRoot)
     const skipped = new Set<string>()
     const acted = async (list: ProcInfo[], mode: ActMode): Promise<void> => {
       const outcomes = (await this.tools.act(items(list, mode))) ?? list.map((p) => ({ pid: p.pid, status: 'error' as const }))
@@ -2350,7 +2396,7 @@ export class AppManager {
       }
     }
 
-    let last: { left: ProcInfo[]; own: ProcInfo[]; raw: ProcInfo[] } | null = null
+    let last: Look | null = null
     let tried = false
     // Nothing to ask (every window owner resolves outside the folder): only Force stop can end it.
     if (!force && kind === 'window' && !items(plan.close, 'close').length) {
@@ -2366,7 +2412,7 @@ export class AppManager {
         const wait = Math.min(1000, deadline - performance.now())
         if (wait > 0) await this.tools.sleep(wait)
         last = await look()
-        if (!last || !last.left.length || performance.now() >= deadline) break
+        if (!last || !actable(last).length || performance.now() >= deadline) break
       }
     } else {
       await acted(plan.kill, 'kill')
@@ -2374,9 +2420,10 @@ export class AppManager {
       for (let n = 0; n < 3; n++) {
         await this.tools.sleep(n === 0 ? 300 : 1000)
         last = await look()
-        if (!last || !last.left.length) break
+        if (!last || !actable(last).length) break
       }
     }
+    for (const p of refused) skipped.add(programNames([p])[0])
     return this.finish(app, record, d.info, { scope, others: d.others, refused, outside: first.outside, skipped: [...skipped], tried }, last)
   }
 
@@ -2386,7 +2433,7 @@ export class AppManager {
     record: ConfirmRecord,
     info: StopInfo,
     ctx: { scope: ProcInfo[]; others: ProcInfo[]; refused: ProcInfo[]; outside: ProcInfo[]; skipped: string[]; tried: boolean },
-    last: { left: ProcInfo[]; own: ProcInfo[]; raw: ProcInfo[] } | null
+    last: Look | null
   ): StopResult {
     const skipped = ctx.skipped
     if (!last) {
@@ -2397,18 +2444,25 @@ export class AppManager {
     }
     this.pending.delete(app.id)
     this.afterStop(app.id, last.own.length)
+    const still = remainingOf(ctx.others, last.raw)
+    const leftRunning = programNames([...still, ...ctx.outside.filter((p) => this.tools.alive(p.pid))])
+    // The app started again meanwhile (something recognised that the plan did not hold): it runs, and acting on the new
+    // programs needs a fresh question.
+    if (last.fresh.length) {
+      this.confirms.delete(app.id)
+      return { stopped: false, remaining: programNames(last.fresh), canForce: false, leftRunning, restarted: true, ...(skipped.length ? { skipped } : {}) }
+    }
     const stopped = last.left.length === 0
     if (stopped) this.confirms.delete(app.id)
     else {
       // The question stays good for the programs that are left, and a Force stop may now follow a clean close.
       this.confirms.set(app.id, { at: performance.now(), ids: last.left, busy: record.busy, closeTried: record.closeTried })
     }
-    const still = remainingOf([...ctx.others, ...ctx.refused], last.raw)
-    const leftRunning = programNames([...still, ...ctx.outside.filter((p) => this.tools.alive(p.pid))])
     return {
       stopped,
       remaining: programNames(last.left),
-      canForce: info.kind === 'window' && ctx.tried && !stopped && info.canClose && !!last.left.length,
+      // A Force stop is of use only when a program is left that may be acted on.
+      canForce: info.kind === 'window' && ctx.tried && !stopped && info.canClose && last.left.some((p) => !ctx.refused.some((r) => sameProcess(r, p))),
       leftRunning,
       ...(skipped.length ? { skipped } : {})
     }

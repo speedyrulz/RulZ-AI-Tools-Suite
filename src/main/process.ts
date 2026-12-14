@@ -265,22 +265,28 @@ export function listingScript(detail: boolean): string {
   const query =
     "'SELECT ProcessId,ParentProcessId,ExecutablePath,CommandLine,CreationDate FROM Win32_Process WHERE ' + " +
     '(($dirs | ForEach-Object { "ExecutablePath LIKE \'$_\'" }) -join \' OR \')'
+  // A program that ended between the two looks has no window flag; any other error fails the whole listing.
   const win = detail
-    ? '$win = @{}; if ($rows.Count) { foreach ($p in @(Get-Process -Id @($rows | ForEach-Object { $_.ProcessId }) -ErrorAction SilentlyContinue)) ' +
-      '{ if ($p.MainWindowHandle.ToInt64() -ne 0) { $win[[int]$p.Id] = 1 } } }; '
+    ? '$win = @{}; foreach ($r in $rows) { try { $p = Get-Process -Id ([int]$r.ProcessId) -ErrorAction Stop; ' +
+      'if ($p.MainWindowHandle.ToInt64() -ne 0) { $win[[int]$p.Id] = 1 } } ' +
+      'catch [Microsoft.PowerShell.Commands.ProcessCommandException] { } }; '
     : '$win = @{}; '
   const started = "$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' })"
   const table = detail
-    ? "; Get-CimInstance -Query 'SELECT ProcessId,ParentProcessId,ExecutablePath,CreationDate FROM Win32_Process' | " +
+    ? "; Get-CimInstance -Query 'SELECT ProcessId,ParentProcessId,ExecutablePath,CreationDate FROM Win32_Process' -ErrorAction Stop | " +
       `ForEach-Object { if ($_.ExecutablePath) { 'T' + [char]9 + $_.ProcessId + [char]9 + $_.ParentProcessId + [char]9 + ${started} + [char]9 + $_.ExecutablePath } }`
     : ''
+  // Any error (a query that fails, a folder list that can't be read) ends the script with a non-zero exit: the listing
+  // is then null, never an empty list that would read as "nothing runs".
   return (
+    "$ErrorActionPreference = 'Stop'; try { " +
     '$dirs = @(($env:RULZ_DIRS | ConvertFrom-Json).dirs); ' +
-    `$rows = @(Get-CimInstance -Query (${query})); ${win}` +
+    `$rows = @(Get-CimInstance -ErrorAction Stop -Query (${query})); ${win}` +
     'foreach ($r in $rows) { ConvertTo-Json -Compress @{ p = [int]$r.ProcessId; q = [int]$r.ParentProcessId; ' +
     "x = [string]$r.ExecutablePath; c = [string]$r.CommandLine; w = [int]$win.ContainsKey([int]$r.ProcessId); " +
     "d = $(if ($r.CreationDate) { $r.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } }" +
-    table
+    table +
+    ' } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
   )
 }
 
@@ -310,12 +316,20 @@ export function listProcessesIn(dirs: string[], detail = false): Promise<ProcInf
 }
 
 /**
+ * How far the start time WMI gave (CreationDate) may be from .NET's Process.StartTime for the same process. Measured on
+ * this PC over 12 processes: at most 0.0008 ms (both come from the same kernel FILETIME, 100 ns), so 2 ms is generous
+ * and far below the time in which an id is handed out again.
+ */
+export const START_TIME_TOLERANCE_MS = 2
+
+/**
  * The PowerShell script of actOnProcesses. The programs arrive as JSON in the RULZ_ACT environment variable
  * ({"items": [{pid, path, created, mode}]}), never in the script's text. Each is looked up as a process object; only
  * when its program file and start time are the ones that were listed is that same object ended (Kill) or asked to close
  * (CloseMainWindow). A program whose file or start time cannot be read is left alone (fail closed).
  */
 export const ACT_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; try { " +
   '$items = @(($env:RULZ_ACT | ConvertFrom-Json).items); ' +
   'foreach ($i in $items) { $s = "error"; ' +
   'try { $p = Get-Process -Id ([int]$i.pid) -ErrorAction Stop; ' +
@@ -323,12 +337,13 @@ export const ACT_SCRIPT =
   'if (-not $path -or -not $made) { $s = "unverified" } else { ' +
   '$want = [datetime]::Parse($made, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime(); ' +
   '$got = $p.StartTime.ToUniversalTime(); ' +
-  'if (($path -ine [string]$i.path) -or ([math]::Abs(($got - $want).TotalSeconds) -gt 1)) { $s = "mismatch" } ' +
+  'if (($path -ine [string]$i.path) -or ([math]::Abs(($got - $want).TotalMilliseconds) -gt ' + START_TIME_TOLERANCE_MS + ')) { $s = "mismatch" } ' +
   'elseif ([string]$i.mode -eq "kill") { $p.Kill(); $s = "done" } ' +
   'elseif ($p.CloseMainWindow()) { $s = "done" } else { $s = "nowindow" } } } ' +
   'catch [Microsoft.PowerShell.Commands.ProcessCommandException] { $s = "gone" } ' +
   'catch { $s = "error" } ' +
-  'ConvertTo-Json -Compress @{ p = [int]$i.pid; s = $s } }'
+  'ConvertTo-Json -Compress @{ p = [int]$i.pid; s = $s } } ' +
+  '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
 
 /**
  * Ends programs, or asks them to close, by identity: one PowerShell run for the round. Each program is acted on only
@@ -340,7 +355,33 @@ export async function actOnProcesses(items: ActItem[]): Promise<ActOutcome[] | n
   if (process.platform !== 'win32' || !items.length) return []
   const out = await powershell(ACT_SCRIPT, 60_000, { RULZ_ACT: JSON.stringify({ items }) })
   if (out === null) return null
-  return parseActLines(out)
+  // A program the script said nothing about was not acted on: an error, never a success.
+  const said = parseActLines(out)
+  return items.map((i) => said.find((o) => o.pid === i.pid) ?? { pid: i.pid, status: 'error' as const })
+}
+
+/** The PowerShell script of listenerOwners: the port arrives in the environment, as data. */
+export const LISTENERS_SCRIPT =
+  "$ErrorActionPreference = 'Stop'; try { " +
+  '$port = [int]$env:RULZ_PORT; ' +
+  "$c = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop | Where-Object { $_.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::', '::1') }); " +
+  'foreach ($x in $c) { [int]$x.OwningProcess } ' +
+  '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
+
+/**
+ * The ids of the programs listening on `port` on this PC's own address (127.0.0.1, ::1) or on every address (0.0.0.0,
+ * ::). Null when it can't be read, and also when nothing listens there (Get-NetTCPConnection then errors).
+ */
+export async function listenerOwners(port: number): Promise<number[] | null> {
+  if (process.platform !== 'win32' || !Number.isInteger(port) || port < 1 || port > 65535) return null
+  const out = await powershell(LISTENERS_SCRIPT, 20_000, { RULZ_PORT: String(port) })
+  if (out === null) return null
+  const ids = out
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^\d+$/.test(l))
+    .map(Number)
+  return ids.length ? [...new Set(ids)] : null
 }
 
 /** The real path of a file or folder (links and junctions followed), or null when it can't be resolved. */

@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   actOnProcesses,
+  listenerOwners,
+  listingScript,
   listProcessesIn,
   powershell,
   programsInside,
@@ -171,6 +174,9 @@ describe.runIf(process.platform === 'win32')('actOnProcesses (identity-checked, 
       // Another start time (the id was handed out again), another program file: skipped, and the program lives.
       expect(await actOnProcesses([{ ...item, created: '2001-01-01T00:00:00.0000000Z' }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
       expect(await actOnProcesses([{ ...item, path: join(sys, 'cmd.exe') }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
+      // One second off is another process now: the tolerance is milliseconds, not seconds.
+      const off = new Date(new Date(listed!.created).getTime() + 1000).toISOString()
+      expect(await actOnProcesses([{ ...item, created: off }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
       expect(await actOnProcesses([{ ...item, created: '' }])).toEqual([{ pid: child.pid, status: 'unverified' }])
       expect(alive()).toBe(true)
       // A program with no window cannot be asked to close, and is not ended by it.
@@ -193,4 +199,36 @@ describe.runIf(process.platform === 'win32')('actOnProcesses (identity-checked, 
   it('an empty round does nothing', async () => {
     expect(await actOnProcesses([])).toEqual([])
   })
+})
+
+describe.runIf(process.platform === 'win32')('a listing or act that errors is null, never an empty list', () => {
+  it('a folder list that cannot be read, or a query that fails, is null', async () => {
+    expect(await powershell(listingScript(false), 30_000, { RULZ_DIRS: 'not json' })).toBeNull()
+    expect(await powershell(listingScript(true), 30_000, { RULZ_DIRS: JSON.stringify({ dirs: [] }) })).toBeNull()
+    expect(await powershell(listingScript(false), 30_000, { RULZ_DIRS: JSON.stringify({ dirs: ['C:\\\\NoSuchRulzFolder\\\\%'] }) })).toBe('')
+  }, 90_000)
+
+  it('an act round whose items cannot be read fails (null) instead of reporting success', async () => {
+    const { ACT_SCRIPT } = await import('../src/main/process')
+    expect(await powershell(ACT_SCRIPT, 30_000, { RULZ_ACT: 'not json' })).toBeNull()
+  }, 60_000)
+})
+
+describe.runIf(process.platform === 'win32')('listenerOwners', () => {
+  it('names the program that listens on a port of this PC, and is null when nothing does', async () => {
+    const server = createServer()
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    try {
+      const port = (server.address() as { port: number }).port
+      expect(await listenerOwners(port)).toContain(process.pid)
+    } finally {
+      await new Promise((r) => server.close(r))
+    }
+    const free = createServer()
+    await new Promise<void>((r) => free.listen(0, '127.0.0.1', r))
+    const freePort = (free.address() as { port: number }).port
+    await new Promise((r) => free.close(r))
+    expect(await listenerOwners(freePort)).toBeNull()
+    expect(await listenerOwners(0)).toBeNull()
+  }, 60_000)
 })

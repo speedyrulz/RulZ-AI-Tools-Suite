@@ -291,6 +291,8 @@ export interface StopResult {
   leftRunning: string[]
   /** The check afterwards could not be made: whether the programs closed is not known. Check again. */
   unknown?: boolean
+  /** The app started again while it was stopped: it runs, and the new programs need a fresh question. */
+  restarted?: boolean
   /** Programs that were left alone because their identity could not be checked (or they were another program by then). */
   skipped?: string[]
   /** The stop did not go ahead: the question has to be asked again, with these facts. */

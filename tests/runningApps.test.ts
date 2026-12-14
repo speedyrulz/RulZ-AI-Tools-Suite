@@ -29,6 +29,9 @@ let actItems: ActItem[]
 let onAct: (() => void) | null
 /** The act round cannot be made at all. */
 let actFails: boolean
+/** Who listens on a port (default: every program of the fake PC, so the check passes). */
+let listenersFn: (port: number) => number[] | null
+let listenerCalls: number[]
 /** The real path of a path (links followed); null: it can't be resolved. */
 let realMap: (path: string) => string | null
 let kills: number[]
@@ -104,6 +107,10 @@ function tools(): Tools {
       })
     },
     realpath: (path) => realMap(path),
+    listeners: async (port) => {
+      listenerCalls.push(port)
+      return listenersFn(port)
+    },
     connects: async (port) => {
       connectCalls.push(port)
       return listening.has(port)
@@ -175,6 +182,8 @@ beforeEach(async () => {
   actItems = []
   onAct = null
   actFails = false
+  listenersFn = () => pcs.map((p) => p.pid)
+  listenerCalls = []
   realMap = (p) => p
   kills = []
   listening = new Set()
@@ -549,10 +558,34 @@ describe('Open in browser', () => {
     await m.pollRunning()
     const before = listCalls
     await m.openInBrowser(WEB)
-    expect(listCalls).toBe(before)
+    // Only the owner check's own listing.
+    expect(listCalls).toBe(before + 1)
     clock += 11_000
     await m.openInBrowser(WEB)
-    expect(listCalls).toBe(before + 1)
+    // The old look is renewed first, then the owner check.
+    expect(listCalls).toBe(before + 3)
+  })
+
+  it('opens only when the program that listens on the port is one of the app\'s own (checked on the click, not on the poll)', async () => {
+    const { shell } = await import('electron')
+    vi.mocked(shell.openExternal).mockClear()
+    const m = await manager()
+    pcs = [tray(WEB, 7870), proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870'), { pid: 900, ppid: 0, path: 'C:\\Other\\squatter.exe', cmd: '', window: false, created: 'q' }]
+    listening.add(7870)
+    await m.pollRunning()
+    expect(listenerCalls).toEqual([])
+    // Another program holds the port.
+    listenersFn = () => [900]
+    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
+    // The owner cannot be read, or nothing is found.
+    listenersFn = () => null
+    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
+    expect(vi.mocked(shell.openExternal)).not.toHaveBeenCalled()
+    // The app's server listens (a child of the tray).
+    listenersFn = () => [2]
+    await m.openInBrowser(WEB)
+    expect(listenerCalls.length).toBe(3)
+    expect(vi.mocked(shell.openExternal)).toHaveBeenCalledWith('http://127.0.0.1:7870/')
   })
 
   it('opens only the checked 127.0.0.1 page, and refuses when it is not there', async () => {
@@ -574,7 +607,7 @@ describe('Stop', () => {
     proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870'),
     proc(3, 2, WEB, 'python.exe', 'python.exe -m rulztrainer.train')
   ]
-  const chrome = (pid = 60, ppid = 2): ProcInfo => ({ pid, ppid, path: 'C:\\Chrome\\chrome.exe', cmd: '', window: false, created: 'c1', outside: true })
+  const chrome = (pid = 60, ppid = 2): ProcInfo => ({ pid, ppid, path: 'C:\\Chrome\\chrome.exe', cmd: '', window: false, created: 'z1', outside: true })
   const gridWin = (): ProcInfo[] => [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true), proc(11, 10, WIN, 'helper.exe')]
   /** The Stop question, answered, then the Stop. */
   const asked = async (m: InstanceType<typeof AppManager>, id: string, force = false) => {
@@ -809,6 +842,26 @@ describe('Stop', () => {
     expect(checked.remaining).toEqual(['python.exe'])
   })
 
+  it('a program that started again during the stop: restarted, still Running, and a fresh question is needed', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    await m.pollRunning()
+    await m.stopInfo(WEB)
+    // The look after the act (the fourth listing: poll, question, stop, look) finds a new tray that was not in the plan.
+    onList = (call) => {
+      if (call === 4) pcs = [...pcs, proc(30, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --', false, 't9')]
+    }
+    const result = await m.stop(WEB)
+    expect(kills).toEqual([1, 2, 3])
+    expect(result).toMatchObject({ stopped: false, restarted: true, remaining: ['pythonw.exe'] })
+    expect(view(m, WEB).running).toBe(true)
+    onList = null
+    // Acting on the new program needs a fresh question.
+    const again = await m.stop(WEB)
+    expect(again.needsConfirm).toBeDefined()
+    expect(pcs.map((p) => p.pid)).toEqual([30])
+  })
+
   it('a second Stop of the same app waits for the first', async () => {
     const m = await manager()
     pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true)]
@@ -976,7 +1029,19 @@ describe('folder aliases', () => {
     expect(closes).toEqual([10])
     expect(kills).not.toContain(11)
     expect(pcs.map((p) => p.pid)).toEqual([11])
-    expect(r.leftRunning).toEqual(['evil.exe'])
+    // It still runs, so the app is not stopped: it is named as left alone, and Force stop cannot help.
+    expect(r).toMatchObject({ stopped: false, remaining: ['evil.exe'], skipped: ['evil.exe'], canForce: false })
+  })
+
+  it('a folder whose real path is a drive top or too shallow is refused, and not searched', async () => {
+    realMap = (p) => (p.toLowerCase() === dirOf(WIN).toLowerCase() ? 'C:\\Apps' : p)
+    const m = await manager([WIN])
+    await expect(m.stop(WIN)).rejects.toThrow(/whole drive or sits directly on one/)
+    pcs = [proc(10, 99, WIN, 'a.exe', '', true)]
+    await m.pollRunning()
+    expect(listCalls).toBe(0)
+    realMap = (p) => (p.toLowerCase() === dirOf(WIN).toLowerCase() ? 'C:\\' : p)
+    await expect(m.stopInfo(WIN)).rejects.toThrow(/whole drive/)
   })
 
   it('a folder whose real path cannot be found is refused', async () => {

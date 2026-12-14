@@ -90,14 +90,19 @@ its real file lies inside the app's real folder (links followed). A folder that 
 another install, is not guessed at: two apps in one folder cannot be stopped, and what runs under a nested install is
 never given to the outer app. A Stop goes ahead only on a question answered in the last two minutes; if what runs
 changed, or the app became busy, the launcher asks again. If the launcher cannot check afterwards whether the app
-closed, it says so, keeps the app shown as Running and offers **Check again**. What the app started elsewhere (a
+closed, it says so, keeps the app shown as Running and offers **Check again**. A program that cannot be checked or that
+resolves outside the folder is left alone and keeps the app from counting as stopped; if the app starts again while it
+is being stopped, the launcher says "started again" and asks anew before touching the new programs. The tray is
+recognised by being a Python program that runs the app's own `rulz_tray.py` (and the server by the start file the
+catalog names), and a program counts as started by another only if it is not older than it. What the app started elsewhere (a
 browser, a model server) is not ended, and the answer says "left running" with their names.
 
 A browser app that is running and answers on its port also gets **Open in browser**. The launcher takes the port from
 a standalone `--port` of the app's tray program (or, without a tray, its server), then from the app's saved port
 setting, then the default, and opens only `http://127.0.0.1:<port>/`. Two different ports on the command line count as a
 guess. A port from a command line only has to accept a connection; any other must also answer the app's status page.
-The page is checked again, and the app seen running in a look no older than 10 seconds, at the moment of opening.
+The page is checked again, and the app seen running in a look no older than 10 seconds, at the moment of opening,
+which also requires that the program listening on the port is one of the app's own.
 
 The **GPU** button in the top bar shows each NVIDIA card's memory in use and load (from `nvidia-smi`, every 5 seconds
 while the panel is open) and which of the suite's GPU apps are running. Windows does not give a memory figure per app.

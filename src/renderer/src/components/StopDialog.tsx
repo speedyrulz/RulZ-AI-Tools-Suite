@@ -10,7 +10,7 @@ import { Button, Dialog } from './ui'
  * `done`: stopped, with something to say (programs left running or left alone). `unknown`: the check afterwards could
  * not be made, so it is not known whether the app closed.
  */
-type Phase = 'checking' | 'ask' | 'stopping' | 'failed' | 'done' | 'unknown'
+type Phase = 'checking' | 'ask' | 'stopping' | 'failed' | 'done' | 'unknown' | 'restarted'
 
 /**
  * The question before a Stop (the app's page, its buttons and its tile ask the same one), and what follows: the
@@ -60,6 +60,12 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
     if (r.unknown) {
       setResult(r)
       setPhase('unknown')
+      return
+    }
+    if (r.restarted) {
+      // It started again while it was being stopped: it runs, and stopping the new programs is a new question.
+      setResult(r)
+      setPhase('restarted')
       return
     }
     if (r.stopped && !r.leftRunning.length && !r.skipped?.length) {
@@ -200,6 +206,15 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
           <>
             <p className="text-warn-text">Couldn&apos;t check whether {app.name} closed.</p>
             <p>It is still shown as running until that is known.</p>
+          </>
+        )}
+        {phase === 'restarted' && result && (
+          <>
+            <p className="text-warn-text">{app.name} started again.</p>
+            <p>
+              It is still running (<span className="font-mono text-text">{result.remaining.join(', ')}</span>). Stop it again if you want it closed.
+            </p>
+            {result.leftRunning.length > 0 && <p>Not stopped, because they are not part of it: {leftRunningText(result.leftRunning)}.</p>}
           </>
         )}
         {phase === 'failed' && error && <p className="text-danger-text">{error}</p>}

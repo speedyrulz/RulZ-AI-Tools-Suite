@@ -156,20 +156,37 @@ export function parseProcessTable(out: string | null): ProcInfo[] {
   return list
 }
 
+/**
+ * Is `child` really started by `parent`? Its parent id names it, and it did not start before it: a child older than the
+ * program holding its parent's id means that id was handed out again (the real parent has ended). Start times are
+ * fixed-format UTC strings, so they compare as text; a missing one cannot disprove the link.
+ */
+export function startedBy(child: ProcInfo, parent: ProcInfo): boolean {
+  if (child.ppid !== parent.pid) return false
+  return !child.created || !parent.created || child.created >= parent.created
+}
+
 /** The programs of `rows` that `roots` started, directly or through other programs of `rows` (a program is never its own). */
 export function descendantsOf(roots: ProcInfo[], rows: ProcInfo[]): ProcInfo[] {
-  const ids = new Set(roots.map((p) => p.pid))
+  const held = new Map(roots.map((p) => [p.pid, p] as const))
   const found: ProcInfo[] = []
   for (let grew = true; grew; ) {
     grew = false
     for (const p of rows) {
-      if (ids.has(p.pid) || !ids.has(p.ppid)) continue
-      ids.add(p.pid)
+      if (held.has(p.pid)) continue
+      const parent = held.get(p.ppid)
+      if (!parent || !startedBy(p, parent)) continue
+      held.set(p.pid, p)
       found.push(p)
       grew = true
     }
   }
   return found
+}
+
+/** Does a program of `list` start `p` (its parent is there, and is its real parent)? */
+export function hasParentIn(p: ProcInfo, list: ProcInfo[]): boolean {
+  return list.some((q) => startedBy(p, q))
 }
 
 function norm(path: string): string {
@@ -193,8 +210,10 @@ export function usableDir(dir: string | null | undefined, minDepth = 1): dir is 
 export const MANAGED_MIN_DEPTH = 2
 
 /** The folder of a target is one its programs may be told apart by. */
-export function targetUsable(t: { dir: string; managed: boolean }): boolean {
-  return usableDir(t.dir, t.managed ? MANAGED_MIN_DEPTH : 1)
+export function targetUsable(t: { dir: string; managed: boolean; canonical?: string | null }): boolean {
+  const min = t.managed ? MANAGED_MIN_DEPTH : 1
+  // The real folder (links followed) must be deep enough too: a link in a deep place may point at a drive's top.
+  return usableDir(t.dir, min) && (!t.canonical || usableDir(t.canonical, min))
 }
 
 /** True when `path` is a file inside `dir` (or deeper). Case and slash direction do not matter. */
@@ -214,10 +233,14 @@ export function sameFile(a: string, b: string): boolean {
 export function excludeSelf(procs: ProcInfo[], self: SelfInfo): ProcInfo[] {
   const keep = new Set(self.keep ?? [])
   const own = new Set([self.pid])
+  const byPid = new Map(procs.map((p) => [p.pid, p] as const))
   for (let grew = true; grew; ) {
     grew = false
     for (const p of procs) {
       if (own.has(p.pid) || keep.has(p.pid) || !own.has(p.ppid)) continue
+      // A program older than the one holding its parent's id was not started by it.
+      const parent = byPid.get(p.ppid)
+      if (parent && !startedBy(p, parent)) continue
       own.add(p.pid)
       grew = true
     }
@@ -368,26 +391,69 @@ export function portFromCommandLine(cmd: string): number | null {
   return ports.size === 1 ? [...ports][0] : null
 }
 
-/** The tray program of a browser app: its script argument is exactly rulz_tray.py (not a path or option that holds the text). */
-export function isTray(p: ProcInfo): boolean {
-  const args = parseArgs(p.cmd)
-  const script = args.slice(1).find((a) => !a.startsWith('-'))
-  return !!script && baseName(script) === 'rulz_tray.py'
+/**
+ * What a command line starts, as Python or PowerShell read it: the module after `-m`, or the first script argument (the
+ * first non-option argument after the interpreter, or the one after -File). Options that take a value are skipped with
+ * it. Null when there is none (`-c code`, no arguments).
+ */
+export function launchTarget(cmd: string): { kind: 'module' | 'script'; value: string } | null {
+  const args = parseArgs(cmd)
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i]
+    const low = a.toLowerCase()
+    if (low === '-m') return args[i + 1] ? { kind: 'module', value: args[i + 1] } : null
+    if (low === '-file' || low === '-f') return args[i + 1] ? { kind: 'script', value: args[i + 1] } : null
+    if (low === '-c' || low === '-command') return null
+    if (low === '-w' || low === '-x' || low === '-q' || low === '-executionpolicy' || low === '-windowstyle') {
+      i++
+      continue
+    }
+    // Python takes no long options before its script: `--input webui.py` names no script of its own.
+    if (a.startsWith('--')) return null
+    if (a.startsWith('-')) continue
+    return { kind: 'script', value: a }
+  }
+  return null
+}
+
+/** The interpreter of a command line is Python (python, pythonw, python3.12 ...). */
+function isPython(cmd: string): boolean {
+  const exe = baseName(parseArgs(cmd)[0] ?? '')
+  return /^pythonw?(\d+(\.\d+)*)?(\.exe)?$/.test(exe)
 }
 
 /**
- * The server of a browser app as its start file names it (`webui.entry` in the catalog): a script ("webui.py") that is
- * an exact argument of the command line, or "-m module" with that module after -m.
+ * Is this script argument the app's own file `name` in one of its folders? A bare name counts only when the program
+ * itself runs from inside that folder (its working folder is not known); a path must be exactly `<folder>\<name>`.
  */
-export function isServerEntry(p: ProcInfo, entry: string | undefined): boolean {
+function ownScript(p: ProcInfo, script: string, name: string, roots: string[]): boolean {
+  if (baseName(script) !== name.toLowerCase()) return false
+  if (!/[\\/]/.test(script)) return roots.some((r) => insideDir(p.path, r))
+  return roots.some((r) => norm(script) === norm(r) + '\\' + name.toLowerCase())
+}
+
+/**
+ * The tray program of a browser app: a Python program whose script argument (the first one after the interpreter, not
+ * any argument or option that holds the text) is the app's own rulz_tray.py, in the install folder `roots`.
+ */
+export function isTray(p: ProcInfo, roots: string[] = []): boolean {
+  if (!isPython(p.cmd)) return false
+  const t = launchTarget(p.cmd)
+  return !!t && t.kind === 'script' && ownScript(p, t.value, 'rulz_tray.py', roots)
+}
+
+/**
+ * The server of a browser app as its start file names it (`webui.entry` in the catalog): "-m module" with exactly that
+ * module, or a script that is the first script argument and the app's own file in the install folder (not any other
+ * argument, such as `--input webui.py`).
+ */
+export function isServerEntry(p: ProcInfo, entry: string | undefined, roots: string[] = []): boolean {
   if (!entry) return false
-  const args = parseArgs(p.cmd).slice(1)
+  const t = launchTarget(p.cmd)
+  if (!t) return false
   const module = /^-m\s+(\S+)$/.exec(entry)?.[1]
-  if (module) {
-    const at = args.indexOf('-m')
-    return at >= 0 && args[at + 1]?.toLowerCase() === module.toLowerCase()
-  }
-  return args.some((a) => baseName(a) === entry.toLowerCase())
+  if (module) return t.kind === 'module' && t.value.toLowerCase() === module.toLowerCase()
+  return t.kind === 'script' && ownScript(p, t.value, entry, roots)
 }
 
 /**
@@ -395,11 +461,10 @@ export function isServerEntry(p: ProcInfo, entry: string | undefined): boolean {
  * (started with --console): the recognised server (a program nothing else in the folder started that matches the app's
  * entry) and what it started. Every other program of the folder is `others`: left alone, and named in the result.
  */
-export function browserScope(procs: ProcInfo[], entry: string | undefined): { scope: ProcInfo[]; others: ProcInfo[] } {
+export function browserScope(procs: ProcInfo[], entry: string | undefined, dirs: string[] = []): { scope: ProcInfo[]; others: ProcInfo[] } {
   const own = procs.filter((p) => !p.outside)
-  const ids = new Set(own.map((p) => p.pid))
-  const trays = own.filter(isTray)
-  const roots = trays.length ? trays : own.filter((p) => !ids.has(p.ppid) && isServerEntry(p, entry))
+  const trays = own.filter((p) => isTray(p, dirs))
+  const roots = trays.length ? trays : own.filter((p) => !hasParentIn(p, own) && isServerEntry(p, entry, dirs))
   const scope = [...roots, ...descendantsOf(roots, own)]
   const inScope = new Set(scope.map((p) => p.pid))
   return { scope, others: own.filter((p) => !inScope.has(p.pid)) }
@@ -409,11 +474,10 @@ export function browserScope(procs: ProcInfo[], entry: string | undefined): { sc
  * The port named on the command line of the app's tray program or, without a tray, of its recognised server. More than
  * one different port is ambiguous: null, and the port is then only a guess like a saved or default one.
  */
-export function portFromProcesses(procs: ProcInfo[], entry?: string): number | null {
+export function portFromProcesses(procs: ProcInfo[], entry?: string, dirs: string[] = []): number | null {
   const own = procs.filter((p) => !p.outside)
-  const ids = new Set(own.map((p) => p.pid))
-  const trays = own.filter(isTray)
-  const askers = trays.length ? trays : own.filter((p) => !ids.has(p.ppid) && isServerEntry(p, entry))
+  const trays = own.filter((p) => isTray(p, dirs))
+  const askers = trays.length ? trays : own.filter((p) => !hasParentIn(p, own) && isServerEntry(p, entry, dirs))
   const ports = new Set(askers.flatMap((p) => portsOnCommandLine(p.cmd)))
   return ports.size === 1 ? [...ports][0] : null
 }
@@ -506,8 +570,7 @@ export function stopKind(app: CatalogApp): StopKind {
 
 /** Programs of the list whose parent is not in it: the ones that were started from outside the app's folder. */
 export function rootProcesses(procs: ProcInfo[]): ProcInfo[] {
-  const ids = new Set(procs.map((p) => p.pid))
-  return procs.filter((p) => !ids.has(p.ppid))
+  return procs.filter((p) => !hasParentIn(p, procs))
 }
 
 /** What a Stop works on and how, from the programs found running from the app's folder. */
@@ -529,11 +592,11 @@ export interface StopPlan {
  * server again. A window app is first asked to close through the programs that own a window; with none there is no
  * clean close, and the caller offers Force stop straight away.
  */
-export function stopTargets(kind: StopKind, procs: ProcInfo[], force: boolean, entry?: string): StopPlan {
+export function stopTargets(kind: StopKind, procs: ProcInfo[], force: boolean, entry?: string, dirs: string[] = []): StopPlan {
   const own = procs.filter((p) => !p.outside)
   if (kind === 'browser') {
-    const { scope, others } = browserScope(own, entry)
-    const trays = scope.filter(isTray)
+    const { scope, others } = browserScope(own, entry, dirs)
+    const trays = scope.filter((p) => isTray(p, dirs))
     return { scope, others, close: [], kill: [...trays, ...scope.filter((p) => !trays.includes(p))], canClose: false }
   }
   const owners = own.filter((p) => p.window)

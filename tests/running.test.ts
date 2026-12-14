@@ -17,6 +17,7 @@ import {
   insideDir,
   isBusyGpu,
   isServerEntry,
+  launchTarget,
   isTray,
   leftAlone,
   leftRunningText,
@@ -32,7 +33,9 @@ import {
   portFromSettings,
   readStatusAnswer,
   remainingOf,
+  rootProcesses,
   statusPageAnswers,
+  startedBy,
   stopTargets,
   stopWarning,
   targetUsable,
@@ -74,26 +77,26 @@ describe('ports from command lines', () => {
   it('takes the port from the tray program only (its server is not asked while there is a tray)', () => {
     const server = proc(2, 1, `${D}\\venv\\Scripts\\python.exe`, 'python.exe webui.py --port 7871')
     const tray = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7872 -- python.exe webui.py')
-    expect(portFromProcesses([server, tray], 'webui.py')).toBe(7872)
+    expect(portFromProcesses([server, tray], 'webui.py', [D])).toBe(7872)
     const quiet = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --')
-    expect(portFromProcesses([server, quiet], 'webui.py')).toBeNull()
-    expect(portFromProcesses([proc(3, 0, `${D}\\x.exe`, 'x.exe')], 'webui.py')).toBeNull()
+    expect(portFromProcesses([server, quiet], 'webui.py', [D])).toBeNull()
+    expect(portFromProcesses([proc(3, 0, `${D}\\x.exe`, 'x.exe')], 'webui.py', [D])).toBeNull()
   })
   it('ignores a --port on a training run, a helper or any other program of the folder', () => {
     const quiet = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --')
     const server = proc(2, 1, `${D}\\venv\\Scripts\\python.exe`, 'python.exe webui.py')
     const run = proc(3, 2, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -m train --port 29500')
     const stray = proc(4, 99, `${D}\\venv\\Scripts\\python.exe`, 'python.exe other.py --port 9999')
-    expect(portFromProcesses([quiet, server, run, stray], 'webui.py')).toBeNull()
+    expect(portFromProcesses([quiet, server, run, stray], 'webui.py', [D])).toBeNull()
   })
   it('started with --console (no tray): only the recognised server root names the port', () => {
     const server = proc(2, 99, `${D}\\venv\\Scripts\\python.exe`, 'python.exe webui.py --port 7871')
     const run = proc(3, 2, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -m train --port 29500')
     const stray = proc(4, 98, `${D}\\venv\\Scripts\\python.exe`, 'python.exe other.py --port 9999')
-    expect(portFromProcesses([run, server, stray], 'webui.py')).toBe(7871)
+    expect(portFromProcesses([run, server, stray], 'webui.py', [D])).toBe(7871)
     // A root that is not the app's server (not its entry) is not asked.
-    expect(portFromProcesses([run, stray], 'webui.py')).toBeNull()
-    expect(portFromProcesses([server], undefined)).toBeNull()
+    expect(portFromProcesses([run, stray], 'webui.py', [D])).toBeNull()
+    expect(portFromProcesses([server], undefined, [D])).toBeNull()
   })
   it('reads --port as a standalone argument only, the way Windows splits a command line', () => {
     expect(parseArgs('"C:\\a b\\py.exe" x.py --name "My --port 5 App" --port 7000')).toEqual(['C:\\a b\\py.exe', 'x.py', '--name', 'My --port 5 App', '--port', '7000'])
@@ -105,14 +108,14 @@ describe('ports from command lines', () => {
   it('two different ports are ambiguous: none is taken from the command line', () => {
     const tray = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7870 -- python.exe webui.py --port 7999')
     expect(portFromCommandLine(tray.cmd)).toBeNull()
-    expect(portFromProcesses([tray], 'webui.py')).toBeNull()
+    expect(portFromProcesses([tray], 'webui.py', [D])).toBeNull()
     // The same port twice is not ambiguous.
     const same = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7870 -- python.exe webui.py --port=7870')
-    expect(portFromProcesses([same], 'webui.py')).toBe(7870)
+    expect(portFromProcesses([same], 'webui.py', [D])).toBe(7870)
   })
   it('a program from outside the folder never names the port', () => {
     const tray = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --')
-    expect(portFromProcesses([tray, { ...proc(5, 1, 'C:\\Chrome\\chrome.exe', 'chrome --port 1234'), outside: true }], 'webui.py')).toBeNull()
+    expect(portFromProcesses([tray, { ...proc(5, 1, 'C:\\Chrome\\chrome.exe', 'chrome --port 1234'), outside: true }], 'webui.py', [D])).toBeNull()
   })
   it('port order: command line, then saved setting, then the default', () => {
     expect(chooseBrowserPort(7872, 9000, 7870)).toBe(7872)
@@ -257,6 +260,13 @@ describe('whose programs they are', () => {
     expect(assignProcesses(procs, [outer]).get('outer')?.map((p) => p.pid)).toEqual([1, 2])
     expect(foldersAround(outer, installs)).toEqual({ shared: false, nested: ['D:\\Apps\\Suite\\sub\\tool'] })
   })
+  it('the real folder must be deep enough too: a link in a deep place that points at a drive top is refused', () => {
+    expect(targetUsable({ dir: 'D:\\Apps\\Link\\App', managed: true, canonical: 'D:\\Real\\App' })).toBe(true)
+    expect(targetUsable({ dir: 'D:\\Apps\\Link\\App', managed: true, canonical: 'D:\\Apps' })).toBe(false)
+    expect(targetUsable({ dir: 'D:\\Apps\\Link\\App', managed: true, canonical: 'D:\\' })).toBe(false)
+    expect(targetUsable({ dir: 'D:\\Tool', managed: false, canonical: 'D:\\' })).toBe(false)
+    expect(targetUsable({ dir: 'D:\\Tool', managed: false, canonical: 'D:\\Real' })).toBe(true)
+  })
   it('two installs in one folder cannot be told apart: neither gets a program', () => {
     const a = managed('a', 'D:\\Apps\\One')
     const b = external('b', 'D:\\Apps\\One', 'D:\\Apps\\One\\b.exe')
@@ -299,7 +309,7 @@ describe('what Stop touches', () => {
   const pids = (list: ProcInfo[]): number[] => list.map((p) => p.pid)
 
   it('a browser app with a tray: the tray and what it started in the folder, tray first (no taskkill /T)', () => {
-    const plan = stopTargets('browser', [server, run, tray, stray], false, 'webui.py')
+    const plan = stopTargets('browser', [server, run, tray, stray], false, 'webui.py', [D])
     expect(pids(plan.kill)).toEqual([1, 2, 3])
     expect(pids(plan.scope)).toEqual([1, 2, 3])
     expect(plan.close).toEqual([])
@@ -307,27 +317,67 @@ describe('what Stop touches', () => {
     expect(pids(plan.others)).toEqual([9])
   })
   it('without a tray: only the recognised server and what it started', () => {
-    const plan = stopTargets('browser', [server, run, stray], false, 'webui.py')
+    const plan = stopTargets('browser', [server, run, stray], false, 'webui.py', [D])
     expect(pids(plan.kill)).toEqual([2, 3])
     expect(pids(plan.others)).toEqual([9])
     // An app whose server is not recognised by its entry: nothing is planned.
-    expect(stopTargets('browser', [server, run, stray], false, '-m something_else').scope).toEqual([])
-    expect(stopTargets('browser', [server, run, stray], false, undefined).kill).toEqual([])
+    expect(stopTargets('browser', [server, run, stray], false, '-m something_else', [D]).scope).toEqual([])
+    expect(stopTargets('browser', [server, run, stray], false, undefined, [D]).kill).toEqual([])
   })
-  it('a -m entry is the module after -m, and a script entry an exact argument', () => {
-    const lib = proc(4, 99, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -m rulz_model_library --port 8785')
-    expect(isServerEntry(lib, '-m rulz_model_library')).toBe(true)
-    expect(isServerEntry(lib, '-m rulz_model')).toBe(false)
-    expect(isServerEntry(proc(5, 99, 'C:\\x.exe', 'python.exe "C:\\a b\\webui.py" --x'), 'webui.py')).toBe(true)
-    expect(isServerEntry(proc(5, 99, 'C:\\x.exe', 'python.exe notwebui.py'), 'webui.py')).toBe(false)
-    expect(isServerEntry(proc(5, 99, 'C:\\x.exe', 'python.exe x.py --name webui.py.bak'), 'webui.py')).toBe(false)
+  it('a -m entry is exactly the module after -m, and a script entry the first script argument in the install folder', () => {
+    const py = `${D}\\venv\\Scripts\\python.exe`
+    const lib = proc(4, 99, py, 'python.exe -m rulz_model_library --port 8785')
+    expect(isServerEntry(lib, '-m rulz_model_library', [D])).toBe(true)
+    expect(isServerEntry(lib, '-m rulz_model', [D])).toBe(false)
+    expect(isServerEntry(proc(4, 99, py, 'python.exe x.py -m rulz_model_library'), '-m rulz_model_library', [D])).toBe(false)
+    // A bare name counts when the program itself runs from the install folder; a path must be <folder>\entry.
+    expect(isServerEntry(proc(5, 99, py, 'python.exe webui.py --x'), 'webui.py', [D])).toBe(true)
+    expect(isServerEntry(proc(5, 99, py, `python.exe "${D}\\webui.py" --x`), 'webui.py', [D])).toBe(true)
+    expect(isServerEntry(proc(5, 99, py, 'python.exe "C:\\Other\\webui.py" --x'), 'webui.py', [D])).toBe(false)
+    expect(isServerEntry(proc(5, 99, 'C:\\Python\\python.exe', 'python.exe webui.py'), 'webui.py', [D])).toBe(false)
+    expect(isServerEntry(proc(5, 99, py, 'python.exe notwebui.py'), 'webui.py', [D])).toBe(false)
+    expect(isServerEntry(proc(5, 99, py, 'python.exe x.py --name webui.py.bak'), 'webui.py', [D])).toBe(false)
+    // Only the first script argument is the program: another argument holding the name is not.
+    expect(isServerEntry(proc(5, 99, py, 'python.exe other.py webui.py'), 'webui.py', [D])).toBe(false)
+    expect(isServerEntry(proc(5, 99, py, 'python.exe --input webui.py'), 'webui.py', [D])).toBe(false)
+    // A PowerShell start file (-File).
+    const ps = proc(6, 99, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', `powershell.exe -ExecutionPolicy Bypass -File "${D}\\start_app.ps1" -Hidden`)
+    expect(isServerEntry(ps, 'start_app.ps1', [D])).toBe(true)
   })
-  it('the tray is a program whose script argument is exactly rulz_tray.py, not any command line that mentions it', () => {
-    expect(isTray(tray)).toBe(true)
-    expect(isTray(proc(1, 0, 'C:\\x\\pythonw.exe', '"C:\\x\\pythonw.exe" "C:\\app\\rulz_tray.py" --name x'))).toBe(true)
-    expect(isTray(proc(1, 0, 'C:\\x\\python.exe', 'python.exe notes.py --about rulz_tray.py'))).toBe(false)
-    expect(isTray(proc(1, 0, 'C:\\x\\python.exe', 'python.exe my_rulz_tray.py.bak'))).toBe(false)
-    expect(isTray(proc(1, 0, 'C:\\x\\python.exe', 'python.exe -c "import rulz_tray.py"'))).toBe(false)
+  it('the tray is a Python program whose first script argument is the app\'s own rulz_tray.py', () => {
+    const tray = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7870 --')
+    expect(isTray(tray, [D])).toBe(true)
+    // The full path must be <folder>\rulz_tray.py; any other folder is not this app's tray.
+    expect(isTray(proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, `"pythonw.exe" "${D}\\rulz_tray.py" --name x`), [D])).toBe(true)
+    expect(isTray(proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe "C:\\Elsewhere\\rulz_tray.py" --name x'), [D])).toBe(false)
+    expect(isTray(proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, `pythonw.exe "${D}\\sub\\rulz_tray.py"`), [D])).toBe(false)
+    // A bare name only from a program that runs from inside the folder (its working folder is not known).
+    expect(isTray(proc(1, 0, 'C:\\Python312\\pythonw.exe', 'pythonw.exe rulz_tray.py --name x'), [D])).toBe(false)
+    expect(isTray(tray)).toBe(false)
+    // Not Python, or only mentioning the file.
+    expect(isTray(proc(1, 0, `${D}\\x.exe`, 'x.exe rulz_tray.py'), [D])).toBe(false)
+    expect(isTray(proc(1, 0, `${D}\\venv\\Scripts\\python.exe`, 'python.exe notes.py --about rulz_tray.py'), [D])).toBe(false)
+    expect(isTray(proc(1, 0, `${D}\\venv\\Scripts\\python.exe`, 'python.exe my_rulz_tray.py.bak'), [D])).toBe(false)
+    expect(isTray(proc(1, 0, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -c "import rulz_tray.py"'), [D])).toBe(false)
+  })
+  it('reads the program a command line starts', () => {
+    expect(launchTarget('python.exe -u webui.py --x')).toEqual({ kind: 'script', value: 'webui.py' })
+    expect(launchTarget('python.exe -W ignore -m pkg.mod')).toEqual({ kind: 'module', value: 'pkg.mod' })
+    expect(launchTarget('powershell.exe -File a.ps1')).toEqual({ kind: 'script', value: 'a.ps1' })
+    expect(launchTarget('python.exe -c "print(1)"')).toBeNull()
+    expect(launchTarget('python.exe --input webui.py')).toBeNull()
+    expect(launchTarget('python.exe')).toBeNull()
+  })
+  it('a parent link counts only when the child did not start before the program holding the parent id', () => {
+    const a = { ...proc(1, 0, 'C:\\E\\a.exe'), created: '2026-12-14T10:00:00.0000000Z' }
+    const later = { ...proc(2, 1, 'C:\\E\\b.exe'), created: '2026-12-14T10:00:05.0000000Z' }
+    const older = { ...proc(3, 1, 'C:\\E\\c.exe'), created: '2026-12-14T09:00:00.0000000Z' } // its real parent is gone: id 1 was reused
+    const grand = { ...proc(4, 2, 'C:\\E\\d.exe'), created: '2026-12-14T10:00:09.0000000Z' }
+    expect(startedBy(later, a)).toBe(true)
+    expect(startedBy(older, a)).toBe(false)
+    expect(startedBy(grand, a)).toBe(false) // not its parent at all
+    expect(descendantsOf([a], [later, older, grand]).map((p) => p.pid)).toEqual([2, 4])
+    expect(rootProcesses([a, later, older]).map((p) => p.pid)).toEqual([1, 3])
   })
   it('a window app: close the programs with windows; force ends every program of the folder', () => {
     const main = proc(10, 99, 'C:\\E\\app.exe', 'app.exe', true)
@@ -345,7 +395,7 @@ describe('what Stop touches', () => {
   })
   it('never plans a program from outside the folder', () => {
     const chrome = { ...proc(50, 1, 'C:\\Chrome\\chrome.exe'), outside: true }
-    expect(pids(stopTargets('browser', [tray, chrome], false).kill)).toEqual([1])
+    expect(pids(stopTargets('browser', [tray, chrome], false, undefined, [D]).kill)).toEqual([1])
     expect(pids(stopTargets('window', [proc(5, 99, 'C:\\E\\a.exe', '', true), chrome], true).kill)).toEqual([5])
   })
   it('what is still running is decided by exact identity: id, program file and start time', () => {
