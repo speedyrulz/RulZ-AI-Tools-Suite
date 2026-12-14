@@ -1475,3 +1475,24 @@ def test_fix2_the_side_files_of_a_plan_read_as_the_stem_rule_reads_them(libs, tr
     _answer, entries = inbox.plan(lib, _items(lib.inbox_list()))
     sides = inbox._stem_side_files(str(dl / 'a.safetensors'))
     assert sides and sides == inbox._side_sig(entries[0]['info'])
+
+
+def _strings_gguf(path, count, strings=()):
+    out = b'GGUF' + struct.pack('<I', 3) + struct.pack('<QQ', 0, 1)
+    out += _gstr('tokenizer.ggml.tokens') + struct.pack('<I', 9) + struct.pack('<I', 8) + struct.pack('<Q', count)
+    for s in strings:
+        out += _gstr(s)
+    Path(path).write_bytes(out + b'\x00' * 64)
+    return str(path)
+
+
+def test_security_a_hostile_gguf_string_count_is_refused_at_once(tree, monkeypatch):
+    """Security review: a header claiming billions of strings must not keep the inbox walking the file."""
+    t0 = time.monotonic()
+    with pytest.raises(headers.HeaderError, match='not sane'):
+        headers.gguf_data_end(_strings_gguf(tree['dl'] / 'huge.gguf', 2 ** 40))
+    assert time.monotonic() - t0 < 2
+    assert headers.inbox_unfinished(str(tree['dl'] / 'huge.gguf'), 'gguf') != ''  # shown as maybe unfinished
+    monkeypatch.setattr(headers, 'GGUF_MAX_STRING_BYTES', 32)  # the byte cap stops a long walk too
+    with pytest.raises(headers.HeaderError, match='too large'):
+        headers.gguf_data_end(_strings_gguf(tree['dl'] / 'long.gguf', 5, ['x' * 20] * 5))
