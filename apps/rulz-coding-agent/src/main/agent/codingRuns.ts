@@ -22,7 +22,7 @@ import {
   type ModelChoice
 } from '@shared/modes'
 import type { AgentEvent, CodingIdentity, CodingItem, CodingKit, CodingKitTask, CodingRun, CodingSelection, CodingState, ModelModes, SamplingSettings, TaskRecord } from '@shared/types'
-import { insideRoot } from '../project/practiceCleanup'
+import { insideRoot, type PracticeKey } from '../project/practiceCleanup'
 import { projectKey } from '../project/store'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 import { lastProblem, toolRounds } from './batch'
@@ -79,8 +79,25 @@ export const CODING_HANDS_OFF_CHANNELS: ReadonlySet<string> = new Set([
   'projects:close',
   'github:prepare',
   'github:save',
-  'github:leaveOut'
+  'github:leaveOut',
+  // The model's load settings and mode on the server: the run's fingerprint is about them.
+  'models:setLoadSettings',
+  'models:reloadMode',
+  // Looking for the server again can land on another address.
+  'server:connect'
 ])
+
+/** The settings a run does not depend on: only these may change while it is going (theme, phone access, ...). */
+const CODING_FREE_SETTINGS: ReadonlySet<string> = new Set(['theme', 'keepThinkingOpen', 'firstRunDone', 'projectsDir', 'remoteEnabled', 'remotePort', 'remoteToken'])
+
+/**
+ * While a run is going: true when a settings change (settings:update) would touch what the run was started with (server
+ * address or key, model, sampling and reply length, mode, approval, instructions, steps, ...), so it is refused.
+ */
+export function codingRefusesSettings(patch: unknown): boolean {
+  if (!patch || typeof patch !== 'object') return false
+  return Object.keys(patch).some((k) => !CODING_FREE_SETTINGS.has(k))
+}
 export const MAX_CODING_RUNS = 200
 /** The token the runner switches projects with: the switcher's guard lets it through while the run holds the lock. */
 export const CODING_OWNER = 'coding-practice'
@@ -89,6 +106,27 @@ export const CODING_IDENTITY_TIMEOUT_MS = 30_000
 /** How long a stopped task may take to end before the run stops without it. */
 export const CODING_STOP_GRACE_MS = 60_000
 const RUN_ID = /^[0-9a-f-]{36}$/i
+
+const TASK_ID = /^[a-z0-9][a-z0-9_-]{0,100}$/i
+
+/**
+ * The project keys a run recorded for its task folders, each checked against the key of the folder it must belong to
+ * (`<practiceRoot>/<runId>/<taskId>-<attempt>`): a recorded key that does not match (an edited or damaged file could
+ * name the owner's own project) is ignored and logged, so only practice data is ever deleted by key.
+ */
+export function practiceKeys(practiceRoot: string, run: Pick<CodingRun, 'id' | 'items'>): PracticeKey[] {
+  const keys: PracticeKey[] = []
+  if (!RUN_ID.test(run.id)) return keys
+  for (const item of run.items) {
+    if (!item.projectKey) continue
+    const ok = TASK_ID.test(item.taskId) && Number.isInteger(item.attempt) && item.attempt >= 1
+    const folder = join(practiceRoot, run.id, `${item.taskId}-${item.attempt}`)
+    const expected = ok ? projectKey(folder) : null
+    if (expected && expected === item.projectKey) keys.push({ key: expected, folder })
+    else console.warn(`[coding] ignored a recorded project key that is not its practice folder's (run ${run.id}, task ${item.taskId}): ${item.projectKey}`)
+  }
+  return keys
+}
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const samePath = (a: string, b: string): boolean => (process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b))
@@ -285,6 +323,10 @@ export interface CodingDeps {
   checkPage: CheckPageFn
   /** Throws when an RE batch run, the queue or a save to GitHub is going. */
   othersIdle: () => void
+  /** The server address tasks are sent to now: a task refuses one other than the run started with. */
+  serverUrl?: () => string
+  /** Stops the open project's app (Run my app) before grading, so the graded folder no longer changes. */
+  stopApp?: () => Promise<void>
   appVersion: string
   broadcast: (state: CodingState) => void
   /** Milliseconds in a minute (tests make it small). */
@@ -297,16 +339,31 @@ export interface CodingDeps {
 }
 
 /** The model check a practice task runs with: the model it resolves must be the run's (closes the gap between the runner's check and the task). */
-export function practiceModelCheck(identity: Pick<CodingIdentity, 'model' | 'rental' | 'cloud'>, seen?: (model: string) => void) {
-  return (choice: { model: string; rental: boolean; cloud?: true }): string | null => {
-    seen?.(choice.model)
+export function practiceModelCheck(
+  identity: Pick<CodingIdentity, 'model' | 'rental' | 'cloud'>,
+  seen?: (model: string) => void,
+  server?: { startedWith: string; now: () => string }
+) {
+  const refusal = (choice: { model: string; rental: boolean; cloud?: true }): string | null => {
+    const now = server?.now() ?? ''
+    // No address now (the connection is down): the request fails on its own, as a server error.
+    if (server && now && now !== server.startedWith) return 'The server address changed during the run, so the run was stopped: a run measures one model on one server. Start a new run.'
     if (choice.model !== identity.model) return `The model changed during the run (to ${choice.model}), so the run was stopped: a run measures one model. Start a new run for the other model.`
     if (!!choice.cloud !== !!identity.cloud || !!choice.rental !== !!identity.rental) {
       return 'Where the model runs changed during the run (this computer, a rented computer or OpenRouter), so the run was stopped. Start a new run and review the model first.'
     }
     return null
   }
+  return (choice: { model: string; rental: boolean; cloud?: true }): string | null => {
+    const refused = refusal(choice)
+    // Only a model the task really used is recorded with the item.
+    if (!refused) seen?.(choice.model)
+    return refused
+  }
 }
+
+/** The return file could not be read (not just missing): the owner's way back is not known, so nothing may replace it. */
+const UNREADABLE = 'unreadable' as const
 
 class IdentityTimeout extends Error {}
 
@@ -327,6 +384,12 @@ export class CodingRunner {
   private kitVersion: string | null = null
   /** The app is quitting: no project is reopened (the return file stays for the next start). */
   private closing = false
+  /** The model settings read in progress (a quit ends it). */
+  private reading: AbortController | null = null
+  /** A start in progress (idle() waits for it too). */
+  private starting: Promise<unknown> = Promise.resolve()
+  /** The server address the running run started with. */
+  private startServer = ''
 
   constructor(private readonly deps: CodingDeps) {}
 
@@ -374,8 +437,10 @@ export class CodingRunner {
     return s
   }
 
-  idle(): Promise<void> {
-    return this.loop
+  /** Resolves once no start is in progress and the run loop (if any) has ended. */
+  async idle(): Promise<void> {
+    await this.starting
+    await this.loop
   }
 
   flush(): Promise<void> {
@@ -389,12 +454,14 @@ export class CodingRunner {
   /** The app is quitting: the run stops now and nothing is reopened (the next start does that). */
   appClosing(): void {
     this.closing = true
+    this.reading?.abort()
     this.stop('now')
   }
 
   /** Reads what the run measures, giving up after the time limit (a model that never answers). */
   private async readIdentity(choice: { model: string; rental: boolean; cloud?: boolean }, ok: boolean): Promise<Measured> {
     const ctl = new AbortController()
+    this.reading = ctl
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -406,13 +473,33 @@ export class CodingRunner {
       return await Promise.race([this.deps.identity(choice, ok, ctl.signal), late])
     } finally {
       clearTimeout(timer)
+      if (this.reading === ctl) this.reading = null
     }
   }
 
-  private async pendingReturn(): Promise<ReturnFile | null> {
-    const saved = await readJson<Partial<ReturnFile> | null>(this.deps.returnFile, null).catch(() => null)
-    if (!saved || typeof saved !== 'object') return null
+  /** The return file: null only when there is none (ENOENT); any other failure to read it is UNREADABLE. */
+  private async pendingReturn(): Promise<ReturnFile | null | typeof UNREADABLE> {
+    let text: string
+    try {
+      text = await fs.readFile(this.deps.returnFile, 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      console.error('[coding] could not read the return file:', e)
+      return UNREADABLE
+    }
+    let saved: Partial<ReturnFile> | null
+    try {
+      saved = JSON.parse(text.replace(/^\uFEFF/, '')) as Partial<ReturnFile> | null
+    } catch (e) {
+      console.error('[coding] the return file is damaged:', e)
+      return UNREADABLE
+    }
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return UNREADABLE
     return { v: 1, runId: typeof saved.runId === 'string' ? saved.runId : '', path: typeof saved.path === 'string' ? saved.path : null }
+  }
+
+  private unreadableReturn(): string {
+    return `The note of which project to reopen after an earlier run (${this.deps.returnFile}) can't be read, so no run starts until it can. Open your project yourself, then delete that file.`
   }
 
   private isPractice(p: string | null): boolean {
@@ -421,6 +508,7 @@ export class CodingRunner {
 
   /** Throws when something else holds the project or the model now. */
   private assertFree(): void {
+    if (this.closing) throw new Error('The app is closing.')
     if (this.activeId) throw new Error('A coding practice run is already going.')
     this.deps.othersIdle()
     if (this.deps.switching?.()) throw new Error('A project is being opened or closed. Try again in a moment.')
@@ -433,7 +521,17 @@ export class CodingRunner {
    * Starts a run. `offMachineOk`: the owner's yes for a model on a rented computer or at OpenRouter (left out by an app
    * that can't ask: refused with its own sentence).
    */
-  async start(selection: CodingSelection, attempts: number, offMachineOk?: boolean): Promise<CodingState> {
+  start(selection: CodingSelection, attempts: number, offMachineOk?: boolean): Promise<CodingState> {
+    // Set before the first await: a quit meanwhile waits for this start (idle()) and the start gives up (closing).
+    const p = this.startRun(selection, attempts, offMachineOk)
+    // Chained: a second start that fails at once must not hide a first one still in progress.
+    const before = this.starting
+    this.starting = Promise.all([before, p.catch(() => undefined)])
+    return p
+  }
+
+  private async startRun(selection: CodingSelection, attempts: number, offMachineOk?: boolean): Promise<CodingState> {
+    if (this.closing) throw new Error('The app is closing.')
     await this.deps.store.load()
     if (this.deps.store.foreign) throw new Error(CODING_FOREIGN_FILE_NOTICE)
     this.assertFree()
@@ -443,11 +541,16 @@ export class CodingRunner {
     if (chosen.rental && offMachineOk !== true) throw new Error(offMachineOk === undefined ? RENTAL_OLD_APP : RENTAL_NEEDS_YES)
     const sel = cleanSelection(selection)
     const kit = await this.readKit()
+    this.assertFree()
     const items = planCodingRun(kit.tasks, sel, cleanAttempts(attempts))
     if (!items.length) throw new Error('No tasks match.')
     const ok = offMachineOk === true
+    const server = this.deps.serverUrl?.() ?? ''
     const measured = await this.readIdentity(chosen, ok)
+    this.assertFree()
     const pending = await this.pendingReturn()
+    if (pending === UNREADABLE) throw new Error(this.unreadableReturn())
+    if ((this.deps.serverUrl?.() ?? '') !== server) throw new Error('The server address changed while the run was starting. Start it again.')
     // Those reads took a moment: check again that nothing else got in. From here to setting activeId nothing awaits.
     this.assertFree()
     const current = this.deps.currentProject()
@@ -475,6 +578,7 @@ export class CodingRunner {
       ...(ok ? { offMachineOk: true } : {})
     }
     this.activeId = run.id
+    this.startServer = server
     this.stopping = null
     this.stopAsked = false
     this.halt = null
@@ -515,16 +619,25 @@ export class CodingRunner {
   }
 
   /** Removes a run from the scoreboard, with its practice folders (`removeFolders` does the safe deleting). */
-  async delete(id: string, removeFolders?: (runId: string, keys: string[]) => Promise<void>): Promise<CodingState> {
+  async delete(id: string, removeFolders?: (runId: string, keys: PracticeKey[]) => Promise<void>): Promise<CodingState> {
     await this.deps.store.load()
     if (id === this.activeId) throw new Error('That run is going now. Stop it first.')
+    if (this.deps.switching?.()) throw new Error('A project is being opened or closed. Try again in a moment.')
     const run = this.deps.store.get(id)
     if (!run) return this.snapshot()
     const open = this.deps.currentProject()
-    if (open && insideRoot(join(this.deps.practiceRoot, id), open)) throw new Error("That run's folder is the open project. Open another project first, then remove the run.")
-    if (RUN_ID.test(id)) await removeFolders?.(id, run.items.flatMap((i) => (i.projectKey ? [i.projectKey] : [])))
+    if (open && (await this.opensInto(join(this.deps.practiceRoot, id), open))) throw new Error("That run's folder is the open project. Open another project first, then remove the run.")
+    if (this.deps.switching?.()) throw new Error('A project is being opened or closed. Try again in a moment.')
+    if (RUN_ID.test(id)) await removeFolders?.(id, practiceKeys(this.deps.practiceRoot, run))
     await this.deps.store.remove(id)
     return this.changed()
+  }
+
+  /** True when `open` is `runDir` or inside it, by path and by real path (links, and case on Windows, see insideRoot). */
+  private async opensInto(runDir: string, open: string): Promise<boolean> {
+    if (insideRoot(runDir, open)) return true
+    const [realRun, realOpen] = await Promise.all([fs.realpath(runDir).catch(() => null), fs.realpath(open).catch(() => null)])
+    return !!realOpen && (insideRoot(runDir, realOpen) || (!!realRun && insideRoot(realRun, realOpen)))
   }
 
   private save(run: CodingRun): Promise<void> {
@@ -617,9 +730,18 @@ export class CodingRunner {
   private async goBack(): Promise<string | null> {
     if (this.closing) return 'The app closed during the run. Your project opens again the next time the app starts.'
     const saved = await this.pendingReturn()
+    if (saved === UNREADABLE) {
+      await this.deps.closeProject().catch(() => undefined)
+      return `The note of which project to reopen (${this.deps.returnFile}) can't be read, so no project was reopened. Open your project yourself.`
+    }
     const path = saved?.path ?? null
     try {
-      if (path && !(await fs.stat(path).catch(() => null))?.isDirectory()) {
+      const gone = path ? await folderGone(path) : false
+      if (gone === 'unknown') {
+        await this.deps.closeProject().catch(() => undefined)
+        return `Your project folder (${path}) can't be reached now, so it was not reopened. It opens again the next time the app starts.`
+      }
+      if (path && gone) {
         await fs.rm(this.deps.returnFile, { force: true })
         await this.deps.closeProject().catch(() => undefined)
         return `Your project folder (${path}) is gone, so no project was reopened.`
@@ -674,7 +796,7 @@ export class CodingRunner {
         batch: true,
         practice: true,
         rentalOk: run.offMachineOk === true,
-        modelCheck: practiceModelCheck(run.identity, (m) => (used = m))
+        modelCheck: practiceModelCheck(run.identity, (m) => (used = m), this.deps.serverUrl ? { startedWith: this.startServer, now: this.deps.serverUrl } : undefined)
       })
     } catch (e) {
       this.waiter = null
@@ -723,8 +845,16 @@ export class CodingRunner {
     this.errorsInRow = 0
     // The owner pressed Stop on the task.
     if (t.outcome === 'stopped' && !timedOut) return void this.patchItem(index, { status: 'stopped', ms, toolRounds: rounds, ...modelUsed })
-    // A frozen folder is graded: nothing the task started keeps running (commands are refused in practice anyway).
-    await session.stopBackgroundCommands().catch(() => undefined)
+    // A frozen folder is graded: nothing the task started keeps running (commands are refused in practice anyway), nor
+    // the folder's app (Run my app). When either can't be stopped the folder may still change, so it is not graded.
+    const frozen = await Promise.all([session.stopBackgroundCommands(), this.deps.stopApp?.()]).then(
+      () => null,
+      (e: unknown) => errorText(e)
+    )
+    if (frozen !== null) {
+      const detail = `What the task started could not be stopped before grading (${frozen}), so the folder was not graded.`
+      return void this.patchItem(index, { status: 'could-not-run', checks: [{ name: 'Stop before grading', result: 'could-not-run', detail }], ms, toolRounds: rounds, ...(timedOut ? { timedOut: true } : {}), ...modelUsed })
+    }
     const grading = new AbortController()
     this.grading = grading
     if (this.stopNowAsked() && !timedOut) grading.abort()
@@ -740,10 +870,24 @@ export class CodingRunner {
    */
   async recover(): Promise<void> {
     const saved = await this.pendingReturn()
-    if (!saved) return
+    // Unreadable: the file stays (a later start can read it, or the owner deletes it); nothing is opened.
+    if (!saved || saved === UNREADABLE) return
     const path = saved.path && !this.isPractice(saved.path) ? saved.path : null
-    if (path && (await fs.stat(path).catch(() => null))?.isDirectory()) await this.deps.openProject(path)
+    const gone = path ? await folderGone(path) : true
+    // Can't tell (no access, a drive not there now): the file stays and the project opens at a later start.
+    if (gone === 'unknown') return
+    if (path && !gone) await this.deps.openProject(path)
     await fs.rm(this.deps.returnFile, { force: true })
+  }
+}
+
+/** Whether a project folder is gone: only "not there" (ENOENT/ENOTDIR, or not a folder) counts; other errors are 'unknown'. */
+async function folderGone(path: string): Promise<boolean | 'unknown'> {
+  try {
+    return !(await fs.stat(path)).isDirectory()
+  } catch (e) {
+    const c = (e as NodeJS.ErrnoException)?.code
+    return c === 'ENOENT' || c === 'ENOTDIR' ? true : 'unknown'
   }
 }
 

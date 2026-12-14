@@ -1,11 +1,11 @@
 // The 30-day clean-up of coding practice folders: an old run's folders go with each folder's project file, Undo
 // snapshot (read-only git files included), backups and attachments; a recent run stays; a junction inside is removed
 // as a link and what it points at survives; nothing outside the practice root is ever touched.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, promises as fsp, type PathLike, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
-import { CLEANUP_FILE, cleanupPractice, forgetProjectKey, insideRoot, PRACTICE_MAX_AGE_MS, removeInside, removeRunFolders, retryPendingForget } from '../src/main/project/practiceCleanup'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+import { CLEANUP_FILE, cleanupPractice, forgetKeys, forgetProjectKey, insideRoot, PRACTICE_MAX_AGE_MS, removeInside, removeRunFolders, retryPendingForget, verifyDir, type IdentityFs } from '../src/main/project/practiceCleanup'
 import { projectKey } from '../src/main/project/store'
 
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-cleanup-'))
@@ -169,7 +169,7 @@ describe('practice folder clean-up', () => {
     const { userData, root, makeRun } = setup()
     const r = makeRun(RUN_A, 1)
     rmSync(r.runDir, { recursive: true, force: true })
-    await removeRunFolders(userData, root, RUN_A, { keys: [r.key] })
+    await removeRunFolders(userData, root, RUN_A, { keys: [{ key: r.key, folder: r.task }] })
     expect(existsSync(join(userData, 'projects', `${r.key}.json`))).toBe(false)
     expect(existsSync(join(userData, 'snapshots', `${r.key}.git`))).toBe(false)
   })
@@ -184,11 +184,132 @@ describe('practice folder clean-up', () => {
     await cleanupPractice({ userData, practiceRoot: root, now: NOW, forget: locked })
     expect(existsSync(r.runDir)).toBe(false)
     expect(existsSync(join(userData, 'snapshots', `${r.key}.git`))).toBe(true)
-    expect(JSON.parse(readFileSync(join(userData, CLEANUP_FILE), 'utf8'))).toEqual({ v: 1, keys: [r.key] })
+    expect(JSON.parse(readFileSync(join(userData, CLEANUP_FILE), 'utf8'))).toEqual({ v: 2, items: [{ key: r.key, folder: r.task }] })
     // The next start: the lock is gone.
-    expect(await retryPendingForget(userData, forgetProjectKey)).toEqual([])
+    expect(await retryPendingForget(userData, root, forgetProjectKey)).toEqual([])
     expect(existsSync(join(userData, 'snapshots', `${r.key}.git`))).toBe(false)
     expect(existsSync(join(userData, 'projects', `${r.key}.json`))).toBe(false)
     expect(existsSync(join(userData, CLEANUP_FILE))).toBe(false)
+  })
+})
+
+describe('practice clean-up: second review fixes', () => {
+  /** A Stats stand-in for the identity check. */
+  const stat = (ino: number, kind: 'dir' | 'link' | 'file' = 'dir'): Stats =>
+    ({ dev: 1, ino, isDirectory: () => kind === 'dir', isSymbolicLink: () => kind === 'link' }) as unknown as Stats
+
+  it('checks a folder\'s identity before each operation in it: a folder swapped for a link or another folder is left alone', async () => {
+    const root = process.platform === 'win32' ? 'C:\\ud\\coding-practice' : '/ud/coding-practice'
+    const dir = join(root, 'run', 'task')
+    const io = (now: Stats | null, real: string | null): IdentityFs => ({
+      lstat: async () => {
+        if (!now) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+        return now
+      },
+      realpath: async () => {
+        if (!real) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+        return real
+      }
+    })
+    await expect(verifyDir(dir, stat(7), root, io(stat(7), dir))).resolves.toBeUndefined()
+    // Another folder now (new inode), a link, a file, or nothing there.
+    await expect(verifyDir(dir, stat(7), root, io(stat(8), dir))).rejects.toThrow(/changed while it was being deleted/)
+    await expect(verifyDir(dir, stat(7), root, io(stat(7, 'link'), dir))).rejects.toThrow(/changed/)
+    await expect(verifyDir(dir, stat(7), root, io(stat(7, 'file'), dir))).rejects.toThrow(/changed/)
+    await expect(verifyDir(dir, stat(7), root, io(null, dir))).rejects.toThrow(/changed/)
+    // The same inode, but its real path leads somewhere else (a parent above it was swapped for a link) or out of the root.
+    await expect(verifyDir(dir, stat(7), root, io(stat(7), join(root, 'elsewhere')))).rejects.toThrow(/changed/)
+    const out = process.platform === 'win32' ? 'C:\\Users\\owner\\project' : '/home/owner/project'
+    await expect(verifyDir(out, stat(7), root, io(stat(7), out))).rejects.toThrow(/changed/)
+  })
+
+  it('a run folder swapped while its data was being deleted is left alone', async () => {
+    const { userData, root, makeRun } = setup()
+    const r = makeRun(RUN_A, 1)
+    const moved = join(base, `moved-${n}`)
+    // The swap happens during the (slow) data deletes: the run folder is now another folder with the owner's files.
+    const swap = async (): Promise<void> => {
+      renameSync(r.runDir, moved)
+      mkdirSync(r.runDir)
+      writeFileSync(join(r.runDir, 'keep.txt'), 'keep')
+    }
+    await expect(removeRunFolders(userData, root, RUN_A, { forget: swap })).rejects.toThrow(/changed while it was being deleted/)
+    expect(readFileSync(join(r.runDir, 'keep.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('an old run whose whole folder is gone still has its recorded data deleted; recent and finished runs are left', async () => {
+    const { userData, root, makeRun } = setup()
+    const old = makeRun(RUN_A, 40)
+    const fresh = makeRun(RUN_B, 2)
+    rmSync(old.runDir, { recursive: true, force: true })
+    rmSync(fresh.runDir, { recursive: true, force: true })
+    const RUN_C = '33333333-3333-4333-8333-333333333333'
+    writeFileSync(join(userData, 'projects', 'cccccccccccccccc.json'), '{}')
+    const gone = await cleanupPractice({
+      userData,
+      practiceRoot: root,
+      now: NOW,
+      runs: () => [
+        { id: RUN_A, startedAt: NOW - 40 * DAY, keys: [{ key: old.key, folder: old.task }], done: false },
+        { id: RUN_B, startedAt: NOW - 2 * DAY, keys: [{ key: fresh.key, folder: fresh.task }], done: false },
+        { id: RUN_C, startedAt: NOW - 40 * DAY, keys: [{ key: 'cccccccccccccccc', folder: join(root, RUN_C, 'x-1') }], done: true }
+      ]
+    })
+    expect([...gone]).toEqual([RUN_A])
+    expect(existsSync(join(userData, 'projects', `${old.key}.json`))).toBe(false)
+    expect(existsSync(join(userData, 'snapshots', `${old.key}.git`))).toBe(false)
+    expect(existsSync(join(userData, 'projects', `${fresh.key}.json`))).toBe(true)
+    expect(existsSync(join(userData, 'projects', 'cccccccccccccccc.json'))).toBe(true)
+  })
+
+  for (const which of ['lstat', 'realpath'] as const) {
+    it(`a ${which} that fails (not "not there") keeps the key for the next start instead of counting it deleted`, async () => {
+      const { userData, root, makeRun } = setup()
+      const r = makeRun(RUN_A, 1)
+      const projects = join(userData, 'projects')
+      const real = fsp[which].bind(fsp) as (p: string) => Promise<unknown>
+      const spy = vi.spyOn(fsp, which).mockImplementation((async (p: PathLike) => {
+        if (String(p).toLowerCase().includes(projects.toLowerCase())) throw Object.assign(new Error('access denied'), { code: 'EPERM' })
+        return real(String(p))
+      }) as never)
+      try {
+        expect(await forgetKeys(userData, root, [{ key: r.key, folder: r.task }])).toEqual([r.key])
+      } finally {
+        spy.mockRestore()
+      }
+      expect(existsSync(join(projects, `${r.key}.json`))).toBe(true)
+      expect(JSON.parse(readFileSync(join(userData, CLEANUP_FILE), 'utf8'))).toEqual({ v: 2, items: [{ key: r.key, folder: r.task }] })
+      // Next start, the error is gone: deleted, and the note too.
+      expect(await retryPendingForget(userData, root)).toEqual([])
+      expect(existsSync(join(projects, `${r.key}.json`))).toBe(false)
+      expect(existsSync(join(userData, CLEANUP_FILE))).toBe(false)
+    })
+  }
+
+  it('deletes by a key (now, or from the retry file) only when it is its practice folder\'s: never the owner\'s data', async () => {
+    const { userData, root, makeRun } = setup()
+    const r = makeRun(RUN_A, 1)
+    const ownerFolder = join(base, `owner-${n}`)
+    const ownerKey = projectKey(ownerFolder)
+    writeFileSync(join(userData, 'projects', `${ownerKey}.json`), '{"owner":true}')
+    // Given directly: an owner's key under a practice folder's name, the owner's folder itself, a folder too deep.
+    expect(
+      await forgetKeys(userData, root, [
+        { key: ownerKey, folder: r.task },
+        { key: ownerKey, folder: ownerFolder },
+        { key: projectKey(join(r.task, 'deeper')), folder: join(r.task, 'deeper') }
+      ])
+    ).toEqual([])
+    expect(existsSync(join(userData, 'projects', `${ownerKey}.json`))).toBe(true)
+    // An edited retry file: the bad entries are dropped from it, never deleted by; the good one is deleted.
+    writeFileSync(join(userData, CLEANUP_FILE), JSON.stringify({ v: 2, items: [{ key: ownerKey, folder: r.task }, { key: ownerKey, folder: ownerFolder }, { key: r.key, folder: r.task }] }))
+    expect(await retryPendingForget(userData, root)).toEqual([])
+    expect(existsSync(join(userData, 'projects', `${ownerKey}.json`))).toBe(true)
+    expect(existsSync(join(userData, 'projects', `${r.key}.json`))).toBe(false)
+    expect(existsSync(join(userData, CLEANUP_FILE))).toBe(false)
+    // An older file of bare keys can't be checked: ignored.
+    writeFileSync(join(userData, CLEANUP_FILE), JSON.stringify({ v: 1, keys: [ownerKey] }))
+    expect(await retryPendingForget(userData, root)).toEqual([])
+    expect(existsSync(join(userData, 'projects', `${ownerKey}.json`))).toBe(true)
   })
 })

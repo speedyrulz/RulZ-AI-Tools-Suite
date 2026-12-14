@@ -13,16 +13,16 @@ const handlers = new Map<InvokeChannel, AnyHandler>()
 const listeners = new Set<(channel: EventChannel, payload: unknown) => void>()
 
 /** Runs before every handler, for the window and the phone alike: throws to refuse the request (see setGate). */
-let gate: ((channel: InvokeChannel) => void) | null = null
+let gate: ((channel: InvokeChannel, args: unknown[]) => void) | null = null
 
 /** Sets the check that runs before every handler (a coding practice run refuses the requests that would change its task). */
-export function setGate(fn: ((channel: InvokeChannel) => void) | null): void {
+export function setGate(fn: ((channel: InvokeChannel, args: unknown[]) => void) | null): void {
   gate = fn
 }
 
 export function handle<K extends InvokeChannel>(channel: K, fn: Handler<K>): void {
   const gated = ((...args: Parameters<IpcInvoke[K]>) => {
-    gate?.(channel)
+    gate?.(channel, args)
     return fn(...args)
   }) as Handler<K>
   handlers.set(channel, gated as AnyHandler)

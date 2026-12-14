@@ -155,7 +155,9 @@ export function cleanCodingItem(raw: unknown): CodingItem | null {
   if (!isStr(x.taskId) || !x.taskId || !CODING_FAMILIES.includes(x.family as CodingFamily) || !CODING_ITEM_STATUSES.includes(x.status as CodingItemStatus)) return null
   if (!isNum(x.attempt) || !isNum(x.tier)) return null
   const item: CodingItem = { taskId: x.taskId, family: x.family as CodingFamily, tier: x.tier, attempt: x.attempt, status: x.status as CodingItemStatus }
-  for (const k of ['folder', 'taskRecordId', 'error', 'projectKey', 'model'] as const) if (isStr(x[k])) item[k] = x[k] as string
+  for (const k of ['folder', 'taskRecordId', 'error', 'model'] as const) if (isStr(x[k])) item[k] = x[k] as string
+  // A project key is 16 hex digits (see the main side's projectKey); anything else is dropped.
+  if (isStr(x.projectKey) && /^[0-9a-f]{16}$/.test(x.projectKey)) item.projectKey = x.projectKey
   for (const k of ['startedAt', 'ms', 'toolRounds'] as const) if (isNum(x[k])) item[k] = x[k] as number
   for (const k of ['folderGone', 'timedOut'] as const) if (x[k] === true) item[k] = true
   if (Array.isArray(x.checks)) {

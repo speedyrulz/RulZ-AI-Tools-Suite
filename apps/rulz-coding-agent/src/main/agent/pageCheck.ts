@@ -1,6 +1,7 @@
 // check_page: opens a page of the owner's app in a hidden browser window and reports errors and
 // what it shows. This file holds the parts that don't need Electron (which page, and the report).
 import { promises as fs } from 'node:fs'
+import { isAbsolute, relative, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import type { EncodedImage } from './imageProcess'
 import { resolveInProject } from './pathGuard'
@@ -10,6 +11,11 @@ export interface PageTarget {
   url: string
   /** Pages may only move to addresses that start with this (same server, or the project folder). */
   allowedPrefix: string
+  /**
+   * A coding practice task's folder: the page may then load nothing but files whose real path is inside it (no
+   * address of any kind, not even on this computer, and no file outside). Unset for ordinary checks.
+   */
+  practiceFolder?: string
 }
 
 export interface PageMessage {
@@ -127,6 +133,50 @@ export async function pageTarget(root: string, input: unknown): Promise<PageTarg
   const st = await fs.stat(target.abs).catch(() => null)
   if (!st?.isFile()) throw new Error(`"${target.rel || raw}" is not a file in the project. Give an HTML file like "index.html", or a local address like "http://localhost:5173".`)
   return { url: pathToFileURL(target.abs).href, allowedPrefix: pathToFileURL(root).href.replace(/\/?$/, '/') }
+}
+
+/** True when `url` is a file: URL whose real path (or, for a file that isn't there, its path) is inside `folder`'s real path. */
+export async function fileUrlInside(url: string, folder: string): Promise<boolean> {
+  let path: string
+  try {
+    path = fileURLToPath(url)
+  } catch {
+    return false
+  }
+  const realFolder = await fs.realpath(folder).catch(() => resolve(folder))
+  const real = await fs.realpath(path).catch(() => resolve(path))
+  const inside = (root: string, p: string): boolean => {
+    const a = process.platform === 'win32' ? root.toLowerCase() : root
+    const b = process.platform === 'win32' ? p.toLowerCase() : p
+    const rel = relative(a, b)
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  }
+  return inside(resolve(folder), resolve(path)) && inside(realFolder, real)
+}
+
+/**
+ * For a coding practice task: why this page may not be opened, or null when it is a file whose real
+ * path is inside the task's folder. Any address (localhost included: another app or server on this
+ * computer) and any file outside the folder is refused.
+ */
+export async function practicePageRefusal(root: string, input: unknown): Promise<string | null> {
+  const raw = typeof input === 'string' ? input.trim().replace(/^["']|["']$/g, '') : ''
+  if (!raw) return null
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^file:/i.test(raw) && !/^[a-z]:[\\/]/i.test(raw)) {
+    return `"${raw}" is an address, not a file in this folder.`
+  }
+  const outside = `"${raw}" is not a file inside this folder.`
+  try {
+    const path = /^file:/i.test(raw) ? fileURLToPath(raw) : raw.replace(/[?#].*$/, '')
+    const target = await resolveInProject(root, path)
+    const realRoot = await fs.realpath(root)
+    const real = await fs.realpath(target.abs)
+    const rel = relative(realRoot, real)
+    if (rel.startsWith('..') || isAbsolute(rel)) return outside
+    return null
+  } catch {
+    return outside
+  }
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)

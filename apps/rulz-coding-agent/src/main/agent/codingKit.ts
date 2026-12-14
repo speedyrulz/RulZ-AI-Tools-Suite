@@ -100,17 +100,30 @@ export async function gradeFolder(folder: string, checks: CodingKitCheck[], chec
   const out: GradeResult['checks'] = []
   for (const c of checks) {
     if (signal?.aborted) break
-    const target = await checkTarget(folder, c.page).catch((e: Error) => e)
+    const found = await checkTarget(folder, c.page).catch((e: Error) => e)
+    // Grading a practice folder: the window loads nothing but the folder's own files.
+    const target = found instanceof Error ? found : { ...found, practiceFolder: folder }
     if (target instanceof Error) {
       out.push({ name: c.name, result: 'broken', detail: `${c.page.path} is missing` })
       continue
     }
-    let report: PageReport
-    try {
-      report = await untilAborted(checkPage(target, CHECK_WAIT_MS, signal, c.actions as PageAction[], { limitMs: CHECK_LIMIT_MS }), signal)
-    } catch (e) {
-      if (signal?.aborted) break
-      out.push({ name: c.name, result: 'could-not-run', detail: `the check window failed (${(e as Error).message})` })
+    // A check window that could not be set up (a busy PC) is tried once more before the check counts as "could not run".
+    let report: PageReport | null = null
+    let failed = ''
+    for (let attempt = 0; attempt < 2 && !signal?.aborted; attempt++) {
+      try {
+        report = await untilAborted(checkPage(target, CHECK_WAIT_MS, signal, c.actions as PageAction[], { limitMs: CHECK_LIMIT_MS }), signal)
+        failed = ''
+      } catch (e) {
+        report = null
+        failed = (e as Error).message
+        continue
+      }
+      if (couldNotRunReason(report, { fullLimit: true }) !== 'the check window could not be set up') break
+    }
+    if (signal?.aborted) break
+    if (!report) {
+      out.push({ name: c.name, result: 'could-not-run', detail: `the check window failed (${failed})` })
       continue
     }
     const judged = judgeCheck(report, c as unknown as Parameters<typeof judgeCheck>[1], target, { fullLimit: true })

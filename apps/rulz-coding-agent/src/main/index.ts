@@ -11,7 +11,7 @@ import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
 import { codingKitDir } from './agent/codingKit'
-import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, readCodingIdentity } from './agent/codingRuns'
+import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, codingRefusesSettings, practiceKeys, readCodingIdentity } from './agent/codingRuns'
 import { QueueRunner, queueRefusesSettings } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
@@ -310,6 +310,12 @@ async function main(): Promise<void> {
     identity: (choice, offMachineOk, signal) =>
       readCodingIdentity(client, choice, settings.get().modelSampling[choice.model], offMachineOk, { instructions: settings.get().instructions, signal }),
     checkPage: checkPageInWindow,
+    // The address requests really go to (the client's), which a reconnect can move as well as the settings.
+    serverUrl: () => connection.url,
+    // The open project is the practice folder while a task is graded: its app (Run my app) is stopped first.
+    stopApp: async () => {
+      await runner?.stop()
+    },
     // A coding run, an RE batch run, the queue and a save to GitHub never run together.
     othersIdle: () => {
       batch.assertIdle()
@@ -321,8 +327,10 @@ async function main(): Promise<void> {
   })
   // While a coding practice run is going, nothing (this window or the phone) may change its task, project or app:
   // the run is stopped in Coding practice. The runner's own switches go through the switcher, not these handlers.
-  setGate((channel) => {
+  setGate((channel, args) => {
     if (CODING_HANDS_OFF_CHANNELS.has(channel)) coding.assertHandsOff()
+    // Settings the run depends on (server, model, sampling, reply length, instructions, ...) wait too; the theme does not.
+    if (channel === 'settings:update' && codingRefusesSettings(args[0])) coding.assertHandsOff()
   })
 
   /** Refuses while a batch run, the queue, a coding practice run or a save to GitHub runs: the handlers that start a task, change the project or its history. */
@@ -792,7 +800,17 @@ async function main(): Promise<void> {
     practiceRoot,
     now: Date.now(),
     startedAt: (id) => codingStore.get(id)?.createdAt,
-    keysOf: (id) => codingStore.get(id)?.items.flatMap((i) => (i.projectKey ? [i.projectKey] : [])) ?? []
+    keysOf: (id) => {
+      const run = codingStore.get(id)
+      return run ? practiceKeys(practiceRoot, run) : []
+    },
+    runs: () =>
+      codingStore.list().map((r) => ({
+        id: r.id,
+        startedAt: r.createdAt,
+        keys: practiceKeys(practiceRoot, r),
+        done: r.items.every((i) => !i.folder || i.folderGone)
+      }))
   })
     .then((gone) => codingStore.markFoldersGone(gone))
     .catch((e) => console.error('[coding] clean-up:', e))

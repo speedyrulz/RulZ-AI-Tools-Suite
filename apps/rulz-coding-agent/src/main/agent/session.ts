@@ -56,7 +56,7 @@ import * as files from './fileTools'
 import type { ToolOutcome } from './fileTools'
 import { LoopGuard, type GuardTrip } from './loopGuard'
 import { cutTurnContent, NoteQueue, noteMessage } from './notes'
-import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, type PageAction, type PageReport, type PageTarget } from './pageCheck'
+import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, practicePageRefusal, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
@@ -2633,8 +2633,15 @@ export class ProjectSession {
 
       case 'check_page': {
         if (!this.deps.checkPage) return { text: 'Checking pages is not available here.', isError: true }
-        const target = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
-        if (target instanceof Error) return { text: target.message, isError: true }
+        // A practice task may only open its own files: no address on this computer (another app or server).
+        if (this.practiceOnly) {
+          const refused = await practicePageRefusal(root, args.page ?? args.url ?? args.path)
+          if (refused) return { text: `Refused: ${refused} ${PRACTICE_REFUSAL}`, isError: true }
+        }
+        const found = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
+        if (found instanceof Error) return { text: found.message, isError: true }
+        // In a practice task the window loads nothing but this folder's files.
+        const target: PageTarget = this.practiceOnly ? { ...found, practiceFolder: root } : found
         const parsed = parsePageActions(args.actions)
         if ('error' in parsed) return { text: parsed.error, isError: true }
         const actions = parsed.actions

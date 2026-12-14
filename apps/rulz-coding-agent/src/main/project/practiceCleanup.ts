@@ -29,6 +29,16 @@ const strictlyInside = (root: string, p: string): boolean => insideRoot(root, p)
 const code = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | null)?.code
 const same = (a: Stats, b: Stats): boolean => a.dev === b.dev && a.ino === b.ino && a.isDirectory() === b.isDirectory() && a.isSymbolicLink() === b.isSymbolicLink()
 
+/** lstat, or null when nothing is there (ENOENT); any other failure is thrown, never taken for "gone". */
+async function lstatOrNull(p: string): Promise<Stats | null> {
+  try {
+    return await fs.lstat(p)
+  } catch (e) {
+    if (code(e) === 'ENOENT') return null
+    throw e
+  }
+}
+
 /** Removes a link itself (a file symlink, a directory symlink or a junction), never what it points at. */
 async function removeLink(p: string): Promise<void> {
   try {
@@ -50,30 +60,56 @@ async function withWritable(p: string, fn: () => Promise<void>): Promise<void> {
   }
 }
 
-/** Throws when `p` is no longer what was first seen there (it was swapped for a link or another folder meanwhile). */
-async function unchanged(p: string, first: Stats): Promise<void> {
-  const now = await fs.lstat(p)
-  if (!same(first, now)) throw new Error(`${p} changed while it was being deleted, so it was left alone.`)
+/** The file system calls the identity check uses (replaceable in tests). */
+export interface IdentityFs {
+  lstat(p: string): Promise<Stats>
+  realpath(p: string): Promise<string>
+}
+const realFs: IdentityFs = { lstat: (p) => fs.lstat(p), realpath: (p) => fs.realpath(p) }
+
+/**
+ * Throws unless the folder `dir` is still what was first seen there (same dev/ino, a folder, not a link) and its real
+ * path is still `dir` itself, inside `realRoot`: a parent swapped for a link or another folder meanwhile is caught here.
+ */
+export async function verifyDir(dir: string, first: Stats, realRoot: string, io: IdentityFs = realFs): Promise<void> {
+  const changed = new Error(`${dir} changed while it was being deleted, so it was left alone.`)
+  const now = await io.lstat(dir).catch(() => null)
+  if (!now || !same(first, now) || now.isSymbolicLink() || !now.isDirectory()) throw changed
+  const real = await io.realpath(dir).catch(() => null)
+  if (!real || normPath(real) !== normPath(dir) || !insideRoot(realRoot, real)) throw changed
 }
 
-/** Walks down without following links: links are removed as links, folders emptied then removed, files deleted. */
-async function removeWalk(p: string): Promise<void> {
-  const st = await fs.lstat(p).catch(() => null)
+/**
+ * Walks down without following links: links are removed as links, folders emptied then removed, files deleted. `p` is a
+ * real path inside `realRoot`; the folder holding it is checked (`parent`) before each operation on it.
+ */
+async function removeWalk(p: string, realRoot: string, parent?: { dir: string; st: Stats }): Promise<void> {
+  const check = (): Promise<void> => (parent ? verifyDir(parent.dir, parent.st, realRoot) : Promise.resolve())
+  await check()
+  const st = await fs.lstat(p).catch((e: unknown) => {
+    if (code(e) === 'ENOENT') return null
+    throw e
+  })
   if (!st) return
-  if (st.isSymbolicLink()) return removeLink(p)
+  if (st.isSymbolicLink()) {
+    await check()
+    return removeLink(p)
+  }
   if (st.isDirectory()) {
-    await unchanged(p, st)
-    for (const name of await fs.readdir(p)) await removeWalk(join(p, name))
-    await unchanged(p, st)
+    await verifyDir(p, st, realRoot)
+    for (const name of await fs.readdir(p)) await removeWalk(join(p, name), realRoot, { dir: p, st })
+    await verifyDir(p, st, realRoot)
+    await check()
     await withWritable(p, () => fs.rmdir(p))
     return
   }
+  await check()
   await withWritable(p, () => fs.unlink(p))
 }
 
 /** Throws when `p` exists and is a link (a symlink or a junction): nothing is deleted through it. */
 async function notALink(p: string, what: string): Promise<void> {
-  const st = await fs.lstat(p).catch(() => null)
+  const st = await lstatOrNull(p)
   if (st?.isSymbolicLink()) throw new Error(`${what} (${p}) is a link, so nothing was deleted through it.`)
 }
 
@@ -84,12 +120,18 @@ async function notALink(p: string, what: string): Promise<void> {
 export async function removeInside(root: string, target: string): Promise<void> {
   const abs = resolve(target)
   if (!strictlyInside(root, abs)) throw new Error(`${abs} is not inside ${root}, so it was not deleted.`)
-  const realRoot = await fs.realpath(root).catch(() => null)
+  // Only "not there" (ENOENT) counts as already deleted; any other failure is a failure (kept for a retry).
+  const gone = (e: unknown): null => {
+    if (code(e) === 'ENOENT') return null
+    throw e
+  }
+  const realRoot = await fs.realpath(root).catch(gone)
   if (!realRoot) return
-  const realParent = await fs.realpath(dirname(abs)).catch(() => null)
+  const realParent = await fs.realpath(dirname(abs)).catch(gone)
   if (!realParent) return
   if (!insideRoot(realRoot, realParent)) throw new Error(`${abs} leads out of ${root}, so it was not deleted.`)
-  await removeWalk(join(realParent, basename(abs)))
+  const parentSt = await fs.lstat(realParent)
+  await removeWalk(join(realParent, basename(abs)), realRoot, { dir: realParent, st: parentSt })
 }
 
 /** Deletes the app's data for one project key. */
@@ -110,73 +152,114 @@ export const forgetProjectKey: ForgetFn = async (userData, key) => {
   if (errors.length) throw new Error(errors.join('; '))
 }
 
-/** The project keys whose data is still to be deleted. */
-async function readPending(userData: string): Promise<string[]> {
-  const raw = await readJson<unknown>(join(userData, CLEANUP_FILE), { v: 1, keys: [] }).catch(() => null)
-  const o = raw as { v?: unknown; keys?: unknown } | null
-  return o && o.v === 1 && Array.isArray(o.keys) ? o.keys.filter((k): k is string => typeof k === 'string' && KEY.test(k)) : []
+/** A practice folder's project key with the folder it belongs to (so the key can be checked again before deleting by it). */
+export interface PracticeKey {
+  key: string
+  folder: string
+}
+
+/**
+ * The entries whose key really is their folder's (projectKey of the folder) and whose folder is a task folder inside the
+ * practice root (`<root>/<run>/<task>`): anything else (an edited file could name the owner's project) is ignored and
+ * logged, so data is only ever deleted for practice folders.
+ */
+export function checkedKeys(practiceRoot: string, entries: Iterable<PracticeKey>): PracticeKey[] {
+  const out = new Map<string, PracticeKey>()
+  for (const e of entries) {
+    const ok =
+      !!e && typeof e.key === 'string' && typeof e.folder === 'string' && KEY.test(e.key) && strictlyInside(practiceRoot, e.folder) &&
+      relative(resolve(practiceRoot), resolve(e.folder)).split(sep).length === 2 && projectKey(e.folder) === e.key
+    if (ok) out.set(e.key, { key: e.key, folder: e.folder })
+    else console.warn('[coding] ignored a project key that is not its practice folder\'s:', e)
+  }
+  return [...out.values()]
+}
+
+/** The entries whose data is still to be deleted (an older file of bare keys can't be checked, so it is ignored). */
+async function readPending(userData: string): Promise<PracticeKey[]> {
+  const raw = await readJson<unknown>(join(userData, CLEANUP_FILE), { v: 2, items: [] }).catch(() => null)
+  const o = raw as { v?: unknown; items?: unknown } | null
+  if (!o || o.v !== 2 || !Array.isArray(o.items)) return []
+  return o.items.filter((x): x is PracticeKey => !!x && typeof x === 'object' && typeof (x as PracticeKey).key === 'string' && typeof (x as PracticeKey).folder === 'string')
 }
 
 let pendingQueue: Promise<unknown> = Promise.resolve()
 
 /** Changes the pending list in turn (Remove and the start-up clean-up may run together). */
-function changePending(userData: string, fn: (keys: Set<string>) => void): Promise<void> {
+function changePending(userData: string, fn: (pending: Map<string, PracticeKey>) => void): Promise<void> {
   const next = pendingQueue
     .catch(() => undefined)
     .then(async () => {
-      const keys = new Set(await readPending(userData))
-      const before = [...keys].join('\n')
-      fn(keys)
-      if ([...keys].join('\n') === before) return
-      if (keys.size) await writeJsonAtomic(join(userData, CLEANUP_FILE), { v: 1, keys: [...keys] })
+      const pending = new Map((await readPending(userData)).map((e) => [e.key, e] as const))
+      const before = JSON.stringify([...pending.values()])
+      fn(pending)
+      if (JSON.stringify([...pending.values()]) === before) return
+      if (pending.size) await writeJsonAtomic(join(userData, CLEANUP_FILE), { v: 2, items: [...pending.values()] })
       else await fs.rm(join(userData, CLEANUP_FILE), { force: true })
     })
   pendingQueue = next
   return next
 }
 
-/** Deletes the data of each key; the ones that fail are logged and kept for the next start. Returns the failed keys. */
-export async function forgetKeys(userData: string, keys: Iterable<string>, forget: ForgetFn = forgetProjectKey): Promise<string[]> {
-  const failed: string[] = []
+/**
+ * Deletes the data of each practice folder (entries checked with checkedKeys first); the ones that fail are logged and
+ * kept for the next start. Returns the failed keys.
+ */
+export async function forgetKeys(userData: string, practiceRoot: string, entries: Iterable<PracticeKey>, forget: ForgetFn = forgetProjectKey): Promise<string[]> {
+  const failed: PracticeKey[] = []
   const done: string[] = []
-  for (const key of new Set(keys)) {
+  for (const e of checkedKeys(practiceRoot, entries)) {
     try {
-      await forget(userData, key)
-      done.push(key)
-    } catch (e) {
-      console.error(`[coding] could not delete the app's data of a practice folder (${key}); it is tried again at the next start:`, e)
-      failed.push(key)
+      await forget(userData, e.key)
+      done.push(e.key)
+    } catch (err) {
+      console.error(`[coding] could not delete the app's data of a practice folder (${e.key}); it is tried again at the next start:`, err)
+      failed.push(e)
     }
   }
   await changePending(userData, (pending) => {
     for (const k of done) pending.delete(k)
-    for (const k of failed) pending.add(k)
-  }).catch((e) => console.error('[coding] could not note the practice data still to delete:', e))
-  return failed
+    for (const e of failed) pending.set(e.key, e)
+  }).catch((err) => console.error('[coding] could not note the practice data still to delete:', err))
+  return failed.map((e) => e.key)
 }
 
-/** At app start: tries again to delete the data that could not be deleted before. Returns the keys still failing. */
-export async function retryPendingForget(userData: string, forget: ForgetFn = forgetProjectKey): Promise<string[]> {
-  const keys = await readPending(userData)
-  return keys.length ? forgetKeys(userData, keys, forget) : []
+/** At app start: tries again to delete the data that could not be deleted before (checked again). Returns the keys still failing. */
+export async function retryPendingForget(userData: string, practiceRoot: string, forget: ForgetFn = forgetProjectKey): Promise<string[]> {
+  const pending = await readPending(userData)
+  if (!pending.length) return []
+  const ok = new Set(checkedKeys(practiceRoot, pending).map((e) => e.key))
+  // Entries that fail the check are dropped from the file, never deleted by.
+  if (ok.size < pending.length) await changePending(userData, (p) => {
+    for (const k of [...p.keys()]) if (!ok.has(k)) p.delete(k)
+  }).catch(() => undefined)
+  return forgetKeys(userData, practiceRoot, pending, forget)
 }
 
 /**
  * Deletes one run's folders (`<practiceRoot>/<runId>`) and the app's data for each task folder: the keys recorded when
  * the folders were made (`keys`) and those of the folders found there. Refuses a root or run folder that is a link.
  */
-export async function removeRunFolders(userData: string, practiceRoot: string, runId: string, opts: { keys?: string[]; forget?: ForgetFn } = {}): Promise<void> {
+export async function removeRunFolders(userData: string, practiceRoot: string, runId: string, opts: { keys?: PracticeKey[]; forget?: ForgetFn } = {}): Promise<void> {
   const runDir = join(practiceRoot, runId)
   if (!strictlyInside(practiceRoot, runDir) || runId.includes('/') || runId.includes('\\') || runId.startsWith('.')) throw new Error('Not a practice run folder.')
   await notALink(practiceRoot, 'The practice folder')
   await notALink(runDir, "The run's folder")
-  const keys = new Set(opts.keys ?? [])
-  const st = await fs.lstat(runDir).catch(() => null)
+  const rootSt = await lstatOrNull(practiceRoot)
+  const keys: PracticeKey[] = [...(opts.keys ?? [])]
+  const st = await lstatOrNull(runDir)
   if (st?.isDirectory()) {
-    for (const name of await fs.readdir(runDir).catch(() => [] as string[])) keys.add(projectKey(join(runDir, name)))
+    for (const name of await fs.readdir(runDir).catch(() => [] as string[])) keys.push({ key: projectKey(join(runDir, name)), folder: join(runDir, name) })
   }
-  await forgetKeys(userData, keys, opts.forget)
-  if (st) await removeInside(practiceRoot, runDir)
+  await forgetKeys(userData, practiceRoot, keys, opts.forget)
+  if (!st || !rootSt) return
+  // Checked again after the (slow) data deletes: the root and the run folder must still be the ones first seen.
+  const rootNow = await lstatOrNull(practiceRoot)
+  const runNow = await lstatOrNull(runDir)
+  if (!rootNow || !same(rootSt, rootNow) || rootNow.isSymbolicLink()) throw new Error('The practice folder changed while its run was being deleted, so it was left alone.')
+  if (!runNow) return
+  if (!same(st, runNow) || runNow.isSymbolicLink()) throw new Error("The run's folder changed while it was being deleted, so it was left alone.")
+  await removeInside(practiceRoot, runDir)
 }
 
 /**
@@ -190,16 +273,26 @@ export async function cleanupPractice(opts: {
   now: number
   maxAgeMs?: number
   startedAt?: (runId: string) => number | undefined
-  keysOf?: (runId: string) => string[]
+  keysOf?: (runId: string) => PracticeKey[]
+  /** The runs the store knows (with their checked keys): an old one whose folder is gone still has its data deleted. */
+  runs?: () => Array<{ id: string; startedAt: number; keys: PracticeKey[]; done: boolean }>
   forget?: ForgetFn
 }): Promise<Set<string>> {
   const gone = new Set<string>()
-  await retryPendingForget(opts.userData, opts.forget)
+  await retryPendingForget(opts.userData, opts.practiceRoot, opts.forget)
+  const maxAge = opts.maxAgeMs ?? PRACTICE_MAX_AGE_MS
   const top = await fs.lstat(opts.practiceRoot).catch(() => null)
   // The root itself is never a link: then nothing is touched.
-  if (!top?.isDirectory() || top.isSymbolicLink()) return gone
-  const maxAge = opts.maxAgeMs ?? PRACTICE_MAX_AGE_MS
-  for (const name of await fs.readdir(opts.practiceRoot)) {
+  if (top?.isSymbolicLink() || (top && !top.isDirectory())) return gone
+  const names = top ? await fs.readdir(opts.practiceRoot) : []
+  // Old runs whose whole folder is gone already (deleted by hand): only their recorded data is left to delete.
+  const present = new Set(names.map((n) => normPath(join(opts.practiceRoot, n))))
+  for (const run of opts.runs?.() ?? []) {
+    if (run.done || opts.now - run.startedAt <= maxAge || present.has(normPath(join(opts.practiceRoot, run.id)))) continue
+    const failed = await forgetKeys(opts.userData, opts.practiceRoot, run.keys, opts.forget)
+    if (!failed.length) gone.add(run.id)
+  }
+  for (const name of names) {
     const p = join(opts.practiceRoot, name)
     const st = await fs.lstat(p).catch(() => null)
     if (!st) continue

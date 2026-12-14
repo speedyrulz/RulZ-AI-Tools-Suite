@@ -2,9 +2,12 @@
 // fail on the starter (or the empty folder), pass on two differently written correct solutions, and fail on a
 // plausible wrong one. The grading is the app's own (gradeFolder), only check_page is forwarded to a tiny Electron
 // driver (as in saved-checks.e2e.ts). The solutions are in tests/fixtures/coding-kit and are not shipped.
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { _electron as electron, type ElectronApplication } from 'playwright-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -98,11 +101,44 @@ describe('coding practice kit', () => {
   it('a page whose script never ends is broken, not "could not run"', { timeout: 240_000 }, async () => {
     const r = await grade('build-counter', 'wrong-hang')
     expect(r.result, JSON.stringify(r.checks)).toBe('broken')
-    expect(r.checks.every((c) => c.result === 'broken')).toBe(true)
+    expect(r.checks.every((c) => c.result === 'broken'), JSON.stringify(r.checks)).toBe(true)
   })
 
   it('an empty folder is broken because index.html is missing', async () => {
     const r = await grade('build-tabs', null)
     expect(r.checks[0]).toEqual({ name: 'Opening the About tab', result: 'broken', detail: 'index.html is missing' })
+  })
+  it('a practice page gets nothing from a service on this computer (frame, picture, fetch); an ordinary check still can', { timeout: 120_000 }, async () => {
+    const hits: string[] = []
+    const server = createServer((req, res) => {
+      hits.push(req.url ?? '')
+      res.writeHead(200, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' })
+      res.end(`SECRET${req.url}`)
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const port = (server.address() as AddressInfo).port
+    try {
+      const folder = join(base, `local-service-${++n}`)
+      mkdirSync(folder)
+      const svc = `http://127.0.0.1:${port}`
+      writeFileSync(
+        join(folder, 'index.html'),
+        `<!doctype html><body><p>page</p><iframe src="${svc}/frame"></iframe><img src="${svc}/img.png">` +
+          `<script>fetch('${svc}/fetch').then((r) => r.text()).then((t) => document.body.append(' GOT:' + t)).catch(() => document.body.append(' NOFETCH'))</script></body>`
+      )
+      const page = { url: pathToFileURL(join(folder, 'index.html')).href, allowedPrefix: pathToFileURL(folder).href + '/' }
+      const strict = await checkPage({ ...page, practiceFolder: folder }, 1500, undefined)
+      expect(strict.text).toContain('page')
+      expect(strict.text).not.toContain('SECRET')
+      expect(strict.text).toContain('NOFETCH')
+      expect(hits).toEqual([])
+      expect((strict.blocked ?? []).map((b) => b.url).sort()).toEqual([`${svc}/fetch`, `${svc}/frame`, `${svc}/img.png`])
+      // The same page as an ordinary check: the picture and the fetch reach the service (frames never could).
+      const ordinary = await checkPage(page, 1500, undefined)
+      expect(ordinary.text).toContain('GOT:SECRET/fetch')
+      expect(hits.sort()).toEqual(['/fetch', '/img.png'])
+    } finally {
+      server.close()
+    }
   })
 })

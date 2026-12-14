@@ -1,21 +1,22 @@
 // Coding practice runs: the loop (a fresh folder per task, opened as the project, graded by the app), the time limit,
 // stopping, going back to the owner's project (also after a crash), the lock shared with the other runs, the yes for
 // a model off this computer, a model or settings change, the saved runs file, what a run measures and the scoreboard.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { codingScoreboard, planCodingRun, summarizeCodingRun } from '@shared/coding'
+import { cleanCodingItem, codingScoreboard, planCodingRun, summarizeCodingRun } from '@shared/coding'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
 import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, type ModelChoice } from '@shared/modes'
 import type { CodingKit, CodingRun, CodingState, ModelModes } from '@shared/types'
 import { codingKitDir, CODING_KIT_RESOURCE, loadCodingKit, type CheckPageFn } from '../src/main/agent/codingKit'
 import { BatchRunner, BatchStore } from '../src/main/agent/batch'
-import { CODING_ACTIVE_MESSAGE, CODING_FOREIGN_FILE_NOTICE, CODING_HANDS_OFF_CHANNELS, CODING_HANDS_OFF_MESSAGE, CODING_OWNER, CodingRunner, CodingStore, practiceModelCheck, readCodingIdentity } from '../src/main/agent/codingRuns'
-import type { PageReport } from '../src/main/agent/pageCheck'
+import { CODING_ACTIVE_MESSAGE, CODING_FOREIGN_FILE_NOTICE, CODING_HANDS_OFF_CHANNELS, CODING_HANDS_OFF_MESSAGE, CODING_OWNER, codingRefusesSettings, CodingRunner, CodingStore, practiceKeys, practiceModelCheck, readCodingIdentity } from '../src/main/agent/codingRuns'
+import { practicePageRefusal, type PageReport } from '../src/main/agent/pageCheck'
 import { PRACTICE_REFUSAL, ProjectSession } from '../src/main/agent/session'
+import { removeRunFolders } from '../src/main/project/practiceCleanup'
 import { ProjectSwitcher } from '../src/main/project/projectSwitch'
 import { projectKey } from '../src/main/project/store'
 import { CopySnapshots } from '../src/main/project/snapshots'
@@ -83,6 +84,10 @@ interface HarnessOpts {
   identityTimeoutMs?: number
   stopGraceMs?: number
   approval?: 'careful' | 'balanced' | 'handsoff'
+  serverUrl?: () => string
+  stopApp?: () => Promise<void>
+  /** check_page for the tasks' sessions (none by default). */
+  sessionCheckPage?: CheckPageFn
 }
 
 async function harness(turns: (req: MockRequest, i: number) => MockTurn, opts: HarnessOpts = {}) {
@@ -114,6 +119,7 @@ async function harness(turns: (req: MockRequest, i: number) => MockTurn, opts: H
         { id: 'Other-Model', loaded: true, loadedContext: 65536 }
       ],
       refreshModels: () => undefined,
+      ...(opts.sessionCheckPage ? { checkPage: opts.sessionCheckPage as never } : {}),
       snapshotter: async () => new CopySnapshots(store.backupDir(root), root, trash),
       trash
     })
@@ -158,7 +164,9 @@ async function harness(turns: (req: MockRequest, i: number) => MockTurn, opts: H
     broadcast: (s) => states.push(s),
     msPerMinute: opts.msPerMinute ?? 60_000,
     identityTimeoutMs: opts.identityTimeoutMs,
-    stopGraceMs: opts.stopGraceMs
+    stopGraceMs: opts.stopGraceMs,
+    serverUrl: opts.serverUrl,
+    stopApp: opts.stopApp
   })
   return {
     mock,
@@ -497,7 +505,7 @@ describe('coding practice runs', () => {
     try {
       await h.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
       const run = await h.finished()
-      const removed: [string, string[]][] = []
+      const removed: [string, { key: string; folder: string }[]][] = []
       // The folder's project key was recorded when it was made, so its data goes even if the folder is gone by then.
       expect(run.items[0].projectKey).toBe(projectKey(run.items[0].folder!))
       // Not while its folder is the open project.
@@ -505,7 +513,7 @@ describe('coding practice runs', () => {
       await expect(h.runner.delete(run.id, async () => undefined)).rejects.toThrow("That run's folder is the open project.")
       await h.switcher.open(h.owner, CODING_OWNER)
       const s = await h.runner.delete(run.id, async (id, keys) => void removed.push([id, keys]))
-      expect(removed).toEqual([[run.id, [run.items[0].projectKey!]]])
+      expect(removed).toEqual([[run.id, [{ key: run.items[0].projectKey!, folder: run.items[0].folder! }]]])
       expect(s.runs).toEqual([])
     } finally {
       await h.close()
@@ -579,7 +587,9 @@ describe('coding practice: review fixes', () => {
       h.settings.model = 'Other-Model'
       await h.runner.start({ kind: 'all' }, 1)
       const run = await h.finished()
-      expect(run.items[0]).toMatchObject({ status: 'error', model: 'Other-Model' })
+      // The refused model is not recorded as the one the task used.
+      expect(run.items[0]).toMatchObject({ status: 'error' })
+      expect(run.items[0].model).toBeUndefined()
       expect(run.items[0].error).toMatch(/The model changed during the run \(to Other-Model\)/)
       expect(run.status).toBe('stopped')
       expect(run.items[1].status).toBe('pending')
@@ -849,7 +859,7 @@ describe('coding practice: review fixes', () => {
     for (const c of ['coding:stop', 'coding:state', 'projects:current', 'run:state', 'files:diff']) expect(CODING_HANDS_OFF_CHANNELS.has(c), c).toBe(false)
     // index.ts puts the list in front of every handler.
     const index = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
-    expect(index).toMatch(/setGate\(\(channel\) => \{\s*if \(CODING_HANDS_OFF_CHANNELS\.has\(channel\)\) coding\.assertHandsOff\(\)/)
+    expect(index).toMatch(/setGate\(\(channel, args\) => \{\s*if \(CODING_HANDS_OFF_CHANNELS\.has\(channel\)\) coding\.assertHandsOff\(\)/)
     const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }, { delayFor: 'ALPHA-TASK' }))
     try {
       expect(() => h.runner.assertHandsOff()).not.toThrow()
@@ -867,6 +877,258 @@ describe('coding practice: review fixes', () => {
     const ws = readFileSync(join(__dirname, '..', 'src', 'renderer', 'src', 'stores', 'workspace.ts'), 'utf8')
     expect(ws).toMatch(/invoke\('projects:current'\)/)
   })
+})
+
+describe('coding practice: second review fixes', () => {
+  it('a practice task may only open pages that are files in its own folder: no address, no file outside', async () => {
+    const seen: string[] = []
+    const spy: CheckPageFn = async (target) => {
+      seen.push(target.url)
+      return { url: target.url, title: '', messages: [], failedRequests: [], text: 'ok', controls: [], visuals: 0, steps: [] } as PageReport
+    }
+    let ownerPage = ''
+    // (Three refusals in a row: more would trip the loop guard, which is not what this tests.)
+    const pages = (): string[] => ['index.html', 'http://localhost:5173/', ownerPage, '../other.html']
+    const turns = (req: MockRequest): MockTurn => {
+      const done = (req.body.messages ?? []).filter((m) => m.role === 'tool').length
+      if (done === 0) return { content: 'Writing it.', toolCalls: [call('write_file', { path: 'index.html', content: 'alpha works', summary: 'Page' })] }
+      const page = pages()[done - 1]
+      if (page !== undefined) return { content: 'Looking.', toolCalls: [call('check_page', { page })] }
+      return { content: 'Done.' }
+    }
+    const h = await harness(turns, { sessionCheckPage: spy })
+    try {
+      writeFileSync(join(h.owner, 'secret.html'), '<p>owner</p>')
+      ownerPage = pathToFileURL(join(h.owner, 'secret.html')).href
+      await h.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
+      const run = await h.finished()
+      expect(run.items[0].status).toBe('works')
+      // Only the task's own page was opened.
+      expect(seen).toEqual([pathToFileURL(join(run.items[0].folder!, 'index.html')).href])
+      const last = [...h.mock.requests].reverse().find((r) => (r.body.messages ?? []).some((m) => m.role === 'tool'))!
+      const texts = (last.body.messages ?? []).filter((m) => m.role === 'tool').map((m) => m.content)
+      expect(texts.filter((t) => t.startsWith('Refused:') && t.includes(PRACTICE_REFUSAL)).length).toBe(3)
+    } finally {
+      await h.close()
+    }
+    // A link inside the folder that leads out is refused too.
+    const folder = join(base, `page-folder-${++counter}`)
+    const outside = join(base, `page-outside-${counter}`)
+    mkdirSync(folder)
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'page.html'), 'x')
+    writeFileSync(join(folder, 'index.html'), 'x')
+    symlinkSync(outside, join(folder, 'out'), 'junction')
+    expect(await practicePageRefusal(folder, 'out/page.html')).toMatch(/not a file inside this folder/)
+    expect(await practicePageRefusal(folder, 'index.html')).toBeNull()
+    expect(await practicePageRefusal(folder, pathToFileURL(join(folder, 'index.html')).href)).toBeNull()
+    for (const page of ['ws://localhost:1', 'localhost:8080', 'http://127.0.0.1:7860/api', 'https://example.com/']) expect(await practicePageRefusal(folder, page), page).toMatch(/is an address/)
+    expect(await practicePageRefusal(folder, '../x.html')).toMatch(/not a file inside this folder/)
+  })
+
+  it('a recorded project key that is not its practice folder\'s is ignored: the owner\'s data is never deleted', async () => {
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }))
+    try {
+      await h.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
+      const run = await h.finished()
+      const good = run.items[0].projectKey!
+      expect(practiceKeys(h.practiceRoot, run)).toEqual([{ key: good, folder: run.items[0].folder }])
+      // An edited file names the owner's project.
+      const ownerKey = projectKey(h.owner)
+      mkdirSync(join(h.dataDir, 'projects'), { recursive: true })
+      writeFileSync(join(h.dataDir, 'projects', `${ownerKey}.json`), '{"owner":true}')
+      const forged = { ...run, items: run.items.map((i) => ({ ...i, projectKey: ownerKey })) }
+      expect(practiceKeys(h.practiceRoot, forged)).toEqual([])
+      // A task id that walks out of the run folder never matches either.
+      expect(practiceKeys(h.practiceRoot, { id: run.id, items: [{ ...run.items[0], taskId: '../..', projectKey: projectKey(join(h.practiceRoot, run.id, '../..-1')) }] })).toEqual([])
+      await h.codingStore.put(forged)
+      await h.runner.delete(run.id, (runId, keys) => removeRunFolders(h.dataDir, h.practiceRoot, runId, { keys }))
+      expect(readFileSync(join(h.dataDir, 'projects', `${ownerKey}.json`), 'utf8')).toBe('{"owner":true}')
+      expect(existsSync(run.items[0].folder!)).toBe(false)
+      // The saved file keeps only keys shaped like one.
+      expect(cleanCodingItem({ ...run.items[0], projectKey: '../../x' })?.projectKey).toBeUndefined()
+      expect(cleanCodingItem(run.items[0])?.projectKey).toBe(good)
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('settings the run depends on can\'t change while it is going (computer and phone go through the same gate)', () => {
+    for (const patch of [{ model: 'x' }, { serverUrl: 'http://x' }, { apiKey: 'k' }, { modelSampling: {} }, { instructions: 'y' }, { approval: 'careful' }, { maxSteps: 3 }, { theme: 'dark', model: 'x' }]) {
+      expect(codingRefusesSettings(patch), JSON.stringify(patch)).toBe(true)
+    }
+    for (const patch of [{ theme: 'dark' }, { keepThinkingOpen: true }, { remoteEnabled: true }, {}]) expect(codingRefusesSettings(patch), JSON.stringify(patch)).toBe(false)
+    for (const c of ['models:setLoadSettings', 'models:reloadMode', 'server:connect']) expect(CODING_HANDS_OFF_CHANNELS.has(c), c).toBe(true)
+    const index = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    expect(index).toMatch(/if \(channel === 'settings:update' && codingRefusesSettings\(args\[0\]\)\) coding\.assertHandsOff\(\)/)
+    // The per-task check also compares the server address the run started with; a refused model is not recorded as used.
+    const used: string[] = []
+    let server = 'http://a'
+    const check = practiceModelCheck({ model: MODEL }, (m) => used.push(m), { startedWith: 'http://a', now: () => server })
+    expect(check({ model: MODEL, rental: false })).toBeNull()
+    server = 'http://b'
+    expect(check({ model: MODEL, rental: false })).toMatch(/The server address changed during the run/)
+    expect(used).toEqual([MODEL])
+    // No address at all (the connection is down) is left to fail as a server error.
+    server = ''
+    expect(check({ model: MODEL, rental: false })).toBeNull()
+  })
+
+  it('a server address changed during a run stops it at the next task; changed while starting, the start gives up', async () => {
+    let server = 'http://a'
+    const inner = writer({ 'ALPHA-TASK': 'alpha works', 'BETA-TASK': 'beta works' })
+    const h = await harness(
+      (req) => {
+        server = 'http://b'
+        return inner(req)
+      },
+      { serverUrl: () => server }
+    )
+    try {
+      await h.runner.start({ kind: 'all' }, 1)
+      const run = await h.finished()
+      expect(run.items.map((i) => i.status)).toEqual(['works', 'error'])
+      expect(run.items[1].error).toMatch(/The server address changed during the run/)
+      expect(run.status).toBe('stopped')
+    } finally {
+      await h.close()
+    }
+    let s2 = 'http://a'
+    const h2 = await harness(writer({ 'ALPHA-TASK': 'alpha works' }), {
+      serverUrl: () => s2,
+      identity: async () => {
+        s2 = 'http://c'
+        return { fingerprint: 'f', settings: '', contextSize: null }
+      }
+    })
+    try {
+      await expect(h2.runner.start({ kind: 'all' }, 1)).rejects.toThrow('The server address changed while the run was starting')
+      expect(h2.opened).toEqual([])
+    } finally {
+      await h2.close()
+    }
+  }, 60_000)
+
+  it('a return file that can\'t be read (not just missing) stops a start and is never replaced or deleted', async () => {
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }))
+    try {
+      // Damaged.
+      mkdirSync(h.dataDir, { recursive: true })
+      writeFileSync(h.returnFile, '{not json')
+      await expect(h.runner.start({ kind: 'all' }, 1)).rejects.toThrow(/can't be read, so no run starts/)
+      await h.runner.recover()
+      expect(readFileSync(h.returnFile, 'utf8')).toBe('{not json')
+      // Not a file at all (EISDIR): the same.
+      rmSync(h.returnFile)
+      mkdirSync(h.returnFile)
+      await expect(h.runner.start({ kind: 'all' }, 1)).rejects.toThrow(/can't be read/)
+      await h.runner.recover()
+      expect(existsSync(h.returnFile)).toBe(true)
+      expect(h.opened).toEqual([])
+      expect(h.runner.active).toBe(false)
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('a project folder that can\'t be checked (not "not there") keeps the return file, at the end of a run and at start', async () => {
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }))
+    try {
+      // A path the file system can't even look at: stat fails with something other than ENOENT/ENOTDIR.
+      const odd = `${h.owner}\u0000odd`
+      await h.switcher.close(CODING_OWNER)
+      writeFileSync(h.returnFile, JSON.stringify({ v: 1, runId: 'old', path: odd }))
+      await h.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
+      const run = await h.finished()
+      expect(run.stopNote).toMatch(/can't be reached now/)
+      expect(JSON.parse(readFileSync(h.returnFile, 'utf8'))).toMatchObject({ path: odd })
+      const before = h.opened.length
+      await h.runner.recover()
+      expect(h.opened.length).toBe(before)
+      expect(existsSync(h.returnFile)).toBe(true)
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('Remove refuses during a project switch, and when the open project is the run\'s folder through a link', async () => {
+    let switching = false
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }), { switching: () => switching })
+    try {
+      await h.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
+      const run = await h.finished()
+      switching = true
+      await expect(h.runner.delete(run.id, async () => undefined)).rejects.toThrow('A project is being opened or closed')
+      switching = false
+      // The run's folder opened through a junction elsewhere: the same folder by its real path.
+      const link = join(base, `link-to-run-${++counter}`)
+      symlinkSync(run.items[0].folder!, link, 'junction')
+      await h.switcher.open(link, CODING_OWNER)
+      await expect(h.runner.delete(run.id, async () => undefined)).rejects.toThrow("That run's folder is the open project.")
+      await h.switcher.open(h.owner, CODING_OWNER)
+      expect((await h.runner.delete(run.id, async () => undefined)).runs).toEqual([])
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('quitting while a start reads the model ends the start: nothing switches, and idle() waits for it', async () => {
+    let release!: () => void
+    let asked = false
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }), {
+      // Ignores the abort: the start must still give up once the read comes back.
+      identity: () => {
+        asked = true
+        return new Promise((r) => (release = () => r({ fingerprint: 'f', settings: '', contextSize: null })))
+      }
+    })
+    try {
+      const started = h.runner.start({ kind: 'all' }, 1)
+      await until(() => asked)
+      h.runner.appClosing()
+      let idle = false
+      const waiting = h.runner.idle().then(() => (idle = true))
+      await sleep(50)
+      expect(idle).toBe(false)
+      release()
+      await expect(started).rejects.toThrow('The app is closing.')
+      await waiting
+      expect(h.opened).toEqual([])
+      expect(existsSync(h.returnFile)).toBe(false)
+      expect(h.runner.active).toBe(false)
+      // And a start after that is refused at once.
+      await expect(h.runner.start({ kind: 'all' }, 1)).rejects.toThrow('The app is closing.')
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('stops the folder\'s app before grading; when that fails the item is "could not run", not graded', async () => {
+    let stops = 0
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }), { stopApp: async () => void stops++ })
+    try {
+      await h.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
+      const run = await h.finished()
+      expect(stops).toBe(1)
+      expect(run.items[0].status).toBe('works')
+    } finally {
+      await h.close()
+    }
+    const h2 = await harness(writer({ 'ALPHA-TASK': 'alpha works' }), {
+      stopApp: async () => {
+        throw new Error('the app would not stop')
+      }
+    })
+    try {
+      await h2.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
+      const run = await h2.finished()
+      expect(run.items[0].status).toBe('could-not-run')
+      expect(run.items[0].checks?.[0].detail).toMatch(/could not be stopped before grading \(the app would not stop\)/)
+      expect(summarizeCodingRun(run).score).toEqual({ solved: 0, tried: 0 })
+    } finally {
+      await h2.close()
+    }
+  }, 60_000)
 })
 
 describe('the saved coding runs file', () => {
@@ -1077,6 +1339,32 @@ describe('the shipped kit', () => {
       expect(!!t.starter).toBe(t.family === 'fix')
       // Every id a check targets is named in the prompt.
       for (const c of t.checks) for (const a of c.actions) if (a.target?.startsWith('#')) expect(t.prompt, `${t.id}: ${a.target}`).toContain(`"${a.target.slice(1)}"`)
+    }
+  })
+})
+
+describe('grading a practice folder', () => {
+  it('tries a check window that could not be set up once more before calling it "could not run"', async () => {
+    const { gradeFolder } = await import('../src/main/agent/codingKit')
+    const dir = mkdtempSync(join(tmpdir(), 'rz-grade-'))
+    try {
+      writeFileSync(join(dir, 'index.html'), '<p>hi</p>')
+      const checks = [{ name: 'Shows hi', page: { kind: 'file', path: 'index.html' }, actions: [], expectText: ['hi'], expectAbsent: [] }] as never
+      const base = { url: 'file:///index.html', title: '', messages: [], failedRequests: [], controls: [], visuals: 0, steps: [] }
+      const setupFailed = { ...base, text: '', crashed: 'check_page could not set up its window to answer pop-ups (alert, confirm) without showing them (busy), so it did not open the page.' } as unknown as PageReport
+      const ran = { ...base, text: 'hi' } as unknown as PageReport
+      let calls = 0
+      const once: CheckPageFn = async () => (++calls === 1 ? setupFailed : ran)
+      const r1 = await gradeFolder(dir, checks, once)
+      expect(calls).toBe(2)
+      expect(r1.checks[0].result).not.toBe('could-not-run')
+      let calls2 = 0
+      const always: CheckPageFn = async () => { calls2++; return setupFailed }
+      const r2 = await gradeFolder(dir, checks, always)
+      expect(calls2).toBe(2)
+      expect(r2.result).toBe('could-not-run')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
