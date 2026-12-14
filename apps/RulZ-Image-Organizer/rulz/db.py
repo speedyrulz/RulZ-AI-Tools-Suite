@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from . import attributes, config
+from .undo import UndoMixin
 
 if TYPE_CHECKING:
     from .faces import DetectedFace, FaceAttrs
@@ -118,6 +119,27 @@ CREATE TABLE IF NOT EXISTS album_photos(
     PRIMARY KEY(album_id, photo_id)
 );
 CREATE INDEX IF NOT EXISTS ix_album_photos_photo ON album_photos(photo_id);
+-- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
+CREATE TABLE IF NOT EXISTS undo_steps(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,    -- never reused: a step's set-aside crop files are named by it
+    label TEXT,
+    at REAL,
+    app_version TEXT
+);
+CREATE TABLE IF NOT EXISTS undo_changes(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,    -- the order the changes were made in
+    step_id INTEGER NOT NULL,
+    tbl TEXT NOT NULL,
+    op TEXT NOT NULL,                        -- 'I' insert, 'U' update, 'D' delete
+    k1, k2                                   -- the row's key: id, or the two columns of a link table
+);
+CREATE INDEX IF NOT EXISTS ix_undo_changes_step ON undo_changes(step_id);
+CREATE TABLE IF NOT EXISTS undo_values(
+    change_id INTEGER NOT NULL,
+    col TEXT NOT NULL,
+    old, new,                                -- insert: new only; delete: old only (the whole row)
+    PRIMARY KEY(change_id, col)
+) WITHOUT ROWID;
 """
 
 # Columns added after the first release: (table, column, definition). They are added to a library made by an
@@ -236,7 +258,7 @@ def from_blob(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32)
 
 
-class Database:
+class Database(UndoMixin):
     def __init__(self, path: Path | str | None = None, timeout: float = 30):
         # The UI passes a short timeout: a click should fail with a message, not freeze the window.
         self.path = str(path or config.db_path())
@@ -417,13 +439,14 @@ class Database:
         return cur.lastrowid
 
     def delete_faces(self, face_ids: list[int]) -> None:
-        """Delete faces and their crop files."""
+        """Delete faces and their crop files. Inside an undo step the crops are set aside for an undo instead."""
         with self.transaction():
             for chunk in _chunks(face_ids, 500):
                 self.x(f"DELETE FROM faces WHERE id IN ({','.join('?' * len(chunk))})", chunk)
             # Unlinked while the write lock is held, so no new face can reuse an id (and its file) meanwhile.
             for fid in face_ids:
-                _unlink(config.face_crop_path(fid))
+                if not self.set_crop_aside(fid):
+                    _unlink(config.face_crop_path(fid))
 
     def clear_photo_faces(self, photo_id: int) -> None:
         """Delete every face of a photo, crop files included."""

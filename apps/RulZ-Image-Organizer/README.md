@@ -95,8 +95,8 @@ photos only to the AI server you choose, and asks before sending any to another 
   a new photo. Photos that were skipped (a missing file, or a move into the folder they are already in) are
   listed when it finishes. The last folder and the tick box are remembered.
 - **People**: automatic face groups. Click a group, then its name, to name it. Select several groups (hover → tick the
-  circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging, since a merge
-  can't be undone). Naming a group with an existing name offers to merge them. Hide people you
+  circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging; you can undo a
+  merge with Ctrl+Z). Naming a group with an existing name offers to merge them. Hide people you
   don't care about. **Ungroup** dissolves a wrong group.
 - **Often with** (on a person's page, once the person has a name): the people who share the most photos with
   them, with how many. Click one to search the photos with both. The **Timeline** tab shows their photos by
@@ -120,6 +120,23 @@ photos only to the AI server you choose, and asks before sending any to another 
 
   ![Choose your look](docs/screenshots/05-choose-your-look.png)
 - Supports JPG, PNG, WebP, BMP, GIF, TIFF and HEIC/HEIF (iPhone) photos.
+
+### Undo
+- **Ctrl+Z** undoes your last change to people, faces, favourites or albums: a name, a merge, an ungroup,
+  hiding someone, a profile photo, a face you moved, confirmed, said no to, tagged or removed, "not a face",
+  a favourite, and albums made, renamed, deleted, filled or emptied, or given a cover. A text box you are
+  typing in keeps Ctrl+Z for its own text.
+- The **Undo** button at the bottom of the sidebar shows the last change; its arrow lists up to the last 50,
+  and picking one undoes it and everything after it, newest first. After each change a short message at the
+  bottom of the window offers **Undo** too.
+- The last 50 changes are kept with your library, so they can still be undone after RulZ restarts. There is no
+  redo.
+- Scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, and
+  **Copy to folder** are not undone. **Apply and regroup**, removing a folder and updating RulZ clear the list,
+  since older changes can no longer be undone safely after them.
+- RulZ checks first that nothing changed since: if a scan re-analyzed those photos, a face was grouped into a
+  person you made, or a photo was removed, it says so and undoes nothing. That change and the ones before it
+  are then taken off the list. Nothing is ever partly undone.
 
 ### How corrections stick
 - Faces you assign by hand are never moved automatically.

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow,
-                               QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
+                               QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import config, search
 from ..ai import settings as ai_settings
@@ -22,6 +24,7 @@ from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
 from .thumbs import ThumbLoader
+from .toast import Toast, past_tense
 from .viewer import ViewerPage
 from .worker import ScanController
 
@@ -42,6 +45,8 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_file)))
         self.setMinimumSize(980, 640)
         self.db = Database(timeout=UI_DB_TIMEOUT)
+        self.db.enable_undo()  # this connection only: the scanner's and the jobs' writes are never recorded
+        self.db.on_step_recorded = self._step_recorded
         self.scanner = ScanController(self)
         self.ai = AIController(self)  # before the pages: they listen to it
         self._remote_ok: set[str] = set()  # AI servers on other computers the user agreed to send photos to
@@ -90,6 +95,8 @@ class MainWindow(QMainWindow):
         self.ai.progress.connect(self._ai_progress)
         self.ai.saved.connect(self._ai_saved)
         self.ai.finished.connect(self._ai_finished)
+        self.toast = Toast(self)
+        self.toast.undo_clicked.connect(self.undo)
 
         QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.navigate(self.PHOTOS))
         QShortcut(QKeySequence("Ctrl+2"), self, lambda: self.navigate(self.PEOPLE))
@@ -97,6 +104,9 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+4"), self, lambda: self.navigate(self.LIBRARY))
         QShortcut(QKeySequence("F5"), self, self.scanner.scan)
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, lambda: self.set_theme(not theme.is_dark()))
+        # This window only (not a dialog that is part of an edit), and not while a text field has the focus: it
+        # keeps its own Ctrl+Z for the text.
+        QShortcut(QKeySequence.Undo, self, self._undo_key)
 
         geo = config.settings().value("geometry")
         if geo is None and not os.environ.get("RULZ_DATA_DIR"):
@@ -184,6 +194,21 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.side_status)
         lay.addWidget(self.side_progress)
         lay.addSpacing(6)
+        urow = QHBoxLayout()
+        urow.setContentsMargins(0, 0, 0, 0)
+        urow.setSpacing(2)
+        self.undo_btn = self._side_button("  Undo", lambda: self.undo())
+        theme.set_icon(self.undo_btn, "undo", "side_muted", 16)
+        self.undo_btn.setMinimumWidth(0)
+        self.undo_btn.setStyleSheet("#ThemeButton { padding-right: 2px; }")  # more room for the label
+        self.undo_menu_btn = self._side_button("", self._undo_menu)
+        theme.set_icon(self.undo_menu_btn, "chevron_down", "side_muted", 12)
+        self.undo_menu_btn.setToolTip("Undo several steps")
+        self.undo_menu_btn.setFixedWidth(34)
+        self.undo_menu_btn.setStyleSheet("#ThemeButton { padding-left: 0; padding-right: 0; }")
+        urow.addWidget(self.undo_btn, 1)
+        urow.addWidget(self.undo_menu_btn)
+        lay.addLayout(urow)
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("ThemeButton")
         self.theme_btn.setCursor(Qt.PointingHandCursor)
@@ -192,6 +217,7 @@ class MainWindow(QMainWindow):
         self.theme_btn.clicked.connect(lambda: self.set_theme(not theme.is_dark()))
         lay.addWidget(self.theme_btn)
         self._update_theme_button()
+        self._update_undo_button()
         return side
 
     @staticmethod
@@ -202,6 +228,111 @@ class MainWindow(QMainWindow):
         b.setCursor(Qt.PointingHandCursor)
         b.clicked.connect(slot)
         return b
+
+    # ---- undo ------------------------------------------------------------------
+    def toast_left(self) -> int:
+        """Where the content area starts: the toast is centered over it."""
+        return 0 if self.root.currentWidget() is self.viewer else 232
+
+    def _update_undo_button(self):
+        try:
+            steps = self.db.undo_steps(1)
+        except sqlite3.Error:
+            return
+        label = steps[0][1] if steps else ""
+        self.undo_btn.setEnabled(bool(steps))
+        self.undo_menu_btn.setEnabled(bool(steps))
+        for btn in (self.undo_btn, self.undo_menu_btn):  # disabled: 45% opacity, as the design guide says
+            fx = btn.graphicsEffect()
+            if fx is None:
+                fx = QGraphicsOpacityEffect(btn)
+                btn.setGraphicsEffect(fx)
+            fx.setOpacity(1.0 if steps else 0.45)
+        width = 232 - 24 - 34 - 2 - 40  # the sidebar, its margins, the menu arrow, the icon and padding
+        text = f"Undo: {label}" if steps else "Undo"
+        # "&" would make the next letter an Alt shortcut: "Tom & Anna" must show as it is.
+        self.undo_btn.setText("  " + QFontMetrics(self.undo_btn.font()).elidedText(text, Qt.ElideRight, width)
+                              .replace("&", "&&"))
+        self.undo_btn.setToolTip(f"Undo “{label}” (Ctrl+Z)" if steps else "Nothing to undo")
+
+    def _undo_menu(self):
+        try:
+            steps = self.db.undo_steps()
+        except sqlite3.Error:
+            return
+        if not steps:
+            return
+        m = QMenu(self)
+        fm = QFontMetrics(m.font())
+        for i, (step_id, label) in enumerate(steps):
+            text = fm.elidedText(label, Qt.ElideRight, 360)
+            if i:
+                text += f"   ({i + 1} steps)"
+            a = m.addAction(text.replace("&", "&&"))
+            a.setToolTip(label)
+            a.triggered.connect(lambda _=False, s=step_id: self.undo(s))
+        m.exec(self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
+
+    def _undo_key(self):
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return  # the text field's own undo
+        self.undo()
+
+    def _step_recorded(self, step_id: int, label: str):
+        self._update_undo_button()
+        self.toast.show_message(past_tense(label), undo=True)
+
+    def undo(self, step_id: int | None = None):
+        """Undo the latest step, or ``step_id`` and every newer one."""
+        if self.db._undo_depth:
+            return  # an edit's dialog is still open
+        try:
+            if not self.db.undo_steps(1):
+                self._update_undo_button()  # cleared on the scan thread
+                return
+        except sqlite3.Error:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # a merge of thousands of faces takes a moment
+        try:
+            results = [self.db.undo_last()] if step_id is None else self.db.undo_to(step_id)
+        finally:
+            QApplication.restoreOverrideCursor()
+        done = [r for r in results if r.status == "done"]
+        loader = ThumbLoader.instance()
+        for r in done:
+            for fid in r.faces:
+                loader.invalidate(config.face_crop_file(fid))
+        if done:
+            if self.root.currentWidget() is self.viewer:
+                self.data_changed(quiet=True)
+                self.viewer.changed = True
+                self.viewer.reload_after_undo()
+            else:
+                self.data_changed()  # a person or album page that is gone goes back to its overview
+        self._update_undo_button()
+        last = results[-1] if results else None
+        if last is not None and last.status == "refused":
+            self.toast.hide()
+            dialogs.info(self, "Couldn't undo", f"Couldn't undo “{last.label}”: the library changed since then "
+                                                f"({last.reason})." + (" Older steps were cleared too."
+                                                                        if last.cleared else ""))
+        elif last is not None and last.status == "busy":
+            self.toast.hide()
+            dialogs.info(self, "Library is busy", "RulZ is saving scan results right now, so nothing was undone. "
+                                                  "Please try again in a moment.")
+        elif last is not None and last.status == "files":
+            self.toast.hide()
+            dialogs.info(self, "Couldn't undo", f"Couldn't undo “{last.label}”: a face picture is open in another "
+                                                "program, so nothing was undone. Please try again in a moment.")
+        elif done:
+            self.toast.show_message(f"Undone: {done[0].label}" if len(done) == 1 else
+                                    f"Undone: {len(done)} steps, back to “{done[-1].label}”")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.toast.isVisible():
+            self.toast.place()
 
     def _update_logo(self):
         pm = QPixmap(theme.logo_file())
@@ -302,7 +433,11 @@ class MainWindow(QMainWindow):
     def toggle_favorites(self, photo_ids: list[int], quiet: bool = False) -> bool:
         """Favourite these photos, or un-favourite them when every one already is. ``quiet`` (the viewer):
         the pages refresh when it closes. Returns True when they are favourites now."""
-        on = self.db.toggle_favorites(photo_ids)
+        n = len(set(photo_ids))
+        with self.db.undoable() as step:
+            on = self.db.toggle_favorites(photo_ids)
+            step.label = (f"Add {plural(n, 'photo')} to favourites" if on
+                          else f"Remove {plural(n, 'photo')} from favourites")
         self.data_changed(quiet=quiet)
         return on
 
@@ -311,15 +446,17 @@ class MainWindow(QMainWindow):
         ids = list(dict.fromkeys(photo_ids))
         if not ids:
             return False
-        album_id = dialogs.pick_album(self, self.db, len(ids))
-        if album_id is None:
-            return False
-        album = self.db.album(album_id)
-        if album is None:
-            dialogs.info(self, "Add to album", "That album was deleted, so nothing was added.")
-            self.data_changed()
-            return False
-        added = self.db.add_to_album(album_id, ids)
+        with self.db.undoable() as step:  # a new album and the photos added to it are one step
+            album_id = dialogs.pick_album(self, self.db, len(ids))
+            if album_id is None:
+                return False
+            album = self.db.album(album_id)
+            if album is None:
+                dialogs.info(self, "Add to album", "That album was deleted, so nothing was added.")
+                self.data_changed()
+                return False
+            step.label = f"Add {plural(len(ids), 'photo')} to “{album.name}”"
+            added = self.db.add_to_album(album_id, ids)
         if added == len(ids):
             self._note = f"Added {plural(added, 'photo')} to “{album.name}”."
         elif added:
@@ -522,6 +659,7 @@ class MainWindow(QMainWindow):
 
     def _schedule_refresh(self):
         self.data_version += 1  # the scanner changed something
+        self._update_undo_button()  # a regroup or folder removal there clears the undo history
         ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
         # The first refresh of a scan stays quick so newly found photos show up right away.
@@ -559,6 +697,7 @@ class MainWindow(QMainWindow):
         self.pages.currentWidget().refresh()
 
     def _refresh_status(self):
+        self._update_undo_button()  # a regroup or folder removal on the scan thread clears the history
         s = self.db.stats()
         text = f"{plural(s['photos'], 'photo')} · {plural(s['people'], 'person')}"
         self.side_status.setText(f"{self._note}\n{text}" if self._note else text)

@@ -30,12 +30,14 @@ class _Thread(QThread):
             if self.job == "regroup":
                 self.progress.emit(0, 0, "Regrouping faces…")
                 r = clustering.regroup(db, self.arg)
+                _clear_undo(db)  # steps made before the regroup can't be undone safely after it
                 self.changed.emit()
                 self.done.emit(f"Grouping updated · {r['new_people']} groups found")
                 return
             if self.job == "remove":
                 self.progress.emit(0, 0, "Removing the folder from your library…")
                 self.rewritten.emit(*db.remove_folder(self.arg))  # their ids may come back for new photos
+                _clear_undo(db)  # nor after a folder removal
                 self.changed.emit()
                 self.done.emit("Folder removed")
                 return
@@ -73,6 +75,13 @@ class _Thread(QThread):
         finally:
             if db is not None:
                 db.close()
+
+
+def _clear_undo(db: Database) -> None:
+    try:
+        db.clear_undo_history()
+    except Exception:  # noqa: BLE001 - a busy library: an undo of an older step is still checked row by row
+        traceback.print_exc()
 
 
 class ScanController(QObject):

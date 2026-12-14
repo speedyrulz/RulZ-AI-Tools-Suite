@@ -283,17 +283,20 @@ def rename_person(parent, db: Database, person_id: int) -> int | None:
     if name is None:
         return None
     if not name:
-        db.rename_person(person_id, None)
+        with db.undoable(f"Remove the name “{p.name}”" if p.name else None):
+            db.rename_person(person_id, None)
         return person_id
     other = db.person_by_name(name)
     if other and other.id != person_id:
         if confirm(parent, "Same person?",
                    f"You already have someone named “{other.name}”. Are these the same person?\n\n"
-                   f"Their photos will be combined.", ok_text="Yes, merge"):
-            db.merge_people([person_id], other.id)
+                   f"Their photos will be combined. You can undo this with Ctrl+Z.", ok_text="Yes, merge"):
+            with db.undoable(f"Merge “{p.display_name}” into “{other.name}”"):
+                db.merge_people([person_id], other.id)
             return other.id
         return None
-    db.rename_person(person_id, name)
+    with db.undoable(f"Rename “{p.name}” to “{name}”" if p.name else f"Name “{name}”"):
+        db.rename_person(person_id, name)
     return person_id
 
 
@@ -325,9 +328,11 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
         target = db.person(lst.currentItem().data(Qt.UserRole))
     elif not confirm(parent, "Merge people",
                      f"Combine these {len(people)} groups into one person"
-                     + (f" named “{names[0]}”" if names else "") + "?", ok_text="Merge"):
+                     + (f" named “{names[0]}”" if names else "") + "? You can undo this with Ctrl+Z.",
+                     ok_text="Merge"):
         return None
-    db.merge_people([p.id for p in people if p.id != target.id], target.id)
+    with db.undoable(f"Merge {len(people)} people" + (f" into “{target.name}”" if target.name else "")):
+        db.merge_people([p.id for p in people if p.id != target.id], target.id)
     return target.id
 
 
@@ -343,14 +348,15 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
     keep = (p.name if p and p.name else None) or (t.name if t else None)  # the name the merged person keeps
     if not confirm(parent, "Merge people",
                    f"Merge “{a}” and “{b}”? The two become one person"
-                   + (f" named “{keep}”." if keep else ".") + " This can't be undone.",
+                   + (f" named “{keep}”." if keep else ".") + " You can undo this with Ctrl+Z.",
                    ok_text="Merge", danger=True):
         return None
-    if p and p.name and t and not t.name:
-        # Keep the name when merging a named person into an unnamed group.
-        db.merge_people([target], person_id)
-        return person_id
-    db.merge_people([person_id], target)
+    with db.undoable(f"Merge “{a}” and “{b}”"):
+        if p and p.name and t and not t.name:
+            # Keep the name when merging a named person into an unnamed group.
+            db.merge_people([target], person_id)
+            return person_id
+        db.merge_people([person_id], target)
     return target
 
 
