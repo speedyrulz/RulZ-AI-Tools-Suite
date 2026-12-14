@@ -1,0 +1,5 @@
+## Inputs
+  MEDIA       Image  [1.image]
+## Switches
+  OFF         Invert Image Colors  [2]
+  OFF         Text (Multiline)  [4]

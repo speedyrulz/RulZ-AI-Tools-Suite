@@ -4,7 +4,7 @@ A Windows desktop app for running local LLMs, modelled on LM Studio's feature se
 llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`.
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
-Discover/downloads, RAG and a CLI are planned.
+Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md)).
 
 | Dark (default) | Light |
 | --- | --- |
@@ -73,6 +73,16 @@ Discover/downloads, RAG and a CLI are planned.
   that load. Samplers for fiction: DRY (stops the model repeating earlier passages, with sequence breakers such as
   character names), XTC (now and then skips the likeliest tokens for fresher wording) and an avoid-words list (sent as
   logit bias, so use distinctive words); DRY and XTC can also be set as a model's API defaults.
+- **Chat export and training data** (0.63.0) — **Export** in the chat header, a chat's menu or a folder's menu saves
+  chats as Markdown (thinking in a collapsed block, attachments named, tool calls summarised) or JSON into a folder you
+  pick, never over an existing file. Thumbs up or down rate a reply. **Export training data…** writes `train.jsonl` (SFT:
+  replies you rated up, kept after regenerating others, or edited, with your text), `pairs.jsonl` (DPO: the kept or
+  rated-up reply over the ones you regenerated away or rated down, and your edit over the model's text) and a
+  `manifest.json` into a new folder, in the format RulZ LLM Trainer reads. A training row keeps the earlier replies of
+  its conversation, because the Trainer learns from every assistant turn in a row, so a reply that follows one you
+  rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
+  exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
+  addresses are left out. Regenerated and edited replies are only recorded from this version on.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and
   a new chat with the same settings continues from it.
 - **MCP tools** — configure servers in `mcp.json` (same format as LM Studio / Cursor; stdio `command` or remote
@@ -350,6 +360,14 @@ Discover/downloads, RAG and a CLI are planned.
     always off for API runs, so a base-model run and an adapter run on one model see the same tasks. The routes are
     refused for a request with an `Origin` header or a foreign `Host`, so a web page cannot start them, and a POST is
     refused with a 403 when the server listens on the network (LAN bind) without an API key. Bodies must be JSON.
+- **Command-line tool `rulz-llm`** (0.62.0) — drive the running app from a terminal, a script or a scheduled task:
+  `rulz-llm list`, `status`, `load <model> [--mode chat|coding|re] [--ctx N] [--gpu-layers N]`, `unload <model>|--all`
+  and `chat <model>` (a piped prompt gets one streamed reply; without a pipe it is an interactive chat with `/clear` and
+  `/exit`). It talks only to the app's API server (turn it on in the Developer tab), reading its port and key from the
+  app's settings; `--json` gives machine-readable output, and the exit code says what went wrong (1 usage, 2 the app is
+  not reachable, 3 an API error). `--ctx` and `--gpu-layers` save the model's load settings. Needs Node.js 20 or newer;
+  the installer puts `rulz-llm.cmd` in the app's `resources\cli` folder, which you add to PATH yourself. Details:
+  [cli/README.md](cli/README.md).
 - **Dark and light themes** — dark is the default; the first launch asks which look you want ("Choose your look").
   Switch any time with the sun/moon button in the top bar or in Settings ▸ Appearance (Dark, Light or System).
 - **System tray** — optional minimize-to-tray and close-to-tray (Settings ▸ Appearance), so loaded models and the API

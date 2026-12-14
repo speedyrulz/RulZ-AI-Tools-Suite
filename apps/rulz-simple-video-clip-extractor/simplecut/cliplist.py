@@ -608,6 +608,7 @@ class ClipListPanel(QFrame):
     resetRequested = Signal(object)     # list of entries: export them again
     exportRequested = Signal()
     clearRequested = Signal()
+    framesRequested = Signal(object)    # list of entries: write every frame as PNG (status untouched)
 
     COLUMNS = ("#", "In", "Out", "Length", "Applied", "Status")
 
@@ -735,6 +736,9 @@ class ClipListPanel(QFrame):
         a_go = m.addAction("Go to clip")
         a_again = m.addAction("Export again")
         a_again.setEnabled(any(e.status in (DONE, FAILED) for e in sel))
+        a_frames = m.addAction("Export frames as PNG")
+        a_frames.setToolTip("Every frame of the selected clips as PNGs, a folder each, with each clip's own "
+                            "picture settings; the clips' export status stays as it is")
         a_remove = m.addAction("Remove")
         a_remove.setEnabled(any(e.status != RUNNING for e in sel))
         chosen = m.exec(self.tree.viewport().mapToGlobal(pos))
@@ -743,5 +747,7 @@ class ClipListPanel(QFrame):
                 self.goRequested.emit(clicked)
         elif chosen is a_again:
             self.resetRequested.emit(sel)
+        elif chosen is a_frames:
+            self.framesRequested.emit(sel)
         elif chosen is a_remove:
             self.removeRequested.emit(sel)

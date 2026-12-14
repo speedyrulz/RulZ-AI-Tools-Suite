@@ -41,6 +41,27 @@ class Root:
 
 
 @dataclass
+class WorkflowFolder:
+    """A folder of ComfyUI workflow files that the app reads (0.7.0). Not a model folder: the model scan never walks it."""
+    id: str  # 'wf-<n>', stable like the root ids
+    label: str
+    side: Side
+    path: str
+    enabled: bool = True
+    detected: bool = True  # False for ones the user added
+
+    @classmethod
+    def from_dict(cls, d) -> 'WorkflowFolder | None':
+        if not isinstance(d, dict):
+            return None
+        fid, path, side = d.get('id'), d.get('path'), d.get('side')
+        if not (isinstance(fid, str) and fid and isinstance(path, str) and path and side in ('win', 'wsl')):
+            return None
+        return cls(id=fid, label=str(d.get('label') or fid), side=side, path=path,
+                   enabled=bool(d.get('enabled', True)), detected=bool(d.get('detected', True)))
+
+
+@dataclass
 class Settings:
     host: str = '127.0.0.1'
     port: int = 8785
@@ -51,7 +72,11 @@ class Settings:
     civitai_auto: bool = False  # look up every hashed file on Civitai (sends only the SHA-256)
     holding_days: int = 30  # held (deleted) files are removed for good after this many days at a start; 0 = never
     auto_rescan_minutes: int = 0  # rescan the folders that are on every N minutes; 0 = off; allowed 0 or 5..1440
+    verify_days: int = 0  # disk health re-check: start one every N days; 0 = never; allowed 0 or 1..365
+    verify_budget_gb: int = 200  # ... reading at most about this many GB per run; allowed 10..100000
     civitai_previews: bool = False  # download Civitai preview pictures into the app's data folder (never next to models)
+    civitai_updates: bool = False  # 0.8.0: ask Civitai which newer versions exist (sends the Civitai model number only)
+    workflow_folders: list[WorkflowFolder] = field(default_factory=list)  # ComfyUI workflow folders (0.7.0); never scanned for models
 
 
 def data_dir() -> Path:
@@ -79,6 +104,7 @@ def log_path(folder: Path | None = None) -> Path:
 def settings_to_dict(s: Settings) -> dict:
     d = asdict(s)
     d['roots'] = [asdict(r) for r in s.roots]
+    d['workflow_folders'] = [asdict(f) for f in s.workflow_folders]
     return d
 
 
@@ -103,7 +129,7 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
             s.port = p
         else:
             bad.append('port')
-    for name in ('dark', 'hash_auto', 'civitai_auto', 'civitai_previews'):
+    for name in ('dark', 'hash_auto', 'civitai_auto', 'civitai_previews', 'civitai_updates'):
         if name in data:
             if isinstance(data[name], bool):
                 setattr(s, name, data[name])
@@ -122,6 +148,18 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
             s.auto_rescan_minutes = mins
         else:  # falls back to off; an invalid field, never a settings "problem"
             bad.append('auto_rescan_minutes')
+    if 'verify_days' in data:
+        days = data['verify_days']
+        if isinstance(days, int) and not isinstance(days, bool) and 0 <= days <= 365:
+            s.verify_days = days
+        else:  # falls back to never; an invalid field, never a settings "problem"
+            bad.append('verify_days')
+    if 'verify_budget_gb' in data:
+        gb = data['verify_budget_gb']
+        if isinstance(gb, int) and not isinstance(gb, bool) and 10 <= gb <= 100000:
+            s.verify_budget_gb = gb
+        else:
+            bad.append('verify_budget_gb')
     if 'roots' in data:
         items = data['roots']
         if not isinstance(items, list):
@@ -142,6 +180,26 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
         if rejected and 'roots' not in bad:
             bad.append('roots')
         s.roots = roots
+    if 'workflow_folders' in data:  # read like roots: a damaged entry is skipped and reported, a repeated id dropped
+        items = data['workflow_folders']
+        if not isinstance(items, list):
+            items = []
+            bad.append('workflow_folders')
+        folders = []
+        seen_wf = set()
+        rejected = False
+        for item in items:
+            f = WorkflowFolder.from_dict(item)
+            if f is None:
+                rejected = True
+            elif f.id not in seen_wf:
+                seen_wf.add(f.id)
+                folders.append(f)
+            elif dupes is not None and f.id not in dupes:
+                dupes.append(f.id)
+        if rejected and 'workflow_folders' not in bad:
+            bad.append('workflow_folders')
+        s.workflow_folders = folders
     return s, bad
 
 

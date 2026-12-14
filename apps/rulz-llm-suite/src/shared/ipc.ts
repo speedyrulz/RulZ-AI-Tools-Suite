@@ -19,7 +19,11 @@ import type {
   ApiRequestLog,
   ApiServerStatus,
   AppSettings,
+  ChatDocsExportRequest,
+  ChatDocsExportResult,
   ChatRequest,
+  ChatTrainingExportRequest,
+  ChatTrainingExportResult,
   Conversation,
   ConversationSummary,
   EngineInfo,
@@ -171,6 +175,10 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   'conversations:get': (id: string) => Conversation | null
   'conversations:save': (conversation: Conversation) => ConversationSummary
   'conversations:delete': (id: string) => void
+  /** Asks for a folder, then writes the chats as Markdown or JSON files into it. null = the user cancelled. */
+  'chatExport:docs': (req: ChatDocsExportRequest) => ChatDocsExportResult | null
+  /** Asks for a new folder, then writes train.jsonl, pairs.jsonl and manifest.json from rated, edited and regenerated replies. null = cancelled. */
+  'chatExport:training': (req: ChatTrainingExportRequest) => ChatTrainingExportResult | null
   'folders:list': () => string[]
   'folders:save': (folders: string[]) => void
 

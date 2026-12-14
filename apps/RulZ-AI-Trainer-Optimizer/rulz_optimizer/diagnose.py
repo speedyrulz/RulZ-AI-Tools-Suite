@@ -103,6 +103,44 @@ def detect(run: Run) -> list[Finding]:
         add('out_of_memory', 'The log or the run status reports an out-of-memory error.', {}, 'bad')
     return findings
 
+# Findings that make sense on a run that is still going (the full diagnosis covers a finished run).
+LIVE_SYMPTOMS = ('peaked_early', 'nan_or_diverged', 'out_of_memory', 'lr_collapsed')
+# Probes after the best before "peaked and falling" is said on a running run.
+LIVE_MIN_PROBES_AFTER_PEAK = 2
+# Logged learning rates needed before lr_collapsed is reported on a running run (too early otherwise).
+LIVE_MIN_LR_VALUES = 20
+
+
+def _live_single(run: Run) -> list[Finding]:
+    findings = [f for f in detect(run) if f.symptom in LIVE_SYMPTOMS and f.symptom != 'peaked_early'
+                and not (f.symptom == 'lr_collapsed' and len(run.lr_series) < LIVE_MIN_LR_VALUES)]
+    points = [p for p in run.probes if p.scale == 'norm' and p.combined is not None]
+    best = recorded_best_point(run)
+    if points and best and best.scale == 'norm' and best.combined is not None and best in points:
+        after = points[points.index(best) + 1:]
+        drop = best.combined - points[-1].combined
+        if len(after) >= LIVE_MIN_PROBES_AFTER_PEAK and drop >= PEAK_DROP:
+            findings.append(Finding('peaked_early', f'Likeness peaked at step {best.step} and has dropped {drop:.0f} points since.',
+                                    {'best_step': best.step, 'last_step': points[-1].step, 'drop': drop}, 'warn'))
+    return findings
+
+
+def live_findings(run: Run) -> list[Finding]:
+    """Warnings from the data of a run that is still going; [] for a finished run. Same racer handling as detect."""
+    if run.finished:
+        return []
+    racers = {p.racer for p in run.probes if p.racer}
+    if not racers:
+        return _live_single(run)
+    winner = (run.race or {}).get('winner')
+    findings = []
+    for racer in [winner] if winner in racers else sorted(racers):
+        subset = [replace(p, racer='') for p in run.probes if p.racer == racer or (winner == racer and (run.race or {}).get('last') == winner and not p.racer)]
+        for finding in _live_single(replace(run, probes=subset, race=None)):
+            finding.detail = f'{racer}: {finding.detail}'
+            findings.append(finding)
+    return findings
+
 
 def _float(value):
     try:

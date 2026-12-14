@@ -1,0 +1,265 @@
+"""Custom node detection: core node list, repo resolution, grouping by pack."""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import subprocess
+import warnings
+from pathlib import Path
+
+from .config import cache_get, cache_put, fetch_json
+from .parser import Node
+
+MANAGER_MAP_URL = "https://raw.githubusercontent.com/ltdrdata/ComfyUI-Manager/main/extension-node-map.json"
+REGISTRY_URL = "https://api.comfy.org/nodes/{}"
+FRONTEND_NODES = {"Note", "MarkdownNote", "Reroute", "PrimitiveNode", "GroupNode"}
+SKIP_DIRS = {".git", "__pycache__", "node_modules", "venv", ".venv", "tests", "test", "docs", "web", "js"}
+
+
+def norm_repo(url: str | None) -> str | None:
+    """Normalise a git remote to https://host/owner/repo (no .git, no trailing slash)."""
+    if not url:
+        return None
+    u = url.strip()
+    m = re.match(r"^git@([^:]+):(.+)$", u)
+    if m:
+        u = f"https://{m.group(1)}/{m.group(2)}"
+    u = re.sub(r"^(git\+)?(ssh|git|http)://(git@)?", "https://", u)
+    u = re.sub(r"\.git$", "", u.rstrip("/"))
+    return u
+
+
+def repo_name(url: str) -> str:
+    return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+def looks_like_commit(ver: str | None) -> bool:
+    if not ver or not re.fullmatch(r"[0-9a-f]{7,40}", ver):
+        return False
+    return len(ver) >= 10 or bool(re.search(r"[a-f]", ver))
+
+
+# ---------- scanning the local ComfyUI ----------
+
+def _mapping_keys(text: str) -> set[str]:
+    """Keys of NODE_CLASS_MAPPINGS assignments/updates plus new-schema node_id= values."""
+    keys = set(re.findall(r"""node_id\s*=\s*["']([^"']+)["']""", text))
+    if "NODE_CLASS_MAPPINGS" not in text:
+        return keys
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # third-party sources: invalid escape warnings etc.
+            tree = ast.parse(text)
+    except SyntaxError:
+        return keys
+
+    def is_map(t):
+        return isinstance(t, ast.Name) and t.id == "NODE_CLASS_MAPPINGS"
+
+    for n in ast.walk(tree):
+        d = None
+        if isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            if any(is_map(t) for t in targets) and isinstance(n.value, ast.Dict):
+                d = n.value
+            for t in targets:  # NODE_CLASS_MAPPINGS["X"] = ...
+                if isinstance(t, ast.Subscript) and is_map(t.value):
+                    k = t.slice
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                        keys.add(k.value)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "update" \
+                and is_map(n.func.value) and n.args and isinstance(n.args[0], ast.Dict):
+            d = n.args[0]
+        if d is not None:
+            for k in d.keys:
+                if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                    keys.add(k.value)
+    return keys
+
+
+def scan_core_nodes(comfy: str) -> set[str]:
+    root = Path(comfy)
+    nodes_py = root / "nodes.py"
+    stamp = f"{comfy}:{nodes_py.stat().st_mtime if nodes_py.exists() else 0}"
+    key = "corenodes:" + stamp
+    hit = cache_get(key, max_age=7 * 86400)
+    if hit is not None:
+        return set(hit)
+    keys: set[str] = set()
+    files = [nodes_py] + list((root / "comfy_extras").glob("*.py")) + list((root / "comfy_api_nodes").rglob("*.py"))
+    for f in files:
+        try:
+            keys |= _mapping_keys(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+    if keys:
+        cache_put(key, sorted(keys))
+    return keys
+
+
+def scan_local_packs(comfy: str) -> dict[str, str]:
+    """node class name -> pack folder name for every pack in custom_nodes."""
+    cn = Path(comfy) / "custom_nodes"
+    out: dict[str, str] = {}
+    if not cn.is_dir():
+        return out
+    for pack in sorted(cn.iterdir()):
+        if not pack.is_dir() or pack.name.startswith((".", "__")):
+            continue
+        for dirpath, dirnames, filenames in os.walk(pack):
+            depth = len(Path(dirpath).relative_to(pack).parts)
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and depth < 3]
+            for fn in filenames:
+                if fn.endswith(".py"):
+                    try:
+                        text = (Path(dirpath) / fn).read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    for k in _mapping_keys(text):
+                        out.setdefault(k, pack.name)
+    return out
+
+
+def git_info(pack_dir: str) -> dict:
+    """{'remote': normalised url|None, 'head': sha|None} - only if pack_dir is itself a git repo root."""
+    def run(*args):
+        try:
+            r = subprocess.run(["git", "-C", pack_dir, *args], capture_output=True, text=True, timeout=15)
+            return r.stdout.strip() if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+    top = run("rev-parse", "--show-toplevel")
+    if not top or os.path.realpath(top) != os.path.realpath(pack_dir):
+        return {"remote": None, "head": None}  # inside someone else's repo (e.g. ComfyUI itself)
+    return {"remote": norm_repo(run("remote", "get-url", "origin")), "head": run("rev-parse", "HEAD")}
+
+
+class Resolver:
+    """Everything that touches the outside world, injectable for tests."""
+
+    def __init__(self, comfy: str, fetch=fetch_json, git=git_info, offline: bool = False):
+        self.comfy = comfy
+        self.fetch = (lambda *a, **k: None) if offline else fetch
+        self.git = git
+        self._core = self._local = self._mgr = None
+        self._reg: dict = {}
+
+    def core_names(self) -> set[str]:
+        if self._core is None:
+            self._core = scan_core_nodes(self.comfy)
+        return self._core
+
+    def local_index(self) -> dict[str, str]:
+        if self._local is None:
+            self._local = scan_local_packs(self.comfy)
+        return self._local
+
+    def local_pack_dir(self, name: str) -> str:
+        return str(Path(self.comfy) / "custom_nodes" / name)
+
+    def manager_repo(self, node_type: str) -> str | None:
+        if self._mgr is None:
+            data = self.fetch(MANAGER_MAP_URL, 86400, 60) or {}
+            self._mgr = {}
+            for repo, entry in data.items():
+                try:
+                    for nt in entry[0]:
+                        self._mgr.setdefault(nt, repo)
+                except (TypeError, IndexError):
+                    pass
+        return norm_repo(self._mgr.get(node_type))
+
+    def registry_repo(self, cnr_id: str) -> str | None:
+        if cnr_id not in self._reg:
+            data = self.fetch(REGISTRY_URL.format(cnr_id), 86400, 20)
+            self._reg[cnr_id] = norm_repo((data or {}).get("repository")) if isinstance(data, dict) else None
+        return self._reg[cnr_id]
+
+
+def resolve_packs(nodes: list[Node], subgraph_ids: set, rs: Resolver) -> tuple[list[dict], list[str]]:
+    """Group the custom nodes by pack. Returns (packs, warnings)."""
+    core = rs.core_names()
+    groups: dict[str, dict] = {}
+    warnings: list[str] = []
+    for n in nodes:
+        if (n.type in subgraph_ids or n.type in FRONTEND_NODES or n.type.startswith("workflow>")
+                or n.cnr_id == "comfy-core" or n.type in core):
+            continue
+        repo, by = None, None
+        local_name = rs.local_index().get(n.type)
+        if n.aux_id and re.fullmatch(r"[\w.-]+/[\w.-]+", n.aux_id):
+            repo, by = f"https://github.com/{n.aux_id}", "aux_id"
+        if not repo and n.cnr_id:
+            repo = rs.registry_repo(n.cnr_id)
+            by = "registry" if repo else None
+        if not repo:
+            repo = rs.manager_repo(n.type)
+            by = "manager-map" if repo else None
+        linfo = None
+        if local_name:
+            linfo = rs.git(rs.local_pack_dir(local_name))
+            if not repo and linfo.get("remote"):
+                repo, by = linfo["remote"], "local-git"
+        if repo:
+            key = repo.lower()
+        elif local_name:
+            key = "local:" + local_name
+        else:
+            key = "unresolved:" + (n.cnr_id or n.type)
+        g = groups.setdefault(key, {
+            "id": f"p{len(groups)}", "name": None, "repo": repo, "commit": None, "commit_source": None,
+            "local_path": None, "local_only": False, "resolved_by": by or ("local-scan" if local_name else None),
+            "nodes": [], "cnr_ids": [], "_vers": [], "_local_name": None, "_linfo": None, "warnings": [],
+        })
+        if n.type not in g["nodes"]:
+            g["nodes"].append(n.type)
+        if n.cnr_id and n.cnr_id not in g["cnr_ids"]:
+            g["cnr_ids"].append(n.cnr_id)
+        if n.ver:
+            g["_vers"].append(n.ver)
+        if local_name and not g["_local_name"]:
+            g["_local_name"], g["_linfo"] = local_name, linfo
+
+    packs = []
+    for key, g in groups.items():
+        local_name, linfo = g.pop("_local_name"), g.pop("_linfo")
+        vers = g.pop("_vers")
+        if g["repo"]:
+            g["name"] = repo_name(g["repo"])
+        elif local_name:
+            g["name"] = local_name
+        else:
+            g["name"] = (g["cnr_ids"] or g["nodes"])[0]
+        if local_name:
+            g["local_path"] = rs.local_pack_dir(local_name)
+            if linfo is None:
+                linfo = rs.git(g["local_path"])
+        g["local_only"] = bool(local_name and not g["repo"])
+        if not g["repo"] and not local_name:
+            g["warnings"].append("Could not find a git repository or a local copy for this pack.")
+            warnings.append(f"unresolved custom nodes: {', '.join(g['nodes'])}")
+        if g["repo"]:
+            for v in vers:
+                if looks_like_commit(v):
+                    g["commit"], g["commit_source"] = v, "workflow"
+                    break
+            if not g["commit"] and linfo and linfo.get("head") and linfo.get("remote") == norm_repo(g["repo"]):
+                g["commit"], g["commit_source"] = linfo["head"], "local"
+        packs.append(g)
+    # two different repos with the same final name would share one custom_nodes folder: rename the later ones
+    used: set = set()
+    for g in packs:
+        base = g["name"]
+        if base.lower() in used:
+            owner = (g["repo"] or "").rstrip("/").rsplit("/", 2)[-2:-1] or ["local"]
+            name = f"{base}-{owner[0]}"
+            n = 2
+            while name.lower() in used:
+                name, n = f"{base}-{owner[0]}-{n}", n + 1
+            g["name"] = name
+            g["warnings"].append(f"folder name {base} is taken by another pack; installed as {name}")
+            warnings.append(f"two packs are both called {base}; the second is installed as {name}")
+        used.add(g["name"].lower())
+    return packs, warnings

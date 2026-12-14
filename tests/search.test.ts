@@ -151,8 +151,8 @@ describe('the real catalog', () => {
     expect(real.every((s) => s < searchScore(byId('trainer-optimizer'), 'lora')!)).toBe(true)
   })
 
-  it('"rulz" matches all 19 apps and keeps the catalog order', () => {
-    expect(CATALOG).toHaveLength(19)
+  it('"rulz" matches all 20 apps and keeps the catalog order', () => {
+    expect(CATALOG).toHaveLength(20)
     expect(rank('rulz')).toEqual(CATALOG.map((a) => a.id))
   })
 

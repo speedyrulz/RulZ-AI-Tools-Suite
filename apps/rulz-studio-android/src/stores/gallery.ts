@@ -1,0 +1,97 @@
+import { create, type StoreApi, type UseBoundStore } from 'zustand'
+import type { PhoneItem } from '@shared/phone'
+import { EMPTY_FILTERS, filtersToQuery, mergeItems, takesNewItem, type GalleryFilters } from '../lib/gallery'
+import { link } from '../lib/remote'
+
+// The Gallery tab's list: pages from phone.query, newest first by default, with new pictures added at the top as the
+// computer files them (the libraryAdded event). One store per list: the Gallery tab, and the picker for a start frame.
+
+export interface GalleryState {
+  filters: GalleryFilters
+  items: PhoneItem[]
+  total: number
+  loading: boolean
+  /** All pages are in. */
+  done: boolean
+  error: string
+  setFilters: (patch: Partial<GalleryFilters>) => void
+  /** Starts again from the first page. */
+  reload: () => Promise<void>
+  loadMore: () => Promise<void>
+  added: (items: PhoneItem[]) => void
+  replace: (item: PhoneItem) => void
+  clear: () => void
+}
+
+export type GalleryStore = UseBoundStore<StoreApi<GalleryState>>
+
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+export function makeGalleryStore(initial: Partial<GalleryFilters> = {}): GalleryStore {
+  /** Only the newest request may set the list: a slow answer for old filters is dropped. */
+  let ticket = 0
+  let searchTimer: ReturnType<typeof setTimeout> | undefined
+  return create<GalleryState>()((set, get) => ({
+    filters: { ...EMPTY_FILTERS, ...initial },
+    items: [],
+    total: 0,
+    loading: false,
+    done: false,
+    error: '',
+
+    setFilters: (patch) => {
+      set({ filters: { ...get().filters, ...patch } })
+      clearTimeout(searchTimer)
+      // Typing waits a moment; the other filters apply at once.
+      searchTimer = setTimeout(() => void get().reload(), patch.text !== undefined ? 400 : 0)
+    },
+
+    reload: async () => {
+      const mine = ++ticket
+      set({ loading: true, error: '' })
+      try {
+        const page = await link.invoke('phone.query', filtersToQuery(get().filters, 0))
+        if (mine !== ticket) return
+        set({ items: mergeItems([], page.items, 'end'), total: page.total, done: page.items.length < 1 || page.items.length >= page.total, loading: false })
+      } catch (e) {
+        if (mine === ticket) set({ loading: false, error: message(e) })
+      }
+    },
+
+    loadMore: async () => {
+      const s = get()
+      if (s.loading || s.done) return
+      const mine = ++ticket
+      set({ loading: true, error: '' })
+      try {
+        const page = await link.invoke('phone.query', filtersToQuery(s.filters, s.items.length))
+        if (mine !== ticket) return
+        const items = mergeItems(get().items, page.items, 'end')
+        set({ items, total: page.total, done: page.items.length === 0 || items.length >= page.total, loading: false })
+      } catch (e) {
+        if (mine === ticket) set({ loading: false, error: message(e) })
+      }
+    },
+
+    added: (incoming) => {
+      const s = get()
+      const fresh = incoming.filter((i) => takesNewItem(s.filters, i) && !s.items.some((x) => x.id === i.id))
+      if (fresh.length === 0) return
+      set({ items: mergeItems(s.items, fresh, 'top'), total: s.total + fresh.length })
+    },
+
+    replace: (item) => set({ items: get().items.map((i) => (i.id === item.id ? item : i)) }),
+
+    clear: () => {
+      ticket++
+      clearTimeout(searchTimer)
+      set({ items: [], total: 0, loading: false, done: false, error: '' })
+    }
+  }))
+}
+
+export const useGallery = makeGalleryStore()
+/** The list the start-frame picker shows: pictures only. */
+export const usePicker = makeGalleryStore({ kind: 'image' })
+
+
