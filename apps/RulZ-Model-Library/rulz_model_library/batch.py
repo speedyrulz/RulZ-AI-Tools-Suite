@@ -179,6 +179,8 @@ def keeper_problem(lib, row: dict, keeper_key: str, delete_set: set, pickles: di
         return 'The kept copy is in a source that is turned off or no longer listed.'
     if root.kind == 'hf_cache':
         return 'The kept copy is in a Hugging Face cache, which can remove it by itself: keep another copy.'
+    if root.kind == 'downloads':  # 0.10.0: a file about to be sorted is never the kept copy
+        return 'The kept copy is in the Downloads inbox, which is not a place to keep files: keep another copy.'
     if k['side'] == 'wsl' and not lib._active:
         return 'WSL is not available, so the kept copy cannot be checked.'
     if not lib._hash_ok(k):
@@ -751,6 +753,8 @@ def _member_problem(lib, m: dict, row: dict | None) -> str:
     root = lib._root_by_id(m['root_id'])
     if root is not None and root.kind == 'hf_cache':
         return 'Hugging Face cache files are look-only.'
+    if root is not None and root.kind == 'downloads':  # 0.10.0: neither kept nor removed by Keep one copy
+        return 'In the Downloads inbox: sort it from the Inbox tab.'
     if m.get('is_link'):
         return 'A link: the file it points to is handled instead.'
     if row is None:
@@ -786,7 +790,7 @@ def keep_one_plan(lib, rule: str, root_id: str = '') -> list:
         raise ValueError('Unknown rule: choose folder, oldest, newest or shortest.')
     if rule == 'folder':
         root = lib._root_by_id(root_id or '')
-        if root is None or not root.enabled:
+        if root is None or not root.enabled or root.kind == 'downloads':
             raise ValueError('Choose a folder that is turned on.')
     distros = _distros(lib)
     groups = lib.duplicates()

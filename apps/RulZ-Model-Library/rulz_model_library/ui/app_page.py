@@ -16,6 +16,7 @@ from .batch_dialog import ref_name, result_lists, stopped_by_user
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
 from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
+from .inbox_tab import InboxTab
 from .library_tab import LibraryTab
 from .problems_tab import ProblemsTab
 from .runs_tab import RunsTab, register_picture_route
@@ -39,6 +40,7 @@ class ModelLibraryPage:
         self.holding_tab: HoldingTab | None = None
         self.space_tab: SpaceTab | None = None
         self.runs_tab: RunsTab | None = None
+        self.inbox_tab: InboxTab | None = None
         self.actions = ActionDialogs(library, on_started=self._on_action_started)
         self.settings_tab: SettingsTab | None = None
 
@@ -47,6 +49,7 @@ class ModelLibraryPage:
         self._dup_badge: Any = None
         self._prob_badge: Any = None
         self._hold_badge: Any = None
+        self._inbox_badge: Any = None
         self._cancel_btn: Any = None
         self._result_card: Any = None
         self._progress_card: Any = None
@@ -139,6 +142,10 @@ class ModelLibraryPage:
             with ui.tabs(value='library').classes('w-full rz-tabs').props('align=left') as tabs:
                 self.tabs = tabs
                 ui.tab('library', label='Library', icon='inventory_2')
+                if self._has_inbox():
+                    with ui.tab('inbox', label='Inbox', icon='download'):
+                        self._inbox_badge = ui.badge('', color='primary').props('rounded').classes('ml-1')
+                        self._inbox_badge.set_visibility(False)
                 with ui.tab('duplicates', label='Duplicates', icon='content_copy'):
                     self._dup_badge = ui.badge('', color='primary').props('rounded').classes('ml-1')
                     self._dup_badge.set_visibility(False)
@@ -161,11 +168,17 @@ class ModelLibraryPage:
             self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
             if callable(getattr(self.library, 'runs_view', None)):
                 self.runs_tab = RunsTab(self.library, self.actions)
+            if self._has_inbox():
+                self.inbox_tab = InboxTab(self.library, self.actions, on_goto=self._switch_tab,
+                                          on_count=self._set_inbox_count)
             self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
 
             with ui.tab_panels(tabs, value='library').classes('w-full bg-transparent').props('animated=false'):
                 with ui.tab_panel('library').classes('p-0 pt-2'):
                     self.library_tab.build()
+                if self.inbox_tab is not None:
+                    with ui.tab_panel('inbox').classes('p-0 pt-2'):
+                        self.inbox_tab.build()
                 with ui.tab_panel('duplicates').classes('p-0 pt-2'):
                     self.duplicates_tab.build()
                 with ui.tab_panel('problems').classes('p-0 pt-2'):
@@ -187,6 +200,15 @@ class ModelLibraryPage:
         self._last_view_version = self._view_version()  # what is drawn now; the poll redraws when it changes
         self.poll_status()
         ui.timer(1.0, self.poll_status)
+
+    def _has_inbox(self) -> bool:
+        """The Library of this version has the Downloads inbox (0.10.0)."""
+        return all(callable(getattr(self.library, n, None)) for n in ('inbox_status', 'inbox_list'))
+
+    def _set_inbox_count(self, count: int) -> None:
+        if self._inbox_badge is not None:
+            self._inbox_badge.set_text(str(count) if count else '')
+            self._inbox_badge.set_visibility(count > 0)
 
     def _switch_tab(self, name: str) -> None:
         if self.tabs is not None:
@@ -256,6 +278,8 @@ class ModelLibraryPage:
             self.space_tab.refresh(force=True)
         elif tab_name == 'runs' and self.runs_tab is not None:
             self.runs_tab.refresh(True)
+        elif tab_name == 'inbox' and self.inbox_tab is not None:
+            self.inbox_tab.refresh(True)
         elif tab_name == 'holding' and self.holding_tab is not None:
             self.holding_tab.refresh()
         elif tab_name == 'settings' and self.settings_tab is not None:
@@ -329,7 +353,7 @@ class ModelLibraryPage:
         mismatch = (not ok) and code == 'mismatch'
         if mismatch:
             message = f'The copy did not match the original, so the original was kept. {message}'.strip()
-        stopped = op == 'batch' and stopped_by_user(last)  # 0.9.0: a Cancel is not an error
+        stopped = op in BATCH_OPS and stopped_by_user(last)  # 0.9.0: a Cancel is not an error
         if ok:
             notify_ok(message or 'Done.')
         elif stopped:
@@ -347,7 +371,7 @@ class ModelLibraryPage:
                     else:
                         ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
                     ui.label(message or ('Done.' if ok else 'The action failed.')).classes('text-sm break-all')
-                    if op == 'batch':
+                    if op in BATCH_OPS:
                         not_moved = [ref_name(r) for r in result_lists(last)[1]]
                         if not_moved:
                             ui.label('Not moved: ' + not_moved_text(not_moved)).classes('text-xs rz-warn break-all')
@@ -704,6 +728,8 @@ class ModelLibraryPage:
             self.space_tab.refresh()
         elif active == 'runs' and self.runs_tab is not None:
             self.runs_tab.refresh()
+        elif active == 'inbox' and self.inbox_tab is not None:
+            self.inbox_tab.refresh()
 
     def poll_status(self) -> None:
         scan = self.library.scan_status() or {}
@@ -730,6 +756,8 @@ class ModelLibraryPage:
                 self.holding_tab.set_busy(busy)
             if self.runs_tab is not None:
                 self.runs_tab.set_busy(busy)
+            if self.inbox_tab is not None:
+                self.inbox_tab.set_busy(busy)
             if self.settings_tab is not None:
                 self.settings_tab.set_busy(busy)  # the folders' Rescan buttons
 
@@ -773,9 +801,11 @@ class ModelLibraryPage:
                 self._progress_label.set_text(f'{label} {name}'.strip())
                 a_done = int(act.get('done') or 0)
                 a_total = int(act.get('total') or 0)
+                if op == 'inbox-batch':  # the bar counts files; `done` and `total` are the current copy's bytes
+                    a_done, a_total = int(act.get('batch_done') or 0), int(act.get('batch_total') or 0)
                 phase = str(act.get('phase') or '')
                 sub = phase
-                if op == 'batch':  # a batch counts files, not bytes
+                if op in BATCH_OPS:  # a batch counts files, not bytes
                     sub = f'{a_done:,} of {a_total:,} files'
                 elif a_total > 0:
                     sub = (sub + ' · ' if sub else '') + f'{fmt_size(a_done)} of {fmt_size(a_total)}'
@@ -812,6 +842,9 @@ class ModelLibraryPage:
             else:
                 self._progress_card.set_visibility(False)
 
+        if self.inbox_tab is not None:  # at most every few seconds: the badge, and the open Inbox tab
+            self.inbox_tab.tick(self.tabs is not None and self.tabs.value == 'inbox')
+
         # Redraw data only when the Library says what the tabs show may have changed (or a scan or hash just ended).
         # Hash progress bytes are not part of that: a tick while hashing touches the progress strip only.
         version = self._view_version()
@@ -847,6 +880,7 @@ class ModelLibraryPage:
         self._last_action_running = act_running
 
 
+BATCH_OPS = ('batch', 'inbox-batch')  # ops that move many files: they count files, and Cancel is not an error
 NOT_MOVED_SHOWN = 5  # the result strip names at most this many files that were not moved (0.9.0)
 
 

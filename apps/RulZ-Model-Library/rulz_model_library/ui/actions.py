@@ -27,6 +27,7 @@ OP_LABELS: dict[str, str] = {
     'delete': 'Deleting',
     'restore': 'Restoring',
     'batch': 'Moving to Holding',
+    'inbox-batch': 'Moving from Downloads',
     'empty': 'Emptying the holding folder',
     'auto-empty': 'Removing expired held files',
 }
@@ -498,6 +499,21 @@ class ActionDialogs:
             notify_error('Choose at least one file.')
             return None
         bd = BatchDialog(self.library, keys, keep, title=title, intro=intro, on_done=self._started)
+        bd.on_closed = self._forget
+        self.dialogs.append(bd)  # type: ignore[arg-type]
+        return bd.build()
+
+    def open_inbox_move(self, items: list[dict[str, Any]]) -> BatchDialog | None:
+        """The Inbox tab's Move ticked: one plan for the ticked downloads, a confirm, progress, result.
+        items: [{'key', 'root_id', 'folder'}]."""
+        if not self._guard():
+            return None
+        if not items:
+            self.refusal = 'Choose at least one file.'
+            notify_error('Choose at least one file.')
+            return None
+        from .inbox_tab import InboxMoveDialog  # the Inbox tab imports this module
+        bd = InboxMoveDialog(self.library, items, on_done=self._started)
         bd.on_closed = self._forget
         self.dialogs.append(bd)  # type: ignore[arg-type]
         return bd.build()

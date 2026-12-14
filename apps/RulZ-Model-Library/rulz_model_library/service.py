@@ -30,7 +30,7 @@ from pathlib import Path
 
 from . import batch, civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
 from . import space as space_calc
-from . import workflows
+from . import inbox, workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
 from .fileops import OpFailed
 from .hashing import HashQueue
@@ -149,6 +149,9 @@ def _pickle_rules():
 
 class Library:
     AUTO_EMPTY = True  # empty held entries older than holding_days once at each start (tests turn it off)
+    # 0.10.0: the Downloads inbox poller thread does not start under the test guard unless a test sets this
+    INBOX_THREAD_IN_TESTS = False
+    INBOX_POLL_SECONDS = inbox.POLL_SECONDS
 
     def __init__(self, settings: Settings | None = None, data_dir: Path | None = None,
                  allow_index_rebuild: bool = False) -> None:
@@ -213,6 +216,19 @@ class Library:
         # removed source's rows, so a scan can never put back rows of a source that was removed meanwhile. Held only
         # for one short index write; never while taking _lock.
         self._write_lock = threading.Lock()
+        # 0.10.0: the Downloads inbox (inbox.py): an in-memory root, its poller and its thread
+        self._inbox_root_obj: Root | None = None
+        self._inbox_error = ''
+        self._inbox_poller = None
+        self._inbox_applied = None  # (ready snapshot, inbox rows) after the latest inbox scan
+        self._inbox_scanning = False  # the inbox scan writes its rows: file actions wait
+        self._inbox_thread: threading.Thread | None = None
+        self._inbox_stop: threading.Event | None = None
+        self._inbox_wake = threading.Event()
+        self._inbox_clock = time.monotonic
+        self._inbox_tensor_cache: dict = {}
+        # set_inbox, configure, the poller thread's start and stop, and close's stop of it run one at a time
+        self._inbox_cfg_lock = threading.RLock()
         self._distros_cache: tuple[float, list[str]] = (0.0, [])
         self._distros_busy = False
         self._distros_asked = False
@@ -285,6 +301,10 @@ class Library:
         self._auto_next: float | None = None  # when the next automatic rescan is due (None = not scheduled)
         self._auto_minutes = 0  # the setting the schedule was made for
         self._note_unfinished_actions()
+        try:
+            inbox.configure(self)
+        except Exception:
+            log.exception('the Downloads inbox could not be set up')
         self._startup_thread = threading.Thread(target=self._startup, name='ml-startup', daemon=True)
         self._startup_thread.start()
         self._refresh_distros()  # fills the cache in the background; wsl.exe -l can take seconds
@@ -408,9 +428,33 @@ class Library:
         different wsl_distro is stored in settings.json only: the distro in use never changes while the app runs
         (see active_distro / distro_restart_needed)."""
         self._refuse_if_inert()
+        # 0.10.0: the inbox is never a saved source, and its folder and target are changed only by set_inbox and
+        # set_inbox_target (with their checks): a settings object brings neither in
         with self._lock:
+            s = dataclasses.replace(s, inbox_path=self._settings.inbox_path,
+                                    inbox_target_root=self._settings.inbox_target_root)
+            self._check_inbox_sources(s)
             self._write_settings(s)
             self._settings = s
+
+    def _check_inbox_sources(self, new: Settings) -> None:
+        """0.10.0, under self._lock: settings saved as a whole (save_settings, update_settings) hold no source with
+        the inbox's id or kind, and no new or changed source or workflow folder overlaps the inbox (the rule of
+        add_root / add_workflow_folder). ValueError with the refusal."""
+        if any(r.id == inbox.ROOT_ID or r.kind == config.INBOX_KIND for r in new.roots):
+            raise ValueError('The Downloads inbox is not a source: set it with set_inbox.')
+        old_roots = {(r.id, r.side, r.path) for r in self._settings.roots}
+        for r in new.roots:
+            if (r.id, r.side, r.path) not in old_roots:
+                why = inbox.overlap_refusal(self, r.side, r.path, 'The source %s' % r.label)
+                if why:
+                    raise ValueError(why)
+        old_wf = {(f.id, f.side, f.path) for f in self._settings.workflow_folders}
+        for f in new.workflow_folders:
+            if (f.id, f.side, f.path) not in old_wf:
+                why = inbox.overlap_refusal(self, f.side, f.path, 'The workflow folder %s' % f.label)
+                if why:
+                    raise ValueError(why)
 
     def update_settings(self, **changes) -> None:
         """Change single settings fields on the current settings, under the lock (so nothing saved in between is
@@ -420,8 +464,11 @@ class Library:
         bad = [k for k in changes if k not in names]
         if bad:
             raise ValueError('Unknown setting: %s' % ', '.join(bad))
+        if 'inbox_path' in changes or 'inbox_target_root' in changes:
+            raise ValueError('The Downloads inbox is set with set_inbox and set_inbox_target.')
         with self._lock:
             new = dataclasses.replace(self._settings, **changes)
+            self._check_inbox_sources(new)
             self._write_settings(new)
             self._settings = new
 
@@ -431,6 +478,8 @@ class Library:
 
     def set_root_enabled(self, root_id: str, enabled: bool) -> None:
         self._refuse_if_inert()
+        if root_id == inbox.ROOT_ID:
+            raise ValueError('The Downloads inbox is turned on and off in its own setting.')
         with self._lock:
             roots = [dataclasses.replace(r, enabled=bool(enabled)) if r.id == root_id else r
                      for r in self._settings.roots]
@@ -446,7 +495,8 @@ class Library:
             used = {x.id for x in roots}
             added = 0
             for r in found:
-                if find_overlap(r.side, r.path, roots) is None:
+                if find_overlap(r.side, r.path, roots) is None and not inbox.overlap_refusal(self, r.side, r.path) \
+                        and r.id != inbox.ROOT_ID:
                     rid, n = r.id, 2
                     while rid in used:  # a second detected LLM folder must not reuse 'win-llm' (lost on reload)
                         rid = '%s-%d' % (r.id, n)
@@ -480,7 +530,8 @@ class Library:
         distro = self._wsl_distro()
         kept: list[WorkflowFolder] = []
         for f in sources.detect_workflow_folders(list(self._settings.roots), distro):
-            if find_overlap(f.side, f.path, list(self._settings.workflow_folders) + kept) is None:
+            if find_overlap(f.side, f.path, list(self._settings.workflow_folders) + kept) is None \
+                    and not inbox.overlap_refusal(self, f.side, f.path):
                 kept.append(f)
         return kept
 
@@ -492,7 +543,7 @@ class Library:
             used = {f.id for f in folders}
             added = 0
             for f in found:
-                if find_overlap(f.side, f.path, folders) is None:
+                if find_overlap(f.side, f.path, folders) is None and not inbox.overlap_refusal(self, f.side, f.path):
                     fid = self._free_workflow_id(used)
                     used.add(fid)
                     folders.append(dataclasses.replace(f, id=fid))
@@ -523,6 +574,9 @@ class Library:
             if not os.path.isdir(wsl.unc_path(distro, path)):
                 raise ValueError('That folder does not exist in %s: %s' % (distro, path))
         with self._lock:
+            why = inbox.overlap_refusal(self, side, path)
+            if why:
+                raise ValueError(why)
             hit = find_overlap(side, path, self._settings.workflow_folders)
             if hit is not None:
                 other, how = hit
@@ -694,7 +748,8 @@ class Library:
             found = sources.detect_roots(self._settings, wsl=False, cancel=self._shutdown)  # Windows folders only
         for r in found:
 
-            if find_overlap(r.side, r.path, list(self._settings.roots) + kept) is None:
+            if find_overlap(r.side, r.path, list(self._settings.roots) + kept) is None \
+                    and not inbox.overlap_refusal(self, r.side, r.path):
                 kept.append(r)
             else:
                 log.info('detected folder %s skipped: it overlaps a folder that is already listed', r.path)
@@ -748,6 +803,9 @@ class Library:
             if not os.path.isdir(wsl.unc_path(distro, path)):
                 raise ValueError('That folder does not exist in %s: %s' % (distro, path))
         with self._lock:
+            why = inbox.overlap_refusal(self, side, path)
+            if why:
+                raise ValueError(why)
             hit = find_overlap(side, path, self._settings.roots)
             if hit is not None:
                 other, how = hit
@@ -835,6 +893,8 @@ class Library:
     def remove_root(self, root_id: str) -> None:
         """Forgets the root and its index rows. Nothing on disk is touched."""
         self._refuse_if_inert()
+        if root_id == inbox.ROOT_ID:
+            raise ValueError('The Downloads inbox is turned off in its own setting.')
         with self._lock:
             new = dataclasses.replace(self._settings, roots=[r for r in self._settings.roots if r.id != root_id])
             self._write_settings(new)
@@ -1193,8 +1253,14 @@ class Library:
 
     # ------------------------------------------------------------------ reading
 
+    def _roots_all(self) -> list[Root]:
+        """0.10.0: the sources plus the in-memory Downloads inbox root (while it is on). roots() and the scan of the
+        sources use the settings' roots only."""
+        ir = self._inbox_root_obj
+        return list(self._settings.roots) + ([ir] if ir is not None else [])
+
     def _enabled_ids(self) -> tuple:
-        return tuple(sorted(r.id for r in self._settings.roots if r.enabled))
+        return tuple(sorted(r.id for r in self._roots_all() if r.enabled))
 
     def _workflow_ids(self) -> tuple:
         return tuple(sorted(f.id for f in self._settings.workflow_folders if f.enabled))
@@ -1204,12 +1270,12 @@ class Library:
         write, the sources or the WSL distro, the hash queue or the file being hashed). Equal values mean the page
         can keep what it shows. (Hash progress bytes are not part of it: hash_status() has those.)"""
         return (self._index.revision, self._enabled_ids(), self._active,
-                tuple(sorted((r.id, r.kind, r.label) for r in self._settings.roots)), self._hash.version,
+                tuple(sorted((r.id, r.kind, r.label) for r in self._roots_all())), self._hash.version,
                 self._extra_rev, self._workflow_ids(), self._updates_on())
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         sig = (self._index.revision, self._enabled_ids(), self._active,
-               tuple(sorted((r.id, r.kind) for r in self._settings.roots)), self._workflow_ids(), self._updates_on())
+               tuple(sorted((r.id, r.kind) for r in self._roots_all())), self._workflow_ids(), self._updates_on())
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
@@ -1293,6 +1359,9 @@ class Library:
                 'flags': [f for f in FLAG_ORDER if f in flags],
                 'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
                                     and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
+                # 0.10.0: Move and Rename besides; False for a Downloads inbox file that may be unfinished (Delete
+                # stays allowed with a warning)
+                'move_allowed': not inbox.unproven(r),
             })
         records.sort(key=lambda x: (x['root_label'].lower(), x['rel'].lower()))
         by_key = {x['key']: x for x in records}
@@ -1499,7 +1568,8 @@ class Library:
         gb = s.verify_budget_gb if isinstance(s.verify_budget_gb, int) and s.verify_budget_gb > 0 else 200
         rows = self._index.all_files()
         vmap = self._index.verify_map()
-        due = verify.due_rows(rows, vmap, set(self._enabled_ids()), gb * verify.GB)
+        # 0.10.0: not the Downloads inbox (files about to be sorted)
+        due = verify.due_rows(rows, vmap, set(self._enabled_ids()) - {inbox.ROOT_ID}, gb * verify.GB)
         now = self._wall() if now is None else now
         self._index.set_meta('verify_last_start', repr(now))
         try:
@@ -1637,8 +1707,20 @@ class Library:
         with self._lock:
             if self._closed or self._inert:
                 return
-        # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked
-        self._hash.start(keys, root_ids=None if keys is not None else set(self._enabled_ids()))
+        # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked. 0.10.0: a
+        # Downloads inbox file only while it is ready now (its row and old hash stay; it is hashed once it settles)
+        if keys is not None:
+            look = inbox.Look()  # one listing of the inbox folder for the whole list
+            self._hash.start([k for k in keys if not inbox.no_hash(self, self._index.get(k), look)])
+            return
+        enabled = set(self._enabled_ids())
+        self._hash.start(None, root_ids=enabled - {inbox.ROOT_ID})
+        if inbox.ROOT_ID in enabled:
+            look = inbox.Look()
+            ready = [r['key'] for r in inbox._rows(self)
+                     if not self._hash_ok(r) and not inbox.no_hash(self, r, look)]
+            if ready:
+                self._hash.start(ready)
 
     def pause_hashing(self) -> None:
         self._hash.pause()
@@ -1689,6 +1771,8 @@ class Library:
             raise ValueError('That file is not in the library any more.')
         if not rec['sha256']:
             raise ValueError('Hash this file first: Civitai is asked by SHA-256.')
+        if inbox.not_ready(self, rec):
+            raise ValueError('This download is not finished right now: look it up once it has settled.')
         if rec['hash_state'] == 'stale':
             raise ValueError('The file changed since it was hashed: hash it again first.')
         res = civitai.lookup(rec['sha256'], self._index, force=True)
@@ -1824,8 +1908,11 @@ class Library:
             records, _ = self._assemble()
             shas = []
             seen = set()
+            look = inbox.Look()  # one listing of the inbox folder for the whole run
             for r in records:
                 sha = r['sha256']
+                if inbox.not_ready(self, r, look):  # 0.10.0: a Downloads file that is not finished right now
+                    continue
                 if sha and r['hash_state'] == 'done' and sha not in seen:
                     seen.add(sha)
                     cached = self._index.get_civitai(sha)
@@ -2340,9 +2427,10 @@ class Library:
         known = self._index.pickle_map()
         rules = _pickle_rules()
         out = []
+        look = inbox.Look()
         for r in self._index.all_files():
             if r['root_id'] not in enabled or r['key'] in skip or _broken_link(r) \
-                    or not picklescan.is_pickle_name(r['path']):
+                    or not picklescan.is_pickle_name(r['path']) or inbox.not_ready(self, r, look):
                 continue
             e = known.get(r['key'])
             if e and same_stat(e['size'], e['mtime'], r['size'], r['mtime']) and e.get('rules') == rules:
@@ -2400,17 +2488,17 @@ class Library:
     # operation re-checks the file's size and mtime against the row before it changes anything.
 
     def _root_by_id(self, root_id: str) -> Root | None:
-        for r in self._settings.roots:
+        for r in self._roots_all():
             if r.id == root_id:
                 return r
         return None
 
     def _action_roots(self, side: str) -> list[str]:
         """The folders the app may change on one side: enabled roots that are not a Hugging Face cache."""
-        return [r.path for r in self._settings.roots if r.side == side and r.enabled and r.kind != 'hf_cache']
+        return [r.path for r in self._roots_all() if r.side == side and r.enabled and r.kind != 'hf_cache']
 
     def _all_roots(self, side: str) -> list[str]:
-        return [r.path for r in self._settings.roots if r.side == side]
+        return [r.path for r in self._roots_all() if r.side == side]
 
     @staticmethod
     def _holding_override(side: str) -> str:
@@ -2423,6 +2511,9 @@ class Library:
             return 'That source is turned off or no longer listed.'
         if root.kind == 'hf_cache':
             return 'Hugging Face cache files are look-only.'
+        if inbox.not_ready(self, row):  # 0.10.0: kept with its hash, but nothing acts on it until it settles
+            return 'This file in the Downloads inbox is not a finished download right now: wait until it has been ' \
+                   'unchanged for a minute.'
         if _broken_link(row):
             return 'This link points to a missing file.'
         if row['side'] == 'wsl' and not self._active:
@@ -2602,6 +2693,10 @@ class Library:
             why = self._refusal(row)
             if why:
                 raise ValueError(why)
+            unproven = inbox.unproven(row)  # 0.10.0: a Downloads file whose format does not show it whole
+            if unproven and op in ('rename', 'move'):
+                # a move would hash the whole file (cross-drive) or put a half download into a model folder
+                raise ValueError(inbox.UNPROVEN_REFUSAL % (row.get('error') or 'its format does not show it whole'))
             side = row['side']
             root = self._root_by_id(row['root_id'])
             base = {'path': row['path'], 'roots': self._action_roots(side), 'expect_size': row['size'],
@@ -2633,6 +2728,8 @@ class Library:
             else:
                 self._plan_move(info, base, root_id, folder)
             info['warnings'] = self._warnings(op, row, root, info['cross'])
+            if unproven:  # Delete only (the others are refused above)
+                info['warnings'].insert(0, inbox.UNPROVEN_DELETE_WARNING)
             if info.get('shared'):
                 info['warnings'].append('The side files (previews, notes) are shared with %s and stay where they '
                                         'are.' % info['shared'])
@@ -2683,6 +2780,8 @@ class Library:
             raise ValueError('Choose a source that is turned on.')
         if dest.kind == 'hf_cache':
             raise ValueError('Files cannot be moved into a Hugging Face cache.')
+        if dest.kind == config.INBOX_KIND:
+            raise ValueError('Files cannot be moved into the Downloads inbox.')
         if dest.side == 'wsl' and not self._active:
             raise ValueError('WSL is not available.')
         try:
@@ -2853,6 +2952,93 @@ class Library:
         'oldest', 'newest' or 'shortest' (path). Per group: keeper_key, delete_keys, left_alone, skipped."""
         return batch.keep_one_plan(self, rule, root_id)
 
+    # ---- 0.10.0: the Downloads inbox (inbox.py; see the contract)
+
+    def inbox_settings(self) -> dict:
+        """{'path', 'on', 'target_root', 'target_root_effective', 'target_choices': [{'id', 'label', 'side'}],
+        'error'}."""
+        target, why = inbox.target_root(self)
+        st = inbox.status(self)
+        return {'path': self._settings.inbox_path or '', 'on': self._inbox_root_obj is not None,
+                'target_root': self._settings.inbox_target_root or '',
+                'target_root_effective': target.id if target is not None else '',
+                'target_why': why,
+                'target_choices': [{'id': r.id, 'label': r.label, 'side': r.side} for r in self._settings.roots
+                                   if r.enabled and r.kind == 'comfyui'],
+                'error': st['error']}
+
+    def set_inbox(self, path: str) -> None:
+        """Turn the inbox on for this Windows folder ('' = off). ValueError with the refusal. Saves the setting, drops
+        the rows of the old inbox folder (files untouched) and (re)starts the polling."""
+        self._refuse_if_inert()
+        path = (path or '').strip()
+        # One at a time with configure, the poller's start/stop and close (_inbox_cfg_lock); the check and the save
+        # under self._lock, as add_root / add_workflow_folder do their overlap check and save, so neither can pass
+        # its check against the other's old state.
+        with self._inbox_cfg_lock:
+            with self._lock:
+                if self._closed:
+                    raise ValueError('The app is closing.')
+                if self._act['running'] and self._act['op'] != 'auto-empty':
+                    raise ValueError('A file action is running: wait for it to finish.')
+                if inbox.thread_alive(self) and self._inbox_stop is not None and self._inbox_stop.is_set():
+                    raise ValueError('The Downloads inbox is still finishing its last look at the folder: try again '
+                                     'in a moment.')
+                norm = inbox.check_path(self, path) if path else ''
+                cur = self._inbox_root_obj
+                if norm and cur is not None and cur.path == norm and self._settings.inbox_path == norm:
+                    return
+                new = dataclasses.replace(self._settings, inbox_path=norm)
+                self._write_settings(new)
+                self._settings = new
+            inbox.configure(self)
+
+    def set_inbox_target(self, root_id: str) -> None:
+        """The ComfyUI source the inbox suggests ('' = the only turned-on one)."""
+        self._refuse_if_inert()
+        root_id = (root_id or '').strip()
+        if root_id:
+            r = self._root_by_id(root_id)
+            if r is None or not r.enabled or r.kind != 'comfyui':
+                raise ValueError('Choose a ComfyUI folder that is turned on.')
+        with self._lock:
+            new = dataclasses.replace(self._settings, inbox_target_root=root_id)
+            self._write_settings(new)
+            self._settings = new
+
+    @staticmethod
+    def downloads_folder() -> str:
+        """The user's Downloads folder ('' when there is none): for a "Use my Downloads folder" button."""
+        return inbox.downloads_folder()
+
+    def inbox_status(self) -> dict:
+        """{'on', 'path', 'polling', 'last_poll', 'ready', 'waiting', 'scanning', 'error'}."""
+        return inbox.status(self)
+
+    def inbox_list(self) -> list[dict]:
+        """The finished downloads with their suggestion (see the contract, "Suggestions")."""
+        return inbox.inbox_list(self)
+
+    def inbox_waiting(self) -> list[dict]:
+        """Files seen but not ready: [{'name', 'path', 'size', 'reason', 'why', 'since'}]."""
+        return inbox.inbox_waiting(self)
+
+    def inbox_plan_moves(self, items) -> dict:
+        """One plan for moving the ticked files: items = [{'key', 'root_id', 'folder'}]. Blocks: off the UI loop."""
+        return inbox.plan(self, items)[0]
+
+    def inbox_move_many(self, items, fingerprint: str | None) -> None:
+        """Start the confirmed move (PlanChanged when the plan is not the one confirmed); follow action_status()."""
+        inbox.move_many(self, items, fingerprint)
+
+    def inbox_check_now(self) -> None:
+        """Look at the inbox folder at once (the polling thread wakes)."""
+        self._inbox_wake.set()
+
+    def _inbox_tick(self, now: float | None = None, wall: float | None = None) -> bool:
+        """One poll and, when due, the inbox scan (the thread calls this; tests call it with their own clock)."""
+        return inbox.tick(self, now, wall)
+
     def runs_view(self) -> list[dict]:
         """The RulZ Trainer runs with at least two linked files, with each file's epoch or step (see batch.py)."""
         return batch.runs_view(self)
@@ -2866,6 +3052,8 @@ class Library:
                 raise ValueError('Another file action is running: wait for it to finish.')
             if self._scan['running']:
                 raise ValueError('A scan is running: wait for it to finish.')
+            if self._inbox_scanning:
+                raise ValueError('The Downloads inbox is being read: try again in a moment.')
 
     def _start_action(self, op: str, fingerprint: str | None = None, **kw) -> None:
         """Plan again right now; with a fingerprint the new plan must be the one the user confirmed."""
@@ -2882,7 +3070,8 @@ class Library:
         """Become the one running action. allow_scan: the auto-empty only touches holding folders, which scans
         skip, so it may run beside a scan (and a scan may start beside it)."""
         with self._lock:
-            if self._closed or self._act['running'] or (self._scan['running'] and not allow_scan):
+            if self._closed or self._act['running'] or (self._scan['running'] and not allow_scan) \
+                    or (self._inbox_scanning and not allow_scan):
                 return False
             self._act.update(running=True, op=op, name=name, phase='', done=0, total=0, message='', error='',
                              error_code='', _base=0)
@@ -3535,6 +3724,10 @@ class Library:
                             'copy is still there: check it, then Restore or Empty that entry (it is not removed '
                             'automatically)', rec.get('paths'), held.get('id'), held.get('holding'))
                 continue
+            if rec.get('op') == inbox.OP:
+                log.warning('a Downloads inbox move did not finish (%s); the files it had moved stay moved, the '
+                            'others are still in Downloads', rec.get('paths'))
+                continue
             log.warning('a file action did not finish (%s %s); partial copies it may have left: %s',
                         rec.get('op'), rec.get('paths'), rec.get('partials') or 'none')
 
@@ -3542,7 +3735,7 @@ class Library:
 
     HISTORY_LABELS = {'rename': 'Rename', 'move': 'Move', 'delete': 'Delete', 'restore': 'Restore', 'empty': 'Empty',
                       'auto-empty': 'Removed automatically', 'batch': 'Delete (batch)',
-                      'batch-check': 'Check after move (batch)'}
+                      'batch-check': 'Check after move (batch)', inbox.OP: 'Move from Downloads (batch)'}
 
     def action_history(self, limit: int = HISTORY_MAX) -> list[dict]:
         """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
@@ -3649,7 +3842,7 @@ class Library:
                 'name': cls._history_base(first), 'from': frm, 'to': to, 'files': count, 'result': result,
                 'reason': reason, 'auto': False,
                 # 0.9.0: a file moved in a batch names the batch's id; the batch's own row has its id here too
-                'batch': start['action'] if op == 'batch' and isinstance(start.get('action'), str)
+                'batch': start['action'] if op in ('batch', inbox.OP) and isinstance(start.get('action'), str)
                 else (start['batch'] if isinstance(start.get('batch'), str) else '')}
 
     @classmethod
@@ -3754,10 +3947,14 @@ class Library:
         self._startup_cancel.set()
         self._scan_cancel.set()
         self._act_cancel.set()  # a copy stops (its partial is removed); a hold or restore runs to its end
+        # 0.10.0: the inbox poller writes rows: it ends before the index closes, else the index is left open
+        if not inbox.stop_thread(self):
+            keep_index_open = True
+            log.error('the Downloads inbox check did not end: the index is left open')
         act = self._act_thread
         if act is not None and act is not threading.current_thread():
             # a batch finishes its current file, with its keeper check and put-back (batch.py), before the index closes
-            is_batch = self._act.get('op') == 'batch'
+            is_batch = self._act.get('op') in ('batch', inbox.OP)
             act.join(BATCH_CLOSE_WAIT if is_batch else 10)
             if is_batch and act.is_alive():
                 keep_index_open = True
