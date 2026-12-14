@@ -241,8 +241,15 @@ export class GithubSaver {
     }
     const real = await fs.realpath(opened)
     const where = { home: this.deps.home ?? homedir(), userData: this.deps.userData ?? dirname(this.deps.dir), systemDirs: this.deps.systemDirs ?? systemDirs() }
-    for (const r of [opened, real]) {
-      const bad = rootProblem(r, where)
+    // The same folder can have two names (a short 8.3 name like RUNNER~1, links above it): the opened path is checked
+    // against the folders as given, the real path against their real paths.
+    const realOf = (p: string): Promise<string> => fs.realpath(resolve(p)).catch(() => resolve(p))
+    const realWhere = { home: await realOf(where.home), userData: await realOf(where.userData), systemDirs: await Promise.all(where.systemDirs.map(realOf)) }
+    for (const [r, w] of [
+      [opened, where],
+      [real, realWhere]
+    ] as const) {
+      const bad = rootProblem(r, w)
       if (bad) throw new Error(bad)
     }
     return { root: real, data: t.data, persist: t.persist }
@@ -841,6 +848,14 @@ async function removeLocks(gitDir: string): Promise<void> {
     }
   }
   await walk(gitDir, 0)
+}
+
+/**
+ * The app's git folder for a project: keyed by the project's real path, so a short (8.3) name, a long name or a path
+ * through a link above it all reach the same folder.
+ */
+export async function appGitDir(dir: string, root: string): Promise<string> {
+  return join(dir, `${projectKey(await fs.realpath(resolve(root)))}.git`)
 }
 
 /** Default system folders a project is never saved from. */

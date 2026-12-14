@@ -1,6 +1,7 @@
 // Coding practice runs: the loop (a fresh folder per task, opened as the project, graded by the app), the time limit,
 // stopping, going back to the owner's project (also after a crash), the lock shared with the other runs, the yes for
 // a model off this computer, a model or settings change, the saved runs file, what a run measures and the scoreboard.
+import { execSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1142,11 +1143,40 @@ describe('coding practice: third review fixes', () => {
       expect(await practicePageRefusal(folder, 'file://server/share/x.html')).toMatch(/not a file inside this folder/)
       expect(await practicePageRefusal(folder, '\\\\server\\share\\x.html')).toMatch(/not a file inside this folder/)
       expect(await practicePageRefusal(folder, '//server/share/x.html')).toMatch(/not a file inside this folder/)
-      // Outside the folder by its path: refused before anything is looked at either.
-      expect(await fileUrlInside(pathToFileURL(join(base, 'elsewhere.html')).href, folder)).toBe(false)
+      // Outside the folder by its path (with no short 8.3 name that could hide the same folder): refused before
+      // anything is looked at either.
+      if (!/~\d/.test(folder)) expect(await fileUrlInside(pathToFileURL(join(base, 'elsewhere.html')).href, folder)).toBe(false)
       for (const s of spies) expect(s).not.toHaveBeenCalled()
     } finally {
       for (const s of spies) s.mockRestore()
+    }
+  })
+
+  it('a folder under its short (8.3) and long names is the same folder for practice pages; outside and junctions stay refused', async () => {
+    if (process.platform !== 'win32') return
+    const long = join(base, `practice-long-folder-name-${++counter}`)
+    mkdirSync(long)
+    writeFileSync(join(long, 'index.html'), 'x')
+    const outside = join(base, `practice-outside-folder-${counter}`)
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'secret.html'), 'x')
+    symlinkSync(outside, join(long, 'out'), 'junction')
+    const short = execSync(`for %I in ("${long}") do @echo %~sI`, { encoding: 'utf8', shell: 'cmd.exe' }).trim()
+    if (!short || short.toLowerCase() === long.toLowerCase()) return // 8.3 names are off on this drive
+    const real = await fs.realpath(long)
+    for (const [folder, other] of [
+      [short, real],
+      [real, short],
+      [short, short]
+    ]) {
+      expect(await fileUrlInside(pathToFileURL(join(other, 'index.html')).href, folder), `${folder} / ${other}`).toBe(true)
+      // A file that isn't there yet, inside.
+      expect(await fileUrlInside(pathToFileURL(join(other, 'none.css')).href, folder)).toBe(true)
+      expect(await fileUrlInside(pathToFileURL(join(other, 'out', 'secret.html')).href, folder)).toBe(false)
+      expect(await fileUrlInside(pathToFileURL(join(outside, 'secret.html')).href, folder)).toBe(false)
+      expect(await practicePageRefusal(folder, 'index.html')).toBeNull()
+      expect(await practicePageRefusal(folder, 'out/secret.html')).toMatch(/not a file inside/)
+      expect(await practicePageRefusal(folder, '../x.html')).toMatch(/not a file inside/)
     }
   })
 

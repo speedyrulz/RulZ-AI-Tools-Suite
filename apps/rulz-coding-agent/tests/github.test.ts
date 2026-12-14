@@ -8,10 +8,9 @@ import { pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { GithubPlan, GithubRepoInfo, TaskRecord } from '@shared/types'
 import { findProgram } from '../src/main/agent/syntaxCheck'
-import { cleanRepoName, commitMessage, GithubSaver, MAX_LEFT_OUT, REMOTE_CHANGED, rootProblem, SAVING_MESSAGE, validRepo, type SaveTarget } from '../src/main/github/save'
+import { appGitDir, cleanRepoName, commitMessage, GithubSaver, MAX_LEFT_OUT, REMOTE_CHANGED, rootProblem, SAVING_MESSAGE, validRepo, type SaveTarget } from '../src/main/github/save'
 import { decodeText, fixedExcludeOf, knownBinaryKind, leftOutBy, MAX_HITS_PER_FILE, SCAN_TOO_LONG, scanBlob, scanText, textEncoding } from '../src/main/github/secrets'
 import { credentialHelper, ghConfigDir, ghEnv, gitEnv, gitVersionOk, ProcessRunner, type RunOptions, type RunResult, type Runner } from '../src/main/github/tools'
-import { projectKey } from '../src/main/project/store'
 import { isComputerOnly } from '../src/main/remote/server'
 
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-gh-'))
@@ -274,14 +273,15 @@ describe.runIf(!!gitPath)('Save to GitHub', { timeout: 120_000 }, () => {
     expect(plan).toMatchObject({ status: 'blocked', problems: [{ file: 'video.bin', what: expect.stringContaining('over') }] })
     // Found by its size before staging: never read into the app's git dir.
     const sha = git(s.root, 'hash-object', 'video.bin').trim()
-    expect(() => execFileSync('git', ['--git-dir', join(s.userData, 'github', `${projectKey(s.root)}.git`), 'cat-file', '-e', sha], { stdio: 'ignore' })).toThrow()
+    const gitDir = await appGitDir(join(s.userData, 'github'), s.root)
+    expect(() => execFileSync('git', ['--git-dir', gitDir, 'cat-file', '-e', sha], { stdio: 'ignore' })).toThrow()
   })
 
   it('clears lock files a stopped git left behind', async () => {
     const s = setup()
     write(s.root, 'a.txt', 'a\n')
     await firstSave(s)
-    const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+    const dir = (await appGitDir(join(s.userData, 'github'), s.root))
     writeFileSync(join(dir, 'index.lock'), '')
     writeFileSync(join(dir, 'refs', 'heads', 'main.lock'), '')
     write(s.root, 'a.txt', 'b\n')
@@ -294,7 +294,7 @@ describe.runIf(!!gitPath)('Save to GitHub', { timeout: 120_000 }, () => {
     const s = setup()
     write(s.root, 'a.txt', 'a\n')
     await firstSave(s)
-    const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+    const dir = (await appGitDir(join(s.userData, 'github'), s.root))
     // The commit reached GitHub, but the app stopped before moving its own main.
     const other = join(base, `clone${n}`)
     git(base, 'clone', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), other)
@@ -366,7 +366,7 @@ describe.runIf(!!gitPath)('Save to GitHub', { timeout: 120_000 }, () => {
     expect(s.data.githubLeftOut).toEqual(['notes.txt', 'drafts'])
     const plan = await ready(s, 'my-cool-app')
     expect(plan.leftOut.owner).toEqual(['drafts', 'notes.txt'])
-    expect(readFileSync(join(s.userData, 'github', `${projectKey(s.root)}.git`, 'info', 'exclude'), 'utf8')).toContain('/notes.txt')
+    expect(readFileSync(join(await appGitDir(join(s.userData, 'github'), s.root), 'info', 'exclude'), 'utf8')).toContain('/notes.txt')
     await s.saver.save(s.target, plan.planId)
     expect(remoteFiles(s)).toEqual(['.gitignore', 'app.js'])
     // Nothing about it is written into the project.
@@ -412,7 +412,7 @@ describe.runIf(!!gitPath)('Save to GitHub', { timeout: 120_000 }, () => {
     write(s.root, 'a.txt', 'a\n')
     await firstSave(s)
     const first = remote(s, 'rev-parse', 'main').trim()
-    rmSync(join(s.userData, 'github', `${projectKey(s.root)}.git`), { recursive: true, force: true })
+    rmSync((await appGitDir(join(s.userData, 'github'), s.root)), { recursive: true, force: true })
     write(s.root, 'b.txt', 'b\n')
     const plan = await ready(s)
     await s.saver.save(s.target, plan.planId)
@@ -766,7 +766,7 @@ describe.runIf(!!gitPath)('Save to GitHub: review fixes', { timeout: 120_000 }, 
     const s = setup()
     write(s.root, 'a.txt', 'a\n')
     await firstSave(s)
-    const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+    const dir = (await appGitDir(join(s.userData, 'github'), s.root))
     const other = join(base, `clone${n}`)
     git(base, 'clone', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), other)
     write(other, 'a.txt', 'pushed\n')
@@ -950,7 +950,7 @@ describe.runIf(!!gitPath)('Save to GitHub: second review round', { timeout: 120_
       }
       write(s.root, 'a.txt', 'a\n')
       await firstSave(s)
-      const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+      const dir = (await appGitDir(join(s.userData, 'github'), s.root))
       const other = join(base, `clone${n}`)
       git(base, 'clone', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), other)
       write(other, 'a.txt', 'pushed\n')
@@ -969,7 +969,7 @@ describe.runIf(!!gitPath)('Save to GitHub: second review round', { timeout: 120_
       const s = setup()
       write(s.root, 'a.txt', 'a\n')
       await firstSave(s)
-      const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+      const dir = (await appGitDir(join(s.userData, 'github'), s.root))
       const other = join(base, `clone${n}`)
       git(base, 'clone', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), other)
       write(other, 'a.txt', 'pushed\n')
@@ -996,7 +996,7 @@ describe.runIf(!!gitPath)('Save to GitHub: second review round', { timeout: 120_
       const s = setup()
       write(s.root, 'a.txt', 'a\n')
       await firstSave(s)
-      const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+      const dir = (await appGitDir(join(s.userData, 'github'), s.root))
       const tree = git(base, '--git-dir', dir, 'rev-parse', 'main^{tree}').trim()
       const lost = git(base, '--git-dir', dir, 'commit-tree', tree, '-p', 'main', '-m', 'never arrived').trim()
       git(base, '--git-dir', dir, 'update-ref', 'refs/rulz/pushing', lost)
