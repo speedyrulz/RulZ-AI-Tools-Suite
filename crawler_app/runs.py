@@ -70,22 +70,72 @@ def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
     return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
 
 
-# Signed in: a page may not open windows of its own (a popup's requests are not watched by the page's request guard,
-# see Run._guard_page). window.open does nothing, and forms and links open in the same window, whatever their target
-# or the page's <base target> says. Workers are inert stand-ins: a shared worker's requests and a dedicated worker's
-# WebSockets are seen by neither the page's guard nor context.route / route_web_socket (measured, Playwright 1.62 and
-# 1.64.1). Init scripts also run in an iframe a script has just appended (measured), so its window has them too.
-POPUPS_OFF_JS = """(() => {
-  window.open = function () { return null; };
-  const keep = (f) => { try { if (f) f.target = '_self'; } catch (e) {} };
+# Signed in, this script runs in every page and frame before the page's own scripts (init scripts also run in an iframe
+# a script has just appended: measured):
+# - No windows of its own (a popup's requests are not watched by the page's request guard, see Run._guard_page):
+#   window.open does nothing, and a form or link that would open a new window (target _blank, its own or the page's
+#   <base target>, or a name that is no frame of this page) opens in the same one. One aimed at a frame of the page
+#   (a hidden iframe a form posts into) or at _parent/_top keeps its target: those stay in the tab.
+# - Nothing sent after the page is gone: sendBeacon sends nothing, fetch() drops keepalive, fetchLater is removed,
+#   links lose ping. Such a request can be answered after the page closed, when no guard of the page is left to stop
+#   its redirect (measured: a held 302 to /logout was followed 4 s after page.close()).
+# - Workers are inert stand-ins: a shared worker's requests and a dedicated worker's WebSockets are seen by neither
+#   the page's guard nor context.route / route_web_socket (measured, Playwright 1.62 and 1.64.1).
+SIGNED_IN_JS = """(() => {
+  const fix = (obj, name, value) => {
+    try { Object.defineProperty(obj, name, { value, writable: false, configurable: false }); } catch (e) {
+      try { obj[name] = value; } catch (e2) {}
+    }
+  };
+  fix(window, 'open', function () { return null; });
+  const isFrameName = (n) => {
+    let w = window;
+    for (let i = 0; i < 50; i++) {
+      try { if (w.name === n) return true; } catch (e) {}
+      try { const c = w.frames[n]; if (c && c.window === c && c !== w) return true; } catch (e) {}
+      let p = null;
+      try { p = w.parent; } catch (e) {}
+      if (!p || p === w) return false;
+      w = p;
+    }
+    return false;
+  };
+  const opensWindow = (el) => {
+    let t = el.getAttribute('target');
+    if (t === null || t === '') {
+      const base = document.querySelector('base[target]');
+      t = base ? base.getAttribute('target') : '';
+    }
+    t = (t || '').trim();
+    const l = t.toLowerCase();
+    if (!t || l === '_self' || l === '_parent' || l === '_top') return false;
+    return l === '_blank' || !isFrameName(t);
+  };
+  const keep = (el) => { try { if (el && opensWindow(el)) el.target = '_self'; } catch (e) {} };
   const sub = HTMLFormElement.prototype.submit, req = HTMLFormElement.prototype.requestSubmit;
-  HTMLFormElement.prototype.submit = function () { keep(this); return sub.apply(this, arguments); };
-  if (req) HTMLFormElement.prototype.requestSubmit = function () { keep(this); return req.apply(this, arguments); };
+  fix(HTMLFormElement.prototype, 'submit', function () { keep(this); return sub.apply(this, arguments); });
+  if (req) fix(HTMLFormElement.prototype, 'requestSubmit', function () { keep(this); return req.apply(this, arguments); });
   document.addEventListener('submit', (e) => keep(e.target), true);
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest && e.target.closest('a, area');
-    if (a) a.target = '_self';
+    if (a) { keep(a); try { a.removeAttribute('ping'); } catch (err) {} }
   }, true);
+  const no = function () { return false; };
+  fix(Navigator.prototype, 'sendBeacon', no);
+  fix(navigator, 'sendBeacon', no);
+  const realFetch = window.fetch;
+  if (realFetch) {
+    fix(window, 'fetch', function fetch(input, init) {
+      try {
+        if (input instanceof Request && input.keepalive) input = new Request(input, { keepalive: false });
+        if (init && init.keepalive) init = Object.assign({}, init, { keepalive: false });
+      } catch (e) { return Promise.reject(e); }
+      return realFetch.call(this, input, init);
+    });
+  }
+  try { delete window.fetchLater; } catch (e) {}
+  try { delete Window.prototype.fetchLater; } catch (e) {}
+  fix(window, 'fetchLater', undefined);
   const noop = function () {};
   function Worker() { this.onmessage = null; this.onmessageerror = null; this.onerror = null; }
   Worker.prototype.postMessage = noop; Worker.prototype.terminate = noop;
@@ -97,8 +147,10 @@ POPUPS_OFF_JS = """(() => {
                   removeEventListener: noop, dispatchEvent: function () { return true; } };
   }
   SharedWorker.prototype.addEventListener = noop; SharedWorker.prototype.removeEventListener = noop;
-  try { window.Worker = Worker; window.SharedWorker = SharedWorker; } catch (e) {}
+  fix(window, 'Worker', Worker);
+  fix(window, 'SharedWorker', SharedWorker);
 })();"""
+
 
 
 def _unwatched(e: BaseException) -> str:
@@ -306,6 +358,7 @@ class Run:
         self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
         self._own_pages: set[Any] = set()  # signed in: the pages the crawler opened (any other one is closed)
         self._expect_own_page = False  # load_page is opening the crawler's next page
+        self._closing_pages: set[asyncio.Task] = set()  # signed in: pages being closed in the background
 
     # ---- control ---------------------------------------------------------------------
 
@@ -595,19 +648,12 @@ class Run:
     #    workers, and every redirect hop of each: a risky one is failed, every other one continued untouched, so
     #    redirects, CORS and cookies stay Chromium's own (measured with Playwright 1.62 and 1.64).
     # 2. context.route is a net for what the page's session does not see (a popup's first request): risky ones are
-    #    aborted, everything else continued untouched. Popups are turned off by POPUPS_OFF_JS and any page the crawler
+    #    aborted, everything else continued untouched. Popups are turned off by SIGNED_IN_JS and any page the crawler
     #    did not open is closed at once (_on_context_page).
-
-    def _refuse(self, url: str, via: str | None = None) -> None:
-        if url not in self._refused and len(self._refused) < 200:
-            self._refused.add(url)
-            self._bump("links_filtered")
-            where = f" (a redirect from {via[:200]})" if via else ""
-            self._error(f"not opened: {url[:200]}{where} could sign you out or change your account")
 
     async def _install_guard(self) -> None:
         """The context-wide parts of the guard (layer 2, and popups off); each page gets its own in _guard_page."""
-        await self._context.add_init_script(POPUPS_OFF_JS)
+        await self._context.add_init_script(SIGNED_IN_JS)
         self._context.on("page", self._on_context_page)
         await self._context.route("**/*", self._guard_net)
         # WebSocket handshakes go past both context.route and the CDP Fetch guard (measured). A page's own
@@ -666,7 +712,7 @@ class Run:
                 pass
 
     async def _on_context_page(self, page: Any) -> None:
-        """Any page the crawler did not open itself (a popup that got past POPUPS_OFF_JS) is closed at once. Only
+        """Any page the crawler did not open itself (a popup that got past SIGNED_IN_JS) is closed at once. Only
         _guard_page makes a page the crawler's own. While load_page is opening one (_expect_own_page) a new page is
         left alone here: _guard_page then closes every page that is not its own. Its requests are blocked meanwhile
         (_guard_net)."""
@@ -678,15 +724,30 @@ class Run:
         log.info("run %s: closing a window the page opened by itself", self.id)
         await close_quietly("popup", page.close)
 
+    def _close_later(self, page: Any) -> None:
+        """Closes a page in the background (one whose close may hang must not hold up the next page)."""
+        task = asyncio.ensure_future(self._close_foreign(page))
+        self._closing_pages.add(task)
+        task.add_done_callback(self._closing_pages.discard)
+
     async def _guard_page(self, page: Any) -> None:
-        """load_page's on_page hook: the page's CDP Fetch interception, set up before its first request. Fails closed:
-        when it cannot be set up, the page is not loaded."""
-        self._own_pages.add(page)
-        self._expect_own_page = False
-        page.on("close", lambda p: self._own_pages.discard(p))
-        for other in list(self._context.pages):  # one that appeared while this one was being opened
-            if other not in self._own_pages:
-                await self._close_foreign(other)
+        """load_page's on_page hook: the page's WebSocket route and CDP Fetch interception, set up before its first
+        request (load_page calls goto only after this; a new page is about:blank and asks for nothing). Fails closed:
+        when they cannot be set up, the page is not loaded. Only once all is set up does the page become the crawler's
+        own, and the only one: every other page (a popup, or the last page when its close hung) loses that and is
+        closed, so its requests are aborted by _guard_net from then on."""
+        try:
+            await self._watch_page(page)
+            page.on("close", lambda p: self._own_pages.discard(p))
+            stale = [p for p in self._context.pages if p is not page]
+            self._own_pages.clear()
+            self._own_pages.add(page)
+        finally:
+            self._expect_own_page = False
+        for other in stale:
+            self._close_later(other)
+
+    async def _watch_page(self, page: Any) -> None:
         try:
             await page.route_web_socket("**/*", self._guard_web_socket)
             cdp = await self._context.new_cdp_session(page)
@@ -741,6 +802,7 @@ class Run:
                 pass
 
         page.on("close", detach)
+
     async def _main_folder(self) -> tuple[str, str]:
         self._mark_running()
         classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
