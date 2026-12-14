@@ -1043,7 +1043,8 @@
     if ($("startBtn").disabled) return;
     $("startBtn").disabled = true;  // at once: a second click while the sign-in check runs starts nothing
     // the "Use my saved sign-in" box must describe the address being started
-    if (!(await signinChecked())) { $("startBtn").disabled = false; signinNote(); return; }
+    const okStart = await signinChecked();
+    if (!okStart) { $("startBtn").disabled = false; if (okStart === false) signinNote(); return; }
     const req = buildRequest();
     if (!req) { $("startBtn").disabled = false; return; }
     const { body, folderMode } = req;
@@ -1059,7 +1060,8 @@
   $("queueBtn").addEventListener("click", async () => {
     if ($("queueBtn").disabled) return;
     $("queueBtn").disabled = true;
-    if (!(await signinChecked())) { $("queueBtn").disabled = false; signinNote(); return; }
+    const okQueue = await signinChecked();
+    if (!okQueue) { $("queueBtn").disabled = false; if (okQueue === false) signinNote(); return; }
     const req = buildRequest();
     if (!req) { $("queueBtn").disabled = false; return; }
     try {
@@ -1799,12 +1801,14 @@
       if (seq !== checkSeq) return;
       const was = !box.classList.contains("hidden");
       box.dataset.url = url;  // the address this answer is about
+      delete box.dataset.failed;
       show(box, !!r.saved);
       if (r.saved && !was) $("useSignin").checked = restoredUse ?? true;  // ticked by default when it appears
       restoredUse = null;
     } catch (e) {
       if (seq !== checkSeq) return;
-      if (e.status === 403) signinsLocalOnly(); else { show(box, false); box.dataset.url = url; }
+      // Not known (the app busy, a bad address): Start says so once, a second press searches without a sign-in.
+      if (e.status === 403) signinsLocalOnly(); else { show(box, false); box.dataset.url = url; box.dataset.failed = url; }
     }
   }
   function scheduleCheck() {
@@ -1824,6 +1828,11 @@
       await checkSignin();
     }
     if (!signinsAllowed || sourceMode() === "folder") return true;
+    if (box.dataset.failed && box.dataset.failed === $("url").value.trim()) {
+      delete box.dataset.failed;
+      $("startNote").textContent = "Could not check whether this site has a saved sign-in. Press again to search without one.";
+      return null;  // stop once; the note is already shown
+    }
     return shownBefore === !box.classList.contains("hidden");
   }
   $("url").addEventListener("input", scheduleCheck);
