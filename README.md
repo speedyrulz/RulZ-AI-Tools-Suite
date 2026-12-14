@@ -80,9 +80,10 @@ The same panel appears for the corrected config on the Runs tab.
 
 Under **Queue locally** and **Queue on vast.ai** the panel shows the time estimate: the median seconds per step of your
 earlier runs of the same model (runs of the same resolution and batch size when there are any) times the number of steps.
-For vast.ai it adds a cost range from the hourly prices of the instances the fleet knows. Hover the line for what it
-leaves out (model download and loading are not counted, and a rented GPU may be slower or faster than your own). Runs
-made with RulZ AI Trainer older than 4.10.0 have no training clock and are not counted.
+For vast.ai it adds a cost range from the hourly prices of the instances the fleet knows. A second line under it says
+what it leaves out (model download and loading are not counted, and a rented GPU may be slower or faster than your own).
+Not counted: runs made with RulZ AI Trainer older than 4.10.0 (no training clock), race runs, and runs started with the
+model family on **Auto** (their saved config does not name the model).
 
 If you give a **base config** (an earlier `config.yaml`), its model and hardware settings (model paths, quantisation,
 block swap, attention, devices) are kept and the recommendation overlays the training settings only.
