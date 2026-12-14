@@ -48,6 +48,7 @@ apps/RulZ-AI-Trainer-Optimizer/
     export.py                    # build + write the trainer YAML
     runs.py                      # read run folders
     diagnose.py                  # run -> flaws -> fixes -> next config
+    lineage.py                   # which run a next config came from (exports.jsonl) and the before/after comparison
     estimate.py                  # training time and vast.ai cost from the user's earlier runs
     gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
@@ -258,6 +259,7 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     # (save_every = sample_every = probe_every ~ steps/10 rounded to 50, min 50 for <= 1500 steps else 100)
     # -> dataset keys (datasets: [{path, repeats, trigger}] or dataset_dir, trigger_word, caption_ext)
     # -> model_arch, model_path (unless base_config gives model keys)
+    # likeness_patience 5 (trainer wizard value) is added when probe_every > 0 and no base/variant/rule set it
 
 # trainer_keys.py  (generated; do not edit by hand)
 TRAINER_VERSION = "4.69.0"   # the trainer version the snapshot was taken from (the current value is in the file)
@@ -297,12 +299,20 @@ def main_probes(run: Run) -> list[ProbePoint]    # the probes of the racer(s) th
 def probe_images_of(run: Run, racer: str = "") -> dict[int, list[Path]]   # one racer's probe images by step
 def best_points(run: Run) -> dict[str, ProbePoint | None]   # "face", "body", "combined" over main_probes(run)
 def recorded_best_point(run: Run) -> ProbePoint | None      # the trainer's recorded best, else the best normalised
+LIVE_FILES = ("status.json", "likeness.jsonl", "train.log")
+def data_time(run: Run) -> float | None     # newest mtime (epoch seconds) of LIVE_FILES in run.path; None if none; never raises
+def data_age_text(seconds: float) -> str    # "just now" (<60 s), "3 min ago", "2 h 5 min ago", "3 days ago"
 
 # diagnose.py
 @dataclass class Finding: symptom: str; detail: str; evidence: dict; severity: str  # "info" | "warn" | "bad"
 @dataclass class Proposal: symptom: str; fix: Fix; source_model: str | None   # None = general.yaml
 def detect(run: Run) -> list[Finding]            # metric symptoms only (see list above); thresholds as module
                                                  # constants with a comment each
+LIVE_SYMPTOMS = ("peaked_early", "nan_or_diverged", "out_of_memory", "lr_collapsed"); LIVE_MIN_PROBES_AFTER_PEAK = 2
+def live_findings(run: Run) -> list[Finding]     # warnings on a run still going ([] when run.finished); detect's findings
+    # limited to LIVE_SYMPTOMS, with peaked_early meaning "peaked and now falling" (>= 2 probes after the best and a drop
+    # of PEAK_DROP, no EARLY_FRACTION) and lr_collapsed needing 20 logged rates; races as detect (per racer, prefixed).
+    # Warnings only: nothing stops a run
 def propose(k: Knowledge, model_id: str, symptoms: list[str]) -> list[Proposal]
     # model flaws first, then general; a fix that sets a key an earlier fix already sets gets alternative_of = that
     # fix's index. The UI shows it indented under that fix, unticked, and ticking one unticks the other
@@ -357,6 +367,24 @@ SHORT_WORDS = 3; LONG_WORDS = 200; TRAIT_WORDS: tuple[str, ...]   # hair / eye c
     # kind: "no_trigger" | "too_short" | "too_long" | "fixed_trait"; detail is one plain line with the count
 def check_captions(scan: DatasetScan, trigger: str | None = None) -> list[CaptionIssue]
     # captioned images only; trigger (else scan.trigger_found) matched as a whole word, any case; [] when no captions
+
+# lineage.py   (settings.config_dir()/exports.jsonl, one JSON line per exported next config, append-only)
+EXPORTS_NAME = "exports.jsonl"; CLOSE_POINTS = 4.0; DIFF_IGNORE = ("job_name",); TAIL_BYTES = 5 MiB
+@dataclass class ExportRecord: job; parent_path; parent_job; fixes: list[{"symptom", "set": {key: "op value"}}];
+    config_path; time                                # ISO 8601, seconds
+@dataclass class Side: face; body; combined; best_step; scale ("norm" | "raw" | "")
+@dataclass class Comparison: parent: Side; child: Side; deltas: {"face","body","combined"}; settings:
+    list[(key, parent value, child value)] (sorted, job_name ignored); fixes; verdict: str; finished: bool
+def exports_path() -> Path
+def record_export(job, parent: Run, proposals, chosen: list[int], config_path, now=None, path=None) -> ExportRecord
+    # appends one line for the ticked proposals; raises OSError when the log cannot be written
+def find_parent(job, path=None) -> ExportRecord | None   # newest line for the job; reads the last 5 MiB; bad lines skipped
+def locate_parent_run(record, candidates=()) -> Path | None   # record.parent_path while it holds a run, else the first
+    # candidate folder named like, or with job_name equal to, the parent job
+def compare(parent: Run, child: Run, record=None) -> Comparison
+    # verdict "Better: ..." / "Worse: ..." when |delta combined| >= max(4, half the widest seed spread of the two best
+    # points), "Too close to call: ...", or a plain line for no probes / different scales; " The new run is still going."
+    # is appended for an unfinished child
 
 # estimate.py
 @dataclass class RunSpeed: path: Path; arch: str; seconds_per_step: float; resolution: int | None;
@@ -431,6 +459,22 @@ checkboxes, Export next config; a Samples section with a step picker, the best c
 (provider + model, context preview, question, answer), **Knowledge** (browse per model, **Where the knowledge is thin**
 with the count chips and gap lines of the model shown and a table of all models, the dataset rules, and the
 problems `knowledge.validate()` found, read-only), **Settings**.
+
+Runs page flow additions (ui/runs_page.py). Every successful export (Save YAML, Validate, Queue locally, Queue on
+vast.ai) calls `lineage.record_export` off the UI thread; a failure only shows the muted line "Could not note where this
+config came from: ..." and never fails the export. Opening a run reads `lineage.find_parent(run.job)` off the UI thread,
+finds the parent among the run folders Find runs has listed (`locate_parent_run`), loads it and calls `compare`. The
+**Did the fix work?** card (icon `compare_arrows`) comes right after the chart card: verdict line with an icon (Better:
+`trending_up`, Worse: `trending_down`, else `info`), the Before / After / Change table, "Fixes applied", the "Settings
+that differ (N)" expansion (40 rows, then "and N more") and the hint to the trainer's Previous Runs page; parent folder
+not found, or a load error, gives one muted line; no record gives no card. A run that is not finished also gets a
+**Live check** card (icon `monitor_heart`) above the chart: "Data from <age>.", the 60-second hint, one line per
+`diagnose.live_findings` result (Problem: / Warning: with `error` / `warning`) or "No warning signs so far.", and a
+**Reload run** button. `LiveCheck` owns a `ui.timer(60, tick)`; `tick` re-reads the run off the UI thread, redraws only
+that card, skips while the last tick runs, and stops the timer when another run was opened, the card was deleted
+(the timer is its child, so it also ends with the client), or the run is seen finished (then it shows "The run has
+finished. Reload run for the full diagnosis."). A read error shows one muted line and the timer keeps going. A
+finished run gets neither the card nor a timer.
 
 The knowledge files keep the codes `CONF`, `MEAS`, `DOC`, `REP`, `DISP`, `GUESS`. The UI never shows the codes: a chip
 shows the word (Confirmed, Measured, Documented, Reported, Disputed, Guess) with an icon and a tooltip, and the
