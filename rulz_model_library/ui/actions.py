@@ -14,7 +14,9 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
+from .batch_dialog import BatchDialog
 from .common import fmt_size, notify_error
+from .keep_one_dialog import KeepOneDialog
 
 DEBOUNCE_SECONDS = 0.35
 BUSY_TEXT = 'Another file action or a scan is running: wait for it to finish.'
@@ -24,6 +26,7 @@ OP_LABELS: dict[str, str] = {
     'move': 'Moving',
     'delete': 'Deleting',
     'restore': 'Restoring',
+    'batch': 'Moving to Holding',
     'empty': 'Emptying the holding folder',
     'auto-empty': 'Removing expired held files',
 }
@@ -454,6 +457,30 @@ class ActionDialogs:
                                + holding_sentence(days)],
                         on_done=self._started)
         return self._open(pd)
+
+    def open_batch(self, keys: list[str], keep: dict[str, str] | None = None, title: str = 'Move to Holding',
+                   intro: list[str] | None = None) -> BatchDialog | None:
+        """The shared batch dialog (Keep one copy of each, the Runs view): plan, Move to Holding, progress, result."""
+        if not self._guard():
+            return None
+        if not keys:
+            notify_error('Choose at least one file.')
+            return None
+        bd = BatchDialog(self.library, keys, keep, title=title, intro=intro, on_done=self._started)
+        bd.on_closed = self._forget
+        self.dialogs.append(bd)  # type: ignore[arg-type]
+        return bd.build()
+
+    def open_keep_one(self) -> KeepOneDialog | None:
+        """Keep one copy of each duplicate group: rule, groups with a tick each, then the shared batch dialog."""
+        if not self._guard():
+            return None
+        kd = KeepOneDialog(self.library, lambda keys, keep: self.open_batch(
+            keys, keep, title='Keep one copy of each',
+            intro=['The kept copy of each group stays where it is. The other copies go to Holding.']))
+        kd.on_closed = self._forget
+        self.dialogs.append(kd)  # type: ignore[arg-type]
+        return kd.build()
 
     def open_restore(self, entry: dict[str, Any]) -> PlanDialog | None:
         if not self._guard():
