@@ -62,6 +62,26 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **History** lists every task in the project, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
+- **Check my app** runs your app, tries it out and tells you in plain words what works and what is broken, without
+  changing any file (the agent isn't even given the tools that write or delete files). For websites it opens the
+  pages and tries the main features (add, click, fill in, reload to see what was saved); for apps with their own
+  window it starts them and reads their output for errors, but it can't click buttons in those windows. Commands ask
+  first, as usual. When it finds problems, the conversation shows **Fix these**, which starts a normal task that
+  fixes them. If something did change while it ran (a command can), a warning names the files and **Undo last
+  task** puts them back. Changes in folders the restore point skips (such as `dist/`, caches and very large files)
+  are not seen or undone, and without Git for Windows (a copy restore point) changes made by commands are not seen at
+  all, which the check then says. Commands it started in the background are stopped when it ends.
+- **Saved checks** ("Keep what works working"): once the agent gets a feature of a web app working, it saves a short
+  check for it: a page (a local address or an HTML file in the project), a few steps (type, click, ...) and texts that
+  must then be on the page, with no errors. It is saved only if it passes right away. After every later coding task
+  that changes files, the app runs the project's checks itself (one at a time, two minutes at most) and posts one
+  notice: "3 of 4 saved checks still work.", with a line for each broken one in plain words and for each that could
+  not run (the app could not start, time ran out). **Fix these** starts a task to fix the broken ones; **This changed
+  on purpose** retires them when you asked for the change. **Checks** in the top bar lists the checks with their last
+  result; **Run now**, **Run all now** and **Delete** are there (not during a task, and not from the phone). For pages
+  of a server, the app uses **Run my app** when it is running (and leaves it running), otherwise it starts the app with
+  the Run my app command and stops it again afterwards. Undo of a task also undoes the checks it saved or retired. At
+  most 20 checks per project; checks are kept in the app's data, not in the project.
 - **Share my app** packages the project into one file to give to other people: a single `.exe` for Electron
   apps (electron-builder, portable) and Python apps (PyInstaller, one file), or a `.zip` for websites. When it's
   done, the conversation names the file with a **Show in folder** button. Commands ask first, as usual.
@@ -178,6 +198,13 @@ restart or sign out of the PC, change its user accounts, or download and run scr
 command is written (quotes, escape characters,
 aliases, line breaks and encoded scripts are all seen through). Deleted files go to the Recycle Bin.
 
+Saved checks: saving one needs no approval; trying out its page the first time asks at the careful level, like the
+agent's own page checks (one question per run when the app runs them). Starting your app for them is asked like any
+command: at balanced and careful, and every time when the command has risks; it is never remembered, and **Allow
+for this task** on these questions counts only once (it never covers the agent's own commands). A start command the
+safety rules refuse never runs, and a check that needed it says it could not run. If the start script (`package.json`
+scripts, or the file the command names) changes between your yes and the start, the app is not started.
+
 The question starts on **Don't allow**, and its buttons wait a moment before they work, so a key pressed while
 typing can never approve anything. `Esc` in a dialog or menu only closes it; it stops the task only when nothing
 else is open.
@@ -198,8 +225,8 @@ else is open.
   When older turns are summarised and the model's last `set_plan` call goes with them, the unfinished checklist is
   given to the model again as a note, so a long task doesn't lose track of what is left. The note is taken out again
   when the task ends.
-- **Syntax check**: right after `write_file` or `edit_file`, a JavaScript (`.js`, `.cjs`, `.mjs`), Python (`.py`,
-  `.pyw`) or JSON file is checked for syntax errors, and an error (with its line) comes back with the result of the
+- **Syntax check**: right after `write_file` or `edit_file`, a JavaScript (`.js`, `.cjs`, `.mjs`), TypeScript or JSX
+  (`.ts`, `.tsx`, `.mts`, `.cts`, `.jsx`), Python (`.py`, `.pyw`), JSON or CSS file is checked for syntax errors, and an error (with its line) comes back with the result of the
   write, so the model fixes a typo at once instead of finding it a step later when the app won't start. Files are only
   parsed, never run: JSON and plain scripts inside this app, modules (`import` / `export`) by the computer's Node.js
   and Python files by the computer's Python, never by a program inside the project or on a network share. Without
@@ -207,13 +234,31 @@ else is open.
   JSON with comments (except `package.json`) and known JSON-with-comments files (`tsconfig.json`, `.vscode/`,
   `angular.json`, `biome.json` and others), JSX in a `.js` file, a web page script's own `module` or `require`,
   import attributes an older Node.js doesn't know, Python errors when the project's own `.venv` is a newer Python than
-  the one that checked, files over 1 MB and a check that takes more than 10 seconds. Other kinds of file (TypeScript,
-  HTML, CSS) are not checked.
+  the one that checked, files over 1 MB and a check that takes more than 10 seconds. TypeScript and JSX (0.28.0) are
+  parsed, never type-checked, by the TypeScript parser that comes with this app (loaded only when such a file is
+  written), and passed over when the project's own `node_modules/typescript` is newer. CSS (0.28.0; `.css` only, not
+  Sass or Less) is checked for balance only: an unclosed `{`, an extra `}`, or an unclosed comment or string. HTML is
+  not checked.
 - **Checking pages**: `check_page` opens a local address (`localhost`) or an HTML file in the project in a hidden,
   sandboxed window with its own throwaway storage. It reports script errors, files that failed to load, and the text,
   buttons and fields the page shows, so the agent sees a broken or empty page that a server log wouldn't reveal.
   Internet addresses are refused, the page can't leave its own server or the project folder, and downloads,
-  pop-ups and permission requests (camera, notifications, …) are blocked.
+  pop-ups and permission requests (camera, notifications, …) are blocked. With `actions` the agent also tries the
+  page out in that window, in one call: up to 20 steps (click, type, select, press a key, wait, reload), naming
+  buttons and fields by the labels the report lists (`Delete #2` or `Delete near "milk"` when several share one).
+  The report says what each step did, stops at the first one that fails (a hidden, disabled or covered button),
+  lists errors after each step, and shows what text appeared or went away. Typing works with React fields; `alert`,
+  `confirm` and `prompt` are answered (OK, or the default text) without showing anything; links and windows that
+  would leave the app (redirects and frames included) are reported; and the page may send data (anything but
+  GET/HEAD) only to its own server or other servers on this computer. While it tries the page out, the page's own
+  requests that send data to the internet (fetch, forms, beacons, WebSockets) are blocked; pictures, styles
+  and scripts from the web still load. WebRTC is refused in the page and in its frames, and as a backup the window
+  allows no direct UDP for WebRTC. Service workers are refused and cleared after the check, and between checks the
+  check window keeps blocking anything that would send data to the internet, so nothing left behind can. A whole check,
+  steps included, takes at most 60 seconds. At the
+  **careful** level the agent asks before clicking and typing in the page (its own **Allow for this task**,
+  separate from file changes); after a try-out the task's changed files are checked again, since a local server
+  may save what a click sends it.
 - **Tool servers (MCP)**: read from `%APPDATA%\RulZ LLM Suite\mcp.json` (the same `mcpServers` format as Cursor and
   LM Studio). REA alone has 207 tools, about 240K tokens of descriptions, so none are sent up front: when a server
   is set up, the model gets `find_tools` (keyword search) and `load_tools`, and loaded tools are offered from the

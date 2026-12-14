@@ -62,6 +62,10 @@ interface WorkspaceState {
   askHowToRun: () => Promise<void>
   fixRun: () => Promise<void>
   share: () => Promise<void>
+  check: () => Promise<void>
+  fixCheck: (taskId: string) => Promise<void>
+  /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
+  changedOnPurpose: (taskId: string) => Promise<void>
   setMemory: (text: string) => Promise<boolean>
   setRunCommand: (command: string | null) => Promise<void>
   selectTask: (id: string | null) => void
@@ -400,6 +404,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     askHowToRun: () => withProject((p) => invoke('run:askAgent', p)),
     fixRun: () => withProject((p) => invoke('run:fix', p)),
     share: () => withProject((p) => invoke('run:share', p)),
+    check: () => withProject((p) => invoke('run:check', p)),
+    fixCheck: (taskId) => withProject((p) => invoke('run:fixCheck', p, taskId)),
+    changedOnPurpose: (taskId) => withProject((p) => invoke('checks:changedOnPurpose', p, taskId)),
 
     setMemory: async (text) => {
       const project = get().project

@@ -4,9 +4,9 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
-import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, Theme, ToolServersInfo } from '@shared/types'
+import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
 import { ToolServers } from './mcp/toolServers'
-import { FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
+import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
@@ -326,6 +326,8 @@ async function main(): Promise<void> {
       snapshotter,
       trash,
       checkPage: checkPageInWindow,
+      // The saved checks use the app "Run my app" runs, when it is this project's.
+      appRun: (): RunState | null => (session === created && runner ? runner.get() : null),
       toolServers,
       pdf: { reader: pdfReader, attachments }
     })
@@ -572,6 +574,29 @@ async function main(): Promise<void> {
     if (s !== session || s.isClosed) throw new Error('The project was closed.')
     s.start(SHARE_TASK, { shown: SHARE_SHOWN, share: true })
   })
+  handle('run:check', async (path) => {
+    batch.assertIdle()
+    const s = requireSession(path)
+    if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    // The check starts the app itself, and a running copy would hold its port and files.
+    const r = requireRunner(path)
+    if (r.get().running) await r.stop()
+    if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    s.start(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+  })
+  handle('run:fixCheck', (path, taskId) => {
+    batch.assertIdle()
+    requireSession(path).startFixCheck(String(taskId))
+  })
+
+  // ---- Saved checks (the list and Run/Delete are on this computer only; see remote/server.ts) ----
+  handle('checks:list', (path) => requireSession(path).listChecks())
+  handle('checks:run', (path, ids) => {
+    batch.assertIdle()
+    requireSession(path).runChecksNow(ids)
+  })
+  handle('checks:delete', (path, id) => requireSession(path).deleteCheck(id))
+  handle('checks:changedOnPurpose', (path, taskId) => requireSession(path).changedOnPurpose(taskId))
 
   // ---- Lifecycle ----
   mainWindow = createWindow(settings.get().theme)
