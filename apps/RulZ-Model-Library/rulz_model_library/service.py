@@ -231,6 +231,7 @@ class Library:
         self._upd_thread: threading.Thread | None = None
         self._upd_next: float | None = None  # monotonic time the next daily check is due (None = not scheduled)
         self._upd_last: dict | None = None  # {'at', 'checked', 'errors', 'stopped'} of the latest run
+        self._upd_again = False  # a lookup run ended while a check was going: check again once it ends (new matches)
         self._closed = False
         self._init_thread: threading.Thread | None = None
         self._scan_thread: threading.Thread | None = None
@@ -1746,8 +1747,13 @@ class Library:
         try:
             records, _ = self._assemble()
             ids = updates.model_ids(r['civitai'] for r in records if r.get('civitai'))
-            updates.run(self._index, ids, self._upd, self._lock, lambda: self._closed, self._shutdown.wait,
-                        self._updates_pause)
+            # turning the setting off stops the run before its next request, like closing the app does
+            updates.run(self._index, ids, self._upd, self._lock, lambda: self._closed or not self._updates_on(),
+                        self._shutdown.wait, self._updates_pause)
+            if not self._closed and not self._updates_on():
+                with self._lock:
+                    if not self._upd['stopped']:
+                        self._upd['stopped'] = 'The check stopped because it was turned off.'
         except Exception:
             log.exception('civitai updates failed')
             if not self._closed:
@@ -1757,6 +1763,7 @@ class Library:
         finally:
             with self._lock:
                 self._upd['running'] = False
+                again, self._upd_again = self._upd_again, False
                 last = {'at': self._wall(), 'checked': self._upd['done'], 'errors': self._upd['errors'],
                         'stopped': self._upd['stopped']}
                 self._upd_last = last
@@ -1766,6 +1773,11 @@ class Library:
                     self._index.set_meta('updates_last_run', json.dumps(last))
                 except Exception:
                     log.exception('could not store the time of the Civitai update check')
+            if again and not self._closed:  # models matched by a lookup that ran meanwhile (fresh ones are skipped)
+                try:
+                    self._start_updates()
+                except Exception:
+                    log.exception('civitai updates could not start again')
             self._release_index()
 
     def _auto_updates_tick(self, now: float | None = None) -> bool:
@@ -1875,6 +1887,9 @@ class Library:
                 self._civ['running'] = False
             if not self._closed:  # 0.8.0: the update check follows a lookup run (only while its setting is on)
                 try:
+                    with self._lock:  # a check that is going now read the model list before this lookup's matches
+                        if self._upd['running']:
+                            self._upd_again = True
                     self._start_updates()
                 except Exception:
                     log.exception('civitai updates could not start')

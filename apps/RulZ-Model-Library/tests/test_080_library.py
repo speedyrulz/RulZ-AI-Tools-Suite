@@ -322,3 +322,49 @@ def test_no_network_is_touched_by_records_filters_or_status_alone(world, monkeyp
     world.facets()
     world.updates_status()
     world.export_csv(update=True)
+
+
+# ---------------------------------------------------------------- review fixes (0.8.0)
+
+def test_turning_the_setting_off_stops_the_run_before_its_next_request(world, net, monkeypatch):
+    import dataclasses
+    real = net.__call__
+
+    def turn_off_after_first(req, timeout=None):
+        out = real(req, timeout)
+        world._settings = dataclasses.replace(world._settings, civitai_updates=False)
+        return out
+
+    monkeypatch.setattr('urllib.request.urlopen', turn_off_after_first)
+    world.check_updates()
+    wait_until(lambda: not world.updates_status()['running'])
+    assert len(net.model_requests()) == 1
+    assert world.updates_status()['stopped'] == 'The check stopped because it was turned off.'
+
+
+def test_a_lookup_that_ends_during_a_check_gets_its_new_matches_checked(world, net, monkeypatch):
+    net.models[30] = versions(400, 300)
+    gate, inside = threading.Event(), threading.Event()
+    real = net.__call__
+
+    def hold_first_model(req, timeout=None):
+        if '/api/v1/models/' in req.full_url and not inside.is_set():
+            inside.set()
+            assert gate.wait(10)
+        return real(req, timeout)
+
+    monkeypatch.setattr('urllib.request.urlopen', hold_first_model)
+    world.check_updates()
+    assert inside.wait(10)  # the check read its model list (10 and 20) and is asking about the first
+    sha = by_name(world)['other.safetensors']['sha256']
+    world._index.put_civitai(sha, {'model': 'Other', 'version': 'v300', 'base_model': 'SDXL 1.0', 'model_id': 30,
+                                   'version_id': 300, 'checked_at': time.time(), 'url': ''})
+    world.civitai_lookup_all()  # every answer is fresh: no request, it ends at once
+    wait_until(lambda: not world.civitai_status()['running'])
+    gate.set()
+    wait_until(lambda: 'https://civitai.com/api/v1/models/30' in net.model_requests())
+    wait_until(lambda: not world.updates_status()['running'])
+    assert sorted(net.model_requests()) == ['https://civitai.com/api/v1/models/10',
+                                            'https://civitai.com/api/v1/models/20',
+                                            'https://civitai.com/api/v1/models/30']
+    assert by_name(world)['other.safetensors']['update']['version_id'] == 400

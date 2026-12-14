@@ -1799,3 +1799,15 @@ The app tells you when Civitai has a newer version of a model you have, for file
   newer_count > 1, "Different base model: <base>" when other_base, and a link **Open the new version** (new tab).
 - Export CSV: new last column `update_version` (the new version's name, empty when none).
 - Nothing is downloaded and no file is changed: the user downloads the new version themselves.
+
+## As built (0.8.0 review)
+
+- Turning the setting off stops a running check before its next request (status: "The check stopped because it was
+  turned off.").
+- A Civitai lookup run that ends while a check is going makes the check run once more when it ends, so models matched
+  by that lookup are asked about the same day (models with a fresh result are skipped).
+- "Never during a lookup run" means: a check does not start while a lookup run is going and holds back between models
+  while one runs. A lookup started in the middle of a model's request can overlap that one request; both still share
+  the one-request-per-second spacing in `civitai._wait_turn`, so Civitai never gets more than one request a second.
+- A manual **Check for updates now** during a lookup run is refused with a message. The last run is kept in index
+  meta (`updates_last_run`). `other_base` compares with the base model of the stored Civitai answer.
