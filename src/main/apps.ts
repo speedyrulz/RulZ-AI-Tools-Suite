@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -85,7 +86,6 @@ import {
   targetUsable,
   TRAY_POLL_MS,
   TRAY_WAIT_MS,
-  trayEvent,
   trayNames,
   trayPortCandidates,
   trayPresent,
@@ -272,7 +272,7 @@ export interface ProcessTools {
   act(items: ActItem[]): Promise<ActOutcome[] | null>
   /** The real path of a file or folder (links followed); null when it can't be resolved. */
   realpath(path: string): string | null
-  /** Looks for trays by their named mutex and quit events, in one run; null when it could not be told. */
+  /** Looks for trays by their named mutex and quit event, in one run; null when it could not be told. */
   trays(names: TrayNames[]): Promise<TrayState[] | null>
   /** Sets one quit event of a tray whose mutex opens. */
   signal(mutex: string, event: string): Promise<TraySignal>
@@ -317,6 +317,8 @@ interface WindowPending {
   /** A clean close was tried (a Force stop may follow). */
   tried: boolean
   skipped: string[]
+  /** The Stop question it went ahead on (kept up to date for a Force stop that follows); null for a Check again without one. */
+  confirmId: string | null
 }
 
 /** A stop whose outcome was not known: a browser app's tray (by its port), or a window app's programs. */
@@ -463,8 +465,11 @@ export class AppManager {
   private stopGen = new Map<string, number>()
   /** The latest stop of each app: another Stop of the same app waits for it. */
   private stopRuns = new Map<string, Promise<unknown>>()
-  /** What each app's Stop question showed (the programs, whether it was busy, when): a Stop goes ahead only on a recent one. */
-  private confirms = new Map<string, ConfirmRecord>()
+  /**
+   * What each Stop question showed (the programs or the tray's port, when), per app and by the question's id: a Stop goes
+   * ahead only on the recent record of its own question.
+   */
+  private confirms = new Map<string, Map<string, ConfirmRecord>>()
   /** Stops whose outcome was not known: the programs they were about, to check again. */
   private pending = new Map<string, PendingStop>()
   /** The window has told the manager whether it shows (setWatching was called): hidden then means no timers. */
@@ -2115,23 +2120,25 @@ export class AppManager {
    * The ports a browser app's tray may hold its mutex on: every --port of a rulz_tray.py command line among its
    * programs, its saved port setting, the default. Only a mutex that opens makes one of them the app's.
    */
-  private async trayPorts(app: CatalogApp, procs: ProcInfo[]): Promise<number[]> {
+  private async trayPorts(app: CatalogApp, procs: ProcInfo[], extra: number[] = []): Promise<number[]> {
     const web = app.webui!
     const saved = web.settingsDir ? portFromSettings(await this.tools.readSettings(web.settingsDir)) : null
-    return trayPortCandidates(
+    const ports = trayPortCandidates(
       procs.map((p) => p.cmd),
       saved,
       web.port
     )
+    for (const p of extra) if (!ports.includes(p)) ports.push(p)
+    return ports
   }
 
   /**
    * The tray of a browser app, looked for on its candidate ports in one run: the first port whose mutex opens, and
-   * whether its quit events are there (`ready`) or not (`old`). `none`: no candidate's mutex opens. `error`: it could
-   * not be told (and none was found).
+   * whether its quit event is there (`ready`) or not (`old`). `none`: no candidate's mutex opens. `error`: it could
+   * not be told (and none was found). `extra`: ports looked at as well (see knownTrayPorts).
    */
-  private async findTray(app: CatalogApp, procs: ProcInfo[]): Promise<{ port: number; state: 'ready' | 'old' } | 'none' | 'error'> {
-    const ports = await this.trayPorts(app, procs)
+  private async findTray(app: CatalogApp, procs: ProcInfo[], extra: number[] = []): Promise<{ port: number; state: 'ready' | 'old' } | 'none' | 'error'> {
+    const ports = await this.trayPorts(app, procs, extra)
     const states = await this.tools.trays(ports.map((p) => trayNames(app.webui!.trayName, p)))
     if (!states) return 'error'
     const i = states.findIndex(trayPresent)
@@ -2271,39 +2278,65 @@ export class AppManager {
     return { own, raw: procs }
   }
 
-  /** A browser app's programs, only to show them and to read its tray's --port: none when they can't be listed. */
-  private async browserPrograms(app: CatalogApp): Promise<ProcInfo[]> {
+  /** A browser app's programs, only to show them and to read its tray's --port: null when they can't be listed. */
+  private async browserPrograms(app: CatalogApp): Promise<ProcInfo[] | null> {
     const t = this.targetOf(app.id)
     if (!t || !targetUsable(t)) return []
     const targets = this.runTargets()
     if (!targets.some((x) => x.id === app.id)) targets.push(t)
     const procs = await this.tools.list(targets.flatMap(targetDirs)).catch(() => null)
-    return procs ? (this.ownPrograms(procs, targets).get(app.id) ?? []) : []
+    return procs ? (this.ownPrograms(procs, targets).get(app.id) ?? []) : null
   }
 
-  /** The Stop question of a browser app, and the record of what it showed (null: nothing can be stopped from here). */
-  private async describeBrowser(app: CatalogApp): Promise<{ info: StopInfo; record: ConfirmRecord | null; port: number | null }> {
+  /**
+   * The ports a browser app's tray is known to be on: those of its open Stop questions, of a stop still being checked,
+   * and of the last look. They are always looked at too, so a listing that fails can't hide the tray.
+   */
+  private knownTrayPorts(appId: string): number[] {
+    const ports: number[] = []
+    for (const r of this.confirms.get(appId)?.values() ?? []) if (r.kind === 'browser' && r.port !== null) ports.push(r.port)
+    const p = this.pending.get(appId)
+    if (p?.kind === 'browser') ports.push(p.port)
+    const f = this.foundNow(appId)
+    if (f?.port != null) ports.push(f.port)
+    return ports
+  }
+
+  /**
+   * The Stop question of a browser app: its tray (`state`) and the port it was found on. Whether a job runs is only
+   * information: the tray asks the user itself before it ends one. Throws when it can't be told whether the tray runs.
+   */
+  private async describeBrowser(app: CatalogApp): Promise<{ info: StopInfo; port: number | null }> {
     const own = await this.browserPrograms(app)
-    const tray = await this.findTray(app, own)
-    if (tray === 'error') throw new Error(`Couldn't check whether ${app.name} runs under its tray icon. Try again in a moment.`)
-    const base: StopInfo = { kind: 'browser', programs: programNames(own), others: [], busy: null, statusUnknown: false, canClose: false, canForce: false }
-    if (tray === 'none') return { info: { ...base, tray: 'none' }, record: null, port: null }
-    if (tray.state === 'old') return { info: { ...base, tray: 'old' }, record: null, port: tray.port }
-    const said = busyFromStatus(await this.tools.status(tray.port))
-    const info: StopInfo = { ...base, tray: 'ready', busy: said.busy, statusUnknown: said.unknown }
-    const record: ConfirmRecord = {
-      at: performance.now(),
-      kind: 'browser',
-      ids: [],
-      port: tray.port,
-      warned: !!said.busy || said.unknown,
-      closeTried: false
+    const tray = await this.findTray(app, own ?? [], this.knownTrayPorts(app.id))
+    // Without a listing the tray's --port is not known: "not found" could be a tray on another port.
+    if (tray === 'error' || (tray === 'none' && own === null)) {
+      throw new Error(`Couldn't check whether ${app.name} runs under its tray icon. Try again in a moment.`)
     }
-    return { info, record, port: tray.port }
+    const base: StopInfo = {
+      kind: 'browser',
+      programs: programNames(own ?? []),
+      others: [],
+      busy: null,
+      statusUnknown: false,
+      canClose: false,
+      canForce: false,
+      confirmId: null
+    }
+    if (tray === 'none') return { info: { ...base, tray: 'none' }, port: null }
+    if (tray.state === 'old') return { info: { ...base, tray: 'old' }, port: tray.port }
+    const said = busyFromStatus(await this.tools.status(tray.port))
+    return { info: { ...base, tray: 'ready', busy: said.busy, statusUnknown: said.unknown }, port: tray.port }
   }
 
-  /** The Stop question of a window app, with its plan and the record of what it showed. */
-  private async describeWindow(app: CatalogApp): Promise<{ info: StopInfo; record: ConfirmRecord; plan: WindowPlan; target: RunTarget; own: ProcInfo[] }> {
+  /** The question of a browser app as it is asked: a tray that can be asked to quit gets a record of its own. */
+  private askBrowser(appId: string, d: { info: StopInfo; port: number | null }): StopInfo {
+    if (d.info.tray !== 'ready' || d.port === null) return d.info
+    return { ...d.info, confirmId: this.remember(appId, { kind: 'browser', ids: [], port: d.port, closeTried: false }) }
+  }
+
+  /** The Stop question of a window app, with its plan. */
+  private async describeWindow(app: CatalogApp): Promise<{ info: StopInfo; plan: WindowPlan; target: RunTarget; own: ProcInfo[] }> {
     const target = this.stopTarget(app)
     const mode = this.windowMode(app)
     const { own } = await this.programsOf(app, target)
@@ -2315,29 +2348,55 @@ export class AppManager {
       busy: null,
       statusUnknown: false,
       canClose: plan.canClose,
-      canForce: mode.force
+      canForce: mode.force,
+      confirmId: null
     }
-    const record: ConfirmRecord = { at: performance.now(), kind: 'window', ids: plan.targets, port: null, warned: false, closeTried: false }
-    return { info, record, plan, target, own }
+    return { info, plan, target, own }
   }
 
-  /** What the Stop question needs: what runs, and for a browser app its tray and whether it is busy. */
+  /** The question of a window app as it is asked: with programs to stop, it gets a record of its own. */
+  private askWindow(appId: string, d: { info: StopInfo; plan: WindowPlan }): StopInfo {
+    if (!d.plan.targets.length) return d.info
+    return { ...d.info, confirmId: this.remember(appId, { kind: 'window', ids: d.plan.targets, port: null, closeTried: false }) }
+  }
+
+  /** Keeps the record of a question just asked (the app's expired ones are dropped) and returns its id. */
+  private remember(appId: string, rec: Omit<ConfirmRecord, 'id' | 'at'>): string {
+    const now = performance.now()
+    const list = this.confirms.get(appId) ?? new Map<string, ConfirmRecord>()
+    for (const [id, r] of list) if (now - r.at > CONFIRM_TTL_MS || now < r.at) list.delete(id)
+    const id = randomUUID()
+    list.set(id, { ...rec, id, at: now })
+    this.confirms.set(appId, list)
+    return id
+  }
+
+  private recordOf(appId: string, id: string | null): ConfirmRecord | undefined {
+    return id ? this.confirms.get(appId)?.get(id) : undefined
+  }
+
+  private forget(appId: string, id: string | null): void {
+    if (!id) return
+    const list = this.confirms.get(appId)
+    list?.delete(id)
+    if (list && !list.size) this.confirms.delete(appId)
+  }
+
+  /** What the Stop question needs: what runs, and for a browser app its tray and whether a job runs. */
   async stopInfo(appId: string): Promise<StopInfo> {
     const app = this.app(appId)
-    const d = stopKind(app) === 'browser' ? await this.describeBrowser(app) : await this.describeWindow(app)
-    // A Stop goes ahead only on the strength of this question, as it was answered.
-    if (d.record) this.confirms.set(appId, d.record)
-    else this.confirms.delete(appId)
-    return d.info
+    if (stopKind(app) === 'browser') return this.askBrowser(appId, await this.describeBrowser(app))
+    return this.askWindow(appId, await this.describeWindow(app))
   }
 
   /**
-   * Stops the app, only on the strength of a Stop question answered in the last two minutes (see checkConfirm);
-   * otherwise the result carries `needsConfirm` with the facts to ask again. One stop of an app at a time.
+   * Stops the app, only on the strength of the Stop question `confirmId` (see StopInfo), answered in the last two minutes
+   * (see checkConfirm); otherwise the result carries `needsConfirm` with the facts, and a new id, to ask again. One stop
+   * of an app at a time.
    *
-   * A browser app's own tray is asked to quit (its Quit event after the job warning was shown, else QuitAsk, which
-   * checks again and asks itself), then waited for up to TRAY_WAIT_MS: it has stopped when its mutex no longer opens.
-   * The launcher ends nothing of a browser app.
+   * A browser app's own tray is asked to quit through its one quit event (it checks whether a job runs and asks the user
+   * itself), then waited for up to TRAY_WAIT_MS: it has stopped when its mutex no longer opens. The launcher ends nothing
+   * of a browser app.
    *
    * A window app is asked to close, as its close button does, through its targets (see windowMode) and waited for up to
    * CLOSE_WAIT_MS in all. `force` (only for a launcher-installed app that is its own .exe, after a clean close was tried)
@@ -2345,11 +2404,11 @@ export class AppManager {
    * time, checked on the process itself), and only if its real file lies inside the app's real folder. The app's other
    * programs are never acted on; those still running are named.
    */
-  async stop(appId: string, force = false): Promise<StopResult> {
+  async stop(appId: string, force = false, confirmId: string | null = null): Promise<StopResult> {
     const app = this.app(appId)
     if (stopKind(app) === 'window') this.stopTarget(app)
     const earlier = this.stopRuns.get(appId)
-    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(() => this.stopNow(app, force))
+    const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(() => this.stopNow(app, force, confirmId))
     const tail = run.catch(() => undefined).finally(() => {
       if (this.stopRuns.get(appId) === tail) this.stopRuns.delete(appId)
     })
@@ -2357,44 +2416,47 @@ export class AppManager {
     return run
   }
 
-  private stopNow(app: CatalogApp, force: boolean): Promise<StopResult> {
-    return stopKind(app) === 'browser' ? this.stopBrowser(app) : this.stopWindow(app, force)
+  private stopNow(app: CatalogApp, force: boolean, confirmId: string | null): Promise<StopResult> {
+    return stopKind(app) === 'browser' ? this.stopBrowser(app, confirmId) : this.stopWindow(app, force, confirmId)
   }
 
-  private async stopBrowser(app: CatalogApp): Promise<StopResult> {
+  private async stopBrowser(app: CatalogApp, confirmId: string | null): Promise<StopResult> {
     const none: StopResult = { stopped: true, remaining: [], canForce: false, leftRunning: [] }
-    const rec = this.confirms.get(app.id)
-    const d = await this.describeBrowser(app)
-    if (d.info.tray === 'old') {
-      this.confirms.delete(app.id)
-      return { ...none, stopped: false, oldTray: true }
+    const rec = this.recordOf(app.id, confirmId)
+    const ok =
+      !!rec &&
+      rec.kind === 'browser' &&
+      rec.port !== null &&
+      checkConfirm(rec, performance.now(), { kind: 'browser', targets: [], port: rec.port, force: false, canClose: false }) === 'ok'
+    if (!rec || !ok || rec.port === null) {
+      this.forget(app.id, rec?.id ?? null)
+      const d = await this.describeBrowser(app)
+      if (d.info.tray === 'old') return { ...none, stopped: false, oldTray: true }
+      return { ...none, stopped: false, needsConfirm: this.askBrowser(app.id, d) }
     }
-    if (!d.record || d.port === null) {
-      // The tray asked about has ended since the question: it is stopped. Without a question there is nothing to do.
-      if (rec?.kind === 'browser' && rec.port !== null && performance.now() - rec.at <= CONFIRM_TTL_MS) {
-        this.confirms.delete(app.id)
-        this.afterStop(app.id, 0)
-        return none
-      }
-      this.confirms.delete(app.id)
-      return { ...none, stopped: false, needsConfirm: d.info }
+    // The tray the question was about, on its port, looked at directly (not through a listing).
+    const port = rec.port
+    const names = trayNames(app.webui!.trayName, port)
+    const [state] = (await this.tools.trays([names])) ?? ['error' as const]
+    // Nothing was asked of it yet: the question stays good for another try.
+    if (state === 'error') throw new Error(`Couldn't check whether ${app.name} runs under its tray icon. Try again in a moment.`)
+    this.forget(app.id, rec.id)
+    if (state === 'old') return { ...none, stopped: false, oldTray: true }
+    if (state === 'gone') {
+      // The tray asked about has ended since the question. One on another port now is another tray: a new question.
+      const d = await this.describeBrowser(app).catch(() => null)
+      if (d && d.info.tray !== 'none') return { ...none, stopped: false, needsConfirm: this.askBrowser(app.id, d) }
+      this.afterStop(app.id, 0)
+      return none
     }
-    const verdict = checkConfirm(rec, performance.now(), { kind: 'browser', targets: [], port: d.port, force: false, canClose: false })
-    if (verdict !== 'ok' || !rec) {
-      this.confirms.set(app.id, d.record)
-      return { ...none, stopped: false, needsConfirm: d.info }
-    }
-    const names = trayNames(app.webui!.trayName, d.port)
-    // A retry after this needs a fresh question.
-    this.confirms.delete(app.id)
-    const sent = await this.tools.signal(names.mutex, trayEvent(names, rec.warned))
+    const sent = await this.tools.signal(names.mutex, names.quitAsk)
     if (sent === 'old') return { ...none, stopped: false, oldTray: true }
     if (sent === 'gone') {
       this.afterStop(app.id, 0)
       return none
     }
-    if (sent === 'error') return this.trayUnknown(app.id, d.port)
-    return this.trayOutcome(app, d.port, await this.waitForTray(names))
+    if (sent === 'error') return this.trayUnknown(app.id, port)
+    return this.trayOutcome(app, port, await this.waitForTray(names))
   }
 
   /** Looks at the tray's mutex every TRAY_POLL_MS until it no longer opens or TRAY_WAIT_MS have passed; the last state seen. */
@@ -2408,7 +2470,10 @@ export class AppManager {
     }
   }
 
-  /** The result from what the tray's mutex says now: gone (stopped), there (still running) or not known. */
+  /**
+   * The result from what a successful look at the tray's mutex on `port` says now: gone (stopped), there (still
+   * stopping, or waiting for an answer on its own question: Check again) or not known (Check again).
+   */
   private trayOutcome(app: CatalogApp, port: number, state: TrayState): StopResult {
     if (state === 'gone') {
       this.pending.delete(app.id)
@@ -2416,9 +2481,9 @@ export class AppManager {
       return { stopped: true, remaining: [], canForce: false, leftRunning: [] }
     }
     if (state === 'error') return this.trayUnknown(app.id, port)
-    this.pending.delete(app.id)
+    this.pending.set(app.id, { kind: 'browser', port })
     this.afterStop(app.id, null)
-    return { stopped: false, remaining: [], canForce: false, leftRunning: [] }
+    return { stopped: false, remaining: [], canForce: false, leftRunning: [], stillStopping: true }
   }
 
   private trayUnknown(appId: string, port: number): StopResult {
@@ -2427,14 +2492,15 @@ export class AppManager {
     return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true }
   }
 
-  private async stopWindow(app: CatalogApp, force: boolean): Promise<StopResult> {
+  private async stopWindow(app: CatalogApp, force: boolean, confirmId: string | null): Promise<StopResult> {
     const none: StopResult = { stopped: true, remaining: [], canForce: false, leftRunning: [] }
     const mode = this.windowMode(app)
     if (force && !mode.force) throw new Error(`${app.name} can't be forced to stop from here. Close it yourself.`)
     const d = await this.describeWindow(app)
     const { plan, target } = d
+    const rec = this.recordOf(app.id, confirmId)
     if (!plan.targets.length) {
-      this.confirms.delete(app.id)
+      this.forget(app.id, rec?.id ?? null)
       if (!d.own.length) {
         this.afterStop(app.id, 0)
         return none
@@ -2442,18 +2508,11 @@ export class AppManager {
       // Programs of the app run, but none can be asked: nothing is done.
       return { ...none, stopped: false, leftRunning: programNames(plan.others) }
     }
-    const verdict = checkConfirm(this.confirms.get(app.id), performance.now(), {
-      kind: 'window',
-      targets: plan.targets,
-      port: null,
-      force,
-      canClose: plan.canClose
-    })
-    if (verdict !== 'ok') {
-      this.confirms.set(app.id, d.record)
-      return { ...none, stopped: false, needsConfirm: d.info }
+    const verdict = checkConfirm(rec, performance.now(), { kind: 'window', targets: plan.targets, port: null, force, canClose: plan.canClose })
+    if (verdict !== 'ok' || !rec) {
+      this.forget(app.id, rec?.id ?? null)
+      return { ...none, stopped: false, needsConfirm: this.askWindow(app.id, d) }
     }
-    const record = this.confirms.get(app.id)!
     // No window to ask: there is no clean close; Force stop is the way where it is possible.
     if (!force && !plan.canClose) return { ...none, stopped: false, remaining: programNames(plan.targets), canForce: mode.force }
 
@@ -2485,7 +2544,7 @@ export class AppManager {
       }
       // One deadline for the whole clean close: the request, the waiting and the listings.
       const deadline = performance.now() + CLOSE_WAIT_MS
-      record.closeTried = true
+      rec.closeTried = true
       await acted(owners, 'close')
       for (;;) {
         const wait = Math.min(1000, deadline - performance.now())
@@ -2502,7 +2561,14 @@ export class AppManager {
         if (!last || !remainingOf(plan.targets, last.raw).some(inRoot)) break
       }
     }
-    const pending: WindowPending = { kind: 'window', targets: plan.targets, refused, tried: record.closeTried, skipped: [...skipped] }
+    const pending: WindowPending = {
+      kind: 'window',
+      targets: plan.targets,
+      refused,
+      tried: rec.closeTried,
+      skipped: [...skipped],
+      confirmId: rec.id
+    }
     if (!last) {
       // Not known whether they closed: the app stays shown as running, and the planned programs are kept to check again.
       this.pending.set(app.id, pending)
@@ -2514,7 +2580,8 @@ export class AppManager {
 
   /**
    * The result of a window app's stop from a listing made after it: the same for the stop itself and for Check again.
-   * Something the app now runs that the plan did not hold, of the kind the stop works on, means it started again.
+   * Something the app now runs that the plan did not hold, of the kind the stop works on, means it started again. The
+   * stop's own question record is kept up to date (for a Force stop that follows), or dropped when it is over.
    */
   private windowOutcome(app: CatalogApp, p: WindowPending, last: { own: ProcInfo[]; raw: ProcInfo[] }): StopResult {
     const mode = this.windowMode(app)
@@ -2527,41 +2594,49 @@ export class AppManager {
     const leftRunning = programNames(now.others.filter((x) => !freshIds.has(x.pid)))
     const skipped = p.skipped.length ? { skipped: p.skipped } : {}
     if (fresh.length) {
-      this.confirms.delete(app.id)
+      this.forget(app.id, p.confirmId)
       return { stopped: false, remaining: programNames(fresh), canForce: false, leftRunning, restarted: true, ...skipped }
     }
     const stopped = left.length === 0
-    if (stopped) this.confirms.delete(app.id)
-    else this.confirms.set(app.id, { at: performance.now(), kind: 'window', ids: left, port: null, warned: false, closeTried: p.tried })
+    if (stopped) this.forget(app.id, p.confirmId)
+    else if (p.confirmId) {
+      const list = this.confirms.get(app.id) ?? new Map<string, ConfirmRecord>()
+      list.set(p.confirmId, { id: p.confirmId, at: performance.now(), kind: 'window', ids: left, port: null, closeTried: p.tried })
+      this.confirms.set(app.id, list)
+    }
     return {
       stopped,
       remaining: programNames(left),
       // A Force stop is of use only when a program is left that may be acted on, after a clean close was tried.
-      canForce: mode.force && p.tried && !stopped && left.some((x) => !p.refused.some((r) => sameProcess(r, x))),
+      canForce: mode.force && p.tried && !stopped && !!p.confirmId && left.some((x) => !p.refused.some((r) => sameProcess(r, x))),
       leftRunning,
       ...skipped
     }
   }
 
   /**
-   * Looks again after a stop whose outcome was not known (or, without one, at what runs now): for a browser app whether
-   * its tray's mutex still opens, for a window app whether the planned programs still run, with the same restarted
-   * check as the stop itself.
+   * Looks again after a stop whose outcome was not known, or that was still going (or, without one, at what runs now):
+   * for a browser app whether its tray's mutex still opens on the port it was asked on, for a window app whether the
+   * planned programs still run, with the same restarted check as the stop itself. Never says stopped from a look that
+   * failed.
    */
   async stopCheck(appId: string): Promise<StopResult> {
     const app = this.app(appId)
     const unknown: StopResult = { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true }
     const pending = this.pending.get(appId)
     if (stopKind(app) === 'browser') {
-      let port = pending?.kind === 'browser' ? pending.port : null
-      if (port === null) {
-        const tray = await this.findTray(app, await this.browserPrograms(app))
-        if (tray === 'error') return unknown
-        if (tray === 'none') return this.trayOutcome(app, app.webui!.port, 'gone')
-        port = tray.port
+      if (pending?.kind === 'browser') {
+        const [state] = (await this.tools.trays([trayNames(app.webui!.trayName, pending.port)])) ?? ['error' as const]
+        return this.trayOutcome(app, pending.port, state)
       }
-      const [state] = (await this.tools.trays([trayNames(app.webui!.trayName, port)])) ?? ['error' as const]
-      return this.trayOutcome(app, port, state)
+      const own = await this.browserPrograms(app)
+      const tray = await this.findTray(app, own ?? [], this.knownTrayPorts(appId))
+      if (tray === 'error' || (tray === 'none' && own === null)) return unknown
+      if (tray === 'none') {
+        this.afterStop(appId, 0)
+        return { stopped: true, remaining: [], canForce: false, leftRunning: [] }
+      }
+      return this.trayOutcome(app, tray.port, tray.state)
     }
     const target = this.stopTarget(app)
     let last: { own: ProcInfo[]; raw: ProcInfo[] }
@@ -2574,7 +2649,7 @@ export class AppManager {
     const planned: WindowPending =
       pending?.kind === 'window'
         ? pending
-        : { kind: 'window', targets: windowPlan(last.own, this.windowMode(app).match).targets, refused: [], tried: false, skipped: [] }
+        : { kind: 'window', targets: windowPlan(last.own, this.windowMode(app).match).targets, refused: [], tried: false, skipped: [], confirmId: null }
     return this.windowOutcome(app, planned, last)
   }
 

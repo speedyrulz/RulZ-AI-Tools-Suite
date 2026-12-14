@@ -348,7 +348,7 @@ export async function actOnProcesses(items: ActItem[]): Promise<ActOutcome[] | n
   return items.map((i) => said.find((o) => o.pid === i.pid) ?? { pid: i.pid, status: 'error' as const })
 }
 
-// ---------- The tray of a browser app (its named mutex and quit events, see rulz_tray.py) ----------
+// ---------- The tray of a browser app (its named mutex and quit event, see rulz_tray.py) ----------
 
 /**
  * Runs a PowerShell script and gives its exit code and output. `code` is null when it could not run or ran out of
@@ -370,10 +370,10 @@ export function powershellCode(script: string, timeoutMs: number, env: Record<st
 }
 
 /**
- * The PowerShell script of probeTrays. The names arrive as JSON in RULZ_TRAYS ({"trays": [{m, q, a}]}: the mutex and
- * the two quit events), never in the script's text. Every handle is opened and closed at once (an open handle would keep
- * the mutex alive). One line per tray: "ready" (mutex and both events), "old" (the mutex without its events: a tray from
- * before the events), "gone" (the mutex cannot be opened: no such tray) or "error" (anything else, such as no access).
+ * The PowerShell script of probeTrays. The names arrive as JSON in RULZ_TRAYS ({"trays": [{m, a}]}: the mutex and the
+ * quit event), never in the script's text. Every handle is opened and closed at once (an open handle would keep the
+ * mutex alive). One line per tray: "ready" (mutex and event), "old" (the mutex without its event: a tray from before
+ * the event), "gone" (the mutex cannot be opened: no such tray) or "error" (anything else, such as no access).
  */
 export const TRAY_PROBE_SCRIPT =
   "$ErrorActionPreference = 'Stop'; try { " +
@@ -381,9 +381,8 @@ export const TRAY_PROBE_SCRIPT =
   "foreach ($t in $trays) { $s = 'error'; " +
   'try { $m = [System.Threading.Mutex]::OpenExisting([string]$t.m); $m.Dispose(); ' +
   "$s = 'ready'; " +
-  'foreach ($n in @([string]$t.q, [string]$t.a)) { ' +
-  'try { $h = [System.Threading.EventWaitHandle]::OpenExisting($n); $h.Dispose() } ' +
-  "catch [System.Threading.WaitHandleCannotBeOpenedException] { $s = 'old' } } } " +
+  'try { $h = [System.Threading.EventWaitHandle]::OpenExisting([string]$t.a); $h.Dispose() } ' +
+  "catch [System.Threading.WaitHandleCannotBeOpenedException] { $s = 'old' } } " +
   "catch [System.Threading.WaitHandleCannotBeOpenedException] { $s = 'gone' } " +
   "catch { $s = 'error' } " +
   'ConvertTo-Json -Compress @{ i = $i; s = $s }; $i++ } ' +
@@ -411,14 +410,14 @@ export async function probeTrays(trays: TrayNames[]): Promise<TrayState[] | null
   if (!trays.length) return []
   if (process.platform !== 'win32') return trays.map(() => 'gone' as const)
   const r = await powershellCode(TRAY_PROBE_SCRIPT, 20_000, {
-    RULZ_TRAYS: JSON.stringify({ trays: trays.map((t) => ({ m: t.mutex, q: t.quit, a: t.quitAsk })) })
+    RULZ_TRAYS: JSON.stringify({ trays: trays.map((t) => ({ m: t.mutex, a: t.quitAsk })) })
   })
   if (r.code !== 0) return null
   const said = parseTrayLines(r.out)
   return trays.map((_, i) => said.get(i) ?? 'error')
 }
 
-/** Sets one quit event of a tray whose mutex is open. */
+/** Sets the quit event of a tray whose mutex is open. */
 export async function signalTray(mutex: string, event: string): Promise<TraySignal> {
   if (process.platform !== 'win32') return 'gone'
   const r = await powershellCode(TRAY_SIGNAL_SCRIPT, 20_000, { RULZ_TRAY_MUTEX: mutex, RULZ_TRAY_EVENT: event })

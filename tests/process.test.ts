@@ -215,19 +215,18 @@ describe.runIf(process.platform === 'win32')('a listing or act that errors is nu
 })
 
 /**
- * A stand-in tray, started by the test: a PowerShell child that creates the named mutex (and, unless `old`, the two
- * auto-reset quit events, initially not set), says "ready", then waits for either event (60 s at most) and exits,
+ * A stand-in tray, started by the test: a PowerShell child that creates the named mutex and the auto-reset events it is
+ * given (initially not set; none for an older tray), says "ready", then waits for an event (60 s at most) and exits,
  * which closes the mutex. Its names are made up per run, never a real app's.
  */
-function fakeTray(names: TrayNames, old = false): { child: ChildProcess; ready: Promise<void>; said: () => string } {
+function fakeTray(names: TrayNames, events: string[] = [names.quitAsk]): { child: ChildProcess; ready: Promise<void>; said: () => string } {
   const script =
     '$m = New-Object System.Threading.Mutex($false, $env:T_MUTEX); $evs = @(); ' +
-    'if ($env:T_QUIT) { $evs += New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $env:T_QUIT) }; ' +
-    'if ($env:T_ASK) { $evs += New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $env:T_ASK) }; ' +
+    "foreach ($n in @(($env:T_EVENTS -split '\\|') | Where-Object { $_ })) { $evs += New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $n) }; " +
     "[Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); " +
     'if ($evs.Count) { $i = [System.Threading.WaitHandle]::WaitAny([System.Threading.WaitHandle[]]$evs, 60000); [Console]::Out.WriteLine("got $i") } ' +
     'else { Start-Sleep -Seconds 60 }'
-  const env = { ...process.env, T_MUTEX: names.mutex, T_QUIT: old ? '' : names.quit, T_ASK: old ? '' : names.quitAsk }
+  const env = { ...process.env, T_MUTEX: names.mutex, T_EVENTS: events.join('|') }
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
   let out = ''
   const ready = new Promise<void>((resolve, reject) => {
@@ -247,10 +246,10 @@ async function endChild(child: ChildProcess): Promise<void> {
   await gone
 }
 
-describe.runIf(process.platform === 'win32')('the tray script (named mutex and quit events, in real PowerShell)', () => {
+describe.runIf(process.platform === 'win32')('the tray script (named mutex and its one quit event, in real PowerShell)', () => {
   const unique = (): TrayNames => trayNames(`RulZ Launcher Test ${process.pid} ${Math.random().toString(36).slice(2)}`, 40_000 + Math.floor(Math.random() * 20_000))
 
-  it('a tray with its events: ready, then signalled (the tray quits), then gone', async () => {
+  it('a tray with its QuitAsk event: ready, then signalled (the tray quits), then gone', async () => {
     const names = unique()
     const tray = fakeTray(names)
     try {
@@ -259,36 +258,39 @@ describe.runIf(process.platform === 'win32')('the tray script (named mutex and q
       const exited = new Promise((r) => tray.child.once('exit', r))
       expect(await signalTray(names.mutex, names.quitAsk)).toBe('signalled')
       await exited
-      // The child saw the QuitAsk event (index 1), the one that was set.
-      expect(tray.said()).toContain('got 1')
-      expect(await probeTrays([names])).toEqual(['gone'])
-      expect(await signalTray(names.mutex, names.quit)).toBe('gone')
-    } finally {
-      await endChild(tray.child)
-    }
-  }, 90_000)
-
-  it('the Quit event is a different one from QuitAsk', async () => {
-    const names = unique()
-    const tray = fakeTray(names)
-    try {
-      await tray.ready
-      const exited = new Promise((r) => tray.child.once('exit', r))
-      expect(await signalTray(names.mutex, names.quit)).toBe('signalled')
-      await exited
+      // The child saw its one event (index 0) set.
       expect(tray.said()).toContain('got 0')
+      expect(await probeTrays([names])).toEqual(['gone'])
+      expect(await signalTray(names.mutex, names.quitAsk)).toBe('gone')
     } finally {
       await endChild(tray.child)
     }
   }, 90_000)
 
-  it('a tray without the events (an older one): present, and nothing is set', async () => {
+  it('only the QuitAsk event counts: a tray with just the dropped RulZTrayQuit- event is an older one, and nothing is set', async () => {
     const names = unique()
-    const tray = fakeTray(names, true)
+    const dropped = names.quitAsk.replace('RulZTrayQuitAsk-', 'RulZTrayQuit-')
+    expect(dropped).not.toBe(names.quitAsk)
+    expect(Object.values(names)).not.toContain(dropped)
+    const tray = fakeTray(names, [dropped])
     try {
       await tray.ready
       expect(await probeTrays([names])).toEqual(['old'])
-      expect(await signalTray(names.mutex, names.quit)).toBe('old')
+      expect(await signalTray(names.mutex, names.quitAsk)).toBe('old')
+      expect(tray.child.exitCode).toBeNull()
+      expect(tray.said()).not.toContain('got')
+    } finally {
+      await endChild(tray.child)
+    }
+  }, 90_000)
+
+  it('a tray without the event (an older one): present, and nothing is set', async () => {
+    const names = unique()
+    const tray = fakeTray(names, [])
+    try {
+      await tray.ready
+      expect(await probeTrays([names])).toEqual(['old'])
+      expect(await signalTray(names.mutex, names.quitAsk)).toBe('old')
       expect(tray.child.exitCode).toBeNull()
     } finally {
       await endChild(tray.child)
@@ -303,7 +305,7 @@ describe.runIf(process.platform === 'win32')('the tray script (named mutex and q
       expect(await probeTrays([unique(), names])).toEqual(['gone', 'ready'])
       expect((await powershellCode(TRAY_PROBE_SCRIPT, 30_000, { RULZ_TRAYS: 'not json' })).code).not.toBe(0)
       // A name that cannot be a name is an error for that tray, not a tray that has gone.
-      expect(await probeTrays([{ mutex: '', quit: '', quitAsk: '' }])).toEqual(['error'])
+      expect(await probeTrays([{ mutex: '', quitAsk: '' }])).toEqual(['error'])
       expect(await signalTray('', '')).toBe('error')
     } finally {
       await endChild(tray.child)

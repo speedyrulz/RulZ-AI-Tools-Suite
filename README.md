@@ -82,9 +82,10 @@ Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging F
 through its own tray icon: the launcher asks the tray to quit, as **Quit** on the icon does, and ends no program of it
 itself. This needs a version of the app whose tray takes that request; with an older one the launcher says to update the
 app or use Quit on its tray icon, and an app started without its tray (with its console) cannot be stopped from here.
-The launcher reads the app's status page first: if a job is running, or the app does not say, it warns that the job
-ends and the work since its last checkpoint is lost. The tray then quits (or asks you itself if a job started since);
-if it is still there after 30 seconds, the launcher says so and leaves it to its tray icon. Any other app is asked to
+The question says whether a job is running, as the app's status page tells; either way the tray decides: when a job
+is running, or it can't tell, it asks you on its own Yes/No box before it ends the job, and No keeps the app running.
+The launcher waits up to a minute for the tray to quit; if it is still there, it says the app is still stopping or
+waiting for your answer on its tray icon, and offers **Check again**. Any other app is asked to
 close like its window's close button does (its own "are you sure" questions may appear). An app that is its own .exe
 is asked through that program; if the launcher installed it and it is still open after 10 seconds in all, or has no
 window to ask, **Force stop** is offered, with a stronger warning for apps that run long jobs, and ends only the

@@ -8,9 +8,10 @@ import { Button, Dialog } from './ui'
 
 /**
  * `done`: stopped, with something to say (programs left running or left alone). `unknown`: the check afterwards could
- * not be made, so it is not known whether the app closed.
+ * not be made, so it is not known whether the app closed. `waiting`: a browser app's tray is still stopping, or waits
+ * for an answer on its own question.
  */
-type Phase = 'checking' | 'ask' | 'stopping' | 'failed' | 'done' | 'unknown' | 'restarted'
+type Phase = 'checking' | 'ask' | 'stopping' | 'failed' | 'done' | 'unknown' | 'waiting' | 'restarted'
 
 /**
  * The question before a Stop (the app's page, its buttons and its tile ask the same one), and what follows: the
@@ -64,6 +65,11 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
       setPhase('unknown')
       return
     }
+    if (r.stillStopping) {
+      setResult(r)
+      setPhase('waiting')
+      return
+    }
     if (r.restarted) {
       // It started again while it was being stopped: it runs, and stopping the new programs is a new question.
       setResult(r)
@@ -99,7 +105,9 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
 
   const go = (force: boolean): void => {
     setForced(force)
-    run(() => invoke('apps:stop', app.id, force))
+    // The Stop goes ahead only on the question this dialog showed (another one asked meanwhile does not count).
+    const confirmId = info?.confirmId ?? null
+    run(() => invoke('apps:stop', app.id, force, confirmId))
   }
   const check = (): void => {
     setForced(false)
@@ -144,7 +152,7 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
         )}
       </>
     )
-  } else if (phase === 'unknown') {
+  } else if (phase === 'unknown' || phase === 'waiting') {
     footer = (
       <>
         <Button variant="ghost" onClick={onClose}>
@@ -192,7 +200,7 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
             {forced
               ? `Ending ${app.name}…`
               : browser
-                ? `Asking ${app.name} to quit through its tray icon. This can take up to 30 seconds.`
+                ? `Asking ${app.name} to quit through its tray icon. This can take up to a minute; if a job is running, it asks you first.`
                 : `Waiting for ${app.name} to close. This can take up to 10 seconds.`}
           </p>
         )}
@@ -215,6 +223,12 @@ export function StopDialog({ view, onClose }: { view: AppView; onClose: () => vo
           <>
             <p className="text-warn-text">{texts.unknown}</p>
             <p>It is still shown as running until that is known.</p>
+          </>
+        )}
+        {phase === 'waiting' && (
+          <>
+            <p>{texts.stillRunning}</p>
+            <p>It is still shown as running until it has quit. Check again in a moment.</p>
           </>
         )}
         {phase === 'restarted' && result && (

@@ -101,7 +101,7 @@ export interface CatalogApp {
   /**
    * A browser app: it runs a small web server on this PC and opens its page in the browser. `port` is the default;
    * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`). `trayName` is the
-   * --name its start file gives rulz_tray.py: the tray's mutex and quit events are named after it (see running.ts).
+   * --name its start file gives rulz_tray.py: the tray's mutex and quit event are named after it (see running.ts).
    */
   webui?: { port: number; settingsDir?: string; trayName: string }
   /** Loads models on this PC's graphics card: the GPU panel lists it while it runs, and its page warns when the card is busy. */
@@ -283,6 +283,11 @@ export interface StopInfo {
   canForce: boolean
   /** Browser apps: its tray can be asked to quit (`ready`), is too old for that (`old`), or was not found (`none`). */
   tray?: 'ready' | 'old' | 'none'
+  /**
+   * The id of this question, to pass back with the Stop it leads to (null: there is nothing to stop from here). A Stop
+   * goes ahead only on this question's own record: another question asked meanwhile does not change it.
+   */
+  confirmId: string | null
 }
 
 /**
@@ -296,8 +301,13 @@ export interface StopResult {
   canForce: boolean
   /** Programs of the app that a stop does not end and that are still running (not part of the stop). */
   leftRunning: string[]
-  /** Browser apps: the tray has no quit events (an older version of the app). */
+  /** Browser apps: the tray has no quit event (an older version of the app, or it couldn't set it up). */
   oldTray?: boolean
+  /**
+   * Browser apps: the tray was asked to quit and its mutex is still there after the wait: it is still stopping, or
+   * waiting for an answer on its own question. Not a failure: Check again.
+   */
+  stillStopping?: boolean
   /** The check afterwards could not be made: whether the programs closed is not known. Check again. */
   unknown?: boolean
   /** The app started again while it was stopped: it runs, and the new programs need a fresh question. */

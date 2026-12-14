@@ -113,8 +113,11 @@ export const GPU_EVERY_MS = 5000
 export const PROBE_TIMEOUT_MS = 2500
 /** How long a clean close of a window app is waited for, in all, before Force stop is offered. */
 export const CLOSE_WAIT_MS = 10_000
-/** How long a browser app's tray is waited for after it was asked to quit. */
-export const TRAY_WAIT_MS = 30_000
+/**
+ * How long a browser app's tray is waited for after it was asked to quit: its own stop waits up to 30 s for the app
+ * (--quit-timeout) and then falls back, and it may be asking the user first.
+ */
+export const TRAY_WAIT_MS = 60_000
 /** How often the tray's mutex is looked at meanwhile. */
 export const TRAY_POLL_MS = 1000
 /** A card more than this part full counts as busy for the launch note. */
@@ -314,21 +317,22 @@ export function trayToken(name: string): string {
 export interface TrayNames {
   /** Held by the tray for its whole life: it opens while the tray runs. */
   mutex: string
-  /** Set: the tray quits without asking (the launcher showed the busy warning). */
-  quit: string
-  /** Set: the tray checks again whether the app is busy, and asks itself if it is. */
+  /**
+   * The tray's one quit event. Set: the tray checks whether the app is busy and asks the user itself if it is (or if it
+   * can't tell), then quits. The launcher never asks a tray to quit without that question.
+   */
   quitAsk: string
 }
 
 /** The names of the tray of `name` (the catalog's webui.trayName, never one read from a command line) on `port`. */
 export function trayNames(name: string, port: number): TrayNames {
   const tail = `${trayToken(name)}-${Math.trunc(port)}`
-  return { mutex: `Local\\RulZTray-${tail}`, quit: `Local\\RulZTrayQuit-${tail}`, quitAsk: `Local\\RulZTrayQuitAsk-${tail}` }
+  return { mutex: `Local\\RulZTray-${tail}`, quitAsk: `Local\\RulZTrayQuitAsk-${tail}` }
 }
 
 /**
- * What a look at a tray found. `ready`: its mutex and both quit events open; `old`: the mutex without the events (a tray
- * from before they were added); `gone`: the mutex does not open (no such tray runs); `error`: it could not be told.
+ * What a look at a tray found. `ready`: its mutex and its quit event open; `old`: the mutex without the event (a tray
+ * from before it was added, or one that couldn't set it up); `gone`: the mutex does not open (no such tray runs); `error`: it could not be told.
  */
 export type TrayState = 'ready' | 'old' | 'gone' | 'error'
 
@@ -508,16 +512,16 @@ export function newcomers(current: ProcInfo[], known: ProcInfo[]): ProcInfo[] {
 /** How long the answer to a Stop question stays good. */
 export const CONFIRM_TTL_MS = 120_000
 
-/** What the user was shown when the Stop question was asked (kept in the main process, per app). */
+/** What the user was shown when the Stop question was asked (kept in the main process, per question). */
 export interface ConfirmRecord {
+  /** The question's own id: the dialog that showed it passes it back, and only this record is used for that Stop. */
+  id: string
   at: number
   kind: StopKind
   /** Window apps: the programs the stop is about, as they were then. */
   ids: ProcInfo[]
   /** Browser apps: the port of the tray that was found. */
   port: number | null
-  /** Browser apps: the question warned that a running job ends (the app was busy, or did not say): Quit, not QuitAsk. */
-  warned: boolean
   /** Window apps: a clean close was tried under this record, so a Force stop may follow. */
   closeTried: boolean
 }
@@ -527,8 +531,8 @@ export type ConfirmCheck = 'ok' | 'none' | 'old' | 'changed' | 'force-first'
 /**
  * May a Stop go ahead on the strength of the question that was asked? Not without a question from the last two minutes,
  * not when the tray is another one (other port) or something new is among a window app's targets, and a Force stop
- * only after a clean close was tried (or when there is no window to close). A browser app that became busy since needs
- * no new question: it was idle at the question, so its tray is asked with QuitAsk and asks itself.
+ * only after a clean close was tried (or when there is no window to close). Whether a browser app is busy needs no new
+ * question: its tray asks the user itself before it ends a job.
  */
 export function checkConfirm(
   rec: ConfirmRecord | undefined,
@@ -544,11 +548,6 @@ export function checkConfirm(
   return 'ok'
 }
 
-/** The quit event a browser app's stop sets: Quit only after the job warning was shown, QuitAsk otherwise. */
-export function trayEvent(names: TrayNames, warned: boolean): string {
-  return warned ? names.quit : names.quitAsk
-}
-
 /** "Left running: a.exe, b.exe. Close them yourself." for the app's programs a stop does not end; null when there is none. */
 export function leftRunningText(names: string[]): string | null {
   const list = [...new Set(names)].sort()
@@ -560,7 +559,7 @@ export function leftRunningText(names: string[]): string | null {
 export interface StopWarning {
   /** Always shown: what Stop does. */
   lead: string
-  /** Shown when work is going on or may be: what is lost. */
+  /** Browser apps: a job runs, or may: its tray asks before it ends it. */
   work: string | null
   /** A window app that does not close: what a forced stop risks. */
   force: string
@@ -568,15 +567,14 @@ export interface StopWarning {
 
 export function stopWarning(app: CatalogApp, info: { kind: StopKind; busy: string | null; statusUnknown: boolean }): StopWarning {
   const long = !!(app.longJob || app.gpuHeavy)
-  const lost = app.longJob ? 'the work since its last checkpoint is lost' : 'what it has not saved is lost'
   const lead =
     info.kind === 'browser'
       ? `${app.name} is asked to quit through its tray icon, as Quit on the icon does.`
       : `${app.name} is asked to close, as if you closed its window. It may ask you first.`
   let work: string | null = null
   if (info.kind === 'browser') {
-    if (info.busy) work = `${info.busy} is still running. Stopping ${app.name} ends the job, and ${lost}.`
-    else if (info.statusUnknown) work = `${app.name} did not say whether it is busy. If a job is running, it ends, and ${lost}.`
+    if (info.busy) work = `A job is running: ${info.busy}. ${app.name} will ask you to confirm before it ends it.`
+    else if (info.statusUnknown) work = `${app.name} did not say whether a job is running. If one is, it will ask you to confirm before it ends it.`
   }
   const force = long
     ? `A forced stop ends ${app.name} at once and can lose the current step or the job in progress.`
@@ -594,9 +592,9 @@ export function stopTexts(name: string): {
   noWindow: string
 } {
   return {
-    stillRunning: `${name} is still running. It may be asking you something, or it couldn't stop: see its tray icon.`,
+    stillRunning: `${name} is still stopping or waiting for an answer on its tray icon.`,
     unknown: `Couldn't check whether ${name} closed.`,
-    oldTray: `Update ${name} to stop it from here, or use Quit on its tray icon.`,
+    oldTray: `${name} can't be stopped from here: it is an older version, or its tray couldn't set this up. Update it, or use Quit on its tray icon.`,
     noTray: `${name} isn't running under its tray icon (it may have been started with its console), so it can't be stopped from here. Close it yourself.`,
     didntClose: `${name} didn't close. Close it yourself.`,
     noWindow: `${name} has no window to ask to close. Close it yourself.`

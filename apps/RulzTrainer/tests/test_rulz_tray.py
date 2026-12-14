@@ -73,12 +73,11 @@ def test_parse_status(text, expected):
 
 def test_names_and_texts():
     assert rulz_tray.mutex_name("RulZ AI Trainer", 7870) == "Local\\RulZTray-RulZ_AI_Trainer-7870"
-    assert rulz_tray.quit_event_names("RulZ AI Trainer", 7870) == ("Local\\RulZTrayQuit-RulZ_AI_Trainer-7870",
-                                                                   "Local\\RulZTrayQuitAsk-RulZ_AI_Trainer-7870")
+    assert rulz_tray.quit_event_name("RulZ AI Trainer", 7870) == "Local\\RulZTrayQuitAsk-RulZ_AI_Trainer-7870"
     # the same sanitising as the mutex: runs of other characters become one "_", "_", "." and "-" stay
-    assert rulz_tray.quit_event_names("A  b/c_d.e-f", 1) == ("Local\\RulZTrayQuit-A_b_c_d.e-f-1",
-                                                             "Local\\RulZTrayQuitAsk-A_b_c_d.e-f-1")
+    assert rulz_tray.quit_event_name("A  b/c_d.e-f", 1) == "Local\\RulZTrayQuitAsk-A_b_c_d.e-f-1"
     assert rulz_tray.mutex_name("A  b/c_d.e-f", 1) == "Local\\RulZTray-A_b_c_d.e-f-1"
+    assert "couldn't tell whether App is running a job" in rulz_tray.unknown_question("App")
     assert rulz_tray.tooltip("App", 1, False) == "App: starting…"
     assert rulz_tray.tooltip("App", 1, True) == "App: http://127.0.0.1:1"
     assert len(rulz_tray.tooltip("A" * 300, 1, True)) == 127
@@ -126,6 +125,64 @@ def test_fetch_status_and_http_answers():
     # nothing listens any more: not an answer, and not busy
     assert rulz_tray.http_answers(rulz_tray.local_url(port), timeout=0.5) is False
     assert rulz_tray.fetch_status(port, timeout=0.5)["busy"] is False
+
+
+@pytest.mark.parametrize("code,text,expected", [
+    (200, '{"busy": false, "what": "", "urls": []}', {"state": "idle", "what": ""}),
+    (200, '{"busy": false}', {"state": "idle", "what": ""}),
+    (200, '{"busy": true, "what": " A training run "}', {"state": "busy", "what": "A training run"}),
+    (200, '{"busy": true}', {"state": "busy", "what": ""}),
+    # anything else is unknown, never idle: Quit asks then
+    (200, '{"busy": "no"}', {"state": "unknown", "what": ""}),
+    (200, '{"busy": 0}', {"state": "unknown", "what": ""}),
+    (200, '{"busy": null}', {"state": "unknown", "what": ""}),
+    (200, '{"what": "x"}', {"state": "unknown", "what": ""}),
+    (200, '[false]', {"state": "unknown", "what": ""}),
+    (200, 'not json', {"state": "unknown", "what": ""}),
+    (200, None, {"state": "unknown", "what": ""}),
+    (404, '{"busy": false}', {"state": "unknown", "what": ""}),
+    (500, '{"busy": false}', {"state": "unknown", "what": ""}),
+    (None, None, {"state": "unknown", "what": ""}),
+])
+def test_busy_state(code, text, expected):
+    assert rulz_tray.busy_state(code, text) == expected
+
+
+def test_check_busy_over_http():
+    for code, body, state in ((200, b'{"busy": false}', "idle"), (200, b'{"busy": true, "what": "A run"}', "busy"),
+                              (404, b'{"busy": false}', "unknown"), (200, b"<html></html>", "unknown"),
+                              (302, b"", "unknown")):
+        srv = _serve(code, body)
+        try:
+            assert rulz_tray.check_busy(srv.server_address[1])["state"] == state, (code, body)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    port = srv.server_address[1]
+    assert rulz_tray.check_busy(port, timeout=0.5) == {"state": "unknown", "what": ""}  # nothing listens
+
+
+def _quit_with_status(tmp_path, monkeypatch, state, answer):
+    """quit(ask=True) against a status `state`, the Yes/No box answering `answer`: (boxes, taskkill calls)."""
+    proc = _FakeProc()
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    calls = _fake_run(monkeypatch, proc, returncode=0, ends=True)
+    tray.icon = type("I", (), {"stop": lambda self: None})()
+    monkeypatch.setattr(rulz_tray, "check_busy", lambda port: {"state": state, "what": "A run" if state == "busy" else ""})
+    monkeypatch.setattr(rulz_tray, "message_box", lambda text, title, flags: boxes.append((text, flags)) or answer)
+    tray.quit(ask=True)
+    return boxes, calls
+
+
+def test_quit_asks_unless_the_app_says_idle(tmp_path, monkeypatch):
+    boxes, calls = _quit_with_status(tmp_path / "a", monkeypatch, "idle", 0)
+    assert boxes == [] and len(calls) == 1  # idle: no question, stopped
+    boxes, calls = _quit_with_status(tmp_path / "b", monkeypatch, "busy", 0)
+    assert len(boxes) == 1 and "A run is still running" in boxes[0][0] and calls == []  # No: nothing stopped
+    boxes, calls = _quit_with_status(tmp_path / "c", monkeypatch, "unknown", 0)
+    assert len(boxes) == 1 and "couldn't tell" in boxes[0][0] and boxes[0][1] & rulz_tray.MB_YESNO and calls == []
+    boxes, calls = _quit_with_status(tmp_path / "d", monkeypatch, "unknown", rulz_tray.IDYES)
+    assert len(boxes) == 1 and len(calls) == 1  # Yes: stopped
 
 
 # ------------------------------------------------------------------ stopping the server, Quit against the monitor
@@ -268,7 +325,7 @@ def test_restart_monitor_starts_a_new_monitor(tmp_path, monkeypatch):
 
 def _main_env(monkeypatch, tmp_path, port):
     monkeypatch.setattr(rulz_tray, "take_mutex", lambda name: (object(), False))
-    monkeypatch.setattr(rulz_tray, "create_quit_events", lambda names: [1, 2])  # no real named events in tests
+    monkeypatch.setattr(rulz_tray, "create_quit_event", lambda name: 1)  # no real named event in tests
     opened, boxes, ran = [], [], []
     monkeypatch.setattr(rulz_tray.webbrowser, "open", lambda url: opened.append(url))
     monkeypatch.setattr(rulz_tray, "message_box", lambda text, title, flags: boxes.append(text) or 0)
@@ -336,7 +393,7 @@ def test_quit_box_open_while_the_server_ends_keeps_the_monitors_error_box(tmp_pa
     calls = _fake_run(monkeypatch, proc, returncode=0, ends=True)
     stopped = []
     tray.icon = type("I", (), {"stop": lambda self: stopped.append(1)})()
-    monkeypatch.setattr(rulz_tray, "fetch_status", lambda port: {"busy": True, "what": "A run", "urls": []})
+    monkeypatch.setattr(rulz_tray, "check_busy", lambda port: {"state": "busy", "what": "A run"})
     monitor_done = []
 
     def box(text, title, flags):
@@ -695,23 +752,24 @@ def test_standin_without_the_route_is_ended_by_taskkill(tmp_path, monkeypatch):
             tray.proc.kill()
 
 
-# ------------------------------------------------------------------ Quit from another program: the named events
+# ------------------------------------------------------------------ Quit from another program: the named event
 
 
 def _script_wait(tray, script):
-    """A fake wait(handles, timeout_ms): returns the items of `script` in turn (an exception is raised), then sets
-    `ended` and times out."""
+    """A fake wait(handle, timeout_ms): returns the items of `script` in turn (an exception is raised), then sets
+    `ended` and times out. Each call first lets the Quit threads started so far finish (as a real Set comes later)."""
     seen = []
 
-    def wait(handles, timeout_ms):
-        seen.append(list(handles))
+    def wait(handle, timeout_ms):
+        _join_quit_threads()
+        seen.append(handle)
         if script:
             r = script.pop(0)
             if isinstance(r, BaseException):
                 raise r
             return r
         tray.ended.set()
-        return None
+        return False
 
     return wait, seen
 
@@ -724,125 +782,201 @@ def _record_quits(tray, monkeypatch):
 
 def _join_quit_threads():
     for t in threading.enumerate():
-        if t.name == "rulz-tray-quit":
+        if t.name == "rulz-tray-quit" and t is not threading.current_thread():
             t.join(5)
 
 
-def test_quit_events_dispatch_to_the_right_quit(tmp_path, monkeypatch):
+def test_quit_event_starts_an_asking_quit_and_keeps_watching(tmp_path, monkeypatch):
     tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
-    tray.quit_events = [101, 202]
+    tray.quit_event = 101
     quits = _record_quits(tray, monkeypatch)
-    wait, seen = _script_wait(tray, [None, 0, None, 1, 0])
-    tray.watch_quit_events(wait)
+    wait, seen = _script_wait(tray, [False, True, False, True])
+    tray.watch_quit_event(wait)
     _join_quit_threads()
-    # Quit: no question; QuitAsk: as the menu does. A timeout does nothing. The watcher keeps going after a quit (one
-    # that failed or that the user answered No leaves the tray running: a second Set must retry).
-    assert sorted(quits) == [False, False, True] and quits.count(True) == 1
-    assert all(h == [101, 202] for h in seen) and len(seen) == 6
-    log = (tmp_path / "app.log").read_text(encoding="utf-8")
-    assert log.count("quit requested by another program") == 3 and log.count("(ask when busy)") == 1
+    # always the asking Quit (the tray decides about a running job); a timeout does nothing; the watcher keeps going
+    # after a Quit (one that failed or was answered No leaves the tray running: a second Set must retry)
+    assert quits == [True, True] and seen == [101] * 5
+    assert (tmp_path / "app.log").read_text(encoding="utf-8").count("quit requested by another program") == 2
 
 
-def test_quit_events_dispatch_order(tmp_path, monkeypatch):
+def test_overlapping_quit_requests_are_dropped_not_queued(tmp_path, monkeypatch):
     tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
-    tray.quit_events = [101, 202]
-    for index, ask in ((0, False), (1, True)):
-        quits = _record_quits(tray, monkeypatch)
-        tray.ended.clear()
-        wait, _ = _script_wait(tray, [index])
-        tray.watch_quit_events(wait)
-        _join_quit_threads()
-        assert quits == [ask]
+    box_open, answer = threading.Event(), threading.Event()
+    runs = []
+
+    def slow_quit(ask=True):  # the question box is open until `answer`
+        runs.append(ask)
+        box_open.set()
+        answer.wait(5)
+
+    monkeypatch.setattr(tray, "quit", slow_quit)
+    assert tray.start_quit("quit requested by another program") is True
+    assert box_open.wait(5)
+    assert tray.start_quit("quit requested by another program") is False  # the event again: dropped
+    tray.on_quit()  # the menu's Quit: dropped too
+    answer.set()  # the user answers No
+    _join_quit_threads()
+    assert runs == [True]  # nothing ran after the No
+    log = (tmp_path / "app.log").read_text(encoding="utf-8")
+    assert log.count("a quit is under way already, this request is dropped") == 2
+    assert tray.start_quit("Quit on the icon") is True  # over: a later request runs
+    _join_quit_threads()
+    assert runs == [True, True]
 
 
-def test_quit_event_after_a_failed_quit_retries(tmp_path, monkeypatch):
+def test_quit_guard_is_released_after_a_no_a_failed_stop_or_an_error(tmp_path, monkeypatch):
     proc = _FakeProc(ends_on_kill=False)
     tray, boxes = _tray(tmp_path, proc, monkeypatch)
-    tray.quit_events = [101, 202]
     tray.icon = type("I", (), {"stop": lambda self: None})()
     monkeypatch.setattr(tray, "restart_monitor", lambda: None)
+    monkeypatch.setattr(rulz_tray, "check_busy", lambda port: {"state": "busy", "what": "A run"})
+    answers = [0]  # first No, then Yes
+    monkeypatch.setattr(rulz_tray, "message_box",
+                        lambda text, title, flags: boxes.append(text) or (answers.pop(0) if flags & rulz_tray.MB_YESNO
+                                                                           and answers else rulz_tray.IDYES))
     runs = _fake_run(monkeypatch, proc, returncode=5)  # taskkill fails, the server survives: the icon stays
-    tray.on_quit_event(False)
+    assert tray.start_quit("event")
     _join_quit_threads()
-    assert len(runs) == 1 and len(boxes) == 1 and not tray.quitting.is_set()
-    tray.on_quit_event(False)  # the launcher sets the event again
+    assert runs == [] and not tray.quit_guard.locked()  # No: nothing stopped, guard free
+    assert tray.start_quit("event")
+    _join_quit_threads()
+    assert len(runs) == 1 and not tray.quitting.is_set() and not tray.quit_guard.locked()  # failed stop: free
+    assert tray.start_quit("event")  # the launcher sets the event again: retried
     _join_quit_threads()
     assert len(runs) == 2
+    monkeypatch.setattr(tray, "quit", lambda ask=True: 1 / 0)
+    assert tray.start_quit("event")
+    _join_quit_threads()
+    assert not tray.quit_guard.locked() and "ZeroDivisionError" in (tmp_path / "app.log").read_text(encoding="utf-8")
 
 
-def test_quit_events_watcher_ends_and_survives_errors(tmp_path, monkeypatch):
+def test_quit_event_watcher_ends_and_stops_on_a_failed_wait(tmp_path, monkeypatch):
     tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
     quits = _record_quits(tray, monkeypatch)
     calls = []
-    tray.watch_quit_events(lambda h, t: calls.append(1))  # no events (an old tray, or creation failed): no watching
+    tray.watch_quit_event(lambda h, t: calls.append(1))  # no event (creation failed): no watching
     assert calls == []
-    tray.quit_events = [None, 202]  # only QuitAsk could be created: index 0 of the wait is QuitAsk
-    wait, seen = _script_wait(tray, [0])
-    tray.watch_quit_events(wait)
-    _join_quit_threads()
-    assert quits == [True] and seen[0] == [202]
-    tray.ended.clear()
-    tray.quit_events = [101, 202]
+    tray.quit_event = 202
     wait, seen = _script_wait(tray, [OSError("WAIT_FAILED")])  # the wait fails: stop, never spin
-    tray.watch_quit_events(wait)
-    assert len(seen) == 1 and quits == [True]
-    assert "waiting for the quit events failed" in (tmp_path / "app.log").read_text(encoding="utf-8")
-    tray.ended.set()  # the tray has ended: a set event found now is not acted on
-    wait, seen = _script_wait(tray, [0])
-    tray.watch_quit_events(wait)
-    assert seen == [] and quits == [True]
+    tray.watch_quit_event(wait)
+    assert seen == [202] and quits == []
+    assert "waiting for the quit event failed" in (tmp_path / "app.log").read_text(encoding="utf-8")
+    tray.ended.set()  # the tray has ended: nothing more is waited for or acted on
+    wait, seen = _script_wait(tray, [True])
+    tray.watch_quit_event(wait)
+    assert seen == [] and quits == []
 
 
-def test_main_creates_the_quit_events_only_in_the_tray_that_runs(tmp_path, monkeypatch):
+class _Icon:
+    def __init__(self):
+        self.visible = False
+        self.stops = 0
+
+    def stop(self):
+        self.stops += 1
+
+
+def test_the_quit_event_is_watched_only_once_the_icon_is_up(tmp_path, monkeypatch):
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    tray.quit_event = 5
+    watching = threading.Event()
+    monkeypatch.setattr(tray, "watch_quit_event", watching.set)
+    icon = tray.icon = _Icon()
+    tray.on_icon_ready(icon)  # pystray's setup callback
+    assert icon.visible is True and watching.wait(2) and icon.stops == 0
+
+
+def test_an_icon_stopped_before_it_runs_stops_once_it_is_up(tmp_path, monkeypatch):
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    tray.quit_event = 5
+    watching = threading.Event()
+    monkeypatch.setattr(tray, "watch_quit_event", watching.set)
+    icon = tray.icon = _Icon()
+    tray.stop_icon()  # e.g. the server ended at once: pystray ignores stop() before its loop runs
+    tray.on_icon_ready(icon)
+    assert icon.stops == 2 and not watching.wait(0.3)  # stopped again once up; no watching
+
+
+def test_main_creates_the_quit_event_only_in_the_tray_that_runs(tmp_path, monkeypatch):
     srv = _serve(200, b"{}")
     port = srv.server_address[1]
     srv.shutdown()
     srv.server_close()  # a free port
     argv, opened, boxes, ran = _main_env(monkeypatch, tmp_path, port)
     created, kept = [], []
-    monkeypatch.setattr(rulz_tray, "create_quit_events", lambda names: created.append(names) or [7, 8])
-    monkeypatch.setattr(rulz_tray.Tray, "run", lambda self: kept.append(self.quit_events) or 0)
+    monkeypatch.setattr(rulz_tray, "create_quit_event", lambda name: created.append(name) or 7)
+    monkeypatch.setattr(rulz_tray.Tray, "run", lambda self: kept.append(self.quit_event) or 0)
     assert rulz_tray.main(argv) == 0
-    assert created == [rulz_tray.quit_event_names("App", port)] and kept == [[7, 8]]
+    assert created == [rulz_tray.quit_event_name("App", port)] and kept == [7]
     created.clear()
     monkeypatch.setattr(rulz_tray, "take_mutex", lambda name: (object(), True))  # another tray holds the mutex
     assert rulz_tray.main(argv) == 0
     assert created == [] and opened == [rulz_tray.local_url(port)]
 
 
-def test_create_quit_events_never_raises_off_windows(monkeypatch):
+def test_create_quit_event_never_raises_off_windows(monkeypatch):
     monkeypatch.setattr(rulz_tray.ctypes, "WinDLL", lambda *a, **k: (_ for _ in ()).throw(OSError("no kernel32")),
                         raising=False)
-    assert rulz_tray.create_quit_events(["a", "b"]) == [None, None]
+    assert rulz_tray.create_quit_event("a") is None
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="named events are Windows")
-def test_real_quit_events_are_auto_reset_and_seen_by_the_wait():
+def _kernel32_events():
     import ctypes
-    import os
 
-    names = rulz_tray.quit_event_names(f"Test tray {os.getpid()}", 1)
-    handles = rulz_tray.create_quit_events(names)
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.OpenEventW.restype = ctypes.c_void_p
     k.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_wchar_p]
     k.SetEvent.argtypes = [ctypes.c_void_p]
     k.CloseHandle.argtypes = [ctypes.c_void_p]
-    opened = []
+    return k
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="named events are Windows")
+def test_real_quit_event_is_auto_reset_and_seen_by_the_wait():
+    import os
+
+    name = rulz_tray.quit_event_name(f"Test tray {os.getpid()}", 1)
+    handle = rulz_tray.create_quit_event(name)
+    k = _kernel32_events()
+    opened = None
     try:
-        assert all(handles)
-        assert rulz_tray.wait_for_quit_event(handles, 0) is None  # created not signalled
-        for i, name in enumerate(names):  # as the launcher does: open by name (EVENT_MODIFY_STATE), set
-            h = k.OpenEventW(0x2, False, name)
-            assert h, name
-            opened.append(h)
-            assert k.SetEvent(h)
-            assert rulz_tray.wait_for_quit_event(handles, 1000) == i
-            assert rulz_tray.wait_for_quit_event(handles, 0) is None  # auto-reset: taken by the one wait
-        k.SetEvent(opened[1])
-        k.SetEvent(opened[0])
-        assert rulz_tray.wait_for_quit_event(handles, 0) == 0  # both set: Quit (no question) first
-        assert rulz_tray.wait_for_quit_event(handles, 0) == 1
+        assert handle
+        assert not k.OpenEventW(0x2, False, f"Local\\RulZTrayQuit-Test_tray_{os.getpid()}-1")  # one event only
+        assert rulz_tray.wait_for_quit_event(handle, 0) is False  # created not signalled
+        opened = k.OpenEventW(0x2, False, name)  # as the launcher does: open by name (EVENT_MODIFY_STATE), set
+        assert opened
+        for _ in range(2):
+            assert k.SetEvent(opened)
+            assert rulz_tray.wait_for_quit_event(handle, 1000) is True
+            assert rulz_tray.wait_for_quit_event(handle, 0) is False  # auto-reset: taken by the one wait
     finally:
-        for h in opened + [h for h in handles if h]:
-            k.CloseHandle(h)
+        for h in (opened, handle):
+            if h:
+                k.CloseHandle(h)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="named events are Windows")
+def test_a_set_before_the_icon_is_up_is_handled_once_it_is(tmp_path, monkeypatch):
+    import os
+
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    name = rulz_tray.quit_event_name(f"Early tray {os.getpid()}", 2)
+    tray.quit_event = rulz_tray.create_quit_event(name)
+    k = _kernel32_events()
+    opened = k.OpenEventW(0x2, False, name)
+    started = threading.Event()
+    monkeypatch.setattr(tray, "start_quit", lambda source: started.set() or True)
+    try:
+        assert opened and k.SetEvent(opened)  # the launcher sets it while the tray is still starting
+        assert not started.wait(0.7)  # nothing acts on it yet
+        icon = tray.icon = _Icon()
+        tray.on_icon_ready(icon)
+        assert started.wait(3)  # the Set was kept, and handled now
+    finally:
+        tray.ended.set()
+        for t in threading.enumerate():  # the watcher looks at `ended` between waits of 500 ms
+            if t.name == "rulz-tray-events":
+                t.join(3)
+        for h in (opened, tray.quit_event):
+            if h:
+                k.CloseHandle(h)

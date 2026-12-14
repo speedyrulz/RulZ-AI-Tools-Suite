@@ -27,7 +27,7 @@ const WIN = 'image-grid' // a window app that is its own .exe
 const CAP = 'training-captioner' // a window app started with .venv\Scripts\pythonw.exe
 
 /**
- * A stand-in tray on the fake PC: found by its mutex name. `events` false is an older tray (no quit events). When one of
+ * A stand-in tray on the fake PC: found by its mutex name. `events` false is an older tray (no quit event). When one of
  * its events is set it quits (and its programs end with it), ignores it, or quits after a few looks at its mutex.
  */
 interface FakeTray {
@@ -152,14 +152,14 @@ function tools(): Tools {
             return 'gone' as const
           }
         }
-        return t.events && n.quit === t.names.quit && n.quitAsk === t.names.quitAsk ? ('ready' as const) : ('old' as const)
+        return t.events && n.quitAsk === t.names.quitAsk ? ('ready' as const) : ('old' as const)
       })
     },
     signal: async (mutex, event) => {
       if (signalFails) return 'error'
       const t = fakeTrays.find((x) => x.names.mutex === mutex)
       if (!t) return 'gone'
-      if (!t.events || (event !== t.names.quit && event !== t.names.quitAsk)) return 'old'
+      if (!t.events || event !== t.names.quitAsk) return 'old'
       signals.push(event)
       afterSignal?.()
       if (t.onSignal === 'quit') {
@@ -212,16 +212,39 @@ async function manager(
     }
     await store.setInstalled(id, info)
   }
-  return new AppManager({
-    store,
-    catalogDir: join(root, 'catalog'),
-    downloadsDir: join(root, 'downloads'),
-    iconsDir: join(root, 'icons'),
-    emitApps: (list) => sent.push(list),
-    emitJob: () => undefined,
-    emitLog: () => undefined,
-    procs: tools()
-  })
+  return asDialog(
+    new AppManager({
+      store,
+      catalogDir: join(root, 'catalog'),
+      downloadsDir: join(root, 'downloads'),
+      iconsDir: join(root, 'icons'),
+      emitApps: (list) => sent.push(list),
+      emitJob: () => undefined,
+      emitLog: () => undefined,
+      procs: tools()
+    })
+  )
+}
+
+/**
+ * Plays the Stop dialog: each app's last question (from stopInfo, or a needsConfirm) is remembered, and a Stop without
+ * an explicit confirm id passes that question's id, as the dialog does. An explicit id (or null) is passed as it is.
+ */
+function asDialog(m: InstanceType<typeof AppManager>): InstanceType<typeof AppManager> {
+  const shown = new Map<string, string | null>()
+  const info = m.stopInfo.bind(m)
+  const stop = m.stop.bind(m)
+  m.stopInfo = async (id: string) => {
+    const i = await info(id)
+    shown.set(id, i.confirmId)
+    return i
+  }
+  m.stop = async (id: string, force = false, confirmId?: string | null) => {
+    const r = await stop(id, force, confirmId === undefined ? (shown.get(id) ?? null) : confirmId)
+    if (r.needsConfirm) shown.set(id, r.needsConfirm.confirmId)
+    return r
+  }
+  return m
 }
 
 const view = (m: InstanceType<typeof AppManager>, id: string): AppView => m.views().find((v) => v.app.id === id)!
@@ -607,7 +630,7 @@ describe('Open in browser', () => {
   })
 })
 
-describe('Stop of a browser app: its tray is asked to quit', () => {
+describe('Stop of a browser app: its tray is asked to quit through its one event', () => {
   /** The tray program, its server and a training run below the server. */
   const browserSet = (): ProcInfo[] => [
     trayProc(1, WEB, 7870),
@@ -639,17 +662,17 @@ describe('Stop of a browser app: its tray is asked to quit', () => {
     expect(view(m, WEB).running).toBe(false)
   })
 
-  it('a busy app: the question warns, and Quit is set after the user said yes', async () => {
+  it('a busy app: the question says a job runs (only information), and the same QuitAsk is set: the tray asks itself', async () => {
     const m = await manager()
     pcs = browserSet()
     fakeTrays = [trainerTray()]
     statusAnswers.set(7870, json('{"busy": true, "what": "Training"}'))
     expect(await m.stopInfo(WEB)).toMatchObject({ busy: 'Training', statusUnknown: false })
     await m.stop(WEB)
-    expect(signals).toEqual([names.quit])
+    expect(signals).toEqual([names.quitAsk])
   })
 
-  it('a status that says nothing (no answer, a 404, text, an object without busy) warns too, and then sets Quit', async () => {
+  it('a status that says nothing (no answer, a 404, text, an object without busy) is told, and QuitAsk is set all the same', async () => {
     for (const a of [null, json('Not found', 404), json('<html>x</html>'), json('{"ok": true}')]) {
       const m = await manager()
       pcs = browserSet()
@@ -659,7 +682,7 @@ describe('Stop of a browser app: its tray is asked to quit', () => {
       else statusAnswers.delete(7870)
       expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
       await m.stop(WEB)
-      expect(signals).toEqual([names.quit])
+      expect(signals).toEqual([names.quitAsk])
     }
   })
 
@@ -674,7 +697,7 @@ describe('Stop of a browser app: its tray is asked to quit', () => {
     expect(signals).toEqual([names.quitAsk])
   })
 
-  it('an older tray without the events: "update it", and nothing is set', async () => {
+  it('an older tray without the event: "update it", and nothing is set', async () => {
     const m = await manager()
     pcs = browserSet()
     fakeTrays = [trainerTray({ events: false })]
@@ -695,20 +718,37 @@ describe('Stop of a browser app: its tray is asked to quit', () => {
     expect([...signals, ...kills, ...closes]).toEqual([])
   })
 
-  it('a tray that does not go within 30 seconds: still running (it may be asking), nothing more is done', async () => {
+  it('a tray still there after a minute: still stopping or waiting for an answer (Check again), nothing more is done', async () => {
     const m = await manager()
     pcs = browserSet()
     fakeTrays = [trainerTray({ onSignal: 'ignore' })]
+    await m.pollRunning()
     const start = clock
     const r = await asked(m)
-    expect(r).toEqual({ stopped: false, remaining: [], canForce: false, leftRunning: [] })
+    expect(r).toEqual({ stopped: false, remaining: [], canForce: false, leftRunning: [], stillStopping: true })
+    expect(TRAY_WAIT_MS).toBe(60_000)
     expect(clock - start).toBeGreaterThanOrEqual(TRAY_WAIT_MS)
     expect(clock - start).toBeLessThanOrEqual(TRAY_WAIT_MS + 1000)
     expect(signals.length).toBe(1)
     expect(kills).toEqual([])
+    expect(view(m, WEB).running).toBe(true)
+    // Check again looks at the same tray's mutex and sets nothing.
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: false, stillStopping: true })
     // Another try needs a new question (a second Set is the tray's retry).
     expect((await m.stop(WEB)).needsConfirm).toBeDefined()
     expect(signals.length).toBe(1)
+    // Once the user answered on the tray and it quit: Check again says stopped.
+    fakeTrays = []
+    pcs = []
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: true })
+    expect(view(m, WEB).running).toBe(false)
+  })
+
+  it('a tray that takes 45 seconds (its own wait for the app, then its fallback) is still waited for', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray({ onSignal: { afterLooks: 45 } })]
+    expect(await asked(m)).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
   })
 
   it('a tray that quits a few seconds later: stopped once its mutex no longer opens', async () => {
@@ -736,7 +776,7 @@ describe('Stop of a browser app: its tray is asked to quit', () => {
     expect(view(m, WEB).running).toBe(true)
     expect(await m.stopCheck(WEB)).toMatchObject({ unknown: true })
     trayFails = false
-    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: false })
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: false, stillStopping: true })
     fakeTrays = []
     pcs = []
     expect(await m.stopCheck(WEB)).toMatchObject({ stopped: true })
@@ -1095,6 +1135,157 @@ describe('a window app\'s Stop goes ahead only on a recent, matching question', 
   })
 })
 
+describe('a browser app is never called stopped from a look that failed', () => {
+  const names7875 = trayNames('RulZ AI Trainer', 7875)
+  const onPort = (port: number, over: Partial<FakeTray> = {}): FakeTray => tray('RulZ AI Trainer', port, { pids: [1], ...over })
+
+  it('the port asked about is looked at directly: a failed listing after the question does not make a tray on its --port "stopped"', async () => {
+    const m = await manager()
+    pcs = [trayProc(1, WEB, 7875)]
+    fakeTrays = [onPort(7875, { onSignal: 'ignore' })]
+    expect(await m.stopInfo(WEB)).toMatchObject({ tray: 'ready' })
+    // The listing fails from now on: the tray's --port can't be read any more.
+    readable = false
+    const r = await m.stop(WEB)
+    expect(signals).toEqual([names7875.quitAsk])
+    expect(r).toMatchObject({ stopped: false, stillStopping: true })
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: false, stillStopping: true })
+  })
+
+  it('a probe of the asked port that fails before anything was set: an error, nothing set, and the same question can be tried again', async () => {
+    const m = await manager()
+    pcs = [trayProc(1, WEB, 7875)]
+    fakeTrays = [onPort(7875)]
+    const info = await m.stopInfo(WEB)
+    trayFails = true
+    await expect(m.stop(WEB, false, info.confirmId)).rejects.toThrow(/Couldn't check/)
+    expect(signals).toEqual([])
+    trayFails = false
+    expect((await m.stop(WEB, false, info.confirmId)).stopped).toBe(true)
+    expect(signals).toEqual([names7875.quitAsk])
+  })
+
+  it('a new question with a failed listing still finds the tray on the port of an earlier question or of the last look', async () => {
+    const m = await manager()
+    pcs = [trayProc(1, WEB, 7875)]
+    fakeTrays = [onPort(7875)]
+    await m.pollRunning()
+    readable = false
+    expect(await m.stopInfo(WEB)).toMatchObject({ tray: 'ready' })
+    expect((await m.stop(WEB)).stopped).toBe(true)
+    expect(signals).toEqual([names7875.quitAsk])
+  })
+
+  it('a question whose listing failed and that finds no tray is an error, not "nothing running"', async () => {
+    const m = await manager()
+    pcs = [trayProc(1, WEB, 7875)]
+    fakeTrays = [onPort(7875)]
+    readable = false
+    await expect(m.stopInfo(WEB)).rejects.toThrow(/Couldn't check/)
+  })
+
+  it('Check again without a stop under way: a failed listing and no tray found is unknown; with a listing it is stopped', async () => {
+    const m = await manager()
+    pcs = [trayProc(1, WEB, 7875)]
+    readable = false
+    expect(await m.stopCheck(WEB)).toEqual({ stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true })
+    readable = true
+    pcs = []
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: true })
+  })
+
+  it('Check again with a stop under way looks at that port only, whatever the listing says', async () => {
+    const m = await manager()
+    pcs = [trayProc(1, WEB, 7875)]
+    fakeTrays = [onPort(7875, { onSignal: 'ignore' })]
+    await m.stopInfo(WEB)
+    expect(await m.stop(WEB)).toMatchObject({ stillStopping: true })
+    readable = false
+    pcs = []
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: false, stillStopping: true })
+    trayFails = true
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: false, unknown: true })
+    trayFails = false
+    fakeTrays = []
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: true })
+  })
+})
+
+describe('each Stop goes ahead only on its own question (confirm id)', () => {
+  it('every question gets its own id; a Stop without one, or with an unknown one, only asks', async () => {
+    const m = await manager()
+    pcs = [grid(10)]
+    const a = await m.stopInfo(WIN)
+    const b = await m.stopInfo(WIN)
+    expect(a.confirmId).toEqual(expect.any(String))
+    expect(b.confirmId).not.toBe(a.confirmId)
+    expect((await m.stop(WIN, false, null)).needsConfirm).toBeDefined()
+    expect((await m.stop(WIN, false, 'made-up')).needsConfirm).toBeDefined()
+    expect(closes).toEqual([])
+  })
+
+  it('a second question asked meanwhile (another dialog) does not change the first one\'s record', async () => {
+    const m = await manager()
+    pcs = [grid(10)]
+    closeWorks = false
+    const first = await m.stopInfo(WIN)
+    expect(await m.stop(WIN, false, first.confirmId)).toMatchObject({ stopped: false, canForce: true })
+    // Another dialog asks now: its record has no clean close tried.
+    const second = await m.stopInfo(WIN)
+    // Its Force stop must follow a clean close of its own ...
+    expect((await m.stop(WIN, true, second.confirmId)).needsConfirm).toBeDefined()
+    expect(kills).toEqual([])
+    // ... while the first dialog's Force stop goes ahead on its own record.
+    expect((await m.stop(WIN, true, first.confirmId)).stopped).toBe(true)
+    expect(kills).toEqual([10])
+  })
+
+  it('a question that ended in a stop cannot be used again', async () => {
+    const m = await manager()
+    pcs = [grid(10)]
+    const q = await m.stopInfo(WIN)
+    expect((await m.stop(WIN, false, q.confirmId)).stopped).toBe(true)
+    pcs = [grid(11, true, 't1')]
+    expect((await m.stop(WIN, false, q.confirmId)).needsConfirm).toBeDefined()
+    expect(closes).toEqual([10])
+  })
+
+  it('a browser app\'s question is used once: a second Stop on it asks again and sets nothing', async () => {
+    const m = await manager()
+    pcs = [trayProc(1, WEB, 7870)]
+    fakeTrays = [tray('RulZ AI Trainer', 7870, { onSignal: 'ignore' })]
+    const q = await m.stopInfo(WEB)
+    await m.stop(WEB, false, q.confirmId)
+    expect(signals.length).toBe(1)
+    expect((await m.stop(WEB, false, q.confirmId)).needsConfirm).toBeDefined()
+    expect(signals.length).toBe(1)
+  })
+
+  it('after an unknown outcome, Check again keeps the question\'s record, and the Force stop goes ahead on the same id', async () => {
+    const m = await manager()
+    pcs = [grid(10)]
+    closeWorks = false
+    const q = await m.stopInfo(WIN)
+    onAct = () => {
+      readable = false
+      onAct = null
+    }
+    expect(await m.stop(WIN, false, q.confirmId)).toMatchObject({ unknown: true })
+    readable = true
+    expect(await m.stopCheck(WIN)).toMatchObject({ stopped: false, canForce: true, remaining: ['RulZ Image Grid.exe'] })
+    expect((await m.stop(WIN, true, q.confirmId)).stopped).toBe(true)
+    expect(kills).toEqual([10])
+  })
+
+  it('a needsConfirm answer carries a fresh question id that the next Stop can use', async () => {
+    const m = await manager()
+    pcs = [grid(10)]
+    const r = await m.stop(WIN, false, null)
+    expect(r.needsConfirm?.confirmId).toEqual(expect.any(String))
+    expect((await m.stop(WIN, false, r.needsConfirm!.confirmId)).stopped).toBe(true)
+  })
+})
+
 describe('installs that share or contain folders', () => {
   it('a folder nested inside another app\'s folder is reserved: its programs never go to the outer app', async () => {
     const m = await manager([WIN, CAP], (id) => (id === CAP ? { dir: join(dirOf(WIN), 'sub', 'cap') } : {}))
@@ -1191,7 +1382,7 @@ describe('a look that a Stop overtook', () => {
     // The held look saw the app as it was; it must not undo the stop.
     expect(view(m, WEB).running).toBe(false)
     expect(view(m, WEB).browserUrl).toBeNull()
-    // And it was made again (a fresh listing after the stop).
-    expect(listCalls).toBeGreaterThan(2)
+    // And it was made again: the held listing, then a fresh one after the stop (the stop itself lists nothing).
+    expect(listCalls).toBe(2)
   })
 })

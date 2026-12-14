@@ -105,7 +105,7 @@ export interface IpcInvoke {
   /** What the Stop question needs: the app's programs, and whether a browser app says it is busy. Looks at the PC (a few seconds). */
   'apps:stopInfo': (appId: string) => StopInfo
   /** Stops the app (see AppManager.stop); `force` ends a window app that did not close. Resolves when it is over. */
-  'apps:stop': (appId: string, force: boolean) => StopResult
+  'apps:stop': (appId: string, force: boolean, confirmId: string | null) => StopResult
   /** Looks again at the programs of a stop whose outcome was not known (see StopResult.unknown). */
   'apps:stopCheck': (appId: string) => StopResult
   /** nvidia-smi's cards for the GPU panel and the launch note. Never throws: a missing tool is in `error`. */

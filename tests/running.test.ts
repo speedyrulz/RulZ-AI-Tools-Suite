@@ -31,7 +31,7 @@ import {
   stopTexts,
   stopWarning,
   targetUsable,
-  trayEvent,
+  TRAY_WAIT_MS,
   trayNames,
   trayPortCandidates,
   trayPresent,
@@ -67,7 +67,6 @@ describe('the tray of a browser app', () => {
     expect(trayToken('Café ü')).toBe('Caf_')
     expect(trayNames('RulZ AI Trainer', 7870)).toEqual({
       mutex: 'Local\\RulZTray-RulZ_AI_Trainer-7870',
-      quit: 'Local\\RulZTrayQuit-RulZ_AI_Trainer-7870',
       quitAsk: 'Local\\RulZTrayQuitAsk-RulZ_AI_Trainer-7870'
     })
   })
@@ -109,10 +108,13 @@ describe('the tray of a browser app', () => {
     expect(['ready', 'old'].every((s) => trayPresent(s as never))).toBe(true)
     expect(['gone', 'error', undefined].some((s) => trayPresent(s as never))).toBe(false)
   })
-  it('sets Quit only after the job warning was shown, QuitAsk otherwise', () => {
+  it('has one quit event only (the tray always decides about a running job): no RulZTrayQuit- name', () => {
     const n = trayNames('X', 1)
-    expect(trayEvent(n, true)).toBe(n.quit)
-    expect(trayEvent(n, false)).toBe(n.quitAsk)
+    expect(Object.keys(n).sort()).toEqual(['mutex', 'quitAsk'])
+    expect(Object.values(n).some((v) => v.startsWith('Local\\RulZTrayQuit-'))).toBe(false)
+  })
+  it('waits long enough for a tray that waits 30 s for its app and then falls back', () => {
+    expect(TRAY_WAIT_MS).toBe(60_000)
   })
   it('only ever builds a 127.0.0.1 address', () => {
     expect(browserUrl(7870)).toBe('http://127.0.0.1:7870/')
@@ -328,7 +330,7 @@ describe('what a Stop of a window app works on', () => {
 describe('the question a Stop goes ahead on', () => {
   const a = proc(1, 0, 'C:\\E\\a.exe', '', false, 't1')
   const b = proc(2, 0, 'C:\\E\\b.exe', '', false, 't2')
-  const rec = (over: Partial<ConfirmRecord> = {}): ConfirmRecord => ({ at: 1000, kind: 'window', ids: [a], port: null, warned: false, closeTried: false, ...over })
+  const rec = (over: Partial<ConfirmRecord> = {}): ConfirmRecord => ({ id: 'q1', at: 1000, kind: 'window', ids: [a], port: null, closeTried: false, ...over })
   const facts = (over: Partial<Parameters<typeof checkConfirm>[2]> = {}): Parameters<typeof checkConfirm>[2] => ({
     kind: 'window',
     targets: [a],
@@ -417,14 +419,13 @@ describe('the Stop question', () => {
   it('a browser app is stopped through its tray icon', () => {
     expect(stopWarning(trainer, { kind: 'browser', busy: null, statusUnknown: false }).lead).toMatch(/through its tray icon/)
   })
-  it('a busy trainer says the job ends and the work since the last checkpoint is lost', () => {
+  it('a running job is only information: the app asks you itself before it ends it', () => {
     const w = stopWarning(trainer, { kind: 'browser', busy: 'Training', statusUnknown: false })
-    expect(w.work).toMatch(/Training is still running/)
-    expect(w.work).toMatch(/ends the job, and the work since its last checkpoint is lost/)
+    expect(w.work).toBe('A job is running: Training. RulZ AI Trainer will ask you to confirm before it ends it.')
   })
-  it('an idle browser app has no work warning; one whose status is unknown warns, whatever the app', () => {
+  it('an idle browser app says nothing of a job; one whose status is unknown says the app will ask, whatever the app', () => {
     expect(stopWarning(trainer, { kind: 'browser', busy: null, statusUnknown: false }).work).toBeNull()
-    expect(stopWarning(trainer, { kind: 'browser', busy: null, statusUnknown: true }).work).toMatch(/did not say.*job is running, it ends/)
+    expect(stopWarning(trainer, { kind: 'browser', busy: null, statusUnknown: true }).work).toMatch(/did not say whether a job is running.*will ask you to confirm/)
     expect(stopWarning(library, { kind: 'browser', busy: null, statusUnknown: true }).work).toMatch(/did not say/)
   })
   it('the force warning is stronger for long-job and GPU apps', () => {
@@ -433,9 +434,9 @@ describe('the Stop question', () => {
   })
   it('says what follows in plain words', () => {
     const t = stopTexts('RulZ AI Trainer')
-    expect(t.stillRunning).toBe("RulZ AI Trainer is still running. It may be asking you something, or it couldn't stop: see its tray icon.")
+    expect(t.stillRunning).toBe('RulZ AI Trainer is still stopping or waiting for an answer on its tray icon.')
     expect(t.unknown).toBe("Couldn't check whether RulZ AI Trainer closed.")
-    expect(t.oldTray).toBe('Update RulZ AI Trainer to stop it from here, or use Quit on its tray icon.')
+    expect(t.oldTray).toBe("RulZ AI Trainer can't be stopped from here: it is an older version, or its tray couldn't set this up. Update it, or use Quit on its tray icon.")
     expect(t.didntClose).toBe("RulZ AI Trainer didn't close. Close it yourself.")
   })
 })
