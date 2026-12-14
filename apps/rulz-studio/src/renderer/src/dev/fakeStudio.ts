@@ -1,4 +1,5 @@
 import type { StudioApi } from '@shared/ipc'
+import { PHONE_DEFAULT_PORT, PHONE_LINK_SCHEME, type PhonePairing, type PhoneStatus } from '@shared/phone'
 import {
   MAX_SEED,
   type BatchRequest,
@@ -515,6 +516,9 @@ export interface FakeState {
     requests: PromptHelperRequest[]
     waiting: { req: PromptHelperRequest; release: () => void; cancel: () => void }[]
   }
+  /** Phone access: on/off, port, the connected phones (made up), and the pairing code. */
+  phone: PhoneStatus
+  phoneToken: string
 }
 
 export interface FakeControls {
@@ -697,7 +701,9 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       hold: false,
       requests: [],
       waiting: []
-    }
+    },
+    phone: { enabled: false, state: 'off', port: PHONE_DEFAULT_PORT, addresses: ['100.64.0.10'], clients: [] },
+    phoneToken: 'example-pairing-code-not-real'
   }
   state.loras.push(...structuredClone(CHECKPOINT_LORAS))
   if (opts.withVideo) {
@@ -711,6 +717,7 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
   const serverCbs = new Set<Listener<ServerStatus[]>>()
   const addedCbs = new Set<Listener<LibraryItem[]>>()
   const testsCbs = new Set<Listener<TestStatus[]>>()
+  const phoneCbs = new Set<Listener<PhoneStatus>>()
   const gridUrls = new Map<string, string>()
   let counter = 100
 
@@ -721,6 +728,15 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
   const emitServers = (): void => serverCbs.forEach((cb) => cb(structuredClone(state.statuses)))
   const emitAdded = (items: LibraryItem[]): void => addedCbs.forEach((cb) => cb(structuredClone(items)))
   const emitTests = (): void => testsCbs.forEach((cb) => cb(structuredClone(state.tests)))
+  const emitPhone = (): void => phoneCbs.forEach((cb) => cb(structuredClone(state.phone)))
+  const fakePairing = (): PhonePairing => {
+    const host = state.phone.addresses[0] ?? ''
+    const params = new URLSearchParams({ host, port: String(state.phone.port), token: state.phoneToken, name: 'example-pc' })
+    const url = `${PHONE_LINK_SCHEME}://pair?${params}`
+    const qrSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#fff"/><path d="M1 1h2v2H1zM5 1h2v2H5zM1 5h2v2H1zM4 4h1v1H4zM6 5h1v2H6z" fill="#000"/></svg>'
+    return { url, qrSvg, host, port: state.phone.port, token: state.phoneToken, name: 'example-pc' }
+  }
   const itemOrThrow = (id: string): LibraryItem => {
     const item = state.items.find((i) => i.id === id)
     if (!item) throw new Error(`No picture ${id}`)
@@ -1175,6 +1191,47 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
         call(`app.openExternal:${url}`)
       }
     },
+    phone: {
+      async status() {
+        return structuredClone(state.phone)
+      },
+      async setEnabled(enabled) {
+        call(`phone.setEnabled:${enabled}`)
+        state.phone = enabled
+          ? {
+              ...state.phone,
+              enabled: true,
+              state: 'on',
+              dnsName: 'example-pc.tail0000.ts.net',
+              clients: [{ id: '00000000-0000-4000-8000-000000000001', device: 'Pixel 9', address: '100.64.0.20', connectedAt: Date.now() - 60_000 }]
+            }
+          : { ...state.phone, enabled: false, state: 'off', clients: [] }
+        emitPhone()
+        return structuredClone(state.phone)
+      },
+      async pairing() {
+        if (state.phone.state !== 'on') throw new Error('Phone access is off.')
+        return fakePairing()
+      },
+      async newCode() {
+        call('phone.newCode')
+        state.phoneToken = `example-pairing-code-${++counter}`
+        state.phone = { ...state.phone, clients: [] }
+        emitPhone()
+        return fakePairing()
+      },
+      async disconnect(clientId) {
+        call(`phone.disconnect:${clientId}`)
+        state.phone = { ...state.phone, clients: state.phone.clients.filter((c) => c.id !== clientId) }
+        emitPhone()
+      },
+      async setPort(port) {
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('The port must be a whole number from 1024 to 65535.')
+        state.phone = { ...state.phone, port }
+        emitPhone()
+        return structuredClone(state.phone)
+      }
+    },
     on: {
       jobs(cb) {
         jobsCbs.add(cb)
@@ -1195,6 +1252,10 @@ export function createFakeStudio(opts: { withVideo?: boolean } = {}): FakeStudio
       tests(cb) {
         testsCbs.add(cb)
         return () => testsCbs.delete(cb)
+      },
+      phoneStatus(cb) {
+        phoneCbs.add(cb)
+        return () => phoneCbs.delete(cb)
       }
     }
   }

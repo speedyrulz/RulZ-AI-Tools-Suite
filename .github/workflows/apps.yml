@@ -36,6 +36,7 @@ on:
       - 'rulz-studio-v*'
       - 'coding-agent-android-v*'
       - 'writer-android-v*'
+      - 'studio-android-v*'
       - 'workflow-to-bucket-v*'
       - 'comfyui-android-remote-v*'
   pull_request:
@@ -76,6 +77,7 @@ jobs:
             [rulz-studio]=rulz-studio
             [coding-agent-android]=rulz-coding-agent-android
             [writer-android]=rulz-writer-android
+            [studio-android]=rulz-studio-android
             [workflow-to-bucket]=RulZ-Workflow-to-Bucket-Helper
             [comfyui-android-remote]=rulz-comfyui-android-remote
           )
@@ -210,6 +212,7 @@ jobs:
             'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Studio'; kind = 'electron' }
             'coding-agent-android' = @{ dir = 'rulz-coding-agent-android'; name = 'RulZ Coding Agent for Android'; kind = 'android' }
             'writer-android'     = @{ dir = 'rulz-writer-android'; name = 'RulZ Writer for Android'; kind = 'android' }
+            'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Studio for Android'; kind = 'android' }
             'workflow-to-bucket' = @{ dir = 'RulZ-Workflow-to-Bucket-Helper'; name = 'RulZ Workflow to Bucket Helper'; kind = 'source' }
             'comfyui-android-remote' = @{ dir = 'rulz-comfyui-android-remote'; name = 'RulZ ComfyUI Android Remote'; kind = 'gradle-android' }
           }
@@ -237,11 +240,11 @@ jobs:
             'workflow-to-bucket' { (Select-String -Path "$env:DIR/wf2bucket/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-android-remote' { (Select-String -Path "$env:DIR/app/build.gradle.kts" -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
-            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'model-merger', 'rulz-studio' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
+            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
             default { '' }   # source apps are released from the branch; the tag is the version
           }
           # The phone shows versionName; package.json and build.gradle must agree.
-          if ($env:APP -in 'coding-agent-android', 'writer-android') {
+          if ($env:APP -in 'coding-agent-android', 'writer-android', 'studio-android') {
             $gradle = (Select-String -Path "$env:DIR/android/app/build.gradle" -Pattern 'versionName\s+"([^"]+)"').Matches[0].Groups[1].Value
             if ($gradle -ne $v) { throw "package.json says $v but android/app/build.gradle's versionName is $gradle." }
           }
@@ -312,7 +315,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run android:apk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $apk = if ($env:APP -eq 'writer-android') { 'RulZ-Writer' } else { 'RulZ-Agent' }
+          $apk = switch ($env:APP) { 'writer-android' { 'RulZ-Writer' } 'studio-android' { 'RulZ-Studio' } default { 'RulZ-Agent' } }
           New-Item -ItemType Directory -Force ../../out | Out-Null
           Copy-Item android/app/build/outputs/apk/debug/app-debug.apk "../../out/$apk-$env:VERSION.apk"
 
