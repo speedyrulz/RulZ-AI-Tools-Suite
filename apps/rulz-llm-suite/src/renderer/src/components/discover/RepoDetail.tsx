@@ -88,14 +88,14 @@ export function RepoDetail() {
     if (!files) return
     let inFlight = 0
     for (const c of files.choices) {
-      if (verdicts[verdictKey(files.repo, c.id)]?.status === 'loading') inFlight++
+      if (verdicts[verdictKey(files.repo, files.revision, c.id)]?.status === 'loading') inFlight++
     }
     if (inFlight >= MAX_CONCURRENT_VERDICTS) return
 
     for (const c of files.choices) {
       if (inFlight >= MAX_CONCURRENT_VERDICTS) break
       if (!visibleChoices[c.id]) continue
-      if (verdicts[verdictKey(files.repo, c.id)]) continue
+      if (verdicts[verdictKey(files.repo, files.revision, c.id)]) continue
       inFlight++
       void loadVerdict(c.id)
     }
@@ -164,7 +164,7 @@ export function RepoDetail() {
           <div className="space-y-2.5">
             {files.choices.map((choice) => {
               const isSelected = choice.id === selectedChoiceId
-              const entry = verdicts[verdictKey(files.repo, choice.id)]
+              const entry = verdicts[verdictKey(files.repo, files.revision, choice.id)]
               const checkedExtras = extrasByChoice[choice.id] ?? choice.suggestedExtras
               return (
                 <ChoiceRow

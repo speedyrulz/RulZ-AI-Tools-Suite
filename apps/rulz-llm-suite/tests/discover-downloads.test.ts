@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { promises as fsp } from 'node:fs'
 import type { DiscoverDownload } from '../src/shared/discover'
 import { cleanItem, DownloadManager, planChunks, resolveTarget, targetSegments, type EnqueueFile } from '../src/main/discover/downloads'
 import { bytesOf, CDN_HOST, fakeHub, sha256, type FakeHubOptions } from './helpers/discoverFakes'
@@ -491,6 +492,96 @@ describe('review fixes', () => {
     const l = await until(m, settled)
     expect(l[0].error).toMatch(/Recycle Bin refused it, so it was deleted/)
     expect(existsSync(`${target(e)}.part`)).toBe(false)
+  })
+})
+
+describe('the final move', () => {
+  it('without hard links, claims the name first and renames over its own placeholder', async () => {
+    const e = env()
+    const data = bytesOf(5000, 61)
+    const spy = vi.spyOn(fsp, 'link').mockRejectedValue(Object.assign(new Error('no links'), { code: 'EPERM' }))
+    try {
+      const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data } }))
+      await m.enqueue([file(data)])
+      const l = await until(m, settled)
+      expect(l[0].state).toBe('done')
+      expect(readFileSync(target(e)).equals(data)).toBe(true)
+      expect(existsSync(`${target(e)}.part`)).toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('without hard links, still does not replace a file that appeared meanwhile', async () => {
+    const e = env()
+    const data = bytesOf(5000, 62)
+    const spy = vi.spyOn(fsp, 'link').mockRejectedValue(Object.assign(new Error('no links'), { code: 'EPERM' }))
+    try {
+      const hub = fakeHub({
+        files: { 'm-Q4_K_M.gguf': data },
+        onChunk: () => {
+          mkdirSync(join(e.models, 'acme', 'model-GGUF'), { recursive: true })
+          if (!existsSync(target(e))) writeFileSync(target(e), 'mine')
+        }
+      })
+      const m = e.make(hub)
+      await m.enqueue([file(data)])
+      const l = await until(m, settled)
+      expect(l[0].state).toBe('failed')
+      expect(readFileSync(target(e), 'utf8')).toBe('mine')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('is done, with a note, when the verified file is in place but the leftover partial file cannot be removed', async () => {
+    const e = env()
+    const data = bytesOf(5000, 63)
+    const real = fsp.unlink.bind(fsp)
+    const spy = vi.spyOn(fsp, 'unlink').mockImplementation(async (p) => {
+      if (String(p).endsWith('.part')) throw Object.assign(new Error('locked'), { code: 'EBUSY' })
+      return real(p)
+    })
+    try {
+      const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data } }), { trash: async () => { throw new Error('no bin') } })
+      await m.enqueue([file(data)])
+      const l = await until(m, settled)
+      expect(l[0]).toMatchObject({ state: 'done', verified: true })
+      expect(l[0].note).toMatch(/leftover partial file could not be removed/)
+      expect(l[0].note).toContain('.part')
+      expect(readFileSync(target(e)).equals(data)).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('does not save progress when the partial file cannot be flushed', async () => {
+    const e = env()
+    const data = bytesOf(120 * 1024, 64)
+    const g = gate(16 * 1024)
+    const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data }, onChunk: g.hold }))
+    await m.enqueue([file(data)])
+    await g.reached
+    await m.flush()
+    const before = readFileSync(e.statePath, 'utf8')
+    const orig = (await fsp.open(join(e.root, 'probe'), 'w'))
+    const proto = Object.getPrototypeOf(orig)
+    await orig.close()
+    const spy = vi.spyOn(proto, 'datasync').mockRejectedValue(new Error('disk gone'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      m.pause(m.list()[0].id)
+      await until(m, (l) => l[0].state === 'failed')
+    } finally {
+      spy.mockRestore()
+      warn.mockRestore()
+      g.open()
+    }
+    // The failure forgot the progress instead of saving bytes that may not be on disk.
+    const saved = JSON.parse(readFileSync(e.statePath, 'utf8')).items[0]
+    expect(saved.chunks).toEqual([])
+    expect(saved.error).toMatch(/flushed/)
+    expect(before).toContain('"chunks"')
   })
 })
 

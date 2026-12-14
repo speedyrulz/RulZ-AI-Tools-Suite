@@ -13,7 +13,7 @@ import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
 
 /** Key of a verdict in `verdicts`. */
-export const verdictKey = (repo: string, choiceId: string): string => `${repo}:${choiceId}`
+export const verdictKey = (repo: string, revision: string, choiceId: string): string => `${repo}@${revision}:${choiceId}`
 
 export type VerdictEntry = { status: 'loading' } | { status: 'ready'; verdict: DiscoverVerdict } | { status: 'error'; error: string }
 
@@ -36,7 +36,7 @@ interface DiscoverStore {
   files: DiscoverRepoFiles | null
   filesLoading: boolean
   filesError: string | null
-  /** By verdictKey(repo, choiceId). */
+  /** By verdictKey(repo, revision, choiceId). */
   verdicts: Record<string, VerdictEntry>
 
   // Downloads, in queue order
@@ -126,7 +126,7 @@ export const useDiscover = create<DiscoverStore>((set, get) => ({
   loadVerdict: async (choiceId, again = false) => {
     const { files } = get()
     if (!files) return
-    const key = verdictKey(files.repo, choiceId)
+    const key = verdictKey(files.repo, files.revision, choiceId)
     const have = get().verdicts[key]
     if (have && !again && have.status !== 'error') return
     set((s) => ({ verdicts: { ...s.verdicts, [key]: { status: 'loading' } } }))

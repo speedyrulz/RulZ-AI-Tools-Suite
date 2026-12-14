@@ -90,10 +90,12 @@ describe('a repository and its verdicts', () => {
     await useDiscover.getState().loadVerdict('c.gguf')
     expect(calls.filter((c) => c.channel === 'discover:verdict')).toHaveLength(1)
     expect(calls.at(-1)?.args[0]).toEqual({ repo: 'a/b', revision: 'r'.repeat(40), choiceId: 'c.gguf' })
-    const entry = useDiscover.getState().verdicts[verdictKey('a/b', 'c.gguf')]
+    const entry = useDiscover.getState().verdicts[verdictKey('a/b', 'r'.repeat(40), 'c.gguf')]
+    // Another commit of the same repository has its own entry.
+    expect(useDiscover.getState().verdicts[verdictKey('a/b', 'z'.repeat(40), 'c.gguf')]).toBeUndefined()
     expect(entry).toMatchObject({ status: 'ready', verdict: { state: 'fits' } })
     await useDiscover.getState().loadVerdict('c.gguf', true)
-    expect(useDiscover.getState().verdicts[verdictKey('a/b', 'c.gguf')]).toMatchObject({ verdict: { state: 'partial' } })
+    expect(useDiscover.getState().verdicts[verdictKey('a/b', 'r'.repeat(40), 'c.gguf')]).toMatchObject({ verdict: { state: 'partial' } })
   })
 
   it('shows a repository error and clears the selection', async () => {

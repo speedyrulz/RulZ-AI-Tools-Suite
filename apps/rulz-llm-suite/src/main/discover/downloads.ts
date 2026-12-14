@@ -207,6 +207,8 @@ export class DownloadManager {
   private disposed = false
   private saving: Promise<void> = Promise.resolve()
   private enqueuing: Promise<void> = Promise.resolve()
+  /** Part-file handles that were synced to disk just before being closed. */
+  private finalSynced = new WeakSet<fs.FileHandle>()
 
   constructor(private readonly deps: DownloadDeps) {}
 
@@ -279,9 +281,17 @@ export class DownloadManager {
     // first, so the saved progress never claims bytes that a crash or power cut could still lose.
     this.saving = this.saving
       .then(async () => {
-        for (const fh of open) await fh?.datasync().catch(() => undefined)
+        for (const fh of open) {
+          if (!fh) continue
+          try {
+            await fh.datasync()
+          } catch (err) {
+            // A handle the transfer already synced and closed is fine; any other failure means the bytes may not be on disk.
+            if (!this.finalSynced.has(fh)) throw new Error(`the partial file could not be flushed (${(err as Error).message}); progress not saved`)
+          }
+        }
+        await writeJsonAtomic(this.deps.statePath, { version: 1, items } satisfies StateFile)
       })
-      .then(() => writeJsonAtomic(this.deps.statePath, { version: 1, items } satisfies StateFile))
       .catch((err) => console.warn(`Could not save the download list: ${(err as Error).message}`))
   }
 
@@ -551,8 +561,15 @@ export class DownloadManager {
           break
         }
       } finally {
+        // Flushed before it closes, so the progress saved after this still never runs ahead of the disk.
+        const synced = await fh.datasync().then(() => (this.finalSynced.add(fh), true), () => false)
         rt.fh = null
         await fh.close().catch(() => undefined)
+        if (!synced) {
+          // Nothing saved may claim bytes that are not on disk: forget the progress and fail.
+          item.chunks = []
+          throw new Error('The partial file could not be flushed to the disk. The download will start again from the beginning.')
+        }
       }
     }
     if (rt.stop) return false
@@ -582,15 +599,39 @@ export class DownloadManager {
     // Never replace a file that appeared meanwhile: a hard link fails when the target exists, and the partial file is
     // removed only after it. Where links are not supported, check and rename instead.
     const appeared = 'A file with this name appeared in the models folder while downloading. The download is kept as a .part file next to it.'
+    let linked = false
     try {
       await fs.link(part, item.target)
-      await fs.unlink(part)
+      linked = true
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code === 'EEXIST') throw new Error(appeared)
       if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP') throw err
-      if (await fs.stat(item.target).then(() => true, () => false)) throw new Error(appeared)
-      await fs.rename(part, item.target)
+      // No hard links here: claim the name with an exclusive empty file, then rename over our own placeholder.
+      try {
+        await (await fs.open(item.target, 'wx')).close()
+      } catch (e2) {
+        if ((e2 as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(appeared)
+        throw e2
+      }
+      try {
+        await fs.rename(part, item.target)
+      } catch (e3) {
+        if ((await fs.stat(item.target).then((s) => s.size, () => -1)) === 0) await fs.rm(item.target, { force: true }).catch(() => undefined)
+        throw e3
+      }
+    }
+    if (linked) {
+      // The verified file is in place; a leftover partial name must not turn that into a failure.
+      try {
+        await fs.unlink(part)
+      } catch {
+        try {
+          await this.deps.trash(part)
+        } catch {
+          item.note = `The finished file is in place, but the leftover partial file could not be removed: ${part}`
+        }
+      }
     }
     item.verified = !!item.sha256
     return true
