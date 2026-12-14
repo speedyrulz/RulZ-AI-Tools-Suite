@@ -233,6 +233,7 @@ def _kernel32():
     k.WaitForSingleObject.restype = wintypes.DWORD
     k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k.GetSystemTimeAsFileTime.argtypes = [ctypes.POINTER(wintypes.FILETIME)]
     return k
 
 
@@ -275,68 +276,88 @@ def _start_time(k, handle) -> int:
     return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
 
 
-def open_tree(root: int) -> list:
-    """Handles to every process below `root` that runs now (Windows; [] elsewhere or on any error). An open handle keeps
-    its pid from being reused, so end_processes() later ends only these very processes. A process that started before
-    its listed parent is not its child (the parent's pid was reused) and is left out, with its own subtree."""
-    if sys.platform != "win32":
-        return []
-    try:
-        k = _kernel32()
-        parents = process_parents()
-        access = PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
-        started: dict[int, int] = {}
-        h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, root)
-        if not h:
-            return []
+def _now_filetime(k) -> int:
+    from ctypes import wintypes
+
+    t = wintypes.FILETIME()
+    k.GetSystemTimeAsFileTime(ctypes.byref(t))
+    return (t.dwHighDateTime << 32) | t.dwLowDateTime
+
+
+class ProcessTree:
+    """Open handles to the processes below the server (Windows; does nothing elsewhere, and never raises). An open
+    handle keeps its pid from being reused, so end() ends only these very processes, and a process whose listed parent
+    is one of them (or the server, whose handle is held too) really is its child, even after that parent has ended:
+    taskkill /T cannot find such orphans. A process counts only when it started after its parent and before the
+    process list was read (a pid that was freed and reused in between is not taken). close() when done."""
+
+    def __init__(self, root: int):
+        self.root = root
+        self.handles: dict[int, int] = {}  # pid -> handle (the server's own is kept apart: it is never ended here)
+        self.started: dict[int, int] = {}  # pid -> start time (FILETIME ticks)
+        self.root_handle = None
+        if sys.platform == "win32":
+            try:
+                k = _kernel32()
+                self.root_handle = k.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, root)
+                if self.root_handle:
+                    self.started[root] = _start_time(k, self.root_handle)
+            except Exception:  # noqa: BLE001
+                self.root_handle = None
+        self.scan()
+
+    def scan(self) -> None:
+        """Take in the descendants that run now and are not held yet."""
+        if not self.root_handle or self.started.get(self.root, -1) < 0:
+            return
         try:
-            started[root] = _start_time(k, h)
-        finally:
-            k.CloseHandle(h)
-        handles = []
-        for pid in descendants(root, parents):
-            ppid = parents.get(pid)
-            if ppid not in started:  # its parent was left out
-                continue
-            h = k.OpenProcess(access, False, pid)
-            if not h:
-                continue
-            t = _start_time(k, h)
-            if t < 0 or t < started[ppid]:
+            k = _kernel32()
+            listed_at = _now_filetime(k)  # read before the list: a process started later is not in it
+            parents = process_parents()
+            access = PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+            for pid in descendants(self.root, parents):
+                ppid = parents.get(pid)
+                if pid in self.handles or ppid not in self.started:  # held already, or its parent was left out
+                    continue
+                h = k.OpenProcess(access, False, pid)
+                if not h:
+                    continue
+                t = _start_time(k, h)
+                if t < 0 or t < self.started[ppid] or t > listed_at:
+                    k.CloseHandle(h)
+                    continue
+                self.started[pid] = t
+                self.handles[pid] = h
+        except Exception:  # noqa: BLE001
+            pass
+
+    def end(self) -> int:
+        """Look again (children started meanwhile), then end each held process that still runs; the number ended."""
+        if not self.root_handle:
+            return 0
+        self.scan()
+        ended = 0
+        try:
+            k = _kernel32()
+            for h in list(self.handles.values()):
+                if k.WaitForSingleObject(h, 0) == WAIT_TIMEOUT and k.TerminateProcess(h, 1):
+                    ended += 1
+                    k.WaitForSingleObject(h, 5000)
+        except Exception:  # noqa: BLE001
+            pass
+        return ended
+
+    def close(self) -> None:
+        if not self.root_handle:
+            return
+        try:
+            k = _kernel32()
+            for h in [*self.handles.values(), self.root_handle]:
                 k.CloseHandle(h)
-                continue
-            started[pid] = t
-            handles.append(h)
-        return handles
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def end_processes(handles: list) -> int:
-    """End each process of open_tree() that still runs; the number ended. Does not close the handles."""
-    if not handles:
-        return 0
-    k = _kernel32()
-    ended = 0
-    for h in handles:
-        try:
-            if k.WaitForSingleObject(h, 0) == WAIT_TIMEOUT and k.TerminateProcess(h, 1):
-                ended += 1
-                k.WaitForSingleObject(h, 5000)
         except Exception:  # noqa: BLE001
             pass
-    return ended
-
-
-def close_handles(handles: list) -> None:
-    if not handles:
-        return
-    k = _kernel32()
-    for h in handles:
-        try:
-            k.CloseHandle(h)
-        except Exception:  # noqa: BLE001
-            pass
+        self.handles.clear()
+        self.root_handle = None
 
 
 def message_box(text: str, title: str, flags: int) -> int:
@@ -431,41 +452,51 @@ class Tray:
                                      env=env, creationflags=flags)
         self.log(f"server pid {self.proc.pid}")
 
-    def stop_gracefully(self, proc) -> bool:
+    def stop_gracefully(self, proc, tree) -> bool:
         """Ask the app to quit (POST /_rulz/quit) and wait up to --quit-timeout seconds for its server to end, then end
-        whatever the server had started that still runs (taskkill /T cannot find those once the server is gone). True
-        when the server ended this way; False, having ended nothing, when the app refused or did not end in time."""
-        if not self.token or self.a.quit_timeout <= 0:
+        whatever the server had started that still runs (`tree`: taskkill /T cannot find those once the server is gone).
+        True when the server ended this way; False, having ended nothing, when the app refused or did not end in time."""
+        if not request_quit(self.port, self.token):
+            self.log("the app did not take the quit request: ending its server")
             return False
-        tree = open_tree(proc.pid)  # taken before the app quits: afterwards its children have no parent to find them by
+        self.set_tip(False, "stopping…")
         try:
-            if not request_quit(self.port, self.token):
-                self.log("the app did not take the quit request: ending its server")
+            proc.wait(timeout=self.a.quit_timeout)
+        except subprocess.TimeoutExpired:
+            if proc.poll() is None:
+                self.log(f"the server still ran {self.a.quit_timeout:g} s after the quit request: ending it")
                 return False
-            self.set_tip(False, "stopping…")
-            try:
-                proc.wait(timeout=self.a.quit_timeout)
-            except subprocess.TimeoutExpired:
-                if proc.poll() is None:
-                    self.log(f"the server still ran {self.a.quit_timeout:g} s after the quit request: ending it")
-                    return False
-            ended = end_processes(tree)
-            self.log(f"the server ended after the quit request (exit {proc.poll()})"
-                     + (f"; ended {ended} process(es) it had started" if ended else ""))
-            return True
-        finally:
-            close_handles(tree)
+        ended = tree.end()
+        self.log(f"the server ended after the quit request (exit {proc.poll()})"
+                 + (f"; ended {ended} process(es) it had started" if ended else ""))
+        return True
 
     def stop_server(self) -> bool:
-        """Stop gracefully first (stop_gracefully); failing that, taskkill /PID <pid> /T /F (the server and everything it
-        started), then wait for it. A taskkill that fails (it raises, or exits non-zero while the server still runs)
-        falls back to proc.kill(). True when the server is gone; False after an error box says it may still be running
-        (the icon must not just vanish then)."""
+        """Stop gracefully first (stop_gracefully); failing that, kill_server (taskkill /T /F). The handles to the
+        server's processes (ProcessTree) are taken before the quit request and kept until both are done, so whatever the
+        server left running is ended either way. True when the server is gone; False after an error box says it may
+        still be running (the icon must not just vanish then)."""
         proc = self.proc
         if proc is None or proc.poll() is not None:
             return True
-        if self.stop_gracefully(proc):
-            return True
+        tree = ProcessTree(proc.pid) if self.token and self.a.quit_timeout > 0 else None
+        try:
+            if tree is not None and self.stop_gracefully(proc, tree):
+                return True
+            gone = self.kill_server(proc)
+            if gone and tree is not None:
+                ended = tree.end()  # (the server ended on its own just before taskkill: /T no longer finds its children)
+                if ended:
+                    self.log(f"ended {ended} more process(es) the server had started")
+            return gone
+        finally:
+            if tree is not None:
+                tree.close()
+
+    def kill_server(self, proc) -> bool:
+        """taskkill /PID <pid> /T /F (the server and everything it started), then wait for it. A taskkill that fails (it
+        raises, or exits non-zero while the server still runs) falls back to proc.kill(). True when the server is gone;
+        False after an error box says it may still be running."""
         pid = proc.pid
         code = None
         try:
