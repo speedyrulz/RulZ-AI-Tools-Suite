@@ -9,12 +9,15 @@ from typing import Any, Callable
 
 from nicegui import ui
 
-from .. import bridge, runs
+from .. import bridge, marks, runs, yourruns
 from . import common, theme
 from .common import AppState, Output
 
 LIVE_SECONDS = 60  # how often the Live check re-reads a run that is not finished
 MAX_SETTING_ROWS = 40  # rows of "Settings that differ" shown before "and N more"
+MARK_LOOK = (("good", "Good", "thumb_up_off_alt", "thumb_up"), ("ok", "OK", "thumbs_up_down", "thumbs_up_down"),
+             ("bad", "Bad", "thumb_down_off_alt", "thumb_down"))  # mark, word, icon off, icon selected
+MARK_HINT = "Marks stay on this PC. The Recommend tab uses them to pick your best run."
 LIVE_HINT = "This view checks for new data every minute. A vast.ai run is only as fresh as its last pull."
 
 
@@ -122,6 +125,98 @@ def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
         return ("ok", record, lineage.compare(runs.load_run(folder), run, record))
     except Exception as e:  # noqa: BLE001
         return ("error", record, str(e))
+
+
+def _legacy_is_this_runs(entry: dict, config_time: float | None) -> bool:
+    """Is a per-folder mark (the older `folder:<path>` key) this run's? Yes when it kept no time, or its time is within
+    yourruns.FOLDER_MARK_WINDOW of the folder's current config.yaml time (else it belongs to an earlier run)."""
+    given = entry.get("started")
+    if isinstance(given, bool) or not isinstance(given, (int, float)):
+        return True
+    return config_time is not None and abs(float(given) - config_time) <= yourruns.FOLDER_MARK_WINDOW
+
+
+def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | None, float | None, str | None]:
+    """(the key the run's mark is kept under, its mark or None, the time kept with it or None, the older per-folder key
+    the shown mark was read from or None). Keyed by the run id in status.json when there is one (with status.json's
+    "started" if it has one), else by this run of the folder (marks.folder_run_key: the folder and its config.yaml
+    time, since status.json has no start time and a later re-run of the job name in the same folder must neither show
+    nor overwrite this run's mark). Without a per-run mark, an older per-folder mark is shown when it is this run's
+    (_legacy_is_this_runs); a save then moves it to the per-run key. Blocking (reads status.json, config.yaml's time and
+    marks.json): run it off the UI thread."""
+    rid = marks.run_id_of(path)
+    if rid:
+        started = (status or {}).get("started")
+        started = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
+        return rid, marks.get_mark(rid), started, None
+    started = marks.config_time(path)
+    key, legacy = marks.folder_run_key(path, started), marks.folder_key(path)
+    saved = marks.load_marks()
+    entry = saved.get(key)
+    if entry or key == legacy:
+        return key, entry.get("mark") if entry else None, started, None
+    old = saved.get(legacy)
+    if old and _legacy_is_this_runs(old, started):
+        return key, old.get("mark"), started, legacy
+    return key, None, started, None
+
+
+class MarkControl:
+    """The "Your mark" control of one run: Good / OK / Bad and Clear. A click saves at once, off the UI thread; when the
+    save fails the old selection stays and a muted line says why."""
+
+    def __init__(self, run: Any, info: tuple, alive: Callable[[], bool]) -> None:
+        self.run, self.alive, self.busy = run, alive, False
+        # info: load_mark_info's (key, mark, started, legacy key the shown mark came from); a 3-tuple has no legacy key
+        self.key, self.mark, self.started, self.legacy = (*info, None)[:4]
+        self.buttons: dict[str, ui.button] = {}
+        with ui.column().classes("gap-1 w-full"):
+            with ui.row().classes("items-center gap-2"):
+                ui.label("Your mark").classes("text-sm font-semibold")
+                for mark, word, off_icon, _on_icon in MARK_LOOK:
+                    btn = common.secondary_button(word, off_icon, small=True)
+                    btn.on_click(lambda m=mark: self.choose(m))
+                    self.buttons[mark] = btn
+                self.clear_btn = common.ghost_button("Clear", "close", small=True)
+                self.clear_btn.on_click(lambda: self.choose(None))
+            self.error = ui.label("").classes("text-xs rulz-muted")
+            self.error.set_visibility(False)
+            ui.label(MARK_HINT).classes("text-xs rulz-faint")
+        self.show()
+
+    def show(self) -> None:
+        """Draw the selection: the selected button is marked (class, aria-pressed and a filled icon)."""
+        for mark, _word, off_icon, on_icon in MARK_LOOK:
+            btn, on = self.buttons[mark], mark == self.mark
+            btn.props(f"icon={on_icon if on else off_icon}")
+            btn.props["aria-pressed"] = "true" if on else "false"
+            btn.classes(add="rz-on") if on else btn.classes(remove="rz-on")
+        self.clear_btn.set_visibility(self.mark is not None)
+
+    async def choose(self, mark: str | None) -> None:
+        if self.busy or mark == self.mark:
+            return
+        self.busy = True
+        try:
+            await common.io(self.save, mark)
+        except Exception as e:  # noqa: BLE001  (MarksUnreadable, OSError, ValueError)
+            if not self.error.is_deleted:
+                self.error.set_text(f"Could not save the mark: {e}")
+                self.error.set_visibility(True)
+            return
+        finally:
+            self.busy = False
+        if self.error.is_deleted:
+            return
+        self.error.set_visibility(False)
+        self.mark = mark
+        self.show()
+
+    def save(self, mark: str | None) -> None:
+        """Save under self.key; an older per-folder mark shown for this run is removed in the same write (moved)."""
+        kwargs = {"replaces": self.legacy} if self.legacy else {}
+        marks.set_mark(self.key, mark, folder=str(self.run.path), job=self.run.job, started=self.started, **kwargs)
+        self.legacy = None
 
 
 def signed(value: float | None, digits: int = 1) -> str:
@@ -348,9 +443,15 @@ def build(state: AppState) -> None:
             lineage_info = await common.io(load_lineage, run, [Path(k) for k in run_select.options])
             if mine != opened["n"]:
                 return
+            try:
+                mark_info = await common.io(load_mark_info, run.path, run.status)
+            except Exception:  # noqa: BLE001  (the control still works, with no mark shown)
+                mark_info = (marks.folder_key(run.path), None, None)
+            if mine != opened["n"]:
+                return
             common.run_token(run.path)
             with detail_box:
-                render_run(run, findings, live, lineage_info, mine)
+                render_run(run, findings, live, lineage_info, mine, mark_info)
         except Exception as e:  # noqa: BLE001
             if mine == opened["n"]:
                 detail_box.clear()
@@ -426,7 +527,7 @@ def build(state: AppState) -> None:
                 btn.enable()
 
     def render_run(run: Any, findings: list[Any], live: tuple | None = None, lineage_info: tuple | None = None,
-                   mine: int = 0) -> None:
+                   mine: int = 0, mark_info: tuple | None = None) -> None:
         mid = model_of(run)
         if live is not None:  # a run that is not finished: warnings and a timer, above the chart
             state.live_check = LiveCheck(run, live[0], live[1], lambda: opened["n"] == mine,
@@ -437,6 +538,8 @@ def build(state: AppState) -> None:
                             f" | {len(run.probes)} probe points | {len(run.checkpoints)} checkpoints"
                             + (f" | {note}" if note else "")):
             ui.label(str(run.path)).classes("text-xs rulz-muted rulz-mono")
+            if mark_info is not None:
+                MarkControl(run, mark_info, lambda: opened["n"] == mine)
             for err in run.errors[:5]:
                 ui.label(err).classes("text-xs rz-warn")
             if run.probes:
