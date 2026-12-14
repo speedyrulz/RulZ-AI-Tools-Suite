@@ -71,18 +71,33 @@ def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
 
 
 # Signed in: a page may not open windows of its own (a popup's requests are not watched by the page's request guard,
-# see Run._guard_page). window.open does nothing, and forms and links aimed at another window open in the same one.
+# see Run._guard_page). window.open does nothing, and forms and links open in the same window, whatever their target
+# or the page's <base target> says. Workers are inert stand-ins: a shared worker's requests and a dedicated worker's
+# WebSockets are seen by neither the page's guard nor context.route / route_web_socket (measured, Playwright 1.62 and
+# 1.64.1). Init scripts also run in an iframe a script has just appended (measured), so its window has them too.
 POPUPS_OFF_JS = """(() => {
   window.open = function () { return null; };
-  const keep = (f) => { try { if (f && f.target && f.target !== '_self') f.target = '_self'; } catch (e) {} };
+  const keep = (f) => { try { if (f) f.target = '_self'; } catch (e) {} };
   const sub = HTMLFormElement.prototype.submit, req = HTMLFormElement.prototype.requestSubmit;
   HTMLFormElement.prototype.submit = function () { keep(this); return sub.apply(this, arguments); };
   if (req) HTMLFormElement.prototype.requestSubmit = function () { keep(this); return req.apply(this, arguments); };
   document.addEventListener('submit', (e) => keep(e.target), true);
   document.addEventListener('click', (e) => {
-    const a = e.target && e.target.closest && e.target.closest('a[target]');
+    const a = e.target && e.target.closest && e.target.closest('a, area');
     if (a) a.target = '_self';
   }, true);
+  const noop = function () {};
+  function Worker() { this.onmessage = null; this.onmessageerror = null; this.onerror = null; }
+  Worker.prototype.postMessage = noop; Worker.prototype.terminate = noop;
+  Worker.prototype.addEventListener = noop; Worker.prototype.removeEventListener = noop;
+  Worker.prototype.dispatchEvent = function () { return true; };
+  function SharedWorker() {
+    this.onerror = null;
+    this.port = { onmessage: null, postMessage: noop, start: noop, close: noop, addEventListener: noop,
+                  removeEventListener: noop, dispatchEvent: function () { return true; } };
+  }
+  SharedWorker.prototype.addEventListener = noop; SharedWorker.prototype.removeEventListener = noop;
+  try { window.Worker = Worker; window.SharedWorker = SharedWorker; } catch (e) {}
 })();"""
 
 
@@ -595,13 +610,48 @@ class Run:
         await self._context.add_init_script(POPUPS_OFF_JS)
         self._context.on("page", self._on_context_page)
         await self._context.route("**/*", self._guard_net)
+        # WebSocket handshakes go past both context.route and the CDP Fetch guard (measured). A page's own
+        # route_web_socket (set in _guard_page) wins over this one; any other page's WebSockets are closed here.
+        await self._context.route_web_socket("**/*", self._close_web_socket)
+
+    async def _close_web_socket(self, ws: Any) -> None:
+        log.info("run %s: closed a WebSocket of a window the crawler did not open (%s)", self.id, ws.url[:200])
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001 - the page is already gone
+            pass
+
+    async def _guard_web_socket(self, ws: Any) -> None:
+        """An own page's WebSocket: a risky address is closed before it connects; any other goes to the server
+        untouched."""
+        try:
+            if not risky_link(ws.url):
+                ws.connect_to_server()
+                return
+            self._refuse(ws.url)
+        except Exception:  # noqa: BLE001 - the check failed: never connected
+            log.exception("run %s: the WebSocket guard failed on %s", self.id, ws.url[:200])
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _guard_net(self, route: Any) -> None:
         from playwright.async_api import Error as PlaywrightError
 
         url = route.request.url
         try:
-            if risky_link(url):
+            # Fail closed: only requests of the crawler's own (guarded) pages go out, a dedicated worker's included
+            # (they come with the page: measured). A popup's, or one that cannot be placed, is aborted: a popup never
+            # gets as far as a redirect step.
+            try:
+                page = route.request.frame.page
+            except Exception:  # noqa: BLE001
+                page = None
+            if page is None or page not in self._own_pages:
+                log.info("run %s: blocked a request of a window the crawler did not open (%s)", self.id, url[:200])
+                await route.abort("blockedbyclient")
+            elif risky_link(url):
                 self._refuse(url)
                 await route.abort("blockedbyclient")
             else:
@@ -616,16 +666,15 @@ class Run:
                 pass
 
     async def _on_context_page(self, page: Any) -> None:
-        """Any page the crawler did not open itself (a popup that got past POPUPS_OFF_JS) is closed at once. The
-        crawler's own page is the one that appears while load_page is opening it (_expect_own_page: pages are opened
-        one at a time, after the last one was closed); _guard_page registers it too, whichever of the two runs first.
-        Decided before any await, so the two cannot cross."""
-        if page in self._own_pages:
+        """Any page the crawler did not open itself (a popup that got past POPUPS_OFF_JS) is closed at once. Only
+        _guard_page makes a page the crawler's own. While load_page is opening one (_expect_own_page) a new page is
+        left alone here: _guard_page then closes every page that is not its own. Its requests are blocked meanwhile
+        (_guard_net)."""
+        if page in self._own_pages or self._expect_own_page:
             return
-        if self._expect_own_page:
-            self._expect_own_page = False
-            self._own_pages.add(page)
-            return
+        await self._close_foreign(page)
+
+    async def _close_foreign(self, page: Any) -> None:
         log.info("run %s: closing a window the page opened by itself", self.id)
         await close_quietly("popup", page.close)
 
@@ -635,7 +684,11 @@ class Run:
         self._own_pages.add(page)
         self._expect_own_page = False
         page.on("close", lambda p: self._own_pages.discard(p))
+        for other in list(self._context.pages):  # one that appeared while this one was being opened
+            if other not in self._own_pages:
+                await self._close_foreign(other)
         try:
+            await page.route_web_socket("**/*", self._guard_web_socket)
             cdp = await self._context.new_cdp_session(page)
         except Exception as e:  # noqa: BLE001
             raise PageError(_unwatched(e)) from e

@@ -4,6 +4,8 @@ this-PC-only rule, and crawls that use a saved sign-in against a local site that
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import http.server
 import io
 import json
@@ -868,6 +870,8 @@ class _Hops(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b""
         host = (self.headers.get("Host") or "").split(":")[0]
         type(self).log.append((method, host, self.path, body))
+        if (self.headers.get("Upgrade") or "").lower() == "websocket":
+            return self._echo_web_socket()
         port = self.server.server_address[1]
         a, b = f"http://127.0.0.1:{port}", f"http://localhost:{port}"
         path = urlsplit(self.path).path
@@ -882,6 +886,7 @@ class _Hops(http.server.BaseHTTPRequestHandler):
             "/prgpost": (302, "/done"),
             "/rel1": (302, "/dir/page"),
             "/bs": (302, "\\logout?bs"),
+            "/safe-b": (302, "/logout?base"),
             "/bs2": (302, f"{a}\\logout?bs2"),
             "/bs3": (302, "/lo\tgout?bs3"),
             "/badport": (302, "http://127.0.0.1:notaport/x"),
@@ -923,6 +928,23 @@ class _Hops(http.server.BaseHTTPRequestHandler):
             "/plain": "ok",
             "/logout": "signed out",
             "/p2": "posted",
+            "/basepage": (  # every link opens in a new window, says <base>; the link's address redirects to a sign-out
+                "<base target=_blank><a id=a href='/safe-b'>x</a>"
+                "<script>setTimeout(() => { document.getElementById('a').click(); fetch('/plain?base-done') }, 50)"
+                "</script>"
+            ),
+            "/popchain": "<script>window.open('/r-logout'); window.open('/n1'); fetch('/plain?pop-done')</script>",
+            "/workerpage": (
+                "<script>const w = new Worker('/w.js'); w.postMessage(1); w.terminate();"
+                "const s = new SharedWorker('/sw.js'); s.port.start(); s.port.postMessage(1);"
+                "fetch('/plain?worker-done')</script>"
+            ),
+            "/wspage": (
+                "<script>const ws = (p) => new WebSocket('ws://' + location.host + p);"
+                "const bad = ws('/logout-ws'); bad.onclose = () => fetch('/plain?ws-refused');"
+                "const ok = ws('/echo-ws'); ok.onopen = () => ok.send('hi');"
+                "ok.onmessage = (e) => fetch('/plain?ws-echo-' + e.data)</script>"
+            ),
         }
         if path == "/dir/pic.jpg":
             data, ctype = _SMALL, "image/jpeg"
@@ -935,6 +957,27 @@ class _Hops(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def _echo_web_socket(self) -> None:
+        """A WebSocket handshake, then one text frame echoed back."""
+        key = self.headers.get("Sec-WebSocket-Key") or ""
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept.decode())
+        self.end_headers()
+        self.wfile.flush()
+        try:
+            head = self.rfile.read(2)
+            n = head[1] & 127
+            mask = self.rfile.read(4)
+            data = bytes(c ^ mask[i % 4] for i, c in enumerate(self.rfile.read(n)))
+            self.wfile.write(bytes([0x81, len(data)]) + data)
+            self.wfile.flush()
+            self.rfile.read(1)  # until the browser closes it
+        except (OSError, IndexError):
+            pass
 
     def do_GET(self) -> None:  # noqa: N802
         self._go("GET")
@@ -1162,3 +1205,74 @@ def test_guarded_get_reads_locations_as_a_browser_does(tmp_path, hops_port):
     _Hops.log.clear()
     asyncio.run(go())
     assert _risky_hits() == [], _Hops.log
+
+
+def test_guard_keeps_base_target_links_in_the_same_tab(tmp_path, fake_service, hops_port):
+    async def body(run):
+        page = await _open(run, f"http://127.0.0.1:{hops_port}/basepage", "base-done")
+        await _until(lambda: "/safe-b" in _paths(), timeout=10)  # followed in the same tab: its next step is blocked
+        await asyncio.sleep(0.5)
+        assert run._context.pages == [page]
+
+    run = _with_guard(tmp_path, fake_service, body)
+    assert _risky_hits() == [], _Hops.log
+    assert any("/logout?base" in e and "(a redirect from" in e for e in run.errors)
+
+
+def test_guard_blocks_every_request_of_a_popup_that_gets_through(tmp_path, fake_service, hops_port, monkeypatch):
+    """With POPUPS_OFF_JS out of the way, real popups open: not one of their requests leaves the browser, so they
+    never reach a redirect step (Codex's case: a <base target=_blank> link to /safe-b, which redirects to /logout)."""
+    import crawler_app.runs as runs_mod
+
+    monkeypatch.setattr(runs_mod, "POPUPS_OFF_JS", "(() => {})();")
+    placed: list[tuple[str, str]] = []  # (address, what request.frame.page gave) for every request of the net
+    real = Run._guard_net
+
+    async def spy(self, route):
+        try:
+            page = route.request.frame.page
+            what = "own" if page in self._own_pages else ("none" if page is None else "foreign")
+        except Exception as e:  # noqa: BLE001
+            what = f"raised {type(e).__name__}"
+        placed.append((urlsplit(route.request.url).path, what))
+        await real(self, route)
+
+    monkeypatch.setattr(Run, "_guard_net", spy)
+
+    async def body(run):
+        page = await _open(run, f"http://127.0.0.1:{hops_port}/basepage", "base-done")
+        await _open(run, f"http://127.0.0.1:{hops_port}/popchain", "pop-done")
+        await _until(lambda: run._context.pages == [] or all(p in run._own_pages for p in run._context.pages), 10)
+        assert page.is_closed() or page in run._own_pages
+
+    _with_guard(tmp_path, fake_service, body)
+    assert not {"/safe-b", "/r-logout", "/n1", "/n2"} & set(urlsplit(p).path for p in _paths()), _Hops.log
+    assert _risky_hits() == [], _Hops.log
+    popup_firsts = [w for p, w in placed if p in ("/safe-b", "/r-logout", "/n1")]
+    assert popup_firsts and all(w != "own" for w in popup_firsts), placed
+
+
+def test_guard_turns_workers_into_inert_stand_ins(tmp_path, fake_service, hops_port):
+    async def body(run):
+        await _open(run, f"http://127.0.0.1:{hops_port}/workerpage", "worker-done")  # the page's script ran on
+
+    _with_guard(tmp_path, fake_service, body)
+    assert "/w.js" not in _paths() and "/sw.js" not in _paths(), _Hops.log
+
+
+def test_guard_checks_web_sockets(tmp_path, fake_service, hops_port):
+    async def body(run):
+        await _open(run, f"http://127.0.0.1:{hops_port}/wspage", "ws-echo-hi")  # a safe WebSocket works as before
+        await _until(lambda: "/plain?ws-refused" in _paths(), timeout=10)
+        # a page the crawler did not open (its content set without a request) gets no WebSocket at all
+        run._expect_own_page = True  # (so that it stays open for the test)
+        other = await run._context.new_page()
+        run._expect_own_page = False
+        await other.set_content(f"<script>const s = new WebSocket('ws://127.0.0.1:{hops_port}/echo-ws?foreign');"
+                                "s.onclose = () => { document.title = 'closed' }</script>")
+        await other.wait_for_function("document.title === 'closed'", timeout=10_000)
+
+    run = _with_guard(tmp_path, fake_service, body)
+    assert "/logout-ws" not in _paths() and "/echo-ws?foreign" not in _paths(), _Hops.log
+    assert _paths().count("/echo-ws") == 1
+    assert any("not opened" in e and "/logout-ws" in e for e in run.errors)
