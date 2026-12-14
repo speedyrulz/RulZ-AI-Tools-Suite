@@ -149,7 +149,8 @@ Only images inside a run folder the app has found are ever served to the browser
 
 Under **Recommended settings** a **Your runs** section reads RulZ AI Trainer's run history (the first read can take a few
 seconds on a big history; the rest of the page does not wait for it) and compares your earlier runs of **this model and
-this subject** (the trigger word, else the first dataset folder's name). Runs of the model that are of other subjects are
+this subject** (the trigger word, else the first dataset folder's name, compared in lower case with spaces and
+punctuation left out, so "Elena Smith" and "elenasmith" are one subject). Runs of the model that are of other subjects are
 counted ("3 runs of this model are of other subjects; they are not compared") and never compared: not by mark, vote or
 score. Inside the group the order is:
 
@@ -159,6 +160,10 @@ score. Inside the group the order is:
 3. the combined likeness on one common scale, only among runs scored the same way (same face model, same body score,
    face only or face and body), so two scores are never compared that are not comparable,
 4. the newer run first.
+
+A run with nothing to go by yet (no mark, no comparison, no score) is still listed, after the others, but is never named
+the best. A mark given on the Runs tab to a run folder without a run id stays with that run: running the same job name
+again in the same folder does not pass the mark on to the new run.
 
 The section names the best run and why ("Best: elena_v3 (marked Good)") and lists up to five runs with their mark and
 votes. It shows no scores in that list. Each row of the settings table also gets a muted line, such as "Your runs on

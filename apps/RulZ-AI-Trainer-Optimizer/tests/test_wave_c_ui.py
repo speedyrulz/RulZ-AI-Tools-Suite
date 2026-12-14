@@ -5,6 +5,7 @@ history is faked by monkeypatching bridge.history_runs; marks go to the temporar
 """
 import asyncio
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -13,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nicegui import ui
 
-from rulz_optimizer import bridge, estimate as estimate_mod, marks, yourruns
+from rulz_optimizer import bridge, estimate as estimate_mod, marks, recommend as recommend_mod, yourruns
 from rulz_optimizer.ui import common, recommend_page
 from test_audit_2026_12_ui import (env, find_runs, make_run, recommend_ready, settle,  # noqa: F401 (env is a fixture)
                                    wait_for, with_trainer)
@@ -375,6 +376,79 @@ def test_a_stale_history_answer_is_ignored(env):
         assert any(t.startswith('Best: new_run') for t in labels)
         assert not any('old_run' in t for t in labels)
         assert recommend_page.READING_LINE not in labels
+    env(scenario)
+
+
+def test_an_older_history_answer_arriving_during_a_newer_click_is_not_drawn(env):
+    with_trainer(env, env.tmp)
+    slow = Slow()
+    env.monkeypatch.setattr(bridge, 'history_runs', slow)
+    real = recommend_mod.recommend
+    gate, entered = threading.Event(), []
+
+    def slow_recommend(*args, **kwargs):
+        entered.append(1)
+        if len(entered) > 1:
+            gate.wait(8)  # the second click's recommendation takes its time
+        return real(*args, **kwargs)
+
+    env.monkeypatch.setattr(recommend_mod, 'recommend', slow_recommend)
+
+    async def scenario(h):
+        slow.answers = [history(h, past('old', 70, job='old_run')), history(h, past('new', 70, job='new_run'))]
+        await recommend_ready(h)
+        await wait_for(lambda: slow.calls == 1, what='the first history call')
+        h.click(h.button('Recommend settings', 'recommend'))
+        await wait_for(lambda: len(entered) == 2, what='the second recommendation')
+        slow.gate.set()  # the first click's history answer arrives while the second recommendation is computed
+        await settle(0.5)
+        labels = your_labels(h)
+        assert not any('old_run' in t for t in labels), 'an answer for the older click is never drawn'
+        assert recommend_page.READING_LINE in labels
+        gate.set()
+        await wait_for(lambda: any(t.startswith('Best: new_run') for t in your_labels(h)), what='the newer answer')
+        assert slow.calls == 2 and not any('old_run' in t for t in your_labels(h))
+    env(scenario)
+
+
+def test_a_failed_recommend_reads_the_shown_recommendations_runs_again(env):
+    with_trainer(env, env.tmp)
+    calls = []
+
+    async def scenario(h):
+        def answer(inst):
+            calls.append(1)
+            return two_runs(h)
+
+        env.monkeypatch.setattr(bridge, 'history_runs', answer)
+        await recommend_ready(h)
+        await wait_for(lambda: any(t.startswith('Best: elena_v3') for t in your_labels(h)), what='the first answer')
+        before, n = h.state.rec, len(calls)
+
+        def broken(*args, **kwargs):
+            raise RuntimeError('knowledge damaged')
+
+        env.monkeypatch.setattr(recommend_mod, 'recommend', broken)
+        h.click(h.button('Recommend settings', 'recommend'))
+        await wait_for(lambda: len(calls) > n, what='the history read again')
+        await wait_for(lambda: any(t.startswith('Best: elena_v3') for t in your_labels(h)), what='the runs again')
+        assert h.state.rec is before and recommend_page.READING_LINE not in your_labels(h)
+    env(scenario)
+
+
+def test_folder_mark_is_saved_with_the_config_time(env):
+    async def scenario(h):
+        base = h.tmp / 'runs'
+        base.mkdir()
+        path = make_run(base, 'runA')
+        assert marks.run_id_of(path) is None
+        os.utime(path / 'config.yaml', (1_700_000_123.25, 1_700_000_123.25))
+        await open_path(h, base, path)
+        await wait_for(lambda: 'Your mark' in h.labels('runs'), what='the mark control')
+        h.click(mark_button(h, 'Good'))
+        key = marks.folder_key(path)
+        await wait_for(lambda: marks.get_mark(key) == 'good', what='the saved mark')
+        assert marks.load_marks()[key]['started'] == 1_700_000_123.25
     env(scenario)
 
 

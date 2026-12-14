@@ -9,7 +9,8 @@
 Prints one line for the caller and exits 0 (fine) or 1 (refused). The trainer's code does every read and write, so the
 formats stay owned by the trainer. The two comfy-* commands print exactly one JSON object and never load a TrainConfig.
 `history` prints exactly one JSON object too and only READS: the run history and the blind-compare votes, through
-history.history_dir / list_runs / rescore and votes.load / latest_blind (nothing that imports, saves or labels runs).
+history.history_dir / list_runs / rescore and votes.load / latest_blind (nothing that imports, saves or labels runs),
+plus the status.json of each run folder's newest record (its run id: the alias; every path tried is listed).
 """
 import json
 import os
@@ -247,20 +248,66 @@ def _votes_by_run(counting):
     return out
 
 
-def _status_run_id(record):
-    """A pulled vast.ai run's download folder carries the instance's run id, not the record's "vast-..." id: that id, so
-    the caller can match the folder (marks, the estimate) to this record. None for other records. Reads only."""
-    if not str(record.get("id") or "").startswith("vast-") or not record.get("job_dir"):
-        return None
+def _folder_id(job_dir):
+    """One name per run folder however its path was written (as marks.folder_key: resolved, letter case folded on
+    Windows); "" without a folder."""
+    text = str(job_dir or "").strip()
+    if not text:
+        return ""
     try:
-        status = json.loads((Path(record["job_dir"]) / "status.json").read_text(encoding="utf-8"))
+        resolved = Path(text).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = Path(text)
+    return os.path.normcase(str(resolved))
+
+
+def _started(record):
+    value = record.get("started")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else float("-inf")
+
+
+def _read_status_run_id(folder):
+    """The run_id in <folder>/status.json, or None (missing, unreadable, none). Reads only."""
+    try:
+        status = json.loads((Path(folder) / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     rid = status.get("run_id") if isinstance(status, dict) else None
-    return str(rid) if rid and str(rid) != record.get("id") else None
+    return str(rid) if isinstance(rid, (str, int)) and not isinstance(rid, bool) and str(rid).strip() else None
 
 
-def _run_entry(history, record, votes_of):
+def _folder_aliases(records):
+    """({record id: alias}, [the status.json paths read]). A run folder's status.json names only the NEWEST run trained
+    there (a pulled vast.ai run's: the instance's run id; an imported record's: the id the trainer gave the run, not
+    the "-imported" one), so only the newest record (by started) of each folder gets that run id as its alias, when it
+    is not already some record's own id. A folder whose newest record is still running is not read (its status
+    changes every few seconds and the running record is its own run id). Every path tried is listed, missing ones too,
+    so the caller's cache notices a status that changes or appears. Reads only."""
+    ids = {str(r.get("id")) for r in records if isinstance(r, dict) and r.get("id")}
+    newest = {}
+    for record in records:
+        try:
+            if not isinstance(record, dict) or not record.get("id") or not record.get("job_dir"):
+                continue
+            key = _folder_id(record["job_dir"])
+            if key and (key not in newest or _started(record) > _started(newest[key])):
+                newest[key] = record
+        except Exception:  # noqa: BLE001 - a broken record gets no alias
+            continue
+    aliases, paths = {}, []
+    for record in newest.values():
+        if record.get("state") == "running":
+            continue
+        # absolute (a relative one is the trainer root's, this process's cwd): the caller stats these paths itself
+        folder = Path(os.path.abspath(str(record["job_dir"])))
+        paths.append(str(folder / "status.json"))
+        rid = _read_status_run_id(folder)
+        if rid and rid != str(record["id"]) and rid not in ids:
+            aliases[str(record["id"])] = rid
+    return aliases, sorted(paths)
+
+
+def _run_entry(history, record, votes_of, aliases=None):
     full = record.get("config_all")
     subset = record.get("config") or {}
     full = full if isinstance(full, dict) and full else None
@@ -281,7 +328,7 @@ def _run_entry(history, record, votes_of):
              "datasets": _dataset_names(full or {}),
              "best": None if race else _safe_best(history, record),
              "votes": votes_of.get(rid, [])}
-    alias = _status_run_id(record)
+    alias = (aliases or {}).get(rid)
     if alias:
         entry["alias"] = alias
     return entry
@@ -314,10 +361,14 @@ def history_runs(argv):
         except Exception:  # noqa: BLE001 - unreadable votes: none
             counting = []
     votes_of = _votes_by_run(counting)
+    try:
+        aliases, status_files = _folder_aliases(records)
+    except Exception:  # noqa: BLE001 - no aliases rather than no runs
+        aliases, status_files = {}, []
     runs = []
     for record in records:
         try:
-            runs.append(_run_entry(history, record, votes_of))
+            runs.append(_run_entry(history, record, votes_of, aliases))
         except Exception:  # noqa: BLE001 - a broken record is skipped
             continue
     storage_file = ""
@@ -328,7 +379,7 @@ def history_runs(argv):
     except Exception:  # noqa: BLE001
         pass
     return _emit({"ok": True, "history_dir": str(folder), "storage_file": storage_file,
-                  "votes": votes_mod is not None, "runs": runs})
+                  "votes": votes_mod is not None, "runs": runs, "status_files": status_files})
 
 
 def main(argv):

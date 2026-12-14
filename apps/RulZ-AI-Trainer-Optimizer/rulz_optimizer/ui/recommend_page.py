@@ -411,8 +411,11 @@ def build(state: AppState) -> None:
         trigger = (choice.value if choice is not None else None) or (rec.goals.trigger if rec.goals else None)
         return yourruns.subject_of(trigger, [f.name for f in state.folders])
 
-    def begin_yours() -> int:
-        yours.update(gen=yours["gen"] + 1, status="loading", message="", ev=None, arch_of=None, undo=None)
+    def begin_yours(keep_undo: bool = False) -> int:
+        """A new history request: every older answer is dropped from now on; the section reads "Reading your runs...".
+        keep_undo keeps the recipe's Undo (the recommendation it belongs to is still shown)."""
+        undo = yours["undo"] if keep_undo else None
+        yours.update(gen=yours["gen"] + 1, status="loading", message="", ev=None, arch_of=None, undo=undo)
         return yours["gen"]
 
     async def load_yours(mine: int) -> None:
@@ -561,6 +564,9 @@ def build(state: AppState) -> None:
         rec_btn.disable()
         scan_btn.disable()  # a scan started now would change the dataset under this recommendation
         started = newest["n"]
+        # before any await: a history answer for the recommendation shown until now is dropped from here on
+        begin_yours(keep_undo=True)
+        draw_yours()
         try:
             goals = collect_goals()
             state.goals = goals
@@ -568,6 +574,9 @@ def build(state: AppState) -> None:
             remember_goals()
         except Exception as e:  # noqa: BLE001
             ui.notify(f"Could not recommend: {e}", type="negative")
+            if started == newest["n"] and state.rec is not None:
+                # the old recommendation stays: read its runs again (its answer was dropped above)
+                background_tasks.create(load_yours(begin_yours(keep_undo=True)))
             return
         finally:
             rec_btn.enable()

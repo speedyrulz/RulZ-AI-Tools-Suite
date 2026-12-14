@@ -130,3 +130,10 @@ def test_entries_with_unknown_marks_are_ignored(config_dir):
     (config_dir / "marks.json").write_text(json.dumps({"a": {"mark": "good"}, "b": {"mark": "meh"}, "c": "good"}),
                                            encoding="utf-8")
     assert set(marks.load_marks()) == {"a"}
+
+
+def test_config_time(tmp_path):
+    assert marks.config_time(tmp_path) is None
+    (tmp_path / "config.yaml").write_text("job_name: a\n", encoding="utf-8")
+    os.utime(tmp_path / "config.yaml", (1_700_000_000.5, 1_700_000_000.5))
+    assert marks.config_time(tmp_path) == pytest.approx(1_700_000_000.5)

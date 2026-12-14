@@ -204,17 +204,30 @@ def _file_signature(path: str) -> tuple:
     return (st.st_mtime_ns, st.st_size)
 
 
+def _status_paths(answer: dict) -> tuple:
+    """The run folders' status.json files the helper read for the aliases (an older helper lists none)."""
+    paths = answer.get("status_files")
+    return tuple(str(p) for p in paths if isinstance(p, str) and p) if isinstance(paths, list) else ()
+
+
+def _status_signature(answer: dict) -> tuple:
+    """(path, mtime_ns, size) of each status file the answer depends on, (path, "missing") for one not there."""
+    return tuple((path, *_file_signature(path)) for path in _status_paths(answer))
+
+
 def _history_key(inst: TrainerInstall, answer: dict) -> tuple:
     """What decides the answer: the trainer (root, version), the history folder the trainer uses, the trainer's
-    storage.json (where the user's choice of that folder is kept) and the folder's *.json files."""
+    storage.json (where the user's choice of that folder is kept), the folder's *.json files and the run folders'
+    status.json files the helper read (a changed, new or removed one changes a run's alias)."""
     folder = str(answer.get("history_dir") or "")
     return (str(inst.root), inst.version, folder, _file_signature(str(answer.get("storage_file") or "")),
-            _folder_signature(folder))
+            _folder_signature(folder), _status_signature(answer))
 
 
 def history_runs(inst: TrainerInstall) -> dict:
     """The user's runs and blind votes from the trainer's history (the helper's `history` command, read-only):
-    {"ok": True, "history_dir", "storage_file", "votes": bool, "runs": [...]} or {"ok": False, "message"}. Never
+    {"ok": True, "history_dir", "storage_file", "votes": bool, "runs": [...], "status_files": [...]} or
+    {"ok": False, "message"}. Never
     raises. The answer is kept per trainer and reused while nothing it depends on changed (_history_key); the first
     call always asks the helper."""
     root = str(inst.root)
@@ -241,7 +254,7 @@ def history_runs(inst: TrainerInstall) -> dict:
         after = _history_key(inst, answer)
     except Exception:  # noqa: BLE001 - nothing cached
         return answer
-    if before is not None and before[:4] == after[:4]:
+    if before is not None and before[:4] == after[:4] and _status_paths(cached[1]) == _status_paths(answer):
         key = before  # a file changed while the helper ran differs from this key, so the next call asks again
     elif _recent(after, started_ns):
         return answer  # first answer for this folder and something changed while it was read: not kept
@@ -259,8 +272,9 @@ HISTORY_CLOCK_SLACK_NS = 2_000_000_000
 def _recent(key: tuple, started_ns: int) -> bool:
     """Does the key hold a file time at or after the helper's start (less the slack)?"""
     limit = started_ns - HISTORY_CLOCK_SLACK_NS
-    storage, files = key[3], key[4]
+    storage, files, statuses = key[3], key[4], key[5]
     times = [t for _, t, _ in files] + ([storage[0]] if len(storage) == 2 else [])
+    times += [s[1] for s in statuses if len(s) == 3]
     return any(t >= limit for t in times)
 
 
