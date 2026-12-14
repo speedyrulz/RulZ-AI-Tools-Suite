@@ -332,3 +332,48 @@ describe('InstanceManager.localActivity (the llama.cpp updater switches only whe
     expect(mgr.localActivity()).toEqual([])
   })
 })
+
+describe('InstanceManager.load refuseReloadInUse', () => {
+  const other = { ...DEFAULT_LOAD_CONFIG, contextLength: 1234 }
+  const idOf = (mgr: InstanceManager): string => mgr.list()[0].instanceId
+
+  for (const unloadPrevious of [true, false]) {
+    it(`refuses a reload of a model something is using, with nothing unloaded (unload previous ${unloadPrevious ? 'on' : 'off'}, no VRAM planner)`, async () => {
+      const events: string[] = []
+      const mgr = manager(events, { unloadPreviousOnLoad: () => unloadPrevious })
+      mgr.load('a', null).catch(() => undefined)
+      await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+      const release = mgr.acquire(idOf(mgr))
+      await expect(mgr.load('a', other, undefined, undefined, { refuseReloadInUse: true })).rejects.toThrow('a is in use now, so it was not reloaded. Nothing was unloaded.')
+      expect(events).toEqual(['spawn a'])
+      expect(mgr.list()).toHaveLength(1)
+      // Idle again: the same call reloads.
+      release()
+      mgr.load('a', other, undefined, undefined, { refuseReloadInUse: true }).catch(() => undefined)
+      await vi.waitFor(() => expect(events).toEqual(['spawn a', 'kill a', 'spawn a']))
+      await mgr.unloadAll()
+    })
+  }
+
+  it('with "unload the previous model" on, a load of another model is refused while the first is in use', async () => {
+    const events: string[] = []
+    const mgr = manager(events)
+    mgr.load('a', null).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    mgr.acquire(idOf(mgr))
+    await expect(mgr.load('b', null, undefined, undefined, { refuseReloadInUse: true })).rejects.toThrow('a is in use now, so b was not loaded. Nothing was unloaded.')
+    expect(events).toEqual(['spawn a'])
+    await mgr.unloadAll()
+  })
+
+  it('every other caller is unchanged: without the option an in-use model is reloaded as before', async () => {
+    const events: string[] = []
+    const mgr = manager(events)
+    mgr.load('a', null).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    mgr.acquire(idOf(mgr))
+    mgr.load('a', other).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'kill a', 'spawn a']))
+    await mgr.unloadAll()
+  })
+})

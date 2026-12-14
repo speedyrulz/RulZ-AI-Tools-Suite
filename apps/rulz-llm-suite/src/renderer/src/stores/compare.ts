@@ -7,6 +7,7 @@ import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import {
   adapterCapProblem,
   allRevealed,
+  MAX_LOAD_ADAPTERS,
   applyCompareVote,
   columnsOf,
   newSession,
@@ -197,12 +198,12 @@ export function adaptersToLoad(session: Pick<CompareSession, 'a' | 'b'>, c: Comp
 }
 
 /** How long a stop waits for a cancelled load to be gone before it gives the gate back anyway (a load's own unload waits about as long). */
-export const CANCEL_WAIT_MS = 15_000
+export const cancelWait = { ms: 15_000 }
 
 /**
  * While `signal` is aborted, cancels the loads of `modelId` (as Cancel loading does). The returned function ends the watch and,
  * after an abort, waits until the unload calls have answered and no instance of the model is still loading or stopping
- * (bounded by CANCEL_WAIT_MS), so the gate is not given back while a cancelled load is still being torn down.
+ * (bounded by cancelWait.ms), so the gate is not given back while a cancelled load is still being torn down.
  */
 function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string | undefined): () => Promise<void> {
   let timer: ReturnType<typeof setInterval> | null = null
@@ -225,10 +226,12 @@ function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string |
     signal.removeEventListener('abort', start)
     try {
       if (!signal.aborted) return
-      const deadline = Date.now() + CANCEL_WAIT_MS
+      const deadline = Date.now() + cancelWait.ms
+      const left = (): Promise<void> => new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now())))
       for (;;) {
         cancel()
-        await Promise.all([...asked.values()])
+        // The unload calls race the deadline: one that never answers cannot hold the gate for ever.
+        await Promise.race([Promise.all([...asked.values()]), left()])
         if (!live().length || Date.now() >= deadline) return
         await new Promise((r) => setTimeout(r, 50))
       }
@@ -245,6 +248,8 @@ function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string |
  * sentence; null when the load was cancelled or failed (and was toasted unless quiet).
  */
 export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], token?: string, signal?: AbortSignal, quiet = false): Promise<LoadedInstance | PrepareFailure | null> {
+  // Main refuses a load that would replace an instance something else is using, whatever its other checks say.
+  const callOpts = { quiet, refuseReloadInUse: true, signal }
   const models = useModels.getState()
   let inst = readyInstance(c.modelId)
   if (!inst && !models.models.some((m) => m.id === c.modelId)) return { failed: `${c.modelName} is no longer in your models folder.` }
@@ -252,14 +257,20 @@ export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], toke
   try {
     if (!inst) {
       inst = wanted.length
-        ? ((await models.load(c.modelId, { ...(await savedLoadConfig(c.modelId)), adapters: wanted }, token, false, quiet)) ?? undefined)
-        : ((await models.ensure(c.modelId, 'chat', token, quiet)) ?? undefined)
+        ? ((await models.load(c.modelId, { ...(await savedLoadConfig(c.modelId)), adapters: wanted }, token, false, callOpts)) ?? undefined)
+        : ((await models.ensure(c.modelId, 'chat', token, callOpts)) ?? undefined)
     }
     if (!inst) return null
     if (!adaptersLoaded(inst.adapters, wanted)) {
       if (inst.host || inst.cloud) return { failed: `${c.modelName} is loaded on a rental or at OpenRouter without the adapters this candidate needs. Set it up there with them first.` }
-      const merged = mergeAdapters(inst.adapters.map((a) => ({ id: a.id, scale: a.scale })), wanted)
-      inst = (await models.load(c.modelId, { ...inst.config, adapters: merged }, token, true, quiet)) ?? undefined
+      // The instance's own adapters stay when they fit with the needed ones; else the reload carries exactly the needed set
+      // (main would cut a longer list silently), and a needed set that is itself too long fails this side.
+      let merged = mergeAdapters(inst.adapters.map((a) => ({ id: a.id, scale: a.scale })), wanted)
+      if (merged.length > MAX_LOAD_ADAPTERS) {
+        if (wanted.length > MAX_LOAD_ADAPTERS) return { failed: `${c.label} needs ${wanted.length} adapters; a model can load at most ${MAX_LOAD_ADAPTERS}. Use fewer.` }
+        merged = wanted
+      }
+      inst = (await models.load(c.modelId, { ...inst.config, adapters: merged }, token, true, callOpts)) ?? undefined
       if (!inst) return null
     }
   } finally {
@@ -328,8 +339,16 @@ export const useCompare = create<CompareState>((set, get) => {
     stopper = ctrl
     set({ notes: {} })
     const allCloud = isCloudModel(session.a.modelId) && isCloudModel(session.b.modelId)
-    const patch = (slot: CompareSlot, p: Partial<CompareReply>): void => {
+    const apply = (slot: CompareSlot, p: Partial<CompareReply>): void => {
       patchSession(sessionId, (s) => ({ ...s, turns: s.turns.map((t) => (t.id === turnId ? { ...t, [slot]: { ...t[slot], ...p } } : t)) }))
+    }
+    // A blind turn shows nothing per column until both sides have finished: no streaming text, no per-column state, no notes
+    // (a model's load or answer time would tell which column is which). Its changes are held and applied when the turn ends.
+    const blind = sessionOf(sessionId)?.blind === true
+    const held: Partial<Record<CompareSlot, Partial<CompareReply>>> = {}
+    const patch = (slot: CompareSlot, p: Partial<CompareReply>): void => {
+      if (blind) held[slot] = { ...held[slot], ...p }
+      else apply(slot, p)
     }
     const current = sessionOf(sessionId) as CompareSession
     const deps: CompareRunDeps = {
@@ -341,7 +360,7 @@ export const useCompare = create<CompareState>((set, get) => {
       prepare: prepare(current),
       startReply: startCompareReply,
       patch,
-      note: (slot, text) => set((s) => ({ notes: text === null ? Object.fromEntries(Object.entries(s.notes).filter(([k]) => k !== slot)) : { ...s.notes, [slot]: text } })),
+      note: (slot, text) => blind || set((s) => ({ notes: text === null ? Object.fromEntries(Object.entries(s.notes).filter(([k]) => k !== slot)) : { ...s.notes, [slot]: text } })),
       now: () => Date.now()
     }
     let result
@@ -351,7 +370,6 @@ export const useCompare = create<CompareState>((set, get) => {
         b: current.b,
         messages: { a: sideMessages(current, 'a', turnId), b: sideMessages(current, 'b', turnId) },
         signal: ctrl.signal,
-        prepareFirst: current.blind,
         // Column order, so a blind turn's order follows the flip.
         order: (() => {
           const t = current.turns.find((x) => x.id === turnId)
@@ -362,6 +380,7 @@ export const useCompare = create<CompareState>((set, get) => {
     } finally {
       if (stopper === ctrl) stopper = null
     }
+    for (const slot of ['a', 'b'] as const) if (held[slot]) apply(slot, held[slot] as Partial<CompareReply>)
     set({ running: false, runningId: null, notes: {} })
     setCompareRunning(false)
     if (result.refused) {

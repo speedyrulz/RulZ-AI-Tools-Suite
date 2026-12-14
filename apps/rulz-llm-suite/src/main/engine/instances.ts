@@ -70,6 +70,12 @@ export interface LoadOptions {
    * Absent: the load goes as it always did.
    */
   autoUnload?: 'ask' | 'auto' | { confirmed: readonly string[] }
+  /**
+   * Refuse, before anything is unloaded, a load that would reload the model's own running instance or (with "unload the
+   * previous model" on) unload another model of this host while something is using it, whatever the VRAM planner does.
+   * Absent: the load goes as it always did.
+   */
+  refuseReloadInUse?: boolean
 }
 
 /** A load that would not fit unless idle models are unloaded first; nothing was unloaded or started. */
@@ -621,6 +627,13 @@ export class InstanceManager {
 
     const existing = [...this.running.values()].find((r) => r.info.modelId === modelId && runKey(r) === key && r.info.status !== 'stopping')
     if (existing && (reuseAny || sameConfig(existing.info.config, cfg))) return { ready: existing.ready, started: false }
+    if (opts?.refuseReloadInUse) {
+      if (existing && existing.users > 0) throw new Error(`${model.name} is in use now, so it was not reloaded. Nothing was unloaded.`)
+      if (this.deps.unloadPreviousOnLoad()) {
+        const busy = [...this.running.values()].find((r) => runKey(r) === key && r.users > 0 && !(opts.keep ?? []).includes(r.info.modelId) && r.info.status !== 'stopping')
+        if (busy) throw new Error(`${busy.info.modelName} is in use now, so ${model.name} was not loaded. Nothing was unloaded.`)
+      }
+    }
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
     const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)

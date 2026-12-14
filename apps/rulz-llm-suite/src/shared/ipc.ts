@@ -35,6 +35,7 @@ import type {
   LoadConfig,
   LoadedInstance,
   LoadNeedsUnload,
+  LoadGuard,
   LoadUnloadChoice,
   McpConfigState,
   McpServerStatus,
@@ -152,9 +153,9 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, Compar
   'instances:list': () => LoadedInstance[]
   // `choice` (VRAM-aware auto-unload): with { mode: 'ask' } a load that would only fit after unloading idle models answers
   // LoadNeedsUnload and changes nothing; the window then loads again with { mode: 'unload', instanceIds } or 'anyway'.
-  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string, choice?: LoadUnloadChoice) => LoadedInstance | LoadNeedsUnload
+  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   /** The model's running or loading instance whatever its settings, or else a new one with its defaults for the mode. */
-  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice) => LoadedInstance | LoadNeedsUnload
+  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   'instances:unload': (instanceId: string, gateToken?: string) => void
   'instances:unloadAll': (gateToken?: string) => void
   'instances:log': (instanceId: string) => string[]

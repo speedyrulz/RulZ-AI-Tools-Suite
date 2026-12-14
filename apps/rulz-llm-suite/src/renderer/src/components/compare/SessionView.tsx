@@ -82,16 +82,24 @@ function TurnView({ session, turn, last, notes }: { session: CompareSession; tur
     return () => window.removeEventListener('keydown', onKey)
   }, [canVote, last, vote, turn.id])
   const nameOf = (slot: CompareSlot): string | null => (revealed ? session[slot].label : null)
+  // A blind turn that is being answered shows no per-column state at all (see the store): one neutral line for both.
+  const hidden = session.blind && running && last && turn.vote === null
   return (
     <div className="space-y-2">
       <div className="rounded-lg border border-border bg-panel-2/50 px-3 py-2">
         <div className="text-[11px] font-semibold tracking-wide text-faint uppercase">You</div>
         <p className="mt-0.5 text-[13px] whitespace-pre-wrap text-body">{turn.prompt}</p>
       </div>
+      {hidden ? (
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-panel px-3 py-6 text-[13px] text-muted" role="status">
+          <LoaderCircle size={14} className="animate-spin" aria-hidden /> Both sides are answering; replies appear when both are done.
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <Column letter="A" reply={turn[cols.A]} error={shownError(session, turn, turn[cols.A])} name={nameOf(cols.A)} note={notes[cols.A]} chosen={asked === 'a'} live={running && last} />
         <Column letter="B" reply={turn[cols.B]} error={shownError(session, turn, turn[cols.B])} name={nameOf(cols.B)} note={notes[cols.B]} chosen={asked === 'b'} live={running && last} />
       </div>
+      )}
       {canVote && (
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={() => vote(turn.id, 'a')}>

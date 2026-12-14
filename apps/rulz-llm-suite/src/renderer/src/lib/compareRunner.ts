@@ -72,11 +72,6 @@ export interface CompareRunInput {
    * in a blind session the order follows the random flip and gives nothing away. Default: a, then b.
    */
   order?: [CompareSlot, CompareSlot]
-  /**
-   * Make both candidates ready (every load) before either one starts to answer. A blind turn needs it: a model load shows its
-   * model's name app-wide, so loading B's model while column A is answering would tell which model wrote column B.
-   */
-  prepareFirst?: boolean
 }
 
 export interface CompareRunResult {
@@ -170,15 +165,6 @@ export async function runCompareTurn(deps: CompareRunDeps, input: CompareRunInpu
       }
     }
 
-    if (input.prepareFirst) {
-      // All loads first, in column order. A failure here is read back by runSide; it never throws (caught below).
-      for (const slot of input.order ?? (['a', 'b'] as CompareSlot[])) {
-        if (input.signal.aborted) break
-        deps.note(slot, 'Getting this side\'s model ready.')
-        await prepareSide(slot).catch(() => undefined)
-        deps.note(slot, null)
-      }
-    }
     const instanceA = deps.readyInstanceId(input.a)
     const instanceB = deps.readyInstanceId(input.b)
     if (runsInParallel(instanceA, instanceB)) {
