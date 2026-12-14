@@ -773,6 +773,40 @@ class _UncachedReader:
     def fileno(self):
         return self._f.fileno() if self._f is not None else -1
 
+    def identity(self):
+        """(st_dev, st_ino) of the file this reader has open, as os.stat reports them on Windows (volume serial number
+        and 64-bit file index). On the native handle: GetFileInformationByHandle; after a fallback to a normal read:
+        os.fstat of that file. None when it cannot be told."""
+        if self._f is not None:
+            st = os.fstat(self._f.fileno())
+            return (st.st_dev, st.st_ino)
+        if self._h is None:
+            return None
+        from ctypes import wintypes
+
+        class _FileId(ctypes.Structure):  # FILE_ID_INFO
+            _fields_ = [('volume', ctypes.c_ulonglong), ('file_id', ctypes.c_ubyte * 16)]
+
+        info = _FileId()
+        fn = self._k32.GetFileInformationByHandleEx
+        fn.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        fn.restype = wintypes.BOOL
+        if fn(self._h, 18, ctypes.byref(info), ctypes.sizeof(info)):  # FileIdInfo
+            return (info.volume, int.from_bytes(bytes(info.file_id)[:8], 'little'))
+
+        class _ByHandle(ctypes.Structure):  # BY_HANDLE_FILE_INFORMATION (FAT/exFAT and others without FileIdInfo)
+            _fields_ = [('attrs', wintypes.DWORD), ('times', wintypes.DWORD * 6), ('serial', wintypes.DWORD),
+                        ('size_high', wintypes.DWORD), ('size_low', wintypes.DWORD), ('links', wintypes.DWORD),
+                        ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
+
+        old = _ByHandle()
+        gf = self._k32.GetFileInformationByHandle
+        gf.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        gf.restype = wintypes.BOOL
+        if not gf(self._h, ctypes.byref(old)):
+            return None  # cannot be told: the stat checks remain
+        return (old.serial, (old.index_high << 32) | old.index_low)  # 32-bit serial: compare with same_identity()
+
     def _close_handle(self) -> None:
         if self._h is not None:
             self._k32.CloseHandle(self._h)

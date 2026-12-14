@@ -2,9 +2,18 @@ name: App branches
 
 # The apps the launcher installs from source (git clone, then git pull to update) get a branch of their own that
 # holds just their folder at its root: app/rulz-trainer, app/trainer-optimizer, app/training-captioner,
-# app/rulz-image-crawler, app/image-preparer, app/hf-manager, app/model-library and app/pose-match. `git subtree
+# app/rulz-image-crawler, app/image-preparer, app/hf-manager, app/model-library, app/pose-match and
+# app/workflow-to-bucket. `git subtree
 # split` rebuilds the branch from main on every change, and because the apps were imported with their history, the branch continues the
 # app's original repository commit for commit, so installs cloned from the old repository update by fast-forward.
+#
+# Each release of these apps is tagged on main's merge commit, which the branch does not contain. So every release also
+# gets a source tag on the branch commit that holds the same files: <id>-v4.110.0 -> <id>-src-v4.110.0 (the tag prefix
+# with its final "v" turned into "src-v"; sourceTagPrefix in src/shared/versions.ts has the same rule). The launcher's
+# "Other versions" installs a source app's older release from that tag. The tags are made for every release tag there is,
+# on each run, and for a release tag as soon as it is pushed (a tag pushed after the branch was split). Tags pushed with
+# the workflow's own token start no other workflow, and "<id>-src-v*" matches none of the "<id>-v*" filters of apps.yml
+# (nor release.yml's "v*"), so they build and release nothing.
 
 on:
   push:
@@ -20,7 +29,22 @@ on:
       - 'apps/RulZ-AI-Trainer-Optimizer/**'
       - 'apps/RulZ-Model-Library/**'
       - 'apps/RulZ-Pose-and-Body-Match/**'
+      - 'apps/RulZ-Workflow-to-Bucket-Helper/**'
       - '.github/workflows/app-branches.yml'
+    # The source apps' release tags (the tagPrefix of each in src/shared/catalog.ts, plus *). The paths filter above
+    # does not apply to tags.
+    tags:
+      - 'rulz-trainer-v*'
+      - 'music-trainer-v*'
+      - 'llm-trainer-v*'
+      - 'trainer-optimizer-v*'
+      - 'training-captioner-v*'
+      - 'rulz-image-crawler-v*'
+      - 'image-preparer-v*'
+      - 'hf-manager-v*'
+      - 'model-library-v*'
+      - 'pose-match-v*'
+      - 'workflow-to-bucket-v*'
   workflow_dispatch:
 
 permissions:
@@ -33,16 +57,74 @@ concurrency:
 jobs:
   split:
     runs-on: ubuntu-latest
+    env:
+      # The source apps, as <folder in apps/>:<id, so the branch app/<id>>:<release tag prefix>. The prefix is the app's
+      # tagPrefix in src/shared/catalog.ts (a test checks that this list and the catalog agree).
+      APPS: >-
+        RulzTrainer:rulz-trainer:rulz-trainer-v
+        rulz-music-trainer:music-trainer:music-trainer-v
+        rulz-llm-trainer:llm-trainer:llm-trainer-v
+        RulZ-AI-Trainer-Optimizer:trainer-optimizer:trainer-optimizer-v
+        Rulz-Training-Captioner:training-captioner:training-captioner-v
+        rulz-image-crawler:rulz-image-crawler:rulz-image-crawler-v
+        RulZ-Image-Preparer:image-preparer:image-preparer-v
+        RulZ-Huggingface-Manager:hf-manager:hf-manager-v
+        RulZ-Model-Library:model-library:model-library-v
+        RulZ-Pose-and-Body-Match:pose-match:pose-match-v
+        RulZ-Workflow-to-Bucket-Helper:workflow-to-bucket:workflow-to-bucket-v
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
       - name: Split and push
+        # Always from main's latest commit, whatever started the run. GitHub keeps one pending run per concurrency group,
+        # so a tag run can replace a waiting main-push run; splitting main here means that run still brings the
+        # branches up to date, and the branches can never move back to an old tag's commit.
         run: |
           set -e
-          for pair in RulzTrainer:rulz-trainer rulz-music-trainer:music-trainer rulz-llm-trainer:llm-trainer RulZ-AI-Trainer-Optimizer:trainer-optimizer Rulz-Training-Captioner:training-captioner rulz-image-crawler:rulz-image-crawler RulZ-Image-Preparer:image-preparer RulZ-Huggingface-Manager:hf-manager RulZ-Model-Library:model-library RulZ-Pose-and-Body-Match:pose-match; do
-            dir="${pair%%:*}"; id="${pair##*:}"
-            sha=$(git subtree split --prefix="apps/$dir" HEAD)
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          for triple in $APPS; do
+            IFS=: read -r dir id prefix <<< "$triple"
+            sha=$(git subtree split --prefix="apps/$dir" refs/remotes/origin/main)
             echo "app/$id -> $sha"
             git push origin "$sha:refs/heads/app/$id"
+          done
+      - name: Source tags
+        run: |
+          set -e
+          for triple in $APPS; do
+            IFS=: read -r dir id prefix <<< "$triple"
+            src="${prefix%v}src-v"
+            # The branch as it is on origin now (the step above has just pushed it).
+            if ! git fetch --no-tags origin "+refs/heads/app/$id:refs/remotes/origin/app/$id"; then
+              echo "app/$id: no branch yet, no source tags"
+              continue
+            fi
+            # The split commit's tree is the app folder's tree at that point: tree -> commit, oldest commit first.
+            git log --reverse --format='%T %H' "origin/app/$id" > "$RUNNER_TEMP/trees-$id.txt"
+            made=()
+            for tag in $(git tag --list "${prefix}[0-9]*"); do
+              srctag="${src}${tag#"$prefix"}"
+              if git rev-parse --quiet --verify "refs/tags/$srctag" > /dev/null; then
+                continue
+              fi
+              # The folder's tree at the release (main's merge commit).
+              if ! tree=$(git rev-parse --verify --quiet "$tag^{commit}:apps/$dir"); then
+                echo "$tag: no apps/$dir in it, skipped"
+                continue
+              fi
+              commit=$(awk -v t="$tree" '$1 == t { print $2; exit }' "$RUNNER_TEMP/trees-$id.txt")
+              if [ -z "$commit" ]; then
+                echo "$tag: its apps/$dir tree is not on app/$id, skipped"
+                continue
+              fi
+              git tag "$srctag" "$commit"
+              echo "$srctag -> $commit"
+              made+=("refs/tags/$srctag")
+            done
+            if [ "${#made[@]}" -gt 0 ]; then
+              git push origin "${made[@]}"
+            fi
+            echo "app/$id: ${#made[@]} source tags made"
           done

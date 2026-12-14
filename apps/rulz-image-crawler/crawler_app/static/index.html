@@ -60,6 +60,15 @@
     width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
     background: var(--panel); color: var(--text); font: inherit; }
   textarea { min-height: 96px; resize: vertical; font-size: 14px; }
+  select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px;
+           background: var(--panel); color: var(--text); font: inherit; }
+  textarea.patterns { min-height: 72px; }
+  .saved-row, .inline-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+  .saved-row .field, .inline-form .field { flex: 1; min-width: 200px; margin-bottom: 0; }
+  .inline-form { margin-top: 8px; }
+  .inline-form .ask { flex: 1 1 100%; color: var(--text); }
+  .saved { margin-bottom: 16px; }
+  .save-box { margin: 0 0 16px; }
   .row { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
   .row4 { display: grid; gap: 12px; grid-template-columns: repeat(4, 1fr); }
   @media (max-width: 720px) { .row, .row4 { grid-template-columns: 1fr 1fr; } }
@@ -171,6 +180,31 @@
         <input id="prompt" type="text" placeholder="women with red hair">
       </div>
     </div>
+    <div id="savedBox" class="saved hidden">
+      <div class="saved-row">
+        <div class="field">
+          <label for="savedSelect">Saved checklists</label>
+          <select id="savedSelect"></select>
+        </div>
+        <button id="useSavedBtn" type="button">Use</button>
+        <button id="renameSavedBtn" type="button">Rename</button>
+        <button id="deleteSavedBtn" type="button">Delete</button>
+      </div>
+      <div id="renameForm" class="inline-form hidden">
+        <div class="field">
+          <label for="renameInput">New name</label>
+          <input id="renameInput" type="text" maxlength="80">
+        </div>
+        <button id="renameOkBtn" type="button">Rename</button>
+        <button id="renameCancelBtn" type="button">Cancel</button>
+      </div>
+      <div id="deleteForm" class="inline-form hidden">
+        <span id="deleteAsk" class="ask"></span>
+        <button id="deleteOkBtn" type="button">Delete</button>
+        <button id="deleteCancelBtn" type="button">Cancel</button>
+      </div>
+      <div id="savedError" class="error hidden"></div>
+    </div>
     <div class="actions">
       <button id="genBtn">Generate checklist</button>
       <span class="hint">The model turns your description into a checklist you can edit.</span>
@@ -183,6 +217,22 @@
         <label for="rubric">Checklist (edit it to be stricter or looser)</label>
         <textarea id="rubric"></textarea>
         <div class="hint">SUBJECT: who or what · REQUIRE: what must be visible · EXCLUDE: near-misses to reject · FALSE IF: when to say no</div>
+      </div>
+      <div class="save-box">
+        <div class="inline-form">
+          <div class="field">
+            <label for="saveName">Save this description and checklist as</label>
+            <input id="saveName" type="text" maxlength="80">
+          </div>
+          <button id="saveBtn" type="button">Save checklist</button>
+        </div>
+        <div id="replaceForm" class="inline-form hidden">
+          <span id="replaceAsk" class="ask"></span>
+          <button id="replaceOkBtn" type="button">Replace</button>
+          <button id="replaceCancelBtn" type="button">Cancel</button>
+        </div>
+        <div id="saveNote" class="hint" role="status"></div>
+        <div id="saveError" class="error hidden"></div>
       </div>
       <div class="row4">
         <div class="field">
@@ -223,6 +273,17 @@
           <div class="check"><input id="robots" type="checkbox"><label for="robots" style="margin:0;color:inherit;font-size:inherit">Respect robots.txt</label></div>
         </div>
       </div>
+      <div class="row web-only">
+        <div class="field">
+          <label for="followInclude">Only follow links containing</label>
+          <textarea id="followInclude" class="patterns" spellcheck="false" placeholder="/gallery/&#10;/photos/*2024"></textarea>
+        </div>
+        <div class="field">
+          <label for="followExclude">Never follow links containing</label>
+          <textarea id="followExclude" class="patterns" spellcheck="false" placeholder="login&#10;/tag/"></textarea>
+        </div>
+      </div>
+      <div class="hint web-only" style="margin-bottom:12px">One pattern per line. * matches anything. Leave empty to follow every link on the site.</div>
       <div class="actions">
         <button id="startBtn" class="primary">Crawl &amp; Download</button>
         <span class="hint">Roughly 1–2 seconds per new image; repeats are instant.</span>
@@ -264,6 +325,7 @@
       <a id="zipBtn" class="btn primary" href="#">Download shown as zip</a>
     </div>
     <div id="folder" class="folder hint"></div>
+    <div id="patternsNote" class="folder hint"></div>
     <div id="grid" class="grid"></div>
     <div id="emptyMsg" class="empty">No matches yet.</div>
   </section>
@@ -302,15 +364,17 @@
     ["fetch_errors", "download errors"], ["errors", "model or save errors"], ["pages_failed", "pages failed"],
     ["pages_blocked", "pages skipped (robots.txt or redirected away)"],
     ["images_blocked", "pictures skipped (robots.txt)"],
+    ["links_filtered", "links skipped (your link patterns)"],
   ];
   // Shown only when non-zero.
   const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "skipped",
-                                  "originals", "too_small_mp", "pages_blocked", "images_blocked"]);
+                                  "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
 
   let runId = null, es = null, runThreshold = 0.7, status = null, liveFolder = null, runSource = "web";
+  let runNote = "";  // the current search's link patterns, as a sentence
   let problems = [];  // the current search's Problems list, kept live from "problem" events
   const MAX_PROBLEMS = 100;
 
@@ -378,29 +442,175 @@
   setInterval(pollHealth, 5000);
 
   // ---- step 1/2: rubric ----------------------------------------------------------------
+  let genSeq = 0;  // the newest generation; an older one that finishes late is ignored
+  function stopWaitingForGeneration() {
+    genSeq++;
+    $("genBtn").disabled = false;
+    $("genBtn").textContent = "Generate checklist";
+    $("prompt").readOnly = false;
+  }
   $("genBtn").addEventListener("click", async () => {
     const prompt = $("prompt").value.trim();
     setError($("genError"), "");
     if (!prompt) { setError($("genError"), "Describe the images you want first."); return; }
+    const seq = ++genSeq;
     $("genBtn").disabled = true;
     $("genBtn").textContent = "Generating…";
     $("prompt").readOnly = true;  // the checklist is for this description: it cannot change while the model writes it
     try {
       const r = await api("/api/rubric", { method: "POST", body: JSON.stringify({ prompt }) });
-      $("rubric").value = r.rubric;
-      $("tagId").value = r.id;
-      $("threshold").value = r.suggested_threshold;
-      show($("rubricBox"), true);
-      $("rubric").focus();
+      if (seq !== genSeq) return;  // a saved checklist was used meanwhile: it wins
+      fillChecklist(r.rubric, r.id, r.suggested_threshold, prompt.slice(0, 80));
     } catch (e) {
-      setError($("genError"), e.message);
+      if (seq === genSeq) setError($("genError"), e.message);
     } finally {
-      $("genBtn").disabled = false;
-      $("genBtn").textContent = "Generate checklist";
-      $("prompt").readOnly = false;
+      if (seq === genSeq) {
+        $("genBtn").disabled = false;
+        $("genBtn").textContent = "Generate checklist";
+        $("prompt").readOnly = false;
+      }
     }
   });
   $("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter") $("genBtn").click(); });
+
+  // Step 2 with a checklist in it: just generated, or picked from the saved ones (no model call).
+  function fillChecklist(rubric, id, threshold, saveAs) {
+    $("rubric").value = rubric;
+    $("tagId").value = id;
+    $("threshold").value = threshold;
+    $("saveName").value = saveAs;
+    $("saveNote").textContent = "";
+    setError($("saveError"), "");
+    show($("replaceForm"), false);
+    show($("rubricBox"), true);
+    $("rubric").focus();
+  }
+
+  // ---- saved checklists ------------------------------------------------------------------
+  let saved = [];
+  const currentSaved = () => saved.find(c => c.name === $("savedSelect").value);
+  let renameTarget = null, deleteTarget = null;  // the checklist a form was opened for: it acts on that one
+
+  function closeSavedForms() {
+    renameTarget = deleteTarget = null;
+    show($("renameForm"), false);
+    show($("deleteForm"), false);
+    setError($("savedError"), "");
+  }
+
+  async function loadSaved(select) {
+    try { saved = (await api("/api/checklists")).checklists; } catch { return; }  // the select stays hidden
+    const sel = $("savedSelect");
+    sel.replaceChildren(...saved.map(c => el("option", { value: c.name }, c.name)));
+    if (select && saved.some(c => c.name === select)) sel.value = select;
+    show($("savedBox"), saved.length > 0);
+    closeSavedForms();
+  }
+
+  $("savedSelect").addEventListener("change", closeSavedForms);
+  $("useSavedBtn").addEventListener("click", () => {
+    const c = currentSaved();
+    if (!c) return;
+    closeSavedForms();
+    stopWaitingForGeneration();  // a checklist still being generated must not replace this one
+    $("prompt").value = c.prompt;
+    setError($("genError"), "");
+    fillChecklist(c.rubric, c.tag_id, c.suggested_threshold ?? 0.7, c.name);
+  });
+
+  $("renameSavedBtn").addEventListener("click", () => {
+    const c = currentSaved();
+    if (!c) return;
+    closeSavedForms();
+    renameTarget = c.name;
+    $("renameInput").value = c.name;
+    show($("renameForm"), true);
+    $("renameInput").focus();
+    $("renameInput").select();
+  });
+  $("renameCancelBtn").addEventListener("click", closeSavedForms);
+  $("renameOkBtn").addEventListener("click", async () => {
+    const target = renameTarget, name = $("renameInput").value.trim();
+    if (target === null) return;
+    if (!name) { setError($("savedError"), "Type the new name."); return; }
+    if (name.length > 80) { setError($("savedError"), "The name can be at most 80 characters."); return; }
+    $("renameOkBtn").disabled = true;
+    try {
+      const r = await api("/api/checklists/rename", { method: "POST", body: JSON.stringify({ name: target, new_name: name }) });
+      await loadSaved(r.name);
+    } catch (e) {
+      setError($("savedError"), e.message);
+    } finally {
+      $("renameOkBtn").disabled = false;
+    }
+  });
+  $("renameInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("renameOkBtn").click();
+    else if (e.key === "Escape") closeSavedForms();
+  });
+
+  $("deleteSavedBtn").addEventListener("click", () => {
+    const c = currentSaved();
+    if (!c) return;
+    closeSavedForms();
+    deleteTarget = c.name;
+    $("deleteAsk").textContent = `Delete the saved checklist '${c.name}'? Your past searches are not affected.`;
+    show($("deleteForm"), true);
+    $("deleteCancelBtn").focus();
+  });
+  $("deleteCancelBtn").addEventListener("click", closeSavedForms);
+  $("deleteOkBtn").addEventListener("click", async () => {
+    const target = deleteTarget;
+    if (target === null) return;
+    $("deleteOkBtn").disabled = true;
+    try {
+      await api("/api/checklists/delete", { method: "POST", body: JSON.stringify({ name: target }) });
+      await loadSaved();
+    } catch (e) {
+      setError($("savedError"), e.message);
+    } finally {
+      $("deleteOkBtn").disabled = false;
+    }
+  });
+
+  let pendingReplace = null;  // exactly what got "already exists": Replace sends this, not the fields as they are now
+  async function saveChecklist(overwrite, fixed) {
+    setError($("saveError"), "");
+    $("saveNote").textContent = "";
+    const name = fixed ? fixed.name : $("saveName").value.trim();
+    const prompt = fixed ? fixed.prompt : $("prompt").value.trim();
+    const tag_id = fixed ? fixed.tag_id : $("tagId").value.trim();
+    const rubric = fixed ? fixed.rubric : $("rubric").value.trim();
+    if (!name) { setError($("saveError"), "Type a name to save it under."); return; }
+    if (name.length > 80) { setError($("saveError"), "The name can be at most 80 characters."); return; }
+    if (!prompt || prompt.length > 300) { setError($("saveError"), "The description must be 1 to 300 characters."); return; }
+    if (!rubric || rubric.length > 2000) { setError($("saveError"), "The checklist must be 1 to 2000 characters."); return; }
+    $("saveBtn").disabled = true;
+    try {
+      const r = await api("/api/checklists", { method: "POST", body: JSON.stringify({ name, prompt, tag_id, rubric, overwrite }) });
+      show($("replaceForm"), false);
+      pendingReplace = null;
+      $("saveNote").textContent = `Saved as '${r.name}'.`;
+      await loadSaved(r.name);
+    } catch (e) {
+      if (e.status === 409 && !overwrite && /already exists/.test(e.message)) {
+        pendingReplace = { name, prompt, tag_id, rubric };
+        $("replaceAsk").textContent = `A saved checklist named '${name}' already exists. Replace it with this one?`;
+        show($("replaceForm"), true);
+        $("replaceCancelBtn").focus();
+      } else {
+        setError($("saveError"), e.message);
+      }
+    } finally {
+      $("saveBtn").disabled = false;
+    }
+  }
+  $("saveBtn").addEventListener("click", () => saveChecklist(false));
+  $("saveName").addEventListener("input", () => { pendingReplace = null; show($("replaceForm"), false); });  // the question was about the old name
+  $("saveName").addEventListener("keydown", (e) => { if (e.key === "Enter") $("saveBtn").click(); });
+  $("replaceOkBtn").addEventListener("click", () => { if (pendingReplace) saveChecklist(true, pendingReplace); });
+  $("replaceCancelBtn").addEventListener("click", () => { pendingReplace = null; show($("replaceForm"), false); });
+  loadSaved();
 
   // ---- step 3: start a run ---------------------------------------------------------------
   $("startBtn").addEventListener("click", async () => {
@@ -418,6 +628,16 @@
       stay_in_path: $("stayInPath").checked,
       prefer_originals: $("originals").checked, min_megapixels: num("minMp"),
     };
+    if (!folderMode) {  // folder scans ignore link patterns
+      const lines = (id) => $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      body.follow_include = lines("followInclude");
+      body.follow_exclude = lines("followExclude");
+      for (const [list, box] of [[body.follow_include, "Only follow links containing"],
+                                 [body.follow_exclude, "Never follow links containing"]]) {
+        if (list.length > 20) { setError($("startError"), `'${box}' can have at most 20 patterns.`); return; }
+        if (list.some(p => p.length > 200)) { setError($("startError"), `Each pattern in '${box}' can be at most 200 characters.`); return; }
+      }
+    }
     $("startBtn").disabled = true;
     try {
       const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
@@ -459,6 +679,7 @@
     runThreshold = threshold;
     runSource = source;
     liveFolder = null;
+    runNote = "";
     status = null;  // the previous run's final status must not leak into this one (renderCounts, onerror)
     problems = [];
     matches.clear();
@@ -466,7 +687,7 @@
     setError($("runError"), "");
     show($("progress"), true);
     show($("newBtn"), false);
-    $("setup").querySelectorAll("input, textarea, button").forEach(e => e.disabled = true);
+    $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = true);
     renderStats({});
     $("progress").scrollIntoView({ behavior: "smooth", block: "start" });
     setTimeout(loadHistory, 1500);  // the new run's folder now exists
@@ -479,6 +700,8 @@
       renderStats(run.stats, run.current_page);
       renderErrors(run.errors);
       setFolder(run.folder);
+      runNote = patternsText(run.options);
+      if (view.live) $("patternsNote").textContent = runNote;
       setStatus(run.status, run.message);
     });
     es.addEventListener("problem", (ev) => {
@@ -575,7 +798,7 @@
   $("resumeBtn").addEventListener("click", () => control("resume"));
   $("cancelBtn").addEventListener("click", () => control("cancel"));
   $("newBtn").addEventListener("click", () => {
-    $("setup").querySelectorAll("input, textarea, button").forEach(e => e.disabled = false);
+    $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = false);
     $("setup").scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
@@ -598,8 +821,18 @@
     renderCounts();
   }
 
-  function showView(v, list, threshold, title, folder) {
+  // "Only follow links containing: a, b. Never follow links containing: c." for a search that used link patterns.
+  function patternsText(options) {
+    const inc = (options && options.follow_include) || [], exc = (options && options.follow_exclude) || [];
+    const parts = [];
+    if (inc.length) parts.push(`Only followed links containing: ${inc.join(", ")}.`);
+    if (exc.length) parts.push(`Never followed links containing: ${exc.join(", ")}.`);
+    return parts.join(" ");
+  }
+
+  function showView(v, list, threshold, title, folder, note) {
     view = { ...v, count: list.length, shown: 0 };
+    $("patternsNote").textContent = note || "";
     $("resultsTitle").textContent = title;
     $("grid").replaceChildren(...list.map(card));
     $("minConf").min = String(threshold);
@@ -613,7 +846,7 @@
 
   function showLive() {
     showView({ live: true, base: `/api/runs/${runId}` }, [...matches.values()], runThreshold, "4. Matches",
-             liveFolder);
+             liveFolder, runNote);
   }
   $("backToRun").addEventListener("click", () => {
     showLive();
@@ -721,7 +954,8 @@
       try {
         const doc = await api(`/api/history/${encodeURIComponent(it.id)}`);
         showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}` }, doc.matches,
-                 doc.threshold ?? 0, `Past search: ${it.tag || "?"} in ${where(it)}`, doc.folder);
+                 doc.threshold ?? 0, `Past search: ${it.tag || "?"} in ${where(it)}`, doc.folder,
+                 patternsText(doc.options));
       } catch (e) {
         alert(`Couldn't open that search: ${e.message}`);
         return;

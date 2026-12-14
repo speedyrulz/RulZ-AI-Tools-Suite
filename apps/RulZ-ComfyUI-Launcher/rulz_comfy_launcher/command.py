@@ -9,7 +9,7 @@ import re
 import shlex
 from dataclasses import dataclass
 
-from .model import GPU_AUTO, GPU_CPU, GPU_SELECT, OptionState, Profile
+from .model import GPU_AUTO, GPU_CPU, GPU_LEAST, GPU_SELECT, GpuRef, OptionState, Profile
 from .options import MANAGED_OPTIONS, Catalog, OptionSpec, unknown_spec
 
 LOG_PREFIX = "[launcher] "
@@ -167,8 +167,44 @@ def preview_command(profile: Profile, catalog: Catalog,
         ids = [str(lookup[g.uuid]) if g.uuid in lookup else "?" for g in profile.gpus]
         words += ["--cuda-device", ",".join(ids)]
         prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
+    elif profile.gpu_mode == GPU_LEAST:
+        words += ["--cuda-device", "(picked at start)"]
+        prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
     words += tail_args(profile, catalog)
     return prefix + shlex.join(words)
+
+
+def resolve_least_gpu(profile: Profile, gpus: list,
+                      taken_uuids: set[str]) -> tuple[Profile | None, str]:
+    """Turn a "least used GPU" profile into an ordinary "selected GPU" snapshot.
+
+    Other modes come back unchanged with an empty reason. ``(None, reason)``
+    means no card could be picked and the server must not start.
+    """
+    if profile.gpu_mode != GPU_LEAST:
+        return profile, ""
+    from .gpus import pick_least_used   # gpus.py needs Qt; keep this module importable without it
+    if not gpus:
+        return None, ("No GPU readings are available, so no card could be picked. "
+                      "Check that nvidia-smi works, or pick a GPU by name.")
+    card, reason = pick_least_used(gpus, [g.uuid for g in profile.gpus], taken_uuids)
+    if card is None:
+        return None, reason
+    snap = profile.snapshot()
+    snap.gpu_mode = GPU_SELECT
+    snap.gpus = [GpuRef(uuid=card.uuid, name=card.name)]
+    return snap, reason
+
+
+def taken_gpu_uuids(active_profiles: list[Profile], all_gpus: list) -> set[str]:
+    """Cards used by the running or queued servers of this launcher."""
+    taken: set[str] = set()
+    for p in active_profiles:
+        if p.gpu_mode == GPU_AUTO:
+            taken.update(g.uuid for g in all_gpus)
+        elif p.gpu_mode == GPU_SELECT:
+            taken.update(g.uuid for g in p.gpus)
+    return taken
 
 
 def _probe_host(profile: Profile) -> str:
@@ -233,8 +269,9 @@ def _check_option(spec: OptionSpec, state: OptionState) -> str | None:
     return None
 
 
-def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
-    """Problems with one profile on its own."""
+def validate(profile: Profile, catalog: Catalog, gpus: list | None = None) -> list[Issue]:
+    """Problems with one profile on its own. ``gpus`` (live readings) is only
+    used to check the allowed cards of "least used GPU"."""
     issues: list[Issue] = []
 
     def error(message):
@@ -255,6 +292,11 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
         error("The listen address must not contain spaces (separate several addresses with commas).")
     if profile.gpu_mode == GPU_SELECT and not profile.gpus:
         error("'Selected GPUs' is chosen, but no GPU is ticked.")
+    if profile.gpu_mode == GPU_LEAST and profile.gpus and gpus:
+        present = {g.uuid for g in gpus}
+        if not any(g.uuid in present for g in profile.gpus):
+            warning("'Least used GPU' is limited to cards that are not present any more. "
+                    "Tick other cards, or none to allow any card.")
     if profile.gpu_mode == GPU_SELECT and len(profile.gpus) > 1:
         cuda = catalog.get("--cuda-device")
         if cuda is not None and cuda.type == "int":
@@ -321,6 +363,8 @@ def validate_together(starting: list[Profile], running: list[Profile]) -> list[I
                 continue
             if a.port == b.port:
                 issues.append(Issue("error", f"'{a.name}' and '{b.name}' both use port {a.port}."))
+            if GPU_LEAST in (a.gpu_mode, b.gpu_mode):
+                continue   # the card is picked at start (the window resolves it first), so nothing to compare yet
             da, db = _device_set(a), _device_set(b)
             if da is None and db is None:
                 issues.append(Issue("warning", f"'{a.name}' and '{b.name}' both use every GPU "
@@ -379,6 +423,8 @@ def build_launch_script(profile: Profile, catalog: Catalog) -> str:
         add("  # --- end of commands from the configuration ---")
 
     add("  RCL_GPU_ARGS=()")
+    if profile.gpu_mode == GPU_LEAST:
+        add("  rcl_say 'No card was picked for \"Least used GPU\", so ComfyUI sees every card.'")
     if profile.gpu_mode == GPU_SELECT and profile.gpus:
         uuids = " ".join(q(g.uuid) for g in profile.gpus)
         add("  export CUDA_DEVICE_ORDER=PCI_BUS_ID")

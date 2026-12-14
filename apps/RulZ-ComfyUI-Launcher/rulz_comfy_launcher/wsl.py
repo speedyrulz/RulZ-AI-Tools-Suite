@@ -5,7 +5,7 @@ import re
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
-WSL_EXE = "wsl.exe"
+from .sysexe import WSL_EXE  # noqa: E402,F401 - the full System32 path, never a wsl.exe found on PATH
 
 
 def base_args(distro: str = "", user: str = "") -> list[str]:

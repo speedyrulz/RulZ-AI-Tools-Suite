@@ -2,23 +2,38 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import sys
+import time
 import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QLockFile, QTimer
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtNetwork import QLocalSocket
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-from . import APP_NAME, __version__
-from .model import ConfigStore, default_config_dir
+from . import APP_NAME, __version__, control, pipename
+from .ipc import ControlServer
+from .model import ConfigStore
 from .winjob import JobObject
 
+# The pipe name rule lives in pipename.py, shared with rcl; the old name stays for callers and tests.
+_server_name = pipename.server_name
 
-def _server_name(config_path: Path) -> str:
-    digest = hashlib.sha1(str(config_path).lower().encode("utf-8")).hexdigest()[:12]
-    return f"rulz-comfyui-launcher-{digest}"
+TRAY_RETRY_MS = 2000       # --minimized: how often to look for the notification area again
+TRAY_RETRY_LIMIT = 30      # ... and how often (60 s), then the window starts minimized instead
+
+
+def _log_error(folder: Path | None, text: str) -> None:
+    """A line in error.log next to the config file, for what a quiet start (--minimized, --autostart) does
+    not show in a box."""
+    if folder is None:
+        return
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / "error.log", "a", encoding="utf-8") as handle:
+            handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
+    except OSError:
+        pass
 
 
 def _already_running(name: str) -> bool:
@@ -33,24 +48,61 @@ def _already_running(name: str) -> bool:
     return True
 
 
-def _take_lock(lock, server_name: str) -> bool:
+def _take_lock(lock, server_name: str, quiet: bool = False, log_folder: Path | None = None) -> bool:
     """Try the one-launcher lock. False means another launcher is running and this one should exit.
     A lock that fails for another reason (no permission, a read-only folder) is reported with its
-    real reason and the launcher goes on without the lock."""
+    real reason and the launcher goes on without the lock.
+
+    ``quiet`` (a start with --minimized or --autostart, nobody asked to see a window): no box, the
+    reason goes to error.log instead, and the launcher that is already running is not asked to show
+    its window either."""
     if lock.tryLock(200):
         return True
     error = lock.error()
     if error == QLockFile.LockError.LockFailedError:
-        if not _already_running(server_name):
+        if quiet:
+            _log_error(log_folder, f"{APP_NAME} is already running for this configuration file; "
+                                   "this start (in the tray) ended.")
+        elif not _already_running(server_name):
             QMessageBox.information(None, APP_NAME, f"{APP_NAME} is already running.")
         return False
     reason = ("No permission to create the lock file next to the configuration."
               if error == QLockFile.LockError.PermissionError
               else "The lock file could not be created for an unknown reason.")
+    if quiet:
+        _log_error(log_folder, f"{reason} The launcher started anyway, without its protection against "
+                               "being opened twice for the same configuration file.")
+        return True
     QMessageBox.warning(None, APP_NAME,
                         f"{reason}\n\nThe launcher starts anyway, without its protection against being "
                         "opened twice for the same configuration file.")
     return True
+
+
+def _start_minimized(window, tray_available=QSystemTrayIcon.isSystemTrayAvailable,
+                     interval_ms: int = TRAY_RETRY_MS, tries: int = TRAY_RETRY_LIMIT) -> None:
+    """Start hidden in the tray. At sign-in the notification area may not be there yet: look again every
+    2 s for a minute, then show the window minimized, so it is never invisible without a tray icon."""
+    if tray_available() and window.start_hidden():
+        return
+    left = [tries]
+    timer = QTimer(window)
+    timer.setInterval(interval_ms)
+
+    def again():
+        left[0] -= 1
+        if window.isVisible():
+            timer.stop()   # shown meanwhile (a second launcher asked for it): never hide it again
+        elif tray_available() and window.start_hidden():
+            timer.stop()
+        elif left[0] <= 0:
+            timer.stop()
+            window.showMinimized()
+
+    # A child of the window, stopped (not deleted) when done: it goes with the window.
+    timer.timeout.connect(again)
+    timer.start()
+    window._tray_retry_timer = timer   # for tests, and so it is not collected
 
 
 def _install_crash_log(folder: Path) -> None:
@@ -92,10 +144,13 @@ def _install_crash_log(folder: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=APP_NAME, description="Start ComfyUI instances that run in WSL.")
     parser.add_argument("--config", help="path of the config file (default: %%APPDATA%%\\RulZ ComfyUI Launcher\\config.json)")
+    parser.add_argument("--minimized", action="store_true", help="start hidden in the tray")
+    parser.add_argument("--autostart", action="store_true", help="started at sign-in (used by the Startup shortcut)")
     parser.add_argument("--version", action="version", version=__version__)
     args, qt_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
+    quiet = bool(args.minimized or args.autostart)
 
-    config_path = Path(args.config).resolve() if args.config else default_config_dir() / "config.json"
+    config_path = pipename.config_path_from_arg(args.config)
 
     if sys.platform == "win32":
         try:
@@ -119,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     lock = QLockFile(str(config_path.with_name(config_path.name + ".lock")))
     lock.setStaleLockTime(0)
-    if not _take_lock(lock, server_name):
+    if not _take_lock(lock, server_name, quiet=quiet, log_folder=config_path.parent):
         return 0
 
     _install_crash_log(config_path.parent)
@@ -133,21 +188,23 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(theme.app_icon())
     job = JobObject()
     window = MainWindow(store, job)
+    window.autostart_requested = bool(args.autostart)
+    window.quiet_start = quiet   # no box about the config file at start; a tray message instead
 
-    server = QLocalServer(app)
-    QLocalServer.removeServer(server_name)
-    server.listen(server_name)
+    # The local socket: "show your window" from a second launcher, and commands from rcl.
+    server = ControlServer(server_name, lambda request: control.handle(window, request, control.SOURCE_RCL), app)
+    server.show_requested.connect(window.show_and_raise)
+    if not server.listen():
+        _log_error(config_path.parent, f"The local socket could not be opened ({server.error_string()}); "
+                                       "rcl cannot reach this launcher.")
 
-    def on_connection():
-        connection = server.nextPendingConnection()
-        if connection is not None:
-            connection.disconnectFromServer()
-            connection.deleteLater()
-        window.show_and_raise()
-
-    server.newConnection.connect(on_connection)
-    window.show()
-    QTimer.singleShot(0, window.raise_)
+    if args.minimized:
+        _start_minimized(window)
+    else:
+        window.show()
+        QTimer.singleShot(0, window.raise_)
+    if args.autostart:
+        window.begin_autostart()   # waits for WSL off the GUI thread, then starts the checked ones if set
     code = app.exec()
     lock.unlock()
     return code

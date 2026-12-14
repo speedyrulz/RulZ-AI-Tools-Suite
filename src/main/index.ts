@@ -420,6 +420,9 @@ async function main(): Promise<void> {
   handle('apps:install', (id, opts) => apps.install(id, opts))
   handle('apps:update', (id) => apps.update(id))
   handle('apps:repair', (id) => apps.repair(id))
+  handle('apps:versions', (id) => apps.versions(id))
+  handle('apps:installVersion', (id, tag) => apps.installVersion(id, tag))
+  handle('apps:setHold', (id, held) => apps.setHold(id, held))
   handle('apps:cancel', (id) => apps.cancel(id))
   /** Close-on-launch's wait after the Launch button (800 ms). */
   let launchCloseTimer: ReturnType<typeof setTimeout> | null = null

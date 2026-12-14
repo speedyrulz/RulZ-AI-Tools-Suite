@@ -1491,3 +1491,323 @@ styles (the design guide could not be read).
   name, worked out on the file's own side, as `headers.model_file_item` stores it). A non-link row gets that; a
   Windows file without one is resolved locally; a WSL file seen from Windows without one keeps the row's previous
   real_path (the next scan sets it right). A link row keeps its target's.
+
+# 0.6.0: Space overview and disk health re-check
+
+Two features, both read-only for model files. The only things written are the app's own index, `settings.json` and
+`notes.json` (Accept the new contents, below).
+
+## Space tab (`space.py`, `ui/space_tab.py`)
+
+`space.py` is pure: functions over the records `Library` already assembles (`_assemble()`), no disk access, no index
+writes. `Library.space()` returns:
+
+```python
+{
+  'total': {'files': int, 'bytes': int},           # each real file once: (side, real_path), as totals() counts
+  'by_source': [{'root_id', 'label', 'side', 'files', 'bytes'}],   # biggest first
+  'by_kind':   [{'kind', 'files', 'bytes'}],                       # biggest first
+  'by_base':   [{'base_model', 'files', 'bytes'}],                 # '' is shown as "Unknown"; biggest first
+  'biggest':   [{'key', 'name', 'side', 'path', 'kind', 'size'}],  # the 20 biggest real files
+  'duplicates': {'bytes': int, 'groups': int, 'top': [{'sha256', 'name', 'count', 'wasted'}]},  # top 10 by wasted
+  'holding': {'bytes': int, 'entries': int},       # exactly what Empty all would remove (the Holding tab's number)
+}
+```
+
+- Every sum counts a real file once, so a link (symlink, junction) to another indexed file adds 0 bytes, and two links
+  to one file are not a duplicate (the same rule as `totals()` and `duplicates()`). Hard links are separate real
+  paths and count as copies: a known limit, said in the README.
+- A file in several groups (a source and a kind) counts once in each group; groups within one list never overlap.
+- Only the sources that are turned on are counted (the same records as the Library).
+- `holding` reuses what the Holding tab shows; it lists the holding folders (one WSL agent run when WSL folders are
+  on), so `space()` may block: call it off the UI loop, like `held()`.
+- The tab: a totals line, then the three lists as rows with a bar (share of the total), file count and size; the 20
+  biggest files (click: open the file in the Library detail panel, as Duplicates and Problems do); the duplicates
+  line with its top 10 groups and a link to the Duplicates tab; the Holding line with a link to the Holding tab. It
+  redraws when the index revision changes, like the other tabs. Nothing on it changes a file.
+
+## Disk health re-check (`verify.py`, `hashing.py`, `wsl_agent.py`, `index.py`)
+
+Purpose: find files whose bytes changed on disk while their size and modified time did not (disk or memory damage).
+
+### Which files
+
+A file is due for a re-check when its row has a current hash (`hash_state == 'done'`, `sha_size == size`, `sha_mtime`
+within `HASH_MTIME_TOLERANCE` of `mtime`), it is in a source that is turned on, and it is not a link to another
+indexed file (the real file is checked once, through its own row). Files are taken oldest check first (never checked
+= oldest), then smallest first, until the run's byte budget is used up; the file that crosses the budget is still
+checked whole. The next run carries on with the files that were not reached.
+
+### How a file is checked
+
+- It is read again **from the disk, not the operating system's file cache**: on Windows through
+  `fsops._UncachedReader` (falling back to a normal read only when the drive refuses unbuffered reads, as the copy
+  check does); in WSL by the agent's `hash` command with a new optional flag `--nocache`, which calls
+  `posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` before reading (best effort; the agent stays standard-library only and
+  Python 3.8 compatible). A plain `hash` call without the flag behaves exactly as before.
+- The same stability checks as hashing: the opened file must be the path's file, and size and mtime must be the same
+  before and after. A file that changed while it was read gives an error result, not "changed".
+- The read happens in the hash worker (`HashQueue`), as a second kind of job: re-check jobs run only when no hash job
+  is queued (a hash job queued later goes first at the next file), share Pause and cancel with hashing, and show in
+  `hash_status()` as `{'mode': 'verify', ...}` so the UI can say "Re-checking" instead of "Hashing". A file a file
+  action has blocked is skipped, as for hashing.
+- **A re-check never calls `set_hash`.** It never changes `sha256`, `hash_state`, `sha_size` or `sha_mtime`.
+
+### What is stored
+
+A new table, added like `pickle_scans` (only when the index is opened with repair, i.e. not in the inert state):
+
+```sql
+CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, size INTEGER, mtime REAL,
+    expected TEXT, found TEXT, state TEXT, error TEXT, PRIMARY KEY (side, real_path));
+```
+
+- `state`: `ok` (found == expected), `changed` (found != expected, and size and mtime were still the row's), `error`
+  (could not be read: `error` says why).
+- A row is only written when the file's size and mtime at the read are still the index row's; otherwise nothing is
+  stored (a rescan will see the change and the file is hashed again the normal way).
+- A verify row whose (size, mtime) no longer match the file row, or whose `expected` is no longer the row's sha256, is
+  ignored (stale) and replaced at the next check.
+- `meta` keys: `verify_last_start` (time the last scheduled or manual run started).
+
+### What the user sees
+
+- A file whose valid verify row is `changed` gets the flag **`changed on disk`** (label "Changed on disk", danger
+  tone), after `damaged?` in `FLAG_ORDER`. It shows in Problems and in the Library flag filter. The record gets
+  `verify: {'state', 'checked_at', 'expected', 'found', 'error'}` (or None).
+- The Library detail panel shows "Last re-checked: <date>" (or "Never re-checked") for files with a current hash, and
+  for a changed file both hashes.
+- Problems, on a changed file:
+  - **Hash again**: re-checks just this file now (a re-check job, first in line among re-check jobs). Useful to rule
+    out a one-off read error.
+  - **Accept the new contents**: after a confirm that says what happens, stores `found` as the file's hash
+    (`Index.set_hash` with the verify row's size and mtime, so it only takes when the file is unchanged since), marks
+    the verify row `ok`, and **copies** the notes, tags and favourite of the old hash to the new one when the new hash
+    has none (the old hash keeps its notes: other copies may still have the old, good contents). If the new hash
+    already has notes, nothing is copied and the message says so. Civitai details are looked up again only as usual.
+  - The text says plainly: the app does not repair or delete the file; if the Duplicates tab shows another copy with
+    the old hash, that copy may be the good one.
+- The app never deletes, moves or rewrites a model file because of a re-check.
+
+### Settings and schedule
+
+- `Settings.verify_days: int = 0` (0 = never; otherwise 1..365) and `Settings.verify_budget_gb: int = 200`
+  (10..100000). Read like `auto_rescan_minutes`: an unreadable value falls back to its default and is reported the
+  same way.
+- The background timer that runs the automatic rescan also looks at the re-check: due when `verify_days > 0` and
+  `verify_last_start` is missing or older than `verify_days` days. It starts only when the automatic rescan would be
+  allowed to start (same busy rules: no scan, file action, hashing or queued hash, index rebuild request, start-up,
+  first minute after start, inert, closing). `verify_last_start` is set when a run starts, so a run that is stopped is
+  not retried sooner than the number of days.
+- Settings, new section **Disk health re-check**: the two numbers, a **Re-check now** button (starts a run with the
+  budget now, under the same busy rules except the schedule; refused with a message when something is running), and
+  a status line: last run (date, files checked, GB read, changed found) or "Never run", and the next due date.
+- `Library.verify_status()`: `{'running': bool, 'done': int, 'total': int, 'bytes_done': int, 'bytes_total': int,
+  'last': {'started', 'files', 'bytes', 'changed', 'errors'} | None, 'next_due': float | None}`.
+- `Library.start_verify()`, `Library.verify_again(key)`, `Library.accept_new_contents(key)`; all refuse while inert
+  (`_refuse_if_inert`).
+
+## As built (0.6.0 reviews and 0.6.1): where the code differs from the text above
+
+- **The automatic rescan is not held back by a re-check** (it can run for hours): while the worker is re-checking,
+  `_auto_rescan_busy` counts only queued hash jobs (`hash_status()['hash_queue']`, reported in verify mode) and an
+  index rebuild request. A hash job queued during a re-check still runs first at the next file.
+- **Accept the new contents checks the file on the disk first**: Windows `os.stat`, WSL a new agent command
+  `stat <path>` (one line `{"type": "stat", "size", "mtime"}` or an error line; standard library only). It refuses
+  ("The file changed since the re-check: use Hash again first.") unless size and mtime match the verify row by
+  `same_stat` (2 ms, like every other disk-versus-index check). 0.6.0 compared the mtime exactly; 0.6.1 went back to
+  `same_stat`, because the verify row holds the index row's mtime, which a rescan keeps when the disk differs by less
+  than 2 ms, so an exact compare could refuse Accept forever for such a file. Left as is: a change in the moment
+  between that stat and the hash being stored is not caught (a change that moves the mtime is seen by the next scan).
+- **The Windows re-check checks the opened file's identity**: `fsops._UncachedReader.identity()` gives the open file's
+  (volume, file index), from `GetFileInformationByHandleEx(FileIdInfo)`, else `GetFileInformationByHandle` (FAT/exFAT:
+  32-bit volume serial), else `os.fstat` after a fallback to a normal read; `hashing.same_identity` compares it with
+  `os.stat`'s `(st_dev, st_ino)` on the low 32/64 bits, after opening and again after the read loop. A mismatch is an
+  error result.
+- **Nothing of a re-check touches the index once `HashQueue.close()` has started** (`_store_guard`), and
+  `Library._verify_done` writes nothing once the Library is closing. A result stored during `Library.close()`'s wait
+  for a file action, before the queue is closed, is allowed (the index is still open).
+- **Meta keys:** `verify_last_start` (as above) and `verify_last` (JSON: `started`, `files`, `bytes`, `changed`,
+  `errors` of the last finished run).
+- A run that only re-checked does not run the after-hashing hook (relink, Civitai, pickle check).
+
+# 0.7.0: "Used by" workflows and Check a workflow (read-only)
+
+The app reads ComfyUI workflow files to show which workflows use each model, and checks a workflow you give it for
+models you have or are missing. **Read-only:** no workflow file and no model file is ever changed; the app makes no
+network request for this feature (links are only shown).
+
+## Workflow folders (`config.py`, `sources.py`, settings UI)
+
+- `Settings.workflow_folders: list[WorkflowFolder]`, a list of its own (not `roots`: the model scan never walks these).
+  `WorkflowFolder(id: str, label: str, side: Side, path: str, enabled: bool = True, detected: bool = True)`, ids
+  `wf-<n>` stable like root ids. Read like `roots`: a damaged entry is skipped and reported the same way; an unknown
+  key is kept out.
+- Detected on the first start that has none (and by a **Find workflow folders** button): for each ComfyUI install
+  the app already detects (WSL `find-comfyui`, and any ComfyUI root on Windows), its `user/<name>/workflows` folders
+  and `user/<name>/subgraphs` folders that exist. Nothing else is detected (no drive search).
+- Settings, new section **Workflow folders**: the list (label, side, path, on/off switch, **Rescan**, **Remove**),
+  **Add a folder** (side + path, like adding a model folder), **Find workflow folders**. Removing only forgets the
+  folder.
+
+## Reading workflows (`workflows.py`, stdlib only, Python 3.8 compatible: imported by `wsl_agent.py`)
+
+`parse(data: bytes, name: str) -> {'kind': 'ui' | 'api' | 'png' | 'unknown', 'refs': [ref], 'error': str}`, never
+raises. A ref is `{'name': str, 'node': str, 'directory': str, 'url': str}`.
+
+- **UI format** (`nodes`, `links`, ...): every node in `nodes` and in `definitions.subgraphs[*].nodes`. From each node:
+  - every string in `widgets_values` (a list, or the values of a dict) that ends with a model extension (`.safetensors`,
+    `.sft`, `.gguf`, `.ckpt`, `.pt`, `.pth`, `.bin`, `.onnx`, case-insensitive): `name` = that string, `node` = the
+    node's `type`, `directory` = '' unless known from the node type (table below);
+  - every entry of `properties.models` (a list of dicts with `name`, `directory`, `url`): taken as a ref too, with its
+    `directory` and `url`.
+  Muted and bypassed nodes count like the others.
+- **API format** (a dict of `{id: {'class_type', 'inputs'}}`): every string input value with a model extension.
+- **PNG** (ComfyUI output pictures): the `tEXt`, `iTXt` and `zTXt` chunks named `workflow` (UI format) or `prompt`
+  (API format), read with `zlib`/`struct` only, stopping at `IEND`; `workflow` wins when both are there.
+- Limits: files over 32 MB are not read (`error`); JSON nested deeper than Python's limit gives `error`, not a crash;
+  at most 2,000 refs per file. Duplicate refs in one file (same name and directory) are listed once.
+- Node type to directory (used only as a hint): `CheckpointLoaderSimple`/`CheckpointLoader`/`ImageOnlyCheckpointLoader`
+  -> `checkpoints`; `LoraLoader`/`LoraLoaderModelOnly` -> `loras`; `VAELoader` -> `vae`; `CLIPLoader`/
+  `DualCLIPLoader`/`TripleCLIPLoader` -> `text_encoders`; `UNETLoader` -> `diffusion_models`; `ControlNetLoader` ->
+  `controlnet`; `UpscaleModelLoader` -> `upscale_models`; `CLIPVisionLoader` -> `clip_vision`; `StyleModelLoader` ->
+  `style_models`. Anything else: ''.
+
+## Workflow index (`index.py`, `wsl_agent.py`, `service.py`)
+
+- New table, added like `pickle_scans` (only with repair):
+  `CREATE TABLE IF NOT EXISTS workflows (side TEXT, path TEXT, folder_id TEXT, name TEXT, size INTEGER, mtime REAL,
+  kind TEXT, refs TEXT, error TEXT, seen INTEGER, PRIMARY KEY (side, path));` (`refs` is JSON).
+- **Scanning** a workflow folder lists its `*.json` files (recursive, links not followed, at most 10,000 files per
+  folder) and parses only the files whose size or mtime changed (`same_stat`); files gone are removed from the table.
+  Windows folders are read directly; WSL folders by a new agent command `workflows <folder>...` that walks, stats and
+  parses inside WSL and prints one line per file (`{"type": "workflow", "path", "size", "mtime", "kind", "refs",
+  "error"}`; files known unchanged are passed on stdin as `{"path", "size", "mtime"}` lines and answered with
+  `{"type": "same", "path"}`, so they are not parsed again).
+- Workflow folders are scanned at each scan (start-up, **Rescan all**, the automatic rescan) after the model folders,
+  and by their own **Rescan**. A folder that is off or removed has its rows dropped. A scan of workflow folders never
+  blocks file actions longer than a model scan does (same scan slot).
+
+## Matching refs to model files (`workflows.py` pure functions, `service.py`)
+
+A ref's `name` is cleaned: `\` -> `/`, leading `./` and `/` removed, compared case-sensitively on WSL files and
+case-insensitively on Windows files. For each model record:
+
+1. **Match:** the record's path ends with `/<model-type folder>/<name>` where `<model-type folder>` is one of
+   `workflows.MODEL_DIRS`: the keys of `headers.FOLDER_KINDS` plus ComfyUI's other model folders (`style_models`,
+   `gligen`, `hypernetworks`, `photomaker`, `ipadapter`, `instantid`, `pulid`, `insightface`, `sams`, `ultralytics`,
+   `model_patches`, `audio_encoders`, `latent_upscale_models`, `vae_approx`, `diffusers`, `configs`). So
+   `flux/x.safetensors` under `loras` matches `.../loras/flux/x.safetensors`. When the ref has a `directory`, the
+   model-type folder must be that directory, or one that `FOLDER_KINDS` maps to the same kind (`clip` and
+   `text_encoders`, `unet` and `diffusion_models`, `lora` and `loras`).
+2. **Possible match:** no record matched by rule 1 for this ref, and the bare file name equals the record's name.
+   Marked as possible.
+
+A record's `used_by` is `[{'workflow': <file name without .json>, 'side', 'path', 'folder_id', 'match': 'yes' |
+'possible'}]`, sorted by workflow name, from the workflow folders that are on. It is worked out in `_assemble` from
+the table (cached on the index revision like the rest), not by reading files.
+
+## What the user sees
+
+- **Library detail panel:** "Used by N workflows" with the names (and "possible" for possible matches), or "Not used by
+  any workflow in your workflow folders", or nothing when no workflow folder is on.
+- **Library filter:** a chip **Never used** (files with no match and no possible match), shown only when at least one
+  workflow folder is on and has been scanned. Its tooltip says it only knows the workflow folders listed in
+  Settings, and not models named only in prompt text or loaded by custom nodes that use other file names.
+- **CSV export:** a new column `used_by` (the number of workflows).
+- **Rename, Move and Delete plans:** when the file has matches or possible matches, the warning names up to 10
+  workflows ("These workflows use this file and will not find it after the rename: A, B, C (and 3 more).");
+  otherwise the general line stays as before.
+- **Check a workflow** (a button on the Library tab): pick a `.json` or `.png` file (at most 32 MB, read in memory,
+  never saved, parsed off the UI loop). A dialog lists each ref: name, node, and either
+  - **Have:** each matching file with its side and path, and "possible" where it applies. When ComfyUI is detected
+    only in WSL and the model is only on Windows (or the other way round), the line says "Not in the same place as
+    ComfyUI".
+  - **Missing:** a link to the ref's `url` when it is `https` on `huggingface.co`, `civitai.com` or `github.com`;
+    otherwise a Civitai search link for the file name (`https://civitai.com/search/models?query=<stem>`) and a Hugging
+    Face search link (`https://huggingface.co/models?search=<stem>`). Links open in a new tab; the app itself sends
+    nothing.
+  A file that cannot be read says why. Nothing is changed.
+
+## As built (0.7.0 reviews)
+
+- A folder counts as **read** only after a complete scan with no problems: a `workflow_scanned(folder_id, side)` row
+  (added with repair only) is set then, and cleared when the folder is removed, turned off, read only in part, or its
+  WSL rows are dropped after a distro change (WSL workflow rows are dropped with the WSL model rows).
+- Records carry `used_by` (a list when any enabled folder is read or has rows, else None) and `used_by_complete`
+  (at least one enabled folder read fully). **Never used**, its count and its chip need `used_by_complete`; with only
+  a partial read, the detail panel says "Not found in the workflows read so far".
+- Refs are deduplicated only on identical (name, directory); a ref without a directory is kept beside one with a
+  directory. Parsing stops collecting at 2,000 refs and walks no further once a new ref is refused.
+
+
+# 0.8.0: Civitai "Update available" (opt-in)
+
+The app tells you when Civitai has a newer version of a model you have, for files it already matched on Civitai.
+
+## Setting and privacy
+
+- New setting `civitai_updates: bool = False` in `config.Settings` (saved and loaded like `civitai_auto`), shown in
+  Settings next to the other Civitai switches as **Check Civitai for newer versions**, with the help line
+  "Sends the Civitai model number of files already found on Civitai to civitai.com, at most once a day per model."
+- Off by default. While it is off, no update request is ever sent and no update flag is shown (stored results are
+  kept but not shown).
+- README "Privacy and safety" changes: the Civitai bullet says that with **Check Civitai for newer versions** on, the
+  Civitai model number of files already matched is also sent (never names, paths or contents).
+
+## Where the model and version numbers come from
+
+- No new lookups and no index migration of the `civitai` table: the numbers are read from the stored answer's `url`
+  (`https://civitai.com/models/<model_id>?modelVersionId=<version_id>`), both positive integers, else the file is
+  skipped. `civitai.parse` also stores them from now on as `model_id` and `version_id` (ints) in the JSON; readers
+  prefer those fields and fall back to the URL.
+
+## The check (`updates.py`)
+
+- New table `civitai_updates(model_id INTEGER PRIMARY KEY, json TEXT, checked_at REAL)` (additive, created with the
+  other tables; repair rules as for every other table).
+- One request per distinct model id: `GET https://civitai.com/api/v1/models/<model_id>`, same User-Agent, same
+  `_wait_turn` spacing, same same-site redirect rule and timeout as `civitai.fetch`, body cap 8 MB (the models answer
+  carries every version). 404 is stored as `{'not_found': True}`; other errors raise `CivitaiError` and store nothing.
+- A model is asked again only when its stored result is older than 24 hours (`UPDATE_HOURS = 24`).
+- Stored per model: the list of versions in Civitai's order (newest first), each `{id, name, base_model, date}` with
+  `date` = `publishedAt` else `createdAt` (ISO string kept as given), skipping versions whose `availability` is
+  present and not `Public` and versions without an integer id. At most 200 versions kept.
+- **Update available** for a file when its version id is in that list and at least one version stands before it.
+  The update shown is the first (newest) version; `newer_count` = how many stand before it. When the file's version
+  is not in the list (removed or private), there is no flag.
+- A version with a different base model than the file's still counts, and the record says so (`other_base: True`).
+
+## When it runs
+
+- After a Civitai lookup run ends (automatic or **Look up all**) and once a day while the app is open (first check no
+  earlier than 2 minutes after start), only when the setting is on and the index is not inert. Never two runs at
+  once; it never runs during a Civitai lookup run (they share Civitai's rate limits). **Check for updates now** in
+  Settings starts it (refused with a message while the setting is off).
+- 429/503: the same slow-down handling as the lookup run (Retry-After capped at 300 s, else 30/60/120 s, stop after
+  three for one model; five other failures in a row stop the run). `close()` ends any wait at once.
+- Status like `civitai_status()`: `updates_status()` -> `{running, done, total, errors, stopped, last_run}`;
+  Settings shows a progress line and the last run's time and result.
+
+## What the user sees
+
+- Records carry `update`: None, or `{version, version_id, date, base_model, other_base, newer_count, url}` with
+  `url` = `https://civitai.com/models/<model_id>?modelVersionId=<new id>`. None whenever the setting is off.
+- Library tab: an **Update available** filter chip with its count (shown only when the setting is on and the count is
+  above 0), and the facet `update` for `files()`.
+- Detail panel, in the Civitai part: "Newer version on Civitai: <name> (<date as YYYY-MM-DD>)", "+N more" when
+  newer_count > 1, "Different base model: <base>" when other_base, and a link **Open the new version** (new tab).
+- Export CSV: new last column `update_version` (the new version's name, empty when none).
+- Nothing is downloaded and no file is changed: the user downloads the new version themselves.
+
+## As built (0.8.0 review)
+
+- Turning the setting off stops a running check before its next request (status: "The check stopped because it was
+  turned off.").
+- A Civitai lookup run that ends while a check is going makes the check run once more when it ends, so models matched
+  by that lookup are asked about the same day (models with a fresh result are skipped).
+- "Never during a lookup run" means: a check does not start while a lookup run is going and holds back between models
+  while one runs. A lookup started in the middle of a model's request can overlap that one request; both still share
+  the one-request-per-second spacing in `civitai._wait_turn`, so Civitai never gets more than one request a second.
+- A manual **Check for updates now** during a lookup run is refused with a message. The last run is kept in index
+  meta (`updates_last_run`). `other_base` compares with the base model of the stored Civitai answer.

@@ -41,6 +41,18 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   to open or close); turn on **Keep thinking open after the answer** in Settings to leave it open. When thinking is off
   or its budget is 0 in Model settings, the status says so instead. Thoughts need RulZ Coding Agent 0.10.0 on the
   computer, and keeping them open needs 0.11.0.
+- **Notes while a task runs** (needs RulZ Coding Agent 0.11.0): the box turns into **Note for the agent**. **Add note**
+  gives the agent your note before its next step; **Send now** also cuts its current reply short so the note applies
+  at once (commands already running go on). Notes still waiting show above the box, each with **Send now** and an X to
+  take it back. The red square still stops the task. With an older RulZ Coding Agent the box stays as it was.
+- **Message actions** (Copy needs nothing; Delete, Run again and Edit need RulZ Coding Agent 0.12.0): the ⋮ button beside
+  a message, or pressing and holding it, opens a sheet. **Copy** puts its text on the phone's clipboard. **Delete**
+  asks first; deleting a request also deletes your notes and my replies to it, and a request that changed files must be
+  undone first. On your latest request, when no task runs, **Run again** and **Edit and run again** first undo that
+  task's file changes, then run it again.
+- **Quick prompts**: a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text
+  in the box (added on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on
+  the pencil, to edit or delete it. One list of up to 30, kept on the phone for every project and computer.
 - **Is this OK?**: approval requests come up as a sheet over whatever you're looking at. **Allow**, **Allow for this
   task** or **Don't allow**; the back button leaves the app rather than refusing by accident.
 - **Steps** and **Files**: each step with its command and output, and each changed file as a diff. When the agent keeps
@@ -102,8 +114,6 @@ by itself, since every try counts towards the computer's limit; **Try again** on
 - **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
   **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
   what it cost.
-- **Only on the computer**: adding a note while a task runs, and the Copy, Edit, Run again and Delete buttons on
-  messages.
 
 ## Security
 

@@ -1,0 +1,9 @@
+## Inputs
+  MEDIA       Image  [1.image]
+## Switches
+  OFF         Text (Multiline)  [10]
+  OFF         Upscale Image  [2]
+  OFF         Blend Images  [12]
+  OFF         Invert Image Colors  [3]
+  OFF         Blend Images  [5]
+  OFF         VAE Encode  [7]

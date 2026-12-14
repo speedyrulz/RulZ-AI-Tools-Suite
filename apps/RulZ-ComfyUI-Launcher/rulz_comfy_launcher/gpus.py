@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
@@ -59,12 +61,68 @@ def parse_gpu_line(line: str) -> GpuInfo | None:
                    utilization=_to_int(parts[6]), temperature=_to_int(parts[7]))
 
 
+def _free_mib(gpu: GpuInfo) -> int:
+    return max(0, gpu.memory_total - gpu.memory_used)
+
+
+def pick_least_used(gpus: list[GpuInfo], allowed_uuids: list[str],
+                    taken_uuids: set[str]) -> tuple[GpuInfo | None, str]:
+    """The card with the most free memory that no server of this launcher uses.
+
+    ``allowed_uuids`` limits the choice (empty = every card). When every
+    candidate is taken, the one with the most free memory is returned anyway and
+    the reason says so; the caller then shows the usual same-GPU warning.
+    Returns ``(card, one-line reason for the log)``.
+    """
+    allowed = set(allowed_uuids)
+    candidates = [g for g in gpus if not allowed or g.uuid in allowed]
+    if not candidates:
+        if allowed:
+            return None, "None of the allowed GPUs was found, so no card could be picked."
+        return None, "No GPU readings are available, so no card could be picked."
+    free = [g for g in candidates if g.uuid not in taken_uuids]
+    pool = free or candidates
+    best = min(pool, key=lambda g: (-_free_mib(g), g.index))
+    gb = _free_mib(best) / 1024
+    label = f"GPU {best.index} ({best.name}): {gb:.1f} GB free"
+    if free:
+        return best, f"Picked {label}, the most of the free cards."
+    return best, f"Every allowed card is already used by this launcher; picked {label}, the most."
+
+
 def find_nvidia_smi() -> str:
     found = shutil.which("nvidia-smi")
     if found:
         return found
     candidate = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
     return candidate if os.path.exists(candidate) else ""
+
+
+def read_once(timeout_seconds: float = 5.0) -> list[GpuInfo] | None:
+    """One blocking reading of every card, in the monitor's format; None when it cannot be read.
+
+    For a start nobody is watching while the monitor is stopped (in the tray its readings are old).
+    Blocks the caller for up to ``timeout_seconds``.
+    """
+    exe = find_nvidia_smi()
+    if not exe:
+        return None
+    kwargs: dict = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        done = subprocess.run([exe, f"--query-gpu={_QUERY}", "--format=csv,noheader,nounits"],
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout_seconds, **kwargs)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if done.returncode != 0:
+        return None
+    found: dict[str, GpuInfo] = {}
+    for line in done.stdout.decode("utf-8", errors="replace").splitlines():
+        info = parse_gpu_line(line)
+        if info is not None:
+            found[info.uuid] = info
+    return sorted(found.values(), key=lambda g: g.index)
 
 
 class GpuMonitor(QObject):

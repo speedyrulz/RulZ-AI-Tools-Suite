@@ -137,6 +137,7 @@ QToolButton#primary:disabled {{ background: {RED_DARK}; color: {c["PRIMARY_DISAB
 QDockWidget {{ color: {TEXT}; titlebar-close-icon: none; }}
 QDockWidget::title {{ background: {BG}; padding: 6px 8px; border-left: 3px solid {RED}; font-weight: 600; }}
 
+QLabel#hint {{ color: {MUTED}; font-size: 8.5pt; }}
 QLabel#section {{ color: {MUTED}; font-size: 8pt; font-weight: bold; letter-spacing: 1px; margin-top: 6px; }}
 
 QPushButton {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 8px; padding: 6px 14px; min-height: 18px; }}

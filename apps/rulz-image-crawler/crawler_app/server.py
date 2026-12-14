@@ -25,6 +25,7 @@ from image_detection import DetectionService, ModelError, ModelServerDown
 from image_detection.rubrics import TAG_ID_RE
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .checklists import ChecklistError, ChecklistStore
 from .config import AppSettings
 from .folder import pick_folder
 from .runs import FINAL_STATUSES, Run, RunManager, RunOptions, close_quietly
@@ -74,6 +75,28 @@ class TagIn(BaseModel):
         return v
 
 
+class ChecklistIn(BaseModel):
+    # Lengths are checked by the store (checklists.py), which owns the rules; these only bound the body.
+    name: str = Field(max_length=1000)
+    prompt: str = Field(max_length=5000)
+    tag_id: str = Field(max_length=200)
+    rubric: str = Field(max_length=20000)
+    overwrite: bool = False
+
+
+class ChecklistRenameIn(BaseModel):
+    name: str = Field(max_length=1000)
+    new_name: str = Field(max_length=1000)
+
+
+class ChecklistNameIn(BaseModel):
+    name: str = Field(max_length=1000)
+
+
+MAX_LINK_PATTERNS = 20
+MAX_LINK_PATTERN_LEN = 200
+
+
 class RunIn(BaseModel):
     url: str | None = Field(default=None, max_length=2000)  # a website, or...
     folder: str | None = Field(default=None, max_length=1000)  # ...a folder on this PC
@@ -90,6 +113,20 @@ class RunIn(BaseModel):
     min_megapixels: float = Field(default=0.0, ge=0.0, le=200.0)
     # Set from the typed address, never taken from the client: True when no scheme was typed and "https://" was added.
     scheme_guessed: bool = False
+    # Which links a website crawl follows (urls.link_allowed); folder scans ignore them.
+    follow_include: list[str] = Field(default_factory=list)
+    follow_exclude: list[str] = Field(default_factory=list)
+
+    @field_validator("follow_include", "follow_exclude")
+    @classmethod
+    def _valid_patterns(cls, v: list[str]) -> list[str]:
+        out = [p.strip() for p in v]
+        out = [p for p in out if p]
+        if len(out) > MAX_LINK_PATTERNS:
+            raise ValueError(f"give at most {MAX_LINK_PATTERNS} link patterns per box")
+        if any(len(p) > MAX_LINK_PATTERN_LEN for p in out):
+            raise ValueError(f"a link pattern can be at most {MAX_LINK_PATTERN_LEN} characters")
+        return out
 
     @model_validator(mode="before")
     @classmethod
@@ -258,6 +295,7 @@ def create_app(
         allowed_hosts = os.environ.get("CRAWLER_ALLOWED_HOSTS", "").split(",")
     hosts = LOOPBACK_HOSTS | {h.strip().lower() for h in allowed_hosts if h.strip()}
     history = HistoryIndex(settings.output_dir)
+    checklists = ChecklistStore(settings.checklists_path)
     zip_dir = settings.output_dir / ZIP_DIR_NAME
 
     @asynccontextmanager
@@ -347,6 +385,37 @@ def create_app(
             raise HTTPException(502, str(e))
         return {**out, "suggested_threshold": suggest_threshold(body.prompt, out["rubric"])}
 
+    # ---- saved checklists ----
+
+    async def _checklist_call(fn, *args):
+        """Runs a ChecklistStore call in a worker thread; its refusals become HTTP errors."""
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except ChecklistError as e:
+            raise HTTPException(e.status, e.message)
+
+    @app.get("/api/checklists")
+    async def checklists_list():
+        # suggested_threshold is not stored: it is worked out as for a freshly generated checklist, so
+        # picking a saved one fills the page the same way.
+        items = await _checklist_call(checklists.list_all)
+        return {"checklists": [{**c, "suggested_threshold": suggest_threshold(c["prompt"], c["rubric"])} for c in items]}
+
+    @app.post("/api/checklists")
+    async def checklists_save(body: ChecklistIn):
+        return await _checklist_call(
+            checklists.save, body.name, body.prompt, body.tag_id, body.rubric, body.overwrite
+        )
+
+    @app.post("/api/checklists/rename")
+    async def checklists_rename(body: ChecklistRenameIn):
+        return await _checklist_call(checklists.rename, body.name, body.new_name)
+
+    @app.post("/api/checklists/delete")
+    async def checklists_delete(body: ChecklistNameIn):
+        await _checklist_call(checklists.delete, body.name)
+        return {"deleted": body.name}
+
     @app.post("/api/runs")
     async def create_run(body: RunIn, request: Request):
         mgr = _manager(request)
@@ -369,6 +438,11 @@ def create_app(
                 and (os.path.normcase(other.opts.folder) if other.opts.folder else other.opts.url) == source
                 and other.opts.tag_id == body.tag.id
                 and other.opts.rubric == body.tag.rubric
+                # link patterns tell website searches apart; folder scans ignore them
+                and (
+                    folder is not None
+                    or (other.opts.follow_include == body.follow_include and other.opts.follow_exclude == body.follow_exclude)
+                )
             ):
                 raise HTTPException(409, "This search is already running.")
         run = mgr.create(
@@ -388,6 +462,8 @@ def create_app(
                 prefer_originals=body.prefer_originals,
                 min_megapixels=body.min_megapixels,
                 scheme_guessed=body.scheme_guessed,
+                follow_include=body.follow_include,
+                follow_exclude=body.follow_exclude,
             )
         )
         return {"run_id": run.id}

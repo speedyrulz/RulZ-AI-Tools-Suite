@@ -42,11 +42,14 @@ apps/RulZ-AI-Trainer-Optimizer/
     settings.py                  # app settings (see "Settings")
     knowledge.py                 # load + validate the knowledge base
     dataset_scan.py              # scan dataset folders
+    caption_check.py             # warnings about caption files (no trigger, too short or long, fixed traits)
     recommend.py                 # recommendation engine
     trainer_keys.py              # snapshot of RulZ AI Trainer TrainConfig keys (generated)
     export.py                    # build + write the trainer YAML
     runs.py                      # read run folders
     diagnose.py                  # run -> flaws -> fixes -> next config
+    estimate.py                  # training time and vast.ai cost from the user's earlier runs
+    gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
     advisor.py                   # run Claude Code / Codex / Grok Build / Antigravity read-only
     _proc.py                     # run a command with a timeout that kills the whole process tree (advisor, bridge)
@@ -317,6 +320,15 @@ def validate(inst: TrainerInstall, cfg_path: Path) -> tuple[bool, str]   # Train
 def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool, str]  # TrainQueue(output).add(...)
 def queue_vast(inst: TrainerInstall, cfg_path: Path, job: str, datasets: list[Path]) -> tuple[bool, str]
     # rulz_fleet.py queue add ... in the trainer's python; exit codes 0 ok, 1 refused, 2 timeout, 3 unreachable
+def comfy_name(job: str, step: int | None, kind: str) -> str   # <job>_step<step>_<kind>.safetensors (kind: face|body|
+    # combined|best; no step part when step is None; job and kind reduced to letters, digits, - and _)
+def comfy_target(inst: TrainerInstall, src: Path, arch: str, filename: str) -> dict
+    # where Copy to ComfyUI would put src (RulZ AI Trainer 4.14.0+, through the trainer's own code). Ok: {ok: True,
+    # state: "new" | "same" | "differs", target, folder, found_by: "trainer" | "launcher", note}; else
+    # {ok: False, message}. arch is a sub-folder name: anything but letters, digits, - and _ is dropped
+def comfy_copy(inst: TrainerInstall, src: Path, target: str, how: str) -> dict
+    # how: "new" | "replace" | "keep_both". {ok: True, result: "copied" | "same", target} or {ok: False, message}
+def fleet_instances() -> list[dict]       # id, label, gpu, status, gone, enabled, dph (dollars per hour, None unknown)
 def open_webui(inst: TrainerInstall) -> str      # starts run_webui.bat / run_webui.sh if not already running;
                                                  # returns the message to show the user
 # All subprocesses: list args (no shell), timeout, capture output, never block the UI thread (run in a thread /
@@ -339,6 +351,33 @@ def ask(provider: str, context: str, question: str, model: str | None = None, ti
     # <instruction> = "Read advisor_context.md in the working directory. Answer the question at its end. Do not
     #   edit or create files." Windows: resolve .cmd shims with shutil.which; no shell=True.
 
+# caption_check.py
+SHORT_WORDS = 3; LONG_WORDS = 200; TRAIT_WORDS: tuple[str, ...]   # hair / eye colours, freckles
+@dataclass class CaptionIssue: kind: str; files: list[Path]; detail: str
+    # kind: "no_trigger" | "too_short" | "too_long" | "fixed_trait"; detail is one plain line with the count
+def check_captions(scan: DatasetScan, trigger: str | None = None) -> list[CaptionIssue]
+    # captioned images only; trigger (else scan.trigger_found) matched as a whole word, any case; [] when no captions
+
+# estimate.py
+@dataclass class RunSpeed: path: Path; arch: str; seconds_per_step: float; resolution: int | None;
+    batch_size: int | None; vast: bool
+@dataclass class Estimate: seconds: float | None; runs_used: int; matched: bool; cost_low: float | None;
+    cost_high: float | None; text: str; notes: list[str]
+def run_speeds(roots: list[Path]) -> list[RunSpeed]   # from the training clock in each run's status.json (RulZ AI
+    # Trainer 4.10.0+, clock v1); partial, shared or unreadable clocks are skipped; cached by (path, mtime, size)
+def estimate(arch, steps, resolution, batch_size, target, speeds, instances=None, model_name=None) -> Estimate
+    # median seconds per step of earlier runs of the model (the target's own kind first, same resolution and batch size
+    # when any) x steps; seconds None and "No estimate yet: ..." when there is no run; vast cost = hours x the
+    # cheapest / dearest enabled instance with a price. Model download and loading are not counted (a note)
+
+# gaps.py
+OLD_SOURCE_MONTHS = 6; GAP_KINDS = ("guess", "reported", "disputed", "old_source", "no_measured", "open_question")
+@dataclass class Gap: kind: str; key: str; text: str
+@dataclass class ModelGaps: model_id: str; name: str; gaps: list[Gap]; counts: dict[str, int]; settings: int;
+    measured: int; newest_source: str | None
+def model_gaps(k: Knowledge, model_id: str, today: date) -> ModelGaps
+def all_gaps(k: Knowledge, today: date) -> list[ModelGaps]   # thinnest first: most Guess + Reported, then name
+
 # hostcheck.py
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})   # Host names always allowed
 def is_loopback(bind_host: str) -> bool          # localhost, any 127.x.x.x or ::1, also "[::1]" and one trailing dot;
@@ -359,6 +398,9 @@ def run_token(run_path: Path) -> str
     # secrets.token_urlsafe(16), made the first time a run folder is seen and kept for the process; keyed by
     # os.path.normcase(resolved folder), so other letter case on Windows gives the same token. Not derived from the
     # path, so a /run-file/{token}/{rel} URL cannot be computed from a guessed folder name.
+def run_roots(extra: str = "") -> list[Path]
+    # where runs are searched: the trainer's default roots, the settings' run_roots and, when given, one more folder;
+    # used by the Runs tab and by the estimate on the Recommend tab
 def probe_url(run_path: Path, image: Path) -> str | None      # /run-file/{token}/{rel}, images inside the folder only
 def resolve_run_file(token: str, rel: str) -> Path | None     # an existing image file inside the token's folder, else None
 ```
@@ -380,10 +422,14 @@ Dark default and light theme from the suite tokens (`--rz-*`, red `#ED000D`, Seg
 Tabs: **Recommend** (model picker with summary, dataset folders + scan results and warnings, goals, the settings
 table with value / why / confidence chip / sources, evaluation advice, Export panel: job name, Save
 YAML, Validate, Queue locally, Queue on vast.ai, Open RulZ AI Trainer; the goals above it include the optional base
-config), **Runs** (run list from roots, run detail:
-likeness chart, best face/body/combined with probe images, findings, visual-flaw checkboxes, proposals with
+config; after a scan the caption issues sit under the scan results, each a warning line with a *Show files* list of
+file names (50 at most), recomputed when the trigger word changes; under Queue locally and Queue on vast.ai a muted line
+shows the estimate, computed off the UI thread, with its notes in a tooltip), **Runs** (run list from roots, run detail:
+likeness chart, best face/body/combined with probe images and, next to each best checkpoint file, a **Copy to ComfyUI**
+button (target, then a Keep both / Replace / Cancel dialog when a different file has that name), findings, visual-flaw checkboxes, proposals with
 checkboxes, Export next config; a Samples section with a step picker, the best checkpoint's step marked), **Ask AI**
-(provider + model, context preview, question, answer), **Knowledge** (browse per model, the dataset rules, and the
+(provider + model, context preview, question, answer), **Knowledge** (browse per model, **Where the knowledge is thin**
+with the count chips and gap lines of the model shown and a table of all models, the dataset rules, and the
 problems `knowledge.validate()` found, read-only), **Settings**.
 
 The knowledge files keep the codes `CONF`, `MEAS`, `DOC`, `REP`, `DISP`, `GUESS`. The UI never shows the codes: a chip
