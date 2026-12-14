@@ -37,6 +37,9 @@ from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
 from .storage import RUN_FOLDER_RE, RunStorage, is_visible, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
+from .dataset_export import register_export_routes
+from .signin import LOCAL_ONLY_MESSAGE as SIGNIN_LOCAL_ONLY
+from .signin import register_signin_routes
 
 log = logging.getLogger("crawler_app.server")
 
@@ -128,6 +131,9 @@ class RunIn(BaseModel):
     # Which links a website crawl follows (urls.link_allowed); folder scans ignore them.
     follow_include: list[str] = Field(default_factory=list)
     follow_exclude: list[str] = Field(default_factory=list)
+    # 1.13.0: crawl with the saved sign-in of the start address's site (signin.py). Only this flag: the site is
+    # always worked out from the address, never taken from the client. Folder scans ignore it.
+    use_signin: StrictBool = False
 
     @field_validator("follow_include", "follow_exclude")
     @classmethod
@@ -174,6 +180,8 @@ class RunIn(BaseModel):
     def _one_source(self) -> RunIn:
         if bool(self.url) == bool(self.folder):
             raise ValueError("give either a website address or a folder")
+        if self.folder:
+            self.use_signin = False  # a folder scan has no site to sign in to
         return self
 
     @model_validator(mode="after")
@@ -254,6 +262,7 @@ def run_options(body: RunIn, folder: str | None, **extra: Any) -> RunOptions:
         scheme_guessed=body.scheme_guessed,
         follow_include=body.follow_include,
         follow_exclude=body.follow_exclude,
+        use_signin=body.use_signin,
         **extra,
     )
 
@@ -425,6 +434,7 @@ def create_app(
     service: DetectionService | None = None,
     browser: Any | None = None,
     allowed_hosts: Iterable[str] | None = None,
+    signin_launcher: Any | None = None,
 ) -> FastAPI:
     """`service` and `browser` can be injected (tests); otherwise the real engine and Chromium are started.
     `allowed_hosts`: host names the app answers to besides this PC's own (127.0.0.1, localhost, ::1);
@@ -468,6 +478,10 @@ def create_app(
             # The queue first: a search it started is cancelled by the manager below and must stay "running"
             # in queue.json, so that it waits again after the next start.
             await runner.stop()
+            # the sign-in window (if one is open) is closed; nothing is saved by closing it
+            signin = getattr(app.state, "signin", None)
+            if signin is not None:
+                await close_quietly("sign-in window", signin.aclose)
             await app.state.manager.shutdown()
             if pw is not None:
                 await close_quietly("browser", app.state.manager.browser.close)  # a hung Chromium must not hold up shutdown
@@ -614,8 +628,14 @@ def create_app(
                 raise HTTPException(409, "This search is already running.")
         return mgr.create(opts)
 
+    def _signin_from_this_pc(body: RunIn, request: Request) -> None:
+        """A search that would use a saved sign-in may only be started or queued on this PC itself (403)."""
+        if body.use_signin and not request_is_local(request):
+            raise HTTPException(403, SIGNIN_LOCAL_ONLY)
+
     @app.post("/api/runs")
     async def create_run(body: RunIn, request: Request):
+        _signin_from_this_pc(body, request)
         folder = await _folder_of(body)
         run = await _begin(_manager(request), run_options(body, folder))
         return {"run_id": run.id}
@@ -924,6 +944,7 @@ def create_app(
             body = await _in_thread(prepare)
         except ValueError as e:
             raise HTTPException(422, str(e))
+        _signin_from_this_pc(body, request)  # the earlier search's own "Use my saved sign-in" comes along
         folder = await _folder_of(body)
         run = await _begin(_manager(request), run_options(body, folder, skip_seen_from=name))
         return {"run_id": run.id}
@@ -959,8 +980,9 @@ def create_app(
         return _queue_view()
 
     @app.post("/api/queue")
-    async def queue_add(body: RunIn):
-        # Checked as starting would (the request model's 422s, the folder), but not started.
+    async def queue_add(body: RunIn, http_request: Request):
+        # Checked as starting would (the request model's 422s, the folder, a sign-in from this PC), but not started.
+        _signin_from_this_pc(body, http_request)
         folder = await _folder_of(body)
         request = body.model_dump(mode="json", exclude={"tag"})
         if folder:
@@ -1000,6 +1022,9 @@ def create_app(
         await _queue_call(queue_store.clear_finished)
         return _queue_view()
 
+    register_signin_routes(app, settings, launcher=signin_launcher)
+    register_export_routes(app, settings)
+
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="ui")
     else:
@@ -1034,7 +1059,16 @@ def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
         token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
     else:
         token = env.get(RULZ_TRAY_TOKEN_ENV, "")
-    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+    if not token or not from_this_pc(client_host, headers):
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def from_this_pc(client_host: str, headers) -> bool:
+    """A request made on this computer itself: a loopback client address, a loopback Host name (with a port at most),
+    and none of the headers a proxy or tunnel adds (they connect from 127.0.0.1 too). The tray's Quit and every use
+    of a saved sign-in (signin.py) need it."""
+    if client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
         return False
     host = (headers.get("host") or "").strip().lower()
     if host.startswith("["):  # [::1] or [::1]:port, nothing else
@@ -1045,9 +1079,12 @@ def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
         name, colon, port = host.partition(":")
         if colon and not port.isdigit():
             return False
-    if name not in _QUIT_LOOPBACK_NAMES:
-        return False
-    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+    return name in _QUIT_LOOPBACK_NAMES
+
+
+def request_is_local(request) -> bool:
+    """from_this_pc for a Starlette request."""
+    return from_this_pc(request.client.host if request.client else "", request.headers)
 
 
 def rulz_quit_answer(request, shutdown):

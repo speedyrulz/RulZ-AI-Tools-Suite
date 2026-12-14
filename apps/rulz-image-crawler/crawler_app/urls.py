@@ -71,6 +71,134 @@ def site_key(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+# ---- 1.13.0: sign-ins (see signin.py) ------------------------------------------------------------------------
+
+# Public suffixes of more than one label that a cookie must never be shared across. There is no public-suffix
+# library here, so this short list holds the common ones only; one-label suffixes (.com, .uk, .io) are refused by
+# the two-label rule in cookie_domain_ok. A parent domain in this list is never kept, so a session saved for
+# shop.example.co.uk never carries a cookie set for .co.uk.
+MULTI_LABEL_PUBLIC_SUFFIXES = frozenset({
+    # country second levels
+    "co.uk", "org.uk", "me.uk", "ac.uk", "gov.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
+    "co.nz", "org.nz", "net.nz", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "co.kr", "or.kr",
+    "com.br", "net.br", "org.br", "com.cn", "net.cn", "org.cn", "com.hk", "com.tw", "com.sg", "com.my",
+    "co.in", "net.in", "org.in", "co.za", "org.za", "com.mx", "com.ar", "com.tr", "com.ua", "co.il", "com.pl",
+    "co.id", "co.th", "com.vn", "com.ph",
+    # hosting platforms whose subdomains belong to different people
+    "github.io", "gitlab.io", "blogspot.com", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev",
+    "workers.dev", "appspot.com", "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net",
+    "s3.amazonaws.com", "neocities.org", "glitch.me", "fly.dev", "onrender.com",
+})
+
+
+def _ascii_host(host: str) -> str:
+    """Lower case, no trailing dot, an international name as punycode. ValueError when it cannot be encoded."""
+    host = host.strip().rstrip(".").lower()
+    if not host:
+        raise ValueError("no host name")
+    if host.isascii():
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError as e:
+        raise ValueError(f"cannot read the host name {host!r}") from e
+
+
+def _is_ip(host: str) -> bool:
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def signin_host(url: str) -> str:
+    """The host name of an http(s) address as cookies see it: lower case, punycode, no port, no trailing dot.
+    ValueError for anything else."""
+    try:
+        p = urlsplit((url or "").strip())
+        host = p.hostname
+    except ValueError as e:
+        raise ValueError("not a website address") from e
+    if p.scheme.lower() not in ("http", "https") or not host:
+        raise ValueError("give an http or https website address")
+    return _ascii_host(host)
+
+
+def signin_key(url: str) -> str:
+    """What a saved sign-in belongs to: the address's host (signin_host) without a leading "www.". ValueError
+    for an address that is not an http(s) website."""
+    host = signin_host(url)
+    return host[4:] if host.startswith("www.") and len(host) > 4 else host
+
+
+def cookie_domain_ok(domain: str, host: str) -> bool:
+    """Whether a cookie set for `domain` belongs to the sign-in made at `host` (signin_host): its domain is the
+    host itself, a subdomain of the host's sign-in key (www. dropped), or a parent domain the host lies under that
+    is not a public suffix (two labels at least, not in MULTI_LABEL_PUBLIC_SUFFIXES). So `.example.com` is kept
+    for members.example.com, a sign-in provider's (accounts.google.com) is not. An IP address or a one-label host
+    (localhost) only keeps its own cookies."""
+    try:
+        d = _ascii_host((domain or "").lstrip("."))
+        host = _ascii_host(host)
+    except ValueError:
+        return False
+    if d == host:
+        return True
+    if _is_ip(host) or _is_ip(d) or "." not in host:
+        return False
+    key = host[4:] if host.startswith("www.") else host
+    if d == key or d.endswith("." + key):
+        return True
+    return host.endswith("." + d) and d.count(".") >= 1 and d not in MULTI_LABEL_PUBLIC_SUFFIXES
+
+
+def origin_ok(origin: str, host: str) -> bool:
+    """cookie_domain_ok for a localStorage origin ("https://example.com:8443"): http(s) only."""
+    try:
+        return cookie_domain_ok(signin_host(origin), host)
+    except ValueError:
+        return False
+
+
+# Links a signed-in crawl never follows: they could sign the user out or change the account. Whole words or path
+# segments only ("delete_account", "/logout.php" and "?action=remove" count, "removed" and "deleted-scenes" do not),
+# case-insensitive, in the path or the query.
+_RISKY_LINK = re.compile(
+    r"(?<![a-z0-9])(?:log[-_]?out|sign[-_]?out|log[-_]?off|delete|remove|unsubscribe|deactivate)(?![a-z0-9])"
+)
+
+
+def risky_link(url: str) -> bool:
+    """A link a signed-in crawl must not open (sign out, delete, remove, unsubscribe, deactivate)."""
+    try:
+        p = urlsplit(url)
+    except ValueError:
+        return True
+    text = unquote(p.path + "?" + p.query).lower()
+    return bool(_RISKY_LINK.search(text))
+
+
+_LOGIN_SEGMENTS = frozenset({"login", "log-in", "log_in", "signin", "sign-in", "sign_in", "auth"})
+
+
+def looks_like_login(url: str) -> bool:
+    """An address whose path has a sign-in page as a whole segment: /login, /users/sign_in, /auth/, /login.php,
+    /session/new. Not /authors/ or /blog/login-tips."""
+    try:
+        path = unquote(urlsplit(url).path).lower()
+    except ValueError:
+        return False
+    segs = [s for s in path.split("/") if s]
+    stems = [s.split(".", 1)[0] for s in segs]
+    if any(s in _LOGIN_SEGMENTS for s in stems):
+        return True
+    return any(a == "session" and b == "new" for a, b in zip(stems, stems[1:]))
+
+
 def page_key(url: str) -> str:
     """What makes two page URLs the same page for the crawl: the site (www or not), port, path and
     query, but not http vs https. A link to `http://www.example.com/a` is the page already read at

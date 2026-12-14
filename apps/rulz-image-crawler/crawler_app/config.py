@@ -72,3 +72,11 @@ class AppSettings:
     max_scroll_steps: int = field(default_factory=lambda: _env_int("MAX_SCROLL_STEPS", 30, 0))
     min_short_edge: int = field(default_factory=lambda: _env_int("MIN_SHORT_EDGE", 96, 0))
     headless: bool = field(default_factory=lambda: os.environ.get("CRAWLER_HEADLESS", "1") != "0")
+    # 1.13.0. Saved site sign-ins (see signin.py): never inside output_dir, never served, zipped or logged.
+    sessions_dir: Path = field(
+        default_factory=lambda: Path(os.environ.get("CRAWLER_SESSIONS", REPO_ROOT / "sessions"))
+    )
+    # 1.13.0. The training export's saved options and caption prompt (see dataset_export.py).
+    export_settings_path: Path = field(
+        default_factory=lambda: Path(os.environ.get("CRAWLER_EXPORT_SETTINGS", REPO_ROOT / "export_settings.json"))
+    )
