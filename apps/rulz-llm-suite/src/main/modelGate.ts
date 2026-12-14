@@ -16,6 +16,7 @@ const DESCRIPTIONS: readonly (readonly [string, string])[] = [
   ['chat:', 'a chat reply'],
   ['editor:', 'a Writing action'],
   ['wbench:', 'the writing benchmark'],
+  ['compare:', 'a side-by-side compare'],
   ['bench:', 'the hardware benchmark'],
   ['batch:', 'a practice or batch run'],
   ['re:', 'a Reverse Engineering session'],

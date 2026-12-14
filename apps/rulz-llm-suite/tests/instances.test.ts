@@ -332,3 +332,120 @@ describe('InstanceManager.localActivity (the llama.cpp updater switches only whe
     expect(mgr.localActivity()).toEqual([])
   })
 })
+
+describe('InstanceManager.load refuseReloadInUse', () => {
+  const other = { ...DEFAULT_LOAD_CONFIG, contextLength: 1234 }
+  const idOf = (mgr: InstanceManager): string => mgr.list()[0].instanceId
+
+  for (const unloadPrevious of [true, false]) {
+    it(`refuses a reload of a model something is using, with nothing unloaded (unload previous ${unloadPrevious ? 'on' : 'off'}, no VRAM planner)`, async () => {
+      const events: string[] = []
+      const mgr = manager(events, { unloadPreviousOnLoad: () => unloadPrevious })
+      mgr.load('a', null).catch(() => undefined)
+      await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+      const release = mgr.acquire(idOf(mgr))
+      await expect(mgr.load('a', other, undefined, undefined, { refuseReloadInUse: true })).rejects.toThrow('a is in use now, so it was not reloaded. Nothing was unloaded.')
+      expect(events).toEqual(['spawn a'])
+      expect(mgr.list()).toHaveLength(1)
+      // Idle again: the same call reloads.
+      release()
+      mgr.load('a', other, undefined, undefined, { refuseReloadInUse: true }).catch(() => undefined)
+      await vi.waitFor(() => expect(events).toEqual(['spawn a', 'kill a', 'spawn a']))
+      await mgr.unloadAll()
+    })
+  }
+
+  it('with "unload the previous model" on, a load of another model is refused while the first is in use', async () => {
+    const events: string[] = []
+    const mgr = manager(events)
+    mgr.load('a', null).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    mgr.acquire(idOf(mgr))
+    await expect(mgr.load('b', null, undefined, undefined, { refuseReloadInUse: true })).rejects.toThrow('a is in use now, so b was not loaded. Nothing was unloaded.')
+    expect(events).toEqual(['spawn a'])
+    await mgr.unloadAll()
+  })
+
+  it('every other caller is unchanged: without the option an in-use model is reloaded as before', async () => {
+    const events: string[] = []
+    const mgr = manager(events)
+    mgr.load('a', null).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    mgr.acquire(idOf(mgr))
+    mgr.load('a', other).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'kill a', 'spawn a']))
+    await mgr.unloadAll()
+  })
+})
+
+describe('InstanceManager.load refuseReloadInUse: the check and the stops are one step', () => {
+  it('every instance that will be evicted is marked stopping before the first stop is awaited, so none can be acquired in between', async () => {
+    const events: string[] = []
+    const snapshots: string[][] = []
+    let mgr!: InstanceManager
+    mgr = manager(events, {
+      killProcess: (proc, force) => {
+        const p = proc as unknown as FakeServer
+        events.push(`${force ? 'force-kill' : 'kill'} ${p.name}`)
+        // After the synchronous step that started every stop (the first kill is issued inside it).
+        queueMicrotask(() => snapshots.push(mgr.list().map((i) => `${i.modelName}:${i.status}`).sort()))
+        setTimeout(() => p.emit('exit', 0), 5)
+      }
+    })
+    mgr.load('a', null, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    mgr.load('b', { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b']))
+    // The window path passes no `refuse` (the path that used to unload only A first, then B after the wait).
+    const c = mgr.load('c', null, undefined, undefined, { refuseReloadInUse: true })
+    c.catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b', 'kill a', 'kill b', 'spawn c']))
+    // When the first stop began, both were already stopping.
+    expect(snapshots[0]).toEqual(['a:stopping', 'b:stopping'])
+    await mgr.unloadAll()
+  })
+
+  it('an instance acquired a moment before the load is seen by the check: the load is refused and nothing is stopped', async () => {
+    const events: string[] = []
+    const mgr = manager(events)
+    mgr.load('a', null, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    mgr.load('b', { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b']))
+    mgr.acquire(mgr.list().find((i) => i.modelName === 'b')!.instanceId)
+    await expect(mgr.load('c', null, undefined, undefined, { refuseReloadInUse: true })).rejects.toThrow('b is in use now, so c was not loaded. Nothing was unloaded.')
+    expect(events).toEqual(['spawn a', 'spawn b'])
+    expect(mgr.list().map((i) => i.status)).toEqual(['loading', 'loading'])
+    await mgr.unloadAll()
+  })
+})
+
+describe('InstanceManager.load refuseReloadInUse reads "unload the previous model" once', () => {
+  it('a setting turned on while the reload\'s stop is awaited evicts nothing that was not checked', async () => {
+    const events: string[] = []
+    let previous = false
+    let mgr!: InstanceManager
+    mgr = manager(events, {
+      unloadPreviousOnLoad: () => previous,
+      killProcess: (proc, force) => {
+        const p = proc as unknown as FakeServer
+        events.push(`${force ? 'force-kill' : 'kill'} ${p.name}`)
+        // During the awaited stop of A: the setting flips and B starts to be used.
+        previous = true
+        mgr.acquire(mgr.list().find((i) => i.modelName === 'b')!.instanceId)
+        setTimeout(() => p.emit('exit', 0), 5)
+      }
+    })
+    mgr.load('a', null, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    mgr.load('b', { ...DEFAULT_LOAD_CONFIG, parallel: 2 }, undefined, undefined, { keep: ['a', 'b'] }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b']))
+    mgr.load('a', { ...DEFAULT_LOAD_CONFIG, contextLength: 1234 }, undefined, undefined, { refuseReloadInUse: true }).catch(() => undefined)
+    await vi.waitFor(() => expect(events).toEqual(['spawn a', 'spawn b', 'kill a', 'spawn a']))
+    // B was never evicted.
+    expect(events).not.toContain('kill b')
+    expect(mgr.list().map((i) => i.modelName).sort()).toEqual(['a', 'b'])
+    expect(mgr.list().find((i) => i.modelName === 'b')?.status).not.toBe('stopping')
+    await mgr.unloadAll()
+  })
+})

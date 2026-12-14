@@ -9,8 +9,8 @@ import { isCloudModelId } from '@shared/cloud'
 import type { GateStatus, GateTakeResult } from '@shared/ipc'
 import type { ModelGate } from './modelGate'
 
-/** The holders the window may take: its chat turns, its Writing actions and its writing benchmark. */
-export const WINDOW_HOLDER_PREFIXES = ['chat:', 'editor:', 'wbench:'] as const
+/** The holders the window may take: its chat turns, its Writing actions, its writing benchmark and its side-by-side compare. */
+export const WINDOW_HOLDER_PREFIXES = ['chat:', 'editor:', 'wbench:', 'compare:'] as const
 
 const MAX_HOLDER = 120
 
