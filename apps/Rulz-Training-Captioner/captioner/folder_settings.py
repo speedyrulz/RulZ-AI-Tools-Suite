@@ -80,3 +80,39 @@ def folders_of(paths):
         counts[k] = counts.get(k, 0) + 1
         shown.setdefault(k, os.path.abspath(folder))
     return sorted(((shown[k], n) for k, n in counts.items()), key=lambda t: t[0].lower())
+
+
+def parts_of(key):
+    """The path parts of a folder key, for ordering and for telling who is inside whom."""
+    return tuple(p for p in key.split(os.sep) if p)
+
+
+def is_inside(key, other):
+    """True when folder `key` is `other` or lies below it."""
+    a, b = parts_of(key), parts_of(other)
+    return a[:len(b)] == b
+
+
+def common_parents(folders):
+    """The parent folders worth offering next to the listed `folders` (paths): each ancestor that holds two or
+    more of them, up to their common root (not above it, and never a drive root), without the listed ones."""
+    listed = {key_of(f): os.path.abspath(str(f)) for f in folders}
+    if len(listed) < 2:
+        return []
+    found = {}  # key -> [display path, number of listed folders below it]
+    for k, shown in listed.items():
+        here = shown
+        while True:
+            up = os.path.dirname(here)
+            if up == here or os.path.dirname(up) == up:
+                break  # `up` is a drive root (or `here` is)
+            here = up
+            e = found.setdefault(key_of(here), [here, 0])
+            e[1] += 1
+    every = [k for k, e in found.items() if e[1] == len(listed)]
+    root = max(every, key=len) if every else None
+    out = []
+    for k, (shown, n) in found.items():
+        if n >= 2 and k not in listed and (k not in every or k == root):
+            out.append(shown)
+    return sorted(out, key=lambda p: parts_of(key_of(p)))

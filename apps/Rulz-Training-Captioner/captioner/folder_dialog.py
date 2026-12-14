@@ -1,5 +1,7 @@
 """Folder settings: a system prompt, user message, caption prefix, suffix and trigger word for one folder of the
 list. Anything a folder does not override comes from the main settings. Kept in the app's own settings."""
+import os
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget)
@@ -23,19 +25,27 @@ class FolderSettingsDialog(QDialog):
         self.main = {k: str((main or {}).get(k, "") or "") for k in fs.FIELDS}
         self.table = table if isinstance(table, dict) else {}
         self.order, self.shown, self.counts, self.work = [], {}, {}, {}
+        direct = {}  # images directly in each listed folder
         for folder, n in folders:
             k = fs.key_of(folder)
-            if k not in self.counts:
+            if k not in direct:
                 self.order.append(k)
                 self.shown[k] = str(folder)
-            self.counts[k] = self.counts.get(k, 0) + int(n)
+            direct[k] = direct.get(k, 0) + int(n)
+        for parent in fs.common_parents([self.shown[k] for k in self.order]):  # a folder above several of them
+            k = fs.key_of(parent)
+            if k not in self.shown:
+                self.order.append(k)
+                self.shown[k] = parent
         for k, entry in self.table.items():  # folders with settings but no images in the list now
-            if isinstance(entry, dict) and k not in self.counts and fs.overrides(entry):
+            if isinstance(entry, dict) and k not in self.shown and fs.overrides(entry):
                 self.order.append(k)
                 self.shown[k] = entry.get("path") if isinstance(entry.get("path"), str) else k
-                self.counts[k] = 0
-        for k in self.order:
+        self.order.sort(key=fs.parts_of)  # a folder is followed by what is inside it
+        for k in self.order:  # images in the folder and everything below it
+            self.counts[k] = sum(n for k2, n in direct.items() if fs.is_inside(k2, k))
             self.work[k] = fs.overrides(self.table.get(k))
+        self.depth = {k: sum(1 for o in self.order if o != k and fs.is_inside(k, o)) for k in self.order}
         self.current = None
         self._loading = False
 
@@ -45,6 +55,7 @@ class FolderSettingsDialog(QDialog):
         self.list = QListWidget()
         self.list.setMinimumWidth(280)
         self.remove_btn = QPushButton("Remove settings")
+        self.remove_btn.setAutoDefault(False)  # Save is the only default (red) button
         self.remove_btn.setToolTip("Forget this folder's settings, so it uses the main settings again")
         self.remove_btn.clicked.connect(self.remove_current)
         left = QVBoxLayout()
@@ -112,7 +123,8 @@ class FolderSettingsDialog(QDialog):
     # ------------------------------------------------------------------ list
     def _text_of(self, k):
         n = self.counts[k]
-        text = f"{self.shown[k]}  ({n:,} image{'s' if n != 1 else ''})" if n else f"{self.shown[k]}  (not in the list)"
+        name = os.path.basename(self.shown[k].rstrip("\\/")) or self.shown[k]
+        text = "    " * self.depth[k] + name + (f"  ({n:,} image{'s' if n != 1 else ''})" if n else "  (not in the list)")
         return text + ("  - custom" if self.work[k] else "")
 
     def _fill_list(self):

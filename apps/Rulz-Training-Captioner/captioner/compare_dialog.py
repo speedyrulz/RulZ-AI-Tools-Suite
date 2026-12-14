@@ -107,6 +107,12 @@ class CompareDialog(QDialog):
             b = _PromptBox(f"Prompt {n + 1}", prompts, current_prompt)
             self.boxes.append(b)
             boxes_row.addWidget(b)
+        # columns 2 and 3 start on the next saved prompts, so a first Run compares different prompts
+        cur = (current_prompt[0], current_prompt[1].strip())
+        others = [i for i, p in enumerate(prompts) if (p["system"], p["user"].strip()) != cur]
+        for k, b in enumerate(self.boxes[1:]):
+            if k < len(others):
+                b.combo.setCurrentIndex(others[k] + 1)
         lay.addLayout(boxes_row)
         self.hint = QLabel("")
         self.hint.setObjectName("hint")
@@ -129,7 +135,6 @@ class CompareDialog(QDialog):
         self.run_btn = QPushButton("Run")
         self.stop_btn = QPushButton("Stop")
         self.save_btn = QPushButton("Save kept captions")
-        self.save_btn.setObjectName("primary")
         self.close_btn = QPushButton("Close")
         for b in (self.run_btn, self.stop_btn, self.save_btn, self.close_btn):
             btns.addWidget(b)
@@ -140,6 +145,8 @@ class CompareDialog(QDialog):
         self.close_btn.clicked.connect(self.reject)
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.count.valueChanged.connect(self._mode_changed)
+        for b in self.boxes:
+            b.combo.currentIndexChanged.connect(self._mode_changed)
         self._mode_changed()
         self._set_buttons()
 
@@ -157,12 +164,18 @@ class CompareDialog(QDialog):
         for k, b in enumerate(self.boxes):
             b.setVisible(k < (1 if tries else n))
         self.boxes[0].findChild(QLabel).setText("Prompt" if tries else "Prompt 1")
+        if not self.running and not self.texts and hasattr(self, "grid"):
+            self.n_variants = n
+            self._build_grid("Not run yet")
         if tries:
             self.hint.setText(f"The same prompt is tried {n} times. Tries differ only if the temperature is above 0"
                               + (f"; it is 0 in the settings, so {TRIES_TEMPERATURE} is used for this run only."
                                  if float(self.s["temperature"]) == 0 else "."))
         else:
-            self.hint.setText("Edits to a prompt here are used for this run only; they are not saved.")
+            text = "Edits to a prompt here are used for this run only; they are not saved."
+            if any(b.combo.currentData() is None for b in self.boxes[1:n]):
+                text = "Pick or edit a second prompt to compare. " + text
+            self.hint.setText(text)
 
     def variants(self):
         n = self.variant_count()
@@ -171,11 +184,21 @@ class CompareDialog(QDialog):
         return [self.boxes[k].prompt() for k in range(n)]
 
     def _set_buttons(self):
+        has_result = bool(self.texts)  # one primary button: Run until there is a caption to keep, then Save
+        self._primary(self.run_btn, not has_result)
+        self._primary(self.save_btn, has_result)
         self.run_btn.setEnabled(not self.running)
         self.stop_btn.setEnabled(self.running)
         self.mode.setEnabled(not self.running)
         self.count.setEnabled(not self.running)
         self.save_btn.setEnabled(not self.running and bool(self.changes()))
+
+    @staticmethod
+    def _primary(btn, on):
+        if (btn.objectName() == "primary") != on:
+            btn.setObjectName("primary" if on else "")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
     # ------------------------------------------------------------------ run
 
@@ -203,7 +226,7 @@ class CompareDialog(QDialog):
         variants = self.variants()
         self.n_variants = len(variants)
         self.texts = {}
-        self._build_grid()
+        self._build_grid("Waiting")
         self.running = True
         self._set_buttons()
         self.runner.start(self.paths, variants, eps, s)
@@ -254,7 +277,7 @@ class CompareDialog(QDialog):
                 w.deleteLater()
         self.cells, self.groups = {}, []
 
-    def _build_grid(self):
+    def _build_grid(self, status_text):
         self._clear_grid()
         n = self.n_variants
         self.grid.addWidget(QLabel("Image"), 0, 0)
@@ -303,7 +326,7 @@ class CompareDialog(QDialog):
                 cell = QWidget()
                 cell_l = QVBoxLayout(cell)
                 cell_l.setContentsMargins(0, 0, 0, 0)
-                status = QLabel("Waiting")
+                status = QLabel(status_text)
                 status.setWordWrap(True)
                 text = QLabel("")
                 text.setWordWrap(True)
