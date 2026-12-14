@@ -8,6 +8,11 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+try:  # the route of POST /_rulz/quit reads its annotation from here
+    from starlette.requests import Request
+except ImportError:  # (NiceGUI, and with it Starlette, is not installed: the start says so)
+    Request = None  # type: ignore[assignment,misc]
+
 from . import APP_NAME, WEBUI_VERSION, settings, state, vastui
 from .vastui import is_local_viewer
 
@@ -116,11 +121,53 @@ def _own_process_alive(job) -> bool:
     return proc is not None and proc.poll() is None
 
 
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    token = (os.environ if env is None else env).get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    name = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
 def rulz_status() -> dict:
     """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = work
     this process started, which ending it would kill or cut off: a training run, a race, a dataset preparation, an
-    encode, a send to a vast.ai instance, Render on this PC. Runs on a vast.ai instance (the Fleet) and the waiting
-    queue are not busy. Cheap and never raises: whatever cannot be read counts as not busy."""
+    encode, a send to a vast.ai instance, Render on this PC, a Compare export (Keep this one), a Fleet download to this
+    computer. Runs on a vast.ai instance (the Fleet) and the waiting queue are not busy. Cheap and never raises:
+    whatever cannot be read counts as not busy."""
     what: list[str] = []
     try:
         st = state.get()
@@ -141,6 +188,21 @@ def rulz_status() -> dict:
         helpers = getattr(fleet_page, "RENDER_HELPERS", None)
         if helpers is not None and any(helpers.running(i) for i in list(helpers._procs)):
             what.append("Render on this PC")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        compare_page = sys.modules.get(f"{__package__}.compare_page")
+        exports = getattr(compare_page, "exports_running", None)
+        if callable(exports) and exports() > 0:
+            what.append("A Compare export")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fleet = getattr(vastui.SERVICES, "fleet", None)  # only a Fleet already made: asking must not make one
+        downloads = getattr(fleet, "downloads", None)
+        if callable(downloads) and any(isinstance(e, dict) and e.get("state") not in ("done", "failed")
+                                       for e in list(downloads() or [])):
+            what.append("A Fleet download")
     except Exception:  # noqa: BLE001
         pass
     return {"busy": bool(what), "what": " and ".join(what), "urls": []}
@@ -185,6 +247,16 @@ def register_pages() -> None:
     @app.get("/_rulz/status")
     def status() -> dict:
         return rulz_status()
+
+    @app.post("/_rulz/quit")
+    def quit_route(request: Request):
+        return rulz_quit_answer(request, lambda: _quit_server())
+
+
+def _quit_server() -> None:
+    from nicegui import app
+
+    app.shutdown()
 
 
 def favicon() -> Path | None:
