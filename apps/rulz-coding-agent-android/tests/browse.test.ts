@@ -46,6 +46,15 @@ describe('paths', () => {
     expect(r).toEqual({ text: '\n'.repeat(MAX_SHOWN_LINES), lines: MAX_SHOWN_LINES, cut: true })
     expect(LINES_CUT_MESSAGE).toBe('Showing the first 5000 lines.')
   })
+  it('counts "\\r\\n", "\\n" and a lone "\\r" each as one line break', () => {
+    expect(limitLines('a\r\nb\r\n')).toEqual({ text: 'a\r\nb\r\n', lines: 2, cut: false })
+    expect(limitLines('a\rb\nc\r\nd')).toEqual({ text: 'a\rb\nc\r\nd', lines: 4, cut: false })
+    expect(limitLines('a\r\nb\r\nc', 2)).toEqual({ text: 'a\r\nb\r\n', lines: 2, cut: true })
+    expect(limitLines('a\r\n', 1)).toEqual({ text: 'a\r\n', lines: 1, cut: false })
+    // A 1 MB file of lone carriage returns: 5000 lines, not a million.
+    expect(limitLines('\r'.repeat(1_048_576))).toEqual({ text: '\r'.repeat(MAX_SHOWN_LINES), lines: MAX_SHOWN_LINES, cut: true })
+    expect(limitLines('\r\n'.repeat(MAX_SHOWN_LINES + 1)).text).toBe('\r\n'.repeat(MAX_SHOWN_LINES))
+  })
   it('picks a language from the file name', () => {
     expect(languageOf('src/a.ts')).toBe('ts')
     expect(languageOf('x/b.yml')).toBe('yaml')

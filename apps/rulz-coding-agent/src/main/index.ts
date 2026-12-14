@@ -18,7 +18,7 @@ import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
 import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, WINDOW_CALLER } from './ipc'
-import { checkPhoneDiff, projectFileHandlers } from './project/projectFiles'
+import { phoneDiff, projectFileHandlers } from './project/projectFiles'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
@@ -609,10 +609,10 @@ async function main(): Promise<void> {
   })
   handle('files:diff', async (path, taskId, rel) => {
     // Read before any await. The phone sees only files the task changed, and never a sensitive one; the window as before.
+    // Errors to the phone are plain sentences, and the answer is dropped when the project was closed or switched meanwhile.
     const fromPhone = currentCaller() !== WINDOW_CALLER
-    const s = requireSession(path)
-    if (!fromPhone) return s.diff(taskId, rel)
-    return s.diff(taskId, await checkPhoneDiff(s.root, s.data.tasks, taskId, rel))
+    if (fromPhone) return phoneDiff(requireSession, path, taskId, rel)
+    return requireSession(path).diff(taskId, rel)
   })
   handle('project:setMemory', async (path, text) => {
     await requireSession(path).setMemory(text)

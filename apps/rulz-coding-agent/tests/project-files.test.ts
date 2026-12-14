@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join, parse, resolve } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkPhoneDiff, isBlockedName, MAX_LIST_ENTRIES, MAX_READ_BYTES, projectFileHandlers } from '../src/main/project/projectFiles'
+import type { FileDiff } from '@shared/types'
+import { checkPhoneDiff, type DiffSession, isBlockedName, MAX_LIST_ENTRIES, MAX_READ_BYTES, phoneDiff, projectFileHandlers } from '../src/main/project/projectFiles'
 import { ProjectStore } from '../src/main/project/store'
 
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'rulz-pfiles-')))
@@ -429,7 +430,11 @@ describe('files:diff from the phone', () => {
     expect(await checkPhoneDiff(root, tasks, 't1', 'src\\a.ts')).toBe('src/a.ts')
     expect(await checkPhoneDiff(root, tasks, 't1', 'gone.txt')).toBe('gone.txt')
     await expect(checkPhoneDiff(root, tasks, 't1', 'other.ts')).rejects.toThrow(/isn't one of the files that task changed/)
-    await expect(checkPhoneDiff(root, tasks, 't1', './src/a.ts')).rejects.toThrow(/isn't one of the files/)
+    // Resolved the way the diff resolves it: the same file written differently is the same file.
+    expect(await checkPhoneDiff(root, tasks, 't1', './src/a.ts')).toBe('src/a.ts')
+    await expect(checkPhoneDiff(root, tasks, 't1', 'src/../other.ts')).rejects.toThrow(/isn't one of the files/)
+    await expect(checkPhoneDiff(root, tasks, 't1', '')).rejects.toThrow(/isn't one of the files/)
+    await expect(checkPhoneDiff(root, tasks, 't1', '../x.txt')).rejects.toThrow(/outside the project/)
     await expect(checkPhoneDiff(root, tasks, 't2', 'src/a.ts')).rejects.toThrow(/isn't one of the files/)
     await expect(checkPhoneDiff(root, tasks, 'nope', 'src/a.ts')).rejects.toThrow(/That task isn't in this project's history/)
     await expect(checkPhoneDiff(root, tasks, 't1', 42)).rejects.toThrow(/as text/)
@@ -442,6 +447,61 @@ describe('files:diff from the phone', () => {
     for (const p of ['.env', 'config/secrets/db.json']) {
       await expect(checkPhoneDiff(root, tasks, 't1', p), p).rejects.toThrow(/may hold keys or passwords/)
     }
+  })
+
+  it('checks the path the diff will really read: a recorded " .env" or \'".env"\' is .env', async () => {
+    const root = newRoot()
+    writeFileSync(join(root, '.env'), 'KEY=1')
+    const odd = [{ id: 't', files: [{ path: ' .env' }, { path: '".env"' }, { path: '""x""' }] }]
+    for (const p of [' .env', '".env"', '.env', ' .env ']) {
+      await expect(checkPhoneDiff(root, odd, 't', p), p).rejects.toThrow(/may hold keys or passwords/)
+    }
+    // A path that resolves differently the second time (two pairs of quotes) is refused outright.
+    await expect(checkPhoneDiff(root, odd, 't', '""x""')).rejects.toThrow(/not valid/)
+  })
+
+  const diffOf = (rel: string): FileDiff => ({ path: rel, before: null, after: 'x', binary: false, tooLarge: false })
+
+  it('answers only while the same project is open, and only in plain sentences', async () => {
+    const root = newRoot()
+    writeFileSync(join(root, 'a.ts'), 'a')
+    const t = [{ id: 't', files: [{ path: 'a.ts' }] }]
+    let open: DiffSession | null = null
+    const session = (): DiffSession => {
+      if (!open) throw new Error('That project is not open.')
+      return open
+    }
+    const make = (diff: DiffSession['diff']): DiffSession => ({ root, data: { tasks: t }, diff })
+    open = make(async (_id, rel) => diffOf(rel))
+    expect(await phoneDiff(session, root, 't', ' a.ts')).toEqual(diffOf('a.ts'))
+    // Switched while the diff was read.
+    const first = make(async (_id, rel) => {
+      open = make(async () => diffOf(rel))
+      return diffOf(rel)
+    })
+    open = first
+    await expect(phoneDiff(session, root, 't', 'a.ts')).rejects.toThrow(/^That project is not open\.$/)
+    // Closed while the diff was read (the session's own "was closed").
+    open = make(async () => {
+      open = null
+      throw new Error('That project was closed.')
+    })
+    await expect(phoneDiff(session, root, 't', 'a.ts')).rejects.toThrow(/^That project is not open\.$/)
+    open = null
+    await expect(phoneDiff(session, root, 't', 'a.ts')).rejects.toThrow(/^That project is not open\.$/)
+    // A raw error never reaches the phone.
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      open = make(async () => {
+        throw new Error(`EBUSY: resource busy, open '${join(root, 'a.ts')}'`)
+      })
+      await expect(phoneDiff(session, root, 't', 'a.ts')).rejects.toThrow(/^Can't open "a\.ts"\.$/)
+      expect(err).toHaveBeenCalled()
+    } finally {
+      err.mockRestore()
+    }
+    // Our own sentences do.
+    await expect(phoneDiff(session, root, 't', 'b.ts')).rejects.toThrow(/isn't one of the files that task changed/)
   })
 })
 

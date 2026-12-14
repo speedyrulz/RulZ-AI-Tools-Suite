@@ -11,21 +11,27 @@ export const MAX_SHOWN_LINES = 5000
 export const LINES_CUT_MESSAGE = `Showing the first ${MAX_SHOWN_LINES} lines.`
 
 /**
- * The first `max` lines of `text` and how many lines that is (a last line without a newline counts). Scans only as far
- * as it needs: the rest of the text is never split.
+ * The first `max` lines of `text` and how many lines that is (a last line without a line break counts). A line break is
+ * "\r\n", "\n" or a lone "\r" (HTML shows each as one). Scans only as far as it needs: the rest is never split.
  */
 export function limitLines(text: string, max = MAX_SHOWN_LINES): { text: string; lines: number; cut: boolean } {
   if (text === '') return { text, lines: 0, cut: false }
-  let at = -1
-  for (let n = 0; n < max; n++) {
-    const next = text.indexOf('\n', at + 1)
-    // No more newlines: the rest is the last line (or nothing, after a final newline).
-    if (next < 0) return { text, lines: at + 1 < text.length ? n + 1 : n, cut: false }
-    at = next
+  // `end`: where the text after the last line break found so far starts.
+  let end = 0
+  let n = 0
+  for (let i = 0; i < text.length && n < max; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 13) {
+      if (text.charCodeAt(i + 1) === 10) i++
+    } else if (c !== 10) continue
+    n++
+    end = i + 1
   }
-  // `max` lines read; anything after the last newline is more.
-  if (at + 1 >= text.length) return { text, lines: max, cut: false }
-  return { text: text.slice(0, at + 1), lines: max, cut: true }
+  // Fewer than `max` breaks: the rest is the last line (or nothing, after a final break).
+  if (n < max) return { text, lines: end < text.length ? n + 1 : n, cut: false }
+  // `max` lines read; anything after the last break is more.
+  if (end >= text.length) return { text, lines: max, cut: false }
+  return { text: text.slice(0, end), lines: max, cut: true }
 }
 
 /** "src/lib" + "a.ts" = "src/lib/a.ts" ("" is the project folder). */

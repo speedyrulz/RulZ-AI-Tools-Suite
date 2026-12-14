@@ -8,7 +8,7 @@
 import { promises as fs, realpath as realpathCb } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { ProjectFileContent, ProjectFileEntry, ProjectFileListing } from '@shared/types'
+import type { FileDiff, ProjectFileContent, ProjectFileEntry, ProjectFileListing } from '@shared/types'
 import { SKIP_DIRS } from '../agent/fileTools'
 import { isInside, PathError, resolveInProject } from '../agent/pathGuard'
 
@@ -312,26 +312,75 @@ export interface DiffTask {
 }
 
 /**
- * files:diff asked from the phone: only a file the task changed (as the task recorded it), never a sensitive one
- * (checked on the path as recorded and, when the file is there, as Windows really names it). Returns the path to diff.
- * The window is not asked through here.
+ * files:diff asked from the phone: only a file the task changed, never a sensitive one. The path is resolved the way
+ * the diff resolves it (resolveInProject trims spaces and quotes), and that resolved path is what is compared with the
+ * task's files (resolved the same way), checked for sensitive names (as given and as Windows really names it) and
+ * returned: the diff then reads exactly that path. The window is not asked through here.
  */
 export async function checkPhoneDiff(root: string, tasks: ReadonlyArray<DiffTask>, taskId: unknown, rel: unknown): Promise<string> {
   if (typeof taskId !== 'string' || typeof rel !== 'string') throw new PathError('The task and the file must be given as text.')
   if (rel.length > MAX_PATH_CHARS) throw new PathError(`The path is too long (over ${MAX_PATH_CHARS} characters).`)
   if (rel.split(/[\\/]/).some((p) => p.length > MAX_PART_CHARS)) throw new PathError(`A name in the path is too long (over ${MAX_PART_CHARS} characters).`)
+  if (rel.includes('\0')) throw new PathError('The path is not valid.')
   const task = tasks.find((t) => t.id === taskId)
   if (!task) throw new PlainError("That task isn't in this project's history any more.")
-  const want = rel.split('\\').join('/')
-  const file = task.files.find((f) => f.path === want)
-  if (!file) throw new PlainError(`"${want}" isn't one of the files that task changed.`)
-  const blocked = `"${file.path}" may hold keys or passwords, so it can't be opened from the phone.`
-  if (file.path.split('/').some(isBlockedName)) throw new PlainError(blocked)
-  const real = await realNative(join(root, file.path)).catch(() => null)
+  const target = await resolveInProject(root, rel)
+  // The diff resolves the path again: it must come out the same (a path like '""x""' would lose a second pair of quotes).
+  if ((await resolveInProject(root, target.rel)).rel !== target.rel) throw new PathError('The path is not valid.')
+  const notChanged = new PlainError(`"${target.rel}" isn't one of the files that task changed.`)
+  if (target.rel === '') throw notChanged
+  let found = false
+  for (const f of task.files) {
+    const recorded = await resolveInProject(root, f.path).catch(() => null)
+    if (recorded && recorded.rel === target.rel) {
+      found = true
+      break
+    }
+  }
+  if (!found) throw notChanged
+  const blocked = new PlainError(`"${target.rel}" may hold keys or passwords, so it can't be opened from the phone.`)
+  if (target.rel.split('/').some(isBlockedName)) throw blocked
+  const real = await realNative(target.abs).catch(() => null)
   const realRoot = real ? await realNative(root).catch(() => null) : null
   if (real && realRoot && isInside(realRoot, real)) {
     const realRel = relative(realRoot, real)
-    if (realRel.split(sep).some(isBlockedName)) throw new PlainError(blocked)
+    if (realRel.split(sep).some(isBlockedName)) throw blocked
   }
-  return file.path
+  return target.rel
+}
+
+/** The session files:diff works on: its folder, its tasks and its diff. */
+export interface DiffSession {
+  root: string
+  data: { tasks: ReadonlyArray<DiffTask> }
+  diff: (taskId: string, rel: string) => Promise<FileDiff>
+}
+
+/**
+ * files:diff from the phone: checkPhoneDiff, the diff of the path it returns, and a last check that the same session
+ * is still the open one. Errors are plain sentences only (anything else is logged here and answered generically).
+ */
+export function phoneDiff(session: (projectPath: string) => DiffSession, projectPath: unknown, taskId: unknown, rel: unknown): Promise<FileDiff> {
+  return plainErrors(rel, async () => {
+    if (typeof projectPath !== 'string' || !projectPath || projectPath.length > 32767) throw new PlainError('The project path is missing or not valid.')
+    const current = (): DiffSession | null => {
+      try {
+        return session(projectPath)
+      } catch {
+        return null
+      }
+    }
+    const s = current()
+    if (!s) throw new PlainError(NOT_OPEN)
+    try {
+      const path = await checkPhoneDiff(s.root, s.data.tasks, taskId, rel)
+      const out = await s.diff(taskId as string, path)
+      if (current() !== s) throw new PlainError(NOT_OPEN)
+      return out
+    } catch (e) {
+      // Closed or switched meanwhile (the session's own "was closed" included): said plainly.
+      if (current() !== s) throw new PlainError(NOT_OPEN)
+      throw e
+    }
+  })
 }
