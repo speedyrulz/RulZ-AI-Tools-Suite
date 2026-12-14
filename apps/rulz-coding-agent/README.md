@@ -198,8 +198,8 @@ else is open.
   When older turns are summarised and the model's last `set_plan` call goes with them, the unfinished checklist is
   given to the model again as a note, so a long task doesn't lose track of what is left. The note is taken out again
   when the task ends.
-- **Syntax check**: right after `write_file` or `edit_file`, a JavaScript (`.js`, `.cjs`, `.mjs`), Python (`.py`,
-  `.pyw`) or JSON file is checked for syntax errors, and an error (with its line) comes back with the result of the
+- **Syntax check**: right after `write_file` or `edit_file`, a JavaScript (`.js`, `.cjs`, `.mjs`), TypeScript or JSX
+  (`.ts`, `.tsx`, `.mts`, `.cts`, `.jsx`), Python (`.py`, `.pyw`), JSON or CSS file is checked for syntax errors, and an error (with its line) comes back with the result of the
   write, so the model fixes a typo at once instead of finding it a step later when the app won't start. Files are only
   parsed, never run: JSON and plain scripts inside this app, modules (`import` / `export`) by the computer's Node.js
   and Python files by the computer's Python, never by a program inside the project or on a network share. Without
@@ -207,13 +207,26 @@ else is open.
   JSON with comments (except `package.json`) and known JSON-with-comments files (`tsconfig.json`, `.vscode/`,
   `angular.json`, `biome.json` and others), JSX in a `.js` file, a web page script's own `module` or `require`,
   import attributes an older Node.js doesn't know, Python errors when the project's own `.venv` is a newer Python than
-  the one that checked, files over 1 MB and a check that takes more than 10 seconds. Other kinds of file (TypeScript,
-  HTML, CSS) are not checked.
+  the one that checked, files over 1 MB and a check that takes more than 10 seconds. TypeScript and JSX (0.28.0) are
+  parsed, never type-checked, by the TypeScript parser that comes with this app (loaded only when such a file is
+  written), and passed over when the project's own `node_modules/typescript` is newer. CSS (0.28.0; `.css` only, not
+  Sass or Less) is checked for balance only: an unclosed `{`, an extra `}`, or an unclosed comment or string. HTML is
+  not checked.
 - **Checking pages**: `check_page` opens a local address (`localhost`) or an HTML file in the project in a hidden,
   sandboxed window with its own throwaway storage. It reports script errors, files that failed to load, and the text,
   buttons and fields the page shows, so the agent sees a broken or empty page that a server log wouldn't reveal.
   Internet addresses are refused, the page can't leave its own server or the project folder, and downloads,
-  pop-ups and permission requests (camera, notifications, …) are blocked.
+  pop-ups and permission requests (camera, notifications, …) are blocked. With `actions` the agent also tries the
+  page out in that window, in one call: up to 20 steps (click, type, select, press a key, wait, reload), naming
+  buttons and fields by the labels the report lists (`Delete #2` or `Delete near "milk"` when several share one).
+  The report says what each step did, stops at the first one that fails (a hidden, disabled or covered button),
+  lists errors after each step, and shows what text appeared or went away. Typing works with React fields; `alert`,
+  `confirm` and `prompt` are answered (OK, or the default text) without showing anything; links and windows that
+  would leave the app are reported; and the page can't send data (anything but GET/HEAD) to the internet: only to
+  its own server or other servers on this computer. A whole check, steps included, takes at most 60 seconds. At the
+  **careful** level the agent asks before clicking and typing in the page (its own **Allow for this task**,
+  separate from file changes); after a try-out the task's changed files are checked again, since a local server
+  may save what a click sends it.
 - **Tool servers (MCP)**: read from `%APPDATA%\RulZ LLM Suite\mcp.json` (the same `mcpServers` format as Cursor and
   LM Studio). REA alone has 207 tools, about 240K tokens of descriptions, so none are sent up front: when a server
   is set up, the model gets `find_tools` (keyword search) and `load_tools`, and loaded tools are offered from the

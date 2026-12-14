@@ -7,7 +7,8 @@ import { DEFAULT_SETTINGS } from '@shared/defaults'
 import { DELETED_REPLY } from '@shared/history'
 import type { AgentEvent, AppSettings, PendingPrompt, PromptAnswer, ReTaskInfo, TaskRecord } from '@shared/types'
 import { practiceTask } from '../src/main/agent/reTasks'
-import type { PageTarget } from '../src/main/agent/pageCheck'
+import { fileURLToPath } from 'node:url'
+import type { PageAction, PageTarget } from '../src/main/agent/pageCheck'
 import { ProjectSession, type SessionDeps } from '../src/main/agent/session'
 import { CopySnapshots, GitSnapshots, gitInstalled } from '../src/main/project/snapshots'
 import { emptyProject, ProjectStore } from '../src/main/project/store'
@@ -383,6 +384,102 @@ describe('the agent loop', () => {
       await h.close()
     }
   }, 30_000)
+
+  // A fake hidden window: runs every step, and (like a local server would) saves a file when it is clicked.
+  const tryingOut = (calls: { actions?: PageAction[] }[]): SessionDeps['checkPage'] => async (target, _wait, _signal, actions) => {
+    calls.push({ actions })
+    if (actions?.length) writeFileSync(join(fileURLToPath(target.allowedPrefix), 'cart.json'), '{"items":1}')
+    return {
+      url: target.url,
+      title: 'Shop',
+      messages: [],
+      failedRequests: [],
+      text: 'Cart: 1',
+      controls: ['button "Add to cart"'],
+      visuals: 0,
+      steps: actions?.map((action) => ({ action, status: 'done' as const })),
+      changes: actions?.length ? { appeared: ['Cart: 1'], disappeared: ['Cart: 0'] } : undefined
+    }
+  }
+
+  it('asks before trying out a page at the careful level, once per task, and picks up files it changed', async () => {
+    const calls: { actions?: PageAction[] }[] = []
+    const h = await harness(
+      [
+        { toolCalls: [call('check_page', { page: 'index.html' })] },
+        {
+          content: "I'll add milk to the cart.",
+          toolCalls: [call('check_page', { page: 'index.html', actions: [{ do: 'type', target: 'New item', text: 'milk' }, { do: 'click', target: 'Add to cart' }] })]
+        },
+        { toolCalls: [call('check_page', { page: 'index.html', actions: [{ do: 'reload' }], summary: 'Checking the cart is kept' })] },
+        { toolCalls: [call('check_page', { page: 'index.html', actions: [{ do: 'fly', target: 'Add to cart' }] })] },
+        { toolCalls: [call('write_file', { path: 'notes.txt', content: 'hi', summary: 'Writing a note' })] },
+        { content: 'The cart works.' }
+      ],
+      {
+        settings: { approval: 'careful' },
+        checkPage: tryingOut(calls),
+        answer: (p) => (p.kind === 'approval' ? { kind: 'approval', decision: p.action.startsWith('Click and type') ? 'allow-task' : 'allow' } : null)
+      }
+    )
+    try {
+      writeFileSync(join(h.root, 'index.html'), '<button>Add to cart</button>')
+      const task = await h.run('Check the cart works')
+      expect(task.outcome).toBe('done')
+      // Looking never asks; the first try-out asks; "Allow for this task" covers the next one but not file changes.
+      expect(h.prompts.map((p) => (p.kind === 'approval' ? p.action : p.kind))).toEqual([
+        expect.stringMatching(/^Click and type in your app's page at file:.*index\.html$/),
+        'Create the file notes.txt'
+      ])
+      const first = h.prompts[0]
+      expect(first.kind === 'approval' && first.detail).toMatch(/index\.html\n\n1\. type "milk" in "New item"\n2\. click "Add to cart"$/)
+      // The bad step is refused before anything opens.
+      expect(calls.map((c) => c.actions?.length ?? 0)).toEqual([0, 2, 1])
+      expect(task.steps.map((s) => [s.title, s.status])).toEqual([
+        ['Looking at the page', 'done'],
+        ['Trying out the page', 'done'],
+        ['Checking the cart is kept', 'done'],
+        ['Trying out the page', 'error'],
+        ['Writing a note', 'done']
+      ])
+      const results = h.requests[5].body.messages!.filter((m) => m.role === 'tool').map((m) => m.content)
+      expect(results[1]).toContain('1. type "milk" in "New item": done\n2. click "Add to cart": done')
+      expect(results[1]).toContain('What changed on the page:\n("+" appeared, "-" went away)\n+ Cart: 1\n- Cart: 0')
+      expect(results[3]).toMatch(/Step 1: "do" must be one of click, type/)
+      // The file the "server" saved when the button was clicked is listed with the task's changes.
+      expect(task.files).toEqual(expect.arrayContaining([{ path: 'cart.json', change: 'created' }, { path: 'notes.txt', change: 'created' }]))
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('tries out a page without asking at the balanced level, and stops when the owner says no at careful', async () => {
+    const calls: { actions?: PageAction[] }[] = []
+    const steps = [call('check_page', { page: 'index.html', actions: [{ do: 'click', target: 'Add to cart' }] })]
+    const balanced = await harness([{ toolCalls: steps }, { content: 'Done.' }], { checkPage: tryingOut(calls) })
+    try {
+      writeFileSync(join(balanced.root, 'index.html'), '<button>Add to cart</button>')
+      await balanced.run('Try the cart')
+      expect(balanced.prompts).toEqual([])
+      expect(calls).toHaveLength(1)
+    } finally {
+      await balanced.close()
+    }
+    const careful = await harness([{ toolCalls: steps }, { content: 'OK, I left it.' }], {
+      settings: { approval: 'careful' },
+      checkPage: tryingOut(calls),
+      answer: (p) => (p.kind === 'approval' ? { kind: 'approval', decision: 'deny' } : null)
+    })
+    try {
+      writeFileSync(join(careful.root, 'index.html'), '<button>Add to cart</button>')
+      const task = await careful.run('Try the cart')
+      expect(careful.prompts).toHaveLength(1)
+      expect(calls).toHaveLength(1)
+      expect(task.steps[0]).toMatchObject({ title: 'Trying out the page', status: 'skipped' })
+    } finally {
+      await careful.close()
+    }
+  }, 60_000)
 
   it('shows the short "Fix this" request while the model gets the details', async () => {
     const h = await harness([{ content: 'Fixed.' }])

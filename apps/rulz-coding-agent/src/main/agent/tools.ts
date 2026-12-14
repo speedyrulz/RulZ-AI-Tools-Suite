@@ -1,5 +1,6 @@
 // Tool definitions sent to the model, argument parsing that forgives common mistakes, and plain
 // step titles for the Steps panel.
+import { MAX_PAGE_ACTIONS, MAX_TYPE_TEXT, MAX_WAIT_STEP_SECONDS, PAGE_ACTION_KINDS, PAGE_KEYS } from './pageCheck'
 
 const summaryParam = {
   type: 'string',
@@ -122,10 +123,25 @@ export const TOOL_DEFS = [
     'check_page',
     'Open a web page of the app in a hidden browser window, like the owner would see it, and report errors from its scripts, files that failed to load, ' +
       'and the text, buttons and fields it shows. Use it to check websites and web apps after every change: a local address for a running server ' +
-      '(start it first with start_background_command), or an HTML file in the project. Only pages on this computer can be opened.',
+      '(start it first with start_background_command), or an HTML file in the project. Only pages on this computer can be opened. ' +
+      'To try the page out, add "actions": steps run in order in the same window (click, type, select, press a key, wait, reload), and the report says ' +
+      'what each step did, any errors after it, and what changed on the page. Put all the steps for one check in ONE call: every call starts from a fresh page ' +
+      'with its saved data cleared. Name buttons and fields by their labels from the report\'s "Buttons and fields" line (open the page once without actions to see them). ' +
+      'Use "reload" to check that saved data is still there. Pop-ups (alert, confirm) are answered OK, and the page cannot send data to the internet.',
     {
       page: { type: 'string', description: 'A local address like "http://localhost:5173", or an HTML file in the project like "index.html".' },
       wait_seconds: { type: 'integer', description: 'Seconds to let the page run after it loads, 0 to 30 (default 2).' },
+      // Text holding a JSON list, like every other parameter (the app accepts a real list too).
+      actions: {
+        type: 'string',
+        description:
+          `Optional steps to try the page out: a JSON list of at most ${MAX_PAGE_ACTIONS} steps, run in order, stopping at the first that fails, e.g. ` +
+          '[{"do": "type", "target": "New item", "text": "milk"}, {"do": "click", "target": "Add"}, {"do": "reload"}]. ' +
+          `"do" is one of ${PAGE_ACTION_KINDS.join(', ')}. "target" is the button, link, field or list: its label as shown under "Buttons and fields" ` +
+          '(like "Add to cart"), or a CSS selector; when several have the same label, add "#2" (the number from the list the report gives) or near "text next to it", ' +
+          `like 'Delete near "milk"'. "text": for type, the text (up to ${MAX_TYPE_TEXT} characters; it replaces what the field holds); for select, the option's ` +
+          `visible text or value; for press, one of ${PAGE_KEYS.join(', ')}. "seconds": for wait, 0 to ${MAX_WAIT_STEP_SECONDS}.`
+      },
       summary: summaryParam
     },
     ['page']
@@ -335,7 +351,8 @@ export function describeStep(name: string, args: Record<string, unknown>): strin
     case 'stop_background_command':
       return 'Stopping the program'
     case 'check_page':
-      return 'Looking at the page'
+      // Steps given (even ones that turn out wrong): it is a try-out, not a look.
+      return (Array.isArray(args.actions) ? args.actions.length > 0 : !!args.actions) ? 'Trying out the page' : 'Looking at the page'
     case 'ask_user':
       return 'Asking you a question'
     case 'set_plan':

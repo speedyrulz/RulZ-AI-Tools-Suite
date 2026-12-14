@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { checkJson, checkSyntax, describeNodeOutput, describePythonOutput, findProgram, looksLikeModule, projectPythonVersion } from '../src/main/agent/syntaxCheck'
+import { checkCss, checkJson, checkSyntax, projectTypeScriptVersion, describeNodeOutput, describePythonOutput, findProgram, looksLikeModule, projectPythonVersion } from '../src/main/agent/syntaxCheck'
 
 const root = mkdtempSync(join(tmpdir(), 'rulz-agent-syntax-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -32,8 +32,8 @@ async function check(rel: string, content: string, find: (name: string) => strin
 describe('the syntax check after a file is written', () => {
   it('passes files it does not check, and files that are fine', async () => {
     expect(await check('index.html', '<h1>Hi<h1')).toBeNull()
-    expect(await check('style.css', 'body {')).toBeNull()
-    expect(await check('app.ts', 'const a: number = ;')).toBeNull()
+    expect(await check('page.scss', 'body {')).toBeNull()
+    expect(await check('page.less', 'body {')).toBeNull()
     expect(await check('package.json', '{ "name": "app", "scripts": { "start": "electron ." } }\n')).toBeNull()
     expect(await check('main.js', "const { app } = require('electron')\napp.whenReady().then(() => console.log('hi'))\n")).toBeNull()
   }, 30_000)
@@ -190,6 +190,111 @@ describe('the syntax check after a file is written', () => {
     expect(checkJson('{\n"a": 1, // one\n}')).toMatch(/line 2/)
     expect(checkJson('{\n"a": 1, // one\n}', true)).toBeNull()
     expect(checkJson('{"a": "a \\" // not a comment", }', true)).not.toBeNull()
+  }, 30_000)
+
+  it('checks TypeScript and JSX files for syntax errors, with line and column', async () => {
+    const bad = await check('src/app.ts', 'const a = 1\nconst b: number = ;\n', nothing)
+    expect(bad).toMatch(/^Syntax check: src\/app\.ts has an error/)
+    expect(bad).toMatch(/Line 2, column 19: Expression expected/)
+    expect(await check('src/mod.mts', 'export const a: number = 1\nlet = = 2\n', nothing)).toMatch(/Line 2, column/)
+    expect(await check('src/c.cts', 'function f( {\n', nothing)).toMatch(/Syntax check/)
+    expect(await check('src/ok.ts', 'export const a: number = 1\n', nothing)).toBeNull()
+    expect(await check('src/ok.mts', 'import x from "./x.js"\nexport default x as unknown\n', nothing)).toBeNull()
+    expect(await check('src/ok.cts', 'export = { a: 1 }\n', nothing)).toBeNull()
+    expect(await check('src/ok.tsx', 'export const A = (p: { n: number }) => <div className="a">{p.n}</div>\n', nothing)).toBeNull()
+    expect(await check('src/ok.jsx', 'export const A = ({ n }) => <><b>{n}</b></>\n', nothing)).toBeNull()
+    expect(await check('src/bad.tsx', 'export const A = () => <div>\n', nothing)).toMatch(/Syntax check: src\/bad\.tsx has an error/)
+    expect(await check('src/bad.jsx', 'const A = () => <div></span>\n', nothing)).toMatch(/Syntax check: src\/bad\.jsx has an error/)
+  }, 30_000)
+
+  it('takes generics, decorators, satisfies and other newer TypeScript syntax', async () => {
+    const source = [
+      'type Box<T extends object = {}> = { value: T }',
+      'function id<const T>(x: T): T { return x }',
+      'const conf = { a: 1 } satisfies Record<string, number>',
+      'abstract class Base<T> { abstract run(x: T): void }',
+      '@sealed',
+      'export class Service<T> extends Base<T> {',
+      '  @log() run(@inject() x: T): void { void x }',
+      '  declare readonly y?: number',
+      '  accessor z = 1',
+      '}',
+      'enum Color { Red = 1, Green }',
+      'declare module "x" { export const v: string }',
+      'const f = <T,>(x: T) => x',
+      'using res = getResource()',
+      'export type { Box }',
+      ''
+    ].join('\n')
+    expect(await check('src/new.ts', source, nothing)).toBeNull()
+  }, 30_000)
+
+  it('parses JSX only in .tsx and .jsx files', async () => {
+    const jsx = 'export const a = <div>hi</div>\n'
+    expect(await check('a.tsx', jsx, nothing)).toBeNull()
+    expect(await check('a.jsx', jsx, nothing)).toBeNull()
+    // In a .ts file "<div>" is a type assertion, so the same text is an error there.
+    expect(await check('a.ts', jsx, nothing)).toMatch(/Syntax check/)
+    // A type assertion is fine in .ts and is the JSX-free reading.
+    expect(await check('b.ts', 'const a = <number>(<unknown>1)\n', nothing)).toBeNull()
+    // A .js file stays with the JavaScript checker (JSX there is passed over).
+    expect(await check('c.js', jsx, nothing)).toBeNull()
+  }, 30_000)
+
+  it('says nothing when the project has a newer TypeScript than the one inside this app', async () => {
+    const broken = 'const a: number = ;\n'
+    expect(await check('newer/a.ts', broken, nothing)).toMatch(/Syntax check/)
+    mkdirSync(join(root, 'newer/node_modules/typescript'), { recursive: true })
+    writeFileSync(join(root, 'newer/node_modules/typescript/package.json'), '{ "name": "typescript", "version": "99.1.2" }')
+    expect(await projectTypeScriptVersion(root, join(root, 'newer/src/a.ts'))).toEqual([99, 1])
+    expect(await check('newer/src/a.ts', broken, nothing)).toBeNull()
+    // The same or an older version still gets checked.
+    mkdirSync(join(root, 'older/node_modules/typescript'), { recursive: true })
+    writeFileSync(join(root, 'older/node_modules/typescript/package.json'), '{ "name": "typescript", "version": "4.9.5" }')
+    expect(await check('older/src/a.ts', broken, nothing)).toMatch(/Syntax check/)
+    // An unreadable package.json says nothing.
+    mkdirSync(join(root, 'odd/node_modules/typescript'), { recursive: true })
+    writeFileSync(join(root, 'odd/node_modules/typescript/package.json'), 'not json')
+    expect(await projectTypeScriptVersion(root, join(root, 'odd/a.ts'))).toBeNull()
+  }, 30_000)
+
+  it('leaves big and binary TypeScript and CSS files alone', async () => {
+    expect(await check('big.ts', `const a: number = ;\n${'// x\n'.repeat(250_000)}`, nothing)).toBeNull()
+    expect(await check('bin.css', 'a {\0 \n', nothing)).toBeNull()
+  }, 30_000)
+
+  it('passes valid CSS, including awkward but legal text', () => {
+    const css = [
+      '@import url(other.css);',
+      ':root { --a: "}"; --b: \'{\'; }',
+      '/* a { comment with a brace */',
+      '@media (min-width: 600px) { .a { color: red } .b:hover > .c { margin: 0 } }',
+      '.card { color: red; &:hover { color: blue } .inner { padding: 1px } }',
+      '.x::after { content: "}"; }',
+      '.y::before { content: "say \\"hi\\" {"; font-family: \'it\\\'s\'; }',
+      '.icon { background: url(data:image/svg+xml;utf8,<svg xmlns=\'http://www.w3.org/2000/svg\'><path d="M0 0{}"/></svg>) no-repeat; }',
+      '.z { background: url( "a.png" ) , URL(b.png), url(); }',
+      '.multi { content: "a\\\nb"; }',
+      '.a\\{b { color: red }',
+      '[data-x="}"] { color: red }',
+      ''
+    ].join('\n')
+    expect(checkCss(css)).toBeNull()
+    expect(checkCss('')).toBeNull()
+  })
+
+  it('reports unbalanced CSS with the line of the problem', async () => {
+    expect(checkCss('a { color: red }\nb {\n  color: blue\n')).toMatch(/^Line 2: .*never closed/)
+    expect(checkCss('a { color: red }\n}\n')).toMatch(/^Line 2: extra "}"/)
+    expect(checkCss('a { color: red }\n/* oops\nb { }\n')).toMatch(/^Line 2: unclosed comment/)
+    expect(checkCss('a { content: "abc }\nb { }\n')).toMatch(/^Line 1: unclosed string/)
+    expect(checkCss("a { content: 'abc\n")).toMatch(/^Line 1: unclosed string/)
+    expect(checkCss('\n\na { background: url(x.png }\n')).toMatch(/^Line 3: unclosed url\(/)
+    expect(checkCss('a { content: "x\\')).toMatch(/unclosed string/)
+    const problem = await check('site/style.css', 'body {\n  color: red;\n', nothing)
+    expect(problem).toMatch(/^Syntax check: site\/style\.css has an error/)
+    expect(problem).toMatch(/Line 1: this "\{" is never closed/)
+    expect(await check('site/ok.css', 'body { color: red }\n', nothing)).toBeNull()
   }, 30_000)
 
   it('tells a module from a plain script', () => {

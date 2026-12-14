@@ -354,15 +354,28 @@ export type ActionKind =
   | { type: 'command'; risk?: RiskKind }
   /** A tool from a tool server; `destructive` when the server says it may change things or run programs. */
   | { type: 'tool'; server: string; tool: string; destructive: boolean }
+  /** Clicking and typing in the app's own page in check_page's hidden window (check_page with actions). */
+  | { type: 'page' }
 
 /**
  * The "Allow for this task" key an action falls under. A server's ordinary tools share one key, so
- * one OK covers a whole analysis; each destructive tool has its own.
+ * one OK covers a whole analysis; each destructive tool has its own. Page actions have their own key,
+ * so allowing them never allows file changes, and the other way round.
  */
 export function approvalKey(action: ActionKind): string {
-  if (action.type === 'command') return action.risk ? `risk:${action.risk}` : 'commands'
-  if (action.type === 'tool') return action.destructive ? `tool:${action.server}:${action.tool}` : `tool:${action.server}`
-  return action.type === 'delete' ? 'delete' : 'files'
+  switch (action.type) {
+    case 'command':
+      return action.risk ? `risk:${action.risk}` : 'commands'
+    case 'tool':
+      return action.destructive ? `tool:${action.server}:${action.tool}` : `tool:${action.server}`
+    case 'page':
+      return 'page'
+    case 'delete':
+      return 'delete'
+    case 'read':
+    case 'write':
+      return 'files'
+  }
 }
 
 /** Whether the owner must be asked, given the approval level and what they allowed for this task. */
@@ -380,5 +393,8 @@ export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedF
       return action.risk !== undefined || level !== 'handsoff'
     case 'tool':
       return action.destructive || level !== 'handsoff'
+    case 'page':
+      // Only the owner's own page, in a sandboxed window that can't send anything to the internet.
+      return level === 'careful'
   }
 }

@@ -51,7 +51,7 @@ import * as files from './fileTools'
 import type { ToolOutcome } from './fileTools'
 import { LoopGuard, type GuardTrip } from './loopGuard'
 import { cutTurnContent, NoteQueue, noteMessage } from './notes'
-import { formatPageReport, pageHasProblems, pageTarget, type PageReport, type PageTarget } from './pageCheck'
+import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
@@ -104,8 +104,8 @@ export interface SessionDeps {
   /** The restore-point store of the project at `root`: always the calling session's own root, never "the open project". */
   snapshotter: (kind: 'git' | 'copy' | 'auto', root: string) => Promise<Snapshotter>
   trash: (abs: string) => Promise<void>
-  /** Opens a page in a hidden window (check_page); missing where there is no Electron. */
-  checkPage?: (target: PageTarget, waitMs: number, signal: AbortSignal) => Promise<PageReport>
+  /** Opens a page in a hidden window (check_page), and runs its steps when given; missing where there is no Electron. */
+  checkPage?: (target: PageTarget, waitMs: number, signal: AbortSignal, actions?: PageAction[]) => Promise<PageReport>
   /** Tool servers set up in RulZ LLM Suite (such as REA). */
   toolServers?: Pick<ToolServers, 'configured' | 'start' | 'status' | 'find' | 'search' | 'instructions' | 'call'>
   /** Checks a file the agent has just written for syntax errors; the real check unless a test replaces it. */
@@ -1497,7 +1497,8 @@ export class ProjectSession {
       // A command can change anything, so ask the restore point; a file tool says what it changed.
       // (A background command has only just started, so there is nothing to see yet; the look at
       // the end of the task covers what it changes.)
-      if (name === 'run_command') {
+      // Trying out a page can change files too: a local server may save what a click sends it.
+      if (name === 'run_command' || (name === 'check_page' && hasPageActions(args))) {
         if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
       } else if (result.changed?.length && snap) {
         await this.refreshFiles(task, snap, { changed: result.changed }).catch(() => undefined)
@@ -1657,10 +1658,26 @@ export class ProjectSession {
         if (!this.deps.checkPage) return { text: 'Checking pages is not available here.', isError: true }
         const target = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
         if (target instanceof Error) return { text: target.message, isError: true }
+        const parsed = parsePageActions(args.actions)
+        if ('error' in parsed) return { text: parsed.error, isError: true }
+        const actions = parsed.actions
+        // Looking is read-only; clicking and typing in the page is asked about (at the careful level).
+        if (actions.length) {
+          const ok = await this.approve(
+            step,
+            { type: 'page' },
+            {
+              action: `Click and type in your app's page at ${target.url}`,
+              detail: `${target.url}\n\n${actions.map((a, i) => `${i + 1}. ${describePageAction(a)}`).join('\n')}`
+            },
+            signal
+          )
+          if (!ok) return denied(`try out the page ${target.url}`)
+        }
         const wait = typeof args.wait_seconds === 'number' ? Math.min(30, Math.max(0, args.wait_seconds)) : 2
-        const report = await this.deps.checkPage(target, wait * 1000, signal)
+        const report = await this.deps.checkPage(target, wait * 1000, signal, actions.length ? actions : undefined)
         if (signal.aborted) throw new StopTask()
-        return { text: formatPageReport(report), isError: pageHasProblems(report) }
+        return { text: formatPageReport(report), isError: pageCheckFailed(report) }
       }
 
       case 'find_tools': {

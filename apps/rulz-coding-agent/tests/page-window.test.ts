@@ -7,7 +7,9 @@ const fake = vi.hoisted(() => ({
   /** What loadURL and executeJavaScript return for the next window. */
   load: (): Promise<void> => Promise.resolve(),
   script: (): Promise<unknown> => Promise.resolve({ title: 'My app', text: 'Hello', controls: [], visuals: 0 }),
-  windows: [] as { destroyed: boolean }[]
+  windows: [] as { destroyed: boolean }[],
+  /** onBeforeRequest calls: 'set' (a handler) or 'cleared' (null). */
+  handlers: [] as string[]
 }))
 
 vi.mock('electron', async () => {
@@ -15,8 +17,12 @@ vi.mock('electron', async () => {
   class WebContents extends EventEmitter {
     setAudioMuted(): void {}
     setWindowOpenHandler(): void {}
-    executeJavaScript(): Promise<unknown> {
-      return fake.script()
+    isLoading(): boolean {
+      return false
+    }
+    executeJavaScript(code: string): Promise<unknown> {
+      // Only the snapshot is the page's answer; other scripts (the pop-up replacements) just run.
+      return code.includes('controls, visuals') ? fake.script() : Promise.resolve(undefined)
     }
   }
   class BrowserWindow {
@@ -39,7 +45,11 @@ vi.mock('electron', async () => {
     clearStorageData: async () => undefined,
     clearCache: async () => undefined,
     setPermissionRequestHandler: () => undefined,
-    webRequest: { onCompleted: () => undefined, onErrorOccurred: () => undefined }
+    webRequest: {
+      onBeforeRequest: (...args: unknown[]) => fake.handlers.push(args.length > 1 ? 'set' : 'cleared'),
+      onCompleted: () => undefined,
+      onErrorOccurred: () => undefined
+    }
   })
   return { BrowserWindow, session: { fromPartition: () => ses } }
 })
@@ -56,6 +66,7 @@ async function timed<T>(p: Promise<T>): Promise<{ value: T; ms: number }> {
 describe('check_page window', () => {
   beforeEach(() => {
     fake.windows.length = 0
+    fake.handlers.length = 0
     fake.load = () => Promise.resolve()
     fake.script = () => Promise.resolve({ title: 'My app', text: 'Hello', controls: [], visuals: 0 })
   })
@@ -104,5 +115,29 @@ describe('check_page window', () => {
     const { ms } = await timed(checkPageInWindow(target, 2000, stop.signal))
     expect(ms).toBeLessThan(500)
     expect(fake.windows[0].destroyed).toBe(true)
+  })
+
+  it('removes its request filter after the check', async () => {
+    await checkPageInWindow(target, 0, new AbortController().signal)
+    expect(fake.handlers).toEqual(['set', 'cleared'])
+  })
+
+  it('stops at once while a step is waiting', async () => {
+    const stop = new AbortController()
+    setTimeout(() => stop.abort(), 100)
+    const { value, ms } = await timed(checkPageInWindow(target, 0, stop.signal, [{ do: 'wait', seconds: 8 }, { do: 'reload' }]))
+    expect(ms).toBeLessThan(1500)
+    expect(value.steps?.map((s) => s.status)).toEqual(['not run', 'not run'])
+    expect(fake.windows[0].destroyed).toBe(true)
+    expect(fake.handlers).toEqual(['set', 'cleared'])
+  })
+
+  it('runs a wait step and reports what changed after it', async () => {
+    let n = 0
+    fake.script = () => Promise.resolve({ title: 'Shop', text: n++ === 0 ? 'Cart: 0' : 'Cart: 1', controls: [], visuals: 0 })
+    const report = await checkPageInWindow(target, 0, new AbortController().signal, [{ do: 'wait', seconds: 0 }])
+    expect(report.steps).toEqual([{ action: { do: 'wait', seconds: 0 }, status: 'done' }])
+    expect(report.changes).toEqual({ appeared: ['Cart: 1'], disappeared: ['Cart: 0'] })
+    expect(report.text).toBe('Cart: 1')
   })
 })

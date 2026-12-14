@@ -16,6 +16,7 @@ import { commandEnv } from './commands'
 const MAX_CHECK_BYTES = 1024 * 1024
 const CHECK_TIMEOUT_MS = 10_000
 const MAX_DETAIL_CHARS = 700
+const TS_EXTENSIONS = ['ts', 'tsx', 'mts', 'cts', 'jsx']
 
 /** JSON files whose tools take comments and trailing commas, which JSON.parse refuses. */
 const JSON_WITH_COMMENTS =
@@ -40,7 +41,7 @@ export interface SyntaxCheckOptions {
  */
 export async function checkSyntax(abs: string, rel: string, opts: SyntaxCheckOptions): Promise<string | null> {
   const ext = /\.([a-z0-9]+)$/i.exec(rel)?.[1].toLowerCase() ?? ''
-  if (!['json', 'js', 'mjs', 'cjs', 'py', 'pyw'].includes(ext)) return null
+  if (!['json', 'js', 'mjs', 'cjs', 'py', 'pyw', ...TS_EXTENSIONS, 'css'].includes(ext)) return null
   if (ext === 'json' && JSON_WITH_COMMENTS.test(rel.replace(/\\/g, '/'))) return null
   let source: string
   try {
@@ -57,6 +58,8 @@ export async function checkSyntax(abs: string, rel: string, opts: SyntaxCheckOpt
   let detail: string | null
   try {
     if (ext === 'json') detail = checkJson(source, !JSON_STRICT.test(rel.replace(/\\/g, '/')))
+    else if (ext === 'css') detail = checkCss(source)
+    else if (TS_EXTENSIONS.includes(ext)) detail = await checkTypeScript(abs, source, ext, opts.root)
     else if (ext === 'py' || ext === 'pyw') detail = await checkPython(abs, source, opts.root, find, opts.signal)
     else detail = await checkJavaScript(source, ext, find, opts.signal)
   } catch {
@@ -183,6 +186,119 @@ async function checkJavaScript(source: string, ext: string, find: Find, signal?:
   if (!asModule) return scriptError
   if (scriptError) return scriptError
   return maybeJsx(asModule) || NEWER_SYNTAX_ERROR.test(asModule) ? null : asModule
+}
+
+// ---------- TypeScript and JSX ----------
+
+type TypeScript = typeof import('typescript')
+
+/** The parser is big, so it is loaded (as a chunk of its own) only when such a file is checked. */
+let tsModule: Promise<TypeScript> | undefined
+const loadTypeScript = (): Promise<TypeScript> =>
+  (tsModule ??= import('typescript').then((m) => ((m as unknown as { default?: TypeScript }).default ?? m) as TypeScript))
+
+const MAX_REPORTED_ERRORS = 3
+
+/** The TypeScript version of the project (its package.json is read; nothing in it is run), from the file's folder upwards. */
+export async function projectTypeScriptVersion(root: string, abs: string): Promise<[number, number] | null> {
+  const top = resolve(root)
+  let dir = dirname(resolve(abs))
+  for (let depth = 0; depth < 12; depth++) {
+    if (dir !== top && !dir.toLowerCase().startsWith(`${top.toLowerCase()}${sep}`)) break
+    const pkg = await fs.readFile(join(dir, 'node_modules', 'typescript', 'package.json'), 'utf8').catch(() => null)
+    if (pkg) {
+      try {
+        const m = /^\s*(\d+)\.(\d+)/.exec(String((JSON.parse(pkg) as { version?: unknown }).version ?? ''))
+        if (m) return [Number(m[1]), Number(m[2])]
+      } catch {
+        // an unreadable package.json says nothing
+      }
+    }
+    if (dir === top) break
+    dir = dirname(dir)
+  }
+  return null
+}
+
+/**
+ * Parses only (no types, no imports followed): the parser's own syntax errors with line and column.
+ * A project on a newer TypeScript than the one bundled here may use syntax this one doesn't know,
+ * so nothing is said then.
+ */
+async function checkTypeScript(abs: string, source: string, ext: string, root: string): Promise<string | null> {
+  const ts = await loadTypeScript()
+  const bundled = /^(\d+)\.(\d+)/.exec(ts.version)
+  const project = await projectTypeScriptVersion(root, abs)
+  if (project && bundled && (project[0] > Number(bundled[1]) || (project[0] === Number(bundled[1]) && project[1] > Number(bundled[2])))) return null
+  const kind = ext === 'tsx' ? ts.ScriptKind.TSX : ext === 'jsx' ? ts.ScriptKind.JSX : ts.ScriptKind.TS
+  const file = ts.createSourceFile(`file.${ext}`, source, ts.ScriptTarget.Latest, false, kind)
+  // Not in the public typings, but the only way to get the syntax errors without the type checker.
+  const errors = (file as unknown as { parseDiagnostics?: readonly import('typescript').Diagnostic[] }).parseDiagnostics ?? []
+  const found = errors.filter((d) => d.category === ts.DiagnosticCategory.Error && typeof d.start === 'number')
+  if (!found.length) return null
+  const lines = found.slice(0, MAX_REPORTED_ERRORS).map((d) => {
+    const { line, character } = file.getLineAndCharacterOfPosition(d.start as number)
+    return `Line ${line + 1}, column ${character + 1}: ${ts.flattenDiagnosticMessageText(d.messageText, '\n')} (TS${d.code})`
+  })
+  const more = found.length > lines.length ? `\n(${found.length - lines.length} more)` : ''
+  return `${lines.join('\n')}${more}`
+}
+
+// ---------- CSS ----------
+
+/**
+ * Balance only: braces, comments and strings. An unquoted url(...) is one opaque token, so a data
+ * URI or an odd character inside it is never taken for syntax. Nothing else is judged.
+ */
+export function checkCss(source: string): string | null {
+  const open: number[] = []
+  let line = 1
+  const n = source.length
+  for (let i = 0; i < n; i++) {
+    const c = source[i]
+    if (c === '\n') line++
+    else if (c === '\\') {
+      // An escaped character (".a\{b", "\}") is a name, not syntax.
+      if (source[i + 1] === '\n') line++
+      i++
+    } else if (c === '/' && source[i + 1] === '*') {
+      const start = line
+      const end = source.indexOf('*/', i + 2)
+      if (end < 0) return `Line ${start}: unclosed comment (a "/*" is never closed with "*/")`
+      line += (source.slice(i, end).match(/\n/g) ?? []).length
+      i = end + 1
+    } else if (c === '"' || c === "'") {
+      const start = line
+      let j = i + 1
+      for (; j < n; j++) {
+        const d = source[j]
+        if (d === '\\') {
+          if (source[j + 1] === '\n') line++
+          j++
+        } else if (d === c) break
+        else if (d === '\n') return `Line ${start}: unclosed string (a string can't run over a line break)`
+      }
+      if (j >= n) return `Line ${start}: unclosed string (the end of the file comes before the closing ${c})`
+      i = j
+    } else if ((c === 'u' || c === 'U') && /^url\(\s*(?!["'\s])/i.test(source.slice(i, i + 40)) && !/[\w-]/.test(source[i - 1] ?? '')) {
+      // Unquoted url(...): runs to the first ")" that isn't escaped.
+      const start = line
+      let j = i + 4
+      for (; j < n; j++) {
+        if (source[j] === '\\') j++
+        else if (source[j] === ')') break
+        else if (source[j] === '\n') line++
+      }
+      if (j >= n) return `Line ${start}: unclosed url( (no closing ")" before the end of the file)`
+      i = j
+    } else if (c === '{') open.push(line)
+    else if (c === '}') {
+      if (!open.length) return `Line ${line}: extra "}" with no matching "{"`
+      open.pop()
+    }
+  }
+  if (open.length) return `Line ${open[open.length - 1]}: this "{" is never closed (missing "}" before the end of the file)`
+  return null
 }
 
 // ---------- Python ----------
