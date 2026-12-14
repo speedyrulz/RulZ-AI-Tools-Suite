@@ -185,10 +185,23 @@ _RISKY_LINK = re.compile(
 )
 
 
+_URL_TABS = str.maketrans("", "", "\t\r\n")
+
+
+def whatwg_clean(url: str) -> str:
+    """An address as a browser reads it (the WHATWG URL rules Chromium and Playwright follow): tabs and line breaks
+    anywhere are dropped, leading and trailing spaces and control characters too, and a backslash counts as a slash.
+    So `https://site\\logout` is https://site/logout, not a host named "site\\logout"."""
+    return (url or "").translate(_URL_TABS).strip("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f"
+                                               "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d"
+                                               "\x1e\x1f ").replace("\\", "/")
+
+
 def risky_link(url: str) -> bool:
-    """A link a signed-in crawl must not open (sign out, delete, remove, unsubscribe, deactivate)."""
+    """A link a signed-in crawl must not open (sign out, delete, remove, unsubscribe, deactivate). Read as a browser
+    reads it (whatwg_clean); an address that cannot be read counts as risky."""
     try:
-        p = urlsplit(url)
+        p = urlsplit(whatwg_clean(url))
     except ValueError:
         return True
     text = unquote(p.path + "?" + p.query).lower()
