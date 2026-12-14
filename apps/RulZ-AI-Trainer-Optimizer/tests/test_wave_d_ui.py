@@ -805,6 +805,7 @@ def test_race_export_stops_when_the_page_changed_after_the_replace_question(env)
         h.click(h.dialog_button('Replace'))
         await wait_for(lambda: recommend_page.PAGE_CHANGED_LINE in h.labels('recommend'), what='the stop')
         assert q.calls == []
+        assert target.read_text(encoding='utf-8') == 'mine: true\n'  # nothing written after the change
     env(scenario)
 
 
