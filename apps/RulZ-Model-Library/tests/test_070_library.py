@@ -277,8 +277,8 @@ def test_never_used_filters_files_with_no_match_and_no_possible_match(world):
 def test_the_csv_has_a_used_by_column_with_the_number_of_workflows(world):
     lib, _, _ = world
     rows = list(csv.reader(io.StringIO(lib.export_csv().decode('utf-8-sig'))))
-    assert rows[0][-1] == 'used_by' and tuple(rows[0]) == CSV_COLUMNS
-    by = {r[0]: r[-1] for r in rows[1:]}
+    assert rows[0][-2:] == ['used_by', 'update_version'] and tuple(rows[0]) == CSV_COLUMNS
+    by = {r[0]: r[-2] for r in rows[1:]}
     assert by == {'style.safetensors': '2', 'plain.safetensors': '1', 'never.safetensors': '0'}
     only = list(csv.reader(io.StringIO(lib.export_csv(never_used=True).decode('utf-8-sig'))))
     assert [r[0] for r in only[1:]] == ['never.safetensors']

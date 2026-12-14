@@ -1739,3 +1739,75 @@ the table (cached on the index revision like the rest), not by reading files.
   a partial read, the detail panel says "Not found in the workflows read so far".
 - Refs are deduplicated only on identical (name, directory); a ref without a directory is kept beside one with a
   directory. Parsing stops collecting at 2,000 refs and walks no further once a new ref is refused.
+
+
+# 0.8.0: Civitai "Update available" (opt-in)
+
+The app tells you when Civitai has a newer version of a model you have, for files it already matched on Civitai.
+
+## Setting and privacy
+
+- New setting `civitai_updates: bool = False` in `config.Settings` (saved and loaded like `civitai_auto`), shown in
+  Settings next to the other Civitai switches as **Check Civitai for newer versions**, with the help line
+  "Sends the Civitai model number of files already found on Civitai to civitai.com, at most once a day per model."
+- Off by default. While it is off, no update request is ever sent and no update flag is shown (stored results are
+  kept but not shown).
+- README "Privacy and safety" changes: the Civitai bullet says that with **Check Civitai for newer versions** on, the
+  Civitai model number of files already matched is also sent (never names, paths or contents).
+
+## Where the model and version numbers come from
+
+- No new lookups and no index migration of the `civitai` table: the numbers are read from the stored answer's `url`
+  (`https://civitai.com/models/<model_id>?modelVersionId=<version_id>`), both positive integers, else the file is
+  skipped. `civitai.parse` also stores them from now on as `model_id` and `version_id` (ints) in the JSON; readers
+  prefer those fields and fall back to the URL.
+
+## The check (`updates.py`)
+
+- New table `civitai_updates(model_id INTEGER PRIMARY KEY, json TEXT, checked_at REAL)` (additive, created with the
+  other tables; repair rules as for every other table).
+- One request per distinct model id: `GET https://civitai.com/api/v1/models/<model_id>`, same User-Agent, same
+  `_wait_turn` spacing, same same-site redirect rule and timeout as `civitai.fetch`, body cap 8 MB (the models answer
+  carries every version). 404 is stored as `{'not_found': True}`; other errors raise `CivitaiError` and store nothing.
+- A model is asked again only when its stored result is older than 24 hours (`UPDATE_HOURS = 24`).
+- Stored per model: the list of versions in Civitai's order (newest first), each `{id, name, base_model, date}` with
+  `date` = `publishedAt` else `createdAt` (ISO string kept as given), skipping versions whose `availability` is
+  present and not `Public` and versions without an integer id. At most 200 versions kept.
+- **Update available** for a file when its version id is in that list and at least one version stands before it.
+  The update shown is the first (newest) version; `newer_count` = how many stand before it. When the file's version
+  is not in the list (removed or private), there is no flag.
+- A version with a different base model than the file's still counts, and the record says so (`other_base: True`).
+
+## When it runs
+
+- After a Civitai lookup run ends (automatic or **Look up all**) and once a day while the app is open (first check no
+  earlier than 2 minutes after start), only when the setting is on and the index is not inert. Never two runs at
+  once; it never runs during a Civitai lookup run (they share Civitai's rate limits). **Check for updates now** in
+  Settings starts it (refused with a message while the setting is off).
+- 429/503: the same slow-down handling as the lookup run (Retry-After capped at 300 s, else 30/60/120 s, stop after
+  three for one model; five other failures in a row stop the run). `close()` ends any wait at once.
+- Status like `civitai_status()`: `updates_status()` -> `{running, done, total, errors, stopped, last_run}`;
+  Settings shows a progress line and the last run's time and result.
+
+## What the user sees
+
+- Records carry `update`: None, or `{version, version_id, date, base_model, other_base, newer_count, url}` with
+  `url` = `https://civitai.com/models/<model_id>?modelVersionId=<new id>`. None whenever the setting is off.
+- Library tab: an **Update available** filter chip with its count (shown only when the setting is on and the count is
+  above 0), and the facet `update` for `files()`.
+- Detail panel, in the Civitai part: "Newer version on Civitai: <name> (<date as YYYY-MM-DD>)", "+N more" when
+  newer_count > 1, "Different base model: <base>" when other_base, and a link **Open the new version** (new tab).
+- Export CSV: new last column `update_version` (the new version's name, empty when none).
+- Nothing is downloaded and no file is changed: the user downloads the new version themselves.
+
+## As built (0.8.0 review)
+
+- Turning the setting off stops a running check before its next request (status: "The check stopped because it was
+  turned off.").
+- A Civitai lookup run that ends while a check is going makes the check run once more when it ends, so models matched
+  by that lookup are asked about the same day (models with a fresh result are skipped).
+- "Never during a lookup run" means: a check does not start while a lookup run is going and holds back between models
+  while one runs. A lookup started in the middle of a model's request can overlap that one request; both still share
+  the one-request-per-second spacing in `civitai._wait_turn`, so Civitai never gets more than one request a second.
+- A manual **Check for updates now** during a lookup run is refused with a message. The last run is kept in index
+  meta (`updates_last_run`). `other_base` compares with the base model of the stored Civitai answer.
