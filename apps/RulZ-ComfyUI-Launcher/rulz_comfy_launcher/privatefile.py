@@ -8,6 +8,10 @@ and checked; anything unexpected raises ``PrivateFileError`` and the caller does
 
 Windows only uses the Win32 security API through ctypes (no pywin32, no subprocess, nothing that can hang).
 Elsewhere the file mode becomes 0600.
+
+``write_private_file`` writes a new file that is private from the moment it exists: it is created with its
+access list, checked, written and renamed into place through one handle that nobody else can open, so
+another user who can write to the folder cannot swap it at any step.
 """
 from __future__ import annotations
 
@@ -75,6 +79,38 @@ if sys.platform == "win32":
     _GetNamedSecurityInfoW = _fn(_advapi32, "GetNamedSecurityInfoW", wintypes.DWORD, wintypes.LPCWSTR,
                                  ctypes.c_int, wintypes.DWORD, ctypes.POINTER(_PSID), ctypes.POINTER(_PSID),
                                  ctypes.POINTER(_PACL), ctypes.POINTER(_PACL), ctypes.POINTER(_PSD))
+    _GetSecurityInfo = _fn(_advapi32, "GetSecurityInfo", wintypes.DWORD, wintypes.HANDLE, ctypes.c_int,
+                           wintypes.DWORD, ctypes.POINTER(_PSID), ctypes.POINTER(_PSID), ctypes.POINTER(_PACL),
+                           ctypes.POINTER(_PACL), ctypes.POINTER(_PSD))
+    _InitializeSecurityDescriptor = _fn(_advapi32, "InitializeSecurityDescriptor", wintypes.BOOL, _PSD,
+                                        wintypes.DWORD)
+    _SetSecurityDescriptorDacl = _fn(_advapi32, "SetSecurityDescriptorDacl", wintypes.BOOL, _PSD, wintypes.BOOL,
+                                     _PACL, wintypes.BOOL)
+    _SetSecurityDescriptorOwner = _fn(_advapi32, "SetSecurityDescriptorOwner", wintypes.BOOL, _PSD, _PSID,
+                                      wintypes.BOOL)
+    _SetSecurityDescriptorControl = _fn(_advapi32, "SetSecurityDescriptorControl", wintypes.BOOL, _PSD,
+                                        wintypes.WORD, wintypes.WORD)
+    _CreateFileW = _fn(_kernel32, "CreateFileW", wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD,
+                       wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    _WriteFile = _fn(_kernel32, "WriteFile", wintypes.BOOL, wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                     ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p)
+    _FlushFileBuffers = _fn(_kernel32, "FlushFileBuffers", wintypes.BOOL, wintypes.HANDLE)
+    _SetFileInformationByHandle = _fn(_kernel32, "SetFileInformationByHandle", wintypes.BOOL, wintypes.HANDLE,
+                                      ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [("nLength", wintypes.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p),
+                    ("bInheritHandle", wintypes.BOOL)]
+
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+    _GENERIC_WRITE = 0x40000000
+    _DELETE = 0x00010000
+    _READ_CONTROL = 0x00020000
+    _CREATE_NEW = 1
+    _FILE_ATTRIBUTE_NORMAL = 0x80
+    _FILE_RENAME_INFO_CLASS = 3
+    _FILE_DISPOSITION_INFO_CLASS = 4
+
     _GetSecurityDescriptorControl = _fn(_advapi32, "GetSecurityDescriptorControl", wintypes.BOOL, _PSD,
                                         ctypes.POINTER(wintypes.WORD), ctypes.POINTER(wintypes.DWORD))
 
@@ -103,8 +139,8 @@ if sys.platform == "win32":
         finally:
             _CloseHandle(token)
 
-    def _restrict(path: str) -> None:
-        sid = _user_sid()
+    def _user_acl(sid) -> ctypes.Array:
+        """An access list with one entry: full control for ``sid``."""
         sid_pointer = ctypes.cast(sid, ctypes.c_void_p)
         # ACL header (8) + one ACCESS_ALLOWED_ACE (header 4 + mask 4) + the SID, with room to spare.
         size = (8 + 8 + len(sid) + 16 + 3) & ~3
@@ -114,6 +150,13 @@ if sys.platform == "win32":
             raise _fail("InitializeAcl")
         if not _AddAccessAllowedAce(acl_pointer, _ACL_REVISION, _FILE_ALL_ACCESS, sid_pointer):
             raise _fail("AddAccessAllowedAce")
+        return acl
+
+    def _restrict(path: str) -> None:
+        sid = _user_sid()
+        sid_pointer = ctypes.cast(sid, ctypes.c_void_p)
+        acl = _user_acl(sid)
+        acl_pointer = ctypes.cast(acl, ctypes.c_void_p)
         # Protected: the folder's entries are not inherited (they are what lets other users read it).
         code = _SetNamedSecurityInfoW(path, _SE_FILE_OBJECT,
                                       _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
@@ -142,14 +185,22 @@ if sys.platform == "win32":
             _LocalFree(sd)
 
     def _user_only(path: str) -> bool:
+        return _user_only_by(lambda owner, dacl, sd: _GetNamedSecurityInfoW(
+            path, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+            owner, None, dacl, None, sd))
+
+    def _handle_user_only(handle) -> bool:
+        return _user_only_by(lambda owner, dacl, sd: _GetSecurityInfo(
+            handle, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
+            owner, None, dacl, None, sd))
+
+    def _user_only_by(read) -> bool:
         sid = _user_sid()
         sid_pointer = ctypes.cast(sid, ctypes.c_void_p)
         owner = _PSID()
         dacl = _PACL()
         sd = _PSD()
-        code = _GetNamedSecurityInfoW(path, _SE_FILE_OBJECT,
-                                      _OWNER_SECURITY_INFORMATION | _DACL_SECURITY_INFORMATION,
-                                      ctypes.byref(owner), None, ctypes.byref(dacl), None, ctypes.byref(sd))
+        code = read(ctypes.byref(owner), ctypes.byref(dacl), ctypes.byref(sd))
         if code:
             raise _fail("Reading the access list", code)
         try:
@@ -178,6 +229,100 @@ if sys.platform == "win32":
             return True
         finally:
             _LocalFree(sd)
+
+    def _write_private_windows(path: str, tmp: str, data: bytes) -> None:
+        sid = _user_sid()
+        sid_pointer = ctypes.cast(sid, ctypes.c_void_p)
+        acl = _user_acl(sid)
+        sd = ctypes.create_string_buffer(64)   # SECURITY_DESCRIPTOR_MIN_LENGTH is 40 on 64-bit Windows
+        if not _InitializeSecurityDescriptor(sd, 1):
+            raise _fail("InitializeSecurityDescriptor")
+        if not _SetSecurityDescriptorOwner(sd, sid_pointer, False):
+            raise _fail("SetSecurityDescriptorOwner")
+        if not _SetSecurityDescriptorDacl(sd, True, ctypes.cast(acl, ctypes.c_void_p), False):
+            raise _fail("SetSecurityDescriptorDacl")
+        if not _SetSecurityDescriptorControl(sd, _SE_DACL_PROTECTED, _SE_DACL_PROTECTED):
+            raise _fail("SetSecurityDescriptorControl")
+        attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), ctypes.addressof(sd), False)
+        # CREATE_NEW: never an existing file. Share mode 0: nobody else can open, delete or rename it while
+        # this handle is open. DELETE: so it can be renamed into place (or removed) through the handle.
+        handle = _CreateFileW(tmp, _GENERIC_WRITE | _DELETE | _READ_CONTROL, 0, ctypes.byref(attributes),
+                              _CREATE_NEW, _FILE_ATTRIBUTE_NORMAL, None)
+        if handle is None or handle == _INVALID_HANDLE:
+            raise _fail("Creating the file")
+        placed = False
+        try:
+            if not _handle_user_only(handle):
+                raise PrivateFileError(f"{Path(tmp).name} could still be read by other users.")
+            buffer = ctypes.create_string_buffer(data, len(data))
+            written = wintypes.DWORD(0)
+            if not _WriteFile(handle, buffer, len(data), ctypes.byref(written), None) or written.value != len(data):
+                raise _fail("Writing the file")
+            if not _FlushFileBuffers(handle):
+                raise _fail("FlushFileBuffers")
+            # FILE_RENAME_INFO (x64): ReplaceIfExists/Flags at 0, RootDirectory at 8, FileNameLength at 16,
+            # FileName at 20.
+            name = path.encode("utf-16-le")
+            info = ctypes.create_string_buffer(20 + len(name) + 2)
+            info[0] = b"\x01"                          # ReplaceIfExists
+            ctypes.c_uint32.from_buffer(info, 16).value = len(name)
+            ctypes.memmove(ctypes.addressof(info) + 20, name, len(name))
+            if ctypes.sizeof(ctypes.c_void_p) != 8:
+                raise PrivateFileError("Only 64-bit Windows is supported.")
+            if not _SetFileInformationByHandle(handle, _FILE_RENAME_INFO_CLASS, info, len(info)):
+                raise _fail("Moving the file into place")
+            placed = True
+        finally:
+            if not placed:
+                # Removed through the handle when it closes: never a file someone else put in its place.
+                flag = ctypes.c_ubyte(1)
+                _SetFileInformationByHandle(handle, _FILE_DISPOSITION_INFO_CLASS, ctypes.byref(flag), 1)
+            _CloseHandle(handle)
+
+
+def write_private_file(path: Path, data: bytes) -> None:
+    """Write ``data`` as ``path`` (replacing it) in a file only the current user can read. The file is born
+    private (its access list is given when it is made), checked through its own handle, written, and moved
+    into place through that same handle. When anything fails, PrivateFileError (or OSError) is raised, the
+    temporary file is gone and ``path`` is left as it was."""
+    path = Path(os.path.abspath(path))     # the rename by handle needs a full path
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.unlink()            # a left-over (or someone else's) file is never written into
+    except FileNotFoundError:
+        pass
+    if sys.platform == "win32":
+        try:
+            _write_private_windows(str(path), str(tmp), data)
+        except PrivateFileError:
+            raise
+        except (OSError, ValueError, AttributeError) as exc:
+            raise PrivateFileError(str(exc)) from None
+        return
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid() or info.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise PrivateFileError(f"{tmp.name} could still be read by other users.")
+        os.write(fd, data)
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def restrict_to_user(path: Path) -> None:

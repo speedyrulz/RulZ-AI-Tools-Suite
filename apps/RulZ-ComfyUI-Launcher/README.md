@@ -191,7 +191,9 @@ port when the port is taken; Preferences, the status bar and a tray message say 
   file (for the default config: `%APPDATA%\RulZ ComfyUI Launcher\config.control-token`), never in
   `config.json` or a log. Only your Windows user can read that file: the launcher sets that every time
   the service starts, and when it cannot, the service stays off and Preferences and a tray message say
-  why. Ticking the box shows a new token at once, but the file is written only when you press OK.
+  why. Ticking the box shows a new token at once, but the file is written only when you press OK. If
+  it cannot be written then, the service stays off, the box is unticked again and the reason is shown;
+  no other token is made in its place.
   **Copy** copies the token the running service uses; **Make a new one** replaces it at once, also in
   the running service and also if you then press Cancel, and the old token stops working.
 - **Routes.**

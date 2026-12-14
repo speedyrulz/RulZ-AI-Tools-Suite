@@ -533,10 +533,13 @@ class MainWindow(QMainWindow):
         self._tray: QSystemTrayIcon | None = None
         self._focus_cleared = False
         self._readings = DeadlineReader()   # blocking GPU and RAM readings, with a hard deadline
-        self._start_questions = 0           # "Start anyway?" / "Restart anyway?" boxes open now
+        # Questions open now during which a remote start is refused: "Start anyway?", "Restart anyway?" and
+        # the "still running" question when the window is closed.
+        self._start_questions = 0
         # The start at sign-in: configurations still waiting in the queue, and the names refused so far.
         # The one tray message about refusals is sent when nothing waits any more.
         self._autostart_waiting: set[str] = set()
+        self._autostart_ids: list[str] | None = None   # remembered by begin_autostart
         self._autostart_refused: list[str] = []
 
         self.setWindowTitle(APP_NAME)
@@ -870,7 +873,10 @@ class MainWindow(QMainWindow):
         if self._autostart_waiter is not None or not any(p.checked for p in self.store.profiles):
             return
         self.statusBar().showMessage("Waiting for WSL, then the checked configurations start...", 0)
-        distros = list(dict.fromkeys(p.distro.strip() for p in self.store.profiles if p.checked))
+        checked = [p for p in self.store.profiles if p.checked]
+        # The configurations WSL is waited for are the ones started: ticks changed meanwhile do not count.
+        self._autostart_ids = [p.id for p in checked]
+        distros = list(dict.fromkeys(p.distro.strip() for p in checked))
         waiter = _WslWaiter(self, distros)
         waiter.answered.connect(self._on_autostart_wsl)
         self._autostart_waiter = waiter
@@ -886,7 +892,15 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(message, 30000)
             self._tray_notice(message)
             return
-        checked = [p for p in self.store.profiles if p.checked]
+        # Only the configurations remembered by begin_autostart (whose distros were waited for), still
+        # ticked and not already running. Called without begin_autostart (no wait), they are the ticked
+        # ones now.
+        ids = self._autostart_ids
+        self._autostart_ids = None
+        if ids is None:
+            ids = [p.id for p in self.store.profiles if p.checked]
+        checked = [p for p in self.store.profiles
+                   if p.id in ids and p.checked and not self.manager.is_busy(p.id)]
         if not checked:
             return
         result = self.start_unattended(checked, control.SOURCE_AUTOSTART)
@@ -2256,13 +2270,23 @@ class MainWindow(QMainWindow):
             if dialog.control_enabled is not None:
                 settings.control_http_enabled = dialog.control_enabled.isChecked()
                 settings.control_http_port = dialog.control_port.value()
+                saved = True
                 if settings.control_http_enabled and dialog.pending_token:
                     # The token shown (and maybe copied) when the box was ticked; saved only now, on OK.
                     try:
                         httpcontrol.save_token(self._control_token_path(), dialog.pending_token)
-                    except OSError:
-                        pass   # _apply_control_http below tries again and shows why it failed
-                self._apply_control_http()
+                    except OSError as exc:
+                        # Never another token in its place: the one the user copied would not work. Off,
+                        # and why, in Preferences (state line), the status bar and the tray. The setting is
+                        # off too, so neither the next start nor the next OK makes a token nobody was shown;
+                        # ticking the box again shows a new one.
+                        saved = False
+                        settings.control_http_enabled = False
+                        reason = f"its token could not be saved ({exc})"
+                        self.control_http.fail(reason)
+                        self._control_http_failed(f"The control service is off: {reason}.")
+                if saved:
+                    self._apply_control_http()
             if dialog.start_with_windows is not None:
                 settings.autostart_checked = dialog.autostart_checked.isChecked()
                 self._apply_startup_choice(dialog.startup_state, dialog.start_with_windows.isChecked())
@@ -2419,7 +2443,13 @@ class MainWindow(QMainWindow):
         keep = box.addButton("Keep running in the tray", QMessageBox.ButtonRole.AcceptRole) \
             if self._tray is not None else None
         box.addButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
+        # While this is open, commands still run (its event loop): a start now would be stopped at once or
+        # left running behind a "Keep running" the user chose without it. Refused like during "Start anyway?".
+        self._start_questions += 1
+        try:
+            box.exec()
+        finally:
+            self._start_questions -= 1
         clicked = box.clickedButton()
         event.ignore()
         if clicked is stop:

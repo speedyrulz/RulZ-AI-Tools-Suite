@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import hmac
 import json
-import os
 import re
 import secrets
 import time
@@ -33,7 +32,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QHostAddress, QTcpServer, QTcpSocket
 
 from . import control
-from .privatefile import PrivateFileError, restrict_to_user  # noqa: F401 - PrivateFileError for callers
+from .privatefile import PrivateFileError, restrict_to_user, write_private_file  # noqa: F401
 
 MAX_HEAD = 8 * 1024          # request line and headers
 MAX_BODY = 16 * 1024
@@ -91,25 +90,10 @@ def save_token(path: Path, token: str) -> str:
     if not _TOKEN_RE.fullmatch(token):
         raise ValueError("Not a usable token.")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.unlink()            # a left-over (or someone else's) file is never written into
-    except FileNotFoundError:
-        pass
-    # Made empty and private first, so the token is never in a file other users can read.
-    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600))
-    try:
-        restrict_to_user(tmp)
-        with open(tmp, "w", encoding="ascii", newline="\n") as handle:
-            handle.write(token + "\n")
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
-    restrict_to_user(path)      # checks the file as it is now in place
+    # Private from the moment the temporary file exists, checked before it replaces the old token file, and
+    # handled through one handle throughout (privatefile.write_private_file): a failure leaves the old token
+    # file as it was, and nobody can swap the file between the steps.
+    write_private_file(path, (token + "\n").encode("ascii"))
     return token
 
 

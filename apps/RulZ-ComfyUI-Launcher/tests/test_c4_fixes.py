@@ -69,11 +69,12 @@ def test_a_left_over_tmp_file_is_replaced_not_written_into(tmp_path):
 def test_a_token_file_that_cannot_be_made_private_keeps_the_service_off(make, tmp_path, monkeypatch):
     port_holder = []
 
-    def refuse(path):
+    def refuse(path, *data):
         port_holder.append(path)
         raise privatefile.PrivateFileError("access denied")
 
-    monkeypatch.setattr(httpcontrol, "restrict_to_user", refuse)
+    monkeypatch.setattr(httpcontrol, "restrict_to_user", refuse)      # a token file already there
+    monkeypatch.setattr(httpcontrol, "write_private_file", refuse)    # a new one (round 2: one handle)
     window = make([Profile(name="A", port=8188)])
     tray = FakeTray()
     window._tray = tray
@@ -92,16 +93,87 @@ def test_a_token_file_that_cannot_be_made_private_keeps_the_service_off(make, tm
     assert dialog.control_state.objectName() == "notice"
 
 
-def test_a_new_token_that_cannot_be_made_private_is_never_written(tmp_path, monkeypatch):
+@windows_only
+def test_a_new_token_that_fails_the_check_leaves_the_old_file_untouched(tmp_path, monkeypatch):
+    """Round 2, B: the check runs on the temporary file before it replaces the old token file."""
     path = tmp_path / "config.control-token"
-
-    def refuse(p):
-        raise privatefile.PrivateFileError("no")
-
-    monkeypatch.setattr(httpcontrol, "restrict_to_user", refuse)
-    with pytest.raises(OSError):
+    old = httpcontrol.new_token(path)
+    monkeypatch.setattr(privatefile, "_handle_user_only", lambda handle: False)
+    with pytest.raises(privatefile.PrivateFileError):
         httpcontrol.new_token(path)
-    assert not path.exists() and not (tmp_path / "config.control-token.tmp").exists()
+    assert httpcontrol.read_token(path) == old
+    assert not (tmp_path / "config.control-token.tmp").exists()
+    assert privatefile.is_user_only(path)
+
+
+@windows_only
+def test_a_first_token_that_fails_the_check_is_never_written(tmp_path, monkeypatch):
+    path = tmp_path / "config.control-token"
+    monkeypatch.setattr(privatefile, "_handle_user_only", lambda handle: False)
+    with pytest.raises(privatefile.PrivateFileError):
+        httpcontrol.new_token(path)
+    assert list(tmp_path.iterdir()) == []
+
+
+@windows_only
+def test_the_temporary_token_file_cannot_be_opened_or_swapped_while_it_is_written(tmp_path, monkeypatch):
+    """Round 2, A: one handle from creation to the rename; nobody else can open, replace or delete it."""
+    path = tmp_path / "config.control-token"
+    tmp = tmp_path / "config.control-token.tmp"
+    planted = tmp_path / "planted"
+    planted.write_text("x" * 43 + "\n", encoding="ascii")
+    attempts = []
+    real_check = privatefile._handle_user_only
+
+    def check_and_attack(handle):
+        assert tmp.exists()       # the temporary file is there, its handle open
+        for attack in (lambda: open(tmp, "rb").close(), lambda: os.replace(planted, tmp), lambda: tmp.unlink()):
+            try:
+                attack()
+                attempts.append("succeeded")
+            except OSError:
+                attempts.append("refused")
+        return real_check(handle)
+
+    monkeypatch.setattr(privatefile, "_handle_user_only", check_and_attack)
+    token = httpcontrol.new_token(path)
+    assert attempts == ["refused", "refused", "refused"]
+    assert httpcontrol.read_token(path) == token and token != "x" * 43
+    assert privatefile.is_user_only(path) and planted.exists() and not tmp.exists()
+
+
+def test_a_token_that_cannot_be_saved_on_ok_keeps_the_service_off(make, monkeypatch):
+    """Round 2, C: the token shown when the box was ticked is the one used, or none: never another."""
+    window = make([Profile(name="A", port=8188)])
+    tray = FakeTray()
+    window._tray = tray
+
+    def fail(path, token):
+        raise OSError("disk full")
+    monkeypatch.setattr(httpcontrol, "save_token", fail)
+    made = []
+    monkeypatch.setattr(httpcontrol, "new_token", lambda path: made.append(path) or "y" * 43)
+
+    def accept(dialog):
+        dialog.control_enabled.setChecked(True)
+        dialog.control_port.setValue(0)
+        assert dialog.pending_token
+        return main_window.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(main_window.PreferencesDialog, "exec", accept)
+    window._open_preferences()
+    assert not window.control_http.is_listening() and made == []
+    assert not window._control_token_path().exists()
+    assert window.control_http.state_text() == "Off: its token could not be saved (disk full)"
+    assert "could not be saved (disk full)" in window.statusBar().currentMessage()
+    assert any("disk full" in m[1] for m in tray.messages)
+    # Reopened, Preferences shows the box off and why.
+    dialog = main_window.PreferencesDialog(window.store.settings, window, control_service=window.control_http,
+                                           token_file=window._control_token_path())
+    assert not dialog.control_enabled.isChecked() and "could not be saved" in dialog.control_state.text()
+    # Not later either: the setting is off, so the next start or OK makes no token nobody was shown.
+    assert window.store.settings.control_http_enabled is False
+    window._apply_control_http()
+    assert made == [] and not window.control_http.is_listening()
 
 
 # ======================================================================== 2. crash restart = unattended path
@@ -484,7 +556,59 @@ def test_sign_in_waits_for_the_distros_of_the_checked_configurations(make, monke
     window._autostart_waiter = None
 
 
+def test_sign_in_starts_only_the_configurations_it_waited_for(make, no_dialogs, monkeypatch):
+    """Round 2, D: ticks changed while WSL was waited for do not add configurations."""
+    a = Profile(name="A", port=8188, gpu_mode=GPU_CPU, checked=True)
+    b = Profile(name="B", port=8189, gpu_mode=GPU_CPU, checked=True)
+    c = Profile(name="C", port=8190, gpu_mode=GPU_CPU, checked=False, distro="NotWaitedFor")
+    window = make([a, b, c], settings={"autostart_checked": True})
+    window.autostart_requested = True
+    monkeypatch.setattr(main_window._WslWaiter, "start", lambda self: None)
+    window.begin_autostart()
+    b.checked = False          # unticked meanwhile: not started
+    c.checked = True           # ticked meanwhile: its distro was never waited for, not started
+    window._on_autostart_wsl(True)
+    assert [p.id for p in make.rec["single"]] == [a.id] and make.rec["many"] == []
+
+
+def test_sign_in_skips_one_that_is_already_running(make, no_dialogs, monkeypatch):
+    a = Profile(name="A", port=8188, gpu_mode=GPU_CPU, checked=True)
+    b = Profile(name="B", port=8189, gpu_mode=GPU_CPU, checked=True)
+    window = make([a, b], settings={"autostart_checked": True})
+    window.autostart_requested = True
+    monkeypatch.setattr(main_window._WslWaiter, "start", lambda self: None)
+    window.begin_autostart()
+    activate(window, a)        # started by rcl meanwhile
+    window._on_autostart_wsl(True)
+    assert [p.id for p in make.rec["single"]] == [b.id]
+
+
 # ======================================================================== 10. quit-time box
+def test_a_remote_start_is_refused_while_the_quit_question_is_open(make, monkeypatch):
+    """Round 2, E: "Stop all and exit" / "Keep running in the tray" is open: starts refused, stop and status
+    still work."""
+    a = Profile(name="A", port=8188, gpu_mode=GPU_CPU)
+    b = Profile(name="B", port=8189, gpu_mode=GPU_CPU)
+    window = make([a, b])
+    activate(window, a)
+    window.store.settings.close_to_tray = False
+    answers = []
+
+    def exec_box(box):
+        answers.append(control.handle(window, {"cmd": "start", "name": "B"}, control.SOURCE_RCL))
+        answers.append(control.handle(window, {"cmd": "status"}, control.SOURCE_RCL))
+        answers.append(control.handle(window, {"cmd": "stop", "name": "A"}, control.SOURCE_RCL))
+        return 0          # nothing clicked: like Cancel
+    monkeypatch.setattr(QMessageBox, "exec", exec_box)
+    window.close()
+    start, status, stop = answers
+    assert control.NOT_AVAILABLE == 5
+    assert start["code"] == control.NOT_AVAILABLE and start["message"] == main_window.WAITING_FOR_ANSWER
+    assert status["code"] == control.OK and stop["code"] == control.OK
+    assert make.rec["single"] == [] and window._start_questions == 0
+
+
+
 def test_the_save_error_box_at_quit_refuses_remote_starts(make, monkeypatch):
     profile = Profile(name="A", port=8188, gpu_mode=GPU_CPU)
     window = make([profile])
