@@ -55,7 +55,7 @@ import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, 
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
-import { backgroundNote, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseRunLine, parseShareLine, systemPrompt } from './prompt'
+import { backgroundNote, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, systemPrompt } from './prompt'
 import { approvalKey, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, pdfsForPrompt } from './pdfNotes'
 import { runReadPdf, type PdfTools } from './readPdf'
@@ -117,13 +117,17 @@ export interface SessionDeps {
 const CLOSED_MESSAGE = 'That project was closed.'
 
 /** What start() takes besides the text. */
-type StartOptions = { howToRun?: boolean; share?: boolean; shown?: string; re?: ReTaskInfo; batch?: boolean; rentalOk?: boolean; attachments?: PdfAttachment[] }
+type StartOptions = { howToRun?: boolean; share?: boolean; check?: boolean; shown?: string; re?: ReTaskInfo; batch?: boolean; rentalOk?: boolean; attachments?: PdfAttachment[] }
 
 /** Attached PDFs nobody uses any more are swept when a project opens, once they are this old. */
 const PDF_SWEEP_AGE_MS = 24 * 60 * 60 * 1000
 
 /** read_pdf and the other tools of the lists the model sees: with the PDF tool only when it is offered. */
 const TOOLS_WITH_PDF = [...TOOL_DEFS, PDF_TOOL_DEF]
+/** The tools a "Check my app" task is not given. */
+const CHECK_REFUSED: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'delete_path'])
+/** At most this many changed files are named in the warning after a check. */
+const CHECK_NAMED_FILES = 10
 
 /** What ask_user gets back in a batch task. */
 const UNATTENDED_ANSWER = 'Nobody is watching: this task runs unattended as part of a batch run. Decide this yourself and carry on.'
@@ -236,6 +240,8 @@ export class ProjectSession {
   private refusalCloud = false
   /** The project's attached PDFs for the running task's system prompt: read once at the start and kept, so the prompt stays stable. */
   private taskPdfs: PdfAttachment[] = []
+  /** True while a "Check my app" task runs: the tools that change files are not offered and are refused. */
+  private checking = false
   /** The RE skills of the running task (its `re.skills` is set): read once at the start and kept, so the prompt and the tools stay stable. Empty: none. */
   private taskSkills: ReSkillSummary[] = []
 
@@ -318,8 +324,8 @@ export class ProjectSession {
     this.scheduleSave()
   }
 
-  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string): void {
-    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}) })
+  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string, fixCheck?: boolean): void {
+    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}), ...(fixCheck ? { fixCheck } : {}) })
   }
 
   private addStep(task: TaskRecord, step: Omit<Step, 'id' | 'taskId'>): Step {
@@ -387,8 +393,8 @@ export class ProjectSession {
     const visible = opts.shown?.trim() || trimmed || attachedLabel(pdfs.length)
     const title = visible.split('\n')[0].slice(0, 80) + (visible.split('\n')[0].length > 80 ? '…' : '')
     const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [] }
-    if (opts.howToRun || opts.share || visible !== trimmed || pdfs.length) {
-      task.request = { text: trimmed, howToRun: opts.howToRun, share: opts.share, ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}) }
+    if (opts.howToRun || opts.share || opts.check || visible !== trimmed || pdfs.length) {
+      task.request = { text: trimmed, howToRun: opts.howToRun, share: opts.share, check: opts.check, ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}) }
     }
     if (opts.re) task.re = { ...opts.re, practice: opts.re.practice && { taskId: opts.re.practice.taskId, family: opts.re.practice.family, tier: opts.re.practice.tier } }
     const item: TimelineItem = {
@@ -408,7 +414,7 @@ export class ProjectSession {
     this.taskMode = null
     this.abort = new AbortController()
     this.emit({ type: 'task-start', task, item })
-    void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs)
+    void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs, opts.check ?? false)
   }
 
   // ---------- attached PDFs ----------
@@ -622,7 +628,7 @@ export class ProjectSession {
         edited && edited !== item.text
           ? { text: edited, opts: {} }
           : task.request
-            ? { text: task.request.text, opts: { howToRun: task.request.howToRun, share: task.request.share, shown: item.text, re: task.re } }
+            ? { text: task.request.text, opts: { howToRun: task.request.howToRun, share: task.request.share, check: task.request.check, shown: item.text, re: task.re } }
             : { text: item.text, opts: task.re ? { re: task.re } : {} }
       // The request's PDFs are kept: the new run of it uses them again.
       const pdfs = [...this.pdfsOfTask(task.id)]
@@ -681,8 +687,9 @@ export class ProjectSession {
 
   // ---------- the task ----------
 
-  private async run(task: TaskRecord, text: string, howToRun: boolean, share: boolean, pdfs: PdfAttachment[] = []): Promise<void> {
+  private async run(task: TaskRecord, text: string, howToRun: boolean, share: boolean, pdfs: PdfAttachment[] = [], check = false): Promise<void> {
     const signal = this.abort!.signal
+    this.checking = check
     this.allowed = new Set()
     this.current = task
     // The list of attached PDFs in the system prompt is read here, once: it does not change while the task runs.
@@ -737,6 +744,7 @@ export class ProjectSession {
         } else this.notice("I couldn't work out how to run this app.", 'warn', task.id)
       }
       if (share) await this.reportShare(task)
+      if (check) this.reportCheck(task)
       if (task.re?.practice) await this.gradePractice(task, signal)
     } catch (e) {
       if (e instanceof StopTask || signal.aborted) {
@@ -760,6 +768,7 @@ export class ProjectSession {
       this.taskPdfs = []
       this.taskSkills = []
       this.rentalOk = false
+      this.checking = false
       try {
         this.closeOpenCalls()
         // A checklist note was for this task only.
@@ -767,6 +776,7 @@ export class ProjectSession {
         for (const s of task.steps) if (s.status === 'running' || s.status === 'waiting') this.updateStep(s, { status: 'skipped' })
         task.endedAt = Date.now()
         if (snap) await this.refreshFiles(task, snap, { rescan: true }).catch(() => undefined)
+        if (check) this.warnCheckChanged(task)
         // Taken last: notes are accepted until `running` goes false, so one written during the final
         // look at the files would otherwise wait unseen and go into the next task.
         const unsent = this.notes.take()
@@ -859,6 +869,51 @@ export class ProjectSession {
     } else {
       this.notice("I couldn't find a packaged file to share, so it may not have worked. Read my last message for what happened.", 'warn', task.id)
     }
+  }
+
+  /** The last thing the agent said in a task: its report. */
+  private lastReport(taskId: string): string {
+    for (let i = this.data.timeline.length - 1; i >= 0; i--) {
+      const it = this.data.timeline[i]
+      if (it.kind === 'assistant' && it.taskId === taskId && it.text.trim()) return it.text
+    }
+    return ''
+  }
+
+  /** After "Check my app": says how many problems the report names, with a "Fix these" button when there are some. */
+  private reportCheck(task: TaskRecord): void {
+    const n = parseProblemsLine(this.lastReport(task.id))
+    if (n === null) {
+      this.notice("The check didn't finish its report, so I can't tell how many problems it found. Read my last message.", 'warn', task.id)
+    } else if (n > 0) {
+      this.notice(`The check found ${n} ${n === 1 ? 'problem' : 'problems'}.`, 'warn', task.id, undefined, true)
+    } else {
+      this.notice('The check found no problems.', 'ok', task.id)
+    }
+  }
+
+  /** A check must change nothing: when the restore point says something changed (a command can do it), say which files and how to put them back. */
+  private warnCheckChanged(task: TaskRecord): void {
+    if (!task.files.length) return
+    const named = task.files.slice(0, CHECK_NAMED_FILES).map((f) => `${f.path} (${f.change})`)
+    const more = task.files.length > CHECK_NAMED_FILES ? `, and ${task.files.length - CHECK_NAMED_FILES} more` : ''
+    this.notice(
+      `The check was meant to change nothing, but ${task.files.length} ${task.files.length === 1 ? 'file changed' : 'files changed'} while it ran: ${named.join(', ')}${more}. **Undo last task** puts ${task.files.length === 1 ? 'it' : 'them'} back.`,
+      'warn',
+      task.id
+    )
+  }
+
+  /**
+   * "Fix these": starts a normal task from the problem lines of the check `taskId`'s report. The text is built here
+   * from the stored report, never taken from the screen.
+   */
+  startFixCheck(taskId: string): void {
+    const task = this.data.tasks.find((t) => t.id === taskId)
+    if (!task?.request?.check) throw new Error('That is not a check of your app.')
+    const report = this.lastReport(taskId)
+    if (!report) throw new Error("I can't find that check's report any more.")
+    this.start(fixCheckTask(report), { shown: FIX_CHECK_SHOWN })
   }
 
   /** Makes sure the model is loaded and learns its context length and chat template. */
@@ -1361,7 +1416,8 @@ export class ProjectSession {
   private toolDefs(): unknown[] {
     // read_pdf is read-only like read_file, so it needs no approval; practice tasks never get it.
     // load_skill likewise (it only returns text), and only in an RE task that has skills.
-    const files = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
+    const all = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
+    const files = this.checking ? all.filter((t) => !CHECK_REFUSED.has(t.function.name)) : all
     const builtIn = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
     if (!this.extraServers.length) return builtIn
     const loaded = [...this.loaded.values()].map((t) => ({
@@ -1476,6 +1532,10 @@ export class ProjectSession {
           }
           return undefined
         })
+    // A check only looks: the tools that change files are not offered, and refused when called anyway.
+    if (this.checking && CHECK_REFUSED.has(name)) {
+      return finish({ text: `${name} is not available in this task: "Check my app" only looks and never changes files. Describe the problem in your report instead.`, isError: true })
+    }
     // Not offered (no PDF reader here, or a practice task): refused even when the model calls it anyway.
     if (name === PDF_TOOL && !this.pdfOffered()) {
       return finish({ text: this.deps.pdf ? 'read_pdf is not available in this task.' : 'PDF reading is not available here.', isError: true })

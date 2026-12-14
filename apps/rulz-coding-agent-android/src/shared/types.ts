@@ -276,6 +276,8 @@ export type TimelineItem =
       taskId?: string
       /** A file to show with a "Show in folder" button (e.g. the packaged app). */
       reveal?: string
+      /** Set on the notice of a "Check my app" task that found problems: it gets a "Fix these" button (channel `run:fixCheck`, with `taskId`). */
+      fixCheck?: boolean
     }
 
 /** How much of the model's context the conversation uses (the "Memory" meter). */
@@ -322,7 +324,7 @@ export interface TaskRecord {
   snapshot?: { kind: 'git'; commit: string } | { kind: 'copy'; dir: string }
   undone?: boolean
   /** What the model was asked when it differs from the shown request (a button's task), for running it again. */
-  request?: { text: string; howToRun?: boolean; share?: boolean; attachments?: string[] }
+  request?: { text: string; howToRun?: boolean; share?: boolean; check?: boolean; attachments?: string[] }
   /** Set for a reverse-engineering task (from the RE panel). */
   re?: ReTaskInfo
   steps: Step[]

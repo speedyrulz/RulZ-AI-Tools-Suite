@@ -148,6 +148,10 @@ export interface IpcInvoke {
   'run:fix': (projectPath: string) => void
   /** Stops the app if it is running and starts a task that packages it to give to other people. */
   'run:share': (projectPath: string) => void
+  /** Stops the app if it is running and starts a read-only task that tries it out and reports what works and what doesn't. */
+  'run:check': (projectPath: string) => void
+  /** Starts a normal task that fixes the problems a "Check my app" task (`taskId`) found; the text is rebuilt from that check's report. */
+  'run:fixCheck': (projectPath: string, taskId: string) => void
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */

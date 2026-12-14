@@ -14,7 +14,7 @@ import { CopySnapshots, GitSnapshots, gitInstalled } from '../src/main/project/s
 import { emptyProject, ProjectStore } from '../src/main/project/store'
 import { RulzClient } from '../src/main/rulz/client'
 import { startMockRulz, type MockOptions, type MockTurn } from './helpers/mockRulz'
-import { SHARE_SHOWN, SHARE_TASK } from '../src/main/agent/prompt'
+import { CHECK_SHOWN, CHECK_TASK, parseProblemsLine, problemLines, SHARE_SHOWN, SHARE_TASK } from '../src/main/agent/prompt'
 import { ToolServers } from '../src/main/mcp/toolServers'
 import { fakeToolConfig } from './helpers/fakeTools'
 
@@ -29,7 +29,7 @@ interface Harness {
   prompts: PendingPrompt[]
   requests: Awaited<ReturnType<typeof startMockRulz>>['requests']
   reSessions: Awaited<ReturnType<typeof startMockRulz>>['reSessions']
-  run: (text: string, opts?: { shown?: string; share?: boolean; howToRun?: boolean; re?: ReTaskInfo; batch?: boolean }) => Promise<TaskRecord>
+  run: (text: string, opts?: { shown?: string; share?: boolean; check?: boolean; howToRun?: boolean; re?: ReTaskInfo; batch?: boolean }) => Promise<TaskRecord>
   /** Resolves when the next task ends (for tasks started some other way, such as redo). */
   nextEnd: () => Promise<TaskRecord>
   close: () => Promise<void>
@@ -1533,6 +1533,152 @@ describe('unattended batch tasks', () => {
       expect(h.prompts).toEqual([])
       expect(task.outcome).toBe('error')
       expect(h.session.data.timeline.some((i) => i.kind === 'notice' && i.text === 'Stopped: the agent got stuck.')).toBe(true)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+})
+
+describe('"Check my app"', () => {
+  const report = (n: number | string) =>
+    `What works: the page opens.\n- Problem: the Add button does nothing.\n- Problem: the list is empty after a reload.\n\nPROBLEMS: ${n}`
+
+  it('reads the PROBLEMS line (a number, bold, backticks, none) and the problem lines', () => {
+    expect(parseProblemsLine('All fine.\nPROBLEMS: 0')).toBe(0)
+    expect(parseProblemsLine('x\nPROBLEMS: 3')).toBe(3)
+    expect(parseProblemsLine('x\n**PROBLEMS: 2**')).toBe(2)
+    expect(parseProblemsLine('x\n**PROBLEMS:** 2')).toBe(2)
+    expect(parseProblemsLine('x\n`PROBLEMS: 4`')).toBe(4)
+    expect(parseProblemsLine('PROBLEMS: 1\nlater\nPROBLEMS: 5')).toBe(5)
+    expect(parseProblemsLine('PROBLEMS: <number>')).toBeNull()
+    expect(parseProblemsLine('I found some problems.')).toBeNull()
+    expect(problemLines(report(2))).toBe('- Problem: the Add button does nothing.\n- Problem: the list is empty after a reload.')
+    expect(problemLines('- Problem: ' + 'a'.repeat(50), 20)).toBe('')
+  })
+
+  it('offers no file-changing tools, refuses a forced call to one, and says how many problems it found', async () => {
+    const h = await harness([
+      { toolCalls: [call('write_file', { path: 'fix.txt', content: 'oops' }), call('delete_path', { path: 'keep.txt' }), call('edit_file', { path: 'keep.txt', old_text: 'a', new_text: 'b' })] },
+      { content: report(2) }
+    ])
+    try {
+      writeFileSync(join(h.root, 'keep.txt'), 'original')
+      const task = await h.run(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+      expect(task.title).toBe(CHECK_SHOWN)
+      const names = (h.requests[0].body.tools as { function: { name: string } }[]).map((t) => t.function.name)
+      expect(names).toContain('run_command')
+      expect(names).toContain('check_page')
+      expect(names).toContain('start_background_command')
+      for (const n of ['write_file', 'edit_file', 'delete_path']) expect(names).not.toContain(n)
+      expect(existsSync(join(h.root, 'fix.txt'))).toBe(false)
+      expect(readFileSync(join(h.root, 'keep.txt'), 'utf8')).toBe('original')
+      expect(task.steps.every((st) => st.status === 'error')).toBe(true)
+      const results = h.requests[1].body.messages!.filter((m) => m.role === 'tool')
+      expect(results).toHaveLength(3)
+      expect(results[0].content).toMatch(/not available in this task/)
+      expect(task.files).toEqual([])
+      const last = h.session.data.timeline.at(-1)
+      expect(last).toMatchObject({ kind: 'notice', tone: 'warn', text: 'The check found 2 problems.', fixCheck: true, taskId: task.id })
+      expect(h.session.data.timeline.some((i) => i.kind === 'notice' && /meant to change nothing/.test(i.text))).toBe(false)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('a normal task still gets the file tools', async () => {
+    const h = await harness([{ content: 'Hi.' }])
+    try {
+      await h.run('Say hi')
+      const names = (h.requests[0].body.tools as { function: { name: string } }[]).map((t) => t.function.name)
+      expect(names).toEqual(expect.arrayContaining(['write_file', 'edit_file', 'delete_path']))
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('PROBLEMS: 0 is an ok notice, a missing line is a warning without a Fix these button', async () => {
+    const h = await harness([{ content: 'All good.\nPROBLEMS: 0' }, { content: 'I looked around.' }])
+    try {
+      await h.run(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+      expect(h.session.data.timeline.at(-1)).toMatchObject({ kind: 'notice', tone: 'ok', text: 'The check found no problems.' })
+      expect(h.session.data.timeline.at(-1)).not.toHaveProperty('fixCheck')
+      await h.run(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+      const miss = h.session.data.timeline.at(-1)
+      expect(miss).toMatchObject({ kind: 'notice', tone: 'warn', text: expect.stringMatching(/didn't finish its report/) })
+      expect(miss).not.toHaveProperty('fixCheck')
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('Fix these starts a normal task with the problem lines, built from the stored report', async () => {
+    const h = await harness([{ content: report(2) }, { content: 'Fixed.' }])
+    try {
+      const check = await h.run(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+      const ended = h.nextEnd()
+      h.session.startFixCheck(check.id)
+      const fix = await ended
+      const asked = h.requests[1].body.messages!.filter((m) => m.role === 'user').at(-1)!.content as string
+      expect(asked).toContain('Please fix the problems the check found:')
+      expect(asked).toContain('- Problem: the Add button does nothing.')
+      expect(asked).toContain('- Problem: the list is empty after a reload.')
+      expect(asked).not.toContain('What works')
+      expect(asked).toContain('check again')
+      expect(fix.title).toBe('Please fix the problems the check found.')
+      expect(fix.request?.check).toBeFalsy()
+      // A normal task: it gets the file tools back.
+      const names = (h.requests[1].body.tools as { function: { name: string } }[]).map((t) => t.function.name)
+      expect(names).toContain('write_file')
+      // Only a check's task id is accepted.
+      expect(() => h.session.startFixCheck(fix.id)).toThrow(/not a check/)
+      expect(() => h.session.startFixCheck('nope')).toThrow(/not a check/)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('refuses to start while a task runs', async () => {
+    const h = await harness([{ content: report(0), delay: 300 }])
+    try {
+      const done = h.run(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+      expect(() => h.session.start(CHECK_TASK, { shown: CHECK_SHOWN, check: true })).toThrow(/already running/)
+      await done
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('warns when files changed anyway (a command wrote one), naming them, and says Undo puts them back', async () => {
+    const h = await harness([
+      { toolCalls: [call('run_command', { command: "Set-Content -Path leak.txt -Value 'x'", summary: 'Trying it' })] },
+      { content: report(1) }
+    ])
+    try {
+      const task = await h.run(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+      expect(task.files.map((f) => f.path)).toContain('leak.txt')
+      const warn = h.session.data.timeline.filter((i) => i.kind === 'notice').at(-1) as { text: string; tone: string }
+      expect(warn.tone).toBe('warn')
+      expect(warn.text).toMatch(/meant to change nothing/)
+      expect(warn.text).toContain('leak.txt (created)')
+      expect(warn.text).toContain('**Undo last task**')
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('Run again repeats it as a check', async () => {
+    const h = await harness([{ content: report(0) }, { content: report(0) }])
+    try {
+      const first = await h.run(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+      expect(first.request).toMatchObject({ text: CHECK_TASK, check: true })
+      const ended = h.nextEnd()
+      await h.session.redo(first.id)
+      const again = await ended
+      expect(again.request?.check).toBe(true)
+      expect(h.session.data.messages[0].content).toContain(CHECK_TASK)
+      const names = (h.requests[1].body.tools as { function: { name: string } }[]).map((t) => t.function.name)
+      expect(names).not.toContain('write_file')
+      expect(h.session.data.timeline.at(-1)).toMatchObject({ kind: 'notice', text: 'The check found no problems.' })
     } finally {
       await h.close()
     }

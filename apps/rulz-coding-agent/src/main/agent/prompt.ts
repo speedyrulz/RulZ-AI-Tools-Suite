@@ -172,6 +172,52 @@ export function parseShareLine(text: string): string | null {
   return m ? m[1].trim().replace(/^["']|["']$/g, '') : null
 }
 
+/** What the conversation shows when the owner clicks "Check my app". */
+export const CHECK_SHOWN = "Check my app: try it out and tell me what works and what doesn't."
+
+/** The task "Check my app" starts. It is read-only: the session doesn't even offer the tools that change files. */
+export const CHECK_TASK =
+  "Check this app for the owner: run it, try it out, and report in plain words what works and what is broken. This is a check only: do NOT change, fix or create any file " +
+  "(the tools that change files are not available in this task), and don't install anything unless the app can't start without it. " +
+  'Look at the project first, then start the app the way "Run my app" would (or work out how).\n' +
+  '- Website or web app: start its server with start_background_command, open the pages with check_page and TRY the main features with its actions: ' +
+  'add something, click buttons, fill in forms, then reload the page to check that what was saved is still there. Look at each page\'s errors and what it shows.\n' +
+  '- App with its own window (Electron, tkinter and the like): start it with start_background_command, look at its output with check_background_command for errors, ' +
+  'then stop it. Say plainly that this check cannot click buttons in desktop windows.\n' +
+  '- Anything else: run it the way the owner would and read what it prints.\n' +
+  'Stop everything you started with stop_background_command before you answer. Then report in plain words (the owner is not a programmer): what works, ' +
+  'and then each problem on its own line starting with "- Problem: " (what the owner would see, and where). ' +
+  'End your reply with exactly one line in this form, with the number of problems you listed (0 when everything works):\n' +
+  'PROBLEMS: <number>'
+
+/** Reads the last "PROBLEMS: <n>" line from the agent's answer (bold or backticks around it are fine); null when there is none. */
+export function parseProblemsLine(text: string): number | null {
+  const m = [...text.matchAll(/^[\s>*_`-]*PROBLEMS\s*:[\s*_`]*(\d{1,4})\b[\s*_`.]*$/gim)].pop()
+  return m ? Number(m[1]) : null
+}
+
+/** The "- Problem: ..." lines of a check's report (at most `max` characters, cut at a line). */
+export function problemLines(text: string, max = 6000): string {
+  const lines = text.split(/\r?\n/).filter((l) => /^\s*(?:[-*]\s*)?\**\s*Problem\s*\**\s*:/i.test(l)).map((l) => l.trim())
+  const out: string[] = []
+  let size = 0
+  for (const l of lines) {
+    if (size + l.length + 1 > max) break
+    out.push(l)
+    size += l.length + 1
+  }
+  return out.join('\n')
+}
+
+/** What the conversation shows when the owner clicks "Fix these". */
+export const FIX_CHECK_SHOWN = 'Please fix the problems the check found.'
+
+/** The task "Fix these" starts: the problem lines of the check's report (the whole report when it has no such lines). */
+export function fixCheckTask(report: string): string {
+  const lines = problemLines(report) || (report.trim().length > 6000 ? report.trim().slice(-6000) : report.trim())
+  return `Please fix the problems the check found:\n${lines}\nThen check again that each one is fixed.`
+}
+
 /** What the conversation shows when the owner clicks "Fix this". */
 export const FIX_RUN_SHOWN = 'Please fix the error my app showed when I ran it.'
 

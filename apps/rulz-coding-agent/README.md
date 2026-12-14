@@ -62,6 +62,13 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **History** lists every task in the project, newest first, with when it ran and how many files it changed.
   **Go back to before this** on any task puts the project back to how it was then, undoing that task and every
   later one in a single step (after a confirmation that lists them).
+- **Check my app** runs your app, tries it out and tells you in plain words what works and what is broken, without
+  changing any file (the agent isn't even given the tools that write or delete files). For websites it opens the
+  pages and tries the main features (add, click, fill in, reload to see what was saved); for apps with their own
+  window it starts them and reads their output for errors, but it can't click buttons in those windows. Commands ask
+  first, as usual. When it finds problems, the conversation shows **Fix these**, which starts a normal task that
+  fixes them. If something did change while it ran (a command can), a warning names the files and **Undo last
+  task** puts them back.
 - **Share my app** packages the project into one file to give to other people: a single `.exe` for Electron
   apps (electron-builder, portable) and Python apps (PyInstaller, one file), or a `.zip` for websites. When it's
   done, the conversation names the file with a **Show in folder** button. Commands ask first, as usual.

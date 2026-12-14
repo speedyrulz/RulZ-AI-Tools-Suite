@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, Settings, Square, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -84,6 +84,7 @@ function TopBar() {
   const stopRun = useWorkspace((s) => s.stopRun)
   const undo = useWorkspace((s) => s.undo)
   const share = useWorkspace((s) => s.share)
+  const check = useWorkspace((s) => s.check)
   const memory = useWorkspace((s) => s.memory)
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
   const [confirmUndo, setConfirmUndo] = useState(false)
@@ -127,6 +128,13 @@ function TopBar() {
         <span>
           <Button className="h-9.5 px-3 text-sm" aria-label="Share my app" disabled={running} onClick={() => setConfirmShare(true)}>
             <Package size={15} /> {label('Share my app')}
+          </Button>
+        </span>
+      </Tooltip>
+      <Tooltip content="Run your app and try it out, without changing anything">
+        <span>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Check my app" disabled={running} onClick={() => void check()}>
+            <ScanSearch size={15} /> {label('Check my app')}
           </Button>
         </span>
       </Tooltip>
@@ -282,6 +290,7 @@ function ModelChip() {
 function Conversation() {
   const timeline = useWorkspace((s) => s.timeline)
   const running = useWorkspace((s) => s.running)
+  const fixCheck = useWorkspace((s) => s.fixCheck)
   const status = useWorkspace((s) => s.status)
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -351,6 +360,11 @@ function Conversation() {
               {item.reveal && (
                 <Button size="sm" className="mt-1.5" onClick={() => void invoke('shell:showItem', item.reveal!)}>
                   <FolderOpen size={13} /> Show in folder
+                </Button>
+              )}
+              {item.fixCheck && item.taskId && (
+                <Button size="sm" className="mt-1.5" disabled={running} onClick={() => void fixCheck(item.taskId!)}>
+                  <Wrench size={13} /> Fix these
                 </Button>
               )}
             </div>
