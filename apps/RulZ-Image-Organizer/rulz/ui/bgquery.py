@@ -48,12 +48,16 @@ class BackgroundQuery(QObject):
         self._path = db_path
         self._gen = 0
         self._callback: Callable[[object], None] | None = None
+        self._on_error: Callable[[], None] | None = None
         self._sig = _Signals(self)
         self._sig.done.connect(self._done)
 
-    def start(self, fn: Callable[[Database], object], callback: Callable[[object], None]) -> None:
+    def start(self, fn: Callable[[Database], object], callback: Callable[[object], None],
+              on_error: Callable[[], None] | None = None) -> None:
+        """``on_error()`` runs (on the GUI thread) when this query itself failed, so the page can retry later."""
         self._gen += 1
         self._callback = callback
+        self._on_error = on_error
         QThreadPool.globalInstance().start(_Job(self._gen, self._path(), fn, self._sig))
 
     def cancel(self) -> None:
@@ -61,5 +65,10 @@ class BackgroundQuery(QObject):
         self._gen += 1
 
     def _done(self, gen: int, result, failed: bool) -> None:
-        if gen == self._gen and not failed and self._callback is not None:
+        if gen != self._gen:
+            return
+        if failed:
+            if self._on_error is not None:
+                self._on_error()
+        elif self._callback is not None:
             self._callback(result)

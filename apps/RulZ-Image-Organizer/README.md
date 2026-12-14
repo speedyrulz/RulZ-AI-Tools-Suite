@@ -68,6 +68,8 @@ photos only to the AI server you choose, and asks before sending any to another 
   June is found by `june`, while `June 2019` means the year 2019 and keeps June as the name; a tag called
   `2019` is only reached with quotes (`“2019”`). Dates use your local time and need a date taken (or file
   date) on the photo. Years from 1900 to 2099 count; months can be written in full or with three letters.
+  Dates before 1970 are read from the photo's date taken (an approximation for time zones back then); photos
+  analyzed before 1.9.0 keep their old dates until they are analyzed again.
 - **On this day**: while the search box is empty, the Photos page can show a card of photos taken on
   today's date in earlier years (a few thumbnails per year, latest year first). Click a photo to open them
   in the viewer, **See all** to search `on this day`, or the close button to hide it until tomorrow. It only

@@ -480,10 +480,12 @@ class PersonPage(QWidget):
             self._with_person = p.id
         self._with_key = key
         self._with_query.start(lambda db: db.companions(p.id),
-                               lambda found: self._companions_loaded(p.id, p.name, found))
+                               lambda found: self._companions_loaded(p.id, p.name, found),
+                               on_error=lambda: setattr(self, "_with_key", None))
 
     def _companions_loaded(self, person_id: int, name: str, found: list):
         if self.person_id != person_id:
+            self._with_key = None  # not shown: read again when this person is opened
             return
         self.often.set_companions(found, name)
         self.often.setVisible(bool(found))

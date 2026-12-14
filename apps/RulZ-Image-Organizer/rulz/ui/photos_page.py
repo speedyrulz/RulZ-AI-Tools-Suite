@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta
+from datetime import time as dtime
 
 from PySide6.QtCore import QStringListModel, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
@@ -60,6 +62,10 @@ class PhotosPage(QWidget):
         self._otd_groups: list = []
         self._otd_closed = None  # the date the user closed the row (also kept in the library settings)
         self._otd_query = BackgroundQuery(self, lambda: self.ctx.db.path)
+        self._otd_wanted = False
+        self._midnight = QTimer(self, singleShot=True)  # the row's date changes at midnight
+        self._midnight.timeout.connect(self._new_day)
+        self._arm_midnight()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -247,7 +253,8 @@ class PhotosPage(QWidget):
                                     "organize everyone in them automatically.")
             else:
                 self.grid.set_empty("Looking for photos…", "Photos will appear here as soon as they're found.")
-        self._update_on_this_day(wanted is None and not text and bool(photos))
+        self._otd_wanted = wanted is None and not text and bool(photos)
+        self._update_on_this_day(self._otd_wanted)
 
     # ---- on this day ---------------------------------------------------------------
     def _update_on_this_day(self, wanted: bool):
@@ -255,6 +262,7 @@ class PhotosPage(QWidget):
         The photos are read on a pool thread; the row appears when they are in."""
         if not wanted:
             self._otd_query.cancel()
+            self._otd_key = None  # a cancelled read must be made again when the row is wanted
             self.otd_box.hide()
             return
         today = search_module.current_date()
@@ -272,14 +280,29 @@ class PhotosPage(QWidget):
             return
         self._otd_key = key
         # Until the new answer is in, the row stays as it is: no flicker on each refresh during a scan.
-        self._otd_query.start(lambda db: db.on_this_day(today), lambda groups: self._on_this_day_loaded(today, groups))
+        self._otd_query.start(lambda db: db.on_this_day(today), lambda groups: self._on_this_day_loaded(today, groups),
+                              on_error=self._otd_failed)
 
     def _on_this_day_loaded(self, today, groups):
         if self.search.text().strip() or self._active_phrases() or search_module.current_date() != today:
+            self._otd_key = None
             return  # the page moved on while the photos were being read
         self._otd_groups = groups
         self.otd.set_groups(groups, today)
         self.otd_box.setVisible(bool(groups) and self._otd_closed != today)
+
+    def _otd_failed(self):
+        self._otd_key = None  # a busy library: the next refresh reads it again
+
+    def _arm_midnight(self):
+        now = datetime.now()
+        tomorrow = datetime.combine(now.date() + timedelta(days=1), dtime(0, 0, 5))
+        self._midnight.start(max(1000, int((tomorrow - now).total_seconds() * 1000)))
+
+    def _new_day(self):
+        """Just after local midnight: the row is read again for the new date (and a dismissal of yesterday ends)."""
+        self._update_on_this_day(self._otd_wanted)
+        self._arm_midnight()
 
     def _close_on_this_day(self):
         today = search_module.current_date()

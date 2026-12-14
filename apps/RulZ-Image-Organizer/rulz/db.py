@@ -744,7 +744,7 @@ class Database:
                      days: tuple[int, ...] | None = None, before_year: int | None = None) -> set[int]:
         """Ids of the photos taken in ``years`` (first, last, inclusive), in ``month`` (1-12), on one of ``days``
         of the month, and in a year before ``before_year``. Every given condition must hold."""
-        sql = "SELECT id FROM photos WHERE taken_at > 0"
+        sql = "SELECT id FROM photos WHERE taken_at IS NOT NULL AND taken_at != 0"
         params: list = []
         if years is not None:
             sql += f" AND {self._taken('%Y')} BETWEEN ? AND ?"
@@ -764,7 +764,7 @@ class Database:
         """Photos taken on today's month and day in an earlier year: [(year, [(photo id, path)])], the latest year
         first and each year's photos newest first. A Feb 29 photo counts for Feb 28 in a year without a Feb 29."""
         days = on_this_day_days(today)
-        rows = self.q(f"SELECT id, path, {self._taken('%Y')} AS y FROM photos WHERE taken_at > 0 AND "
+        rows = self.q(f"SELECT id, path, {self._taken('%Y')} AS y FROM photos WHERE taken_at IS NOT NULL AND taken_at != 0 AND "
                       f"{self._taken('%m')}=? AND {self._taken('%d')} IN ({','.join('?' * len(days))}) AND "
                       f"{self._taken('%Y')} < ? ORDER BY taken_at DESC, id DESC",
                       [today.month, *days, today.year])

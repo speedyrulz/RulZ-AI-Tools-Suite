@@ -554,7 +554,7 @@ class ViewerPage(QWidget):
 
     def _set_details(self, ph):
         try:
-            taken = datetime.fromtimestamp(ph.taken_at).strftime("%A, %B %d, %Y · %I:%M %p") if ph.taken_at \
+            taken = imaging.local_datetime(ph.taken_at).strftime("%A, %B %d, %Y · %I:%M %p") if ph.taken_at \
                 else "Unknown"
         except (OSError, OverflowError, ValueError):  # Windows refuses dates before 1970 (a file-date fallback)
             taken = "Unknown"

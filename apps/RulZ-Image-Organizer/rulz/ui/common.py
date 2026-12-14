@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushB
 
 from .. import config
 from ..db import Photo
+from ..imaging import local_datetime
 from . import theme
 from .tilegrid import Section, Tile
 
@@ -172,7 +173,7 @@ def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Sec
     labels: dict = {}  # strftime is slow; format each group once
     for ph in photos:
         try:
-            dt = datetime.fromtimestamp(ph.taken_at) if ph.taken_at else None
+            dt = local_datetime(ph.taken_at) if ph.taken_at else None
         except (OSError, OverflowError, ValueError):
             dt = None
         if dt is None:

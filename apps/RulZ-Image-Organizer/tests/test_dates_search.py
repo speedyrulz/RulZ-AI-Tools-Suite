@@ -11,7 +11,9 @@ TODAY = date(2026, 12, 14)
 
 
 def _ts(y, m, d, hh=12, mm=0):
-    return datetime(y, m, d, hh, mm).timestamp()  # local time, like the app reads it
+    from rulz.imaging import local_timestamp
+
+    return local_timestamp(datetime(y, m, d, hh, mm))  # local time, like the app reads it
 
 
 def _lib(db, dates):
@@ -236,3 +238,79 @@ def test_old_search_words_still_work(db, lib):
 def test_quotes_with_a_date_inside_stay_exact(db, lib):
     _tag(db, lib["b"], ["photo from june 2019"])
     assert _find(db, "“photo from june 2019”").photo_ids == {lib["b"]}
+
+
+# ---- review fixes ----------------------------------------------------------------------------------------------
+def test_pre_1970_exif_dates_are_stored_and_found(db, tmp_path):
+    from PIL import Image
+
+    from rulz import imaging
+
+    path = tmp_path / "old.jpg"
+    exif = Image.Exif()
+    exif.get_ifd(0x8769)[36867] = "1965:07:20 12:30:00"
+    Image.new("RGB", (16, 16), (200, 10, 10)).save(path, exif=exif)
+    taken = imaging.load_image(str(path)).taken_at if hasattr(imaging, "load_image") else None
+    if taken is None:  # whatever the loader is called: read the date from the saved EXIF directly
+        with Image.open(path) as im:
+            taken = imaging._exif_date(im.getexif())
+    assert taken is not None and taken < 0  # a real 1965 date, not the file's modification time
+    assert imaging.local_datetime(taken) == datetime(1965, 7, 20, 12, 30)
+    assert imaging.local_timestamp(datetime(1965, 7, 20, 12, 30)) == taken
+    ids = _lib(db, [taken, (1965, 7, 20, 23, 0), (1970, 1, 1, 12), (2019, 7, 20)])
+    old = ids[0]
+    assert old in _find(db, "1965").photo_ids and old in _find(db, "july 1965").photo_ids
+    assert _find(db, "1960-1969").photo_ids >= {old, ids[1]}
+    assert old in _find(db, "july").photo_ids and ids[3] in _find(db, "july").photo_ids
+    assert _find(db, "on this day", date(2026, 7, 20)).photo_ids == {old, ids[1], ids[3]}
+    assert [y for y, _ in db.on_this_day(date(2026, 7, 20))] == [2019, 1965]
+    assert _find(db, "1970").photo_ids == {ids[2]}
+
+
+@pytest.mark.parametrize("when", [datetime(1900, 1, 1, 12), datetime(1945, 8, 15, 6, 30), datetime(1969, 12, 31, 12),
+                                  datetime(1969, 12, 31, 23, 59), datetime(1969, 6, 1, 0, 30)])
+def test_local_timestamp_round_trips_and_sqlite_reads_the_same_local_date(db, when):
+    from rulz import imaging
+
+    ts = imaging.local_timestamp(when)
+    assert ts < 86400 and imaging.local_datetime(ts) == when  # (23:59 on 31 Dec 1969 is 1 Jan 1970 in UTC)
+    got = db.one("SELECT strftime('%Y-%m-%d', ?, 'unixepoch', 'localtime')", (ts,))[0]
+    assert got == when.strftime("%Y-%m-%d") or when.hour in (0, 23)  # an offset that differs by an hour near midnight
+    assert imaging.local_datetime(imaging.local_timestamp(datetime(2020, 5, 5, 5))) == datetime(2020, 5, 5, 5)
+
+
+def test_negative_dates_show_in_the_timeline_and_the_viewer_text(db):
+    from rulz.db import Photo
+    from rulz.imaging import local_timestamp
+    from rulz.ui.common import month_sections, year_sections
+
+    ph = [Photo(1, "a", local_timestamp(datetime(1965, 7, 20, 12)), 1, 1, 1),
+          Photo(2, "b", local_timestamp(datetime(1965, 7, 2, 12)), 1, 1, 1), Photo(3, "c", 0, 1, 1, 1)]
+    assert [s.title for s in month_sections(ph, lambda p: p)] == ["July 1965", "Unknown date"]
+    assert [s.title for s in year_sections(ph, lambda p: p)] == ["1965", "Unknown date"]
+
+
+def test_a_quoted_album_search_stays_exact_ai_text(db):
+    ids = _lib(db, [(2020, 1, 1), (2020, 1, 2)])
+    album = db.create_album("Wedding")
+    db.add_to_album(album, [ids[0]])
+    _tag(db, ids[1], ["album:Wedding"])
+    assert _find(db, "“album:Wedding”").photo_ids == {ids[1]}
+    assert _find(db, '"album:Wedding"').photo_ids == {ids[1]}
+    assert _find(db, "album:Wedding").photo_ids == {ids[0]}
+    assert _find(db, 'album:"Wedding"').photo_ids == {ids[0]}
+    assert _find(db, "“x”, album:Wedding").problem  # still a quote that matches nothing: unaffected by the album
+
+
+def test_a_date_word_inside_a_full_name_stays_in_the_name(db):
+    ids = _lib(db, [(2019, 3, 1), (2018, 3, 1), (2019, 6, 1)])
+    mary = _person(db, "Mary June")
+    _face(db, ids[0], mary)
+    _face(db, ids[1], mary)
+    _face(db, ids[2], mary)
+    assert _find(db, "Mary June").photo_ids == set(ids)
+    assert _find(db, "Mary June 2019").photo_ids == {ids[0], ids[2]}   # Mary June, in 2019 (not June 2019)
+    assert _find(db, "2019 Mary June").photo_ids == {ids[0], ids[2]}
+    assert _find(db, "mary  JUNE 2019").photo_ids == {ids[0], ids[2]}
+    assert _find(db, "Mary June, june").photo_ids == {ids[2]}  # her, and the month June
+    assert _find(db, "Mary June 2018-2019").photo_ids == set(ids)

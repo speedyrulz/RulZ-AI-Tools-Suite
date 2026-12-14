@@ -112,9 +112,10 @@ class OnThisDayRow(QFrame):
         """``groups``: [(year, [(photo id, path)])], the latest year first (db.on_this_day)."""
         while self.groups.count() > 1:
             item = self.groups.takeAt(0)
-            if item.widget() is not None:
-                item.widget().setParent(None)
-                item.widget().deleteLater()
+            w = item.widget()  # (read once: after setParent the item no longer knows it)
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
         self.ids = [pid for _, photos in groups for pid, _ in photos]
         self.count.setText(plural(len(self.ids), "photo"))
         index = 0

@@ -823,3 +823,61 @@ def test_a_timeline_photo_opens_the_viewer_with_their_face_marked(qapp, window, 
     v.close_viewer()
     window.open_viewer(ids, 0)  # opened any other way: nobody is marked
     assert window.viewer._hl_person is None
+
+
+# ---- review fixes: On this day reload and midnight -------------------------------------------------------------------
+def test_on_this_day_reads_again_after_a_cancelled_or_failed_query(qapp, window, tmp_path, today, monkeypatch):
+    import threading
+
+    from rulz.db import Database
+
+    _dated_library(window, tmp_path, [(2024, 12, 14)])
+    window.navigate(window.PHOTOS)
+    _otd_shown(qapp, window)
+    page = window.photos
+    # cancelled: a search typed (and cleared) while the read was running, no data change in between
+    started, release = threading.Event(), threading.Event()
+    real = Database.on_this_day
+
+    def gated(self, day):
+        started.set()
+        assert release.wait(20)
+        return real(self, day)
+
+    page._otd_key = None
+    page._otd_groups = []
+    page.otd_box.hide()
+    monkeypatch.setattr(Database, "on_this_day", gated)
+    page._update_on_this_day(True)
+    _wait(qapp, started.is_set)
+    page._update_on_this_day(False)  # typed: cancelled
+    release.set()
+    assert page._otd_key is None
+    page._update_on_this_day(True)  # cleared again: reads again and shows
+    _otd_shown(qapp, window)
+    # failed: the pool thread raises (a busy library)
+    monkeypatch.setattr(Database, "on_this_day", lambda self, day: (_ for _ in ()).throw(RuntimeError("busy")))
+    page._otd_key = None
+    page._update_on_this_day(True)
+    _wait(qapp, lambda: page._otd_key is None)
+    monkeypatch.setattr(Database, "on_this_day", real)
+    page._update_on_this_day(True)
+    assert page._otd_key is not None
+
+
+def test_on_this_day_follows_midnight(qapp, window, tmp_path, monkeypatch):
+    from rulz import search
+
+    ids = _dated_library(window, tmp_path, [(2024, 12, 14), (2023, 12, 15)])
+    monkeypatch.setattr(search, "current_date", lambda: datetime(2026, 12, 14).date())
+    window.navigate(window.PHOTOS)
+    _otd_shown(qapp, window)
+    assert window.photos.otd.ids == [ids[0]] and window.photos._midnight.isActive()
+    window.photos.otd.close_btn.click()  # dismissed for the 14th
+    assert not window.photos.otd_box.isVisibleTo(window.photos)
+    monkeypatch.setattr(search, "current_date", lambda: datetime(2026, 12, 15).date())
+    window.photos._midnight.stop()
+    window.photos._new_day()  # the timer's slot, just after midnight: no waiting
+    _otd_shown(qapp, window)
+    assert window.photos.otd.ids == [ids[1]]  # yesterday's dismissal and photos are gone
+    assert window.photos._midnight.isActive()  # re-armed for the next night

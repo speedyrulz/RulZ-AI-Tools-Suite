@@ -78,6 +78,7 @@ _DATE_RE = re.compile(
     rf"|(?P<my>\b(?P<m1>{_MONTH})\s+(?P<y3>{_YEAR})\b)"
     rf"|(?P<year>\b{_YEAR}\b)"
     rf"|(?P<month>\b(?:{_MONTH})\b)", re.IGNORECASE)
+_QUOTED_RE = re.compile(r"\"[^\"]*\"|\u201c[^\u201d]*\u201d")
 _ALBUM_RE = re.compile(r"\balbum:\s*(?:\"([^\"]*)\"|\u201c([^\u201d]*)\u201d|([^,;]+))", re.IGNORECASE)
 
 
@@ -98,7 +99,18 @@ def _take_dates(group: str, names) -> tuple[str, list[DateTerm]]:
     ("June") stays a name; in "June 2019" only the year is taken then."""
     terms: list[DateTerm] = []
     cuts: list[tuple[int, int]] = []
+    # Full names win: a date word inside a person's whole (several-word) name, "Mary June", belongs to the name.
+    protected: list[tuple[int, int]] = []
+    for name in sorted((n for n in names if " " in n), key=len, reverse=True):
+        pat = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", re.IGNORECASE)
+        protected += [m.span() for m in pat.finditer(group)]
+
+    def in_name(a: int, b: int) -> bool:
+        return any(a < pb and b > pa for pa, pb in protected)
+
     for m in _DATE_RE.finditer(group):
+        if any(a <= m.start() < b for a, b in cuts):
+            continue  # inside a range already taken
         if m.group("range"):
             a, b = int(m.group("y1")), int(m.group("y2"))
             term = DateTerm(years=(min(a, b), max(a, b)))
@@ -106,16 +118,24 @@ def _take_dates(group: str, names) -> tuple[str, list[DateTerm]]:
             term = DateTerm(this_day=True)
         elif m.group("my"):
             year = int(m.group("y3"))
-            if _norm(m.group("m1")) in names:
-                terms.append(DateTerm(years=(year, year)))  # "June 2019" with a person called June
-                cuts.append(m.span("y3"))
+            if _norm(m.group("m1")) in names or in_name(*m.span("m1")):
+                if in_name(*m.span("y3")):
+                    continue
+                rest = _DATE_RE.match(group, m.start("y3"))  # "June 2018-2019": the range, not just 2018
+                if rest is not None and rest.group("range"):
+                    a, b = int(rest.group("y1")), int(rest.group("y2"))
+                    terms.append(DateTerm(years=(min(a, b), max(a, b))))
+                    cuts.append(rest.span())
+                else:
+                    terms.append(DateTerm(years=(year, year)))  # "June 2019" with a person called June
+                    cuts.append(m.span("y3"))
                 continue
             term = DateTerm(years=(year, year), month=_MONTHS[m.group("m1").lower()])
         elif m.group("year"):
             term = DateTerm(years=(int(m.group(0)),) * 2)
         else:
             term = DateTerm(month=_MONTHS[m.group(0).lower()])
-        if _norm(m.group(0)) in names:
+        if _norm(m.group(0)) in names or in_name(*m.span()):
             continue
         terms.append(term)
         cuts.append(m.span())
@@ -131,8 +151,16 @@ def _take_dates(group: str, names) -> tuple[str, list[DateTerm]]:
 
 def _take_albums(text: str) -> tuple[list[str], str]:
     """The album names asked for (album:Name, album:"Two words", or up to the next comma) and the text without them."""
-    names = [next(g for g in m.groups() if g is not None).strip() for m in _ALBUM_RE.finditer(text)]
-    return names, _ALBUM_RE.sub(" ", text) if names else text
+    quoted = [m.span() for m in _QUOTED_RE.finditer(text)]
+    found = [m for m in _ALBUM_RE.finditer(text) if not any(a < m.start() < b for a, b in quoted)]  # "album:x" is text
+    if not found:
+        return [], text
+    out, last = [], 0
+    for m in found:
+        out.append(text[last:m.start()])
+        last = m.end()
+    out.append(text[last:])
+    return [next(g for g in m.groups() if g is not None).strip() for m in found], " ".join(out)
 
 
 def search(db: Database, text: str, extra_conditions: list[str] | None = None,
