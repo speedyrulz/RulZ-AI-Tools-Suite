@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from PySide6.QtCore import QObject, QProcess, Signal
@@ -305,6 +305,90 @@ def build_commands(info: VideoInfo, start: float, end: float,
             build_command(info, start, end, out_path, s)]
 
 
+# ------------------------------------------------------------- every frame as PNG
+# One PNG per source frame of a clip, with the picture settings of a clip export. No frame-rate
+# filter and -fps_mode passthrough: Quick export's 24 fps default would drop or repeat frames,
+# and variable-rate video must give every decoded frame, in order. CPU decoding only.
+def frames_start_number(info: VideoInfo, start: float) -> int:
+    """The video's own frame number of the first frame written (as the S key names its PNG)."""
+    return max(round((start - info.start_time) * info.fps), 0)
+
+
+def frames_pattern(out_dir: str, stem: str) -> str:
+    """image2 output pattern <out_dir>/<stem>_f%06d.png. A literal % in a name is doubled."""
+    def esc(t: str) -> str:
+        return t.replace("%", "%%")
+    return os.path.join(esc(os.path.abspath(out_dir)), esc(stem) + "_f%06d.png")
+
+
+def frames_file_re(stem: str) -> "re.Pattern[str]":
+    """File names a frames export writes (and nothing else)."""
+    return re.compile(re.escape(stem) + r"_f\d{6,}\.png", re.IGNORECASE)
+
+
+def frames_settings(s: ExportSettings) -> ExportSettings:
+    """The settings of a frames export: the picture options as they are, no rate change, no audio."""
+    return replace(s, mode="nvenc", fps=None, audio="none")   # (mode: command_cwd and the repair route)
+
+
+def is_rgb_source(info: VideoInfo) -> bool:
+    return info.pix_fmt.startswith(("rgb", "bgr", "gbr", "argb", "abgr", "0rgb", "0bgr", "pal8"))
+
+
+def rgb_png_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
+    """Full-range RGB for the PNG, converted with the source's own matrix and range like the S key
+    and the piped export do. ffmpeg's default YUV -> RGB is always BT.601."""
+    if is_rgb_source(info):
+        return ["format=rgb24"]
+    rng = "full" if full_range(info) else "limited"
+    return [f"scale=flags=accurate_rnd+full_chroma_int:in_color_matrix={colour_matrix(info)}"
+            f":in_range={rng}:out_range=full", "format=rgb24"]
+
+
+def frames_filters(info: VideoInfo, s: ExportSettings) -> list[str]:
+    """video_filters with the RGB conversion of rgb_png_filters. With a colour LUT the conversion
+    goes just before lut1d: the preview applies its colour tables to RGB made with the source's
+    matrix, while ffmpeg's own conversion in front of lut1d would use BT.601 for untagged HD."""
+    filters = video_filters(info, s)
+    to_rgb = rgb_png_filters(info, s)
+    lut = next((i for i, f in enumerate(filters) if f.startswith("lut1d")), None)
+    if lut is None:
+        return filters + to_rgb
+    return filters[:lut] + to_rgb + filters[lut:] + ["format=rgb24"]
+
+
+def build_frames_command(info: VideoInfo, start: float, end: float, out_dir: str, stem: str,
+                         s: ExportSettings) -> list[str]:
+    """ffmpeg command writing every frame of start..end (end exclusive) as <stem>_f<number>.png in
+    out_dir, numbered by the frame's place in the video. Seeks like the re-encode path of
+    build_command (input to the keyframe, exact trim on the output side). Paths are absolute: with
+    a colour LUT ffmpeg runs in the LUT's folder (command_cwd)."""
+    s = frames_settings(s)
+    src = os.path.abspath(info.path)
+    k = seek_keyframe(info, start)
+    fmt0 = info.fmt_start_time
+    duration = max(end - start, 0.0)
+    filters = frames_filters(info, s)
+    return ["ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1",
+            "-ss", f"{max(k - fmt0, 0.0):.6f}", "-i", src,
+            "-ss", f"{max(start - k, 0.0):.6f}", "-t", f"{duration:.6f}",
+            "-map", "0:v:0", "-an", "-vf", ",".join(filters),
+            "-fps_mode", "passthrough", "-start_number", str(frames_start_number(info, start)),
+            "-c:v", "png", "-f", "image2", frames_pattern(out_dir, stem)]
+
+
+def make_frames_job(info: VideoInfo, start: float, end: float, out_dir: str, stem: str,
+                    s: ExportSettings, parent=None):
+    """The job writing one clip's frames: ffmpeg alone, or the piped job when distortion repair is on."""
+    s = frames_settings(s)
+    if s.repair is not None:
+        from .repair.export import PipedExportJob
+        return PipedExportJob(info, start, end, frames_pattern(out_dir, stem), s, parent,
+                              start_number=frames_start_number(info, start))
+    return ExportJob([build_frames_command(info, start, end, out_dir, stem, s)], end - start, parent,
+                     cwd=command_cwd(s))
+
+
 GPU_RETRY_NOTE = "(the GPU-decoding attempt failed; this log is from the retry that decodes on the CPU)"
 TRACKS_RETRY_NOTE = ("(copying every track failed; this log is from the retry that copies only the video "
                      "and audio)")
@@ -412,18 +496,41 @@ def encoder_filters(s: ExportSettings, matrix: str, yuv: bool = False) -> list[s
     return filters
 
 
+def frames_encoder_filters(s: ExportSettings) -> list[str]:
+    """The piped PNG writer's chain on the corrected RGB frames: crop, colour LUT, scale."""
+    filters = []
+    if s.crop:
+        x, y, w, h = s.crop
+        filters.append(f"crop={w}:{h}:{x}:{y}")
+    if s.lut_path:
+        from .colormatch import ffmpeg_lut_filter
+        filters.append(ffmpeg_lut_filter(s.lut_path))
+    if s.out_size:
+        w, h = s.out_size
+        filters.append(f"scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int")
+    filters.append("format=rgb24")
+    return filters
+
+
 def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: str, s: ExportSettings,
                          base_rotation: int, base_flip: bool, in_size: tuple[int, int],
-                         out_size: tuple[int, int], yuv: bool = False) -> list[tuple[list[str], list[str]]]:
+                         out_size: tuple[int, int], yuv: bool = False,
+                         start_number: int | None = None) -> list[tuple[list[str], list[str]]]:
     """(decoder, encoder) command pairs to try in order: GPU decoding first, then without.
+
+    start_number: write every frame as PNG instead (frames_pattern is out_path, numbered from
+    here): no frame-rate filter, RGB frames only, CPU decoding only, no audio, one pair.
 
     base_rotation/base_flip: the orientation the repair adjustments were made in (the decoder
     applies it; Python applies the corrections and anything rotated or flipped since).
     in_size: the decoder's frame size; out_size: the corrected frames Python writes.
     yuv: frames travel as limited-range yuv420p in the source's own matrix instead of RGB,
     which spares both colour conversions and half the bytes."""
+    frames = start_number is not None
+    if frames and yuv:
+        raise ValueError("PNG frames are written from RGB")
     src = os.path.abspath(info.path)
-    out_path = os.path.abspath(out_path)
+    out_path = out_path if frames else os.path.abspath(out_path)   # (a frames pattern is made absolute already)
     duration = max(end - start, 0.0)
     k = seek_keyframe(info, start)
     fmt0 = info.fmt_start_time
@@ -436,7 +543,8 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
         dec_filters.append(ROTATE_FILTERS[base_rotation])
     if base_flip:
         dec_filters.append("hflip")
-    dec_filters.append(f"fps={rate}")
+    if not frames:
+        dec_filters.append(f"fps={rate}")
     # The explicit size makes the raw frames exactly what Python expects to read.
     in_range = "full" if full_range(info) else "limited"
     if yuv:
@@ -463,6 +571,14 @@ def build_piped_commands(info: VideoInfo, start: float, end: float, out_path: st
     ow, oh = out_size
     if (w, h) == (0, 0):
         raise ValueError("unknown frame size")
+    if frames:
+        # The corrected RGB frames, cropped / colour matched / scaled, straight to numbered PNGs.
+        enc = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-loglevel", "error",
+               "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{ow}x{oh}", "-framerate", rate,
+               "-i", "pipe:0", "-map", "0:v:0", "-an", "-vf", ",".join(frames_encoder_filters(s)),
+               "-fps_mode", "passthrough", "-start_number", str(start_number),
+               "-c:v", "png", "-f", "image2", out_path]
+        return [(decoder(False), enc)]
     audio = s.audio != "none" and info.has_audio
     enc = ["ffmpeg", "-y", "-hide_banner", "-nostats", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", raw_fmt, "-s", f"{ow}x{oh}", "-framerate", rate]
