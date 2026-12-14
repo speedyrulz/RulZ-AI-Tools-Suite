@@ -14,6 +14,12 @@ Quit asks http://127.0.0.1:<port>/_rulz/status first. An app that answers {"busy
 question before its work is stopped; any error or a 404 means "not busy". The answer may also carry "urls": more
 addresses of the app (Tailscale), each of which gets a menu item.
 
+Then Quit stops the app gracefully: POST http://127.0.0.1:<port>/_rulz/quit with the header X-RulZ-Tray-Token, whose
+value is a random token this program puts in the server's environment (RULZ_TRAY_TOKEN) when it starts it, so only the
+tray that started a server can quit it. When the app accepts (2xx) and its server process ends within --quit-timeout
+seconds (default 10), whatever the server had started that still runs is ended too (as taskkill /T would have). An app
+without the route, a refusal, or a server that is still running then: the old way, taskkill /PID <pid> /T /F.
+
 Generic and self-contained: standard library plus pystray and Pillow, no imports from the app. The same file is
 copied into each RulZ browser app. Windows only at run time, but importable (and its pure parts testable) anywhere:
 no Windows call happens at import time.
@@ -26,6 +32,7 @@ import datetime
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -38,6 +45,9 @@ from pathlib import Path
 
 LOG_LIMIT = 5 * 1024 * 1024  # a log over this is moved to <log>.1 (replacing the old one) before the server starts
 STATUS_PATH = "/_rulz/status"
+QUIT_PATH = "/_rulz/quit"
+TOKEN_ENV = "RULZ_TRAY_TOKEN"  # the server's environment variable with the token its /_rulz/quit asks for
+TOKEN_HEADER = "X-RulZ-Tray-Token"
 ERROR_ALREADY_EXISTS = 183
 CREATE_NO_WINDOW = 0x08000000
 MB_YESNO, MB_ICONWARNING, MB_ICONERROR, MB_TOPMOST, MB_SETFOREGROUND = 0x4, 0x30, 0x10, 0x40000, 0x10000
@@ -55,7 +65,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     argv = list(argv)
     if "--" not in argv:
         raise SystemExit("usage: rulz_tray.py --name NAME --icon ICO --port PORT --log LOG [--start-timeout S] "
-                         "-- <program> <args...>")
+                         "[--quit-timeout S] -- <program> <args...>")
     i = argv.index("--")
     mine, command = argv[:i], argv[i + 1:]
     ap = argparse.ArgumentParser(prog="rulz_tray.py", description="System tray supervisor for a RulZ browser app")
@@ -64,6 +74,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--log", required=True)
     ap.add_argument("--start-timeout", type=float, default=120.0)
+    ap.add_argument("--quit-timeout", type=float, default=10.0)  # how long a graceful quit may take; 0: never ask
     ap.add_argument("--selftest-quit-after", type=float, default=0.0, help=argparse.SUPPRESS)  # quit without asking
     ap.add_argument("--selftest-quit-ask", type=float, default=0.0, help=argparse.SUPPRESS)  # quit as the menu does, every N s
     a = ap.parse_args(mine)
@@ -168,7 +179,164 @@ def fetch_status(port: int, timeout: float = 2.0) -> dict:
         return parse_status(None)
 
 
+def request_quit(port: int, token: str, timeout: float = 3.0) -> bool:
+    """POST /_rulz/quit with the token. True only when the app accepted (2xx); a 404/405 (an app without the route), a
+    403, a refused or timed-out connection is False. Never through a proxy: the token is for this computer only."""
+    if not token:
+        return False
+    req = urllib.request.Request(local_url(port, QUIT_PATH), data=b"", method="POST", headers={TOKEN_HEADER: token})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return 200 <= r.status < 300
+    except Exception:  # noqa: BLE001  (HTTP error, refused, timeout)
+        return False
+
+
+def descendants(root: int, parents: dict[int, int]) -> list[int]:
+    """The pids below `root` in a {pid: parent pid} map, parents before their children. A pid is listed once even if
+    the map has a loop (pids are reused on Windows; open_tree also checks the start times)."""
+    children: dict[int, list[int]] = {}
+    for pid, ppid in parents.items():
+        if pid != ppid:
+            children.setdefault(ppid, []).append(pid)
+    out: list[int] = []
+    seen = {root}
+    todo = [root]
+    while todo:
+        for pid in children.get(todo.pop(0), []):
+            if pid not in seen:
+                seen.add(pid)
+                out.append(pid)
+                todo.append(pid)
+    return out
+
+
 # ------------------------------------------------------------------ Windows helpers
+
+
+TH32CS_SNAPPROCESS = 0x2
+PROCESS_TERMINATE, SYNCHRONIZE, PROCESS_QUERY_LIMITED_INFORMATION = 0x1, 0x100000, 0x1000
+WAIT_TIMEOUT = 0x102
+
+
+def _kernel32():
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k.OpenProcess.restype = wintypes.HANDLE
+    k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k.WaitForSingleObject.restype = wintypes.DWORD
+    k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    return k
+
+
+def process_parents() -> dict[int, int]:
+    """{pid: parent pid} of every process now running (Windows); {} elsewhere or when it cannot be read."""
+    if sys.platform != "win32":
+        return {}
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+    k = _kernel32()
+    k.Process32FirstW.argtypes = k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+    snap = k.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return {}
+    out: dict[int, int] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        ok = k.Process32FirstW(snap, ctypes.byref(entry))
+        while ok:
+            out[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+            ok = k.Process32NextW(snap, ctypes.byref(entry))
+    finally:
+        k.CloseHandle(snap)
+    return out
+
+
+def _start_time(k, handle) -> int:
+    from ctypes import wintypes
+
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not k.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+        return -1
+    return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+
+
+def open_tree(root: int) -> list:
+    """Handles to every process below `root` that runs now (Windows; [] elsewhere or on any error). An open handle keeps
+    its pid from being reused, so end_processes() later ends only these very processes. A process that started before
+    its listed parent is not its child (the parent's pid was reused) and is left out, with its own subtree."""
+    if sys.platform != "win32":
+        return []
+    try:
+        k = _kernel32()
+        parents = process_parents()
+        access = PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+        started: dict[int, int] = {}
+        h = k.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, root)
+        if not h:
+            return []
+        try:
+            started[root] = _start_time(k, h)
+        finally:
+            k.CloseHandle(h)
+        handles = []
+        for pid in descendants(root, parents):
+            ppid = parents.get(pid)
+            if ppid not in started:  # its parent was left out
+                continue
+            h = k.OpenProcess(access, False, pid)
+            if not h:
+                continue
+            t = _start_time(k, h)
+            if t < 0 or t < started[ppid]:
+                k.CloseHandle(h)
+                continue
+            started[pid] = t
+            handles.append(h)
+        return handles
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def end_processes(handles: list) -> int:
+    """End each process of open_tree() that still runs; the number ended. Does not close the handles."""
+    if not handles:
+        return 0
+    k = _kernel32()
+    ended = 0
+    for h in handles:
+        try:
+            if k.WaitForSingleObject(h, 0) == WAIT_TIMEOUT and k.TerminateProcess(h, 1):
+                ended += 1
+                k.WaitForSingleObject(h, 5000)
+        except Exception:  # noqa: BLE001
+            pass
+    return ended
+
+
+def close_handles(handles: list) -> None:
+    if not handles:
+        return
+    k = _kernel32()
+    for h in handles:
+        try:
+            k.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def message_box(text: str, title: str, flags: int) -> int:
@@ -226,6 +394,7 @@ class Tray:
         self.lock = threading.Lock()  # one Quit at a time: held across the Status check and the Yes/No box
         self.decide = threading.Lock()  # held only to test-and-set `quitting`, never across a message box
         self.logf = None  # the log, open for the server's stdout and stderr and for our own lines
+        self.token = ""  # the server's RULZ_TRAY_TOKEN, set by start_server: what its /_rulz/quit asks for
 
     # -- logging (pythonw has no stdout/stderr: everything goes to the log file)
     def log(self, text: str) -> None:
@@ -251,7 +420,8 @@ class Tray:
     def start_server(self) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         rotate_log(self.log_path)
-        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+        self.token = secrets.token_urlsafe(32)
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", TOKEN_ENV: self.token}
         logf = self.logf = open(self.log_path, "ab")  # stays open: see log()
         banner = f"\n===== {self.name} started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}: {self.a.command!r} =====\n"
         logf.write(banner.encode("utf-8", errors="replace"))
@@ -261,12 +431,40 @@ class Tray:
                                      env=env, creationflags=flags)
         self.log(f"server pid {self.proc.pid}")
 
+    def stop_gracefully(self, proc) -> bool:
+        """Ask the app to quit (POST /_rulz/quit) and wait up to --quit-timeout seconds for its server to end, then end
+        whatever the server had started that still runs (taskkill /T cannot find those once the server is gone). True
+        when the server ended this way; False, having ended nothing, when the app refused or did not end in time."""
+        if not self.token or self.a.quit_timeout <= 0:
+            return False
+        tree = open_tree(proc.pid)  # taken before the app quits: afterwards its children have no parent to find them by
+        try:
+            if not request_quit(self.port, self.token):
+                self.log("the app did not take the quit request: ending its server")
+                return False
+            self.set_tip(False, "stopping…")
+            try:
+                proc.wait(timeout=self.a.quit_timeout)
+            except subprocess.TimeoutExpired:
+                if proc.poll() is None:
+                    self.log(f"the server still ran {self.a.quit_timeout:g} s after the quit request: ending it")
+                    return False
+            ended = end_processes(tree)
+            self.log(f"the server ended after the quit request (exit {proc.poll()})"
+                     + (f"; ended {ended} process(es) it had started" if ended else ""))
+            return True
+        finally:
+            close_handles(tree)
+
     def stop_server(self) -> bool:
-        """taskkill /PID <pid> /T /F (the server and everything it started), then wait for it. A taskkill that fails
-        (it raises, or exits non-zero while the server still runs) falls back to proc.kill(). True when the server is
-        gone; False after an error box says it may still be running (the icon must not just vanish then)."""
+        """Stop gracefully first (stop_gracefully); failing that, taskkill /PID <pid> /T /F (the server and everything it
+        started), then wait for it. A taskkill that fails (it raises, or exits non-zero while the server still runs)
+        falls back to proc.kill(). True when the server is gone; False after an error box says it may still be running
+        (the icon must not just vanish then)."""
         proc = self.proc
         if proc is None or proc.poll() is not None:
+            return True
+        if self.stop_gracefully(proc):
             return True
         pid = proc.pid
         code = None
