@@ -425,6 +425,75 @@ describe('checks and refusals', () => {
   })
 })
 
+describe('review fixes', () => {
+  it('queues one entry when two requests for the same target arrive together', async () => {
+    const e = env()
+    const data = bytesOf(120 * 1024, 51)
+    const g = gate(16 * 1024)
+    const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data }, onChunk: g.hold }))
+    const [a, b] = await Promise.all([m.enqueue([file(data)]), m.enqueue([file(data)])])
+    expect(a[0].id).toBe(b[0].id)
+    expect(m.list()).toHaveLength(1)
+    await m.cancel(a[0].id)
+    g.open()
+  })
+
+  it('does not trust a bare partial file when there is no hash to check it against', async () => {
+    const e = env()
+    const data = bytesOf(900, 13)
+    mkdirSync(join(e.models, 'acme', 'model-GGUF'), { recursive: true })
+    writeFileSync(`${target(e)}.part`, data.subarray(0, 300))
+    const hub = fakeHub({ files: { 'm-Q4_K_M.gguf': data } })
+    const m = e.make(hub)
+    await m.enqueue([file(data, { sha256: null })])
+    await until(m, settled)
+    expect(hub.storageRequests().map((r) => r.range)).toEqual(['bytes=0-899'])
+    expect(readFileSync(target(e)).equals(data)).toBe(true)
+  })
+
+  it('refuses a partial path that is a folder', async () => {
+    const e = env()
+    const data = bytesOf(900, 14)
+    mkdirSync(`${target(e)}.part`, { recursive: true })
+    const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data } }))
+    await m.enqueue([file(data)])
+    const l = await until(m, settled)
+    expect(l[0].state).toBe('failed')
+    expect(l[0].error).toMatch(/not a plain file/)
+  })
+
+  it('does not replace a file that appears while downloading', async () => {
+    const e = env()
+    const data = bytesOf(60 * 1024, 15)
+    let planted = false
+    const hub = fakeHub({
+      files: { 'm-Q4_K_M.gguf': data },
+      onChunk: () => {
+        if (!planted) {
+          planted = true
+          mkdirSync(join(e.models, 'acme', 'model-GGUF'), { recursive: true })
+          writeFileSync(target(e), 'mine')
+        }
+      }
+    })
+    const m = e.make(hub)
+    await m.enqueue([file(data)])
+    const l = await until(m, settled)
+    expect(l[0].state).toBe('failed')
+    expect(readFileSync(target(e), 'utf8')).toBe('mine')
+  })
+
+  it('says so when the Recycle Bin refused a bad file and it was deleted', async () => {
+    const e = env()
+    const data = bytesOf(5000, 16)
+    const m = e.make(fakeHub({ files: { 'm-Q4_K_M.gguf': data } }), { trash: async () => { throw new Error('no bin') } })
+    await m.enqueue([file(data, { sha256: 'f'.repeat(64) })])
+    const l = await until(m, settled)
+    expect(l[0].error).toMatch(/Recycle Bin refused it, so it was deleted/)
+    expect(existsSync(`${target(e)}.part`)).toBe(false)
+  })
+})
+
 describe('the token', () => {
   it('is sent to huggingface.co for a gated file and never to the storage host', async () => {
     const e = env()

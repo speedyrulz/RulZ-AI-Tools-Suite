@@ -183,6 +183,17 @@ describe('download()', () => {
   })
 })
 
+describe('incomplete choices', () => {
+  it('are not rated, and say which shards are missing', async () => {
+    const { svc, hub } = setup({ files: { 'm-Q4_K_M-00001-of-00003.gguf': bytesOf(100), 'm-Q4_K_M-00003-of-00003.gguf': bytesOf(100) } })
+    const r = await svc.repo(REPO)
+    const v = await svc.verdict({ repo: REPO, revision: r.revision, choiceId: r.choices[0].id })
+    expect(v.state).toBe('unknown')
+    expect(v.reason).toMatch(/m-Q4_K_M-00002-of-00003\.gguf/)
+    expect(hub.storageRequests()).toHaveLength(0)
+  })
+})
+
 describe('the IPC table', () => {
   it('checks its input before the service sees it', async () => {
     const { svc } = setup({ files: files() })

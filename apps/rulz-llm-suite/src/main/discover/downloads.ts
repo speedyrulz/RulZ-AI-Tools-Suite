@@ -104,6 +104,8 @@ interface Runtime {
   restart: boolean
   fail: Error | null
   useToken: boolean
+  /** The open partial file while workers write to it. */
+  fh: fs.FileHandle | null
 }
 
 /** An error that no retry fixes. */
@@ -204,6 +206,7 @@ export class DownloadManager {
   private lastSave = 0
   private disposed = false
   private saving: Promise<void> = Promise.resolve()
+  private enqueuing: Promise<void> = Promise.resolve()
 
   constructor(private readonly deps: DownloadDeps) {}
 
@@ -271,8 +274,13 @@ export class DownloadManager {
     if (!force && now - this.lastSave < SAVE_EVERY_MS) return
     this.lastSave = now
     const items = this.items.filter((i) => i.state !== 'done' && i.state !== 'cancelled').map((i) => structuredClone(i))
-    // One write after another, so an older list never lands over a newer one.
+    const open = [...this.rts.values()].map((r) => r.fh)
+    // One write after another, so an older list never lands over a newer one. The partial file is flushed to disk
+    // first, so the saved progress never claims bytes that a crash or power cut could still lose.
     this.saving = this.saving
+      .then(async () => {
+        for (const fh of open) await fh?.datasync().catch(() => undefined)
+      })
       .then(() => writeJsonAtomic(this.deps.statePath, { version: 1, items } satisfies StateFile))
       .catch((err) => console.warn(`Could not save the download list: ${(err as Error).message}`))
   }
@@ -289,7 +297,14 @@ export class DownloadManager {
    * different file is already there, or the disk has too little room. A file that is already there with the right size
    * is listed as done and not fetched again; a file that is already queued comes back as it is.
    */
-  async enqueue(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
+  enqueue(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
+    // One request at a time, so two calls for the same target cannot both find it missing and queue it twice.
+    const run = this.enqueuing.then(() => this.enqueueNow(files))
+    this.enqueuing = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private async enqueueNow(files: EnqueueFile[]): Promise<DiscoverDownload[]> {
     const root = this.deps.modelsDir()
     const key = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p)
     const planned: { f: EnqueueFile; target: string; existing: Item | null; onDisk: boolean }[] = []
@@ -447,7 +462,7 @@ export class DownloadManager {
   }
 
   private async run(item: Item): Promise<void> {
-    const rt: Runtime = { ctl: new AbortController(), stop: null, speed: new Speed(), connections: 1, restart: false, fail: null, useToken: false }
+    const rt: Runtime = { ctl: new AbortController(), stop: null, speed: new Speed(), connections: 1, restart: false, fail: null, useToken: false, fh: null }
     this.rts.set(item.id, rt)
     item.state = 'downloading'
     item.error = null
@@ -489,14 +504,19 @@ export class DownloadManager {
     }
     await fs.mkdir(dirname(item.target), { recursive: true })
     const part = `${item.target}.part`
-    const partSize = await fs.stat(part).then((s) => s.size, () => -1)
+    // The partial file must be a plain file inside the models folder: not a link, junction or folder.
+    await assertInsideModels(root, part)
+    const partStat = await fs.lstat(part).catch(() => null)
+    if (partStat && !partStat.isFile()) throw new Error('A file or folder that is not a plain file is in the way of the partial download. Remove it and try again.')
+    const partSize = partStat ? partStat.size : -1
 
     // What to continue from: the saved progress when the partial file still holds it; the size of a partial file of a
     // one-connection download; else a fresh start.
     const planned = planChunks(item.size, this.connections, this.minChunk)
     const sane = item.chunks.length > 0 && item.chunks.every((c) => c.done <= c.end - c.start && (c.done === 0 || partSize >= c.start + c.done))
     let reuse = sane
-    if (!item.chunks.length && partSize > 0 && partSize <= item.size && planned.length === 1) {
+    // Only with a hash to check the result against; without one a leftover file is not trusted.
+    if (!item.chunks.length && item.sha256 && partSize > 0 && partSize <= item.size && planned.length === 1) {
       item.chunks = [{ start: 0, end: item.size, done: partSize }]
       reuse = true
     } else if (!sane) item.chunks = planned
@@ -510,6 +530,7 @@ export class DownloadManager {
     const complete = (): boolean => item.chunks.every((c) => c.done >= c.end - c.start)
     if (!complete() || partSize < 0) {
       const fh = await fs.open(part, reuse && partSize >= 0 ? 'r+' : 'w')
+      rt.fh = fh
       try {
         for (;;) {
           rt.restart = false
@@ -530,6 +551,7 @@ export class DownloadManager {
           break
         }
       } finally {
+        rt.fh = null
         await fh.close().catch(() => undefined)
       }
     }
@@ -548,12 +570,28 @@ export class DownloadManager {
     }
     if (bad) {
       item.chunks = []
-      await this.deps.trash(part).catch(() => fs.rm(part, { force: true }))
-      throw new Error(`${bad} It was moved to the Recycle Bin and not added to your models. Try the download again.`)
+      let where = 'It was moved to the Recycle Bin'
+      try {
+        await this.deps.trash(part)
+      } catch {
+        await fs.rm(part, { force: true })
+        where = 'The Recycle Bin refused it, so it was deleted'
+      }
+      throw new Error(`${bad} ${where} and not added to your models. Try the download again.`)
     }
-    // Never replace a file that appeared meanwhile.
-    if (await fs.stat(item.target).then(() => true, () => false)) throw new Error('A file with this name appeared in the models folder while downloading. The download is kept as a .part file next to it.')
-    await fs.rename(part, item.target)
+    // Never replace a file that appeared meanwhile: a hard link fails when the target exists, and the partial file is
+    // removed only after it. Where links are not supported, check and rename instead.
+    const appeared = 'A file with this name appeared in the models folder while downloading. The download is kept as a .part file next to it.'
+    try {
+      await fs.link(part, item.target)
+      await fs.unlink(part)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') throw new Error(appeared)
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'EXDEV' && code !== 'ENOSYS' && code !== 'EOPNOTSUPP') throw err
+      if (await fs.stat(item.target).then(() => true, () => false)) throw new Error(appeared)
+      await fs.rename(part, item.target)
+    }
     item.verified = !!item.sha256
     return true
   }

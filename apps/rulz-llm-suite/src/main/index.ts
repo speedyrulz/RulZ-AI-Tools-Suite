@@ -1375,6 +1375,7 @@ async function main(): Promise<void> {
   const rentalsRunning = (): boolean => !rentalsSettled && !sessionEnding && remote.rentals.quitSummary().running.length > 0
   let sessionEnding = false
   let poolDisposed = false
+  let discoverDisposed = false
   mainWindow = createWindow(settings.get().theme)
   mainWindow.on('minimize', () => {
     if (!settings.get().minimizeToTray) return
@@ -1455,13 +1456,22 @@ async function main(): Promise<void> {
       })
       return
     }
+    // Running downloads are paused and the list saved before the app goes (bounded, like the batch run above).
+    if (!discoverDisposed) {
+      e.preventDefault()
+      void Promise.race([discover.dispose(), new Promise((r) => setTimeout(r, 5000))])
+        .catch(() => undefined)
+        .finally(() => {
+          discoverDisposed = true
+          app.quit()
+        })
+      return
+    }
     destroyTray()
     novel.dispose()
     void phone.access.dispose()
     hardware.stop()
     library.dispose()
-    // Running downloads stop and keep their partial files; the list is saved so they can be resumed.
-    void discover.dispose()
     // The benchmark first: it sets its stop flag and starts unloading before the servers are killed.
     void bench.stop()
     // Requests to OpenRouter that are running are aborted (their reservations are settled at the next start).

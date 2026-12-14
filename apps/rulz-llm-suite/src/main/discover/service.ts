@@ -160,6 +160,14 @@ export class DiscoverService {
   async verdict(req: DiscoverVerdictRequest): Promise<DiscoverVerdict> {
     const { l, choice } = await this.choiceOf(req?.repo, req?.revision, req?.choiceId)
     if (!choice.files.length) throw new Error('This choice has no files.')
+    if (!choice.complete) {
+      return {
+        repo: l.repo, revision: l.revision, choiceId: choice.id, state: 'unknown',
+        reason: `Not rated: ${choice.missing.length} shard${choice.missing.length === 1 ? ' is' : 's are'} missing in the repository (${choice.missing.join(', ')}).`,
+        basis: 'fileSize', estimate: null, modelBytes: choice.sizeBytes, freeVramBytes: null, totalVramBytes: null,
+        contextLength: null, architecture: null, layers: null, checkedAt: Date.now()
+      }
+    }
     return this.verdicts.verdict(l.repo, l.revision, { ...choice, onDisk: false })
   }
 
