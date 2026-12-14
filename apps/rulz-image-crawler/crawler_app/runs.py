@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import time
 import uuid
 from collections import deque
@@ -431,6 +432,11 @@ class Run:
             prior = await asyncio.to_thread(self._load_prior_seen, o.skip_seen_from)
             if prior is not None:
                 self._prior_urls, self._prior_sha = prior
+                # this run's own list is the union of the earlier run's and what it sees itself, so a chain of
+                # "new images only" runs never forgets a picture an earlier link of the chain saw
+                self.seen.add_urls(self._prior_urls)
+                for sha in self._prior_sha:
+                    self.seen.add_sha(sha)
         folder = await asyncio.to_thread(
             make_run_dir, self.s.output_dir, o.url, run_dir_tag([t["id"] for t in o.tags]), None, label
         )
@@ -441,6 +447,8 @@ class Run:
                 "format": MATCHES_FORMAT,
                 "source": "recheck" if o.recheck_from is not None else ("folder" if o.folder else "web"),
                 "start_url": o.recheck_from or o.folder or o.url,
+                # where a folder scan's near-misses point: references are accepted only inside it
+                "scan_root": os.path.realpath(o.folder) if o.folder and o.recheck_from is None else None,
                 "mode": o.mode,
                 "tags": [dict(t) for t in o.tags],
                 # the first description again, for readers older than format 2

@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
 import threading
+import zlib
 from pathlib import Path
 from typing import Iterable
 
@@ -24,6 +26,9 @@ VERSION = 1
 MAX_URL_LEN = 2000
 MAX_ENTRIES = 500_000  # per list: a run is bounded by its own limits, this only stops a runaway
 MAX_FILE_BYTES = 200 * 1024 * 1024  # a seen.json.gz bigger than this is not read
+MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024  # nor one that unpacks to more than this (a "gzip bomb", or damage)
+
+log = logging.getLogger(__name__)
 
 
 class SeenSet:
@@ -34,6 +39,7 @@ class SeenSet:
         self.urls: set[str] = set()
         self.sha256: set[str] = set()
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()  # one write at a time: the ticker's and the final one share a .part file
         self._version = 0
         self._written = 0
 
@@ -56,18 +62,19 @@ class SeenSet:
 
     def write(self, folder: Path) -> None:
         """seen.json.gz in `folder`, atomically (written beside it, then put in place)."""
-        with self._lock:
-            version = self._version
-            doc = {"version": VERSION, "urls": sorted(self.urls), "sha256": sorted(self.sha256)}
-        target = folder / SEEN_FILE
-        tmp = folder / (SEEN_FILE + ".part")
-        try:
-            tmp.write_bytes(gzip.compress(json_bytes(doc), compresslevel=6, mtime=0))
-            os.replace(tmp, target)
-        except BaseException:
-            _unlink_quietly(tmp)
-            raise
-        self._written = max(self._written, version)
+        with self._write_lock:  # taken before the snapshot: a later write always holds the newer state
+            with self._lock:
+                version = self._version
+                doc = {"version": VERSION, "urls": sorted(self.urls), "sha256": sorted(self.sha256)}
+            target = folder / SEEN_FILE
+            tmp = folder / (SEEN_FILE + ".part")
+            try:
+                tmp.write_bytes(gzip.compress(json_bytes(doc), compresslevel=6, mtime=0))
+                os.replace(tmp, target)
+            except BaseException:
+                _unlink_quietly(tmp)
+                raise
+            self._written = max(self._written, version)
 
 
 def load_seen(folder: Path) -> tuple[set[str], set[str]] | None:
@@ -77,13 +84,24 @@ def load_seen(folder: Path) -> tuple[set[str], set[str]] | None:
     try:
         if path.stat().st_size > MAX_FILE_BYTES:
             return None
-        doc = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
-    except (OSError, ValueError, EOFError):
+        raw = path.read_bytes()
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)  # gzip framing; output is bounded as it is produced
+        data = d.decompress(raw, MAX_DECOMPRESSED_BYTES + 1)
+        if not d.eof and len(data) <= MAX_DECOMPRESSED_BYTES:
+            return None  # cut short
+        if len(data) > MAX_DECOMPRESSED_BYTES or d.unconsumed_tail:
+            log.warning("%s unpacks to more than %d bytes; read as having no seen list", path, MAX_DECOMPRESSED_BYTES)
+            return None
+        doc = json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, EOFError, zlib.error):
         return None
     if not isinstance(doc, dict) or doc.get("version") != VERSION:
         return None
     urls = doc.get("urls")
     shas = doc.get("sha256")
+    if (isinstance(urls, list) and len(urls) > MAX_ENTRIES) or (isinstance(shas, list) and len(shas) > MAX_ENTRIES):
+        log.warning("%s lists more than %d entries; read as having no seen list", path, MAX_ENTRIES)
+        return None
     return (
         {u for u in urls if isinstance(u, str)} if isinstance(urls, list) else set(),
         {h for h in shas if isinstance(h, str)} if isinstance(shas, list) else set(),

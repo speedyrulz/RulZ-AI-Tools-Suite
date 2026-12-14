@@ -29,11 +29,11 @@ from .checklists import ChecklistError, ChecklistStore
 from .config import AppSettings
 from .folder import pick_folder
 from .review import (
-    CAPPED_MESSAGE, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path, public_near_miss,
+    CAPPED_MESSAGE, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path, public_near_miss, scan_root_of,
     read_near_misses, wrong_examples,
 )
 from .runs import FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
-from .search_queue import QueueError, QueueRunner, QueueStore
+from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
 from .seen import SEEN_FILE
 from .storage import RUN_FOLDER_RE, RunStorage, is_visible, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
@@ -574,15 +574,20 @@ def create_app(
         except (ValueError, OSError) as e:
             raise HTTPException(422, str(e))
 
-    async def _begin(mgr: RunManager, opts: RunOptions) -> Run:
+    async def _begin(mgr: RunManager, opts: RunOptions, queue_start: bool = False) -> Run:
         """Starts a search: the model must be up, Chromium running (websites), and no search already running
-        the same work (409). Every way of starting one goes through here: Start, Run again, Re-check, the queue."""
+        the same work (409). Every way of starting one goes through here: Start, Run again, Re-check, the queue.
+        A queue start (`queue_start`) is also checked, in the same step that registers the run, for the queue
+        not being paused and for no search of any kind running: a manual start that came in during the awaits
+        above is seen, and the item waits instead."""
         if (await mgr.svc.health())["server"] != "up":
             raise ModelServerDown("health check failed")
         if not opts.folder and opts.recheck_from is None:
             await mgr.ensure_browser()
         # No await from here to create(): two identical Start clicks cannot both pass. A page reloaded
         # during a slow start would otherwise start a second run on the same GPUs.
+        if queue_start and (queue_store.paused or any(r.status not in FINAL_STATUSES for r in mgr.runs.values())):
+            raise QueueNotNow()
         source = _source_key(opts)
         wanted = sorted((t["id"], t["rubric"]) for t in opts.tags)
         for other in mgr.runs.values():
@@ -790,7 +795,7 @@ def create_app(
             st = _history_storage(name)
             near, _ = read_near_misses(st.folder)
             entry = next((n for n in near if n["sha256"] == sha256), None)  # only hashes listed in near_misses.json
-            path = near_miss_path(st.folder, entry) if entry is not None else None
+            path = near_miss_path(st.folder, entry, scan_root_of(st.meta)) if entry is not None else None
             if path is None or not path.is_file():
                 raise HTTPException(404, "no such file")
             return path
@@ -928,7 +933,7 @@ def create_app(
             raise HTTPException(422, f"The saved search cannot be read: {e.errors()[0]['msg']}")
         body.scheme_guessed = bool(item.get("scheme_guessed"))
         folder = await _folder_of(body)
-        return await _begin(app.state.manager, run_options(body, folder))
+        return await _begin(app.state.manager, run_options(body, folder), queue_start=True)
 
     def _queue_view() -> dict[str, Any]:
         runner = getattr(app.state, "queue_runner", None)

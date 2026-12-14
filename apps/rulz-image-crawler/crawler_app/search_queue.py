@@ -39,6 +39,11 @@ LABEL_MAX = 300
 ERROR_MAX = 500
 
 
+class QueueNotNow(Exception):
+    """Raised by the start function when, at the moment the search would be registered, the queue may not start
+    it after all (it was paused, or another search is running): the item goes back to waiting."""
+
+
 class QueueError(Exception):
     """A request that cannot be done; `status` is the HTTP status the route answers with."""
 
@@ -339,6 +344,9 @@ class QueueRunner:
         except ModelServerDown:
             await asyncio.to_thread(store.update, claimed["id"], "running", state="waiting")
             self.note = "The model isn't running; the queue is waiting for it."
+            return
+        except QueueNotNow:
+            await asyncio.to_thread(store.update, claimed["id"], "running", state="waiting")
             return
         except asyncio.CancelledError:
             store.update(claimed["id"], "running", state="waiting")

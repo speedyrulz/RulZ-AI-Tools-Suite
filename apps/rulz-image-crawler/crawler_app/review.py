@@ -203,14 +203,35 @@ def read_near_misses(folder: Path) -> tuple[list[dict[str, Any]], bool]:
     return out, bool(doc.get("capped"))
 
 
-def near_miss_path(folder: Path, entry: dict[str, Any]) -> Path | None:
-    """Where a near-miss's picture is: its copy in _review/, or the original a folder scan referenced.
-    None when the entry has no usable location (a referenced file must at least look like a picture)."""
+def contained(path: Path | str, root: Path | str) -> Path | None:
+    """The real path of `path` (symlinks resolved) if it lies inside the real path of `root`, else None.
+    Nothing a run's json files say is trusted to point outside the folder it belongs to."""
+    try:
+        real_root = os.path.realpath(root)
+        real = os.path.realpath(path)
+        if os.path.commonpath([real_root, real]) != real_root or real == real_root:
+            return None
+    except (OSError, ValueError):  # another drive, an unusable path
+        return None
+    return Path(real)
+
+
+def scan_root_of(meta: dict[str, Any]) -> str | None:
+    """The folder a folder-scan run read from, as recorded in its matches.json (`scan_root`); None for any other
+    run, and for a run from before 1.12.0 (whose near-misses do not exist)."""
+    root = meta.get("scan_root")
+    return root if isinstance(root, str) and root else None
+
+
+def near_miss_path(folder: Path, entry: dict[str, Any], scan_root: str | None = None) -> Path | None:
+    """Where a near-miss's picture is: its copy, which must resolve inside <run>/_review/, or the original a
+    folder scan referenced, which must resolve inside that scan's recorded root (`scan_root`; no root recorded
+    means no reference is accepted). None when the entry has no acceptable location."""
     if _plain_name(entry.get("file")):
-        return folder / REVIEW_DIR / entry["file"]
+        return contained(folder / REVIEW_DIR / entry["file"], folder / REVIEW_DIR)
     src = entry.get("source_path")
-    if isinstance(src, str) and Path(src).suffix.lower() in LOCAL_IMAGE_EXTS:
-        return Path(src)
+    if isinstance(src, str) and scan_root and Path(src).suffix.lower() in LOCAL_IMAGE_EXTS:
+        return contained(src, scan_root)
     return None
 
 
@@ -344,14 +365,16 @@ def recheck_items(folder: Path) -> list[dict[str, Any]]:
     if not isinstance(doc, dict):
         raise ValueError("matches.json is not an object")
     items: list[dict[str, Any]] = []
+    outside = folder / REVIEW_DIR / "(outside this search)"  # never exists: read as a missing file, an error
     for e in doc.get("matches") or []:
         if isinstance(e, dict) and _plain_name(e.get("file")):
-            items.append({"path": folder / e["file"], "url": str(e.get("url") or ""), "page": str(e.get("page") or "")})
+            items.append({"path": contained(folder / e["file"], folder) or outside, "url": str(e.get("url") or ""),
+                          "page": str(e.get("page") or "")})
     near, _ = read_near_misses(folder)
+    scan_root = scan_root_of(doc)
     for nm in near:
-        path = near_miss_path(folder, nm)
-        items.append({"path": path or folder / REVIEW_DIR / "?", "url": str(nm.get("url") or ""),
-                      "page": str(nm.get("page") or "")})
+        path = near_miss_path(folder, nm, scan_root)
+        items.append({"path": path or outside, "url": str(nm.get("url") or ""), "page": str(nm.get("page") or "")})
     return items
 
 
@@ -375,13 +398,13 @@ def export_labels(
     files: list[tuple[str, Path]] = []
     for m in matches:
         v = marks.get(m.get("file"))
-        path = folder / m["file"]
-        if v is not None and path.is_file():
+        path = contained(folder / m["file"], folder) if _plain_name(m.get("file")) else None
+        if v is not None and path is not None and path.is_file():
             images[m["file"]] = [tag_id] if v else []
             files.append((m["file"], path))
     for nm in near_misses:
         v = marks.get(nm["key"])
-        path = near_miss_path(folder, nm)
+        path = near_miss_path(folder, nm, scan_root_of(meta))
         if v is not None and path is not None and path.is_file():
             name = f"nm_{nm['sha256'][:10]}{path.suffix.lower()}"
             images[name] = [tag_id] if v else []

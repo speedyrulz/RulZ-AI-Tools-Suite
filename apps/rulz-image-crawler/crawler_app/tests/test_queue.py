@@ -256,3 +256,46 @@ def test_queue_endpoints_sit_behind_the_host_and_origin_checks(tmp_path):
         r = c.post("/api/queue", json=_body(a), headers={"Origin": "http://evil.example"})
         assert r.status_code == 403
         assert c.get("/api/queue").status_code == 200
+
+
+def test_a_manual_start_during_a_slow_queue_start_wins_and_the_queue_item_waits(tmp_path):
+    """Review fix 2: the queue looks (nothing runs), claims, and its start awaits the model's health check. A manual
+    start that comes in meanwhile is seen at the moment the queue would register its run: two different searches
+    never run at once."""
+    svc = PicFake()
+    a, b, _ = _srcs(tmp_path)
+    with make_client(tmp_path, svc) as c:
+        c.post("/api/queue/pause")
+        _add(c, _body(b))
+        svc.gate = asyncio.Event()  # whatever runs stays running
+        svc.health_delay = 1.0  # the queue's start takes this long to pass its health check
+        c.post("/api/queue/resume")
+        wait_until(lambda: _states(c) == ["running"] and svc.health_calls >= 1, what="the item claimed, in its health check")
+        svc.health_delay = 0.0
+        manual = c.post("/api/runs", json=_body(a))  # a different search, started by hand
+        assert manual.status_code == 200
+        time.sleep(1.5)  # the queue's own start has finished its check by now
+        runs = [r for r in c.get("/api/runs").json() if r["status"] not in ("done", "cancelled", "failed")]
+        assert len(runs) == 1  # only the manual one
+        assert svc.seen == []
+        wait_until(lambda: _states(c) == ["waiting"], what="the item back to waiting")
+        c.portal.call(svc.gate.set)
+        wait_until(lambda: _states(c) == ["done"], 60, "the queued search runs after the manual one")
+
+
+def test_pausing_while_the_queue_is_starting_an_item_stops_it(tmp_path):
+    svc = PicFake()
+    _, b, _ = _srcs(tmp_path)
+    with make_client(tmp_path, svc) as c:
+        c.post("/api/queue/pause")
+        _add(c, _body(b))
+        svc.health_delay = 1.0
+        c.post("/api/queue/resume")
+        wait_until(lambda: _states(c) == ["running"] and svc.health_calls >= 1, what="the item claimed, in its health check")
+        svc.health_delay = 0.0
+        c.post("/api/queue/pause")  # inside the window
+        time.sleep(1.5)
+        assert svc.seen == [] and not [r for r in c.get("/api/runs").json()]
+        wait_until(lambda: _states(c) == ["waiting"], what="the item waiting again")
+        c.post("/api/queue/resume")
+        wait_until(lambda: _states(c) == ["done"], 60)
