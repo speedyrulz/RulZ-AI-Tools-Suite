@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, verify, wsl
+from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
 from . import space as space_calc
 from . import workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
@@ -66,7 +66,8 @@ AUTO_RESCAN_QUIET = 60.0
 HISTORY_MAX = 500  # the history of file actions shows at most this many (the newest)
 CSV_COLUMNS = ('name', 'kind', 'base model', 'size (bytes)', 'modified', 'source', 'side', 'path', 'sha256',
                'hash state', 'Civitai model', 'Civitai version', 'linked run', 'favourite', 'tags', 'note',
-               'used_by')
+               'used_by', 'update_version')
+UPDATES_QUIET = 120.0  # 0.8.0: the daily Civitai update check never starts in the first two minutes after the start
 # 0.3.0: previews and the pickle check
 PREVIEW_SAMPLES = previews.MAX_RUN_SAMPLES  # the linked run's pictures shown under the main one
 RUNS_CACHE_SECONDS = 30.0  # the Trainer's run records are read again after this long (a preview asks for them)
@@ -225,6 +226,11 @@ class Library:
         self._cache: tuple | None = None
         self._cache_lock = threading.Lock()
         self._civ = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
+        # 0.8.0: the Civitai update check (see updates.py): its own status, thread and daily schedule
+        self._upd = {'running': False, 'done': 0, 'total': 0, 'errors': 0, 'stopped': ''}
+        self._upd_thread: threading.Thread | None = None
+        self._upd_next: float | None = None  # monotonic time the next daily check is due (None = not scheduled)
+        self._upd_last: dict | None = None  # {'at', 'checked', 'errors', 'stopped'} of the latest run
         self._closed = False
         self._init_thread: threading.Thread | None = None
         self._scan_thread: threading.Thread | None = None
@@ -900,6 +906,10 @@ class Library:
                 self._auto_verify_tick()
             except Exception:
                 log.exception('the scheduled re-check failed')
+            try:
+                self._auto_updates_tick()
+            except Exception:
+                log.exception('the daily Civitai update check failed')
 
     def _auto_rescan_busy(self) -> bool:
         """A scan, a hashing pass (running or still queued), a file action, an index rebuild request or the start-up
@@ -1183,11 +1193,11 @@ class Library:
         can keep what it shows. (Hash progress bytes are not part of it: hash_status() has those.)"""
         return (self._index.revision, self._enabled_ids(), self._active,
                 tuple(sorted((r.id, r.kind, r.label) for r in self._settings.roots)), self._hash.version,
-                self._extra_rev, self._workflow_ids())
+                self._extra_rev, self._workflow_ids(), self._updates_on())
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         sig = (self._index.revision, self._enabled_ids(), self._active,
-               tuple(sorted((r.id, r.kind) for r in self._settings.roots)), self._workflow_ids())
+               tuple(sorted((r.id, r.kind) for r in self._settings.roots)), self._workflow_ids(), self._updates_on())
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
@@ -1198,6 +1208,7 @@ class Library:
         pickles = self._index.pickle_map()
         vmap = self._index.verify_map()
         wf_on = set(sig[4])
+        upd_map = self._index.update_map() if sig[5] else {}
         wf_rows = [w for w in self._index.workflow_rows() if w['folder_id'] in wf_on] if wf_on else []
         # complete: at least one enabled folder was read fully (only then can a file be "never used"); the names a
         # folder read only in part gave are still shown, never hidden
@@ -1263,6 +1274,7 @@ class Library:
                 'is_link': r['is_link'], 'real_path': r['real_path'], 'sha256': sha,
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
+                'update': self._update_record(civ.get(sha) if is_done else None, upd_map) if sig[5] else None,
                 'pickle': pickle, 'verify': verify.public(vres), 'notes_ok': is_done,
                 'used_by': used_by.get(r['key'], []) if wf_scanned else None,
                 'used_by_complete': wf_complete,
@@ -1293,7 +1305,7 @@ class Library:
 
     def files(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
               flag: str = '', linked_only: bool = False, favourites_only: bool = False, tag: str = '',
-              never_used: bool = False) -> list[dict]:
+              never_used: bool = False, update: bool = False) -> list[dict]:
         records, _ = self._assemble()
         words = [w for w in (search or '').lower().split() if w]
         queued, current = self._hash.queued_keys(), self._hash.current_key()
@@ -1310,6 +1322,8 @@ class Library:
             if flag and flag not in r['flags']:
                 continue
             if linked_only and not r['run']:
+                continue
+            if update and not r.get('update'):
                 continue
             if never_used and (r.get('used_by') != [] or not r.get('used_by_complete')):  # None: no workflow folder is read, so nothing is known
                 continue
@@ -1345,7 +1359,8 @@ class Library:
 
     def facets(self) -> dict:
         records, _ = self._assemble()
-        out = {'kinds': {}, 'base_models': {}, 'roots': {}, 'flags': {}, 'tags': {}, 'favourites': 0}
+        out = {'kinds': {}, 'base_models': {}, 'roots': {}, 'flags': {}, 'tags': {}, 'favourites': 0,
+               'update': sum(1 for r in records if r.get('update'))}  # 0.8.0: 0 while the setting is off
         items = self._notes.items()
         spelled: dict[str, str] = {}
         if any(r.get('used_by_complete') for r in records):  # a workflow folder is on and has been read fully
@@ -1668,6 +1683,107 @@ class Library:
         self._queue_preview(rec['sha256'], res.get('preview_url') if isinstance(res, dict) else None)
         return self.file(key) or rec
 
+    # ------------------------------------------------------------------ Civitai "Update available" (0.8.0)
+
+    def _updates_on(self) -> bool:
+        return bool(getattr(self._settings, 'civitai_updates', False))
+
+    @staticmethod
+    def _update_record(civ, upd_map: dict) -> dict | None:
+        ids = updates.ids_from_answer(civ)
+        return updates.update_for(civ, upd_map.get(ids[0])) if ids else None
+
+    def check_updates(self) -> None:
+        """Start the update check now (Settings: Check for updates now). ValueError, with a message for the user, while
+        the setting is off or a Civitai lookup is running. Does nothing when a check is already running."""
+        self._refuse_if_inert()
+        if not self._updates_on():
+            raise ValueError('Turn on "Check Civitai for newer versions" first.')
+        with self._lock:
+            if self._civ['running']:
+                raise ValueError('A Civitai lookup is running. Check for updates when it has ended.')
+        self._start_updates()
+
+    def _start_updates(self) -> bool:
+        """True when a run was started. Never two at once, never when off, inert or closing."""
+        if self._inert or self._closed or not self._updates_on():
+            return False
+        with self._lock:
+            if self._upd['running'] or self._closed:
+                return False
+            self._upd.update(running=True, done=0, total=0, errors=0, stopped='')
+        t = threading.Thread(target=self._updates_worker, name='ml-civitai-updates', daemon=True)
+        self._upd_thread = t
+        t.start()
+        return True
+
+    def updates_status(self) -> dict:
+        """{'running', 'done', 'total', 'errors', 'stopped', 'last_run'}; last_run: None, or {'at', 'checked',
+        'errors', 'stopped'} of the latest run (kept in the index, so it survives a restart)."""
+        with self._lock:
+            out = dict(self._upd)
+            last = self._upd_last
+        if last is None:
+            try:
+                raw = self._index.get_meta('updates_last_run')
+                last = json.loads(raw) if raw else None
+            except Exception:
+                last = None
+            if not isinstance(last, dict):
+                last = None
+        out['last_run'] = dict(last) if last else None
+        return out
+
+    def _updates_pause(self) -> None:
+        """A Civitai lookup run has the turn (they share Civitai's limits): the update check waits until it ends."""
+        while not self._shutdown.is_set():
+            with self._lock:
+                if not self._civ['running']:
+                    return
+            self._shutdown.wait(1.0)
+
+    def _updates_worker(self) -> None:
+        try:
+            records, _ = self._assemble()
+            ids = updates.model_ids(r['civitai'] for r in records if r.get('civitai'))
+            updates.run(self._index, ids, self._upd, self._lock, lambda: self._closed, self._shutdown.wait,
+                        self._updates_pause)
+        except Exception:
+            log.exception('civitai updates failed')
+            if not self._closed:
+                with self._lock:
+                    self._upd['stopped'] = ('The check stopped because of an error in the app. '
+                                            'The details are in app.log.')
+        finally:
+            with self._lock:
+                self._upd['running'] = False
+                last = {'at': self._wall(), 'checked': self._upd['done'], 'errors': self._upd['errors'],
+                        'stopped': self._upd['stopped']}
+                self._upd_last = last
+            self._upd_next = self._auto_clock() + updates.UPDATE_HOURS * 3600.0
+            if not self._closed:
+                try:
+                    self._index.set_meta('updates_last_run', json.dumps(last))
+                except Exception:
+                    log.exception('could not store the time of the Civitai update check')
+            self._release_index()
+
+    def _auto_updates_tick(self, now: float | None = None) -> bool:
+        """The daily check: due UPDATES_QUIET seconds after the start, then every 24 hours, only while the setting is
+        on and the Library is neither inert nor closing, and never while a Civitai lookup run or a check is going.
+        True when a check was started."""
+        now = self._auto_clock() if now is None else now
+        if self._closed or self._inert or not self._updates_on():
+            return False
+        if now - self._started_mono < UPDATES_QUIET or not self._ready.is_set():
+            return False
+        if self._upd_next is not None and now < self._upd_next:
+            return False
+        with self._lock:
+            if self._civ['running'] or self._upd['running']:
+                return False
+        return self._start_updates()
+
     def civitai_lookup_all(self) -> None:
         self._refuse_if_inert()
         with self._lock:
@@ -1757,6 +1873,11 @@ class Library:
         finally:
             with self._lock:
                 self._civ['running'] = False
+            if not self._closed:  # 0.8.0: the update check follows a lookup run (only while its setting is on)
+                try:
+                    self._start_updates()
+                except Exception:
+                    log.exception('civitai updates could not start')
             self._release_index()
 
     # ------------------------------------------------------------------ notes, tags, favourites (0.3.0, F6)
@@ -3438,15 +3559,16 @@ class Library:
                         text(r.get('path')), text(r.get('sha256')), text(r.get('hash_state')),
                         text(civ.get('model')), text(civ.get('version')), text(run.get('job')),
                         'yes' if r.get('favourite') else '', text('; '.join(r.get('tags') or [])),
-                        text(r.get('note')), '' if r.get('used_by') is None else len(r['used_by'])])
+                        text(r.get('note')), '' if r.get('used_by') is None else len(r['used_by']),
+                        text((r.get('update') or {}).get('version'))])
         return codecs.BOM_UTF8 + out.getvalue().encode('utf-8')
 
     def export_csv(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
                    flag: str = '', linked_only: bool = False, favourites_only: bool = False,
-                   tag: str = '', never_used: bool = False) -> bytes:
+                   tag: str = '', never_used: bool = False, update: bool = False) -> bytes:
         """files(...) with the same filters as CSV bytes (records_csv). Writes no file."""
         return self.records_csv(self.files(search, root_id, kind, base_model, flag, linked_only, favourites_only,
-                                           tag, never_used))
+                                           tag, never_used, update))
 
     # ------------------------------------------------------------------ Check a workflow (0.7.0)
 
@@ -3509,6 +3631,9 @@ class Library:
         deadline = time.monotonic() + 10
         for pickle_t in pickle_ts:  # it writes to the index: let it end (connection closed too) before the index closes
             pickle_t.join(max(0.0, deadline - time.monotonic()))
+        upd_t = self._upd_thread
+        if upd_t is not None and upd_t is not threading.current_thread() and upd_t.ident is not None:
+            upd_t.join(5)  # it writes to the index: its wait ends at once, a request in flight at most after its timeout
         pv_t = self._pv_thread
         if pv_t is not None and pv_t is not threading.current_thread() and pv_t.ident is not None:
             pv_t.join(2)  # a picture download in flight is not waited for long

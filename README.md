@@ -96,8 +96,9 @@ files under 1 MB are skipped).
   RulZ run*), totals (files, total size, hashed count), and a detail panel showing the full path, SHA-256, every header
   metadata key, Civitai match, Hugging Face cache info, and linked RulZ AI Trainer run (job, date, trigger word).
   **Export CSV** downloads the rows the filters show (name, kind, base model, size, modified date, source, side, path,
-  SHA-256, hash state, Civitai model and version, linked run, favourite, tags, note and `used_by`, the number of
-  workflows that use the file; empty when no workflow folder is read).
+  SHA-256, hash state, Civitai model and version, linked run, favourite, tags, note, `used_by`, the number of
+  workflows that use the file (empty when no workflow folder is read), and `update_version`, the name of the newer
+  Civitai version (empty when there is none or **Check Civitai for newer versions** is off).
 - **Used by (workflows):** the app reads your ComfyUI workflow files (see *Workflow folders* under Settings) and the
   detail panel of a model says which workflows use it, for example *Used by 3 workflows* with their names, or *Not used
   by any workflow in your workflow folders*. Nothing shows while no workflow folder is turned on. A workflow is matched
@@ -117,6 +118,15 @@ files under 1 MB are skipped).
   stored in the workflow when that is an `https` address on `huggingface.co`, `civitai.com` or `github.com`, and
   otherwise to a Civitai and a Hugging Face search for the file name. The links only open in a new tab when you click
   them: the app sends no request itself. The file is read in memory and never saved, and nothing is changed.
+- **Update available:** with **Check Civitai for newer versions** on in **Settings** (off by default), the app asks
+  Civitai which versions exist of the models your matched files belong to, at most once a day per model, after a
+  Civitai lookup run and once a day while it is open (not in the first two minutes after the start). A file whose
+  version has a newer public version gets an **Update available** chip in the Library (with its count) and, in the
+  detail panel, the name and date of the newest version, **+N more** when several are newer, **Different base model**
+  when the newer version is for another base model, and **Open the new version** (opens civitai.com in a new tab).
+  **Check for updates now** in **Settings** starts a check at once, and a line shows how far it is and how the last
+  one ended. Nothing is downloaded and no file is changed: you download the new version yourself. A file whose version
+  Civitai no longer lists gets no flag. The check never runs at the same time as a Civitai lookup run.
 - **Trigger words:** for a file found on Civitai the detail panel shows its type and its trigger words, each with a
   copy button, plus **Copy all**. The trigger word of a linked RulZ run has a copy button too.
 - **Preview pictures:** the detail panel shows a picture of the model: a picture next to it with the same name
@@ -266,7 +276,9 @@ The app shows a message at the top of the page in these cases.
   workflow feature sends no request. The links in **Check a workflow** are opened by your browser when you click them.
 - **Civitai lookups:** only the file's SHA-256 hash is sent to `civitai.com`, and only when you click **Look up on
   Civitai** or turn on automatic lookup in **Settings**. No file names, paths, or contents are ever uploaded. With
-  **Download Civitai preview pictures** on, the app also fetches the picture address Civitai gave for a match.
+  **Download Civitai preview pictures** on, the app also fetches the picture address Civitai gave for a match. With
+  **Check Civitai for newer versions** on, the Civitai model number of files already matched is also sent (never
+  names, paths or contents), at most once a day per model.
 - **Localhost only:** the server binds to `127.0.0.1` by default and checks the HTTP `Host` header to block DNS
   rebinding, and refuses requests whose `Origin` names another site. To allow another hostname, set
   `RULZ_ML_ALLOWED_HOSTS=name1,name2` (`*` disables the check).
