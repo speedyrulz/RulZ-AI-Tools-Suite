@@ -274,6 +274,16 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     else if (get().project) set(CLOSED)
   })
 
+  // A project may be open already when the window starts (reopened after a coding practice run was cut off by a crash).
+  setTimeout(() => {
+    void Promise.resolve()
+      .then(() => invoke('projects:current'))
+      .then((state) => {
+        if (state && !get().project) apply(state)
+      })
+      .catch(() => undefined)
+  }, 0)
+
   return {
     project: null,
     timeline: [],

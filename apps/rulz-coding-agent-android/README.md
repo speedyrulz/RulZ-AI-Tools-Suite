@@ -84,6 +84,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
 - **Saved checks**: after a task that changes files, the computer runs the project's saved checks; the phone shows the
   notice ("3 of 4 saved checks still work.") with **Fix these** and **This changed on purpose**. The Checks list itself
   is only on the computer.
+- **Save to GitHub** is only on the computer: the phone can't start a save (the link to the repository shows in the
+  conversation afterwards).
 - **Notifications** (Settings > Notifications): when a task finishes (with the agent's last words), and when it waits
   for you: a permission request, a question or a pause. Tap one to go to the project. They come only while the app
   isn't on screen, and a waiting notification disappears once it's answered, here or on the computer. To get them
@@ -160,6 +162,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
 - **Models on a rented computer** are marked **On a rental** and only used when you choose one. A batch run there needs
   its switch on, for every run. Practice counts are those of the model in use. This needs RulZ Coding Agent 0.23.0 and
   RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
+- **Coding practice** (Project menu): the computer's coding practice scoreboard and runs, read only; runs are started
+  and stopped on the computer. This needs RulZ Coding Agent 0.31.0 or later on the computer.
 - **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
   **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
   what it cost.

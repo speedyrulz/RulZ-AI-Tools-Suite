@@ -1,6 +1,7 @@
 // check_page: opens a page of the owner's app in a hidden browser window and reports errors and
 // what it shows. This file holds the parts that don't need Electron (which page, and the report).
 import { promises as fs } from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import type { EncodedImage } from './imageProcess'
 import { resolveInProject } from './pathGuard'
@@ -10,6 +11,11 @@ export interface PageTarget {
   url: string
   /** Pages may only move to addresses that start with this (same server, or the project folder). */
   allowedPrefix: string
+  /**
+   * A coding practice task's folder: the page may then load nothing but files whose real path is inside it (no
+   * address of any kind, not even on this computer, and no file outside). Unset for ordinary checks.
+   */
+  practiceFolder?: string
 }
 
 export interface PageMessage {
@@ -127,6 +133,89 @@ export async function pageTarget(root: string, input: unknown): Promise<PageTarg
   const st = await fs.stat(target.abs).catch(() => null)
   if (!st?.isFile()) throw new Error(`"${target.rel || raw}" is not a file in the project. Give an HTML file like "index.html", or a local address like "http://localhost:5173".`)
   return { url: pathToFileURL(target.abs).href, allowedPrefix: pathToFileURL(root).href.replace(/\/?$/, '/') }
+}
+
+/**
+ * True when `url` is a file: URL whose real path is inside `folder`'s real path (for a file that isn't there: the real
+ * path of its nearest existing folder plus the rest). Short (8.3) and long names of the same folder are the same folder.
+ */
+export async function fileUrlInside(url: string, folder: string): Promise<boolean> {
+  const path = localFilePath(url)
+  return !!path && (await insideFolder(folder, path))
+}
+
+/** A path with a Windows short (8.3) name in it, like RUNNER~1: only the file system can say what it stands for. */
+const hasShortName = (p: string): boolean => /~\d/.test(p)
+
+/** The real path of `p`, or for a path that isn't there, the real path of its nearest existing folder plus the rest. */
+async function realOfNearest(p: string): Promise<string> {
+  let base = resolve(p)
+  const rest: string[] = []
+  for (;;) {
+    const real = await fs.realpath(base).catch(() => null)
+    if (real) return rest.length ? join(real, ...rest.reverse()) : real
+    const up = dirname(base)
+    if (up === base) return resolve(p)
+    rest.push(basename(base))
+    base = up
+  }
+}
+
+/**
+ * `path` is inside `folder`: by path first, with no file system call (a network path is refused outright, and so is a
+ * path outside unless a short 8.3 name could hide that it is the same folder), then by real paths (links leading out).
+ */
+async function insideFolder(folder: string, path: string): Promise<boolean> {
+  if (isNetworkPath(folder) || isNetworkPath(path)) return false
+  if (!lexicallyInside(folder, path) && !hasShortName(folder) && !hasShortName(path)) return false
+  return lexicallyInside(await realOfNearest(folder), await realOfNearest(path))
+}
+
+/** A UNC or other network path (\\host\share, //host/share): never opened by a practice page. */
+const isNetworkPath = (p: string): boolean => /^[\\/]{2}/.test(p)
+
+/** The local path of a file: URL with no host, or null (another scheme, a host, a network path, a bad URL). */
+function localFilePath(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'file:' || (u.host !== '' && u.host.toLowerCase() !== 'localhost')) return null
+    const path = fileURLToPath(u)
+    return isNetworkPath(path) ? null : path
+  } catch {
+    return null
+  }
+}
+
+/** `p` is `root` or inside it, by path alone (case ignored on Windows). */
+function lexicallyInside(root: string, p: string): boolean {
+  const a = process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root)
+  const b = process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p)
+  const rel = relative(a, b)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/**
+ * For a coding practice task: why this page may not be opened, or null when it is a file whose real
+ * path is inside the task's folder. Any address (localhost included: another app or server on this
+ * computer) and any file outside the folder is refused.
+ */
+export async function practicePageRefusal(root: string, input: unknown): Promise<string | null> {
+  const raw = typeof input === 'string' ? input.trim().replace(/^["']|["']$/g, '') : ''
+  if (!raw) return null
+  if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^file:/i.test(raw) && !/^[a-z]:[\\/]/i.test(raw)) {
+    return `"${raw}" is an address, not a file in this folder.`
+  }
+  const outside = `"${raw}" is not a file inside this folder.`
+  try {
+    const path = /^file:/i.test(raw) ? localFilePath(raw) : raw.replace(/[?#].*$/, '')
+    // By path first (no file system call for a network path or a plain outside path), then by real paths.
+    if (!path || !(await insideFolder(root, isAbsolute(path) ? path : resolve(root, path)))) return outside
+    const target = await resolveInProject(root, path)
+    if (!(await insideFolder(root, target.abs))) return outside
+    return null
+  } catch {
+    return outside
+  }
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)

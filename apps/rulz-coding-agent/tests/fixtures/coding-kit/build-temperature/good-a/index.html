@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<input id="celsius"> <button id="convert">Convert</button>
+<p id="result"></p>
+<script>
+document.getElementById('convert').addEventListener('click', () => {
+  const raw = document.getElementById('celsius').value.trim()
+  const c = Number(raw)
+  const out = document.getElementById('result')
+  if (raw === '' || Number.isNaN(c)) { out.textContent = 'Please enter a number'; return }
+  out.textContent = 'Fahrenheit: ' + (c * 9 / 5 + 32).toFixed(1)
+})
+</script>
+</body>
+</html>

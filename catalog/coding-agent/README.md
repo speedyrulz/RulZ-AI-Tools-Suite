@@ -85,6 +85,8 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **Share my app** packages the project into one file to give to other people: a single `.exe` for Electron
   apps (electron-builder, portable) and Python apps (PyInstaller, one file), or a `.zip` for websites. When it's
   done, the conversation names the file with a **Show in folder** button. Commands ask first, as usual.
+- **Save to GitHub** backs the project up to a private repository in your GitHub account. See
+  [Save to GitHub](#save-to-github) below.
 - **Notes** ("Things to always remember") are per-project notes, such as "use blue, not purple", sent with every
   request so they survive long conversations and summaries.
 - **Memory** under the message box shows how full the model's context is ("23% of 100K"), using the exact token
@@ -203,6 +205,105 @@ The **Queue** list above the message box shows each request with its state (wait
 - **Known limit**: a task that ends by asking you something in its last message (rather than with the question tool)
   counts as done, and the queue goes on with the next request.
 
+## Save to GitHub
+
+**Save to GitHub** in the top bar backs the open project up to a **private** repository under your own GitHub account.
+The app does every step itself; the model is never involved. It needs [Git for Windows](https://git-scm.com) and the
+[GitHub CLI](https://cli.github.com) (`gh`), signed in once with `gh auth login` in a terminal. Both are taken from
+the computer's PATH, never from the project folder. Git must be 2.32 or newer: the app runs it with none of your own
+git settings (no global or system config, an empty home folder for git, no hooks).
+
+- **The first save** asks for the repository's name (the project folder's name, cleaned up) and makes a new private
+  repository for it, with its wiki, issues and GitHub Actions turned off. If you already have a repository with that
+  name, pick another: the app only ever saves into a repository it made itself.
+- **Every save** shows what will be sent before anything leaves the computer: the repository (marked Private), how
+  many files and how big, what is left out, and the description of the save ("Saved from RulZ Coding Agent" and the
+  tasks since the last save). Nothing is sent until you press **Save to GitHub** there. When it's done, the
+  conversation shows a link to the repository.
+- **What is saved**: the project's files, following its own `.gitignore` files. Your own `.git` folder, if the
+  project has one, is never read or changed: the app keeps its own copy of the history in its data folder. It saves
+  one project folder: not a whole drive, your user folder, a folder that holds the app's own data, anything inside
+  Windows or Program Files, or a folder with more than 20,000 files.
+- **Always left out**: `node_modules/`, `.env`, `.env.*`, `*.env`, `.envrc`, `.dev.vars`, key and certificate
+  files (`*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `id_rsa*`, `id_ed25519*`,
+  `id_ecdsa*`), password vaults (`*.kdbx`), `.npmrc`, `.netrc`, `.pypirc`, `.yarnrc.yml`, `.git-credentials`,
+  `credentials` and `credentials.*`, `service-account*.json`, the folders `.aws/`, `.ssh/` and `.gnupg/`, Terraform
+  state and `*.tfvars`, `.venv/`, `venv/`, `__pycache__/`, `.DS_Store`, `Thumbs.db` and `.github/workflows/`
+  (workflows would run on GitHub on your Actions minutes). **Databases are never saved** (`*.db`, `*.sqlite`,
+  `*.sqlite3`): they often hold people's data and sign-ins. Names are matched the way Windows reads them, so `.env.`
+  or `.env ` (a trailing dot or space) counts as `.env`. If a `.gitignore` lets one of these back in (`!.env`), the
+  save stops rather than sending it. Folders that are git projects of their own are left out and named.
+- **What is checked**: every file that would be sent, up to the 50 MB limit, is read to its end, whatever its size.
+  Text files (UTF-8 or UTF-16) are read line by line; in binary files the readable text inside them is checked.
+  Pictures, PDFs, archives, fonts, WebAssembly, sound and video are sent after that check (the dialog lists them);
+  any other binary file stops the save. The dialog says how many files were checked.
+- **Stops the save**: files over 50 MB, folder and file links (symbolic links and junctions), a link that appears or a
+  file that changes while the save is being checked, binary files of a kind the check can't read, and anything that
+  looks like a password or key: private keys (also PGP), AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe,
+  Hugging Face, npm, SendGrid, Twilio and Azure storage keys, Google service account keys, JSON web tokens, passwords
+  in web addresses (`https://user:password@host`), and long random values given to names like `password`,
+  `secret`, `token` or `api_key`. A task title that looks
+  like it holds a key is left out of the save's description (the dialog says so). The dialog names the file and line and shows only the first 4 characters. Take the secret out (a
+  `.env` file is never sent), or press **Leave this file out**: that list is kept in the app's data, not in the
+  project, and holds at most 500 files and folders (leave out a whole folder instead).
+- **Limits of the check**: it looks for common kinds of keys, so it can't find every secret. Short or plain passwords
+  (`hunter2`, `password = summer2024`) look like any other word and are not found. Hard links (a second name for
+  the same file somewhere else on the disk) can't be told apart from ordinary files, so one inside the project is
+  sent. Long passwords made only of letters (`password = correcthorsebatterystaple`) are not found either. The app
+  checks that no folder in the project is a link just before and just after it reads the files; a program that swaps a
+  folder for a link in the few milliseconds between those checks is not caught. A secret that was already saved to
+  GitHub stays in the repository's history when you take it out later: change that password or key. Look over what
+  you save.
+- **Safe by design**: the app never makes a repository public and never forces a push. Before every push it checks
+  that the repository is still private, still the one it made (same id and name, not renamed or moved) and still
+  yours; otherwise it stops. If the repository on GitHub has changes the app didn't make, the save stops rather than
+  overwriting them. If the app's data folder was lost (a new PC), the next save carries on from what is on GitHub. If a
+  save was cut off and GitHub has anything other than the app's last save or the save it was sending, every save stops
+  until you have sorted it out on GitHub. If the project's saved repository details look damaged, the app
+  asks for a repository name again instead of using them.
+- **This computer only**: the phone can't start a save or see this dialog, and nothing else (a task, the queue, a
+  practice run, Undo, a check) runs while a save is going.
+
+## Coding practice
+
+**Coding practice** (the trophy button at the top of a project, or on the start page) measures how well the model in use
+writes small web pages on its own, so you can compare models and their settings.
+
+- **What it measures**: a built-in kit of 8 tasks. Six **build** tasks (a counter, a to-do list, a temperature
+  converter, a tip calculator, tabs, a sign-up form check) start from an empty folder; two **fix** tasks (a cart total,
+  a filter that drops the last item) start from a small page with a bug. Each task runs unattended for at most 15
+  minutes, and may only read and change files in its own folder and look at its own page (a file in that folder, never
+  an address, not even one on this computer): practice tasks can't run commands or use tool servers (whatever your
+  approval level), and skills stay off. Before grading, anything the task started and **Run my app** are stopped; if
+  they can't be, the task counts as could not grade. The app then grades the folder
+  itself, outside the project: it opens the page in a hidden window and clicks through the task's checks. A task
+  **works** or is **broken**; **could not grade** (the check window failed) and errors are shown but not counted.
+- **Scoreboard**: solved / tried for build and fix tasks and the average time per task, one line per model, settings
+  (mode, sampling, reply length, context size, your instructions; skills and tool servers off; project memory is not
+  part of it, as practice folders start empty) and kit version. Runs of different kit versions are never mixed. A run that ended early shows as **stopped**, with why.
+- **What stops a run**: **Stop after this task** or **Stop now**; the model, where it runs, the server address or its
+  settings changing during the run; the model's settings not being readable within 30 seconds; three tasks in a row failing with a
+  server or connection error; a rental or OpenRouter refusing the model; a task that does not stop within a minute of
+  its time limit; the app closing.
+- **Uses the GPU**: a run keeps the model busy the whole time, like a batch run. You choose all tasks, the build or fix
+  tasks, or one task, and 1 to 3 tries per task. Models on a rental or OpenRouter need their switch on, for every run.
+  Nothing else (a task, the queue, a batch run, a GitHub save) runs while it goes, and while it goes the practice
+  task can't be stopped, answered or changed from the project or the phone, and the settings the run depends on
+  (server, model, its load settings and mode, sampling, reply length, instructions, approval and the like) can't be
+  changed; the theme and phone access can. Stop the run in Coding practice first. The app also stays on the server
+  address the run started with: if RulZ LLM Suite stops answering there, tasks fail as server errors instead of
+  moving to another address.
+- **Folders**: each task runs in a new folder, `coding-practice\<run>\<task>-<try>` in the app's data folder
+  (`%APPDATA%\RulZ Coding Agent`), opened like a project but never added to your recent projects. **Open folder**
+  shows it. Your own project opens again when the run ends; if the app closes during a run, it opens again the next
+  time the app starts. Practice folders, with their Undo history, are deleted when the app starts 30 days after the
+  run (also the data of an old run whose folder you deleted yourself); the scores stay. Removing a run deletes its
+  folders at once (not while one of them is the open project, or a project is being opened; while folders are being
+  removed, opening or closing a project is refused). Data that can't be
+  deleted then (a locked file) is deleted at the next start. If the note of which project to reopen can't be read,
+  no run starts until you open your project yourself and delete `coding-return.json` in the app's data folder.
+- **From the phone**: the scoreboard and the runs, read only; runs start and stop on the computer.
+
 ## Phone access
 
 Watch and control your projects from your Android phone with
@@ -224,7 +325,7 @@ needs the pairing code, 10 wrong codes lock a device out for 10 minutes (also wh
 pages from other sites are turned away, a device can't hold more than 8 connections waiting for the code (16 in all), and
 **Make a new code** disconnects every phone using the old one. The phone can do what this window does, except change phone access, the RulZ LLM Suite
 address and API key, open dialogs, the browser or Explorer here. Notes added during a task, the buttons on messages,
-the agent's Plan and expert offload (MoE) are also only in this window.
+the agent's Plan, expert offload (MoE) and Save to GitHub are also only in this window.
 
 **Browse from the phone** (0.30.0): the phone's **Browse** tab lists the open project's files and shows a file's text,
 read-only. Only projects opened or created in this window at least once can be browsed (projects already in the

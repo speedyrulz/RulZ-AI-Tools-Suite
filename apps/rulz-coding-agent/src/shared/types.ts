@@ -823,3 +823,187 @@ export interface QueueState {
   /** Pause was pressed: the queue pauses once the running task ends. */
   pausing?: boolean
 }
+
+// ---------- Save to GitHub (this computer only, never the phone) ----------
+
+/** The private repository a project is saved to: one the app created, under the owner's GitHub login. */
+export interface GithubRepoInfo {
+  owner: string
+  name: string
+  /** GitHub's id for the repository: a rename or a transfer keeps it, a new repository with the same name doesn't. */
+  id: number
+  /** `owner/name` exactly as GitHub said when the app created it. */
+  fullName: string
+  url: string
+  lastSavedAt?: number
+  lastCommit?: string
+}
+
+export interface GithubStatus {
+  repo: GithubRepoInfo | null
+  /** Files and folders the owner chose to leave out (paths relative to the project, forward slashes). */
+  leftOut: string[]
+}
+
+/** Something that stops a save: a secret, a file that is always left out, a file too big or outside the project. */
+export interface GithubProblem {
+  /** The file (relative path), or '' for the commit message. */
+  file: string
+  line?: number
+  /** What is wrong, in plain words ("OpenAI API key", "over 50 MB"…). */
+  what: string
+  /** For a secret: its first 4 characters, then "…". */
+  masked?: string
+}
+
+export type GithubPlan =
+  /** The first save: the owner picks the repository's name (`why` says why the last one can't be used). */
+  | { status: 'name'; login: string; proposed: string; why?: string }
+  /** Nothing is sent: `why` in plain words, and each problem (the owner can leave a file out). */
+  | { status: 'blocked'; why: string; problems: GithubProblem[] }
+  /** Nothing changed since the last save. */
+  | { status: 'nothing'; repo: GithubRepoInfo }
+  | {
+      status: 'ready'
+      /** Pass it to github:save: the save sends exactly what was checked. */
+      planId: string
+      repo: { fullName: string; isNew: boolean; url?: string }
+      files: number
+      bytes: number
+      /** Files read through for passwords and keys (every file that is sent). */
+      checked: number
+      leftOut: {
+        /** Matched the app's fixed list (.env, keys, node_modules…). */
+        fixed: string[]
+        /** Left out by the owner. */
+        owner: string[]
+        /** Folders that are git projects of their own. */
+        nested: string[]
+        /** Sent binary files of a known kind (pictures, fonts, archives…): only the text inside them was checked. */
+        binaries: string[]
+      }
+      message: string
+      /** Task titles left out of the message because they look like they hold a key. */
+      omittedTitles: number
+    }
+
+export interface GithubSaved {
+  url: string
+  fullName: string
+  commit: string
+  /** Something that went wrong but didn't stop the save (turning Actions off). */
+  warning?: string
+}
+
+// ---------- Coding practice (built-in kit of small web-page tasks, graded by the app; computer only to start) ----------
+
+export type CodingFamily = 'build' | 'fix'
+
+/** One step-and-expect check of a kit task, shaped like a saved check on a file page (see main/agent/savedChecks.ts). */
+export interface CodingKitCheck {
+  name: string
+  page: { kind: 'file'; path: string }
+  actions: { do: string; target?: string; text?: string; seconds?: number }[]
+  expectText: string[]
+  expectAbsent: string[]
+}
+
+export interface CodingKitTask {
+  id: string
+  family: CodingFamily
+  tier: 1 | 2 | 3
+  title: string
+  /** What the model is told: it names the file and every id, label and text the checks use. */
+  prompt: string
+  /** The starter folder (fix tasks), or null for an empty folder. */
+  starter: string | null
+  checks: CodingKitCheck[]
+}
+
+/** The built-in kit (resources/coding-kit/kit.json): the version never mixes in one score. */
+export interface CodingKit {
+  v: 1
+  version: string
+  tasks: CodingKitTask[]
+}
+
+/** Which tasks a run tries: every task, one family, or one task. */
+export type CodingSelection = { kind: 'all' } | { kind: 'family'; family: CodingFamily } | { kind: 'task'; taskId: string }
+
+/**
+ * 'works': every check passed. 'broken': a check failed (counted against the model). 'could-not-run': a check could
+ * not be done (the check window failed): not counted. 'error': the task could not run (the server, the connection, a
+ * rental or OpenRouter refusing): not counted. 'stopped': the owner stopped it: not counted.
+ */
+export type CodingItemStatus = 'pending' | 'running' | 'works' | 'broken' | 'could-not-run' | 'error' | 'stopped'
+
+export interface CodingItem {
+  taskId: string
+  family: CodingFamily
+  tier: number
+  /** 1 for the first try of this task in the run. */
+  attempt: number
+  status: CodingItemStatus
+  /** The practice folder (under the app's data folder); set once the item started. */
+  folder?: string
+  /** The folder was deleted by the 30-day clean-up. */
+  folderGone?: boolean
+  /** The app's key for the folder's project data (project file, Undo snapshots): deleted with the folder. */
+  projectKey?: string
+  /** The model the task really used (checked against the run's model when the task resolved it). */
+  model?: string
+  /** The project task it ran as. */
+  taskRecordId?: string
+  startedAt?: number
+  /** The model's time (the task), not the grading's. */
+  ms?: number
+  toolRounds?: number
+  /** The task was stopped at the time limit (then graded as it was). */
+  timedOut?: boolean
+  /** Per check: its name, result and what went wrong. */
+  checks?: { name: string; result: CheckResultKind; detail: string }[]
+  error?: string
+}
+
+/** What the run measured: the model and the settings it ran with. Runs with the same model, fingerprint and kit version are scored together. */
+export interface CodingIdentity {
+  model: string
+  /** A short hash of the effective coding settings (sampling incl. API override, the mode's prompt, context size, skills off). */
+  fingerprint: string
+  /** The same in words ("temperature 0.7 · top_p 0.8 · 64K context"). */
+  settings: string
+  /** The context size the model was loaded with, when known. */
+  contextSize: number | null
+  kitVersion: string
+  appVersion: string
+  rental?: boolean
+  cloud?: boolean
+}
+
+export interface CodingRun {
+  id: string
+  createdAt: number
+  finishedAt?: number
+  /** 'running' in a saved run that is not running means the app closed during it. */
+  status: 'running' | 'done' | 'stopped'
+  selection: CodingSelection
+  attempts: number
+  /** Minutes each task may take. */
+  minutesPerTask: number
+  identity: CodingIdentity
+  items: CodingItem[]
+  /** Started with the owner's yes to use a model on a rented computer or at OpenRouter. */
+  offMachineOk?: boolean
+  /** Why the run stopped by itself (the model or its settings changed, the model was refused…). */
+  stopNote?: string
+}
+
+export interface CodingState {
+  runs: CodingRun[]
+  activeId: string | null
+  stopping: 'after' | 'now' | null
+  /** The kit version on this computer (the scoreboard never mixes versions). */
+  kitVersion: string | null
+  /** Something the owner should know about the saved runs (a file of another version, left as it is). */
+  notice?: string
+}

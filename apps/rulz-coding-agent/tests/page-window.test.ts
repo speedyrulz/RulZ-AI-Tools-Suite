@@ -1,6 +1,10 @@
 // check_page's hidden window with a stand-in for Electron: Stop must end the check at once, the time
 // limit must end it with a failed report, and whatever it set up must be taken down again.
 import type { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatPageReport, pageCheckFailed } from '../src/main/agent/pageCheck'
 // vi.mock below is hoisted above this import, so the module gets the stand-in.
@@ -363,5 +367,41 @@ describe('check_page window', () => {
     fake.act = () => Promise.reject(new Error('no answer'))
     const report = await checkPageInWindow(target, 0, new AbortController().signal, [{ do: 'click', target: 'Go' }])
     expect(report.steps?.[0]).toMatchObject({ status: 'failed', error: "the step's script failed in the page: no answer" })
+  })
+  it('a coding practice page loads nothing but its own folder\'s files; an ordinary page still loads pictures from this computer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rulz-practice-page-'))
+    const folder = join(dir, 'task')
+    const outside = join(dir, 'outside')
+    mkdirSync(folder)
+    mkdirSync(outside)
+    writeFileSync(join(folder, 'index.html'), 'x')
+    writeFileSync(join(outside, 'secret.html'), 'x')
+    symlinkSync(outside, join(folder, 'out'), 'junction')
+    const ask = (url: string, resourceType: string, method = 'GET'): Promise<unknown> =>
+      new Promise((resolve) => fake.beforeRequest!({ url, method, resourceType }, resolve))
+    const probe = async (): Promise<Record<string, unknown>> => ({
+      frame: await ask('http://127.0.0.1:7860/', 'subFrame'),
+      image: await ask('http://localhost:8080/pic.png', 'image'),
+      fetchAtLoad: await ask('http://localhost:8080/api', 'xhr'),
+      socket: await ask('ws://localhost:8080/', 'webSocket'),
+      web: await ask('https://cdn.example/lib.js', 'script'),
+      own: await ask(pathToFileURL(join(folder, 'index.html')).href, 'mainFrame'),
+      ownMissing: await ask(pathToFileURL(join(folder, 'none.css')).href, 'stylesheet'),
+      outsideFile: await ask(pathToFileURL(join(outside, 'secret.html')).href, 'subFrame'),
+      throughLink: await ask(pathToFileURL(join(folder, 'out', 'secret.html')).href, 'subFrame')
+    })
+    let got: Record<string, unknown> = {}
+    fake.load = async (url) => {
+      if (url !== 'about:blank') got = await probe()
+    }
+    const page = { url: pathToFileURL(join(folder, 'index.html')).href, allowedPrefix: pathToFileURL(folder).href + '/' }
+    const report = await checkPageInWindow({ ...page, practiceFolder: folder }, 0, new AbortController().signal)
+    const cancel = { cancel: true }
+    expect(got).toEqual({ frame: cancel, image: cancel, fetchAtLoad: cancel, socket: cancel, web: cancel, own: {}, ownMissing: {}, outsideFile: cancel, throughLink: cancel })
+    expect(report.blocked?.map((b) => b.url)).toContain('http://127.0.0.1:7860/')
+    // The same page as an ordinary check: pictures and loads from this computer still come (frames never did).
+    await checkPageInWindow(page, 0, new AbortController().signal)
+    expect(got).toMatchObject({ image: {}, fetchAtLoad: {}, web: {}, frame: cancel })
+    rmSync(dir, { recursive: true, force: true })
   })
 })
