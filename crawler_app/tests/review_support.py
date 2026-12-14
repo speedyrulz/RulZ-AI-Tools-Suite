@@ -51,8 +51,13 @@ class PicFake:
         self.refine_calls: list[tuple[str, list[tuple[str, str]], str]] = []
         self.refine_error: Exception | None = None
         self.refine_result = NEW_RUBRIC
+        self.health_calls = 0
+        self.health_delay = 0.0  # seconds a health check takes (to make a start slow)
 
     async def health(self):
+        self.health_calls += 1
+        if self.health_delay:
+            await asyncio.sleep(self.health_delay)
         return {"model": "fake", "server": "down" if self.down else "up", "slots_free": 2, "stats": {}}
 
     async def expand_tag(self, text):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import threading
 
 from review_support import BLUE, GREEN, PURPLE, RED, YELLOW, PicFake, make_client, photos, run_folder, settings, sha_of, wait_final, wait_until, write_pic
 
@@ -150,3 +151,68 @@ def test_run_again_on_a_website_skips_addresses_before_downloading(tmp_path, sit
         third = wait_final(c, c.post(f"/api/history/{name}/rerun-new").json()["run_id"], 90)
         assert third["stats"]["seen_before"] == 0 and third["stats"]["images_found"] == 3
         assert set(fake_service.seen_ids[len(before) + len(new_ids):]) == set(before)
+
+
+# ---- review fixes 3 to 5 -----------------------------------------------------------------------------
+
+
+def test_a_new_only_run_keeps_what_the_run_before_it_saw_so_a_chain_never_forgets(tmp_path):
+    src = photos(tmp_path, red=RED, green=GREEN)
+    svc = PicFake()
+    a = run_folder(tmp_path, svc, src)
+    (src / "green.png").rename(tmp_path / "green-away.png")  # B no longer comes across green
+    with make_client(tmp_path, svc) as c:
+        b = wait_final(c, c.post(f"/api/history/{a.storage.folder.name}/rerun-new").json()["run_id"])
+        name_b = b["folder"].replace("\\", "/").rsplit("/", 1)[1]
+        assert sorted(_seen(a.storage.folder.parent / name_b)["sha256"]) == sorted([sha_of(RED), sha_of(GREEN)])
+        (tmp_path / "green-away.png").rename(src / "green.png")
+        before = len(svc.seen)
+        cc = wait_final(c, c.post(f"/api/history/{name_b}/rerun-new").json()["run_id"])
+    assert len(svc.seen) == before  # C does not judge green again: A saw it
+    assert cc["stats"]["seen_before"] == 2 and cc["stats"]["classified"] == 0
+
+
+def test_the_ticker_and_the_final_write_of_the_seen_file_cannot_overlap(tmp_path):
+    s = SeenSet()
+    errors = []
+
+    def writer(n):
+        try:
+            for i in range(25):
+                s.add_sha(f"{n:02d}{i:062d}")
+                s.write(tmp_path)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == []
+    s.write(tmp_path)
+    assert load_seen(tmp_path) == (set(), s.sha256) and len(s.sha256) == 200
+    assert not list(tmp_path.glob("*.part"))
+
+
+def test_a_seen_file_that_unpacks_to_too_much_is_read_as_no_list(tmp_path, monkeypatch, caplog):
+    import crawler_app.seen as seen_mod
+
+    monkeypatch.setattr(seen_mod, "MAX_DECOMPRESSED_BYTES", 200_000)
+    body = b'{"version":1,"urls":[],"sha256":["' + b"a" * 5_000_000 + b'"]}'  # tiny when compressed, big unpacked
+    (tmp_path / "seen.json.gz").write_bytes(gzip.compress(body))
+    assert (tmp_path / "seen.json.gz").stat().st_size < 20_000
+    with caplog.at_level("WARNING"):
+        assert load_seen(tmp_path) is None
+    assert "unpacks to more than" in caplog.text
+    ok = gzip.compress(b'{"version":1,"urls":[],"sha256":["' + b"a" * 64 + b'"]}')
+    (tmp_path / "seen.json.gz").write_bytes(ok)
+    assert load_seen(tmp_path) == (set(), {"a" * 64})  # a small one is still read
+    (tmp_path / "seen.json.gz").write_bytes(ok[:-12])  # cut short
+    assert load_seen(tmp_path) is None
+
+
+def test_a_seen_file_with_too_many_entries_is_read_as_no_list(tmp_path, monkeypatch):
+    import crawler_app.seen as seen_mod
+
+    monkeypatch.setattr(seen_mod, "MAX_ENTRIES", 3)
+    (tmp_path / "seen.json.gz").write_bytes(gzip.compress(json.dumps({"version": 1, "urls": [], "sha256": list("abcd")}).encode()))
+    assert load_seen(tmp_path) is None

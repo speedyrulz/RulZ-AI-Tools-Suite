@@ -298,6 +298,7 @@ def _source_run(tmp_path):
     doc = {"version": 1, "capped": False, "near_misses": list(near_copy.entries) + ref_store.entries}
     (folder / "_review" / "near_misses.json").write_text(json.dumps(doc, indent=2), encoding="utf-8")
     meta = {"format": 2, "source": "web", "start_url": "https://example.com/", "mode": "any",
+            "scan_root": str(orig),  # the folder the referenced originals were read from
             "tags": [{"id": "red_shape", "rubric": TAG["rubric"], "threshold": 0.7, "prompt": "red shapes"}],
             "tag": {"id": "red_shape", "rubric": TAG["rubric"]}, "threshold": 0.7, "near_duplicates": "off",
             "options": {"min_megapixels": 0.0}, "started": "2026-12-13T10:00:00", "finished": "2026-12-13T10:05:00",
@@ -460,3 +461,87 @@ def test_a_near_miss_picture_is_served_only_from_the_list(tmp_path):
             assert c.get(f"/api/history/{name}/near-miss/{bad}").status_code == 404
         (tmp_path / "photos" / "green.png").unlink()  # an original that is gone
         assert c.get(f"/api/history/{name}/near-miss/{sha}").status_code == 404
+
+
+# ---- a near-miss list is not trusted to point anywhere on the machine (review fix 1) --------------------
+
+
+def _tamper(folder, stem, new_path):
+    """Point the near-miss that was made from `stem` at another file, as an edited near_misses.json could."""
+    path = folder / "_review" / "near_misses.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    for n in doc["near_misses"]:
+        if Path(n.get("source_path", "")).stem == stem:
+            n["source_path"] = str(new_path)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_a_reference_outside_the_scanned_folder_is_neither_served_nor_exported_nor_rechecked(tmp_path):
+    svc = PicFake()
+    name, keys = _review_setup(tmp_path, svc)
+    folder = tmp_path / "out" / name
+    secret = tmp_path / "elsewhere" / "secret.png"
+    write_pic(secret.parent, "secret", PURPLE)
+    _tamper(folder, "green", secret)
+    _tamper(folder, "yellow", tmp_path / "photos" / ".." / ".." / "elsewhere" / "secret.png")  # a dotted way out
+    sha = keys["green"].removeprefix("nm:")
+    svc.seen.clear()
+    with make_client(tmp_path, svc) as c:
+        assert c.get(f"/api/history/{name}/near-miss/{sha}").status_code == 404
+        assert c.get(f"/api/history/{name}/near-miss/{keys['yellow'].removeprefix('nm:')}").status_code == 404
+        for k in ("green", "yellow"):
+            c.post(f"/api/history/{name}/labels", json={"tag_id": "red_shape", "key": keys[k], "value": True})
+        c.post(f"/api/history/{name}/labels", json={"tag_id": "red_shape", "key": keys["red"], "value": True})
+        r = c.get(f"/api/history/{name}/labels-export", params={"tag": "red_shape"})
+        with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+            assert sorted(zf.namelist()) == sorted(["labels.json", *json.loads(zf.read("labels.json"))["images"]])
+            assert len(zf.namelist()) == 2  # labels.json and the one match; neither near-miss
+        tag = {"id": "red_shape", "rubric": NEW_RUBRIC, "threshold": 0.7}
+        run = wait_final(c, c.post(f"/api/history/{name}/recheck", json={"tags": [tag]}).json()["run_id"])
+    assert run["status"] == "done"
+    assert sha_of(PURPLE) not in svc.seen  # the file outside was never read
+    assert run["stats"]["fetch_errors"] == 2 and run["stats"]["images_found"] == 3
+
+
+def test_a_reference_is_refused_when_the_run_recorded_no_scan_folder(tmp_path):
+    name, keys = _review_setup(tmp_path)
+    folder = tmp_path / "out" / name
+    meta = json.loads((folder / "matches.json").read_text(encoding="utf-8"))
+    assert meta["scan_root"] == str((tmp_path / "photos").resolve())
+    del meta["scan_root"]
+    (folder / "matches.json").write_text(json.dumps(meta), encoding="utf-8")
+    with make_client(tmp_path, PicFake()) as c:
+        assert c.get(f"/api/history/{name}/near-miss/{keys['green'].removeprefix('nm:')}").status_code == 404
+
+
+def test_a_symlink_that_leaves_the_folder_is_not_followed(tmp_path):
+    name, keys = _review_setup(tmp_path)
+    folder = tmp_path / "out" / name
+    secret = write_pic(tmp_path / "elsewhere", "secret", PURPLE)
+    link = tmp_path / "photos" / "link.png"
+    try:
+        link.symlink_to(secret)
+    except OSError:
+        pytest.skip("this account may not make symlinks")
+    _tamper(folder, "green", link)
+    # and a symlink inside a website run's _review/ that leaves it
+    (folder / "_review").mkdir(exist_ok=True)
+    with make_client(tmp_path, PicFake()) as c:
+        assert c.get(f"/api/history/{name}/near-miss/{keys['green'].removeprefix('nm:')}").status_code == 404
+    from crawler_app.review import contained
+
+    assert contained(link, tmp_path / "photos") is None
+    assert contained(tmp_path / "photos" / "red.png", tmp_path / "photos") is not None
+    assert contained(tmp_path / "photos", tmp_path / "photos") is None  # the folder itself is no picture
+
+
+def test_a_match_file_name_that_leaves_the_run_folder_is_skipped_by_recheck_and_export(tmp_path):
+    folder, items, orig = _source_run(tmp_path)
+    outside = write_pic(tmp_path / "elsewhere", "secret", PURPLE)
+    doc = json.loads((folder / "matches.json").read_text(encoding="utf-8"))
+    doc["matches"][0]["file"] = "..\\..\\elsewhere\\secret.png"  # not a plain name
+    (folder / "matches.json").write_text(json.dumps(doc), encoding="utf-8")
+    from crawler_app.review import recheck_items
+
+    paths = [str(i["path"]) for i in recheck_items(folder)]
+    assert str(outside) not in paths and not any("elsewhere" in p for p in paths)
