@@ -8,6 +8,7 @@ never from the UI thread.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -24,6 +25,7 @@ WEBUI_PORT = 7870  # run_webui.bat / run_webui.sh default
 VALIDATE_TIMEOUT = 120
 QUEUE_TIMEOUT = 120
 VAST_TIMEOUT = 300
+COMFY_TIMEOUT = 900  # a LoRA copy into WSL (\\wsl.localhost) can be slow
 
 WEBUI_NOTE = ("The local queue only advances while the RulZ AI Trainer WebUI runs (it starts the next run when "
               "nothing is running). Open the WebUI to start it.")
@@ -115,6 +117,54 @@ def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool,
     return False, text or f"Queueing failed (exit {code})."
 
 
+def comfy_name(job: str, step: int | None, kind: str) -> str:
+    """A clear file name for a checkpoint copied to ComfyUI: <job>_step<step>_<kind>.safetensors (no step part when
+    step is None). kind: face | body | combined | best."""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", str(job or ""))[:80] or "lora"
+    kind = re.sub(r"[^A-Za-z0-9_-]", "_", str(kind or "")) or "best"
+    middle = f"_step{int(step)}" if step is not None else ""
+    return f"{safe}{middle}_{kind}.safetensors"
+
+
+def _comfy_json(inst: TrainerInstall, args: list[str]) -> dict:
+    """Run the helper's comfy command and parse its one JSON line. Never raises."""
+    code, text = _run([str(inst.python), str(HELPER), *args], inst.root, COMFY_TIMEOUT)
+    if code == -1:
+        return {"ok": False, "message": "Copying took too long and was stopped."}
+    if code == -2:
+        return {"ok": False, "message": text or "Could not start the RulZ AI Trainer's Python."}
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and "ok" in data:
+                return data
+    tail = text.strip().splitlines()[-1] if text.strip() else ""
+    return {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")}
+
+
+def comfy_target(inst: TrainerInstall, src: Path, arch: str, filename: str) -> dict:
+    """Where Copy to ComfyUI would put src, and whether that spot is free, holds the same file or a different one.
+    arch becomes a sub-folder name, so anything but letters, digits, - and _ (such as ../x from a run's config) is
+    dropped and the file goes straight into the loras folder."""
+    arch = arch if re.fullmatch(r"[A-Za-z0-9_-]+", str(arch or "")) else ""
+    try:
+        return _comfy_json(inst, ["comfy-target", str(inst.root), str(src), arch, filename])
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+
+
+def comfy_copy(inst: TrainerInstall, src: Path, target: str, how: str) -> dict:
+    """Copy src to target through the trainer's own code. how: new | replace | keep_both."""
+    try:
+        return _comfy_json(inst, ["comfy-copy", str(inst.root), str(src), str(target), how])
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+
+
 FLEET_EXIT = {1: "refused", 2: "timed out", 3: "unreachable (no instance reachable)", -1: "timed out"}
 
 
@@ -155,8 +205,17 @@ def vast_home() -> Path:
     return Path(os.environ.get("RULZ_VAST_HOME") or Path.home() / ".rulz_vast")
 
 
+def _dph(value) -> float | None:
+    """Dollars per hour as a float when it is a finite number above 0, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) and num > 0 else None
+
+
 def fleet_instances() -> list[dict]:
-    """The instances the fleet knows (read-only, from ~/.rulz_vast/fleet/state.json): id, label, gpu, status, gone."""
+    """The instances the fleet knows (read-only, from ~/.rulz_vast/fleet/state.json): id, label, gpu, status, gone,
+    enabled, dph (dollars per hour, None when unknown)."""
     try:
         data = json.loads((vast_home() / "fleet" / "state.json").read_text(encoding="utf-8"))
         raw = data.get("instances", {})
@@ -170,7 +229,7 @@ def fleet_instances() -> list[dict]:
             continue
         out.append({"id": inst.get("id", key), "label": inst.get("label") or "", "gpu": inst.get("gpu") or "",
                     "status": inst.get("status") or "", "gone": bool(inst.get("gone")),
-                    "enabled": inst.get("enabled", True)})
+                    "enabled": inst.get("enabled", True), "dph": _dph(inst.get("dph"))})
     return out
 
 

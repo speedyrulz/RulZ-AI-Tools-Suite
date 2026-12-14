@@ -6,11 +6,14 @@ import re
 from pathlib import Path
 from typing import Any
 
-from nicegui import ui
+from nicegui import background_tasks, ui
 
-from .. import bridge, settings
+from .. import bridge, caption_check, estimate as estimate_mod, settings
 from . import common
 from .common import AppState, Output
+
+
+CAPTION_FILES_SHOWN = 50  # file names listed under a caption issue before "and N more"
 
 
 def _missing_folders(folders: list[Path]) -> list[str]:
@@ -86,6 +89,8 @@ def build(state: AppState) -> None:
             scan_spinner = ui.spinner(size="sm")
             scan_spinner.set_visibility(False)
         scan_box = ui.column().classes("w-full gap-2")
+        caption_box = ui.column().classes("w-full gap-2")  # the caption issues of the scan, under its results
+        caption_slot = {"n": 0}  # the newest caption check: an older, slower one is dropped
 
         def show_scan() -> None:
             scan_box.clear()
@@ -110,6 +115,48 @@ def build(state: AppState) -> None:
                     with ui.row().classes("items-center gap-2 no-wrap"):
                         ui.icon("warning").classes("rz-warn")
                         ui.label(w).classes("text-sm rz-warn")
+            refresh_captions()
+
+        def refresh_captions() -> None:
+            """Show the caption issues of the current scan under its results. Called after a scan and when the trigger
+            word changes; the check runs off the UI thread and a slower, older one does not overwrite a newer one."""
+            caption_slot["n"] += 1
+            mine = caption_slot["n"]
+            sc, box = state.scan, caption_box
+            if sc is None:
+                box.clear()
+                return
+            trigger = (trigger_in.value or "").strip() or None
+
+            async def run_check() -> None:
+                try:
+                    issues = await common.io(caption_check.check_captions, sc, trigger)
+                except Exception as e:  # noqa: BLE001
+                    issues, failed = [], f"Could not check the captions: {e}"
+                else:
+                    failed = ""
+                if mine != caption_slot["n"]:
+                    return
+                box.clear()
+                with box:
+                    if failed:
+                        ui.label(failed).classes("text-xs rulz-muted")
+                    for issue in issues:
+                        with ui.column().classes("w-full gap-0"):
+                            with ui.row().classes("items-center gap-2 no-wrap"):
+                                ui.icon("warning").classes("rz-warn")
+                                ui.label(issue.detail).classes("text-sm rz-warn")
+                            names = [p.name for p in issue.files]
+                            with ui.expansion("Show files", icon="folder_open").classes("w-full text-sm"):
+                                for name in names[:CAPTION_FILES_SHOWN]:
+                                    ui.label(name).classes("text-xs rulz-muted rulz-mono")
+                                if len(names) > CAPTION_FILES_SHOWN:
+                                    ui.label(f"and {len(names) - CAPTION_FILES_SHOWN} more") \
+                                        .classes("text-xs rulz-muted")
+
+            background_tasks.create(run_check())
+
+        trigger_in.on_value_change(lambda _: refresh_captions())
 
         async def do_scan() -> None:
             folders = common.parse_folders(folders_box.value)
@@ -182,11 +229,15 @@ def build(state: AppState) -> None:
     export_card.set_visibility(False)
     with export_card:
         job_in = ui.input(label="Job name").props("outlined dense").classes("w-80")
-        with ui.row().classes("items-center gap-2 flex-wrap"):
+        with ui.row().classes("items-start gap-2 flex-wrap"):
             save_btn = common.secondary_button("Save YAML", "save")  # becomes the one red button once there is a recommendation
             val_btn = common.secondary_button("Validate", "rule")
-            q_local = common.secondary_button("Queue locally", "playlist_add")
-            q_vast = common.secondary_button("Queue on vast.ai", "cloud_upload")
+            with ui.column().classes("gap-1 items-start max-w-xs"):
+                q_local = common.secondary_button("Queue locally", "playlist_add")
+                local_estimate = ui.column().classes("gap-0")  # the time estimate for this PC
+            with ui.column().classes("gap-1 items-start max-w-xs"):
+                q_vast = common.secondary_button("Queue on vast.ai", "cloud_upload")
+                vast_estimate = ui.column().classes("gap-0")  # the time and cost estimate for a rented GPU
             webui_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new")
         out = Output()
         trainer_line = ui.label("").classes("text-xs rulz-muted")
@@ -204,6 +255,56 @@ def build(state: AppState) -> None:
                 for it in items:
                     state_txt = "gone" if it["gone"] else (it["status"] or "?")
                     ui.label(f"#{it['id']} {it['label']} {it['gpu']} ({state_txt})").classes("text-xs rulz-muted")
+
+    estimate_gen = {"n": 0}  # the newest estimate request: an older, slower one must not overwrite it
+
+    def estimate_inputs(rec: Any) -> tuple[str, int, int | None, int | None, str | None]:
+        cfg = rec.config()
+
+        def whole(value: Any) -> int | None:
+            return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+        m = models.get(rec.model_id)
+        return rec.model_id, int(rec.steps), whole(cfg.get("resolution")), whole(cfg.get("batch_size")), \
+            (m.name if m else None)
+
+    def estimate_both(arch: str, steps: int, resolution: int | None, batch_size: int | None,
+                      name: str | None) -> tuple[Any, Any]:
+        """Both estimates from the user's earlier runs (reads their files: runs in a worker thread)."""
+        speeds = estimate_mod.run_speeds(common.run_roots())
+        local = estimate_mod.estimate(arch, steps, resolution, batch_size, "local", speeds, None, name)
+        vast = estimate_mod.estimate(arch, steps, resolution, batch_size, "vast", speeds,
+                                     bridge.fleet_instances(), name)
+        return local, vast
+
+    def show_estimate_line(box: Any, est: Any, failed: str = "") -> None:
+        box.clear()
+        with box:
+            if failed or est is None:
+                ui.label(failed or "No estimate yet.").classes("text-xs rulz-muted")
+                return
+            ui.label(est.text).classes("text-xs rulz-muted")
+            if est.notes:  # a visible line, not only a tooltip, so keyboard users can read it too
+                ui.label(" ".join(est.notes)).classes("text-xs rulz-faint")
+
+    async def refresh_estimates(rec: Any) -> None:
+        estimate_gen["n"] += 1
+        mine = estimate_gen["n"]
+        for box in (local_estimate, vast_estimate):
+            box.clear()
+            with box:
+                ui.label("Estimating the training time...").classes("text-xs rulz-muted")
+        try:
+            local, vast = await common.io(estimate_both, *estimate_inputs(rec))
+        except Exception as e:  # noqa: BLE001
+            local = vast = None
+            failed = f"Could not estimate the time: {e}"
+        else:
+            failed = ""
+        if mine != estimate_gen["n"] or state.rec is not rec:
+            return  # another recommendation (or a reset) came meanwhile
+        show_estimate_line(local_estimate, local, failed)
+        show_estimate_line(vast_estimate, vast, failed)
 
     def collect_goals() -> Any:
         base = common.clean_path(base_cfg.value or "")
@@ -223,6 +324,7 @@ def build(state: AppState) -> None:
     def reset_result() -> None:
         """Forget the recommendation and everything shown for it (the table, the Export card, the red button)."""
         newest["n"] += 1
+        estimate_gen["n"] += 1
         state.rec = None
         result_box.clear()
         export_card.set_visibility(False)
@@ -307,6 +409,7 @@ def build(state: AppState) -> None:
         show_instances()
         show_result()
         state.changed()
+        background_tasks.create(refresh_estimates(rec))
 
     rec_btn.on_click(do_recommend)
 
