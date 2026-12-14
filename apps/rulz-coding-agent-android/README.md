@@ -163,7 +163,7 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   its switch on, for every run. Practice counts are those of the model in use. This needs RulZ Coding Agent 0.23.0 and
   RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
 - **Coding practice** (Project menu): the computer's coding practice scoreboard and runs, read only; runs are started
-  and stopped on the computer. This needs RulZ Coding Agent 0.30.0 or later on the computer.
+  and stopped on the computer. This needs RulZ Coding Agent 0.31.0 or later on the computer.
 - **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
   **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
   what it cost.
