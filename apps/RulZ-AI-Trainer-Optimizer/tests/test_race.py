@@ -283,3 +283,15 @@ def test_verdict_rows_the_trainer_lists_as_finished_did_not_leave(tmp_path):
     (tmp_path / 'status.json').write_text(json.dumps({'done': True, 'race': state}), encoding='utf-8')
     by = {r.name: r for r in race.race_verdict(load_run(tmp_path)).racers}
     assert by['current'].verdict == race.REFERENCE and by['side'].verdict == race.AHEAD
+
+
+def test_verdict_counts_the_last_rows_probes_under_the_runs_own_names(tmp_path):
+    # the trainer's real record (Klein race 2026-12-14): the last row left trains on under the run's own names, so its
+    # final probes carry no racer; they are that row's, and earlier unlabelled probes are not
+    _race_run(tmp_path, {'current': _halves(0, 50), 'twin': _halves(0, 51), 'side': [(500, 0), (900, 0), (1000, 54), (1500, 54)],
+                         '': [(0, 99), (2000, 66)]})
+    state = {'dropped': {'current': 4, 'twin': 4}, 'finished': ['current', 'twin'], 'alive': ['side'], 'drifted': []}
+    (tmp_path / 'status.json').write_text(json.dumps({'done': True, 'race': state}), encoding='utf-8')
+    by = {r.name: r for r in race.race_verdict(load_run(tmp_path)).racers}
+    assert by['side'].probes == 3 and by['side'].mean == pytest.approx(58.0) and by['side'].verdict == race.AHEAD
+    assert by['current'].probes == 3 and by['current'].mean == pytest.approx(50.0)

@@ -22,6 +22,7 @@ import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
 import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, WINDOW_CALLER } from './ipc'
 import { GithubSaver, type SaveTarget } from './github/save'
 import { ProcessRunner } from './github/tools'
+import { phoneDiff, projectFileHandlers } from './project/projectFiles'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
@@ -302,7 +303,7 @@ async function main(): Promise<void> {
     kitDir: codingKitDir(app.isPackaged, process.resourcesPath, __dirname),
     practiceRoot,
     returnFile: join(userData, 'coding-return.json'),
-    openProject: async (path) => void (await openProject(path, CODING_OWNER)),
+    openProject: async (path) => void (await openProject(path, { owner: CODING_OWNER })),
     closeProject: async () => {
       await switcher.close(CODING_OWNER).catch(afterFailedSwitch)
       projectChanged()
@@ -398,11 +399,38 @@ async function main(): Promise<void> {
   }
   const closeProject = (): Promise<void> => switcher.close().catch(afterFailedSwitch)
 
-  const openProject = async (path: string, owner?: string): Promise<ProjectState> => {
+  /**
+   * Opens by this computer's window under way, per folder (lower case). The open that creates the session writes the
+   * recent-list entry with `openedHere` before it announces the project, so a phone that hears of it can browse at once.
+   */
+  const windowOpens = new Map<string, number>()
+
+  /**
+   * `openedHere`: this computer's window asked (only such projects can be browsed from the phone); false for anyone else.
+   * `owner`: the coding practice runner's own switches (its token lets them past the run's guard).
+   */
+  const openProject = async (path: string, opts: { openedHere?: boolean; owner?: string } = {}): Promise<ProjectState> => {
     const abs = resolve(path)
     const st = await fs.stat(abs).catch(() => null)
     if (!st?.isDirectory()) throw new Error(`The folder "${abs}" doesn't exist any more.`)
-    return switcher.open(abs, owner).catch(afterFailedSwitch)
+    const key = abs.toLowerCase()
+    const here = opts.openedHere === true
+    if (here) windowOpens.set(key, (windowOpens.get(key) ?? 0) + 1)
+    try {
+      const state = await switcher.open(abs, opts.owner).catch(afterFailedSwitch)
+      // Already open (opened from the phone first, or its entry forgotten since): the entry is written again, with the flag.
+      if (here && !(await store.openedHere(abs).catch(() => false))) {
+        const info = current && resolve(current.path).toLowerCase() === key ? current : { path: abs, name: basename(abs), lastOpened: Date.now() }
+        await store.touch(info, true).catch(() => undefined)
+      }
+      return state
+    } finally {
+      if (here) {
+        const left = (windowOpens.get(key) ?? 1) - 1
+        if (left > 0) windowOpens.set(key, left)
+        else windowOpens.delete(key)
+      }
+    }
   }
 
   /** Builds the session for `abs` and makes it the open one. Runs inside the switcher's queue, after the old one closed. */
@@ -460,8 +488,9 @@ async function main(): Promise<void> {
     })
     current = info
     // The recent list is a convenience: failing to write it must not leave this (already open) project unannounced.
-    // Coding practice folders never go on it.
-    if (!insideRoot(practiceRoot, abs)) await store.touch(info).catch(() => undefined)
+    // Written before the announcement, with the flag when the window asked for this project. Coding practice folders
+    // never go on it.
+    if (!insideRoot(practiceRoot, abs)) await store.touch(info, (windowOpens.get(abs.toLowerCase()) ?? 0) > 0).catch(() => undefined)
     projectChanged()
     // The state of the session this call created, whatever the globals say by now.
     return created.state(info.name, info.lastOpened)
@@ -567,6 +596,7 @@ async function main(): Promise<void> {
   handle('projects:recent', async () => (await store.recent()).filter((p) => !insideRoot(practiceRoot, p.path)))
   handle('projects:current', () => currentState())
   handle('projects:create', async (name, parentDir) => {
+    const openedHere = currentCaller() === WINDOW_CALLER
     const folder = safeFolderName(name)
     const parent = resolve(parentDir ?? settings.get().projectsDir)
     const path = join(parent, folder)
@@ -575,9 +605,9 @@ async function main(): Promise<void> {
       throw new Error(`A folder named "${folder}" already exists in ${parent} and has files in it. Choose another name, or use "Open existing folder".`)
     }
     await fs.mkdir(path, { recursive: true })
-    return openProject(path)
+    return openProject(path, { openedHere })
   })
-  handle('projects:open', (path) => openProject(path))
+  handle('projects:open', (path) => openProject(path, { openedHere: currentCaller() === WINDOW_CALLER }))
   handle('projects:forget', (path) => store.forget(path))
   handle('projects:close', async () => {
     await closeProject()
@@ -599,6 +629,9 @@ async function main(): Promise<void> {
   handle('pdf:uploadChunk', (uploadId, index, base64) => pdf.uploadChunk(uploadId, index, base64))
   handle('pdf:uploadEnd', (uploadId) => pdf.uploadEnd(uploadId))
   handle('pdf:remove', (path, id) => pdf.remove(path, id))
+  const projectFiles = projectFileHandlers({ session: requireSession, openedHere: (root) => store.openedHere(root) })
+  handle('files:list', (path, dir) => projectFiles.list(path, dir))
+  handle('files:read', (path, rel) => projectFiles.read(path, rel))
   handle('task:stop', (path) => requireSession(path).stop())
   // The skills are read next to the overview, and a failed read never fails the overview: it is said in `skills.reason`.
   handle('re:overview', (model) => reOverviewWithSkills(client, typeof model === 'string' && model ? model : undefined))
@@ -671,7 +704,13 @@ async function main(): Promise<void> {
     if (s === session) projectChanged()
     return stateOf(s)
   })
-  handle('files:diff', (path, taskId, rel) => requireSession(path).diff(taskId, rel))
+  handle('files:diff', async (path, taskId, rel) => {
+    // Read before any await. The phone sees only files the task changed, and never a sensitive one; the window as before.
+    // Errors to the phone are plain sentences, and the answer is dropped when the project was closed or switched meanwhile.
+    const fromPhone = currentCaller() !== WINDOW_CALLER
+    if (fromPhone) return phoneDiff(requireSession, path, taskId, rel)
+    return requireSession(path).diff(taskId, rel)
+  })
   handle('project:setMemory', async (path, text) => {
     await requireSession(path).setMemory(text)
     projectChanged()

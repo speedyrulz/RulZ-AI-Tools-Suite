@@ -324,6 +324,16 @@ pages from other sites are turned away, a device can't hold more than 8 connecti
 address and API key, open dialogs, the browser or Explorer here. Notes added during a task, the buttons on messages,
 the agent's Plan, expert offload (MoE) and Save to GitHub are also only in this window.
 
+**Browse from the phone** (0.30.0): the phone's **Browse** tab lists the open project's files and shows a file's text,
+read-only. Only projects opened or created in this window at least once can be browsed (projects already in the
+recent list count); a folder opened only from the phone says to open it here once. A drive, your user folder, its
+Desktop, Documents, Downloads, Pictures, Music, Videos, OneDrive and AppData, and folders such as `.ssh` in it, are
+never browsable. Inside a project, sensitive names (`.env`, keys such as `*.pem` and `id_*`, `.ssh`, `.aws`, `.git`,
+and names with secret, credential, token or password) are listed with a lock and never shown, installed folders such
+as `node_modules` aren't opened, and files over 1 MB or that aren't text aren't shown. Since this version the phone's
+view of a task's changes also only shows files that task changed, and never sensitive names. The pairing code is
+still the key to this computer: a paired phone can start tasks and run commands here.
+
 ## Approvals
 
 | Level | Asks before |

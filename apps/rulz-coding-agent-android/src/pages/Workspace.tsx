@@ -4,6 +4,8 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } fr
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
 import { PdfChips, SentPdfChip } from '../components/PdfChips'
+import { FileBrowser } from '../components/FileBrowser'
+import { useBrowseSupported } from '../stores/browse'
 import { ReloadBar } from '../components/ReloadBar'
 import { sourceOf, usePdf, usePdfScope } from '../stores/pdf'
 import { toast } from 'sonner'
@@ -65,6 +67,7 @@ export function Workspace() {
                 <FileList />
               </>
             )}
+            {tab === 'browse' && <FileBrowser />}
             {tab === 'app' && <RunView />}
           </div>
         )}
@@ -208,6 +211,7 @@ function Tabs() {
   const setTab = useUi((s) => s.setTab)
   const running = useWorkspace((s) => s.running)
   const appRunning = useWorkspace((s) => !!s.run?.running)
+  const browse = useBrowseSupported()
   const item = (t: Tab, label: ReactNode) => (
     <button
       key={t}
@@ -224,6 +228,7 @@ function Tabs() {
       {item('chat', 'Chat')}
       {item('steps', <>Steps {running && <LoaderCircle size={13} className="animate-spin text-accent" />}</>)}
       {item('files', <>Files <FileCount /></>)}
+      {browse && item('browse', 'Browse')}
       {item('app', <>App {appRunning && <span className="size-2 rounded-full bg-ok" />}</>)}
     </nav>
   )

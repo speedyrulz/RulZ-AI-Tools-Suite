@@ -68,6 +68,12 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   "N of M done" (needs RulZ Coding Agent 0.20.0). When the task used
   a draft model (MTP), **Drafts** above the steps shows how many drafted tokens the model accepted and the time that
   saved; tap it for the counts (needs RulZ Coding Agent 0.10.0).
+- **Browse** (0.21.0; the tab shows when the computer has RulZ Coding Agent 0.30.0 or later): the open project's
+  folders and files, read-only; tap a file to read it with colours (the first 5000 lines). Back closes the file or
+  goes up a folder. Only projects opened or created on the computer at least once can be browsed; never a whole
+  drive, your user folder or its Desktop, Documents, Downloads and similar folders. Sensitive files (`.env`, keys,
+  `.ssh`, `.git`, names with secret, credential, token or password) show a lock and don't open; installed folders
+  such as `node_modules` are dimmed; files over 1 MB or that aren't text say so.
 - **App**: **Run my app** on the computer and watch its output; **Fix this** when it crashes. For web apps, **Open on
   this phone** opens the address with the computer's Tailscale address (the dev server must accept outside visits:
   `--host` for Vite). When the agent doesn't know how to start the app, **Ask the AI to work it out** or **I know the

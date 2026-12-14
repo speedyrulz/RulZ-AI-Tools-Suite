@@ -41,6 +41,24 @@ def test_no_venv_falls_back_to_this_python(tmp_path):
     assert inst and inst.python == Path(sys.executable)
 
 
+def test_missing_package_without_venv_is_said_plainly(tmp_path, monkeypatch):
+    inst = bridge.install_from(make_trainer(tmp_path, venv=False))
+    assert inst and inst.has_venv is False
+    raw = "Traceback ...\nModuleNotFoundError: No module named 'torch'"
+    monkeypatch.setattr(bridge, "_run", lambda *a, **k: (1, raw))
+    ok, text = bridge.validate(inst, tmp_path / "c.yaml")
+    assert not ok and "no venv folder" in text and "(torch)" in text and "Traceback" not in text
+    monkeypatch.setattr(bridge, "_run", lambda *a, **k: (0, '{"ok": false, "message": "ModuleNotFoundError: No module named \'numpy\'"}'))
+    msg = bridge.dataset_check_report(inst, tmp_path)["message"]
+    assert "no venv folder" in msg and "(numpy)" in msg
+
+
+def test_missing_package_with_venv_is_left_as_it_is(tmp_path):
+    inst = bridge.install_from(make_trainer(tmp_path))
+    assert inst and inst.has_venv
+    assert bridge.explain_missing(inst, "No module named 'x'") == "No module named 'x'"
+
+
 class Recorder:
     def __init__(self, returncode=0, stdout="", stderr="", raises=None):
         self.calls = []

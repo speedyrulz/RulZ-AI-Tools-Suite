@@ -99,11 +99,14 @@ def _read_json(path: Path) -> dict:
 
 
 def _is_vast(path: Path) -> bool:
-    try:
-        Path(path).resolve().relative_to(bridge.vast_home().resolve())
-        return True
-    except (ValueError, OSError):
-        return False
+    """A run downloaded from vast.ai: under ~/.rulz_vast or in a download folder chosen on the Fleet page."""
+    for root in [bridge.vast_home(), *runs.pull_folders()]:
+        try:
+            Path(path).resolve().relative_to(Path(root).resolve())
+            return True
+        except (ValueError, OSError):
+            continue
+    return False
 
 
 def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:

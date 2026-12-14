@@ -15,6 +15,8 @@ import type {
   GithubPlan,
   GithubSaved,
   GithubStatus,
+  ProjectFileContent,
+  ProjectFileListing,
   LoadSettings,
   ModelActivity,
   ModelLoadInfo,
@@ -124,6 +126,10 @@ export interface IpcInvoke {
   /** Runs the latest request again, edited when `text` is given, after undoing its file changes. */
   'task:redo': (projectPath: string, taskId: string, text?: string) => ProjectState
   'files:diff': (projectPath: string, taskId: string, path: string) => FileDiff
+  /** The open project's files, read-only (phone Files tab). `dir` is relative to the project ("" = its folder). */
+  'files:list': (projectPath: string, dir: string) => ProjectFileListing
+  /** One file of the open project, read-only: its text, or why it can't be shown. `path` is relative to the project. */
+  'files:read': (projectPath: string, path: string) => ProjectFileContent
 
   /** RulZ LLM Suite's RE sessions, practice tasks and templates (needs RulZ LLM Suite 0.15.0). */
   /** With `model`, the practice counts are for that model (`practice.model` is then set); an older RulZ LLM Suite counts all models together. */

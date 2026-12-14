@@ -229,6 +229,11 @@ export interface ProjectInfo {
   path: string
   name: string
   lastOpened: number
+  /**
+   * Opened or created on this computer at least once (not only from the phone). Only such projects can be
+   * browsed from the phone. Missing on entries written before this existed: they count as opened here.
+   */
+  openedHere?: boolean
 }
 
 export type StepStatus = 'running' | 'done' | 'error' | 'waiting' | 'refused' | 'skipped'
@@ -587,6 +592,31 @@ export interface RemotePairing {
 }
 
 /** One folder's subfolders, for choosing a folder from the phone. */
+/** One entry of a project folder, for the phone's Files tab. */
+export interface ProjectFileEntry {
+  name: string
+  kind: 'file' | 'folder'
+  /** Bytes, for files (not following links). */
+  size?: number
+  /** A sensitive name (keys, secrets, .env, .git, ...): shown but never opened from the phone. */
+  blocked?: true
+  /** An installed or generated folder (node_modules, .git, ...): shown but not opened. */
+  skipped?: true
+}
+
+export interface ProjectFileListing {
+  /** Relative to the project, with forward slashes ("" = the project folder). */
+  dir: string
+  entries: ProjectFileEntry[]
+  /** More entries than the list holds were left out. */
+  truncated?: true
+}
+
+export type ProjectFileContent =
+  | { path: string; size: number; kind: 'text'; text: string }
+  /** binary: not text; tooLarge: over the size limit; blocked: a sensitive file. */
+  | { path: string; size: number; kind: 'binary' | 'tooLarge' | 'blocked' }
+
 export interface FolderListing {
   /** Empty for the list of drives. */
   path: string
