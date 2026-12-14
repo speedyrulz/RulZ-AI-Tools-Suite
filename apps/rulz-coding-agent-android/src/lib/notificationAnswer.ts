@@ -20,6 +20,11 @@ const range = (from: number, to: number): string => `${ch(from)}-${ch(to)}`
 const HIDDEN = new RegExp(
   '[\\x00-\\x1f\\x7f' + range(0x80, 0x9f) + ch(0x061c) + range(0x200b, 0x200f) + range(0x2028, 0x202e) + range(0x2066, 0x2069) + ch(0xfeff) + ']'
 )
+/**
+ * Padding that could push the end of a command out of view: two or more spaces in a row, and the other space
+ * characters (no-break space U+00A0, U+1680, U+2000-U+200A, U+202F, U+205F, U+3000).
+ */
+const PADDING = new RegExp('  |[' + ch(0xa0) + ch(0x1680) + range(0x2000, 0x200a) + ch(0x202f) + ch(0x205f) + ch(0x3000) + ']')
 /** Line breaks, for the first line of a command: CR LF, LF, CR, NEL, line and paragraph separators. */
 const LINE_BREAK = new RegExp('\\r\\n|[\\n\\r' + ch(0x85) + ch(0x2028) + ch(0x2029) + ']')
 
@@ -36,7 +41,7 @@ export function allowFromNotification(prompt: ApprovalRequest): boolean {
   // Tested before trimming: trim() also removes U+FEFF, U+2028 and U+2029 at the ends.
   if (HIDDEN.test(prompt.detail)) return false
   const detail = prompt.detail.trim()
-  return !prompt.risk?.trim() && detail.length > 0 && detail.length <= MAX_ALLOW_DETAIL
+  return !prompt.risk?.trim() && detail.length > 0 && detail.length <= MAX_ALLOW_DETAIL && !PADDING.test(detail)
 }
 
 /** What the notification's buttons answer: sent to KeepAlivePlugin.notify, which puts it in each button. */

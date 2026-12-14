@@ -68,6 +68,15 @@ describe('Allow from the notification', () => {
     }
   })
 
+  it('not for padding that could push the end of a command out of view', () => {
+    expect(allowFromNotification(approval({ detail: `ls${' '.repeat(150)}; rm -rf x` }))).toBe(false)
+    expect(allowFromNotification(approval({ detail: 'ls  -la' }))).toBe(false)
+    for (const code of [0xa0, 0x1680, 0x2000, 0x2005, 0x200a, 0x202f, 0x205f, 0x3000]) {
+      expect(allowFromNotification(approval({ detail: `ls${String.fromCharCode(code)}-la` })), code.toString(16)).toBe(false)
+    }
+    expect(allowFromNotification(approval({ detail: 'ls -la' }))).toBe(true)
+  })
+
   it('not for an empty command', () => {
     expect(allowFromNotification(approval({ detail: '' }))).toBe(false)
     expect(allowFromNotification(approval({ detail: '   \n ' }))).toBe(false)
