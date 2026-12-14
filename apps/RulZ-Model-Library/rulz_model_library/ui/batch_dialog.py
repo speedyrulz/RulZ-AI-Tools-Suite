@@ -74,6 +74,7 @@ class BatchDialog:
         self.include_no_space: set[str] = set()
         self.plan: dict[str, Any] = {}
         self.refusal = ''  # why no plan could be made
+        self.keepers: dict[str, str] = {}  # keeper key -> its path, fetched with the plan (off the UI loop)
         self.notice = ''  # shown above the plan (the files changed since the last plan)
         self.stage = 'planning'  # planning | plan | running | result
         self.pending = True  # a plan is being made
@@ -142,14 +143,15 @@ class BatchDialog:
         self.pending = True
         self._set_move_enabled()
         try:
-            plan = await run.io_bound(self.library.plan_batch, list(self.keys), self.keep,
-                                      sorted(self.include_no_space))
+            plan, keepers = await run.io_bound(self._plan_with_keepers, list(self.keys), self.keep,
+                                               sorted(self.include_no_space))
             refusal = ''
         except Exception as exc:  # a dialog must never crash
-            plan, refusal = {}, str(exc) or 'The files could not be planned.'
+            plan, keepers, refusal = {}, {}, str(exc) or 'The files could not be planned.'
         if self.closed or token != self._token or self.stage in ('running', 'result'):
             return
         self.plan = plan if isinstance(plan, dict) else {}
+        self.keepers = keepers
         self.refusal = refusal
         # a tick for a file the new plan does not know as a hard link is dropped
         links = {i.get('key') for i in self.plan.get('items') or [] if i.get('frees_no_space')}
@@ -158,8 +160,24 @@ class BatchDialog:
         self.stage = 'plan'
         self._render()
 
+    def _plan_with_keepers(self, keys: list[str], keep: dict[str, str] | None,
+                           include: list[str]) -> tuple[dict[str, Any], dict[str, str]]:
+        """The plan and the paths of its keepers, both worked out off the UI loop (the Library can be busy)."""
+        plan = self.library.plan_batch(keys, keep, include)
+        paths: dict[str, str] = {}
+        for item in (plan.get('items') if isinstance(plan, dict) else None) or []:
+            k = item.get('keeper_key')
+            if k and k not in paths:
+                try:
+                    rec = self.library.file(k)
+                except Exception:
+                    rec = None
+                paths[k] = str((rec or {}).get('path') or k)
+        return plan, paths
+
     def _on_link_tick(self, key: str, value: bool) -> None:
-        if self.pending or self.stage != 'plan':
+        # a tick made while a plan is pending counts too: the newest plan is asked with the whole latest set
+        if self.stage != 'plan':
             return
         if value:
             self.include_no_space.add(key)
@@ -205,12 +223,7 @@ class BatchDialog:
                 ui.label(fmt_size(size)).classes('text-xs rulz-mono rulz-muted').style(TABULAR)
 
     def _keeper_text(self, key: str) -> str:
-        rec = None
-        try:
-            rec = self.library.file(key)
-        except Exception:
-            rec = None
-        return f'Kept: {rec.get("path") or key}' if rec else f'Kept: {key}'
+        return f'Kept: {self.keepers.get(key) or key}'
 
     def _render(self) -> None:
         if self.body is None or self.closed:

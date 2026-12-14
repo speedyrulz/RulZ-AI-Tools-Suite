@@ -79,10 +79,18 @@ def picture_response(pictures: RunPictures, path: str) -> Response:
     if listed is None or not listed.lower().endswith(PICTURE_EXTS):
         return Response(status_code=404)
     try:
-        if os.path.islink(listed) or not os.path.isfile(listed):
+        # no link or junction anywhere in the chain: the real path is the listed one
+        if os.path.normcase(os.path.normpath(os.path.realpath(listed))) != \
+                os.path.normcase(os.path.normpath(os.path.abspath(listed))):
+            return Response(status_code=404)
+        before = os.lstat(listed)
+        if not stat.S_ISREG(before.st_mode):
             return Response(status_code=404)
         with open(listed, 'rb') as f:
             st = os.fstat(f.fileno())
+            # the open handle must be the file that was looked at (not swapped for a link or another file since)
+            if (st.st_dev, st.st_ino, st.st_size) != (before.st_dev, before.st_ino, before.st_size):
+                return Response(status_code=404)
             if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PICTURE:
                 return Response(status_code=404)
             data = f.read(MAX_PICTURE + 1)
