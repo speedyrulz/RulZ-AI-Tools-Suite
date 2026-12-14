@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from nicegui import ui
 
+from .. import gaps as gaps_mod
 from . import common
 from .common import AppState
+
+
+# The chips of the gap counts, in order: (gap kind, word, icon). The words follow the confidence chips.
+GAP_CHIPS = (("guess", "Guess", "help_outline"), ("reported", "Reported", "chat_bubble_outline"),
+             ("disputed", "Disputed", "report_problem"), ("old_source", "Old sources", "schedule"),
+             ("open_question", "Open questions", "help_outline"))
+# The look of each count chip: the matching confidence chip's colours, a plain one for the rest.
+GAP_CHIP_LOOK = {"guess": "GUESS", "reported": "REP", "disputed": "DISP", "old_source": "DOC", "open_question": "GUESS"}
+# The plain headings above the gap lines, by kind
+GAP_HEADINGS = {"guess": "Guesses", "reported": "Only reported", "disputed": "Disputed",
+                "old_source": "Old sources", "no_measured": "Nothing measured", "open_question": "Open questions"}
 
 
 def setting_rows(k: Any, model_id: str, settings_map: dict) -> list[tuple[str, str, str, str, str]]:
@@ -125,6 +138,55 @@ def build(state: AppState) -> None:
                              + (f" | {src.get('people')} people" if src.get("people") else "")
                              + (f" | {src.get('url')}" if src.get("url") else "")).classes("text-xs rulz-muted")
 
+    # ------------------------------------------------------------------ where the knowledge is thin
+    with common.section("Where the knowledge is thin", "troubleshoot",
+                        "What is still a guess, only reported, disputed, old or open, so a test run can aim at it."):
+        gaps_box = ui.column().classes("w-full gap-2")
+        overview_box = ui.column().classes("w-full gap-2")
+
+    def show_gaps() -> None:
+        gaps_box.clear()
+        if pick.value not in knowledge.models:
+            return
+        mg = gaps_mod.model_gaps(knowledge, pick.value, date.today())
+        with gaps_box:
+            ui.label(f"{mg.name}: {mg.settings} settings looked at, {mg.measured} measured.").classes("text-sm")
+            with ui.row().classes("gap-2 items-center"):
+                for kind, label, icon in GAP_CHIPS:
+                    with ui.element("span").classes("rz-conf " + GAP_CHIP_LOOK[kind]):
+                        ui.icon(icon)
+                        ui.label(f"{label} {mg.counts.get(kind, 0)}")
+            if not mg.gaps:
+                ui.label("No gaps found for this model.").classes("text-sm rulz-muted")
+            for kind, heading in GAP_HEADINGS.items():
+                items = [g for g in mg.gaps if g.kind == kind]
+                if not items:
+                    continue
+                ui.label(heading).classes("text-sm font-semibold")
+                for g in items:
+                    ui.label(f"- {g.text}").classes("text-sm")
+
+    def show_overview() -> None:
+        overview_box.clear()
+        with overview_box:
+            ui.label("All models").classes("text-sm font-semibold")
+            with ui.element("table").classes("rz-set-table"):
+                with ui.element("thead"):
+                    with ui.element("tr"):
+                        for head in ("Model", "Guess", "Reported", "Disputed", "Measured", "Newest source"):
+                            with ui.element("th"):
+                                ui.label(head)
+                with ui.element("tbody"):
+                    for mg in gaps_mod.all_gaps(knowledge, date.today()):
+                        cells = (mg.name, mg.counts.get("guess", 0), mg.counts.get("reported", 0),
+                                 mg.counts.get("disputed", 0), mg.measured, mg.newest_source or "none")
+                        with ui.element("tr"):
+                            for cell in cells:
+                                with ui.element("td"):
+                                    ui.label(str(cell))
+
+    show_overview()
+
     rules = knowledge.general.get("dataset_rules") or []
     if rules:
         with common.section("Dataset rules", "photo_library",
@@ -134,5 +196,6 @@ def build(state: AppState) -> None:
                     ui.label(str(rule.get("id", "")).replace("_", " ").capitalize()).classes("text-sm font-semibold")
                     ui.label(str(rule.get("text", ""))).classes("text-sm")
 
-    pick.on_value_change(lambda _: show())
+    pick.on_value_change(lambda _: (show(), show_gaps()))
     show()
+    show_gaps()

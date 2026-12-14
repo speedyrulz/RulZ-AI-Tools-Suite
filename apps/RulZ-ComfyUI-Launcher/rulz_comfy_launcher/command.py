@@ -9,7 +9,7 @@ import re
 import shlex
 from dataclasses import dataclass
 
-from .model import GPU_AUTO, GPU_CPU, GPU_SELECT, OptionState, Profile
+from .model import GPU_AUTO, GPU_CPU, GPU_LEAST, GPU_SELECT, GpuRef, OptionState, Profile
 from .options import MANAGED_OPTIONS, Catalog, OptionSpec, unknown_spec
 
 LOG_PREFIX = "[launcher] "
@@ -27,6 +27,9 @@ EXIT_PORT_BUSY = 93
 EXIT_NO_SMI = 94
 EXIT_NO_GPU = 95
 EXIT_NO_PYTHON = 96
+# Only in the run script of a server that keeps running when the launcher closes (detachedrun.py): its pid
+# file could not be written, so ComfyUI was not started. A plain server may still end with 97 by itself.
+EXIT_NO_PIDFILE = 97
 
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The only forms that bash expands inside an environment value: $NAME and ${NAME}.
@@ -167,8 +170,44 @@ def preview_command(profile: Profile, catalog: Catalog,
         ids = [str(lookup[g.uuid]) if g.uuid in lookup else "?" for g in profile.gpus]
         words += ["--cuda-device", ",".join(ids)]
         prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
+    elif profile.gpu_mode == GPU_LEAST:
+        words += ["--cuda-device", "(picked at start)"]
+        prefix = "CUDA_DEVICE_ORDER=PCI_BUS_ID "
     words += tail_args(profile, catalog)
     return prefix + shlex.join(words)
+
+
+def resolve_least_gpu(profile: Profile, gpus: list,
+                      taken_uuids: set[str]) -> tuple[Profile | None, str]:
+    """Turn a "least used GPU" profile into an ordinary "selected GPU" snapshot.
+
+    Other modes come back unchanged with an empty reason. ``(None, reason)``
+    means no card could be picked and the server must not start.
+    """
+    if profile.gpu_mode != GPU_LEAST:
+        return profile, ""
+    from .gpus import pick_least_used   # gpus.py needs Qt; keep this module importable without it
+    if not gpus:
+        return None, ("No GPU readings are available, so no card could be picked. "
+                      "Check that nvidia-smi works, or pick a GPU by name.")
+    card, reason = pick_least_used(gpus, [g.uuid for g in profile.gpus], taken_uuids)
+    if card is None:
+        return None, reason
+    snap = profile.snapshot()
+    snap.gpu_mode = GPU_SELECT
+    snap.gpus = [GpuRef(uuid=card.uuid, name=card.name)]
+    return snap, reason
+
+
+def taken_gpu_uuids(active_profiles: list[Profile], all_gpus: list) -> set[str]:
+    """Cards used by the running or queued servers of this launcher."""
+    taken: set[str] = set()
+    for p in active_profiles:
+        if p.gpu_mode == GPU_AUTO:
+            taken.update(g.uuid for g in all_gpus)
+        elif p.gpu_mode == GPU_SELECT:
+            taken.update(g.uuid for g in p.gpus)
+    return taken
 
 
 def _probe_host(profile: Profile) -> str:
@@ -233,8 +272,9 @@ def _check_option(spec: OptionSpec, state: OptionState) -> str | None:
     return None
 
 
-def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
-    """Problems with one profile on its own."""
+def validate(profile: Profile, catalog: Catalog, gpus: list | None = None) -> list[Issue]:
+    """Problems with one profile on its own. ``gpus`` (live readings) is only
+    used to check the allowed cards of "least used GPU"."""
     issues: list[Issue] = []
 
     def error(message):
@@ -255,6 +295,11 @@ def validate(profile: Profile, catalog: Catalog) -> list[Issue]:
         error("The listen address must not contain spaces (separate several addresses with commas).")
     if profile.gpu_mode == GPU_SELECT and not profile.gpus:
         error("'Selected GPUs' is chosen, but no GPU is ticked.")
+    if profile.gpu_mode == GPU_LEAST and profile.gpus and gpus:
+        present = {g.uuid for g in gpus}
+        if not any(g.uuid in present for g in profile.gpus):
+            warning("'Least used GPU' is limited to cards that are not present any more. "
+                    "Tick other cards, or none to allow any card.")
     if profile.gpu_mode == GPU_SELECT and len(profile.gpus) > 1:
         cuda = catalog.get("--cuda-device")
         if cuda is not None and cuda.type == "int":
@@ -321,6 +366,8 @@ def validate_together(starting: list[Profile], running: list[Profile]) -> list[I
                 continue
             if a.port == b.port:
                 issues.append(Issue("error", f"'{a.name}' and '{b.name}' both use port {a.port}."))
+            if GPU_LEAST in (a.gpu_mode, b.gpu_mode):
+                continue   # the card is picked at start (the window resolves it first), so nothing to compare yet
             da, db = _device_set(a), _device_set(b)
             if da is None and db is None:
                 issues.append(Issue("warning", f"'{a.name}' and '{b.name}' both use every GPU "
@@ -379,6 +426,8 @@ def build_launch_script(profile: Profile, catalog: Catalog) -> str:
         add("  # --- end of commands from the configuration ---")
 
     add("  RCL_GPU_ARGS=()")
+    if profile.gpu_mode == GPU_LEAST:
+        add("  rcl_say 'No card was picked for \"Least used GPU\", so ComfyUI sees every card.'")
     if profile.gpu_mode == GPU_SELECT and profile.gpus:
         uuids = " ".join(q(g.uuid) for g in profile.gpus)
         add("  export CUDA_DEVICE_ORDER=PCI_BUS_ID")
@@ -437,9 +486,32 @@ def build_signal_script(pid: int, start_time: str, signal_name: str) -> str:
             f"kill -s {signal_name} -- -{pid} 2>/dev/null || kill -s {signal_name} {pid}\n")
 
 
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+_BOOT_ID = re.compile(r"[0-9a-fA-F-]{8,64}")
+
+
+def is_boot_id(text: str) -> bool:
+    return bool(_BOOT_ID.fullmatch(text or ""))
+
+
+def build_detached_signal_script(pid: int, start_time: str, boot_id: str, signal_name: str) -> str:
+    """``build_signal_script`` for a server that keeps running when the launcher closes: it also checks
+    that WSL has not been restarted since the server started (the boot id), because the pid and start time
+    were saved and may be read back after a WSL restart, when the same numbers can belong to another
+    program."""
+    if not is_boot_id(boot_id):
+        raise ValueError("bad signal request")
+    return (f"[ \"$(cat {BOOT_ID_FILE} 2>/dev/null)\" = \"{boot_id}\" ] || exit {EXIT_NOT_OURS}\n"
+            + build_signal_script(pid, start_time, signal_name))
+
+
 def launch_signature(profile: Profile, catalog: Catalog) -> str:
     """Changes whenever a setting that affects the running server changes."""
-    text = "\n".join([profile.distro, profile.user, build_launch_script(profile, catalog)])
+    parts = [profile.distro, profile.user, build_launch_script(profile, catalog)]
+    if profile.keep_running:
+        # Only when on, so the signature of every other configuration stays what it was.
+        parts.append("keep-running")
+    text = "\n".join(parts)
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 

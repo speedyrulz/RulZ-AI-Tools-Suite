@@ -67,8 +67,23 @@ SCHEMA_PICKLE = """
 CREATE TABLE IF NOT EXISTS pickle_scans (key TEXT PRIMARY KEY, size INTEGER, mtime REAL, verdict TEXT, json TEXT,
     checked_at REAL);
 """
+# 0.6.0: the disk health re-check results, added the same way (not in the settings-problem state).
+SCHEMA_VERIFY = """
+CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, size INTEGER, mtime REAL,
+    expected TEXT, found TEXT, state TEXT, error TEXT, PRIMARY KEY (side, real_path));
+"""
+# 0.7.0: what the ComfyUI workflow files name (refs is JSON), added the same way (not in the settings-problem state).
+SCHEMA_WORKFLOWS = """
+CREATE TABLE IF NOT EXISTS workflows (side TEXT, path TEXT, folder_id TEXT, name TEXT, size INTEGER, mtime REAL,
+    kind TEXT, refs TEXT, error TEXT, seen INTEGER, PRIMARY KEY (side, path));
+CREATE TABLE IF NOT EXISTS workflow_scanned (folder_id TEXT PRIMARY KEY, side TEXT);
+"""
+# 0.8.0: what Civitai said about the versions of a model (json), added the same way (not in the settings-problem state).
+SCHEMA_UPDATES = """
+CREATE TABLE IF NOT EXISTS civitai_updates (model_id INTEGER PRIMARY KEY, json TEXT, checked_at REAL);
+"""
 SCHEMA_BASE = SCHEMA
-SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE
+SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY + SCHEMA_WORKFLOWS + SCHEMA_UPDATES
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
@@ -691,6 +706,54 @@ class Index:
         conn.commit()
         self._bump()
 
+    # ---- Civitai version lists (0.8.0): one row per Civitai model number
+
+    def get_update(self, model_id: int) -> dict | None:
+        try:
+            row = self._conn().execute('SELECT json, checked_at FROM civitai_updates WHERE model_id=?',
+                                       (int(model_id),)).fetchone()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return None
+        if not row:
+            return None
+        try:
+            data = json.loads(row['json'])
+        except (ValueError, TypeError):
+            return None
+        if isinstance(data, dict):
+            data['checked_at'] = row['checked_at']
+            return data
+        return None
+
+    def put_update(self, model_id: int, data: dict, checked_at: float | None = None) -> None:
+        if not self._repair:
+            return  # the settings-problem state: the index is not changed
+        conn = self._conn()
+        try:
+            conn.execute('INSERT OR REPLACE INTO civitai_updates(model_id, json, checked_at) VALUES (?, ?, ?)',
+                         (int(model_id), json.dumps(data), checked_at or time.time()))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return
+        self._bump()
+
+    def update_map(self) -> dict[int, dict]:
+        out: dict[int, dict] = {}
+        try:
+            rows = self._conn().execute('SELECT model_id, json, checked_at FROM civitai_updates').fetchall()
+        except sqlite3.OperationalError:
+            return out
+        for row in rows:
+            try:
+                data = json.loads(row['json'])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(data, dict):
+                data['checked_at'] = row['checked_at']
+                out[row['model_id']] = data
+        return out
+
     # ---- pickle check cache (0.3.0): one row per file key, valid while the file keeps its size and mtime
 
     def put_pickle(self, key: str, size: int, mtime: float, verdict: str, result: dict, rules=None) -> None:
@@ -745,6 +808,241 @@ class Index:
         cur = conn.execute('DELETE FROM pickle_scans WHERE key NOT IN (SELECT key FROM files)')
         conn.commit()
         if cur.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    # ---- disk health re-check (0.6.0): one row per real file, valid while size, mtime and the expected hash match
+
+    def put_verify(self, side: str, real_path: str, size: int, mtime: float, expected: str, found: str | None,
+                   state: str, error: str | None = None) -> bool:
+        """Store one re-check result. Only when the file's rows still have the size and mtime the read started from
+        (a rescan has seen a change otherwise: the file is hashed again the normal way). Never touches the hash.
+        False when nothing was stored (settings-problem state, no such table, rows changed)."""
+        if not self._repair:
+            return False
+        conn = self._conn()
+        try:
+            rows = conn.execute('SELECT size, mtime, sha256 FROM files WHERE side=? AND real_path=?',
+                                (side, real_path)).fetchall()
+            if not any(same_stat(r['size'], r['mtime'], size, mtime) and r['sha256'] == expected for r in rows):
+                return False
+            conn.execute('INSERT OR REPLACE INTO verify(side, real_path, checked_at, size, mtime, expected, found, '
+                         'state, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                         (side, real_path, time.time(), int(size), float(mtime), expected, found, state,
+                          (error or '')[:300] or None))
+            conn.commit()
+        except sqlite3.OperationalError as e:
+            conn.rollback()
+            if 'no such table' in str(e).lower():
+                return False
+            raise
+        self._bump()
+        return True
+
+    def verify_map(self) -> dict[tuple, dict]:
+        """(side, real_path) -> the stored re-check row as a dict. Not filtered for staleness (the caller compares)."""
+        out: dict[tuple, dict] = {}
+        try:
+            rows = self._conn().execute('SELECT side, real_path, checked_at, size, mtime, expected, found, state, '
+                                        'error FROM verify').fetchall()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return out
+        for r in rows:
+            out[(r['side'], r['real_path'])] = dict(r)
+        return out
+
+    def get_verify(self, side: str, real_path: str) -> dict | None:
+        try:
+            row = self._conn().execute('SELECT side, real_path, checked_at, size, mtime, expected, found, state, '
+                                       'error FROM verify WHERE side=? AND real_path=?', (side, real_path)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return dict(row) if row else None
+
+    def set_verify_ok(self, side: str, real_path: str) -> None:
+        """Mark a stored result ok (after Accept the new contents)."""
+        if not self._repair:
+            return
+        conn = self._conn()
+        try:
+            conn.execute("UPDATE verify SET state='ok', error=NULL, expected=found WHERE side=? AND real_path=?",
+                         (side, real_path))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return
+        self._bump()
+
+    def prune_verify(self) -> int:
+        """Drop the results of files that are no longer in the index (rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM verify WHERE NOT EXISTS (SELECT 1 FROM files f WHERE f.side=verify.side '
+                               'AND f.real_path=verify.real_path)')
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    # ---- workflow files (0.7.0): one row per *.json file of a workflow folder, valid while size and mtime match
+
+    def workflow_rows(self) -> list[dict]:
+        """Every stored workflow file: side, path, folder_id, name, size, mtime, kind, refs (a list), error. A row whose
+        refs cannot be read has none."""
+        try:
+            rows = self._conn().execute('SELECT side, path, folder_id, name, size, mtime, kind, refs, error '
+                                        'FROM workflows').fetchall()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return []
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                refs = json.loads(d['refs']) if d['refs'] else []
+            except (ValueError, TypeError):
+                refs = []
+            d['refs'] = refs if isinstance(refs, list) else []
+            out.append(d)
+        return out
+
+    def workflow_known(self, folder_id: str) -> dict[str, tuple]:
+        """path -> (size, mtime) of the stored files of one folder (what a scan may skip when unchanged)."""
+        try:
+            rows = self._conn().execute('SELECT path, size, mtime FROM workflows WHERE folder_id=?',
+                                        (folder_id,)).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {r['path']: (r['size'], r['mtime']) for r in rows}
+
+    def put_workflows(self, folder_id: str, side: str, rows: list[dict], scan_id: int) -> None:
+        """Store parsed workflow files (replacing a row of the same side and path). Nothing in the settings-problem
+        state or without the table."""
+        if not self._repair or not rows:
+            return
+        conn = self._conn()
+        try:
+            for r in rows:
+                name = os.path.basename(r['path'].replace('\\', '/'))
+                conn.execute('INSERT OR REPLACE INTO workflows(side, path, folder_id, name, size, mtime, kind, refs, '
+                             'error, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                             (side, r['path'], folder_id, name, int(r['size']), float(r['mtime']), r.get('kind') or '',
+                              json.dumps(r.get('refs') or []), (r.get('error') or '')[:300], int(scan_id)))
+            conn.commit()
+        except sqlite3.OperationalError as e:
+            conn.rollback()
+            if 'no such table' in str(e).lower():
+                return
+            raise
+        self._bump()
+
+    def touch_workflows(self, folder_id: str, side: str, paths: list[str], scan_id: int) -> None:
+        """The files a scan saw unchanged: they stay (their `seen` becomes this scan's)."""
+        if not self._repair or not paths:
+            return
+        conn = self._conn()
+        try:
+            conn.executemany('UPDATE workflows SET seen=?, folder_id=? WHERE side=? AND path=?',
+                             [(int(scan_id), folder_id, side, p) for p in paths])
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+
+    def finish_workflow_folder(self, folder_id: str, scan_id: int) -> int:
+        """After a complete scan of a folder: forget its files this scan did not see (rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM workflows WHERE folder_id=? AND seen IS NOT ?', (folder_id, int(scan_id)))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def delete_workflow_folder(self, folder_id: str) -> int:
+        """Forget every stored file of a folder that was turned off or removed, and its scanned marker (rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM workflows WHERE folder_id=?', (folder_id,))
+            mark = conn.execute('DELETE FROM workflow_scanned WHERE folder_id=?', (folder_id,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount or mark.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def delete_workflow_side(self, side: str) -> int:
+        """Forget the stored workflow files and scanned markers of one side (the WSL distro changed; rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM workflows WHERE side=?', (side,))
+            mark = conn.execute('DELETE FROM workflow_scanned WHERE side=?', (side,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount or mark.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def workflow_scanned_ids(self) -> set:
+        """The ids of the workflow folders whose last scan was complete."""
+        try:
+            return {r['folder_id'] for r in self._conn().execute('SELECT folder_id FROM workflow_scanned').fetchall()}
+        except sqlite3.OperationalError:
+            return set()
+
+    def set_workflow_scanned(self, folder_id: str, side: str, scanned: bool) -> None:
+        """Record (or clear) that a folder was read completely. Nothing in the settings-problem state."""
+        if not self._repair:
+            return
+        conn = self._conn()
+        try:
+            if scanned:
+                cur = conn.execute('INSERT OR REPLACE INTO workflow_scanned(folder_id, side) VALUES (?, ?)',
+                                   (folder_id, side))
+            else:
+                cur = conn.execute('DELETE FROM workflow_scanned WHERE folder_id=?', (folder_id,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return
+        if cur.rowcount:
+            self._bump()
+
+    def keep_workflow_folders(self, folder_ids) -> int:
+        """Forget the stored files of every folder not in `folder_ids` (turned off, or removed from the settings)."""
+        if not self._repair:
+            return 0
+        ids = list(folder_ids)
+        conn = self._conn()
+        try:
+            if ids:
+                marks = ','.join('?' * len(ids))
+                cur = conn.execute('DELETE FROM workflows WHERE folder_id NOT IN (%s)' % marks, ids)
+                mark = conn.execute('DELETE FROM workflow_scanned WHERE folder_id NOT IN (%s)' % marks, ids)
+            else:
+                cur = conn.execute('DELETE FROM workflows')
+                mark = conn.execute('DELETE FROM workflow_scanned')
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount or mark.rowcount:
             self._bump()
         return cur.rowcount
 

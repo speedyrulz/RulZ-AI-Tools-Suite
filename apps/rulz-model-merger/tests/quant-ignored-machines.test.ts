@@ -240,6 +240,32 @@ describe('ignored vast.ai machines: file', () => {
     expect(readFileSync(lock, 'utf8')).toBe('someone-else')
   })
 
+  it('a fresh lock that replaced the stale one just before our rename is put back, and we wait instead of writing', async () => {
+    mkdirSync(join(dir, 'sub'))
+    const before = JSON.stringify({ version: 1 })
+    writeFileSync(file, before)
+    const lock = `${file}.lock`
+    writeFileSync(lock, 'dead-app')
+    const old = new Date(Date.now() - 60_000)
+    utimesSync(lock, old, old)
+    let raced = false
+    hooks.rename = (from, to) => {
+      if (raced || !to.includes('.stale-')) return
+      raced = true
+      rmSync(from) // another program took the stale lock over first ...
+      writeFileSync(from, 'other-app') // ... and made its own fresh lock
+    }
+    try {
+      await expect(addIgnored({ machineId: 33 }, { retryMs: 5, lockWaitMs: 200 })).rejects.toThrow(/in use by another program/)
+    } finally {
+      hooks.rename = null
+    }
+    expect(raced).toBe(true)
+    expect(readFileSync(lock, 'utf8')).toBe('other-app')
+    expect(text()).toBe(before)
+    expect(readdirSync(join(dir, 'sub')).filter((n) => n.includes('.stale-'))).toEqual([])
+  })
+
   it('release does not delete a lock whose token is not ours', async () => {
     const lock = `${file}.lock`
     // while our write is under way another program takes the lock over

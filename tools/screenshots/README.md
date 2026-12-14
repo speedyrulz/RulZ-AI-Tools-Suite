@@ -381,3 +381,16 @@ It writes `01-monitor.png` (the finished run: progress, memory, both loss charts
 The README set is the same five files in `apps/rulz-llm-trainer/docs/screenshots/`; the gallery is
 `catalog/llm-trainer/screenshots/` (via `finalize.py`), and `python tools/sync_catalog.py llm-trainer` copies the README
 and the pictures it names.
+
+## workflow-to-bucket (FastAPI web page)
+
+Runs on Linux or inside WSL, with the app's requirements and Python Playwright in one environment:
+
+```
+python -B tools/screenshots/capture_workflow_to_bucket.py
+```
+
+It makes a fake ComfyUI folder in `/tmp/rulz-shots` (sparse model files named after public models, a stand-in core
+node list), a made-up workflow and a made-up login (`demo-user`), runs the app in-process on port 7891 and saves the
+model table, the custom node packs and the dry-run plan into `catalog/workflow-to-bucket/screenshots/`. The model
+sources are real public Hub search results; nothing is written to Hugging Face.

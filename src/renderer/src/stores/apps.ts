@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { HomeFilter } from '@shared/arrange'
 import { appendLogLines } from '@shared/log'
 import { refFor } from '@shared/requirements'
+import { updatable as updatableView } from '@shared/versions'
 import type { AppView, JobState, SelfUpdate, RequirementRef, RequirementStatus, Settings, ThemeName } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
 import { applyThemeClass, initialTheme } from '../lib/theme'
@@ -52,6 +53,7 @@ const ACTION_DONE: Record<JobState['action'], string> = {
   install: 'installed',
   update: 'updated',
   repair: 'repaired',
+  'install-version': 'switched version',
   uninstall: 'removed'
 }
 
@@ -193,9 +195,9 @@ export const useApps = create<AppsState>((set, get) => ({
   }
 }))
 
-/** Installed, set up and behind its latest release. */
+/** Installed, set up, behind its latest release and not held: what Update all updates. */
 export function updatable(view: AppView): boolean {
-  return view.updateAvailable && !!view.installed && !view.installed.needsSetup
+  return updatableView(view)
 }
 
 /** Resolves with the final phase once the app's job ends. */
