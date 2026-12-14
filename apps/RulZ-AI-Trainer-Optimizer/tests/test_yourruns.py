@@ -8,6 +8,7 @@ import pytest
 
 from rulz_optimizer import advisor, export, marks, yourruns
 from rulz_optimizer.recommend import Goals, recommend
+from rulz_optimizer.trainer_keys import DEFAULTS
 from rulz_optimizer.yourruns import (COPYABLE, YOUR_RUN, apply_recipe, evidence, recipe, setting_line, subject_of)
 
 
@@ -196,6 +197,40 @@ def test_missing_scoring_keys_mean_the_defaults():
     assert ev.runs[0].scoring == ev.runs[1].scoring and ev.best.id == "b"
 
 
+def test_bad_runs_do_not_choose_the_scoring_group():
+    # (a) one unmarked buffalo_l run against two Bad antelopev2 runs: the Bad ones are not the largest group
+    h = hist(run("a", 80), run("b", 50, face_model="antelopev2"), run("c", 40, face_model="antelopev2"))
+    ev = evidence(h, {"b": "bad", "c": "bad"}, "krea2", "elena")
+    assert ev.best is not None and ev.best.id == "a" and ev.reason == "combined likeness 80"
+
+
+def test_one_vote_and_an_unscored_run_do_not_choose_the_scoring_group():
+    # (b) a newer unscored antelopev2 run with one comparison must not take the group from the scored run
+    h = hist(run("a", 80, votes=[("c", "won")], started=100.0),
+             run("c", None, face_model="antelopev2", votes=[("a", "lost")], started=200.0))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ev.best is not None and ev.best.id == "a"
+
+
+def test_a_losing_good_run_does_not_take_the_group_from_winning_good_runs():
+    # (c) three Good runs: x lost all its 3 comparisons and is scored with antelopev2; y and z won 2 of 2, scored
+    # with buffalo_l. The ranking puts y and z first, so their group is the one compared by score.
+    h = hist(run("x", 95, face_model="antelopev2", votes=[("y", "lost"), ("z", "lost"), ("y", "lost")], started=300.0),
+             run("y", 60, votes=[("x", "won"), ("x", "won")], started=100.0),
+             run("z", 70, votes=[("x", "won"), ("x", "won")], started=200.0))
+    ev = evidence(h, {"x": "good", "y": "good", "z": "good"}, "krea2", "elena")
+    assert ev.best.id == "z" and ids(ev)[:2] == ["z", "y"]
+    assert "highest combined likeness (70)" in ev.reason and "95" not in ev.reason
+
+
+def test_a_marked_run_whose_group_has_no_score_passes_to_the_next():
+    # the Good run has no score and its face model has no scored run: the OK run's group is used instead
+    h = hist(run("g", None, face_model="antelopev2"), run("o", 60), run("p", 70))
+    ev = evidence(h, {"g": "good", "o": "ok"}, "krea2", "elena")
+    assert ev.best.id == "g" and ids(ev)[:2] == ["g", "o"]
+    assert next(r for r in ev.runs if r.id == "p").scoring == next(r for r in ev.runs if r.id == "o").scoring
+
+
 # ---- marks by id, alias and folder
 
 def test_folder_mark_tied_to_its_run(tmp_path):
@@ -258,6 +293,29 @@ def test_legacy_folder_mark_only_with_one_record(tmp_path):
     assert evidence(h, legacy, "krea2", "elena").runs[0].mark is None
 
 
+def test_per_run_folder_marks(tmp_path):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    t0 = 1_700_000_000.0
+    first = run("first", 60, job_dir=str(folder), started=t0 + 3)
+    rerun = run("rerun", 90, job_dir=str(folder), started=t0 + 86_400 + 2)
+    k1 = marks.folder_run_key(folder, t0 + 0.75)
+    k2 = marks.folder_run_key(folder, t0 + 86_400)
+    ev = evidence(hist(first, rerun), {k1: {"mark": "bad", "started": t0}, k2: {"mark": "good"}}, "krea2", "elena")
+    assert {r.id: r.mark for r in ev.runs} == {"first": "bad", "rerun": "good"}
+    # a per-run mark wins over the older per-folder one; the older one still counts for the record it belongs to
+    legacy = {marks.folder_key(folder): {"mark": "ok", "started": t0}, k2: {"mark": "good"}}
+    assert {r.id: r.mark for r in evidence(hist(first, rerun), legacy, "krea2", "elena").runs} == \
+        {"first": "ok", "rerun": "good"}
+    # a per-run key whose time is near no record marks nobody
+    far = {marks.folder_run_key(folder, t0 + 40_000): {"mark": "good"}}
+    assert all(r.mark is None for r in evidence(hist(first, rerun), far, "krea2", "elena").runs)
+    # the record closest to the key's time owns it
+    near = run("near", 50, job_dir=str(folder), started=t0 + 60)
+    ev = evidence(hist(first, near), {marks.folder_run_key(folder, t0 + 50): {"mark": "good"}}, "krea2", "elena")
+    assert {r.id: r.mark for r in ev.runs} == {"first": None, "near": "good"}
+
+
 def test_unranked_runs_listed_last_and_counted_never_best():
     # an older trainer: no scores (no rescore), no votes, no marks
     h = hist(run("a", None, started=100.0), run("b", None, started=300.0), run("c", None, started=200.0),
@@ -318,14 +376,61 @@ def test_no_cross_subject_scores_in_lines():
 # ---- recipe and apply_recipe
 
 def test_recipe_keys():
+    # the whole coupled set: the run's values, every other COPYABLE key (a None one too) at the trainer default
     cfg = {"optimizer": "adamw", "learning_rate": "2e-4", "lora_rank": 8, "lora_alpha": None, "network_type": "lora",
            "trigger_word": "elena", "face_model": "buffalo_l", "steps": 3000}
     ev = evidence(hist(run("a", 70, config=cfg)), {}, "krea2", "elena")
-    assert recipe(ev) == {"optimizer": "adamw", "learning_rate": 2e-4, "lora_rank": 8, "network_type": "lora"}
-    assert set(recipe(ev)) <= set(COPYABLE)
+    values = recipe(ev)
+    assert set(values) == set(COPYABLE) and "steps" not in values and "trigger_word" not in values
+    assert {k: values[k] for k in ("optimizer", "learning_rate", "lora_rank", "network_type")} == \
+        {"optimizer": "adamw", "learning_rate": 2e-4, "lora_rank": 8, "network_type": "lora"}
+    assert values["lora_alpha"] == DEFAULTS["lora_alpha"] and values["lora_ema"] == DEFAULTS["lora_ema"]
+    assert yourruns.recipe_defaults(ev) == set(COPYABLE) - {"optimizer", "learning_rate", "lora_rank", "network_type"}
     assert recipe(evidence(hist(), {}, "krea2", "elena")) == {}
     broken = dict(cfg, lora_rank="many")
     assert recipe(evidence(hist(run("a", 70, config=broken)), {}, "krea2", "elena")) == {}  # all or nothing
+
+
+def test_recipe_of_a_run_without_its_whole_config_is_empty():
+    # a record without config_all: only face_model / body_score, no training setting: no all-defaults recipe
+    ev = evidence(hist(run("a", 70, config={"face_model": "buffalo_l", "body_score": "appearance"})), {"a": "good"},
+                  "krea2", "elena")
+    assert ev.best is not None and recipe(ev) == {} and yourruns.recipe_defaults(ev) == set()
+
+
+def test_lora_ema_is_copied_with_the_optimizer():
+    # prodigyplus refuses an EMA and gradient clipping: a run trained with it had both at 0, and both travel along
+    assert "lora_ema" in COPYABLE and "max_grad_norm" in COPYABLE
+    cfg = {"optimizer": "prodigyplus", "learning_rate": 1.0, "lora_rank": 16, "lora_alpha": 16.0,
+           "network_type": "lora", "lora_ema": 0.0, "max_grad_norm": 0.0, "trigger_word": "elena"}
+    ev = evidence(hist(run("a", 70, config=cfg)), {}, "krea2", "elena")
+    values = recipe(ev)
+    assert values["optimizer"] == "prodigyplus" and values["lora_ema"] == 0.0 and values["max_grad_norm"] == 0.0
+    assert not {"lora_ema", "max_grad_norm"} & yourruns.recipe_defaults(ev)
+
+
+def test_recipe_leaves_none_of_the_recommendations_coupled_values(rec):
+    # the recommendation turns on an EMA, DoRA and LoRA+ with its own alpha; the run had none of them recorded
+    for key, value in (("lora_ema", 0.98), ("dora", True), ("lora_plus_ratio", 16.0), ("lora_alpha", 64.0)):
+        rec.choices[key] = yourruns.Choice(key, value, "why", "GUESS", [], "knowledge")
+    cfg = {"optimizer": "prodigyplus", "learning_rate": 1.0, "lora_rank": 8, "network_type": "lora",
+           "trigger_word": "elena"}
+    ev = evidence(hist(run("a", 70, config=cfg)), {}, "krea2", "elena")
+    new = apply_recipe(rec, recipe(ev), ev.best)
+    got = {k: new.choices[k].value for k in ("lora_ema", "dora", "lora_plus_ratio", "lora_alpha", "lora_rank")}
+    assert got == {"lora_ema": DEFAULTS["lora_ema"], "dora": False, "lora_plus_ratio": DEFAULTS["lora_plus_ratio"],
+                   "lora_alpha": DEFAULTS["lora_alpha"], "lora_rank": 8}
+    assert all(new.choices[k].origin == YOUR_RUN for k in COPYABLE)
+
+
+def test_an_infinite_value_is_unusable_not_an_overflow(rec):
+    ev = evidence(hist(run("a", 78)), {}, "krea2", "elena")
+    for bad in ({"lora_rank": float("inf")}, {"warmup_steps": float("-inf")}, {"learning_rate": float("nan")},
+                {"lora_rank": "inf"}):
+        with pytest.raises(ValueError, match="cannot be used"):
+            apply_recipe(rec, bad, ev.best)
+    cfg = {"optimizer": "adamw", "lora_rank": float("inf"), "trigger_word": "elena"}
+    assert recipe(evidence(hist(run("a", 70, config=cfg)), {}, "krea2", "elena")) == {}
 
 
 @pytest.fixture

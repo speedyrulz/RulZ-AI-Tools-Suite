@@ -163,7 +163,7 @@ score. Inside the group the order is:
 
 A run with nothing to go by yet (no mark, no comparison, no score) is still listed, after the others, but is never named
 the best. A mark given on the Runs tab to a run folder without a run id stays with that run: running the same job name
-again in the same folder does not pass the mark on to the new run.
+again in the same folder does not pass the mark on to the new run, and marking the new run keeps the first run's mark.
 
 The section names the best run and why ("Best: elena_v3 (marked Good)") and lists up to five runs with their mark and
 votes. It shows no scores in that list. Each row of the settings table also gets a muted line, such as "Your runs on
@@ -171,8 +171,13 @@ this model: 3 runs; best (Good, combined 78) used 16.", or "... used the same va
 
 **Use this run's recipe** (shown when the best run recorded its training settings) asks first and lists each setting as
 current value -> the run's value. The settings travel together or not at all: optimizer, learning rate, scheduler, rank,
-alpha, LoKr factor and the other optimizer and adapter settings of the run (the full list is `COPYABLE` in
-`rulz_optimizer/yourruns.py`). Steps, the save and probe intervals, the batch size and the datasets stay as recommended.
+alpha, LoKr factor, weight average (EMA), gradient clipping and the other optimizer and adapter settings of the run (the full list is
+`COPYABLE` in `rulz_optimizer/yourruns.py`). A setting of that set the run did not record takes RulZ AI Trainer's
+default and is marked **default** in the list, so none of the recommendation's own optimizer and adapter choices is
+left mixed in with the run's. Before the recipe is used, RulZ AI Trainer checks the resulting config (as **Validate**
+does); if it refuses it, the reason shows in the dialog and nothing changes. Without a trainer folder, or when the
+trainer could not run the check, the recipe is used unchecked and the section says so. Steps, the save and probe
+intervals, the batch size and the datasets stay as recommended.
 The copied rows show a **Your run** chip instead of a confidence rating, with the run's name in its tooltip and why-text,
 and the exported YAML says in its first lines which values came from which run. **Undo** brings back the recommendation
 from before. This is advice you choose to follow: the recommendation never changes unless you click, and pressing

@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from nicegui import ui
 
-from .. import bridge, marks, runs
+from .. import bridge, marks, runs, yourruns
 from . import common, theme
 from .common import AppState, Output
 
@@ -127,28 +127,48 @@ def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
         return ("error", record, str(e))
 
 
-def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | None, float | None]:
-    """(the key the run's mark is kept under, its mark or None, the time kept with it or None). Keyed by the run id in
-    status.json when there is one (with status.json's "started" if it has one), else by the folder, with the folder's
-    config.yaml time: status.json has no start time, and that time ties the mark to this run of the folder (a later
-    re-run of the job name in the same folder does not get it). Blocking (reads status.json, config.yaml's time and
+def _legacy_is_this_runs(entry: dict, config_time: float | None) -> bool:
+    """Is a per-folder mark (the older `folder:<path>` key) this run's? Yes when it kept no time, or its time is within
+    yourruns.FOLDER_MARK_WINDOW of the folder's current config.yaml time (else it belongs to an earlier run)."""
+    given = entry.get("started")
+    if isinstance(given, bool) or not isinstance(given, (int, float)):
+        return True
+    return config_time is not None and abs(float(given) - config_time) <= yourruns.FOLDER_MARK_WINDOW
+
+
+def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | None, float | None, str | None]:
+    """(the key the run's mark is kept under, its mark or None, the time kept with it or None, the older per-folder key
+    the shown mark was read from or None). Keyed by the run id in status.json when there is one (with status.json's
+    "started" if it has one), else by this run of the folder (marks.folder_run_key: the folder and its config.yaml
+    time, since status.json has no start time and a later re-run of the job name in the same folder must neither show
+    nor overwrite this run's mark). Without a per-run mark, an older per-folder mark is shown when it is this run's
+    (_legacy_is_this_runs); a save then moves it to the per-run key. Blocking (reads status.json, config.yaml's time and
     marks.json): run it off the UI thread."""
     rid = marks.run_id_of(path)
     if rid:
         started = (status or {}).get("started")
         started = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
-        return rid, marks.get_mark(rid), started
-    key = marks.folder_key(path)
-    return key, marks.get_mark(key), marks.config_time(path)
+        return rid, marks.get_mark(rid), started, None
+    started = marks.config_time(path)
+    key, legacy = marks.folder_run_key(path, started), marks.folder_key(path)
+    saved = marks.load_marks()
+    entry = saved.get(key)
+    if entry or key == legacy:
+        return key, entry.get("mark") if entry else None, started, None
+    old = saved.get(legacy)
+    if old and _legacy_is_this_runs(old, started):
+        return key, old.get("mark"), started, legacy
+    return key, None, started, None
 
 
 class MarkControl:
     """The "Your mark" control of one run: Good / OK / Bad and Clear. A click saves at once, off the UI thread; when the
     save fails the old selection stays and a muted line says why."""
 
-    def __init__(self, run: Any, info: tuple[str, str | None, float | None], alive: Callable[[], bool]) -> None:
+    def __init__(self, run: Any, info: tuple, alive: Callable[[], bool]) -> None:
         self.run, self.alive, self.busy = run, alive, False
-        self.key, self.mark, self.started = info
+        # info: load_mark_info's (key, mark, started, legacy key the shown mark came from); a 3-tuple has no legacy key
+        self.key, self.mark, self.started, self.legacy = (*info, None)[:4]
         self.buttons: dict[str, ui.button] = {}
         with ui.column().classes("gap-1 w-full"):
             with ui.row().classes("items-center gap-2"):
@@ -193,7 +213,10 @@ class MarkControl:
         self.show()
 
     def save(self, mark: str | None) -> None:
-        marks.set_mark(self.key, mark, folder=str(self.run.path), job=self.run.job, started=self.started)
+        """Save under self.key; an older per-folder mark shown for this run is removed in the same write (moved)."""
+        kwargs = {"replaces": self.legacy} if self.legacy else {}
+        marks.set_mark(self.key, mark, folder=str(self.run.path), job=self.run.job, started=self.started, **kwargs)
+        self.legacy = None
 
 
 def signed(value: float | None, digits: int = 1) -> str:
