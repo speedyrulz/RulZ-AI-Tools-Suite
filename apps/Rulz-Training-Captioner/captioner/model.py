@@ -1,4 +1,5 @@
 """Image list model, lazy thumbnail loading and caption .txt persistence."""
+import copy
 import functools
 import os
 import re
@@ -11,7 +12,7 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, QTimer, Signal)
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-from . import check, placeholders, terms
+from . import check, folder_settings, placeholders, terms
 from .config import IMAGE_EXTS
 
 PathRole = Qt.UserRole + 1
@@ -346,7 +347,7 @@ class ImageModel(QAbstractListModel):
         self._recording = True   # off while undo / redo write captions themselves
         self.review = 0          # images the "Needs review" filter shows
         # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words
-        self._review_opts = ((), frozenset(), "", "", "", (), ())
+        self._review_opts = ((), frozenset(), "", "", "", (), (), {})
         self._find_word = check.word_finder(())
         self._find_banned = check.word_finder(())
         self._opts_version = 0
@@ -657,13 +658,16 @@ class ImageModel(QAbstractListModel):
             self._stale()  # a failed image is one to review
 
     # -- caption check
-    def set_review_options(self, words=(), skip=(), suffix="", prefix="", trigger="", required=(), banned=()):
+    def set_review_options(self, words=(), skip=(), suffix="", prefix="", trigger="", required=(), banned=(),
+                           folders=None):
         """What the caption check looks for: words to flag, the checks switched off (check.CODES) and
         the fixed texts the app adds to the end and the start of generated captions. `required` and
         `banned` are lists of words; the suffix, prefix and required words may hold placeholders, filled
         for each image with the `trigger` word. Every caption is looked at again, in slices (seconds at
-        20,000 long captions)."""
-        opts = (tuple(words), frozenset(skip), suffix, prefix, trigger, tuple(required), tuple(banned))
+        20,000 long captions). `folders` is the folder_settings table: an image in a folder with its own
+        prefix, suffix or trigger word is checked against those (the required words get its trigger word)."""
+        opts = (tuple(words), frozenset(skip), suffix, prefix, trigger, tuple(required), tuple(banned),
+                copy.deepcopy(folders) if folders else {})
         if opts != self._review_opts:
             self._review_opts = opts
             self._find_word = check.word_finder(opts[0])
@@ -682,6 +686,7 @@ class ImageModel(QAbstractListModel):
         least, and goes on from where the last one stopped, so a long list can't hold it up for good."""
         version, find = self._opts_version, self._find_word
         suffix, prefix, trigger, required = self._review_opts[2:6]
+        folders, seen = self._review_opts[7], {}
         find_banned = self._find_banned
         n = len(self.items)
         start = self._look_from if self._look_from < n else 0
@@ -694,10 +699,15 @@ class ImageModel(QAbstractListModel):
                     self._look_from = (start + k) % n
                     return False
                 path = it["path"]  # the prefix, suffix and required words can differ per image
+                trig, pre, suf = trigger, prefix, suffix
+                if folders:  # its folder's own prefix, suffix and trigger word
+                    ov = folder_settings.for_image(path, folders, seen)
+                    if ov:
+                        trig, pre, suf = ov.get("trigger", trig), ov.get("prefix", pre), ov.get("suffix", suf)
                 it["own"] = (it["caption"], version, check.inspect(
-                    it["caption"], find, placeholders.fill(suffix, path, trigger),
-                    placeholders.fill(prefix, path, trigger),
-                    [placeholders.fill(w, path, trigger) for w in required], find_banned))
+                    it["caption"], find, placeholders.fill(suf, path, trig),
+                    placeholders.fill(pre, path, trig),
+                    [placeholders.fill(w, path, trig) for w in required], find_banned))
                 looked += 1
         self._look_from = 0
         return True

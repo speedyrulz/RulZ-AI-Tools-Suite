@@ -10,9 +10,11 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QToolBar, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
-from . import check, config, edits, ignore_ui, placeholders, theme, vast
+from . import backend, check, config, edits, folder_settings, ignore_ui, placeholders, theme, vast
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
+from .compare_dialog import CompareDialog
+from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
 from .prompt_dialogs import PreviewDialog, RecaptionDialog
 from .rules_dialog import RemoveBannedDialog
@@ -142,6 +144,8 @@ class MainWindow(QMainWindow):
         self.a_cap_all = self._act("Caption All", lambda: self.caption("all"), "Ctrl+Return")
         self.a_cap_sel = self._act("Caption Selected", lambda: self.caption("selected"), "Ctrl+Shift+Return")
         self.a_recap = self._act("Re-caption flagged…", self.recaption_flagged)
+        self.a_compare = self._act("Compare prompts…", self.compare_prompts)
+        self.a_folders = self._act("Folder settings…", self.open_folder_settings)
         self.a_stop = self._act("Stop", self.stop_caption, "Esc")
         self.a_start_srv = self._act("Start Servers", self.start_servers_only)
         self.a_stop_srv = self._act("Stop Servers", self.stop_servers)
@@ -168,8 +172,8 @@ class MainWindow(QMainWindow):
             ed.addSeparator() if a is None else ed.addAction(a)
         ed.aboutToShow.connect(self._update_undo)  # the count in "Undo captioning (12)" grows during a job
         c = m.addMenu("&Captions")
-        for a in (self.a_cap_all, self.a_cap_sel, self.a_recap, self.a_stop):
-            c.addAction(a)
+        for a in (self.a_cap_all, self.a_cap_sel, self.a_recap, self.a_stop, None, self.a_compare, self.a_folders):
+            c.addSeparator() if a is None else c.addAction(a)
         sv = m.addMenu("&Server")
         for a in (self.a_start_srv, self.a_stop_srv, self.a_settings, None, self.a_vast, self.a_vast_runs, self.a_vast_fav, self.a_vast_ignore):
             sv.addSeparator() if a is None else sv.addAction(a)
@@ -546,6 +550,7 @@ class MainWindow(QMainWindow):
         m = QMenu(self)
         m.addAction("Preview", lambda: self._open_preview(idx))
         m.addAction("Caption selected", lambda: self.caption("selected"))
+        m.addAction("Compare prompts…", self.compare_prompts)
         m.addAction("Clear caption(s)", self._clear_selected_captions)
         if any(self.model.items[r].get("issues") for r in self._selected_rows()):
             m.addAction("Mark as checked", self.mark_checked)
@@ -693,7 +698,8 @@ class MainWindow(QMainWindow):
                                       [c for c in self.s["review_skip"].split(",") if c],
                                       self.suffix.text(), self.prefix.text(), self.trigger.text().strip(),
                                       check.flag_words(self.s["required_words"]),
-                                      check.flag_words(self.s["banned_words"]))
+                                      check.flag_words(self.s["banned_words"]),
+                                      folders=self.s.get("folder_settings") or {})
 
     # ------------------------------------------------------------------ settings / servers
     def current_settings(self):
@@ -712,6 +718,25 @@ class MainWindow(QMainWindow):
                                     "couldn't be read when the app started, so it isn't overwritten, or "
                                     "another program has it open or the disk is full. The new settings last "
                                     "until you close the app.")
+
+    def open_folder_settings(self):
+        """Captions > Folder settings: a prompt, prefix, suffix or trigger word for one folder of the list."""
+        self._commit_open_editors()
+        s = self.current_settings()
+        folders = folder_settings.folders_of([it["path"] for it in self.model.items])
+        main = {"system": self.sys_edit.toPlainText(), "user": self.user_edit.toPlainText().strip(),
+                "prefix": s["prefix"], "suffix": s["suffix"], "trigger": s["trigger"]}
+        dlg = FolderSettingsDialog(s.get("folder_settings") or {}, folders, main, self)
+        if not dlg.exec():
+            return
+        table = dlg.result_table()
+        if table == (self.s.get("folder_settings") or {}):
+            return
+        self.s["folder_settings"] = table  # a new object: a job already running keeps the table it started with
+        self._apply_review_options()
+        if not config.save_settings(self.s):
+            QMessageBox.warning(self, "Settings not saved", f"{config.SETTINGS_FILE} couldn't be saved. The folder "
+                                "settings last until you close the app.")
 
     def set_light_mode(self, on):
         """Switch the whole app between the dark and light theme right away and remember it."""
@@ -942,11 +967,62 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Preview placeholders", "There are no images in the list yet. The "
                                     "preview shows the text for one image.")
             return
-        path, trigger = self.model.items[row]["path"], self.trigger.text().strip()
-        texts = tuple(placeholders.fill(t, path, trigger) for t in (
-            self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip(), self.prefix.text(),
-            self.suffix.text()))
-        PreviewDialog(path, texts, self).exec()
+        path = self.model.items[row]["path"]
+        s = self.current_settings()
+        # exactly what the job gives this image: the folder's own prompts, prefix, suffix and trigger included
+        system, user, s_img = backend.fill_for_image(path, self.sys_edit.toPlainText(),
+                                                     self.user_edit.toPlainText().strip(), s)
+        dlg = PreviewDialog(path, (system, user, s_img["prefix"], s_img["suffix"]), self)
+        key, own = folder_settings.match(path, s.get("folder_settings"))
+        if own:
+            names = ", ".join(folder_settings.LABELS[k].lower() for k in folder_settings.FIELDS if k in own)
+            where = s["folder_settings"][key].get("path")  # the folder whose settings matched, not the image's own
+            where = os.path.basename((where if isinstance(where, str) else key).rstrip("\\/")) or key
+            note = QLabel(f"Folder settings for {where} apply ({names}).")
+            note.setWordWrap(True)
+            dlg.layout().insertWidget(1, note)
+        dlg.exec()
+
+    def _compare_endpoints(self):
+        """The endpoints Compare may use right now ([] when none: managed servers not loaded yet)."""
+        s = self.current_settings()
+        if s["backend"] == "external":
+            return external_endpoints(s)
+        if self.starting:  # llama-server is launched and listed before it can answer
+            raise RuntimeError("The model is still loading. Run again when it is ready.")
+        if self.servers.running() and self.server_sig == self._managed_sig():
+            return list(self.servers.endpoints)
+        return []
+
+    def compare_prompts(self):
+        """Captions > Compare prompts: 2-3 prompts (or tries) on 1-4 selected images, side by side."""
+        if self._busy():
+            if self.engine.stopping:
+                self._refuse_while_stopping()
+            elif self.starting:
+                self.statusBar().showMessage("The model is loading: Compare can run when it is ready", 4000)
+            else:
+                self.statusBar().showMessage("Captioning is running: wait for it or stop it first", 4000)
+            return
+        self._commit_open_editors()
+        rows = self._selected_rows()
+        if not 1 <= len(rows) <= 4:
+            self.statusBar().showMessage("Select 1 to 4 images to compare prompts on", 4000)
+            return
+        s = self.current_settings()
+        if s["backend"] == "external" and not external_endpoints(s):
+            QMessageBox.warning(self, "Settings", "Add at least one endpoint URL in Settings.")
+            return
+        if s["backend"] == "managed" and not self._compare_endpoints():
+            if QMessageBox.question(self, "Compare prompts", "The model is not loaded. Load it now? Compare "
+                                    "can run when it is ready.") != QMessageBox.Yes:
+                return
+            self.start_servers_only()
+        items = [self.model.items[r] for r in rows]
+        dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
+                            (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
+                            self._compare_endpoints, self._apply_changes, s, self)
+        dlg.exec()
 
     def remove_banned_words(self):
         words = check.flag_words(self.s["banned_words"])

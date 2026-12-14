@@ -34,6 +34,19 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   review** shows, not counting those you marked as checked) among the images the grid shows. A small dialog asks
   for the prompt (the current one, or a saved one) and **Max new tokens** for this run only; neither is saved.
   It runs like **Caption Selected**, replaces those captions and is one undo step.
+- **Captions ▸ Folder settings…** gives a folder of the list its own **system prompt**, **user message**, **caption
+  prefix**, **caption suffix** and **trigger word**, for a list that mixes folders (two people, or a person and a
+  style). Pick a folder, tick **Override** for each field it should change; a field left unticked uses the main
+  setting. The nearest folder with settings wins: a folder's settings also cover its subfolders, unless a
+  subfolder has its own. The settings are kept in the app's own settings, nothing is written into your dataset
+  folders. They apply when captioning on this PC, in **Caption on vast.ai** (the run keeps a copy, so a result
+  read after a restart uses the same values), in **Preview** (which says when a folder's settings apply) and in
+  the caption check (the prefix, suffix and trigger word, and so the `{trigger}` in required words, are the
+  image's folder's).
+- **Captions ▸ Compare prompts…** (also in the right-click menu) runs 2 or 3 prompts, or one prompt 2 or 3 times,
+  on 1 to 4 selected images and shows the captions side by side. Choose which one to keep for each image (or keep
+  the current caption); nothing is written until you save, and the kept captions are one undo step. It works with
+  the local servers or external endpoints, not on vast.ai, and not while a captioning job is running.
 - **Edit ▸ Remove banned words…** takes the **Banned words** out of the captions of the selected images or all
   images shown: whole words or phrases in any case, then the commas and spaces around them are tidied up
   ("a woman, blonde hair, smiling" becomes "a woman, smiling"). It lists before and after for the changed
