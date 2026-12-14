@@ -167,7 +167,11 @@ def test_the_detail_panel_says_which_workflows_use_the_file() -> None:
             lib._records[0]['used_by'] = [USED[0]]
             tab.refresh_detail()
             assert 'Used by 1 workflow' in labels(box) and 'Used by 2' not in labels(box)
+            lib._records[1]['used_by_complete'] = False  # a folder was read only in part
             tab.select_file(WIN_KEY)  # no workflow names it
+            assert 'Not found in the workflows read so far' in labels(box)
+            lib._records[1]['used_by_complete'] = True
+            tab.refresh_detail()
             assert 'Not used by any workflow in your workflow folders' in labels(box)
             lib._records[1]['used_by'] = None  # no workflow folder is read: nothing at all
             tab.refresh_detail()

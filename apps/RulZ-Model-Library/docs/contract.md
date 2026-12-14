@@ -1728,3 +1728,14 @@ the table (cached on the index revision like the rest), not by reading files.
     Face search link (`https://huggingface.co/models?search=<stem>`). Links open in a new tab; the app itself sends
     nothing.
   A file that cannot be read says why. Nothing is changed.
+
+## As built (0.7.0 reviews)
+
+- A folder counts as **read** only after a complete scan with no problems: a `workflow_scanned(folder_id, side)` row
+  (added with repair only) is set then, and cleared when the folder is removed, turned off, read only in part, or its
+  WSL rows are dropped after a distro change (WSL workflow rows are dropped with the WSL model rows).
+- Records carry `used_by` (a list when any enabled folder is read or has rows, else None) and `used_by_complete`
+  (at least one enabled folder read fully). **Never used**, its count and its chip need `used_by_complete`; with only
+  a partial read, the detail panel says "Not found in the workflows read so far".
+- Refs are deduplicated only on identical (name, directory); a ref without a directory is kept beside one with a
+  directory. Parsing stops collecting at 2,000 refs and walks no further once a new ref is refused.
