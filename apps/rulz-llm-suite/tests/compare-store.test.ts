@@ -25,6 +25,8 @@ let lock: GateFake = newLock()
 let onChatStart: (req: ChatRequest) => void = () => undefined
 /** Answers instances:ensure when set (a model load). */
 let onEnsure: ((args: unknown[]) => unknown) | null = null
+/** compare:save waits for this promise while set. */
+let saveHold: Promise<void> | null = null
 /** instances:unload never answers while set. */
 let unloadNever = false
 /** Answers instances:load when set. */
@@ -46,7 +48,10 @@ vi.stubGlobal('window', {
         return undefined
       }
       if (channel === 'compare:list') return []
-      if (channel === 'compare:save') return args[0]
+      if (channel === 'compare:save') {
+        if (saveHold) await saveHold
+        return args[0]
+      }
       if (channel === 'conversations:save') {
         const c = args[0] as Conversation
         savedChat = c
@@ -103,6 +108,7 @@ beforeEach(async () => {
   savedChat = null
   onEnsure = null
   onLoad = null
+  saveHold = null
   store = await import('../src/renderer/src/stores/compare')
   models = await import('../src/renderer/src/stores/models')
   chat = await import('../src/renderer/src/stores/chat')
@@ -506,5 +512,72 @@ describe('the compare store', () => {
     const load = calls.find((c) => c.channel === 'instances:load')
     expect((load?.args[1] as { adapters: unknown }).adapters).toEqual([{ id: 'new.gguf', scale: 0.7 }])
     expect(sessionNow().turns[0].a.status).toBe('done')
+  })
+
+  it('a blind session loads every adapter at strength 0, so no candidate strength shows as the loaded default', async () => {
+    const a: CompareCandidate = { ...cand('x', 'n.gguf', 0.5), adapters: [{ id: 'ad1.gguf', scale: 0.6 }] }
+    const b: CompareCandidate = { ...cand('y', 'n.gguf', 0.5), adapters: [{ id: 'ad2.gguf', scale: 0.9 }] }
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'ad1.gguf' }, { id: 'ad2.gguf' }] as never, instances: [] })
+    onLoad = (args) => {
+      const cfg = args[1] as { adapters: { id: string; scale: number }[] }
+      const inst = { ...instance('n.gguf', 'i-n'), adapters: cfg.adapters, config: cfg } as unknown as LoadedInstance
+      models.useModels.setState({ instances: [inst] })
+      return inst
+    }
+    await store.useCompare.getState().create({ blind: true, a, b }, 'hi')
+    const load = calls.find((c) => c.channel === 'instances:load')
+    expect((load?.args[1] as { adapters: unknown }).adapters).toEqual([{ id: 'ad1.gguf', scale: 0 }, { id: 'ad2.gguf', scale: 0 }])
+    // The requests still carry each candidate's real strengths.
+    const reqs = calls.filter((c) => c.channel === 'chat:start').map((c) => (c.args[0] as ChatRequest).adapters)
+    expect(reqs).toHaveLength(2)
+    expect(JSON.stringify(reqs)).toContain('0.6')
+    expect(JSON.stringify(reqs)).toContain('0.9')
+  })
+
+  it('an adapter that does not load with the other candidate\'s still lets the healthy side answer', async () => {
+    const bad: CompareCandidate = { ...cand('bad', 'm.gguf', 0.5), adapters: [{ id: 'bad.gguf', scale: 1 }] }
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'bad.gguf' }] as never, instances: [] })
+    onLoad = (args) => {
+      const cfg = args[1] as { adapters: { id: string }[] }
+      if (cfg.adapters.some((x) => x.id === 'bad.gguf')) throw new Error('adapter does not fit this model')
+      return null
+    }
+    onEnsure = (args) => {
+      const inst = instance(args[0] as string, 'i-ok')
+      models.useModels.setState({ instances: [inst] })
+      return inst
+    }
+    await store.useCompare.getState().create({ blind: false, a: bad, b: cand('plain', 'm.gguf', 0.9) }, 'hi')
+    const t = sessionNow().turns[0]
+    expect(t.a.status).toBe('failed')
+    expect(t.b).toMatchObject({ status: 'done', text: 'm.gguf@0.9' })
+  })
+
+  it('the turn stays running (Send off) until its final save has answered', async () => {
+    let release: () => void = () => undefined
+    saveHold = new Promise<void>((r) => (release = r))
+    const run = store.useCompare.getState().create({ blind: false, a: cand('c', 'm.gguf', 0.1), b: cand('h', 'm.gguf', 1.4) }, 'hi')
+    await waitFor(() => calls.some((c) => c.channel === 'compare:save'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(store.useCompare.getState().running).toBe(true)
+    expect(flag.compareRunning()).toBe(true)
+    release()
+    await run
+    expect(store.useCompare.getState().running).toBe(false)
+    expect(flag.compareRunning()).toBe(false)
+  })
+
+  it('a new compare the gate refused keeps no session and hands back its setup, first prompt and the refusal sentence', async () => {
+    const other = lock.gate.take('adventure:1') as () => void
+    const setup = { blind: true, a: { ...cand('one', 'm.gguf', 0.3), adapters: [{ id: 'ad.gguf', scale: 0.5 }], systemPrompt: 'be brief' }, b: cand('two', 'm.gguf', 1.2) }
+    await store.useCompare.getState().create(setup, 'my first prompt')
+    other()
+    const st = store.useCompare.getState()
+    expect(st.entries).toEqual([])
+    expect(st.openId).toBeNull()
+    expect(st.refusedSetup).toMatchObject({ setup, prompt: 'my first prompt' })
+    expect(st.refusedSetup?.message).toMatch(/Wait for it to finish first/)
+    st.dismissRefusal()
+    expect(store.useCompare.getState().refusedSetup).toBeNull()
   })
 })

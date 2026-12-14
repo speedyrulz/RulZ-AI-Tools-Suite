@@ -113,11 +113,16 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
   const running = useCompare((s) => s.running)
   const create = useCompare((s) => s.create)
   const first = models.some((m) => m.id === active) ? (active as string) : ''
-  const [a, setA] = useState<Draft>(() => draftFor(first))
+  // A compare the gate refused comes back with everything the user had entered.
+  const refused = useCompare.getState().refusedSetup
+  const refusal = useCompare((s) => s.refusedSetup?.message ?? null)
+  const dismissRefusal = useCompare((s) => s.dismissRefusal)
+  const draftOf = (c: CompareCandidate): Draft => ({ modelId: c.modelId, labelEdited: true, label: c.label, sampling: c.sampling, systemPrompt: c.systemPrompt, adapters: c.adapters })
+  const [a, setA] = useState<Draft>(() => (refused ? draftOf(refused.setup.a) : draftFor(first)))
   // B starts as a copy of A: change one setting for "same model, different settings", or pick another model.
-  const [b, setB] = useState<Draft>(() => draftFor(first))
-  const [blind, setBlind] = useState(false)
-  const [prompt, setPrompt] = useState('')
+  const [b, setB] = useState<Draft>(() => (refused ? draftOf(refused.setup.b) : draftFor(first)))
+  const [blind, setBlind] = useState(refused?.setup.blind ?? false)
+  const [prompt, setPrompt] = useState(refused?.prompt ?? '')
 
   const entry = (d: Draft): ModelEntry | undefined => models.find((m) => m.id === d.modelId)
   const ma0 = entry(a)
@@ -140,6 +145,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
         <CandidateForm title="Candidate B" draft={b} models={models} onChange={setB} disabled={false} />
       </div>
       {a.modelId && a.modelId === b.modelId && <p className="text-[12px] text-faint">Both candidates use one model: it is loaded once and answers A, then B.</p>}
+      {refusal && <p className="text-[12.5px] text-danger-text">{refusal}</p>}
       {capProblem && <p className="text-[12.5px] text-danger-text">{capProblem}</p>}
       {blindProblem && <p className="text-[12.5px] text-danger-text">{blindProblem}</p>}
       <Field inline label="Blind mode" hint="The sides are shuffled and shown as A and B. You see which candidate wrote what after you vote.">
@@ -152,7 +158,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
         <Button variant="primary" disabled={!ready} onClick={start}>
           <Play size={15} aria-hidden /> Start compare
         </Button>
-        <Button variant="ghost" onClick={onCancel}>
+        <Button variant="ghost" onClick={() => { dismissRefusal(); onCancel() }}>
           Cancel
         </Button>
         <span className="text-[12px] text-faint">It uses the model while it runs, so chats and Writing actions wait.</span>

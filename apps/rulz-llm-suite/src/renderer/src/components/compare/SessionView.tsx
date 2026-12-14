@@ -12,7 +12,8 @@ const VOTE_WORDS: Record<BenchVote, string> = { a: 'You chose A.', b: 'You chose
 const settled = (r: CompareReply): boolean => r.status !== 'pending' && r.status !== 'running'
 
 function Column({ letter, reply, error, name, note, chosen, live }: { letter: 'A' | 'B'; reply: CompareReply; error: string | null; name: string | null; note: string | undefined; chosen: boolean; live: boolean }) {
-  const speed = reply.tokensPerSecond
+  // A blind turn's speed stays hidden with the names (name === null): it could be matched to a row on the scoreboard.
+  const speed = name === null ? null : reply.tokensPerSecond
   return (
     <section className={cn('flex min-h-48 min-w-0 flex-col rounded-lg border bg-panel', chosen ? 'border-ok/50' : 'border-border')} aria-label={`Reply ${letter}`}>
       <header className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
@@ -143,7 +144,9 @@ export function SessionView({ session }: { session: CompareSession }) {
   const submit = (): void => {
     if (!text.trim() || running) return
     // The text goes only when the turn ran; any refusal (the model is busy, a blind compare needs its models loaded) keeps it.
-    void send(text).then((ran) => ran && setText(''))
+    // Only the text that was sent is cleared: whatever was typed meanwhile stays.
+    const sent = text
+    void send(sent).then((ran) => ran && setText((now) => (now === sent ? '' : now)))
   }
   return (
     <div className="space-y-5">

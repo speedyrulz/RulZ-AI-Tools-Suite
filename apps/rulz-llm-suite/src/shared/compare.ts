@@ -307,10 +307,13 @@ export function compareScores(sessions: CompareSession[]): CompareScore[] {
   }
   const votes: { at: string; s: CompareSession; t: CompareTurn }[] = []
   for (const s of sessions) {
-    // Speeds count for every candidate that ran, voted or not.
+    // Speeds count for every candidate that ran, voted or not, but a blind turn counts for nothing (no speed, no row, no session)
+    // until it is revealed: a named row's speed would tell which column was which.
+    const shown = s.turns.filter((t) => turnRevealed(s, t))
+    if (s.blind && shown.length === 0) continue
     for (const slot of COMPARE_SLOTS) {
       const a = of(s, s[slot])
-      for (const t of s.turns) {
+      for (const t of shown) {
         const r = t[slot]
         if (r.status === 'done' && r.tokens && r.tokensPerSecond && r.tokensPerSecond > 0) { a.tokens += r.tokens; a.seconds += r.tokens / r.tokensPerSecond }
       }

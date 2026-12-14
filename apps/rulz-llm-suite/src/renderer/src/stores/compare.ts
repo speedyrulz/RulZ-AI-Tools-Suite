@@ -61,6 +61,9 @@ interface CompareState {
   runningId: string | null
   /** Lines under a column while it waits ("waits for its model to load"); never saved. */
   notes: Partial<Record<CompareSlot, string>>
+  /** A new compare the model gate refused: its setup and first prompt come back in the form, with the refusal sentence. */
+  refusedSetup: { setup: CompareSetup; prompt: string; message: string } | null
+  dismissRefusal: () => void
   /** Stop was pressed while a model load was still running: the compare waits for it to end. */
   stoppingLoad: boolean
   /** The scoreboard view is up instead of the list / a session. */
@@ -345,6 +348,8 @@ export function mergeAdapters(first: LoadAdapter[], second: LoadAdapter[]): Load
 export const useCompare = create<CompareState>((set, get) => {
   let stopper: AbortController | null = null
   let saveFailed = false
+  /** Why the newest refused turn was refused (nothing ran). */
+  let lastRefused: string | null = null
 
   const sessionOf = (id: string): CompareSession | undefined => {
     const e = get().entries.find((x) => x.ok && x.session.id === id)
@@ -383,7 +388,14 @@ export const useCompare = create<CompareState>((set, get) => {
     const gone = missingAdapters(c)
     if (gone.length) return { failed: `${gone.length === 1 ? 'An adapter' : 'Adapters'} of ${c.label} (${gone.map((g) => g.id).join(', ')}) ${gone.length === 1 ? 'is' : 'are'} no longer in your models folder, so this side cannot answer as set up.` }
     // A blind turn's load failures are not toasted: the toast would name the model (the column shows a sentence without names).
-    const r = await readyWith(c, adaptersToLoad(session, c), token, signal, session.blind)
+    // A blind session loads every adapter at strength 0: the real strengths ride on each request, and a load default taken from
+    // one candidate (or the order of the list, which follows who is prepared first) would show in Chat's adapter panel which candidate went first.
+    const neutral = (l: LoadAdapter[]): LoadAdapter[] => (session.blind ? l.map((a) => ({ id: a.id, scale: 0 })).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)) : l)
+    const own = adaptersNeeded(c)
+    const union = adaptersToLoad(session, c)
+    let r = await readyWith(c, neutral(union), token, signal, session.blind)
+    // The union load failed (say the other candidate's adapter does not fit this model): this side goes on with only its own.
+    if ((!r || 'failed' in r) && union.length > own.length && !signal.aborted) r = await readyWith(c, neutral(own), token, signal, session.blind)
     if (!r || 'failed' in r) return r
     return { adapters: requestAdapters(r.adapters, c.adapters), instanceId: r.instanceId }
   }
@@ -440,9 +452,13 @@ export const useCompare = create<CompareState>((set, get) => {
       if (stopper === ctrl) stopper = null
     }
     for (const slot of ['a', 'b'] as const) if (held[slot]) apply(slot, held[slot] as Partial<CompareReply>)
-    set({ running: false, runningId: null, stoppingLoad: false, notes: {} })
-    setCompareRunning(false)
+    const finishRunning = (): void => {
+      set({ running: false, runningId: null, stoppingLoad: false, notes: {} })
+      setCompareRunning(false)
+    }
     if (result.refused) {
+      finishRunning()
+      lastRefused = result.refused
       // Nothing ran: the turn is taken back, so the prompt can be sent again once the model is free.
       const refused = result.refused
       if (refused !== 'Stopped.') toast.error(`${refused} Wait for it to finish first.`)
@@ -457,7 +473,12 @@ export const useCompare = create<CompareState>((set, get) => {
       return false
     }
     const done = patchSession(sessionId, (s) => ({ ...s, updatedAt: new Date().toISOString() }))
-    if (done) await save(done)
+    // The turn counts as running (Send stays off) until the final save has answered.
+    try {
+      if (done) await save(done)
+    } finally {
+      finishRunning()
+    }
     return true
   }
 
@@ -479,6 +500,8 @@ export const useCompare = create<CompareState>((set, get) => {
     running: false,
     runningId: null,
     stoppingLoad: false,
+    refusedSetup: null,
+    dismissRefusal: () => set({ refusedSetup: null }),
     notes: {},
     board: false,
     active: false,
@@ -505,11 +528,15 @@ export const useCompare = create<CompareState>((set, get) => {
       const blindProblem = blindLoadProblem(setup.blind, setup.a, setup.b)
       if (blindProblem) return void toast.error(blindProblem)
       setCompareRunning(true)
+      set({ refusedSetup: null })
+      lastRefused = null
       const now = new Date().toISOString()
       let session = newSession({ title: sessionTitle(text), blind: setup.blind, a: setup.a, b: setup.b }, now, uid())
       session = { ...session, turns: [newTurn(session, text, now, uid(), Math.random)] }
       set((s) => ({ running: true, runningId: session.id, entries: sortEntries([{ ok: true as const, session }, ...s.entries]), openId: session.id, board: false }))
-      await runTurn(session.id, session.turns[0].id)
+      const ran = await runTurn(session.id, session.turns[0].id)
+      // Nothing ran (the gate was taken, or the wait for it was stopped): no session is kept and the form comes back as it was.
+      if (!ran && lastRefused) set({ refusedSetup: { setup, prompt, message: lastRefused === 'Stopped.' ? 'Stopped.' : `${lastRefused} Wait for it to finish first.` } })
     },
 
     send: async (prompt) => {

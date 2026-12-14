@@ -421,3 +421,21 @@ describe('a failed delete', () => {
     expect((await store.list())[0]).toMatchObject({ ok: true })
   })
 })
+
+describe('blind turns on the scoreboard', () => {
+  it('an unrevealed blind turn adds no speed, row or session to the named rows; once revealed it does', () => {
+    const fast = { ...done('x', 90, 90) }
+    const mk = (vote: 'a' | null): CompareSession => {
+      const s = session('bs', cand('p'), cand('q'), [vote], true)
+      return { ...s, turns: s.turns.map((t) => ({ ...t, a: { ...fast }, b: { ...done('y', 10, 10) } })) }
+    }
+    expect(compareScores([mk(null)])).toEqual([])
+    const rows = compareScores([mk('a')])
+    expect(rows.find((r) => r.label === 'p')).toMatchObject({ tokensPerSecond: 90, sessions: 1 })
+    // Another, unrevealed blind session of the same candidates changes nothing in those rows.
+    const more = compareScores([mk('a'), { ...session('bs2', cand('p'), cand('q'), [null], true, 50) }])
+    expect(more.find((r) => r.label === 'p')).toMatchObject({ tokensPerSecond: 90, sessions: 1 })
+    // A session that is not blind still counts at once.
+    expect(compareScores([session('pl', cand('p'), cand('q'), [null])])).toHaveLength(2)
+  })
+})

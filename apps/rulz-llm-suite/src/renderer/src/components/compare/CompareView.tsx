@@ -103,8 +103,14 @@ export function CompareView({ onBack }: { onBack: () => void }) {
   const board = useCompare((s) => s.board)
   const open = useCompare((s) => s.open)
   const showBoard = useCompare((s) => s.showBoard)
+  const refusedSetup = useCompare((s) => s.refusedSetup)
+  const dismissRefusal = useCompare((s) => s.dismissRefusal)
   const [setup, setSetup] = useState(false)
   useEffect(() => void init(), [init])
+  // A new compare the model gate refused: back to the form, with everything entered.
+  useEffect(() => {
+    if (refusedSetup) setSetup(true)
+  }, [refusedSetup])
   // A started compare opens its session.
   useEffect(() => {
     if (openId) setSetup(false)
@@ -131,7 +137,7 @@ export function CompareView({ onBack }: { onBack: () => void }) {
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-4xl space-y-6 px-6 py-8">
-        <Button size="sm" variant="ghost" onClick={board ? () => showBoard(false) : setup ? () => setSetup(false) : onBack}>
+        <Button size="sm" variant="ghost" onClick={board ? () => showBoard(false) : setup ? () => { dismissRefusal(); setSetup(false) } : onBack}>
           <ArrowLeft size={14} aria-hidden /> {board || setup ? 'All compares' : 'Chat'}
         </Button>
         <div>
@@ -147,7 +153,7 @@ export function CompareView({ onBack }: { onBack: () => void }) {
         ) : (
           <>
             <div className="flex items-center gap-2">
-              <Button variant="primary" disabled={running} onClick={() => setSetup(true)}>
+              <Button variant="primary" disabled={running} onClick={() => { dismissRefusal(); setSetup(true) }}>
                 <Plus size={15} aria-hidden /> New compare
               </Button>
               <Button onClick={() => showBoard(true)}>
