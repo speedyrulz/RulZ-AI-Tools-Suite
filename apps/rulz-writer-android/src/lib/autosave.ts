@@ -36,6 +36,12 @@ export interface Buffer {
   needsReload: boolean
   /** The next save asks the computer to snapshot the text it replaces (Keep mine, Accept). */
   snapshotNext: boolean
+  /**
+   * A save got no answer (lost connection, timeout): the computer may or may not hold what was sent, so `savedText`
+   * is not known to be on disk. The buffer counts as unsaved (even when its text equals `savedText`) until the
+   * computer answers a save: ok, or a conflict (then the owner chooses). A refusal does not clear it.
+   */
+  unconfirmed: boolean
 }
 
 export function loadBuffer(folder: string, file: NovelTextFile): Buffer {
@@ -52,12 +58,14 @@ export function loadBuffer(folder: string, file: NovelTextFile): Buffer {
     error: null,
     pendingChangeHash: null,
     needsReload: false,
-    snapshotNext: false
+    snapshotNext: false,
+    unconfirmed: false
   }
 }
 
+/** Unsaved: the text differs from the saved text, or the last save got no answer (see `unconfirmed`). */
 export function isDirty(b: Buffer): boolean {
-  return b.text !== b.savedText
+  return b.text !== b.savedText || b.unconfirmed
 }
 
 export function edit(b: Buffer, text: string): Buffer {
@@ -84,22 +92,27 @@ export function saving(b: Buffer): Buffer {
 export function afterSave(b: Buffer, sent: string, result: NovelSaveResult): Buffer {
   const base = { ...b, saving: null }
   if (result.ok) {
-    const saved = { ...base, pendingChangeHash: null, baseHash: result.hash, savedText: sent, error: null, changedOnDisk: 'none' as const, needsReload: false, snapshotNext: false }
+    // A snapshot asked for after this request was sent (an accept or restore while it was in flight) belongs to the
+    // next save, which carries the new text: keep it.
+    const snapshotNext = b.snapshotNext && b.text !== sent
+    const saved = { ...base, pendingChangeHash: null, baseHash: result.hash, savedText: sent, error: null, changedOnDisk: 'none' as const, needsReload: false, snapshotNext, unconfirmed: false }
     // A change event during the save with another hash means the computer changed the file after our write.
     if (b.pendingChangeHash !== null && b.pendingChangeHash !== result.hash) {
       return isDirty(saved) ? { ...saved, changedOnDisk: 'changed' } : { ...saved, needsReload: true }
     }
     return saved
   }
-  if (result.reason === 'conflict') return { ...base, conflict: { diskHash: result.diskHash, diskText: result.diskText }, error: null }
+  // An answer: what the disk holds is known now (the conflict sheet shows it), so an earlier lost save no longer matters.
+  if (result.reason === 'conflict') return { ...base, conflict: { diskHash: result.diskHash, diskText: result.diskText }, error: null, unconfirmed: false }
   if (result.reason === 'readOnly') return { ...base, readOnly: true, error: 'This file can’t be saved from here (it isn’t plain UTF-8 text).' }
   if (result.reason === 'blocked') return { ...base, error: 'The project is read-only on the computer because project.json or outline.json couldn’t be read.' }
   return { ...base, error: result.reason === 'error' && result.error ? result.error : 'The computer couldn’t save the file.' }
 }
 
-/** A failed request (no connection, timeout): the text stays unsaved. */
+/** A failed request (no connection, timeout): the text stays unsaved, and the computer may or may not have written
+ *  it, so the buffer stays unsaved even if its text is (or is later undone to) the saved text. */
 export function saveFailed(b: Buffer, message: string): Buffer {
-  return { ...b, saving: null, error: message }
+  return { ...b, saving: null, error: message, unconfirmed: true }
 }
 
 export type ChangeAction = 'ignore' | 'reload' | 'banner'
@@ -126,13 +139,13 @@ export function onChanged(b: Buffer, change: NovelChange): { buffer: Buffer; act
  *  it still conflicts if the disk moves again. */
 export function keepMine(b: Buffer): Buffer {
   if (!b.conflict) return b
-  return { ...b, baseHash: b.conflict.diskHash, savedText: b.conflict.diskText, conflict: null, changedOnDisk: 'none', snapshotNext: true }
+  return { ...b, baseHash: b.conflict.diskHash, savedText: b.conflict.diskText, conflict: null, changedOnDisk: 'none', snapshotNext: true, unconfirmed: false }
 }
 
 /** "Use the computer's version": the buffer becomes the disk text. */
 export function takeDisk(b: Buffer): Buffer {
   if (!b.conflict) return b
-  return { ...b, text: b.conflict.diskText, savedText: b.conflict.diskText, baseHash: b.conflict.diskHash, conflict: null, changedOnDisk: 'none', error: null, snapshotNext: false }
+  return { ...b, text: b.conflict.diskText, savedText: b.conflict.diskText, baseHash: b.conflict.diskHash, conflict: null, changedOnDisk: 'none', error: null, snapshotNext: false, unconfirmed: false }
 }
 
 /** The buffer replaced by a fresh read of the file (after a change on the computer, or "load it again"). */

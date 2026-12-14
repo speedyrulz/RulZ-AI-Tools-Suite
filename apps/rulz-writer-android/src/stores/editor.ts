@@ -147,6 +147,13 @@ export function createEditor(now: () => number = Date.now): EditorStore {
     const clearHistory = (): void => setHistory(emptyHistory)
     let timer: ReturnType<typeof setTimeout> | null = null
     let inflight: Promise<void> | null = null
+    /**
+     * The replacement (applyText: accept, restore) in progress. It owns the save until it is settled, rollback
+     * included: saveNow() and release() wait for `done` before they read the buffer or send anything. `done` always
+     * resolves, also when the operation lost ownership. Cleared by its own operation, and by drop(), release(), open().
+     */
+    let op: { token: number; done: Promise<void> } | null = null
+    let opSeq = 0
     let epoch = 0
     /** Counts changes to the buffer's text (typing, restore, accept, take the computer's text). */
     let revision = 0
@@ -260,7 +267,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       else if (!next.conflict) void forgetDraft(next.folder, next.path)
     }
 
-    const saveNow = async (): Promise<void> => {
+    /** Only applyText calls this directly: it does not wait for the replacement in progress (its own). */
+    const saveQueued = async (): Promise<void> => {
       clearTimer()
       // One save at a time: wait for the one in flight, then send whatever is unsaved by then.
       while (inflight) await inflight
@@ -269,11 +277,37 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       // Text typed while that save was in flight is still unsaved; the timer set by runSave sends it.
     }
 
+    /** Waits for a replacement in progress to settle (rolled back or kept), so nothing it took back out is sent. */
+    const settleOp = async (): Promise<void> => {
+      while (op) await op.done
+    }
+
+    const saveNow = async (): Promise<void> => {
+      clearTimer()
+      // A replacement owns the save until it is settled. Re-checked after every wake-up: a replacement may start
+      // while this waits for a save in flight, and its text must not be sent from here.
+      while (op || inflight) await (op ? op.done : inflight)
+      await saveQueued()
+    }
+
     /**
      * Saves what is unsaved, keeps a draft of anything that could not be saved, and clears the buffer. Refuses
      * (false) while a conflict waits for an answer: the ConflictSheet must be shown, not skipped.
      */
     const release = async (): Promise<boolean> => {
+      const at = epoch
+      clearTimer()
+      if (op) {
+        // A replacement in progress is settled first (kept, or rolled back), so its text is never sent from here.
+        set({ leaving: true })
+        try {
+          await settleOp()
+        } finally {
+          if (at === epoch) set({ leaving: false })
+        }
+        // The file was let go (drop) or another one opened meanwhile: nothing of this file is left to release.
+        if (at !== epoch) return true
+      }
       const b = get().buffer
       clearTimer()
       if (b?.conflict) return false
@@ -302,8 +336,9 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       }
       epoch++
       revision++
+      op = null
       clearHistory()
-      set({ buffer: null, offer: null, loadError: '', pendingSelection: null })
+      set({ buffer: null, offer: null, applying: false, loadError: '', pendingSelection: null })
       return true
     }
 
@@ -334,8 +369,9 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         }
         const at = ++epoch
         revision++
+        op = null
         clearHistory()
-        set({ buffer: null, loading: true, loadError: '', offer: null, pendingSelection: null })
+        set({ buffer: null, loading: true, loadError: '', offer: null, applying: false, pendingSelection: null })
         try {
           const file: NovelTextFile = await link.invoke('novel:readFile', folder, path)
           if (at !== epoch) return false
@@ -362,6 +398,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         clearTimer()
         epoch++
         revision++
+        // A replacement in progress is no longer this editor's: it must not touch what is opened next.
+        op = null
         clearHistory()
         set({ buffer: null, offer: null, leaving: false, applying: false, loadError: '', pendingSelection: null, loading: false })
       },
@@ -389,31 +427,45 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         if (!b0 || b0.readOnly || !editable()) return false
         const previous = b0.text
         const historyBefore = history
+        // This operation owns the save until it is settled; saveNow() and release() wait for `done`.
+        const token = ++opSeq
+        const at = epoch
+        let settle = (): void => undefined
+        const done = new Promise<void>((resolve) => (settle = resolve))
+        op = { token, done }
+        /** Still this operation's: not dropped, left or replaced by another file or another replacement. */
+        const mine = (): boolean => op?.token === token && epoch === at
         // No typing, undo or redo until this is settled, so a failed replacement can always be taken back out cleanly.
         set({ applying: true })
         try {
           revision++
           setHistory(recordStep(history, previous, text))
           update((b) => withSnapshot(edit(b, text)))
-          await saveNow()
+          await saveQueued()
+          // Outdated (the file was let go, maybe opened again with another replacement): touch nothing.
+          if (!mine()) return false
           const b = get().buffer
-          const saved = !!b && b.path === b0.path && b.savedText === text && !b.conflict && !b.error
+          const saved = !!b && b.path === b0.path && b.savedText === text && !b.conflict && !b.error && !b.unconfirmed
           if (!saved && b && b.path === b0.path && b.text === text) {
             // The save failed or conflicted: the AI text goes back out of the buffer (the job card still has it),
-            // so it is not autosaved later and Reject or another alternative still work.
+            // so it is not autosaved later and Reject or another alternative still work. The error stays: the job
+            // card points the owner to the message above the text. After a lost save the buffer stays unconfirmed
+            // (the computer may hold the AI text), so the old text is sent again on the old base: it saves, or the
+            // computer answers with a conflict.
             revision++
             setHistory(historyBefore)
             clearTimer()
             const rolled = { ...b, text: previous, snapshotNext: false }
-            // Back to the saved text: nothing is left to send, so the failed save's error must not linger (it would block a later restore).
-            if (!isDirty(rolled)) rolled.error = null
             set({ buffer: rolled })
             void storeDraft(rolled)
             if (isDirty(rolled) && !rolled.conflict) schedule(RETRY_MS)
           }
           return saved
         } finally {
-          set({ applying: false })
+          // `applying` belongs to whichever replacement holds it now; only this one's own is cleared.
+          if (mine()) set({ applying: false })
+          if (op?.token === token) op = null
+          settle()
         }
       },
 

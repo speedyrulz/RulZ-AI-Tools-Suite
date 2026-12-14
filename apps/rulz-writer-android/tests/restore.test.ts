@@ -115,22 +115,47 @@ describe('restoring an earlier version', () => {
     expect(store.getState().applying).toBe(false)
     expect(store.getState().buffer?.text).toBe('Now.')
     expect(store.getState().canUndo).toBe(false)
+    // The lost save leaves a retry timer: let go so it cannot fire into another test.
+    store.getState().drop()
   })
 
-  it('lets a second restore through after a restore save failed', async () => {
+  it('lets a second restore through after a restore save was refused, keeping the error', async () => {
+    const store = await opened('Now.', 'h1')
+    const first = store.getState().restoreVersion(PATH, 'Old.')
+    await flush()
+    take('novel:saveFile').resolve({ ok: false, reason: 'error', error: 'Disk full.' })
+    expect(await first).toMatch(/could not be saved/)
+    // The message stays (the screen points to it); the scene is back to its saved, confirmed text.
+    expect(store.getState().buffer).toMatchObject({ text: 'Now.', error: 'Disk full.', unconfirmed: false })
+    const second = store.getState().restoreVersion(PATH, 'Older.')
+    await flush()
+    const req = take('novel:saveFile')
+    expect(req.args[0]).toMatchObject({ text: 'Older.', baseHash: 'h1', snapshot: true })
+    req.resolve({ ok: true, hash: 'h2' })
+    expect(await second).toBeNull()
+    expect(store.getState().buffer).toMatchObject({ text: 'Older.', error: null })
+  })
+
+  it('after a lost restore save, a second restore first sends the scene again on the old base', async () => {
     const store = await opened('Now.', 'h1')
     const first = store.getState().restoreVersion(PATH, 'Old.')
     await flush()
     take('novel:saveFile').reject(new Error('offline'))
     expect(await first).toMatch(/could not be saved/)
-    expect(store.getState().buffer?.error).toBeFalsy()
+    // The computer may hold 'Old.': the scene is unconfirmed, and the error stays.
+    expect(store.getState().buffer).toMatchObject({ text: 'Now.', error: 'offline', unconfirmed: true })
     const second = store.getState().restoreVersion(PATH, 'Older.')
     await flush()
+    const again = take('novel:saveFile')
+    expect(again.args[0]).toMatchObject({ text: 'Now.', baseHash: 'h1' })
+    expect((again.args[0] as SaveArgs).snapshot).toBeUndefined()
+    again.resolve({ ok: true, hash: 'h1' })
+    await flush()
     const req = take('novel:saveFile')
-    expect((req.args[0] as SaveArgs).text).toBe('Older.')
+    expect(req.args[0]).toMatchObject({ text: 'Older.', baseHash: 'h1', snapshot: true })
     req.resolve({ ok: true, hash: 'h2' })
     expect(await second).toBeNull()
-    expect(store.getState().buffer?.text).toBe('Older.')
+    expect(store.getState().buffer).toMatchObject({ text: 'Older.', error: null, unconfirmed: false })
   })
 
   it('refuses a version of another file than the one open', async () => {

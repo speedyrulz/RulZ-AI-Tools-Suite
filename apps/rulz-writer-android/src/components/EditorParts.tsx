@@ -15,7 +15,7 @@ export function SaveBadge({ store }: { store: EditorStore }) {
   if (buffer.readOnly) return <Badge>Read only</Badge>
   if (buffer.conflict) return <Badge tone="danger">Conflict</Badge>
   if (buffer.saving !== null) return <Badge tone="neutral">Saving…</Badge>
-  if (buffer.error) return <Badge tone="warn">Not saved</Badge>
+  if (buffer.error && isDirty(buffer)) return <Badge tone="warn">Not saved</Badge>
   if (isDirty(buffer)) return <Badge tone="neutral">Unsaved</Badge>
   return <Badge tone="ok">Saved</Badge>
 }
@@ -60,7 +60,12 @@ export function EditorBanners({ store }: { store: EditorStore }) {
           </div>
         </Banner>
       )}
-      {buffer.error && !buffer.conflict && (
+      {buffer.error && !buffer.conflict && !isDirty(buffer) && (
+        <Banner icon={<CloudOff size={16} />} tone="warn" title="The last save didn’t go through">
+          <p>{buffer.error} Your text is as it was before, and nothing is waiting to be saved.</p>
+        </Banner>
+      )}
+      {buffer.error && !buffer.conflict && isDirty(buffer) && (
         <Banner icon={<CloudOff size={16} />} tone="warn" title="Your changes aren’t saved yet">
           <p>{buffer.error} They stay here and I try again.</p>
           <div className="mt-2">

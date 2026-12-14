@@ -151,6 +151,8 @@ describe('undo in the editor store', () => {
     expect(store.getState().buffer?.text).toBe('Old.')
     expect(store.getState().canUndo).toBe(false)
     expect(store.getState().canRedo).toBe(false)
+    // The lost save leaves a retry timer: let go so it cannot fire into another test.
+    store.getState().drop()
   })
 
   it('sends the undone text when the file is left while a save of the typed text is in flight', async () => {
