@@ -2266,8 +2266,12 @@ Rows: the index rows of the inbox whose path is ready **now** (with the same siz
   `partials`, so the startup check (`_note_unfinished_actions`) names a half copy of an inbox move like any other.
 - Status: `action_status()` has `op` `inbox-batch`, `name` = the current file, and `batch_done` / `batch_total` (files)
   while it runs (`done` / `total` are the current copy's bytes, as for a single move). At the end `last` = `{'op':
-  'inbox-batch', 'ok', 'code', 'message', 'time', 'done': [{name, path, key, to}], 'not_done': [{name, path, key}],
-  'key': None, 'from_key': None}`.
+  'inbox-batch', 'ok', 'code', 'message', 'time', 'done': [{name, path, key, to}], 'not_done': [{name, path, key,
+  why}], 'refused': [{name, path, key, why}], 'total', 'key': None, 'from_key': None}`. A `not_done` entry's `why` is
+  the refusal or failure text for the file that stopped the batch, and "Not started: the batch stopped before this
+  file." for the files after it ("Not started: cancelled." / "Not started: the app is closing." when Cancel or
+  closing stopped it before that file began). `refused` lists the rows the confirmed plan refused (never started),
+  with the plan's refusal. The end line in `actions.log` carries the same `done`, `not_done` and `refused`.
 - `actions.log`: a start and end line with op `inbox-batch` (paths, sizes, targets) and one start/end per file (op
   `move`, `batch` = its id). History: "Move from Downloads (batch)", the batch's id in `batch`; the startup note says
   "a Downloads inbox move did not finish", never a Holding batch. `close()` waits for it like a Holding batch
@@ -2311,6 +2315,81 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
   cross-drive move runs for real on temp folders with `same_fs` patched.
 - `SHGetKnownFolderPath` is only read (its answer is not checked against a known value on another PC).
 - The poller thread itself runs only in one test that turns it on; the others drive the tick with a fake clock.
+- Review fixes: the WSL `mtime_ns` of a side file is assumed to match Windows `lstat` for `shared_sides` (the WSL agent
+  is mocked); no real quantized GGUF was measured (fake Q4_K and F32 files only); `set_inbox` / `add_root` / `close`
+  run one after another in the tests, not truly at once; after close only the pin of the distro is checked, not a
+  real WSL partial's cleanup; OneDrive placeholders are simulated by patching `fsops._is_reparse`.
+
+## As built (0.10.0 core reviews: Codex, Antigravity, Grok)
+
+1. **Fresh look before a plan and each move** (`Poller.fresh_problem`, used by `_ready_row`): the poll can be 30 s old,
+   so the plan and `still_allowed` (right before `_run_one`) look again by path: `os.stat` equals the ready snapshot,
+   no partial own name or partial sibling exists now, and no `.crdownload` / `.part` in the folder differs from the
+   last poll. Otherwise the file is refused ("It started downloading again: ..." or "Another download ... is being
+   written now") and the poller forgets it (`Poller.forget`: not ready, the minute starts again).
+2. **Shared side files are bound**: a file whose side files a same-stem model shared at plan time records
+   `shared_with_key` and `shared_sides` (`[name, size, mtime_ns]` of `<stem>` + side suffix, sorted; in the
+   fingerprint). At the move, a different side-file set is accepted only when that same-stem model was moved earlier
+   in this batch and the side files now taken are exactly the bound ones; otherwise "its side files changed".
+3. **Overlaps on real locations**: `check_path` and `overlap_refusal` compare every folder as written and resolved
+   (`os.path.realpath`: links and junctions followed; WSL folders by their `/mnt/<d>` Windows form) against the
+   sources, workflow folders, holding override and the app's data folder, both ways (also `detect_workflow_folders`,
+   `add_detected_*`). A folder whose real location cannot be told is refused. `overlap_refusal` also counts the saved
+   `settings.inbox_path` (set_inbox saves before configure runs). Decision on a junction inbox: it is resolved and
+   compared, and then refused anyway (item 16).
+4. **Inbox rows not ready now are left alone** (`inbox.not_ready`): `_refusal` refuses every action on them, Hash all
+   skips them (explicit keys too), and the pickle check and Civitai (`civitai_lookup`, the lookup run) skip them.
+   Their rows and hashes stay; `inbox_list` lists only ready ones as before.
+5. **Scan re-stat**: `_scan_ready` stats each file again after its header read and emits it only when size and
+   mtime_ns still equal the ready snapshot.
+6. **Result details**: see `last` above (`not_done[].why`, `refused`).
+7. **set_inbox and the poller lifecycle**: `set_inbox` refuses while any file action runs (except the auto-empty) and
+   while a stopped poller thread is still finishing. `set_inbox`, `configure`, `start_thread`, `stop_thread` and
+   close's stop run under `Library._inbox_cfg_lock`; the check and save of `set_inbox` run under `Library._lock`, as
+   the overlap checks of `add_root` / `add_workflow_folder` do. `configure` creates the poller and starts the thread
+   only while `_closed` is false (checked under `_lock`); a running thread is kept across a folder change (each tick
+   reads the current root; `apply` drops a scan of the old folder) and is stopped only when the inbox goes off.
+8. **WSL distro pinned**: `run_moves` takes `lib._active` at the start and pins it (`batch._pinned`) around each
+   file's `_run_one`, so a copy cancelled by close still cleans its WSL partial up.
+9. **Cancel and destination**: after the re-plan the worker checks Cancel; `still_allowed` checks Cancel, the row's
+   hash still valid, and the destination still listed, turned on, `comfyui` and not the inbox (`_dest_problem`, which
+   the plan uses too: inbox files go to ComfyUI sources only).
+10. **No settle time while waiting**: a file waiting as `partial`, `empty` or `download` gets `stable_since = now` at
+    every poll, so the minute starts only once nothing writes (aria2 pre-allocates and keeps size and mtime steady).
+11. **Suggestions**: a Civitai type with no folder here (MotionModule, Hypernetwork, Other, any unknown type) gives no
+    suggestion, not a header guess. The Library's kind (`classify`) is unchanged; only the suggestion reads the tensor
+    names (`headers.tensor_facts`, cached): a header `lora` with no LoRA marker and `model.diffusion_model.` tensors
+    (classify's own diffusion hint) is suggested as a checkpoint (then `diffusion_models` when it is diffusion only);
+    an adapter with `ss_*` metadata and no known marker (GLoRA, IA3) stays `loras`. `NOT_DIFFUSION_PREFIXES` gained
+    `text_encoder.` and `text_encoder_2.`.
+12. **Free space per disk**: the plan asks free space at each file's destination folder and sums per file system
+    (side + device number of that folder from the side's `stat` op with `dev_of`; the folder itself when no device
+    is known), so two sources on one disk share it.
+13. **Small races**: the tensor cache is read and written under a lock and the computed value is returned.
+    `save_settings` refuses roots with the inbox id or kind `downloads`, and keeps the current `inbox_path` and
+    `inbox_target_root` (only `set_inbox` / `set_inbox_target` change them).
+14. **Whole-file proof for inbox files** (`headers.inbox_unfinished`, inbox scan only): safetensors (length check),
+    GGUF (`gguf_data_end`: the whole key table and tensor table parsed, the data start aligned by `general.alignment`,
+    the last tensor's offset + size by `GGML_TYPES` within the file; a type not in the table counts by offset;
+    `GGML_TYPES` was checked against llama.cpp's `gguf-py` `GGML_QUANT_SIZES`; string arrays are skipped without the
+    16 MB budget, so a large tokenizer is not taken for damage),
+    zips (torch.save `.ckpt` / `.pt` / `.pth` / `.bin`: a readable end-of-central-directory record with entries), a
+    `.bin` holding safetensors or GGUF. Anything else (a pickle `.ckpt` / `.pt` / `.bin`, `.onnx`) cannot be proved and
+    is `maybe_unfinished`. Such a file is shown, never ticked, refused in the plan ("may be an unfinished download",
+    checked before the hash), and **not hashed** (not queued by the inbox scan, Hash all or `start_hashing(keys)`;
+    `inbox.no_hash`): it can never be moved
+    from the inbox, and hashing would read a file that may still be growing. Files outside the inbox are judged as
+    before.
+15. **Poller thread lifetime**: `stop_thread` keeps the handle while the thread lives (`STOP_WAIT` 10 s) and returns
+    False; no second thread starts while one lives; `close()` then leaves the index open, as for the batch thread. The
+    inbox scan watches `lib._shutdown` between files (not the poller's own stop event: a turn-off lets the tick end
+    and `apply` drops its rows), and every header read is bounded in size (100 MB safetensors header, 16 MB GGUF key
+    budget; `gguf_data_end` skips arrays without reading them). The poll's `.bin` check and a zip's central-directory
+    read watch neither event; they read the start of the file or the zip's directory only.
+16. **Reparse points**: an inbox folder that is not a plain folder (a link, junction or other reparse point,
+    `fsops._plain_dir`) is refused after the overlap checks. The poller and the inbox scan skip any entry whose lstat
+    has `FILE_ATTRIBUTE_REPARSE_POINT` (OneDrive placeholders read as regular files to `os.stat`; a move would
+    download them), as the holding folder does.
 
 ## Known items after 0.10.0
 

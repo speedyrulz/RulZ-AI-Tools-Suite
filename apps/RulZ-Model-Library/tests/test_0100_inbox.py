@@ -150,11 +150,13 @@ def test_empty_partial_names_partial_siblings_and_other_downloads_hold_a_file_ba
     lib._inbox_tick(now=90)
     assert waiting_reasons(lib)['ok.safetensors'] == 'download'
     assert waiting_reasons(lib)['Unconfirmed 1234.crdownload'] == 'partial'
-    lib._inbox_tick(now=120)  # unchanged since the last poll: no longer holds the others back
+    lib._inbox_tick(now=120)  # unchanged since the last poll: no longer holds the others back, but the minute
+    assert waiting_reasons(lib)['ok.safetensors'] == 'changing'  # starts again once nothing is writing
+    lib._inbox_tick(now=181)
     assert str(dl / 'ok.safetensors') in lib._inbox_poller.ready
     with open(cr, 'ab') as f:
         f.write(b'more')
-    lib._inbox_tick(now=150)
+    lib._inbox_tick(now=190)
     assert str(dl / 'ok.safetensors') not in lib._inbox_poller.ready
 
 
@@ -469,7 +471,7 @@ def test_suggestions_from_civitai_types_and_header_kinds(libs, tree, make_gguf):
     headers_make(dl / 'dit.safetensors', {'double_blocks.0.img_attn.qkv.weight': ('F32', [6])})
     headers_make(dl / 'emb.safetensors', {'emb_params': ('F32', [7])})
     headers_make(dl / 'up.safetensors', {'model.0.weight': ('F32', [8])})
-    make_gguf(dl / 'q.gguf')
+    make_gguf(dl / 'q.gguf', tensor_count=0)  # 0.10.0 fixes: a whole GGUF (no tensors)
     lib = libs()
     ready_now(lib)
     k = lambda n: 'win:' + str(dl / n)  # noqa: E731
@@ -727,7 +729,7 @@ def test_a_file_that_changed_between_plan_and_run_stops_the_batch(libs, tree, mo
 def test_a_same_stem_pair_moves_with_the_side_files_going_to_the_second(libs, tree, make_gguf):
     dl = tree['dl']
     lora(dl / 'x.safetensors')
-    make_gguf(dl / 'x.gguf')
+    make_gguf(dl / 'x.gguf', tensor_count=0)
     (dl / 'x.json').write_text('{}', encoding='utf-8')
     lib = libs()
     ready_now(lib)
@@ -813,6 +815,7 @@ class FakeWsl:
     def __init__(self, lib, local: Path, free: int = 10 ** 13, fail_hold: bool = False):
         self.lib, self.local, self.free, self.fail_hold = lib, local, free, fail_hold
         self.calls = []
+        self.devs: dict = {}
         self.real = lib._op
         lib._op = self.op
 
@@ -828,6 +831,8 @@ class FakeWsl:
         self.calls.append(dict(req))
         if req['op'] == 'free':
             return {'free': self.free}
+        if req['op'] == 'stat':  # every folder on one device unless the test says otherwise
+            return {'exists': False, 'dev': {d: self.devs.get(d, 7) for d in req.get('dev_of') or []}}
         if req['op'] == 'held-list':
             return {'entries': []}
         assert req['op'] == 'copy', req
@@ -924,3 +929,549 @@ def test_a_cross_move_that_dies_between_copy_and_hold_stops_the_batch(wsl_lib, t
     assert [d['name'] for d in last['not_done']] == ['a.safetensors', 'b.safetensors']
     assert (dl / 'a.safetensors').exists() and (tmp_path / 'wslfs' / 'loras' / 'a.safetensors').exists()
     assert not (tmp_path / 'wslfs' / 'loras' / 'b.safetensors').exists()  # the batch stopped at the first file
+
+
+# ---------------------------------------------------------------- review fixes (round 1)
+
+def test_fix1_a_download_that_resumes_after_it_was_ready_is_refused_and_not_ready(libs, tree, monkeypatch):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lora(dl / 'b.safetensors', 2)
+    lora(dl / 'c.safetensors', 3)
+    lib = libs()
+    ready_now(lib)
+    items = _items(lib.inbox_list())
+    # in the plan: a partial file for it appeared since the last poll (aria2's control file)
+    (dl / 'c.safetensors.aria2').write_bytes(b'x')
+    plan = lib.inbox_plan_moves(items)
+    assert 'started downloading again' in plan['items'][2]['refusal']
+    assert plan['items'][0]['included'] and plan['items'][1]['included']
+    assert str(dl / 'c.safetensors') not in lib._inbox_poller.ready
+    (dl / 'c.safetensors.aria2').unlink()
+    # in the plan: the file itself grew since the last poll
+    with open(dl / 'b.safetensors', 'ab') as f:
+        f.write(b'z')
+    plan = lib.inbox_plan_moves(items[:2])
+    assert plan['included'] == 1 and 'started downloading again' in plan['items'][1]['refusal']
+    # right before the move: the batch stops at the file that started again
+    lib._inbox_tick(now=100)
+    lib._inbox_tick(now=200)
+    wait_hash(lib)
+    rows = lib.inbox_list()
+    assert [r['name'] for r in rows] == ['a.safetensors', 'b.safetensors', 'c.safetensors']
+    items = _items(rows)
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    real = Library._run_one
+
+    def resume_second(self, info, batch=None, before=None):
+        if info['row']['name'] == 'b.safetensors':
+            (dl / 'Unconfirmed 9.crdownload').write_bytes(b'chrome is writing')
+        return real(self, info, batch, before)
+
+    monkeypatch.setattr(Library, '_run_one', resume_second)
+    lib.inbox_move_many(items, fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and [d['name'] for d in last['done']] == ['a.safetensors']
+    nd = {d['name']: d['why'] for d in last['not_done']}
+    assert 'Another download' in nd['b.safetensors']
+    assert nd['c.safetensors'] == 'Not started: the batch stopped before this file.'
+    assert (dl / 'b.safetensors').exists() and str(dl / 'b.safetensors') not in lib._inbox_poller.ready
+
+
+def test_fix2_side_files_of_a_same_stem_pair_are_bound(libs, tree, make_gguf, monkeypatch):
+    dl = tree['dl']
+    lora(dl / 'x.safetensors')
+    make_gguf(dl / 'x.gguf', tensor_count=0)
+    (dl / 'x.json').write_text('{}', encoding='utf-8')
+    lib = libs()
+    ready_now(lib)
+    rows = {r['name']: r for r in lib.inbox_list()}
+    # only x.gguf in the batch; x.safetensors leaves by another way: the side files it takes now were never bound
+    items = [{'key': rows['x.gguf']['key'], 'root_id': COMFY, 'folder': 'loras'}]
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    real_slot = Library._take_slot
+
+    def move_sibling_away(self, op, name, allow_scan=False):  # after the confirm's plan, before the worker
+        out = real_slot(self, op, name, allow_scan)
+        os.replace(dl / 'x.safetensors', tree['comfy'] / 'x.safetensors')
+        return out
+
+    monkeypatch.setattr(Library, '_take_slot', move_sibling_away)
+    lib.inbox_move_many(items, fp)
+    last = wait_action(lib)['last']
+    monkeypatch.setattr(Library, '_take_slot', real_slot)
+    assert not last['ok'] and 'side files changed' in last['message'] and (dl / 'x.gguf').exists()
+    os.replace(tree['comfy'] / 'x.safetensors', dl / 'x.safetensors')
+    lib._inbox_tick(now=300)
+    lib._inbox_tick(now=400)
+    wait_hash(lib)
+    # both in the batch, but the shared side file changes after the first moved: refused
+    rows = {r['name']: r for r in lib.inbox_list()}
+    items = [{'key': rows['x.safetensors']['key'], 'root_id': COMFY, 'folder': 'loras'},
+             {'key': rows['x.gguf']['key'], 'root_id': COMFY, 'folder': 'loras'}]
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    real = Library._run_one
+
+    def change_json(self, info, batch=None, before=None):
+        out = real(self, info, batch, before)
+        (dl / 'x.json').write_text('{"changed": 1}', encoding='utf-8')
+        return out
+
+    monkeypatch.setattr(Library, '_run_one', change_json)
+    lib.inbox_move_many(items, fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and [d['name'] for d in last['done']] == ['x.safetensors']
+    assert 'side files changed' in last['not_done'][0]['why'] and (dl / 'x.gguf').exists()
+
+
+def test_fix3_overlaps_are_compared_where_folders_really_lead(libs, tree, tmp_path, monkeypatch):
+    import _winapi
+    lib = libs(inbox_path='')
+    link = tmp_path / 'LinkToLoras'
+    _winapi.CreateJunction(str(tree['comfy'] / 'loras'), str(link))
+    with pytest.raises(ValueError, match='inside ComfyUI'):
+        lib.set_inbox(str(link))
+    link2 = tmp_path / 'LinkToData'
+    (tmp_path / 'data').mkdir(exist_ok=True)
+    _winapi.CreateJunction(str(tmp_path / 'data'), str(link2))
+    with pytest.raises(ValueError, match="app's own data folder"):
+        lib.set_inbox(str(link2))
+    # the other way round: a new source that is a junction into the inbox
+    lib.set_inbox(str(tree['dl']))
+    (tree['dl'] / 'sub').mkdir()
+    link3 = tmp_path / 'LinkIntoDownloads'
+    _winapi.CreateJunction(str(tree['dl'] / 'sub'), str(link3))
+    with pytest.raises(ValueError, match='inside the Downloads inbox'):
+        lib.add_root('win', str(link3))
+    with pytest.raises(ValueError, match='Downloads inbox'):
+        lib.add_workflow_folder('win', str(link3))
+    # a folder whose real location cannot be told is refused
+    lib.set_inbox('')
+    other = tmp_path / 'Other'
+    other.mkdir()
+
+    def broken(p, *a, **k):
+        raise OSError(22, 'cannot resolve')
+
+    monkeypatch.setattr(os.path, 'realpath', broken)
+    with pytest.raises(ValueError, match='real location'):
+        lib.set_inbox(str(other))
+
+
+def test_fix4_a_stored_inbox_row_that_is_not_ready_is_left_alone(libs, tree, monkeypatch, tmp_path):
+    from rulz_model_library import picklescan
+    dl = tree['dl']
+    lora(dl / 'face.safetensors')
+    (dl / 'old.ckpt').write_bytes(b'PK\x03\x04' + b'\x00' * 100)
+    lib = libs()
+    lib._inbox_tick(now=0)
+    lib._hash.pause()
+    lib._inbox_tick(now=61)
+    key = 'win:' + str(dl / 'face.safetensors')
+    assert lib._index.get(key) and not lib._index.get(key)['sha256']
+    lib.close()
+    lib2 = libs()  # a restart: the rows stay, nothing is ready for 60 s
+    row = lib2._index.get(key)
+    assert row is not None
+    for op in ('delete', 'rename'):
+        p = lib2.plan_action(op, key=key, new_name='other.safetensors')
+        assert not p['ok'] and 'not a finished download' in p['refusal']
+    p = lib2.plan_action('move', key=key, root_id=COMFY, folder='loras')
+    assert not p['ok'] and 'not a finished download' in p['refusal']
+    lib2._hash.pause()
+    lib2.start_hashing()
+    assert key not in lib2._hash.queued_keys()
+    lib2.start_hashing([key])
+    assert key not in lib2._hash.queued_keys()
+    assert all(r['root_id'] != inbox.ROOT_ID for r in lib2._pickle_candidates(set()))
+    lib2._index.set_hash('win', row['real_path'], 'ab' * 32, row['size'], row['mtime'])
+    with pytest.raises(ValueError, match='not finished'):
+        lib2.civitai_lookup(key)
+    asked = []
+    from rulz_model_library import civitai
+    monkeypatch.setattr(civitai, 'lookup', lambda sha, index, force=False: asked.append(sha) or {})
+    lib2._civitai_worker()
+    assert 'ab' * 32 not in asked
+    # once ready again, everything works (the row and its hash were kept)
+    lib2._hash.resume()
+    lib2._inbox_tick(now=0)
+    lib2._inbox_tick(now=61)
+    wait_hash(lib2)
+    assert lib2.plan_action('delete', key=key)['ok']
+    assert not inbox.not_ready(lib2, lib2._index.get('win:' + str(dl / 'old.ckpt')))
+    assert {r['name'] for r in lib2.inbox_list()} == {'face.safetensors', 'old.ckpt'}
+
+
+def test_fix5_a_download_that_resumes_during_the_header_read_is_not_indexed(libs, tree, monkeypatch):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lib = libs()
+    lib._inbox_tick(now=0)
+    real = headers.inspect_file
+
+    def resume(path, fmt, size=-1):
+        out = real(path, fmt, size)
+        with open(path, 'ab') as f:
+            f.write(b'more bytes arrive')
+        return out
+
+    monkeypatch.setattr(headers, 'inspect_file', resume)
+    lib._inbox_tick(now=61)
+    assert not inbox_rows(lib)
+    assert lib._hash.queued_keys() == set() and lib._hash.current_key() is None
+
+
+def test_fix6_the_result_names_refused_files_and_why_each_file_was_not_moved(libs, tree, monkeypatch):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lora(dl / 'b.safetensors', 2)
+    headers_make(dl / 'cut.safetensors', LORA, cut=8)
+    lib = libs()
+    ready_now(lib)
+    rows = {r['name']: r for r in lib.inbox_list()}
+    items = _items([rows['a.safetensors'], rows['cut.safetensors'], rows['b.safetensors']])
+    plan = lib.inbox_plan_moves(items)
+    assert plan['included'] == 2 and plan['refused'] == 1
+    real = Library._run_one
+
+    def fail_first(self, info, batch=None, before=None):
+        def refuse():
+            raise OpFailed('changed', 'refused for the test')
+        return real(self, info, batch, refuse)
+
+    monkeypatch.setattr(Library, '_run_one', fail_first)
+    lib.inbox_move_many(items, plan['fingerprint'])
+    last = wait_action(lib)['last']
+    assert not last['ok'] and last['done'] == []
+    assert last['not_done'] == [
+        {'name': 'a.safetensors', 'path': str(dl / 'a.safetensors'), 'key': rows['a.safetensors']['key'],
+         'why': 'refused for the test'},
+        {'name': 'b.safetensors', 'path': str(dl / 'b.safetensors'), 'key': rows['b.safetensors']['key'],
+         'why': 'Not started: the batch stopped before this file.'}]
+    assert [r['name'] for r in last['refused']] == ['cut.safetensors']
+    assert 'unfinished download' in last['refused'][0]['why'] and last['refused'][0]['key'] == rows['cut.safetensors']['key']
+
+
+# ---------------------------------------------------------------- review fixes (round 2: Antigravity, Grok)
+
+import struct  # noqa: E402
+import threading  # noqa: E402
+import zipfile  # noqa: E402
+
+
+def _gstr(s):
+    b = s.encode('utf-8')
+    return struct.pack('<Q', len(b)) + b
+
+
+def whole_gguf(path, cut=0):
+    """A GGUF with one F32 tensor of 8 values in its table and its data (32 bytes) after the aligned start."""
+    out = b'GGUF' + struct.pack('<I', 3) + struct.pack('<QQ', 1, 1)
+    out += _gstr('general.architecture') + struct.pack('<I', 8) + _gstr('flux')
+    out += _gstr('w') + struct.pack('<I', 1) + struct.pack('<Q', 8) + struct.pack('<IQ', 0, 0)
+    out += b'\x00' * ((-len(out)) % 32)
+    out += b'\x01' * 32
+    if cut:
+        out = out[:-cut]
+    Path(path).write_bytes(out)
+    return Path(path)
+
+
+def test_fix7_set_inbox_waits_for_any_file_action_and_nothing_starts_after_close(libs, tree, monkeypatch):
+    lib = libs(inbox_path='')
+    with lib._lock:
+        lib._act.update(running=True, op='move')
+    with pytest.raises(ValueError, match='A file action is running'):
+        lib.set_inbox(str(tree['dl']))
+    with lib._lock:
+        lib._act.update(op='auto-empty')  # it only touches holding folders
+    lib.set_inbox(str(tree['dl']))
+    with lib._lock:
+        lib._act.update(running=False, op='')
+    # the saved setting counts for the overlap check before configure takes it up
+    lib.set_inbox('')
+    monkeypatch.setattr(inbox, 'configure', lambda lib_: None)
+    lib.set_inbox(str(tree['dl']))
+    (tree['dl'] / 'sub').mkdir()
+    with pytest.raises(ValueError, match='Downloads inbox'):
+        lib.add_root('win', str(tree['dl'] / 'sub'))
+    monkeypatch.undo()
+    # after close, configure starts no poller thread
+    lib2 = libs()
+    lib2.INBOX_THREAD_IN_TESTS = True
+    lib2.close()
+    inbox.configure(lib2)
+    assert not inbox.thread_alive(lib2)
+
+
+def test_fix15_a_poller_thread_that_does_not_end_keeps_its_handle_and_the_index_open(libs, tree, monkeypatch):
+    lib = libs()
+    release = threading.Event()
+    t = threading.Thread(target=release.wait, args=(30,), daemon=True)
+    t.start()
+    lib._inbox_thread, lib._inbox_stop = t, threading.Event()
+    monkeypatch.setattr(inbox, 'STOP_WAIT', 0.2)
+    assert inbox.stop_thread(lib) is False and lib._inbox_thread is t
+    assert inbox.start_thread(lib) is False and lib._inbox_thread is t  # no second thread
+    with pytest.raises(ValueError, match='still finishing'):
+        lib.set_inbox('')
+    closed = []
+    real_close = lib._index.close
+    monkeypatch.setattr(lib._index, 'close', lambda: closed.append(1))
+    lib.close()
+    assert closed == []  # left open under the living thread
+    release.set()
+    t.join(5)
+    real_close()
+
+
+def test_fix8_the_batch_pins_the_wsl_distro_for_each_file(libs, tree, monkeypatch):
+    lora(tree['dl'] / 'a.safetensors')
+    lib = libs()
+    lib._active = 'Test'
+    ready_now(lib)
+    items = _items(lib.inbox_list())
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    seen = []
+    real = Library._run_one
+
+    def spy(self, info, batch=None, before=None):
+        seen.append(getattr(self._op_pin, 'distro', ''))
+        return real(self, info, batch, before)
+
+    monkeypatch.setattr(Library, '_run_one', spy)
+    lib.inbox_move_many(items, fp)
+    assert wait_action(lib)['last']['ok']
+    assert seen == ['Test'] and getattr(lib._op_pin, 'distro', '') == ''
+
+
+def test_fix9_cancel_after_the_plan_and_a_destination_turned_off_stop_the_move(libs, tree, monkeypatch):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lora(dl / 'b.safetensors', 2)
+    lib = libs()
+    ready_now(lib)
+    items = _items(lib.inbox_list())
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    real_plan = Library._plan
+
+    def cancel_after_plan(self, *a, **k):
+        out = real_plan(self, *a, **k)
+        if a and a[0] == 'move' and self._act['running']:
+            self._act_cancel.set()
+        return out
+
+    monkeypatch.setattr(Library, '_plan', cancel_after_plan)
+    lib.inbox_move_many(items, fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and last['code'] == 'cancelled' and last['done'] == []
+    assert (dl / 'a.safetensors').exists()
+    monkeypatch.undo()
+    # the destination turned off between the plan and the move: refused right before it
+    fp = lib.inbox_plan_moves(items)['fingerprint']
+    real = Library._run_one
+
+    def turn_off(self, info, batch=None, before=None):
+        self._settings = dataclasses_replace(self._settings, roots=[
+            Root(COMFY, 'ComfyUI', 'win', str(tree['comfy']), 'comfyui', enabled=False)])
+        return real(self, info, batch, before)
+
+    monkeypatch.setattr(Library, '_run_one', turn_off)
+    lib.inbox_move_many(items, fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'turned off' in last['not_done'][0]['why'] and (dl / 'a.safetensors').exists()
+
+
+def dataclasses_replace(obj, **kw):
+    import dataclasses
+    return dataclasses.replace(obj, **kw)
+
+
+def test_fix10_an_aria2_download_waits_a_full_minute_after_its_control_file_goes(libs, tree):
+    dl = tree['dl']
+    lora(dl / 'big.safetensors')  # aria2 pre-allocates the full size and keeps it steady
+    (dl / 'big.safetensors.aria2').write_bytes(b'ctl')
+    lib = libs()
+    lib._inbox_tick(now=0)
+    lib._inbox_tick(now=100)
+    assert waiting_reasons(lib)['big.safetensors'] == 'partial'
+    (dl / 'big.safetensors.aria2').unlink()
+    lib._inbox_tick(now=101)
+    assert waiting_reasons(lib)['big.safetensors'] == 'changing'
+    lib._inbox_tick(now=150)
+    assert str(dl / 'big.safetensors') not in lib._inbox_poller.ready
+    lib._inbox_tick(now=162)
+    assert str(dl / 'big.safetensors') in lib._inbox_poller.ready
+
+
+def test_fix11_suggestions_unmapped_civitai_types_ss_meta_and_text_encoders(libs, tree):
+    dl = tree['dl']
+    lora(dl / 'motion.safetensors')
+    headers_make(dl / 'ssdiff.safetensors', {'model.diffusion_model.x': ('F32', [2])},
+                 meta={'ss_network_module': 'networks.lora'})
+    headers_make(dl / 'te.safetensors', {'text_encoder.x': ('F32', [2]), 'transformer.y': ('F32', [3])})
+    lib = libs()
+    ready_now(lib)
+    _civ(lib, 'win:' + str(dl / 'motion.safetensors'), 'MotionModule')
+    rows = {r['name']: r for r in lib.inbox_list()}
+    assert rows['motion.safetensors']['suggest_kind'] == ''  # not a header guess either
+    assert lib._index.get('win:' + str(dl / 'ssdiff.safetensors'))['kind'] == 'lora'  # the Library's kind stays
+    assert rows['ssdiff.safetensors']['suggest_kind'] == 'diffusion_models'  # not loras
+    assert not headers.diffusion_only(str(dl / 'te.safetensors'), 'safetensors')
+
+
+def test_fix12_free_space_is_summed_per_disk_not_per_source(libs, tree, tmp_path):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lora(dl / 'b.safetensors', 2)
+    other = '/home/u/Other/models'
+    lib = libs(roots=[Root('wsl-comfy', 'ComfyUI (WSL)', 'wsl', WSL_MODELS, 'comfyui'),
+                      Root('wsl-other', 'Other (WSL)', 'wsl', other, 'comfyui')])
+    lib._active = 'Test'
+    ready_now(lib)
+    size = os.path.getsize(dl / 'a.safetensors')
+    fake = FakeWsl(lib, tmp_path / 'wslfs', free=fsops.FREE_MARGIN + size + 10)
+    rows = {r['name']: r for r in lib.inbox_list()}
+    items = [{'key': rows['a.safetensors']['key'], 'root_id': 'wsl-comfy', 'folder': 'loras'},
+             {'key': rows['b.safetensors']['key'], 'root_id': 'wsl-other', 'folder': 'loras'}]
+    plan = lib.inbox_plan_moves(items)  # both on one disk: room for one
+    assert plan['included'] == 1 and 'Not enough free space' in plan['items'][1]['refusal']
+    assert any(c['op'] == 'free' and c['path'] == other + '/loras' for c in fake.calls) or \
+        any(c['op'] == 'free' and c['path'] == WSL_MODELS + '/loras' for c in fake.calls)
+    fake.devs = {WSL_MODELS + '/loras': 1, other + '/loras': 2}  # two disks: room for each
+    assert lib.inbox_plan_moves(items)['included'] == 2
+
+
+def test_fix13_the_tensor_cache_survives_a_clear_and_save_settings_keeps_the_inbox(libs, tree, monkeypatch):
+    dl = tree['dl']
+    headers_make(dl / 'unet.safetensors', {'model.diffusion_model.x': ('F32', [5])})
+    lib = libs()
+    ready_now(lib)
+    real = headers.tensor_facts
+
+    def clearing(path, fmt):
+        out = real(path, fmt)
+        lib._inbox_tensor_cache.clear()
+        return out
+
+    monkeypatch.setattr(headers, 'tensor_facts', clearing)
+    rec = lib.file('win:' + str(dl / 'unet.safetensors'))
+    assert inbox._tensor_facts(lib, rec)['diffusion_only'] is True
+    s = lib.settings()
+    with pytest.raises(ValueError, match='not a source'):
+        lib.save_settings(dataclasses_replace(s, roots=list(s.roots) + [
+            Root('x', 'X', 'win', str(tree['dl']), 'downloads')]))
+    with pytest.raises(ValueError, match='not a source'):
+        lib.save_settings(dataclasses_replace(s, roots=list(s.roots) + [
+            Root(inbox.ROOT_ID, 'X', 'win', str(tree['dl']), 'custom')]))
+    lib.save_settings(dataclasses_replace(s, inbox_path='', inbox_target_root='nope', hash_auto=True))
+    assert lib.settings().inbox_path == str(tree['dl']) and lib.settings().inbox_target_root == ''
+    assert lib.settings().hash_auto is True
+
+
+def test_fix14_inbox_files_must_prove_they_are_whole(libs, tree, make_gguf):
+    dl = tree['dl']
+    whole_gguf(dl / 'whole.gguf')
+    whole_gguf(dl / 'cut.gguf', cut=8)
+    make_gguf(dl / 'stub.gguf')  # header only: the tensor table is missing
+    with zipfile.ZipFile(dl / 'whole.ckpt', 'w') as z:  # torch.save's zip (.pt under 1 MB is not a model)
+        z.writestr('archive/data.pkl', b'\x80\x02}q\x00.')
+        z.writestr('archive/data/0', b'\x00' * 2048)
+    data = (dl / 'whole.ckpt').read_bytes()
+    (dl / 'cut.ckpt').write_bytes(data[:-30])
+    (dl / 'pickle.ckpt').write_bytes(b'\x80\x02}q\x00.' + b'\x00' * 2048)
+    (dl / 'model.onnx').write_bytes(b'\x08\x07' + b'\x00' * 2048)
+    for n in ('whole.gguf', 'whole.ckpt'):
+        assert headers.inbox_unfinished(str(dl / n), n.split('.')[1]) == '', n
+    for n in ('cut.gguf', 'stub.gguf', 'cut.ckpt', 'pickle.ckpt', 'model.onnx'):
+        assert headers.inbox_unfinished(str(dl / n), n.split('.')[1]) != '', n
+    lib = libs()
+    ready_now(lib)
+    rows = {r['name']: r for r in lib.inbox_list()}
+    assert not rows['whole.gguf']['maybe_unfinished'] and rows['whole.gguf']['hash_state'] == 'done'
+    assert not rows['whole.ckpt']['maybe_unfinished']
+    for n in ('cut.gguf', 'stub.gguf', 'cut.ckpt', 'pickle.ckpt', 'model.onnx'):
+        assert rows[n]['maybe_unfinished'] and not rows[n]['ticked_by_default'], n
+        assert rows[n]['hash_state'] != 'done', n  # never hashed as if finished
+    plan = lib.inbox_plan_moves([{'key': rows['stub.gguf']['key'], 'root_id': COMFY, 'folder': 'loras'}])
+    assert plan['included'] == 0 and 'unfinished download' in plan['items'][0]['refusal']
+    # a regular source judges the same stub as before (the inbox rule is the inbox's only)
+    make_gguf(tree['comfy'] / 'loras' / 'stub.gguf')
+    header, error = headers.inspect_file(str(tree['comfy'] / 'loras' / 'stub.gguf'), 'gguf')
+    assert error == ''
+
+
+def test_fix16_junction_inbox_and_reparse_point_files_are_refused(libs, tree, tmp_path, monkeypatch):
+    import _winapi
+    lib = libs(inbox_path='')
+    (tmp_path / 'Plain').mkdir()
+    _winapi.CreateJunction(str(tmp_path / 'Plain'), str(tmp_path / 'Jn'))
+    with pytest.raises(ValueError, match='link or junction'):
+        lib.set_inbox(str(tmp_path / 'Jn'))
+    lib.set_inbox(str(tree['dl']))
+    lora(tree['dl'] / 'cloud.safetensors', 3)
+    lora(tree['dl'] / 'local.safetensors')
+    cloud = os.path.getsize(tree['dl'] / 'cloud.safetensors')
+    assert cloud != os.path.getsize(tree['dl'] / 'local.safetensors')
+    real = fsops._is_reparse
+    monkeypatch.setattr(fsops, '_is_reparse', lambda st: st.st_size == cloud or real(st))  # a OneDrive placeholder
+    lib._inbox_poller.created = 0.0
+    ready_now(lib)
+    assert {r['name'] for r in lib.inbox_list()} == {'local.safetensors'}
+    assert 'cloud.safetensors' not in waiting_reasons(lib)
+
+
+def test_fix11_an_ss_adapter_without_known_markers_stays_a_lora(libs, tree):
+    dl = tree['dl']
+    headers_make(dl / 'glora.safetensors', {'lora_unet_x.a1.weight': ('F32', [2]), 'lora_unet_x.b1.weight': ('F32', [2])},
+                 meta={'ss_network_module': 'lycoris.kohya'})
+    lib = libs()
+    ready_now(lib)
+    rows = {r['name']: r for r in lib.inbox_list()}
+    assert rows['glora.safetensors']['suggest_kind'] == 'loras'
+
+
+def quant_gguf(path, cut=0):
+    """A GGUF with one Q4_K tensor of 512 values: 2 blocks of 144 bytes."""
+    out = b'GGUF' + struct.pack('<I', 3) + struct.pack('<QQ', 1, 2)
+    out += _gstr('general.alignment') + struct.pack('<I', 4) + struct.pack('<I', 64)
+    out += _gstr('tokenizer.ggml.tokens') + struct.pack('<I', 9) + struct.pack('<I', 8) + struct.pack('<Q', 3)
+    out += _gstr('a') + _gstr('bb') + _gstr('ccc')
+    out += _gstr('blk.0.w') + struct.pack('<I', 2) + struct.pack('<QQ', 256, 2) + struct.pack('<IQ', 12, 0)
+    out += b'\x00' * ((-len(out)) % 64)
+    out += b'\x02' * 288
+    Path(path).write_bytes(out[:-cut] if cut else out)
+    return Path(path)
+
+
+def test_fix14_a_block_quantized_gguf_is_measured_by_its_blocks(tree):
+    dl = tree['dl']
+    quant_gguf(dl / 'q4k.gguf')
+    quant_gguf(dl / 'q4k_cut.gguf', cut=1)
+    assert headers.inbox_unfinished(str(dl / 'q4k.gguf'), 'gguf') == ''
+    assert 'shorter' in headers.inbox_unfinished(str(dl / 'q4k_cut.gguf'), 'gguf')
+    assert headers.GGML_TYPES[12] == (256, 144) and headers.GGML_TYPES[8] == (32, 34)
+
+
+def test_fix4_hash_all_queues_other_sources_and_ready_inbox_files_together(libs, tree, monkeypatch):
+    lora(tree['dl'] / 'a.safetensors')
+    lora(tree['comfy'] / 'loras' / 'old.safetensors', 2)
+    lib = libs()
+    ready_now(lib)
+    inbox_key = 'win:' + str(tree['dl'] / 'a.safetensors')
+    calls = []
+    monkeypatch.setattr(lib._hash, 'start', lambda keys=None, root_ids=None: calls.append((keys, root_ids)) or 0)
+    monkeypatch.setattr(lib, '_hash_ok', lambda r: False)
+    lib.start_hashing()
+    assert calls[0] == (None, {COMFY}) and calls[1] == ([inbox_key], None)
+
+
+def test_fix2_the_side_files_of_a_plan_read_as_the_stem_rule_reads_them(libs, tree):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    (dl / 'a.json').write_text('{}', encoding='utf-8')
+    lib = libs()
+    ready_now(lib)
+    _answer, entries = inbox.plan(lib, _items(lib.inbox_list()))
+    sides = inbox._stem_side_files(str(dl / 'a.safetensors'))
+    assert sides and sides == inbox._side_sig(entries[0]['info'])

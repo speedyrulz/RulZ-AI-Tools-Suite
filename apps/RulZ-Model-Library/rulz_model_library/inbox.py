@@ -11,6 +11,7 @@ import json
 import logging
 import ntpath
 import os
+import posixpath
 import stat
 import threading
 import time
@@ -127,6 +128,20 @@ def _overlap(a: str, b: str) -> str:
     return ''
 
 
+class Unresolvable(ValueError):
+    """A folder whose real location cannot be told."""
+
+
+def _forms(path: str) -> set:
+    """A Windows folder as written and where it really leads (links and junctions resolved), both normalized.
+    Unresolvable when the real location cannot be told."""
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError) as e:
+        raise Unresolvable('The real location of %s cannot be told (%s).' % (path, e))
+    return {_norm(path), _norm(real)}
+
+
 def _win_form(lib, side: str, path: str) -> str:
     """A source or folder as a normalized Windows path ('' for a WSL folder outside /mnt/<d>)."""
     if side == 'win':
@@ -138,8 +153,31 @@ def _win_form(lib, side: str, path: str) -> str:
     return _norm(w) if w else ''
 
 
+def _other_forms(lib, side: str, path: str) -> set:
+    """Every form of a source, workflow or holding folder to compare with the inbox: as written and resolved (a WSL
+    folder under /mnt/<d> by its Windows form). A folder that cannot be resolved is compared as written."""
+    w = _win_form(lib, side, path)
+    if not w:
+        return set()
+    try:
+        return _forms(w)
+    except Unresolvable:
+        return {w}
+
+
+def _overlap_any(mine: set, others: set) -> str:
+    """The first overlap of any form with any other ('same' before 'inside' before 'contains'), '' for none."""
+    found = {_overlap(a, b) for a in mine for b in others} - {''}
+    for how in ('same', 'inside', 'contains'):
+        if how in found:
+            return how
+    return ''
+
+
 def check_path(lib, path: str, must_exist: bool = True) -> str:
-    """The inbox folder as it is stored (normalized), or ValueError with the refusal. See the contract."""
+    """The inbox folder as it is stored (normalized, as written), or ValueError with the refusal. Every comparison is
+    made both as written and where the folder really leads (links and junctions resolved): an inbox that is a
+    junction into a source is refused like the source itself. See the contract."""
     path = (path or '').strip()
     if not path:
         raise ValueError('Choose a folder.')
@@ -147,22 +185,25 @@ def check_path(lib, path: str, must_exist: bool = True) -> str:
     if len(drive) != 2 or drive[1] != ':' or not rest.startswith(('\\', '/')):
         raise ValueError('Give the inbox as a full Windows folder path, like C:\\Users\\me\\Downloads.')
     path = os.path.normpath(path)
-    if os.path.splitdrive(path)[1] in ('\\', '/', ''):
-        raise ValueError('A whole drive cannot be the inbox: choose a folder.')
-    why = test_guard(path)
-    if why:
-        raise ValueError(why)
+    try:
+        mine = _forms(path)
+    except Unresolvable as e:
+        raise ValueError('%s It cannot be the inbox.' % e)
+    for form in sorted(mine):
+        if os.path.splitdrive(form)[1] in ('\\', '/', ''):
+            raise ValueError('A whole drive cannot be the inbox: choose a folder.')
+        why = test_guard(form)
+        if why:
+            raise ValueError(why)
+        if any(seg.lower() == fsops.HOLDING_NAME for seg in form.split(os.sep)):
+            raise ValueError('A holding folder cannot be the inbox.')
     if must_exist and not os.path.isdir(path):
         raise ValueError('That folder does not exist: %s' % path)
-    me = _norm(path)
-    if any(seg.lower() == fsops.HOLDING_NAME for seg in me.split(os.sep)):
-        raise ValueError('A holding folder cannot be the inbox.')
     override = lib._holding_override('win')
-    if override and _overlap(me, _norm(override)):
+    if override and _overlap_any(mine, _other_forms(lib, 'win', override)):
         raise ValueError('The inbox cannot overlap the holding folder (%s).' % override)
     for r in lib._settings.roots:
-        other = _win_form(lib, r.side, r.path)
-        how = _overlap(me, other) if other else ''
+        how = _overlap_any(mine, _other_forms(lib, r.side, r.path))
         if how == 'same':
             raise ValueError('That folder is a source already (%s): it cannot be the inbox too.' % r.label)
         if how == 'inside':
@@ -170,23 +211,37 @@ def check_path(lib, path: str, must_exist: bool = True) -> str:
         if how == 'contains':
             raise ValueError('That folder contains %s, which is scanned: it cannot be the inbox.' % r.label)
     for f in lib._settings.workflow_folders:
-        other = _win_form(lib, f.side, f.path)
-        if other and _overlap(me, other):
+        if _overlap_any(mine, _other_forms(lib, f.side, f.path)):
             raise ValueError('That folder overlaps the workflow folder %s: it cannot be the inbox.' % f.label)
-    if _overlap(me, _norm(str(lib._dir))):
+    if _overlap_any(mine, _other_forms(lib, 'win', str(lib._dir))):
         raise ValueError("That folder overlaps the app's own data folder: it cannot be the inbox.")
+    if os.path.lexists(path) and not fsops._plain_dir(path):
+        # after the overlap checks (their messages say more); a link to a harmless folder is refused too, as the
+        # holding folder refuses one: give the real folder
+        raise ValueError('That folder is a link or junction (or another reparse point): give the real folder it '
+                         'leads to instead.')
     return path
 
 
 def overlap_refusal(lib, side: str, path: str, what: str = 'That folder') -> str:
-    """Why a new source or workflow folder cannot be added because of the inbox ('' = it can)."""
-    root = lib._inbox_root_obj
-    if root is None:
+    """Why a new source or workflow folder cannot be added because of the inbox ('' = it can). Compared as written
+    and resolved, both sides; a new folder whose real location cannot be told is refused while the inbox is on."""
+    # the inbox in use and the one in the settings (set_inbox saves before configure takes it up: both count)
+    inboxes = {p for p in ((lib._inbox_root_obj.path if lib._inbox_root_obj is not None else ''),
+                           getattr(lib._settings, 'inbox_path', '') or '') if p}
+    if not inboxes:
         return ''
-    other = _win_form(lib, side, path)
-    if not other:
+    w = _win_form(lib, side, path)
+    if not w:
         return ''
-    how = _overlap(other, _norm(root.path))
+    try:
+        new = _forms(w)
+    except Unresolvable as e:
+        return '%s Turn the Downloads inbox off first, or choose another folder.' % e
+    others: set = set()
+    for p in inboxes:
+        others |= _other_forms(lib, 'win', p)
+    how = _overlap_any(new, others)
     if how == 'same':
         return '%s is the Downloads inbox.' % what
     if how == 'inside':
@@ -269,8 +324,9 @@ class Poller:
                                         'why': WAIT_WHY['partial'], 'since': None})
                 continue
             try:
-                if stat.S_ISLNK(os.lstat(p).st_mode):
-                    continue  # links are never candidates
+                lst = os.lstat(p)
+                if stat.S_ISLNK(lst.st_mode) or fsops._is_reparse(lst):
+                    continue  # links, junctions and cloud placeholders (OneDrive) are never candidates
                 st = os.stat(p)  # by path: a directory entry lags for a file another program has open
             except OSError:
                 continue
@@ -292,6 +348,10 @@ class Poller:
                 reason = 'changing'
             elif active:
                 reason = 'download'
+            if reason in ('partial', 'empty', 'download'):
+                # the minute starts only once nothing is writing (aria2 pre-allocates the full size and keeps it
+                # steady beside its .aria2 file): no settle time is earned while it waits for this
+                state[p] = (size, mtime_ns, now)
             if fmt == 'bin' and size > 0 and not self._bin_model(p, size, mtime_ns):
                 continue  # a .bin is listed only when its start reads as a model
             if reason:
@@ -318,6 +378,60 @@ class Poller:
         from .index import same_stat
         return same_stat(size, mtime, got[0], got[1] / 1e9)
 
+    def forget(self, path: str) -> None:
+        """The file is not finished after all: it needs STABLE_SECONDS again from the next poll."""
+        self.ready.pop(path, None)
+        self.state.pop(path, None)
+
+    def fresh_problem(self, path: str) -> str:
+        """Look at a ready file again now, between polls: '' when it is still exactly as the poll found it, else why
+        not (and it is not ready any more). Checked before a plan and right before each move."""
+        snap = self.ready.get(path)
+        if snap is None:
+            return 'It is not a finished download right now: wait until it has been unchanged for a minute.'
+        why = ''
+        try:
+            st = os.stat(path)
+            names = os.listdir(self.path)
+        except OSError:
+            why = 'It is not in the Downloads folder any more.'
+        else:
+            name = os.path.basename(path)
+            low = name.lower()
+            lower = {n.lower() for n in names}
+            stem = os.path.splitext(low)[0]
+            if (st.st_size, st.st_mtime_ns) != tuple(snap):
+                why = 'It started downloading again: it changed since it was found finished.'
+            elif stem.endswith(PARTIAL_EXTS) or any(low + x in lower for x in PARTIAL_EXTS):
+                why = 'It started downloading again: a partial download file for it is there now.'
+            else:
+                for n in names:
+                    if n.lower().endswith(WATCH_EXTS):
+                        try:
+                            w = os.stat(os.path.join(self.path, n))
+                        except OSError:
+                            continue
+                        if self.watch.get(n) != (w.st_size, w.st_mtime_ns):
+                            why = 'Another download in the Downloads folder is being written now: wait for it.'
+                            break
+        if why:
+            self.forget(path)
+        return why
+
+
+def no_hash(lib, row: dict | None) -> bool:
+    """An inbox row that is not hashed: not ready now, or maybe unfinished (its format does not prove it whole)."""
+    return not_ready(lib, row) or bool(row and row.get('root_id') == ROOT_ID and not row.get('header_ok'))
+
+
+def not_ready(lib, row: dict | None) -> bool:
+    """An inbox row whose file is not ready now (by the latest poll, same size and mtime). Such a row stays in the
+    index with its hash, but nothing acts on it: no action, no hashing, no pickle check, no Civitai lookup."""
+    if not row or row.get('root_id') != ROOT_ID:
+        return False
+    poller = lib._inbox_poller
+    return poller is None or not poller.is_ready(row['path'], row['size'], row['mtime'])
+
 
 # ------------------------------------------------------------------ the Library side: on/off, poller thread, scan
 
@@ -340,8 +454,15 @@ def effective_root(lib) -> tuple:
 
 def configure(lib) -> None:
     """Set the inbox root from the settings, drop rows of another inbox folder (rows only), and (re)start polling.
-    Called at start and after the inbox setting changed."""
-    stop_thread(lib)
+    Called at start and after the inbox setting changed. Under lib._inbox_cfg_lock (with set_inbox and close): the
+    running poller thread is kept across a folder change (each tick reads the current root and poller, and a scan of
+    the old folder is dropped by apply's _listed check); it is stopped only when the inbox goes off, and never a
+    second one is started while one lives."""
+    with lib._inbox_cfg_lock:
+        _configure(lib)
+
+
+def _configure(lib) -> None:
     root, err = effective_root(lib)
     with lib._lock:
         lib._inbox_root_obj = root
@@ -350,6 +471,8 @@ def configure(lib) -> None:
         lib._inbox_applied = None
     if err:
         log.warning('%s', err)
+    if root is None:
+        stop_thread(lib)
     if lib._inert or lib._index_damaged:
         return
     want = root.path if root is not None else ''
@@ -363,29 +486,63 @@ def configure(lib) -> None:
                 log.info('Downloads inbox is now %s (was %s): dropped %d inbox rows', want or 'off', stored, gone)
     except Exception:
         log.exception('could not update the inbox rows')
-    if root is not None and not lib._closed:
+    if root is not None:
         with lib._lock:
+            if lib._closed:  # checked with _closed under the same locks close() takes before stopping the thread
+                return
             lib._inbox_poller = Poller(root.path, lib._inbox_clock())
         if not os.environ.get(fsops.TEST_ROOT_ENV) or lib.INBOX_THREAD_IN_TESTS:
             start_thread(lib)
+        lib._inbox_wake.set()
 
 
-def start_thread(lib) -> None:
-    stop = threading.Event()
-    lib._inbox_stop = stop
-    t = threading.Thread(target=_loop, args=(lib, stop), name='ml-inbox', daemon=True)
-    lib._inbox_thread = t
-    t.start()
+def thread_alive(lib) -> bool:
+    t = lib._inbox_thread
+    return t is not None and t.is_alive()
 
 
-def stop_thread(lib, timeout: float = 10.0) -> None:
-    t, stop = lib._inbox_thread, lib._inbox_stop
-    if stop is not None:
-        stop.set()
-    lib._inbox_wake.set()
-    if t is not None and t is not threading.current_thread() and t.ident is not None:
-        t.join(timeout)
-    lib._inbox_thread = None
+def start_thread(lib) -> bool:
+    """Start the poller thread unless one lives (it then goes on with the new root). False when the living one was
+    told to stop and has not ended yet: no second one is started."""
+    with lib._inbox_cfg_lock:
+        t = lib._inbox_thread
+        if t is not None and t.is_alive():
+            stop = lib._inbox_stop
+            return not (stop is not None and stop.is_set())
+        with lib._lock:
+            if lib._closed:
+                return False
+        stop = threading.Event()
+        lib._inbox_stop = stop
+        t = threading.Thread(target=_loop, args=(lib, stop), name='ml-inbox', daemon=True)
+        lib._inbox_thread = t
+        t.start()
+        return True
+
+
+STOP_WAIT = 10.0  # seconds stop_thread waits for the poller thread
+
+
+def stop_thread(lib, timeout: float | None = None) -> bool:
+    """Tell the poller thread to stop and wait for it. True when it has ended; the handle is kept while it lives
+    (close() then keeps the index open, and no second thread starts). A tick in progress ends at its next file when
+    the app closes (the inbox scan watches lib._shutdown); a header read is bounded (100 MB safetensors header, 16 MB
+    GGUF key budget, a zip's central directory)."""
+    timeout = STOP_WAIT if timeout is None else timeout
+    with lib._inbox_cfg_lock:
+        t, stop = lib._inbox_thread, lib._inbox_stop
+        if stop is not None:
+            stop.set()
+        lib._inbox_wake.set()
+        if t is None:
+            return True
+        if t is not threading.current_thread() and t.ident is not None:
+            t.join(timeout)
+        if t.is_alive():
+            log.warning('the Downloads inbox check did not end in %.0f s', timeout)
+            return False
+        lib._inbox_thread = None
+        return True
 
 
 def _loop(lib, stop: threading.Event) -> None:
@@ -471,7 +628,10 @@ def apply(lib, root: Root, snap: dict) -> bool:
                 lib._index.finish_root(root.id, scan_id)
         for e in errors:
             log.warning('Downloads inbox: %s', e)
-        need = [r['key'] for r in recs if not lib._hash_ok(lib._index.get(r['key']) or {'size': None, 'mtime': None})]
+        # a file that may be unfinished (header_ok False) is not hashed: it is never moved from the inbox, and
+        # hashing it would read a file that may still be growing
+        need = [r['key'] for r in recs if r['header_ok']
+                and not lib._hash_ok(lib._index.get(r['key']) or {'size': None, 'mtime': None})]
         lib._inbox_applied = (frozenset(snap.items()), _rows_sig(lib))
         if need and not lib._closed:
             lib._hash.start(need)  # a move needs the hash, whatever hash_auto says; Civitai follows civitai_auto
@@ -499,26 +659,48 @@ def target_root(lib) -> tuple:
     return None, 'No ComfyUI folder is turned on: add one in Settings.'
 
 
-def _diffusion_only(lib, rec: dict) -> bool:
+_CACHE_LOCK = threading.Lock()
+
+
+def _tensor_facts(lib, rec: dict) -> dict:
+    """headers.tensor_facts, cached per (path, size, mtime). A concurrent inbox_list may clear the cache: the value
+    read or computed here is the one returned."""
     key = (rec['path'], rec['size'], rec['mtime'])
     cache = lib._inbox_tensor_cache
-    if key not in cache:
+    with _CACHE_LOCK:
+        got = cache.get(key)
+    if got is not None:
+        return got
+    got = headers.tensor_facts(rec['path'], rec['format'])  # outside the lock: it reads the file's header
+    with _CACHE_LOCK:
         if len(cache) > 200:
             cache.clear()
-        cache[key] = headers.diffusion_only(rec['path'], rec['format'])
-    return cache[key]
+        cache[key] = got
+    return got
 
 
 def suggest_kind(lib, rec: dict) -> tuple:
-    """(ComfyUI kind folder or '', 'civitai' | 'header' | '')."""
+    """(ComfyUI kind folder or '', 'civitai' | 'header' | ''). A Civitai type decides when Civitai knows the file; a
+    Civitai type that has no folder here (MotionModule, Hypernetwork, Other, ...) gives no suggestion at all, not a
+    guess from the header. The Library's own kind (classify) is left as it is: only the suggestion reads the tensor
+    names again, so a file with ss_* metadata but diffusion tensors and no LoRA marker is not suggested as a LoRA."""
     civ = rec.get('civitai') or {}
     ctype = str(civ.get('type') or '').lower().replace(' ', '')
-    kind, src = CIVITAI_KINDS.get(ctype, ''), 'civitai'
-    if not kind:
-        kind, src = HEADER_KINDS.get(rec.get('kind') or '', ''), 'header'
+    if ctype:
+        kind, src = CIVITAI_KINDS.get(ctype, ''), 'civitai'
+        if not kind:
+            return '', ''
+    else:
+        src = 'header'
+        hk = rec.get('kind') or ''
+        if hk == 'lora' and rec.get('format') in ('safetensors', 'sft'):
+            facts = _tensor_facts(lib, rec)
+            if not facts['lora'] and facts['diffusion']:
+                hk = 'checkpoint'
+        kind = HEADER_KINDS.get(hk, '')
     if not kind:
         return '', ''
-    if kind == 'checkpoints' and _diffusion_only(lib, rec):
+    if kind == 'checkpoints' and _tensor_facts(lib, rec)['diffusion_only']:
         kind = 'diffusion_models'
     return kind, src
 
@@ -615,7 +797,35 @@ def _ready_row(lib, key: str) -> tuple:
     poller = lib._inbox_poller
     if poller is None or not poller.is_ready(row['path'], row['size'], row['mtime']):
         return None, 'It is not a finished download right now: wait until it has been unchanged for a minute.'
+    why = poller.fresh_problem(row['path'])  # the poll can be 30 s old: look again now
+    if why:
+        return None, why
     return row, ''
+
+
+def _dest_space(lib, d, target: str, cache: dict) -> tuple:
+    """(file system key, free bytes or OpFailed) for the folder a cross move writes into. The key is the side plus
+    the device number of that folder (its nearest existing parent) as the side's own stat reports it; when that
+    cannot be read, the folder itself (so nothing is summed that might not share a disk)."""
+    pm = ntpath if d.side == 'win' else posixpath
+    ddir = pm.dirname(target)
+    roots = lib._action_roots(d.side)
+    if ('dir', d.side, ddir) in cache:
+        return cache[('dir', d.side, ddir)]
+    fs = (d.side, 'dir', ddir)
+    try:
+        dev = (lib._op(d.side, {'op': 'stat', 'path': target, 'roots': roots, 'dev_of': [ddir]}).get('dev') or {})
+        if ddir in dev:
+            fs = (d.side, 'dev', dev[ddir])
+    except OpFailed:
+        pass
+    if fs not in cache:
+        try:
+            cache[fs] = int(lib._op(d.side, {'op': 'free', 'path': ddir, 'roots': roots})['free'])
+        except OpFailed as err:
+            cache[fs] = err
+    cache[('dir', d.side, ddir)] = (fs, cache[fs])
+    return fs, cache[fs]
 
 
 def plan(lib, items) -> tuple:
@@ -651,19 +861,18 @@ def plan(lib, items) -> tuple:
             row, why = _ready_row(lib, key)
             if why:
                 raise ValueError(why)
-            if not lib._hash_ok(row):
-                raise ValueError('Wait until it is hashed: the move checks the file against its hash.')
-            rec = by_key.get(key) or {}
             if not row['header_ok']:
                 raise ValueError('It may be an unfinished download (%s): it is not moved.'
                                  % (row.get('error') or 'the header cannot be read'))
+            if not lib._hash_ok(row):
+                raise ValueError('Wait until it is hashed: the move checks the file against its hash.')
+            rec = by_key.get(key) or {}
             if row['sha256'] in have_sha:
                 raise ValueError('You have this file already (%s): nothing to move. Move it to Holding instead.'
                                  % have_sha[row['sha256']])
-            dest = lib._root_by_id(rid)
-            if dest is None or not dest.enabled or dest.kind in ('hf_cache', INBOX_KIND):
-                raise ValueError('Choose a source that is turned on.' if dest is None or not dest.enabled
-                                 or dest.kind == 'hf_cache' else 'Files cannot be moved into the Downloads inbox.')
+            why = _dest_problem(lib, rid)
+            if why:
+                raise ValueError(why)
             info = lib._plan('move', key=key, root_id=rid, folder=folder)
             tnorm = (info['dest'].side, _norm(info['target']) if info['dest'].side == 'win' else info['target'])
             if tnorm in targets:
@@ -671,19 +880,15 @@ def plan(lib, items) -> tuple:
             size = sum(int(f['size'] or 0) for f in info['files'])
             if info['cross']:
                 d = info['dest']
-                if d.id not in free:
-                    try:
-                        free[d.id] = int(lib._op(d.side, {'op': 'free', 'path': d.path,
-                                                          'roots': lib._action_roots(d.side)})['free'])
-                    except OpFailed as err:
-                        free[d.id] = err
-                got = free[d.id]
+                # free space where the file goes (its folder), summed per file system: two sources on one disk
+                # share its free space
+                fs, got = _dest_space(lib, d, info['target'], free)
                 if isinstance(got, OpFailed):
                     raise OpFailed(got.code, 'The free space in %s could not be read: %s' % (d.label, got.message))
-                if got < used.get(d.id, 0) + size + fsops.FREE_MARGIN:
+                if got < used.get(fs, 0) + size + fsops.FREE_MARGIN:
                     raise OpFailed('nospace', 'Not enough free space in %s for this file and the ones before it in '
-                                              'the list (plus 1 GiB).' % d.label)
-                used[d.id] = used.get(d.id, 0) + size
+                                              'the list that go to the same disk (plus 1 GiB).' % d.label)
+                used[fs] = used.get(fs, 0) + size
                 any_cross = True
             targets.add(tnorm)
         except (ValueError, OpFailed) as err:
@@ -696,6 +901,11 @@ def plan(lib, items) -> tuple:
         item = {'key': key, 'name': row['name'], 'path': row['path'], 'root_id': rid, 'folder': folder,
                 'sha256': row['sha256'], 'target': info['target'], 'cross': bool(info['cross']),
                 'shared': info.get('shared') or '', 'kind': rec.get('kind') or ''}
+        if item['shared']:
+            # the side files stay with neither model while both are here: bind the ones this file takes once the
+            # same-stem model has moved earlier in this batch (see _changed)
+            item['shared_with_key'] = 'win:' + os.path.join(os.path.dirname(row['path']), item['shared'])
+            item['shared_sides'] = _stem_side_files(row['path'])
         entries.append({'item': item, 'info': info})
     warnings = []
     if any_cross:
@@ -716,11 +926,47 @@ def _file_sig(info: dict) -> list:
     return [[f.get('path'), f.get('size'), f.get('ident'), bool(f.get('model'))] for f in info.get('files') or []]
 
 
+def _stem_side_files(path: str) -> list:
+    """The side files named like the model (<stem> + a side suffix) next to it, whether or not a same-stem model
+    shares them: sorted [name, size, mtime_ns]. Names, size and mtime_ns only, so a copy planned through WSL (/mnt
+    paths, other inode numbers) compares the same."""
+    folder, name = os.path.split(path)
+    ext = fsops.model_ext(name)
+    if not ext:
+        return []
+    stem = name[:-len(ext)].lower()
+    suffixes = {s.lower() for s in fsops.SIDE_SUFFIXES}
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    for n in names:
+        if not n.lower().startswith(stem) or n[len(stem):].lower() not in suffixes or fsops.model_ext(n):
+            continue
+        try:
+            lst = os.lstat(os.path.join(folder, n))
+        except OSError:
+            continue
+        if stat.S_ISREG(lst.st_mode):
+            out.append([n, lst.st_size, lst.st_mtime_ns])
+    return sorted(out)
+
+
+def _side_sig(info: dict) -> list:
+    """The side files a plan takes, as _stem_side_files lists them."""
+    return sorted([os.path.basename(str(f.get('path')).replace('/', os.sep)), f.get('size'),
+                   (f.get('ident') or {}).get('mtime_ns')] for f in info.get('files') or [] if not f.get('model'))
+
+
 def fingerprint(entries: list) -> str:
     """Over what the user confirms: per file its key, target source and folder, target path, cross, SHA-256 and every
-    file of its plan with size and identity. Not the copy's op_id or partial names (new at every plan)."""
+    file of its plan with size and identity (and, for a file whose side files are shared with a same-stem model, those
+    side files). Not the copy's op_id or partial names (new at every plan)."""
     data = [[e['item']['key'], e['item']['root_id'], e['item']['folder'], e['info']['target'],
-             bool(e['info']['cross']), e['item']['sha256'], _file_sig(e['info'])] for e in entries]
+             bool(e['info']['cross']), e['item']['sha256'], _file_sig(e['info'])]
+            + ([e['item'].get('shared_with_key'), e['item'].get('shared_sides')] if e['item'].get('shared') else [])
+            for e in entries]
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode('utf-8')).hexdigest()
 
 
@@ -741,12 +987,14 @@ def move_many(lib, items, fingerprint_: str | None) -> None:
         raise ValueError('Another file action is running: wait for it to finish.')
     with lib._lock:
         lib._act.update(batch_done=0, batch_total=len(entries))
-    t = threading.Thread(target=run_moves, args=(lib, bid, entries), name='ml-action', daemon=True)
+    refused = [{'name': i['name'], 'path': i['path'], 'key': i['key'], 'why': i['refusal']}
+               for i in answer['items'] if not i['included']]
+    t = threading.Thread(target=run_moves, args=(lib, bid, entries, refused), name='ml-action', daemon=True)
     lib._act_thread = t
     t.start()
 
 
-def _changed(confirmed: dict, now: dict, item: dict) -> str:
+def _changed(confirmed: dict, now: dict, item: dict, moved: set = frozenset()) -> str:
     """Why the plan made now is not the confirmed one ('' = it is)."""
     if now.get('target') != confirmed.get('target') or bool(now.get('cross')) != bool(confirmed.get('cross')):
         return 'its target changed since you looked.'
@@ -755,13 +1003,13 @@ def _changed(confirmed: dict, now: dict, item: dict) -> str:
     a, b = _model_file(confirmed), _model_file(now)
     if [a.get('path'), a.get('size'), a.get('ident')] != [b.get('path'), b.get('size'), b.get('ident')]:
         return 'it changed since you looked.'
-    if item.get('shared'):
-        # the side files were shared with a same-stem model (also listed): once that one moved, the side files that
-        # are this file's alone go with it
+    if _file_sig(confirmed) == _file_sig(now):
         return ''
-    if _file_sig(confirmed) != _file_sig(now):
-        return 'its side files changed since you looked.'
-    return ''
+    # The side files were shared with a same-stem model at plan time: only when that model moved earlier in this
+    # batch may this file take them now, and they must be exactly the ones bound in the plan.
+    if item.get('shared') and item.get('shared_with_key') in moved and _side_sig(now) == item.get('shared_sides'):
+        return ''
+    return 'its side files changed since you looked.'
 
 
 def _set_kind(lib, key: str, folder: str) -> None:
@@ -775,13 +1023,32 @@ def _set_kind(lib, key: str, folder: str) -> None:
             log.exception('could not set the kind of %s', key)
 
 
-def run_moves(lib, bid: str, entries: list) -> None:
+def batch_pin(lib, distro: str):
+    from .batch import _pinned
+    return _pinned(lib, distro)
+
+
+def _dest_problem(lib, rid: str) -> str:
+    """Why the destination source cannot take a file now ('' = it can): present, turned on, a ComfyUI folder."""
+    dest = lib._root_by_id(rid)
+    if dest is None or not dest.enabled:
+        return 'The ComfyUI folder it goes to is turned off or no longer listed.'
+    if dest.kind != 'comfyui' or dest.id == ROOT_ID:
+        return 'Files from the inbox go to a ComfyUI folder only.'
+    return ''
+
+
+def run_moves(lib, bid: str, entries: list, refused: list | None = None) -> None:
     """The worker: per file in order, stop on Cancel or closing (between files), the file still ready, planned again
     (it must be the confirmed one), then the single-action body (_run_one). The first failure stops; files already
     moved stay moved."""
     total = len(entries)
     done: list = []
+    moved: set = set()  # keys moved earlier in this batch
+    stop_key, stop_why = None, ''  # the file that stopped the batch, and why
+    refused = list(refused or [])
     ok, message, code = True, '', ''
+    distro = lib._active or ''  # pinned for each file's move and cleanup, as batch.py does
     lib._current_batch = bid
     lib._log_action({'event': 'start', 'action': bid, 'op': OP, 'kind': OP, 'side': 'win',
                      'paths': [e['item']['path'] for e in entries],
@@ -790,11 +1057,14 @@ def run_moves(lib, bid: str, entries: list) -> None:
     try:
         for i, e in enumerate(entries):
             item = e['item']
+            stop_key = item['key']
             if lib._shutdown.is_set():
                 ok, code, message = False, 'cancelled', 'Stopped: the app is closing.'
+                stop_why = 'Not started: the app is closing.'
                 break
             if lib._act_cancel.is_set():
                 ok, code, message = False, 'cancelled', 'Cancelled.'
+                stop_why = 'Not started: cancelled.'
                 break
             with lib._lock:
                 lib._act.update(name=item['name'], batch_done=i, phase='')
@@ -802,32 +1072,48 @@ def run_moves(lib, bid: str, entries: list) -> None:
             if not why:
                 try:
                     info = lib._plan('move', key=item['key'], root_id=item['root_id'], folder=item['folder'])
-                    why = _changed(e['info'], info, item)
+                    why = _changed(e['info'], info, item, moved)
                 except (ValueError, OpFailed) as err:
                     code = getattr(err, 'code', '') or 'changed'
                     why = getattr(err, 'message', None) or str(err)
             if why:
                 ok, code = False, code or 'changed'
                 message = '%s was not moved: %s' % (item['path'], why)
+                stop_why = why
                 break
             if lib._shutdown.is_set():
                 ok, code, message = False, 'cancelled', 'Stopped: the app is closing.'
+                stop_why = 'Not started: the app is closing.'
+                break
+            if lib._act_cancel.is_set():
+                ok, code, message = False, 'cancelled', 'Cancelled.'
+                stop_why = 'Not started: cancelled.'
                 break
 
-            def still_allowed(key=item['key']) -> None:
+            def still_allowed(key=item['key'], rid=item['root_id']) -> None:
                 if lib._shutdown.is_set():
                     raise OpFailed('cancelled', 'Stopped: the app is closing.')
+                if lib._act_cancel.is_set():
+                    raise OpFailed('cancelled', 'Cancelled.')
                 _r, why_now = _ready_row(lib, key)
+                if not why_now and not lib._hash_ok(_r):
+                    why_now = 'It changed since it was hashed: it is not moved.'
+                if not why_now:
+                    why_now = _dest_problem(lib, rid)
                 if not why_now:
                     why_now = lib._refusal(_r)
                 if why_now:
                     raise OpFailed('changed', why_now)
 
-            one_ok, one_msg, one_code, result = lib._run_one(info, batch=bid, before=still_allowed)
+            with batch_pin(lib, distro):  # while the app closes, a copy's own cleanup still reaches WSL
+                one_ok, one_msg, one_code, result = lib._run_one(info, batch=bid, before=still_allowed)
             if not one_ok:
                 ok, code = False, one_code or 'os'
                 message = '%s was not moved: %s' % (item['path'], one_msg)
+                stop_why = one_msg
                 break
+            moved.add(item['key'])
+            stop_key = None
             _set_kind(lib, (result or {}).get('key') or '', item['folder'])
             done.append({'name': item['name'], 'path': item['path'], 'key': item['key'],
                          'to': (result or {}).get('path') or item['target']})
@@ -838,14 +1124,17 @@ def run_moves(lib, bid: str, entries: list) -> None:
     except Exception as err:
         log.exception('the inbox move %s failed', bid)
         ok, code, message = False, 'os', str(err) or 'The move failed.'
+        stop_why = message
     finally:
         if not ok and done:
             message += ' %d file%s moved before this stay moved.' % (len(done), '' if len(done) == 1 else 's')
         done_keys = {x['key'] for x in done}
-        not_done = [{'name': e['item']['name'], 'path': e['item']['path'], 'key': e['item']['key']}
+        not_done = [{'name': e['item']['name'], 'path': e['item']['path'], 'key': e['item']['key'],
+                     'why': (stop_why or message) if e['item']['key'] == stop_key
+                     else 'Not started: the batch stopped before this file.'}
                     for e in entries if e['item']['key'] not in done_keys]
         lib._log_action({'event': 'end', 'action': bid, 'op': OP, 'ok': ok, 'code': code, 'message': message,
-                         'result': {'done': done, 'not_done': not_done}})
+                         'result': {'done': done, 'not_done': not_done, 'refused': refused}})
         lib._current_aid = None
         lib._current_batch = None
         (log.info if ok else log.warning)('inbox move %s %s: %s', bid, 'done' if ok else 'stopped', message)
@@ -853,7 +1142,8 @@ def run_moves(lib, bid: str, entries: list) -> None:
             lib._act.update(running=False, phase='', message=message if ok else '', error='' if ok else message,
                             error_code=code,
                             last={'op': OP, 'ok': ok, 'code': code, 'message': message, 'time': time.time(),
-                                  'done': done, 'not_done': not_done, 'total': total, 'key': None, 'from_key': None})
+                                  'done': done, 'not_done': not_done, 'refused': refused, 'total': total,
+                                  'key': None, 'from_key': None})
             lib._act.pop('batch_done', None)
             lib._act.pop('batch_total', None)
         lib._inbox_wake.set()  # look at the folder again soon: the moved files are gone from it
