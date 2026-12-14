@@ -260,6 +260,17 @@ def parse_running_distros(code: int, text: str, no_answer: bool = False) -> set[
     return names
 
 
+def trusted_running(running: set[str] | None, registered: set[str] | None) -> set[str] | None:
+    """The running distros, only when every name in that list is a registered distro (``wsl -l -q``, parsed
+    the same way). Anything else (either list unknown, or a word that is no distro's name, such as a
+    one-word message in another language) is None: not known."""
+    if running is None or registered is None:
+        return None
+    if any(name not in registered for name in running):
+        return None
+    return running
+
+
 # --------------------------------------------------------------------------
 # the record file
 # --------------------------------------------------------------------------

@@ -294,10 +294,12 @@ differently:
   no log file). If its distro is not running (asking does not start WSL), or its process is gone
   (the process number, its start time and WSL's boot id must all match), the entry is dropped, its
   log says "'<name>' was not running any more when the launcher started." and one tray message
-  says the same. When WSL's list of running distros cannot be read, the server is checked anyway
-  (that may start its distro). Otherwise it shows as **Running (detached)** again, with the last
+  says the same. When WSL's list of running distros cannot be read, or holds a name that is not one
+  of the registered distros, the server is checked anyway (that may start its distro). Otherwise it shows as **Running (detached)** again, with the last
   lines of its log, its status, Stop, crash restart and idle stop. With **Save the log of each run to a
   file** on, those last lines also start the new log file.
+- Stop pressed while the run folder is still being prepared (before anything is started) waits,
+  as "Stopping", until that step has ended, so a new start cannot overlap it.
 - Stop or Force stop pressed while it is "Checking" is carried out once the check says it runs;
   Force stop also sends SIGKILL at once (the process is checked first, as for every signal). If
   the launcher closes before that, the server keeps its entry and its log says so.

@@ -67,16 +67,22 @@ class Command(QObject):
     ``finished`` gives (exit code, stdout, stderr). The exit code is -1 when the
     program could not be started, crashed, or took longer than the timeout.
     ``no_answer`` is True (when ``finished`` is emitted) for all three: the program never ran, crashed, or
-    did not end in time. A program killed for taking too long is waited for (a few seconds at most) before
-    this object is deleted, so a running QProcess is never deleted.
+    did not end in time.
+
+    A program killed for taking too long is waited for before this object is deleted: a running QProcess is
+    never deleted (that blocks and warns). If it has not ended after KILL_WAIT_MS it is killed again, and so
+    on; one that never ends keeps this object alive. ``ended`` is emitted once the process is really gone
+    (right after ``finished`` when it already is); ``process_running`` tells whether it still runs.
     """
     KILL_WAIT_MS = 5000
     finished = Signal(int, str, str)
+    ended = Signal()
 
     def __init__(self, program: str, args: list[str], stdin_text: str | None = None,
                  timeout_ms: int = 20000, parent: QObject | None = None):
         super().__init__(parent)
         self._done = False
+        self._ended = False
         self.no_answer = False
         self._stdin = stdin_text
         self._proc = QProcess(self)
@@ -102,6 +108,10 @@ class Command(QObject):
         """``finished`` has been emitted."""
         return self._done
 
+    @property
+    def process_running(self) -> bool:
+        return self._proc.state() != QProcess.ProcessState.NotRunning
+
     def _finish(self, code: int):
         if self._done:
             return
@@ -110,16 +120,27 @@ class Command(QObject):
         out = decode(self._proc.readAllStandardOutput().data())
         err = decode(self._proc.readAllStandardError().data())
         self.finished.emit(code, out, err)
-        if self._proc.state() == QProcess.ProcessState.NotRunning:
-            self.deleteLater()
+        if not self.process_running:
+            self._gone()
         else:
-            # Killed after the timeout and not gone yet: deleted once it has ended (_on_finished), or
-            # after a bound.
-            QTimer.singleShot(self.KILL_WAIT_MS, self, self.deleteLater)
+            # Killed after the timeout and not gone yet: deleted once it has ended (_on_finished).
+            QTimer.singleShot(self.KILL_WAIT_MS, self, self._kill_again)
+
+    def _kill_again(self):
+        if self.process_running:
+            self._proc.kill()
+            QTimer.singleShot(self.KILL_WAIT_MS, self, self._kill_again)
+
+    def _gone(self):
+        if self._ended:
+            return
+        self._ended = True
+        self.ended.emit()
+        self.deleteLater()
 
     def _on_finished(self, code, status):
         if self._done:
-            self.deleteLater()   # the process killed after the timeout has ended now
+            self._gone()   # the process killed after the timeout has ended now
             return
         if status != QProcess.ExitStatus.NormalExit:
             self.no_answer = True   # crashed: says nothing about what it was asked
@@ -147,6 +168,12 @@ def run_bash(script: str, distro: str = "", user: str = "", timeout_ms: int = 20
 def list_distros(parent: QObject | None = None) -> Command:
     """``wsl -l -q``: one installed distro name per line."""
     return Command(WSL_EXE, ["-l", "-q"], None, 10000, parent)
+
+
+def list_registered(parent: QObject | None = None) -> Command:
+    """``wsl -l -q`` for the re-attach check: every registered distro (asking does not start WSL). Its own
+    function (not ``list_distros``), so the window's use of that one stays separate."""
+    return Command(WSL_EXE, ["-l", "-q"], None, 15000, parent)
 
 
 def list_running(parent: QObject | None = None) -> Command:

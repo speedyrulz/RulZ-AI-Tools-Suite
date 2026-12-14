@@ -62,21 +62,38 @@ def is_crash(exit_code: int | None, detached: bool = False) -> bool:
 
 
 def delete_when_idle(obj: QObject) -> None:
-    """``deleteLater`` once no short wsl.exe call (``wsl.Command``) of ``obj`` is still running: deleting
-    the parent would delete their running QProcess with it. Each Command deletes itself when done."""
-    pending = [c for c in obj.findChildren(wsl.Command) if not c.done]
-    if not pending:
-        obj.deleteLater()
-        return
-    left = {"n": len(pending)}
+    """``deleteLater`` once no process ``obj`` owns still runs: deleting the parent would delete a running
+    QProcess with it (that blocks and warns). That covers every QProcess below it: short wsl.exe calls
+    (also one killed after its timeout that has not ended yet), a log reader being stopped, and the
+    server's own wsl.exe. One that never ends keeps ``obj`` alive. (Not checked from ``destroyed``: a child
+    being destroyed must not be looked at.)"""
+    state = {"deleting": False, "watched": set()}
 
-    def one_gone(*_args):
-        left["n"] -= 1
-        if left["n"] == 0:
+    def check(*_args):
+        if state["deleting"]:
+            return
+        try:
+            # A short call not answered yet may not even have started its process.
+            calls = [c for c in obj.findChildren(wsl.Command) if not c.done or c.process_running]
+            running = [p for p in obj.findChildren(QProcess)
+                       if p.state() != QProcess.ProcessState.NotRunning]
+        except RuntimeError:   # already deleted
+            return
+        if not calls and not running:
+            state["deleting"] = True
             obj.deleteLater()
+            return
+        for cmd in calls:
+            if id(cmd) not in state["watched"]:
+                state["watched"].add(id(cmd))
+                cmd.ended.connect(check)
+        for proc in running:
+            if id(proc) not in state["watched"]:
+                state["watched"].add(id(proc))
+                proc.finished.connect(check)
+                proc.errorOccurred.connect(check)
 
-    for cmd in pending:
-        cmd.destroyed.connect(one_gone)
+    check()
 
 
 class Instance(QObject):

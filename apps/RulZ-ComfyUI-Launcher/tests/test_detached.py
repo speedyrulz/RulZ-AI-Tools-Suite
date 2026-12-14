@@ -12,7 +12,7 @@ import json
 import re
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from rulz_comfy_launcher import detached as det
@@ -38,11 +38,13 @@ def qapp():
 # -- fakes -----------------------------------------------------------------------
 class FakeCommand(QObject):
     finished = Signal(int, str, str)
+    ended = Signal()
 
     def __init__(self, kind, script="", distro="", user="", parent=None):
         super().__init__(parent)
         self.kind, self.script, self.distro, self.user = kind, script, distro, user
         self.no_answer = False
+        self.process_running = False   # True: "finished" came, the process has not ended yet
 
     def answer(self, code=0, out="", err="", no_answer=False):
         self.no_answer = no_answer
@@ -126,6 +128,18 @@ class Rig:
             rig.commands.append(cmd)
             return cmd
 
+        # wsl -l -q answers by itself (from the event loop) unless a test says otherwise.
+        self.registered = (0, "Ubuntu-24.04\nDebian\n", False)
+        self.registered_auto = True
+
+        def list_registered(parent=None):
+            cmd = FakeCommand("registered", parent=parent)
+            rig.commands.append(cmd)
+            if rig.registered_auto:
+                code, out, no_answer = rig.registered
+                QTimer.singleShot(0, cmd, lambda: cmd.answer(code, out, "", no_answer=no_answer))
+            return cmd
+
         def spawn(args, flags):
             rig.record_at_spawn = json.loads(rig.records.path.read_text(encoding="utf-8"))
             if rig.spawn_error is not None and flags & det._CREATE_BREAKAWAY_FROM_JOB:
@@ -140,6 +154,7 @@ class Rig:
 
         monkeypatch.setattr(wsl, "run_bash", run_bash)
         monkeypatch.setattr(wsl, "list_running", list_running)
+        monkeypatch.setattr(wsl, "list_registered", list_registered)
         monkeypatch.setattr(det, "spawn", spawn)
         monkeypatch.setattr(det, "open_windows_process", open_process)
         monkeypatch.setattr(det, "Helper", FakeHelper)
@@ -1196,6 +1211,7 @@ def test_a7_a_check_that_does_not_answer_starts_again_with_the_running_list(rig)
     assert checker._timer.isActive() and rig.mgr.instance(p.id).checking
     checker._timer.stop()
     checker._ask_running()
+    spin()
     running = [c for c in rig.commands if c.kind == "running"]
     assert len(running) == 2
     running[-1].answer(0, "Debian\n")   # its distro stopped meanwhile: not started again by a check
@@ -1259,9 +1275,11 @@ def test_a8_force_stop_while_the_run_folder_is_prepared(rig):
     rig.mgr.start(p, rig.cat)
     write = rig.bash("base64 -d")[-1]
     rig.mgr.force_stop(p.id)
+    # E1: busy until the write step has ended (it still works on the run folder).
+    assert rig.mgr.state(p.id) == State.STOPPING and rig.mgr.is_busy(p.id)
+    write.answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
     assert rig.mgr.state(p.id) == State.STOPPED and p.id not in rig.records.servers
     assert not rig.records.path.exists()
-    write.answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
     assert rig.spawned == [] and rig.bash("rcl_check") == []
     assert "WSL did not answer" not in rig.log(p.id) and "Stopped before it was started." in rig.log(p.id)
 
@@ -1440,3 +1458,150 @@ def test_a6_a_server_still_starting_without_a_reader_is_checked_at_the_slow_pace
         rig.bash("rcl_check")[-1].answer(0, GONE)
         assert inst._retry_timer.isActive() and inst._retry_timer.interval() == det.HELPER_POLL_MS
     assert len(FakeHelper.made) == made and inst.state == State.STARTING and p.id in rig.records.servers
+
+
+# -- D3: findings from the review of the D2 fixes ------------------------------------
+def test_e1_stop_during_the_write_step_stays_busy_until_its_process_has_ended(rig):
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    write = rig.bash("base64 -d")[-1]
+    rig.mgr.stop(p.id)
+    assert rig.mgr.state(p.id) == State.STOPPING and p.id in rig.records.servers
+    # It timed out: "finished" came, but the killed write script has not ended yet.
+    write.process_running = True
+    write.answer(-1, "", "", no_answer=True)
+    assert rig.mgr.state(p.id) == State.STOPPING and rig.mgr.is_busy(p.id)
+    assert rig.mgr.start(p, rig.cat) is False   # a new start cannot race the old write script
+    assert len(rig.bash("base64 -d")) == 1
+    write.process_running = False
+    write.ended.emit()
+    assert rig.mgr.state(p.id) == State.STOPPED and p.id not in rig.records.servers
+    assert rig.spawned == [] and "Stopped before it was started." in rig.log(p.id)
+    assert rig.mgr.start(p, rig.cat) is True   # now it may start again
+
+
+def test_e1_a_timed_out_write_step_fails_the_start_only_once_its_process_has_ended(rig):
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    write = rig.bash("base64 -d")[-1]
+    write.process_running = True
+    write.answer(-1, "", "", no_answer=True)
+    assert rig.mgr.state(p.id) == State.STARTING and rig.spawned == []
+    write.process_running = False
+    write.ended.emit()
+    assert rig.mgr.state(p.id) == State.FAILED and p.id not in rig.records.servers and rig.spawned == []
+
+
+def _sleeper_args():
+    import sys
+    return sys.executable, ["-c", "import time; time.sleep(60)"]
+
+
+def test_e2_a_command_whose_process_will_not_end_is_killed_again_and_never_deleted(qapp, monkeypatch):
+    from PySide6.QtCore import QProcess
+    monkeypatch.setattr(wsl.Command, "KILL_WAIT_MS", 100)
+    program, args = _sleeper_args()
+    cmd = wsl.Command(program, args, None, 300)
+    kills, order = [], []
+    cmd._proc.kill = lambda: kills.append(1)       # the kill "does not work"
+    cmd.destroyed.connect(lambda *_: order.append("deleted"))
+    cmd._proc.finished.connect(lambda *_: order.append("ended"))
+    assert _wait_until(lambda: cmd.done)
+    assert _wait_until(lambda: len(kills) >= 4)   # the timeout's kill, then again every KILL_WAIT_MS
+    assert order == [] and cmd.process_running
+    QProcess.kill(cmd._proc)                       # now it really ends
+    assert _wait_until(lambda: "deleted" in order)
+    assert order == ["ended", "deleted"]
+
+
+def _helper_running_python(parent=None):
+    """A real Helper whose QProcess runs python (never wsl.exe): started by hand instead of start()."""
+    helper = det.Helper("", "", "", None, parent)
+    program, args = _sleeper_args()
+    helper._proc.start(program, args)
+    assert helper._proc.waitForStarted(10000)
+    return helper
+
+
+def test_e2_a_disposed_helper_is_deleted_only_once_its_process_has_ended(qapp, monkeypatch):
+    from PySide6.QtCore import QProcess
+    monkeypatch.setattr(det, "HELPER_KILL_WAIT_MS", 100)
+    helper = _helper_running_python()
+    kills, order = [], []
+    helper._proc.kill = lambda: kills.append(1)
+    helper.destroyed.connect(lambda *_: order.append("deleted"))
+    helper._proc.finished.connect(lambda *_: order.append("ended"))
+    helper.dispose()
+    assert _wait_until(lambda: len(kills) >= 3)
+    assert order == [] and helper.process_running
+    QProcess.kill(helper._proc)
+    assert _wait_until(lambda: "deleted" in order)
+    assert order == ["ended", "deleted"]
+
+
+def test_e2_delete_when_idle_waits_for_a_disposed_helper_and_a_timed_out_call(qapp, monkeypatch):
+    from PySide6.QtCore import QProcess
+    from rulz_comfy_launcher.instance import delete_when_idle
+    monkeypatch.setattr(wsl.Command, "KILL_WAIT_MS", 100)
+    monkeypatch.setattr(det, "HELPER_KILL_WAIT_MS", 100)
+    parent = QObject()
+    order = []
+    parent.destroyed.connect(lambda *_: order.append("parent deleted"))
+    helper = _helper_running_python(parent)
+    helper._proc.kill = lambda: None
+    helper.dispose()
+    program, args = _sleeper_args()
+    cmd = wsl.Command(program, args, None, 300, parent)
+    cmd._proc.kill = lambda: None
+    assert _wait_until(lambda: cmd.done)          # timed out: finished, but its process still runs
+    delete_when_idle(parent)
+    _deferred(5)
+    assert order == []
+    helper.destroyed.connect(lambda *_: order.append("helper deleted"))
+    QProcess.kill(helper._proc)
+    assert _wait_until(lambda: "helper deleted" in order)   # a disposed helper goes once its process has
+    _deferred(5)
+    assert order == ["helper deleted"]            # the call's process still runs
+    QProcess.kill(cmd._proc)
+    assert _wait_until(lambda: "parent deleted" in order)
+
+
+def test_e3_running_list_is_trusted_only_with_registered_names():
+    assert run.trusted_running({"debian"}, {"debian", "ubuntu-24.04"}) == {"debian"}
+    assert run.trusted_running(set(), {"debian"}) == set()
+    assert run.trusted_running({"keine"}, {"debian"}) is None   # a one-word message, not a distro
+    assert run.trusted_running({"debian"}, None) is None
+    assert run.trusted_running(None, {"debian"}) is None
+
+
+def test_e3_a_running_list_with_an_unknown_name_means_check_anyway(rig):
+    p = rig.profile("Maybe")
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    spin()
+    assert [c.kind for c in rig.commands] == ["running", "registered"]
+    rig.commands[0].answer(0, "Keine\n")   # not a registered distro: the list is not trusted
+    check = rig.bash("rcl_check")[-1]
+    assert check.distro == "Ubuntu-24.04" and p.id in rig.records.servers and rig.reattach_gone == []
+
+
+def test_e3_registered_list_failing_means_check_anyway(rig):
+    rig.registered = (-1, "", True)
+    p = rig.profile("Maybe")
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    spin()
+    rig.commands[0].answer(0, "Debian\n")   # would mean "its distro is down", but cannot be trusted now
+    assert rig.bash("rcl_check") and p.id in rig.records.servers and rig.reattach_gone == []
+
+
+def test_e3_waits_for_both_lists(rig):
+    rig.registered_auto = False
+    p = rig.profile("Sleeping")
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    spin()
+    rig.commands[0].answer(0, "Debian\n")
+    assert rig.mgr.instance(p.id).checking and p.id in rig.records.servers
+    rig.commands[1].answer(0, "Ubuntu-24.04\nDebian\n")
+    assert rig.bash("") == [] and p.id not in rig.records.servers and rig.reattach_gone == [["Sleeping"]]

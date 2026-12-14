@@ -33,7 +33,7 @@ from .command import (LOG_PREFIX, READY_PATTERN, build_detached_signal_script, i
                       launch_signature)
 from .detachedrun import (DetachedRecords, build_check_script, build_helper_script, build_run_script,
                           build_write_script, is_run_dir, parse_check_output, parse_running_distros,
-                          parse_write_output)
+                          parse_write_output, trusted_running)
 from .instance import _KILL_GRACE_MS, _TERM_GRACE_MS, ACTIVE_STATES, State
 from .model import Profile
 from .options import Catalog
@@ -92,6 +92,14 @@ def open_windows_process(pid: int, created: int | None):
     return winproc.ProcessHandle.open(pid, created)
 
 
+def _when_ended(cmd, fn: Callable[[], None]) -> None:
+    """Run ``fn`` once the process of a ``wsl.Command`` has really ended (at once when it has)."""
+    if getattr(cmd, "process_running", False):
+        cmd.ended.connect(fn)
+    else:
+        fn()
+
+
 class Helper(QObject):
     """The helper wsl.exe: runs a script, gives its stdout as text and its stderr as report lines. It is in
     the launcher's job, so it ends with the launcher."""
@@ -129,15 +137,25 @@ class Helper(QObject):
         if self._proc.state() != QProcess.ProcessState.NotRunning:
             self._proc.kill()
 
+    @property
+    def process_running(self) -> bool:
+        return self._proc.state() != QProcess.ProcessState.NotRunning
+
     def dispose(self) -> None:
-        """Stop it and delete it once its wsl.exe has ended (deleting a running QProcess blocks and warns);
-        after HELPER_KILL_WAIT_MS it is deleted anyway."""
+        """Stop it and delete it once its wsl.exe has really ended (deleting a running QProcess blocks and
+        warns). Not ended after HELPER_KILL_WAIT_MS: killed again, and so on; one that never ends is left
+        alive rather than deleted while it runs."""
         self.stop()
         self._disposed = True
-        if self._proc.state() == QProcess.ProcessState.NotRunning:
+        if not self.process_running:
             self.deleteLater()
         else:
-            QTimer.singleShot(HELPER_KILL_WAIT_MS, self, self.deleteLater)
+            QTimer.singleShot(HELPER_KILL_WAIT_MS, self, self._kill_again)
+
+    def _kill_again(self) -> None:
+        if self.process_running:
+            self._proc.kill()
+            QTimer.singleShot(HELPER_KILL_WAIT_MS, self, self._kill_again)
 
     def _on_started(self):
         if self._stopped:
@@ -299,7 +317,10 @@ class DetachedInstance(QObject):
         gen = self._gen
         self._writing = True
         cmd = wsl.run_bash(write, self.profile.distro, self.profile.user, timeout_ms=WRITE_TIMEOUT_MS, parent=self)
-        cmd.finished.connect(lambda code, out, err, gen=gen: self._on_written(gen, code, out, err))
+        # Acted on only once its process has really ended (a write step killed after its timeout may still
+        # be touching the run folder): a new start must never race it.
+        cmd.finished.connect(lambda code, out, err, gen=gen, cmd=cmd: _when_ended(
+            cmd, lambda: self._on_written(gen, code, out, err)))
         return True
 
     def attach(self, entry: dict, catalog: Catalog | None, stop_timeout: int = 10) -> None:
@@ -508,7 +529,7 @@ class DetachedInstance(QObject):
         self._writing = False
         if self._stop_requested:
             self._cleanup(drop_record=True)
-            self._say("Stopped.")
+            self._say("Stopped before it was started.")
             self._set_state(State.STOPPED)
             return
         folder, distro = parse_write_output(out)
@@ -821,11 +842,10 @@ class DetachedInstance(QObject):
 
     def _begin_stop(self, force: bool) -> None:
         if self._writing:
-            # The run folder is still being prepared: nothing has been started. Its answer is ignored.
-            self._gen += 1
-            self._cleanup(drop_record=True)
-            self._say("Stopped before it was started.")
-            self._set_state(State.STOPPED)
+            # The run folder is still being prepared: nothing has been started, but that step still works on
+            # the run folder. Busy (STOPPING) until it has ended, so a new start cannot race it; then
+            # _on_written drops the record and nothing is started.
+            self._say("Stopping: nothing has been started yet; waiting for the run folder step to end ...")
             return
         if force:
             if self.linux_pid:
@@ -895,7 +915,8 @@ class DetachedInstance(QObject):
 class ReattachChecker(QObject):
     """At launcher start: which of the re-attached servers still run.
 
-    First ``wsl -l --running`` (it does not start WSL): a server whose distro is known not to run is gone.
+    First ``wsl -l --running`` and ``wsl -l`` (neither starts WSL): a server whose distro is known not to
+    run is gone. The running list is only trusted when every name in it is a registered distro.
     Then one short wsl.exe per distro and user checks each server's pid, start time and boot id. When the
     list of running distros is not known (wsl.exe failed or said something else), every server is checked
     anyway (that may start its distro). A record saved before its run folder was ready was never started
@@ -931,13 +952,21 @@ class ReattachChecker(QObject):
         if self._asking or not self._waiting():
             return
         self._asking = True
-        cmd = wsl.list_running(self)
-        cmd.finished.connect(lambda code, out, err, cmd=cmd:
-                             self._on_running(code, out, err, bool(getattr(cmd, "no_answer", False))))
+        answers: dict[str, set[str] | None] = {}
 
-    def _on_running(self, code: int, out: str, _err: str, no_answer: bool = False) -> None:
+        def got(kind: str, code: int, out: str, cmd) -> None:
+            answers[kind] = parse_running_distros(code, out, bool(getattr(cmd, "no_answer", False)))
+            if len(answers) == 2:
+                self._on_lists(answers["running"], answers["registered"])
+
+        running = wsl.list_running(self)
+        running.finished.connect(lambda code, out, _err, cmd=running: got("running", code, out, cmd))
+        registered = wsl.list_registered(self)
+        registered.finished.connect(lambda code, out, _err, cmd=registered: got("registered", code, out, cmd))
+
+    def _on_lists(self, running: set[str] | None, registered: set[str] | None) -> None:
         self._asking = False
-        running = parse_running_distros(code, out, no_answer)   # None: not known
+        running = trusted_running(running, registered)   # None: not known
         gone: list[str] = []
         groups: dict[tuple[str, str], list[DetachedInstance]] = {}
         again = False
