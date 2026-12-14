@@ -5,8 +5,9 @@ import { isLocalInstance } from '@shared/cloud'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import type { AppMode } from '@shared/modes'
 import type { RemoteHost } from '@shared/remote'
-import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, MemoryEstimate, ModelEntry, SidecarFile } from '@shared/types'
+import type { AdapterEntry, InstanceAdapter, InstanceErrorEvent, LoadAdapter, LoadConfig, LoadedInstance, LoadNeedsUnload, MemoryEstimate, ModelEntry, SidecarFile, UnloadPlanItem } from '@shared/types'
 import type { CloudGateway } from '../cloud/contract'
+import { fitsPerGpu, pickUnloadSet } from '../models/estimate'
 import { buildServerArgs } from './args'
 import type { EngineService } from './engine'
 import { killOrphanProcesses, savePidFile, startLocalServer } from './localServer'
@@ -60,7 +61,29 @@ export interface LoadOptions {
    * its other models). The model being loaded is never kept from its own reload.
    */
   keep?: readonly string[]
+  /**
+   * VRAM-aware auto-unload, for a load on this PC while "unload the previous model" is off. When the estimate says the
+   * load will not fit on its GPUs and unloading some idle models (least recently used first) would make it fit:
+   * 'ask' throws LoadNeedsUnloadError and changes nothing; 'auto' unloads them and loads; `confirmed` unloads exactly
+   * those instances after checking again that they are still idle and still enough (else LoadNeedsUnloadError with
+   * `changed`). After an unload free VRAM is read again, and the load stops with a message if it still won't fit.
+   * Absent: the load goes as it always did.
+   */
+  autoUnload?: 'ask' | 'auto' | { confirmed: readonly string[] }
 }
+
+/** A load that would not fit unless idle models are unloaded first; nothing was unloaded or started. */
+export class LoadNeedsUnloadError extends Error {
+  constructor(readonly plan: LoadNeedsUnload) {
+    super(plan.message)
+    this.name = 'LoadNeedsUnloadError'
+  }
+}
+
+const GB = 1024 ** 3
+const gb = (bytes: number): string => `${(bytes / GB).toFixed(1)} GB`
+/** "a", "a and b", "a, b and c". */
+const andList = (names: string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
 
 export interface InstanceManagerDeps {
   engine: EngineService
@@ -98,6 +121,17 @@ export interface InstanceManagerDeps {
   reconnectPollMs?: number
   /** The OpenRouter side; without it cloud models cannot be connected. */
   cloud?: CloudGateway
+  /**
+   * Auto-unload's estimate (calibrated, as `estimate`) of loading `model` on this PC as if the `freed` instances were
+   * unloaded and with the memory of local loads still starting reserved. Without it auto-unload never engages.
+   */
+  fitEstimate?: (model: ModelEntry, config: LoadConfig, freed: readonly string[]) => MemoryEstimate | null
+  /** Reads the GPUs' free memory again (nvidia-smi), not an older reading already under way. */
+  refreshHardware?: () => Promise<void>
+  /** Instances auto-unload must leave alone although nobody holds them right now (a batch run's, an API lease). */
+  busy?: (instance: LoadedInstance) => boolean
+  /** Wait between the free-VRAM readings after an unload, in ms; for tests. */
+  vramSettleMs?: number
 }
 
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
@@ -364,6 +398,121 @@ export class InstanceManager {
   }
 
   /**
+   * Whether auto-unload may offer a running instance: on this PC, ready, used by nothing (in-use counter 0, and not
+   * marked busy by the app), not kept by the caller and not the model being loaded.
+   */
+  private idleCandidate(r: Running, modelId: string, kept: readonly string[]): boolean {
+    if (r.cloud || r.host || r.exited || r.info.status !== 'ready' || r.users > 0) return false
+    if (r.info.modelId === modelId || kept.includes(r.info.modelId)) return false
+    return !this.deps.busy?.({ ...r.info })
+  }
+
+  /** What auto-unload tells about the instances it would unload. */
+  private unloadPlan(model: ModelEntry, ids: readonly string[], changed = false): LoadNeedsUnload {
+    const unload: UnloadPlanItem[] = ids.flatMap((id) => {
+      const r = this.running.get(id)
+      if (!r) return []
+      const per = r.info.estimate?.perGpu ?? []
+      return [{
+        instanceId: id,
+        modelId: r.info.modelId,
+        modelName: r.info.modelName,
+        freesBytes: per.reduce((sum, g) => sum + g.bytes, 0),
+        gpus: per.map((g) => g.index),
+        lastUsedAt: r.lastUsedAt
+      }]
+    })
+    const names = andList(unload.map((u) => `${u.modelName} (${gb(u.freesBytes)})`))
+    const message = `${model.name} does not fit in GPU memory next to the loaded models. Unloading ${names}, idle now, would make room.`
+    return { needsUnload: true, modelId: model.id, modelName: model.name, unload, ...(changed ? { changed } : {}), message }
+  }
+
+  /**
+   * VRAM-aware auto-unload, run in the load's turn of this PC's queue before anything is unloaded. Does nothing (null)
+   * unless asked for, on this PC, with "unload the previous model" off, when the estimate says the load does not fit on
+   * its GPUs (an instance of the same model that the load replaces counts as gone) and unloading some idle models would
+   * make it fit. Then 'ask' throws LoadNeedsUnloadError, 'auto' unloads them, and a confirmed set is checked again and
+   * unloaded, or asked about again. Returns the names of what it unloaded, for the check after the unload.
+   */
+  private async makeRoom(
+    model: ModelEntry,
+    cfg: LoadConfig,
+    host: RemoteHost | undefined,
+    existing: Running | undefined,
+    kept: readonly string[],
+    mode: LoadOptions['autoUnload']
+  ): Promise<string[] | null> {
+    const fitEstimate = this.deps.fitEstimate
+    if (!mode || host || model.remote || model.cloud || !fitEstimate || this.deps.unloadPreviousOnLoad()) return null
+    // A fresh reading: the decision must not rest on one taken minutes ago while the window was in the background.
+    await this.deps.refreshHardware?.().catch(() => undefined)
+    this.checkDisposed()
+    const base = existing ? [existing.info.instanceId] : []
+    const estimateWithout = (ids: readonly string[]): MemoryEstimate | null => fitEstimate(model, cfg, [...base, ...ids])
+    const fitsWithout = (ids: readonly string[]): boolean => fitsPerGpu(estimateWithout(ids)) === true
+    const now = estimateWithout([])
+    // Fits, or cannot be told (no estimate, no GPUs): the load goes as it always did.
+    if (fitsPerGpu(now) !== false) return null
+    // A load pinned to some GPUs is helped only by models on those GPUs; an automatic split uses every GPU.
+    const needed = cfg.splitMode === 'auto' ? null : new Set(now!.perGpu.filter((g) => g.share > 0).map((g) => g.index))
+    const candidates = [...this.running.values()]
+      .filter((r) => this.idleCandidate(r, model.id, kept) && (r.info.estimate?.perGpu ?? []).some((g) => g.bytes > 0 && (!needed || needed.has(g.index))))
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt || a.info.startedAt - b.info.startedAt)
+    const picked = pickUnloadSet(
+      candidates.map((r) => r.info.instanceId),
+      fitsWithout
+    )
+    if (typeof mode === 'object') {
+      const ids = [...new Set(mode.confirmed)]
+      const confirmed = ids.map((id) => this.running.get(id))
+      const valid = ids.length > 0 && confirmed.every((r) => !!r && this.idleCandidate(r, model.id, kept))
+      if (valid && fitsWithout(ids)) return this.unloadForRoom(confirmed as Running[])
+      if (picked) throw new LoadNeedsUnloadError(this.unloadPlan(model, picked, true))
+      const gone = confirmed.findIndex((r) => !r || r.info.status !== 'ready')
+      const busy = confirmed.find((r) => !!r && !this.idleCandidate(r, model.id, kept))
+      const why =
+        gone >= 0
+          ? `${confirmed[gone]?.info.modelName ?? 'a model you chose'} is no longer loaded`
+          : busy
+            ? `${busy.info.modelName} is in use now`
+            : 'unloading the models you chose would no longer be enough'
+      throw new Error(`Could not make room for ${model.name}: ${why}. Nothing was unloaded.`)
+    }
+    // No set of idle models makes it fit: the load goes as it always did (the estimate's warning stays).
+    if (!picked) return null
+    if (mode === 'ask') throw new LoadNeedsUnloadError(this.unloadPlan(model, picked))
+    return this.unloadForRoom(picked.map((id) => this.running.get(id)!))
+  }
+
+  /** Unloads the instances auto-unload chose; they are marked stopping at once, so nothing can start using them. */
+  private async unloadForRoom(runs: Running[]): Promise<string[]> {
+    const ids = new Set(runs.map((r) => r.info.instanceId))
+    const names = runs.map((r) => r.info.modelName)
+    await this.unloadWhere((r) => ids.has(r.info.instanceId))
+    this.checkDisposed()
+    return names
+  }
+
+  /**
+   * After auto-unload: free VRAM is read again (nvidia-smi) and the load stops with a message if it still won't fit. A
+   * driver can take a moment to hand the memory back, and a failed reading repeats the last one, so it reads up to three
+   * times before giving up.
+   */
+  private async checkRoomAfterUnload(model: ModelEntry, cfg: LoadConfig, unloaded: string[]): Promise<void> {
+    const fitEstimate = this.deps.fitEstimate!
+    let est: MemoryEstimate | null = null
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, this.deps.vramSettleMs ?? 500))
+      await this.deps.refreshHardware?.().catch(() => undefined)
+      this.checkDisposed()
+      est = fitEstimate(model, cfg, [])
+      if (fitsPerGpu(est) !== false) return
+    }
+    const over = est!.perGpu.filter((g) => g.bytes > g.freeBytes * 0.95).map((g) => `GPU ${g.index}: needs ${gb(g.bytes)}, ${gb(g.freeBytes)} free`)
+    throw new Error(`Unloaded ${andList(unloaded)}, but ${model.name} still does not fit in GPU memory (${over.join('; ')}). It was not loaded.`)
+  }
+
+  /**
    * Unloads what has to go and starts the server. The ready promise is wrapped so that awaiting the
    * start doesn't also wait for the model to load.
    */
@@ -400,12 +549,16 @@ export class InstanceManager {
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
     const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)
+    // VRAM-aware auto-unload: decided here, in this host's load turn, before anything is unloaded.
+    const madeRoom = await this.makeRoom(model, cfg, host, existing, kept, opts?.autoUnload)
     if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     // Quitting during any of these waits must not leave a llama-server running after the app is gone.
     else if (existing) await this.unload(existing.info.instanceId)
     this.checkDisposed()
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
     if (this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
+    this.checkDisposed()
+    if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()
     if (found.remote) return this.startRemote(model, cfg, host!)
     const exe = await this.deps.engine.resolveExe()
