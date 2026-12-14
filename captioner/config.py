@@ -11,6 +11,12 @@ import time
 from pathlib import Path
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+# video clips (2.0.0): the six types RulZ Trainer reads; frames are cut with ffmpeg (video.py)
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
+MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
+VIDEO_SYSTEM = ("You caption short video clips for training text-to-video models. "
+                "You are shown frames from one clip in time order.")
+VIDEO_USER = "Write one caption for the whole clip: the subject, what happens, and how the camera moves."
 
 APP_DIR = (Path(os.environ["RULZ_CAPTIONER_DIR"]) if os.environ.get("RULZ_CAPTIONER_DIR")
            else Path(os.environ.get("APPDATA", str(Path.home()))) / "RulzCaptioner")
@@ -37,6 +43,10 @@ DEFAULT_SETTINGS = {
     "temperature": 0.4,
     "max_tokens": 400,
     "max_image_side": 1024,
+    "video_frames": 4,  # still frames sent with each clip, 1-8 (video.py)
+    "video_max_side": 768,  # long side of a clip's frames (the smaller of this and max_image_side is used)
+    "video_system": VIDEO_SYSTEM,  # a clip uses these two instead of the main prompt and any folder's own
+    "video_user": VIDEO_USER,
     "skip_existing": True,
     "prefix": "",
     "suffix": "",

@@ -74,7 +74,7 @@ class ExportDialog(QDialog):
         self.plan = export.Plan()
         self._keys = None
 
-        intro = QLabel("Copies the images and their captions into a new dataset folder. Your original images and "
+        intro = QLabel("Copies the images and video clips and their captions into a new dataset folder. Your original images and "
                        "caption files are not changed." + (" Captioning is still running: the captions are "
                                                           "copied as they are now." if busy else ""))
         intro.setWordWrap(True)
@@ -225,7 +225,7 @@ class ExportDialog(QDialog):
             notes.append(REPEATS_NOTE)
         if plan.not_trainer:
             notes.append(f"{plan.not_trainer:,} image(s) are of a type RulZ Trainer skips (it reads png, jpg, "
-                         "jpeg, webp and bmp); they are copied anyway.")
+                         "jpeg, webp and bmp images and mp4, mov, webm, mkv, avi and m4v clips); they are copied anyway.")
         self.notes.setText("\n".join(notes))
         if self.trainer:
             self.trainer_label.setText(f"RulZ Trainer: {self.trainer}")

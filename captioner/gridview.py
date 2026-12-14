@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QListView, QPlainTextEdit, QSt
                                QStyledItemDelegate)
 
 from . import theme
-from .model import BUSY, ERROR, QUEUED, ReviewRole, StatusRole
+from .model import BUSY, ERROR, QUEUED, IsVideoRole, ReviewRole, StatusRole
 
 PAD = 8
 NAME_H = 18
@@ -63,9 +63,33 @@ class CardDelegate(QStyledItemDelegate):
             r = QRect(0, 0, s.width(), s.height())
             r.moveCenter(tr.center())
             p.drawPixmap(r, pm)
+        elif pm is not None and index.data(IsVideoRole):
+            # a clip whose frame could not be cut (no ffmpeg, an unreadable file): a plain placeholder
+            c = theme.colors()
+            p.setPen(QPen(QColor(c["BORDER"]), 1))
+            p.setBrush(QColor(c["CARD"]))
+            p.drawRoundedRect(tr, 4, 4)
+            p.setPen(QColor(c["MUTED"]))
+            p.drawText(tr, Qt.AlignCenter, "clip\nno preview")
         else:
             p.setPen(pal.mid().color())
             p.drawText(tr, Qt.AlignCenter, "…")
+
+        if index.data(IsVideoRole):  # the "clip" mark, bottom left of the thumbnail
+            c = theme.colors()
+            p.save()
+            bf = p.font()
+            bf.setBold(True)
+            bf.setPointSizeF(max(7.0, bf.pointSizeF() - 1))
+            p.setFont(bf)
+            w = QFontMetrics(bf).horizontalAdvance("clip") + 12
+            br = QRect(tr.left() + 4, tr.bottom() - 21, w, 18)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(c["RED"]))
+            p.drawRoundedRect(br, 4, 4)
+            p.setPen(QColor("white"))
+            p.drawText(br, Qt.AlignCenter, "clip")
+            p.restore()
 
         # status dot
         status = index.data(StatusRole)
@@ -199,7 +223,7 @@ class ImageGrid(QListView):
             p.setPen(self.palette().placeholderText().color())
             tr = QRect(r.left(), r.center().y() + lg.height() // 2, r.width(), 50)
             p.drawText(tr, Qt.AlignHCenter | Qt.AlignTop,
-                       "Drop images or folders here\nor use Add Images… / Add Folder…")
+                       "Drop images, video clips or folders here\nor use Add Images… / Add Folder…")
             p.end()
 
     def set_thumb_size(self, n):

@@ -26,7 +26,7 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
-from . import backend, folder_settings, placeholders, vast, vast_reaper
+from . import backend, folder_settings, placeholders, vast, vast_reaper, video
 
 POLL_S = 20
 READY_TIMEOUT_S = 25 * 60
@@ -180,7 +180,10 @@ class VastEngine(QObject):
         run_id = job["run_id"]
         label = vast.new_label()
         ids = {}
-        for n, path in enumerate(job["paths"]):
+        paths, clips = video.split_clips(job["paths"])  # vast.ai captions images only
+        if clips:
+            self._say(f"vast.ai captions images only: {clips} video clip(s) left out.")
+        for n, path in enumerate(paths):
             if self._cancelled_before_renting():  # thousands of captions on a slow drive take a while
                 return
             try:
