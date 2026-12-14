@@ -40,6 +40,8 @@ export interface EditorState {
   offer: { draft: Draft; fileChanged: boolean } | null
   /** The file is being left (unsaved text is being sent or kept): no edits. */
   leaving: boolean
+  /** A replacement text (accept, restore) is being saved: no edits, undo or redo until it is settled. */
+  applying: boolean
   /** A passage to select once the text is on screen (a check finding). */
   pendingSelection: { from: number; to: number } | null
   /** Opens a file. Resolves false when the file could not be opened (a conflict on the open file needs an answer first). */
@@ -184,8 +186,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       set({ buffer: next })
       return next
     }
-    /** Edits are refused while a draft is waiting for a decision, and while the file is being left. */
-    const editable = (): boolean => !get().offer && !get().leaving
+    /** Edits are refused while a draft is waiting for a decision, while the file is being left, and while a replacement is being saved. */
+    const editable = (): boolean => !get().offer && !get().leaving && !get().applying
 
     /**
      * Reads the file again and applies it. The result is dropped when anything moved on during the read: another
@@ -279,7 +281,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         // No typing while unsaved text is sent or kept, so nothing typed during the awaits is lost.
         set({ leaving: true })
         try {
-          if (isDirty(b) && !b.readOnly && !get().offer) await saveNow()
+          // A save in flight counts: an undo back to the saved text reads clean while the computer is about to hold the typed text.
+          if ((isDirty(b) || b.saving !== null) && !b.readOnly && !get().offer) await saveNow()
           // Re-read: the save (or the owner, before the flag) may have left something unsaved.
           const after = get().buffer
           if (after?.conflict) return false
@@ -310,6 +313,7 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       loadError: '',
       offer: null,
       leaving: false,
+      applying: false,
       pendingSelection: null,
       canUndo: false,
       canRedo: false,
@@ -359,7 +363,7 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         epoch++
         revision++
         clearHistory()
-        set({ buffer: null, offer: null, leaving: false, loadError: '', pendingSelection: null, loading: false })
+        set({ buffer: null, offer: null, leaving: false, applying: false, loadError: '', pendingSelection: null, loading: false })
       },
 
       edit: (text) => {
@@ -385,24 +389,32 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         if (!b0 || b0.readOnly || !editable()) return false
         const previous = b0.text
         const historyBefore = history
-        revision++
-        setHistory(recordStep(history, previous, text))
-        update((b) => withSnapshot(edit(b, text)))
-        await saveNow()
-        const b = get().buffer
-        const saved = !!b && b.path === b0.path && b.savedText === text && !b.conflict && !b.error
-        if (!saved && b && b.path === b0.path && b.text === text) {
-          // The save failed or conflicted: the AI text goes back out of the buffer (the job card still has it),
-          // so it is not autosaved later and Reject or another alternative still work.
+        // No typing, undo or redo until this is settled, so a failed replacement can always be taken back out cleanly.
+        set({ applying: true })
+        try {
           revision++
-          setHistory(historyBefore)
-          clearTimer()
-          const rolled = { ...b, text: previous, snapshotNext: false }
-          set({ buffer: rolled })
-          void storeDraft(rolled)
-          if (isDirty(rolled) && !rolled.conflict) schedule(RETRY_MS)
+          setHistory(recordStep(history, previous, text))
+          update((b) => withSnapshot(edit(b, text)))
+          await saveNow()
+          const b = get().buffer
+          const saved = !!b && b.path === b0.path && b.savedText === text && !b.conflict && !b.error
+          if (!saved && b && b.path === b0.path && b.text === text) {
+            // The save failed or conflicted: the AI text goes back out of the buffer (the job card still has it),
+            // so it is not autosaved later and Reject or another alternative still work.
+            revision++
+            setHistory(historyBefore)
+            clearTimer()
+            const rolled = { ...b, text: previous, snapshotNext: false }
+            // Back to the saved text: nothing is left to send, so the failed save's error must not linger (it would block a later restore).
+            if (!isDirty(rolled)) rolled.error = null
+            set({ buffer: rolled })
+            void storeDraft(rolled)
+            if (isDirty(rolled) && !rolled.conflict) schedule(RETRY_MS)
+          }
+          return saved
+        } finally {
+          set({ applying: false })
         }
-        return saved
       },
 
       keepMine: async () => {
@@ -420,7 +432,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         const b = get().buffer
         if (!b || b.path !== path) return 'Another scene is open now, so nothing was restored.'
         if (b.conflict) return 'The scene is in conflict with the computer: choose which text to keep first.'
-        if (b.error || b.saving !== null || isDirty(b)) return 'Your latest changes could not be saved yet, so nothing was restored.'
+        // A stale error on a clean buffer (nothing left to send) is not a reason to refuse.
+        if (b.saving !== null || isDirty(b)) return 'Your latest changes could not be saved yet, so nothing was restored.'
         if (b.text.replace(/\r\n/g, '\n') === text.replace(/\r\n/g, '\n')) return null
         return (await get().applyText(text)) ? null : 'The restored text could not be saved, so the scene is unchanged.'
       },

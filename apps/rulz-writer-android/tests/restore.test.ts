@@ -101,6 +101,38 @@ describe('restoring an earlier version', () => {
     expect(store.getState().canUndo).toBe(false)
   })
 
+  it('ignores typing while a restore is being saved, so a failed restore leaves nothing behind', async () => {
+    const store = await opened('Now.', 'h1')
+    const restore = store.getState().restoreVersion(PATH, 'Old.')
+    await flush()
+    const req = take('novel:saveFile')
+    expect(store.getState().applying).toBe(true)
+    store.getState().edit('Old.x')
+    store.getState().undo()
+    expect(store.getState().buffer?.text).toBe('Old.')
+    req.reject(new Error('offline'))
+    expect(await restore).toMatch(/could not be saved/)
+    expect(store.getState().applying).toBe(false)
+    expect(store.getState().buffer?.text).toBe('Now.')
+    expect(store.getState().canUndo).toBe(false)
+  })
+
+  it('lets a second restore through after a restore save failed', async () => {
+    const store = await opened('Now.', 'h1')
+    const first = store.getState().restoreVersion(PATH, 'Old.')
+    await flush()
+    take('novel:saveFile').reject(new Error('offline'))
+    expect(await first).toMatch(/could not be saved/)
+    expect(store.getState().buffer?.error).toBeFalsy()
+    const second = store.getState().restoreVersion(PATH, 'Older.')
+    await flush()
+    const req = take('novel:saveFile')
+    expect((req.args[0] as SaveArgs).text).toBe('Older.')
+    req.resolve({ ok: true, hash: 'h2' })
+    expect(await second).toBeNull()
+    expect(store.getState().buffer?.text).toBe('Older.')
+  })
+
   it('refuses a version of another file than the one open', async () => {
     const store = await opened('Now.', 'h1')
     expect(await store.getState().restoreVersion('manuscript/b.md', 'Old.')).toMatch(/Another scene/)

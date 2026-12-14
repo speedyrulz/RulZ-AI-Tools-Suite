@@ -34,10 +34,14 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
   // Each load and each read takes a number; an answer with an old number is ignored.
   const listSeq = useRef(0)
   const readSeq = useRef(0)
+  // Bumped when the sheet closes, the file changes or another version is chosen: a restore that finishes after that must not close or update anything.
+  const restoreGen = useRef(0)
 
   const load = useCallback(() => {
     const seq = ++listSeq.current
     readSeq.current++
+    restoreGen.current++
+    setRestoring(false)
     setRows(null)
     setError('')
     setPicked(null)
@@ -58,6 +62,8 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
     if (!open) {
       listSeq.current++
       readSeq.current++
+      restoreGen.current++
+      setRestoring(false)
       setConfirm(false)
       return
     }
@@ -70,6 +76,8 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
 
   const pick = (row: HistoryRow): void => {
     const seq = ++readSeq.current
+    restoreGen.current++
+    setRestoring(false)
     setPicked(row)
     setText(null)
     setCompare(false)
@@ -96,10 +104,13 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
     if (text === null) return
     setConfirm(false)
     setRestoring(true)
+    const gen = ++restoreGen.current
     try {
-      if (await onRestore(text)) onOpenChange(false)
+      const done = await onRestore(text)
+      // Closed, switched file or another version chosen meanwhile: leave the sheet as it is now.
+      if (done && gen === restoreGen.current) onOpenChange(false)
     } finally {
-      setRestoring(false)
+      if (gen === restoreGen.current) setRestoring(false)
     }
   }
 
@@ -112,7 +123,7 @@ export function HistorySheet({ open, onOpenChange, folder, path, title, currentT
           {picked ? (
             <>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="ghost" onClick={() => { readSeq.current++; setPicked(null); setText(null); setReading(false); setCompare(false) }}>
+                <Button size="sm" variant="ghost" onClick={() => { readSeq.current++; restoreGen.current++; setRestoring(false); setPicked(null); setText(null); setReading(false); setCompare(false) }}>
                   Back to the versions
                 </Button>
                 <Button size="sm" variant={compare ? 'outline' : 'secondary'} disabled={text === null || same} onClick={() => setCompare((c) => !c)}>

@@ -74,24 +74,24 @@ export function WriteTab() {
       <EditorBanners store={useScene} />
       <BufferTextarea store={useScene} taRef={ta} onSelection={(start, end) => { const p = useScene.getState().buffer?.path; if (p) sel.current = { path: p, start, end } }} placeholder={scene.beats ? `Beats: ${scene.beats}` : 'Start writing…'} />
       <JobsPill />
-      <div className="flex items-center gap-1 border-t border-border bg-panel px-2 py-2">
-        <IconButton label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
-          <ChevronLeft size={21} />
+      <div className="flex items-center gap-0.5 border-t border-border bg-panel px-2 py-2">
+        <IconButton className="size-9" label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
+          <ChevronLeft size={18} />
         </IconButton>
-        <IconButton label="Undo" disabled={!canUndo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useScene.getState().undo()}>
-          <Undo2 size={19} />
+        <IconButton className="size-9" label="Undo" disabled={!canUndo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useScene.getState().undo()}>
+          <Undo2 size={18} />
         </IconButton>
-        <IconButton label="Redo" disabled={!canRedo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useScene.getState().redo()}>
-          <Redo2 size={19} />
+        <IconButton className="size-9" label="Redo" disabled={!canRedo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useScene.getState().redo()}>
+          <Redo2 size={18} />
         </IconButton>
-        <IconButton label="Earlier versions" disabled={!buffer} onClick={() => setHistoryOpen(true)}>
-          <History size={19} />
+        <IconButton className="size-9" label="Earlier versions" disabled={!buffer} onClick={() => setHistoryOpen(true)}>
+          <History size={18} />
         </IconButton>
-        <Button variant="primary" className="flex-1" disabled={!buffer || buffer.readOnly} onClick={openActions}>
-          <Sparkles size={17} /> Write with AI
+        <Button variant="primary" className="flex-1" aria-label="Write with AI" disabled={!buffer || buffer.readOnly} onClick={openActions}>
+          <Sparkles size={17} /> <span className="max-[380px]:hidden">Write with AI</span>
         </Button>
-        <IconButton label="Next scene" disabled={!next} onClick={() => next && setScene(next.id)}>
-          <ChevronRight size={21} />
+        <IconButton className="size-9" label="Next scene" disabled={!next} onClick={() => next && setScene(next.id)}>
+          <ChevronRight size={18} />
         </IconButton>
       </div>
       <ActionSheet snap={snap} onClose={() => setSnap(null)} />

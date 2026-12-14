@@ -165,7 +165,7 @@ export function BufferTextarea({
   const buffer = store((s) => s.buffer)
   const loading = store((s) => s.loading)
   const pending = store((s) => s.pendingSelection)
-  const locked = store((s) => !!s.offer || s.leaving)
+  const locked = store((s) => !!s.offer || s.leaving || s.applying)
   const own = useRef<HTMLTextAreaElement>(null)
   const ref = taRef ?? own
   const textSize = useApp((s) => s.textSize)

@@ -153,6 +153,27 @@ describe('undo in the editor store', () => {
     expect(store.getState().canRedo).toBe(false)
   })
 
+  it('sends the undone text when the file is left while a save of the typed text is in flight', async () => {
+    const { store } = await opened('A', 'h1')
+    store.getState().edit('AB')
+    const save = store.getState().saveNow()
+    await flush()
+    const first = take('novel:saveFile')
+    expect((first.args[0] as { text: string }).text).toBe('AB')
+    // Undo back to the saved text: the buffer reads clean, but the computer is about to hold 'AB'.
+    store.getState().undo()
+    expect(store.getState().buffer?.text).toBe('A')
+    const left = store.getState().leave()
+    await flush()
+    first.resolve({ ok: true, hash: 'h2' })
+    await save
+    await flush()
+    const second = take('novel:saveFile')
+    expect((second.args[0] as { text: string }).text).toBe('A')
+    second.resolve({ ok: true, hash: 'h3' })
+    expect(await left).toBe(true)
+  })
+
   it('does nothing while the file is in conflict', async () => {
     const { store } = await opened('Old.', 'h1')
     store.getState().edit('Old. More.')
