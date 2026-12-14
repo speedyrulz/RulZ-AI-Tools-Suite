@@ -49,7 +49,7 @@ if "%TRAY%"=="1" (
 
 if "%TRAY%"=="1" (
     if not exist "logs" mkdir "logs"
-    start "" "venv\Scripts\pythonw.exe" rulz_tray.py --name "RulZ AI Trainer" --icon "assets\icon.ico" --port %PORT% --log "logs\webui.log" -- "venv\Scripts\python.exe" webui.py --port %PORT% --open %EXTRA%
+    start "" "venv\Scripts\pythonw.exe" rulz_tray.py --name "RulZ AI Trainer" --icon "assets\icon.ico" --port %PORT% --log "logs\webui.log" --quit-timeout 25 -- "venv\Scripts\python.exe" webui.py --port %PORT% --open %EXTRA%
     exit /b 0
 )
 

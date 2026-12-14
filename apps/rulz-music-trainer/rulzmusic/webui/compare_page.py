@@ -302,9 +302,29 @@ def export_command(run_dir: str | Path, step: int) -> list[str]:
     return [sys.executable, "-m", "rulzmusic.export_checkpoint", str(run_dir), "--step", str(int(step))]
 
 
+_EXPORTS_LOCK = threading.Lock()
+_EXPORTS_RUNNING = 0
+
+
+def exports_running() -> int:
+    """How many Keep this one exports run now (the tray's Quit asks first while one does: app.rulz_status)."""
+    return _EXPORTS_RUNNING
+
+
 def run_export(run_dir: str | Path, step: int) -> dict:
     """Export the LoRA of one checkpoint in a subprocess. Returns the JSON line it printed (`lora`, `peft_folder`,
     `step`); RuntimeError with the tool's message when it fails. Blocking: call it from a worker thread."""
+    global _EXPORTS_RUNNING
+    with _EXPORTS_LOCK:
+        _EXPORTS_RUNNING += 1
+    try:
+        return _run_export(run_dir, step)
+    finally:
+        with _EXPORTS_LOCK:
+            _EXPORTS_RUNNING -= 1
+
+
+def _run_export(run_dir: str | Path, step: int) -> dict:
     from . import settings
 
     proc = subprocess.run(export_command(run_dir, step), cwd=str(settings.package_root()), capture_output=True,
