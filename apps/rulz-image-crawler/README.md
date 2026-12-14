@@ -82,6 +82,32 @@ don't count) asks whether to replace it. Up to 200 are kept, in `checklists.json
 with `CRAWLER_CHECKLISTS`). Deleting one never touches your past searches. A `checklists.json` that can't be read
 is renamed to `checklists.json.bad-<date>-<time>` (never deleted or overwritten) and the list starts empty.
 
+**Several descriptions** (since 1.11.0): **Add another description** in step 1 adds up to eight descriptions
+to one search, each with its own **Generate checklist**, checklist, tag name and "Save if confidence" (tag names
+must differ; a generated one that is taken gets `_2`, `_3` …). With more than one, choose whether a picture is
+kept when **any** description matches or only when **all** do. Each description is its own model call (packing
+several into one call changed the model's answers), so a search takes roughly 1–2 s per new image for each
+description. A description counts only when the model said yes with at least its confidence; a confident "no"
+never does. A match's confidence is that of its best passing description (any) or its weakest (all). The
+matches page then has a chip per description: the slider applies to the chosen one, and **Download shown as
+zip** gives one subfolder per description (a picture that matched two is in both; on disk it is one file). Each
+match in `matches.json` (format 2) has every description's answer under `"tags"`. Runs from before 1.11.0 open,
+list and zip as before.
+
+**Near-duplicates** (since 1.11.0, websites and folders, Strict by default): resized or re-compressed copies of a
+picture already checked in the same search (a thumbnail and its full-size original, the same photo as JPEG and
+WebP) are skipped before the model and counted as *near-duplicates skipped*. A copy that is **larger** than the
+one already checked is checked too, since the model can miss small details in a small copy; if it matches, it
+is saved and the smaller match is marked replaced in `matches.json` (`"replaced_by"`) and no longer shown,
+counted or zipped, but its file stays in the run folder. That happens only when the larger copy matched every
+description the smaller one did. **Strict** treats pictures as copies when their 64-bit visual fingerprints
+differ in at most 4 bits, **Loose** at most 8, and their shapes (width to height) within 2%. Crops and edited
+copies are not caught. The fingerprint ignores colour, so recoloured copies count as the same picture; plain or
+nearly empty pictures never do. A copy is skipped only once the one it copies has been checked; while that
+one is still with the model the copy waits, and if checking it fails the copy is checked instead. A match is
+replaced only by a copy of that match itself (its fingerprint is kept in `matches.json` as `"dhash"`). **Off**
+checks every picture.
+
 **Link patterns** (since 1.10.0, websites only): with the crawl limits, **Only follow links containing** and
 **Never follow links containing** take one pattern per line, at most 20 lines of 200 characters each. A pattern
 matches anywhere in the full link address, ignoring capitals; `*` matches any run of characters (`/gallery/*2024`),
@@ -114,10 +140,11 @@ Problems names each site that blocked a picture, once.
 **Confidence** is the model's own probability for its yes/no answer, so clear-cut images score ~1.00 and
 borderline ones lower; the slider is most useful for subtle prompts.
 
-Each run is saved to `output\<date>_<site or folder>_<tag>\` with the image files and `matches.json`. Folder
+Each run is saved to `output\<date>_<site or folder>_<tag>\` (`<tag>-and-<N>` with N more descriptions) with
+the image files and `matches.json`. Folder
 scans **copy** matches there; the scanned folder is never changed. If that disk fills up, the run pauses with a
 message (the match it was saving is kept); free some space and press Resume.
-Expect roughly 1–2 s per new image; images checked before come from the cache instantly.
+Expect roughly 1–2 s per new image for each description; images checked before come from the cache instantly.
 
 ## Where things are
 
@@ -145,7 +172,7 @@ number falls back to the default. The detection engine's own knobs (model server
 | `CRAWLER_FETCH_TIMEOUT_S` | `20` | seconds before one image download gives up |
 | `CRAWLER_MAX_IMAGE_BYTES` | `41943040` (40 MB) | larger images are skipped |
 | `CRAWLER_MAX_INFLIGHT_MB` | `512` | image data held at once between download and the model; downloads wait when it is full |
-| `CLASSIFY_IN_FLIGHT` | `0` (three per model slot) | images being prepared or judged at once |
+| `CLASSIFY_IN_FLIGHT` | `0` (three per model slot) | images being prepared or judged at once, and model calls at once (one per description and image) |
 | `PAGE_TIMEOUT_S` | `30` | seconds before a page load gives up |
 | `MAX_SCROLL_STEPS` | `30` | scroll steps per page to load lazy images |
 | `CRAWLER_HEADLESS` | `1` | `0` shows the browser window while crawling |
@@ -154,7 +181,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 143 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 190 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 120 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```

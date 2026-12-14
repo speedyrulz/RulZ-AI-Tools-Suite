@@ -245,16 +245,16 @@ def test_a_file_that_cannot_be_saved_loses_only_that_match(tmp_path, fake_servic
     src.mkdir()
     for name, red in (("red-1", 200), ("red-2", 220), ("red-3", 240)):
         _shape(src / f"{name}.jpg", "circle", (red, 0, 0))
-    real = RunStorage.save
+    real = RunStorage._write_file  # the file write
     refused: list[str] = []
 
-    def save(self, img, confidence, evidence):
+    def save(self, img):
         if "red-2" in img.url:
             refused.append(img.url)
             raise PermissionError(13, "Access is denied", img.url)
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", save)
+    monkeypatch.setattr(RunStorage, "_write_file", save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)
@@ -272,15 +272,15 @@ def test_a_full_disk_pauses_the_run_and_keeps_the_match(tmp_path, fake_service, 
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real = RunStorage.save
+    real = RunStorage._write_file  # the file write
     full = {"on": True}
 
-    def save(self, img, confidence, evidence):
+    def save(self, img):
         if full["on"]:
             raise OSError(errno.ENOSPC, "No space left on device")
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", save)
+    monkeypatch.setattr(RunStorage, "_write_file", save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)
@@ -303,15 +303,15 @@ def test_cancel_waits_for_a_save_in_progress_before_the_last_manifest(tmp_path, 
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real = RunStorage.save
+    real = RunStorage._write_file  # the file write
     started = threading.Event()
 
-    def slow_save(self, img, confidence, evidence):
+    def slow_save(self, img):
         started.set()
         time.sleep(0.5)  # still writing when Cancel arrives
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", slow_save)
+    monkeypatch.setattr(RunStorage, "_write_file", slow_save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)
@@ -423,3 +423,58 @@ def test_a_stopped_browser_is_started_again_for_the_next_run():
         assert len(launched) == 1 and mgr.browser is launched[0]  # started once, even when asked twice
 
     asyncio.run(go())
+
+def test_two_pictures_whose_file_names_collide_never_share_a_file(tmp_path, monkeypatch):
+    """Same stem and same first 10 hash digits, different pictures, saved at the same moment: each keeps
+    its own bytes (the short name is reserved before the lock-free write)."""
+    import dataclasses
+
+    folder = tmp_path / "run"
+    folder.mkdir()
+    st = RunStorage(folder, {"status": "running"})
+    a = _image("red", "pic")
+    b = dataclasses.replace(_image("blue", "pic"), sha256=a.sha256[:10] + "f" * 54)
+    started, release = threading.Event(), threading.Event()
+    real = storage_mod.Path.write_bytes
+
+    def slow(self, data):
+        if data is a.data:
+            started.set()
+            release.wait(5)
+        return real(self, data)
+
+    monkeypatch.setattr(storage_mod.Path, "write_bytes", slow)
+    t = threading.Thread(target=st.save, args=(a, 0.9, "a"))
+    t.start()
+    assert started.wait(5)
+    st.save(b, 0.9, "b")  # while a's write is in progress
+    release.set()
+    t.join(5)
+    files = {e["sha256"]: e["file"] for e in st.entries}
+    assert files[a.sha256] != files[b.sha256]
+    assert (folder / files[a.sha256]).read_bytes() == a.data
+    assert (folder / files[b.sha256]).read_bytes() == b.data
+
+
+def test_a_failed_write_frees_the_name_for_a_later_save(tmp_path, monkeypatch):
+    folder = tmp_path / "run"
+    folder.mkdir()
+    st = RunStorage(folder, {"status": "running"})
+    img = _image("red", "pic")
+    real = storage_mod.Path.write_bytes
+    calls = []
+
+    def fail_once(self, data):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(28, "No space left on device")
+        return real(self, data)
+
+    monkeypatch.setattr(storage_mod.Path, "write_bytes", fail_once)
+    try:
+        st.save(img, 0.9, "x")
+    except OSError:
+        pass
+    st.save(img, 0.9, "x")
+    name = st.entries[-1]["file"]
+    assert st.has_file(name) and (folder / name).read_bytes() == img.data

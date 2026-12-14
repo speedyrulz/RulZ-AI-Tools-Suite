@@ -1,6 +1,6 @@
 # RulZ Image Crawler: plan for features 1 to 9
 
-Status, 2026-12-13: phase A (features 5 and 8) built as 1.10.0; phases B to D not started. Base: `origin/main` (Image Crawler 1.9.0, the tray-icon release).
+Status, 2026-12-13: phase A (features 5 and 8) shipped as 1.10.0; phase B (1.11.0) being built; C and D not started. Base: `origin/main` (Image Crawler 1.9.0, the tray-icon release).
 
 ## Ground rules
 
@@ -46,13 +46,12 @@ builds, Codex and Antigravity review, Grok in the background.
 - Up to 8 descriptions per search, each with its own checklist and its own "save if confidence".
 - Mode: **Any** (kept when at least one description matches) or **All** (kept only when every
   description matches).
-- Model calls: descriptions are packed into as few calls per image as fit. Each model slot has 4,096
-  tokens and one image with one checklist already uses about 1,600, so calls are split by total
-  checklist length, not only by count (the engine change: split on a token estimate as well as on
-  `MAX_TAGS_PER_CALL`). Tests cover 8 long checklists.
-- Accuracy: the engine already scores each description separately inside one call, but sending
-  several has never been measured. Before release, a live check on the labeled images compares one
-  description per call against several (GPU: ask first; about 10 to 20 minutes).
+- Model calls: **one description per call** (decided from the measurement below). Packing was
+  planned, but the live check (2026-12-13, GPU 0, 125 past matches, 6 descriptions, an empty cache
+  per pass) showed it changes answers: 38 of 750 flipped, "blonde hair" went from 14 to 29 yes with
+  the same pictures also "dark hair" at ~1.00. Packing was only 17% faster (365 s vs 442 s). The
+  per-slot context measured 4,096 tokens; 8 checklists of 2,000 characters in one call overflowed it
+  (4,247 tokens), one per call always fits.
 - Storage (matches.json version 2): each image is saved once; its entry has the result for every
   description (match, confidence, evidence); the run's metadata lists the descriptions and the mode.
   Version 1 files are read as a run with one description.
