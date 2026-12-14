@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 
 export type View = 'projects' | 'workspace' | 'settings'
-export type Tab = 'chat' | 'steps' | 'files' | 'app'
+export type Tab = 'chat' | 'steps' | 'files' | 'browse' | 'app'
 
 interface UiState {
   view: View

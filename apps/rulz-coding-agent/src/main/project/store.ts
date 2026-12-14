@@ -136,17 +136,65 @@ export class ProjectStore {
     return Array.isArray(list) ? list.sort((a, b) => b.lastOpened - a.lastOpened) : []
   }
 
-  async touch(info: ProjectInfo): Promise<ProjectInfo[]> {
-    const key = resolve(info.path).toLowerCase()
-    const list = [info, ...(await this.recent()).filter((p) => resolve(p.path).toLowerCase() !== key)].slice(0, MAX_RECENT)
-    await writeJsonAtomic(this.recentFile(), list)
-    return list
+  /** The recent list's read-modify-writes, one at a time (a touch from the window and one from the phone must not lose a flag). */
+  private recentTail: Promise<unknown> = Promise.resolve()
+  private recentChange<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.recentTail.then(fn)
+    this.recentTail = result.then(
+      () => undefined,
+      () => undefined
+    )
+    return result
   }
 
-  async forget(path: string): Promise<ProjectInfo[]> {
+  /**
+   * Puts the project first in the recent list. `openedHere` is true only when this computer's own window opened or
+   * created it; it is never taken from `info`, and an entry that already counts as opened here keeps that (an entry
+   * written before the field existed counts as opened here, and is now written as such).
+   */
+  touch(info: Pick<ProjectInfo, 'path' | 'name' | 'lastOpened'>, openedHere = false): Promise<ProjectInfo[]> {
+    return this.recentChange(async () => {
+      const key = resolve(info.path).toLowerCase()
+      const old = await this.recent()
+      const prev = old.find((p) => resolve(p.path).toLowerCase() === key)
+      const entry: ProjectInfo = {
+        path: info.path,
+        name: info.name,
+        lastOpened: info.lastOpened,
+        openedHere: openedHere === true || (prev ? prev.openedHere !== false : false)
+      }
+      const list = [entry, ...old.filter((p) => resolve(p.path).toLowerCase() !== key)].slice(0, MAX_RECENT)
+      await writeJsonAtomic(this.recentFile(), list)
+      return list
+    })
+  }
+
+  /** Marks the project as opened on this computer (its window opened it, perhaps when it was already open). A project not in the list is left out. */
+  markOpenedHere(path: string): Promise<ProjectInfo[]> {
+    return this.recentChange(async () => {
+      const key = resolve(path).toLowerCase()
+      const list = await this.recent()
+      const prev = list.find((p) => resolve(p.path).toLowerCase() === key)
+      if (!prev || prev.openedHere === true) return list
+      prev.openedHere = true
+      await writeJsonAtomic(this.recentFile(), list)
+      return list
+    })
+  }
+
+  /** Whether the project may be browsed from the phone: in the recent list and opened on this computer (missing field: yes). */
+  async openedHere(path: string): Promise<boolean> {
     const key = resolve(path).toLowerCase()
-    const list = (await this.recent()).filter((p) => resolve(p.path).toLowerCase() !== key)
-    await writeJsonAtomic(this.recentFile(), list)
-    return list
+    const prev = (await this.recent()).find((p) => resolve(p.path).toLowerCase() === key)
+    return !!prev && prev.openedHere !== false
+  }
+
+  forget(path: string): Promise<ProjectInfo[]> {
+    return this.recentChange(async () => {
+      const key = resolve(path).toLowerCase()
+      const list = (await this.recent()).filter((p) => resolve(p.path).toLowerCase() !== key)
+      await writeJsonAtomic(this.recentFile(), list)
+      return list
+    })
   }
 }
