@@ -3,6 +3,9 @@
 // waits and reloads in that same window, and says what each step did and what changed.
 import { randomBytes } from 'node:crypto'
 import { BrowserWindow, session as electronSession } from 'electron'
+import { SCREENSHOT_MAX_SIDE } from '../../shared/pdf'
+import { encodeRaster } from '../agent/imageProcess'
+import { rasterOf } from './nativeImages'
 import {
   PAGE_ACT_SCRIPT,
   PAGE_COLLECT_SCRIPT,
@@ -139,6 +142,8 @@ const scriptProblem = (e: unknown, what: string): string => {
 /** For tests: a shorter time limit for the whole check. */
 export interface CheckPageOptions {
   limitMs?: number
+  /** Take a picture of the page when the steps are over (scaled down to SCREENSHOT_MAX_SIDE). Only check_page for a model that can see pictures asks for it. */
+  screenshot?: boolean
 }
 
 export async function checkPageInWindow(
@@ -415,6 +420,26 @@ export async function checkPageInWindow(
     if (e instanceof Stopped) throw e
   }
 
+  /** The picture of the page, scaled down; leaves `screenshotProblem` when there is none. */
+  const screenshot = async (): Promise<void> => {
+    if (report.loadError || report.crashed) {
+      report.screenshotProblem = 'the page did not load'
+      return
+    }
+    if (!win || win.isDestroyed()) return
+    try {
+      const shot = await bounded(wc.capturePage(), SNAPSHOT_TIMEOUT_MS, 'slow', limit.signal)
+      if (shot.isEmpty()) {
+        report.screenshotProblem = 'the window had nothing to capture'
+        return
+      }
+      report.screenshot = encodeRaster(rasterOf(shot), { maxSide: SCREENSHOT_MAX_SIDE, lossless: true })
+    } catch (e) {
+      if (e instanceof Stopped) throw e
+      report.screenshotProblem = e instanceof TimedOut ? 'the capture took too long' : 'the capture failed'
+    }
+  }
+
   const check = async (): Promise<void> => {
     if (actions.length) report.steps = actions.map((action) => ({ action, status: 'not run' }))
     // A check must not run beside a service worker (or data) the last one may have left.
@@ -451,6 +476,8 @@ export async function checkPageInWindow(
       show: false,
       width: 1280,
       height: 800,
+      // paintWhenInitiallyHidden: the window is never shown, but it still paints, so capturePage() has real pixels to return.
+      paintWhenInitiallyHidden: true,
       webPreferences: { partition: PARTITION, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false }
     })
     wc = win.webContents
@@ -538,6 +565,8 @@ export async function checkPageInWindow(
     else signal?.addEventListener('abort', onStop, { once: true })
     if (limit.signal.aborted) throw new Stopped()
     await check()
+    // After the steps and the last look at the page, while its window still exists. A page that did not load has nothing to show.
+    if (opts.screenshot) await screenshot()
   } catch (e) {
     if (!(e instanceof Stopped)) throw e
     // Stop: the session sees the stop itself. The time limit: the report says so.

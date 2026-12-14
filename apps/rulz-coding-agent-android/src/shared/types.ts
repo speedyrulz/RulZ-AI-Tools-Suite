@@ -508,14 +508,23 @@ export interface WireToolCall {
   function: { name: string; arguments: string }
 }
 
+/**
+ * A piece of a message that has pictures. A picture is only a marker here (the id of a file in the attachment store, never
+ * the bytes); the app turns it into the server's image format when it sends the request.
+ */
+export type ContentPart = { type: 'text'; text: string } | { type: 'image'; attachment: string; /** The file name, for the text that stands in for the picture when it is not sent. */ name?: string }
+
 export interface WireMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string
+  /** Text, or (user messages only) text and picture markers. */
+  content: string | ContentPart[]
   tool_calls?: WireToolCall[]
   tool_call_id?: string
   /** Kept here only, never sent: the task this message opens, and the timeline reply it holds. */
   task?: string
   item?: string
+  /** Kept here only, never sent: set on a message the app made up to carry a page screenshot. It is no request of the owner's. */
+  synthetic?: 'screenshot'
 }
 
 /** Omit that works on each member of a union separately. */

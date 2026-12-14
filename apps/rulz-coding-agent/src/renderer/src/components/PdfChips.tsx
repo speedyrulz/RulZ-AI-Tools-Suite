@@ -1,21 +1,28 @@
-import { FileText, LoaderCircle, X } from 'lucide-react'
+import { FileText, Image, LoaderCircle, X } from 'lucide-react'
 import { cn } from '../lib/format'
 
-/** One attached PDF: its name, its pages, a remove button while it is still unsent, and a spinner while it is read. */
+/** One attached PDF or picture: its name, its pages (a picture: its size in pixels), a remove button while it is still unsent, and a spinner while it is read. */
 export function PdfChip({
   name,
   pages,
+  image,
+  width,
+  height,
   busy,
   onRemove,
   className
 }: {
   name: string
   pages?: number
+  image?: boolean
+  width?: number
+  height?: number
   busy?: boolean
   onRemove?: () => void
   className?: string
 }) {
-  const detail = busy ? 'Reading…' : pages ? `${pages} ${pages === 1 ? 'page' : 'pages'}` : ''
+  const detail = busy ? 'Reading…' : image ? (width && height ? `${width}×${height}` : '') : pages ? `${pages} ${pages === 1 ? 'page' : 'pages'}` : ''
+  const Icon = image ? Image : FileText
   return (
     <span
       className={cn(
@@ -25,7 +32,7 @@ export function PdfChip({
       )}
       aria-busy={busy || undefined}
     >
-      {busy ? <LoaderCircle size={14} className="shrink-0 animate-spin text-accent" aria-hidden /> : <FileText size={14} className="shrink-0 text-muted" aria-hidden />}
+      {busy ? <LoaderCircle size={14} className="shrink-0 animate-spin text-accent" aria-hidden /> : <Icon size={14} className="shrink-0 text-muted" aria-hidden />}
       <span className="min-w-0 truncate" title={name}>
         {name}
       </span>

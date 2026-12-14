@@ -46,8 +46,8 @@ export interface IpcInvoke {
   'tools:start': () => ToolServersInfo
   'dialog:pickFolder': (opts: { title?: string; defaultPath?: string }) => string | null
   'dialog:pickFile': (opts: { title?: string; defaultPath?: string }) => string | null
-  /** The computer's file chooser for PDFs (several at once); this computer only. */
-  'dialog:pickPdfs': (opts: { title?: string }) => string[]
+  /** The computer's file chooser for PDFs (several at once), and with `images` for pictures (PNG, JPEG, WebP) too; this computer only. */
+  'dialog:pickPdfs': (opts: { title?: string; images?: boolean }) => string[]
   'shell:showItem': (path: string) => void
   'shell:openUrl': (url: string) => void
   /** Subfolders of a folder (the drives when `path` is empty), for choosing a folder from the phone. */
@@ -87,13 +87,14 @@ export interface IpcInvoke {
   'projects:close': () => void
 
   /**
-   * Starts a task. `attachments` are the ids of PDFs attached to the open project (pdf:attachPath or pdf:upload*),
-   * at most 10; the text may be empty when there are some. Attachments only go with the message that starts a task.
+   * Starts a task. `attachments` are the ids of PDFs (at most 10) and pictures (at most 4, this computer only) attached to the open
+   * project (pdf:attachPath or pdf:upload*); the text may be empty when there are some. Attachments only go with the message that
+   * starts a task. A message with pictures is refused unless the model in use can see them.
    */
   'task:start': (projectPath: string, text: string, attachments?: string[]) => void
-  /** Attaches a PDF from a path on this computer (this computer only); the open project only. */
+  /** Attaches a PDF or a picture (PNG, JPEG or WebP, told by its first bytes) from a path on this computer (this computer only); the open project only. A picture comes back scaled down (kind 'image'). */
   'pdf:attachPath': (projectPath: string, path: string) => PdfAttachment
-  /** Starts an upload of a PDF (the phone, or a dropped file without a path): 512 KB chunks in order, base64, at most one per connection. */
+  /** Starts an upload of a PDF (the phone, or a dropped file without a path): 512 KB chunks in order, base64, at most one per connection. Only this computer's window may upload a picture. */
   'pdf:uploadBegin': (projectPath: string, name: string, bytes: number) => { uploadId: string; chunkBytes: number }
   'pdf:uploadChunk': (uploadId: string, index: number, base64: string) => void
   'pdf:uploadEnd': (uploadId: string) => PdfAttachment

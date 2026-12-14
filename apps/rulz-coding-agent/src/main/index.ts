@@ -13,6 +13,7 @@ import { BatchRunner, BatchStore } from './agent/batch'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
+import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
 import { broadcast, currentCaller, handle, invokeHandler, onBroadcast } from './ipc'
@@ -134,7 +135,7 @@ async function main(): Promise<void> {
     workerPath: join(__dirname, 'pdfWorker.js'),
     cmapDir: () => pdfCmapDir(app.isPackaged, process.resourcesPath, __dirname)
   })
-  const attachments = new AttachmentStore(userData, pdfReader)
+  const attachments = new AttachmentStore(userData, pdfReader, { images: nativeDecoder })
   const hasGit = await gitInstalled()
   // Shells left running by a crash are stopped now. Not waited for: finding them after a crash
   // can take PowerShell a few seconds, and shells started meanwhile are recorded all the same.
@@ -387,10 +388,12 @@ async function main(): Promise<void> {
     const r = await dialog.showOpenDialog(mainWindow!, { title, defaultPath, properties: ['openFile'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
   })
-  handle('dialog:pickPdfs', async ({ title } = {}) => {
+  handle('dialog:pickPdfs', async ({ title, images } = {}) => {
     const r = await dialog.showOpenDialog(mainWindow!, {
-      title: typeof title === 'string' ? title.slice(0, 200) : 'Attach PDFs',
-      filters: [{ name: 'PDF files', extensions: ['pdf'] }],
+      title: typeof title === 'string' ? title.slice(0, 200) : images ? 'Attach files' : 'Attach PDFs',
+      filters: images
+        ? [{ name: 'PDFs and pictures', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp'] }, { name: 'PDF files', extensions: ['pdf'] }, { name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+        : [{ name: 'PDF files', extensions: ['pdf'] }],
       properties: ['openFile', 'multiSelections']
     })
     return r.canceled ? [] : r.filePaths

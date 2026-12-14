@@ -12,6 +12,9 @@ export interface PdfHandlerDeps {
   caller: () => string
 }
 
+/** The caller of this computer's own window (a phone connection has its own id). Only the window attaches pictures. */
+const WINDOW = 'window'
+
 const text = (v: unknown, what: string, max: number): string => {
   if (typeof v !== 'string' || !v || v.length > max || v.includes('\0')) throw new Error(`${what} is missing or not valid.`)
   return v
@@ -29,7 +32,7 @@ export function pdfHandlers(deps: PdfHandlerDeps) {
       const s = open(projectPath)
       if (typeof name !== 'string' || name.length > 1000) throw new Error('The file name is not valid.')
       if (typeof bytes !== 'number') throw new Error('The size must be a number.')
-      return deps.store.begin(s.root, name, bytes, owner)
+      return deps.store.begin(s.root, name, bytes, owner, owner === WINDOW)
     },
     uploadChunk: async (uploadId: unknown, index: unknown, base64: unknown): Promise<void> => {
       const owner = deps.caller()
@@ -49,9 +52,11 @@ export function pdfHandlers(deps: PdfHandlerDeps) {
   }
 }
 
-/** The task:start arguments, checked: the text a string, the attachments a valid list of this project's ids. */
+/** The task:start arguments, checked: the text a string, the attachments a valid list of this project's ids (and a model that sees pictures, when there are any). */
 export async function startArguments(s: ProjectSession, text: unknown, attachments: unknown): Promise<{ text: string; attachments: PdfAttachment[] }> {
   if (typeof text !== 'string') throw new Error('The message must be text.')
   const pdfs = await s.attachmentsFor(attachments)
+  // A message with pictures starts only when the model in use can see them: the owner is told why, before anything starts.
+  if (pdfs.some((a) => a.kind === 'image')) await s.requireVision()
   return { text, attachments: pdfs }
 }

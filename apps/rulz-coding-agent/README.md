@@ -105,6 +105,16 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   agent reads them with its `read_pdf` tool, a few pages at a time, and can search them. It also reads PDFs that are in
   the project. Text only: scanned pages have none. Attached PDFs are copied to the app's data folder and go when their
   message is deleted. Practice tasks don't get the tool.
+- **Pictures**: the same paperclip (or a drop) also takes up to 4 PNG, JPEG or WebP pictures per message, 10 MB each, on
+  this computer only (the phone cannot attach them, but shows them as name chips). A picture is checked by its first
+  bytes, not its name, scaled down to at most 1,536 pixels on its long side and written anew (so camera and place
+  data are not kept); a WebP is stored as a PNG or JPEG. The model sees the pictures of the task you send them with.
+  Pictures are only accepted when the model in use can see images (a vision projector, `mmproj`, loaded in RulZ LLM
+  Suite, read from its `/props`); otherwise the message is refused with a sentence saying so and nothing is sent. In
+  later tasks a picture is replaced by a line of text. Each picture counts as about 1,000 tokens of the memory. The
+  picture files live in the app's data folder (`attachments/<project>/<id>/`), never in the conversation or the project
+  file; they are deleted with the request (delete, Run again, or when older history is folded into a summary), and
+  unused ones are swept a day after the project opens.
 - **Settings per mode** (0.23.0, RulZ LLM Suite 0.35.0): coding tasks use the model's **Coding** settings from RulZ LLM
   Suite, and reverse-engineering, practice and batch tasks its **Reverse engineering** settings: sampling, system prompt
   and load settings. Coding sampling set in this app's Model settings wins over the Suite's; for reverse engineering the
@@ -239,6 +249,10 @@ else is open.
   written), and passed over when the project's own `node_modules/typescript` is newer. CSS (0.28.0; `.css` only, not
   Sass or Less) is checked for balance only: an unclosed `{`, an extra `}`, or an unclosed comment or string. HTML is
   not checked.
+- **Page screenshots**: when the model can see images, `check_page` takes a `screenshot` option (absent from its tools and
+  prompt otherwise). The picture is taken after the page's steps, scaled to at most 1,280 pixels, and comes back in one
+  message after the step's tool results. Only the newest screenshot of a task is sent to the model; older ones are
+  deleted from disk and become text. "Check my app" and saved checks take none.
 - **Checking pages**: `check_page` opens a local address (`localhost`) or an HTML file in the project in a hidden,
   sandboxed window with its own throwaway storage. It reports script errors, files that failed to load, and the text,
   buttons and fields the page shows, so the agent sees a broken or empty page that a server log wouldn't reveal.

@@ -26,7 +26,7 @@ import { undoableTask, useWorkspace } from '../stores/workspace'
 import { ThemeToggle } from './Home'
 import { whyNotDelete, whyNotRedo } from '@shared/history'
 import { CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
-import { attachedLabel, MAX_PDFS_PER_MESSAGE } from '@shared/pdf'
+import { attachedLabelOf, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE } from '@shared/pdf'
 import type { TimelineItem } from '@shared/types'
 import { splitThink, thinkingOpen } from '@shared/think'
 
@@ -341,7 +341,7 @@ function Conversation() {
                 {item.attachments?.length ? (
                   <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
                     {item.attachments.map((a) => (
-                      <PdfChip key={a.id} name={a.name} pages={a.pages} />
+                      <PdfChip key={a.id} name={a.name} pages={a.pages} image={a.kind === 'image'} width={a.width} height={a.height} />
                     ))}
                   </div>
                 ) : null}
@@ -511,8 +511,8 @@ function MessageActions({ item, copyText, onEdit }: { item: TimelineItem; copyTe
 /** Edits the latest request in place; "Run again" undoes its file changes first, then runs the new text. */
 function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'user' }>; onClose: () => void }) {
   const pdfCount = item.attachments?.length ?? 0
-  // A message of PDFs only shows a label as its text; editing starts from an empty box.
-  const [text, setText] = useState(pdfCount && item.text === attachedLabel(pdfCount) ? '' : item.text)
+  // A message of PDFs and pictures only shows a label as its text; editing starts from an empty box.
+  const [text, setText] = useState(pdfCount && item.text === attachedLabelOf(item.attachments ?? []) ? '' : item.text)
   const ref = useRef<HTMLTextAreaElement>(null)
   const redo = useWorkspace((s) => s.redo)
   const running = useWorkspace((s) => s.running)
@@ -774,7 +774,7 @@ function Composer() {
   const pickPdfs = async (): Promise<void> => {
     if (!canAttach || !projectPath) return
     try {
-      const paths = await invoke('dialog:pickPdfs', { title: 'Attach PDFs' })
+      const paths = await invoke('dialog:pickPdfs', { title: 'Attach files', images: true })
       if (paths.length) attachPaths(projectPath, paths)
     } catch (e) {
       toast.error(errorMessage(e))
@@ -788,7 +788,7 @@ function Composer() {
     const files = [...e.dataTransfer.files]
     if (!files.length) return
     if (!canAttach || !projectPath) {
-      toast.error(running ? 'PDFs can be attached when you start a task, not while one is running.' : 'PDFs can’t be attached right now.')
+      toast.error(running ? 'Files can be attached when you start a task, not while one is running.' : 'Files can’t be attached right now.')
       return
     }
     attachFiles(projectPath, files)
@@ -836,9 +836,9 @@ function Composer() {
         onDrop={onDrop}
       >
         {chips.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1.5" aria-label="Attached PDFs">
+          <div className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1.5" aria-label="Attached files">
             {chips.map((c) => (
-              <PdfChip key={c.key} name={c.name} pages={c.pages} busy={c.busy} onRemove={() => void removeChip(projectPath!, c.key)} />
+              <PdfChip key={c.key} name={c.name} pages={c.pages} image={c.image} width={c.width} height={c.height} busy={c.busy} onRemove={() => void removeChip(projectPath!, c.key)} />
             ))}
           </div>
         )}
@@ -863,7 +863,7 @@ function Composer() {
         />
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 items-center gap-1">
-            <IconButton size="sm" label="Attach PDFs" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE} onClick={() => void pickPdfs()}>
+            <IconButton size="sm" label="Attach PDFs and pictures" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE} onClick={() => void pickPdfs()}>
               <Paperclip size={16} />
             </IconButton>
             <span className="min-w-0 truncate text-[11px] text-faint">

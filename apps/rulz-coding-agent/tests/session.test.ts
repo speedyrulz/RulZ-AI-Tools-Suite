@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
+import { contentText } from '@shared/content'
 import { DELETED_REPLY } from '@shared/history'
 import type { AgentEvent, AppSettings, PendingPrompt, PromptAnswer, ReTaskInfo, TaskRecord, TimelineItem } from '@shared/types'
 import { practiceTask } from '../src/main/agent/reTasks'
@@ -1099,7 +1100,7 @@ describe('deleting and redoing messages', () => {
       expect(h.session.data.tasks.find((t) => t.id === first.id)?.undone).toBe(true)
       // Only the new exchange is left, and nothing tells the model about the old one.
       expect(h.session.data.messages[0]).toMatchObject({ role: 'user', content: 'Make b.txt instead', task: second.id })
-      expect(h.session.data.messages.some((m) => m.content.includes('Make a.txt'))).toBe(false)
+      expect(h.session.data.messages.some((m) => contentText(m.content).includes('Make a.txt'))).toBe(false)
       expect(h.session.data.notes).toEqual([])
       expect(h.session.data.timeline.filter((i) => i.kind === 'user').map((i) => i.text)).toEqual(['Make b.txt instead'])
       expect(h.session.data.timeline.some((i) => i.kind === 'notice' && /Put back the files/.test(i.text))).toBe(true)
@@ -1400,7 +1401,7 @@ describe('the checklist and the syntax check (0.20.0)', () => {
       expect(last[1].content).toContain('Make a page with buttons')
       // The note was for this task only: it isn't left in the conversation for the next one.
       expect(JSON.stringify(h.session.data.messages)).not.toContain('Your checklist for this task')
-      expect(h.session.data.messages.every((m) => m.content.trim() || m.tool_calls?.length)).toBe(true)
+      expect(h.session.data.messages.every((m) => contentText(m.content).trim() || m.tool_calls?.length)).toBe(true)
     } finally {
       await h.close()
     }
