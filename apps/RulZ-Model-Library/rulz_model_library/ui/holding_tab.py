@@ -69,7 +69,10 @@ def history_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             text = 'Running'
         else:
             text = 'Never finished'
-        out.append({'id': n, 'when': fmt_date(h.get('time')), 'what': str(h.get('label') or h.get('op') or ''),
+        what = str(h.get('label') or h.get('op') or '')
+        if h.get('batch') and h.get('op') != 'batch':
+            what += ' (in a batch)'  # one file of a batch move to Holding
+        out.append({'id': n, 'when': fmt_date(h.get('time')), 'what': what,
                     'name': str(h.get('name') or ''), 'frm': str(h.get('from') or ''), 'to': str(h.get('to') or ''),
                     'result': text})
     return out
