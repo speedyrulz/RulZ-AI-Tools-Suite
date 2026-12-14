@@ -584,24 +584,25 @@ def test_a_step_cleared_before_the_lock_is_not_reported_as_undone(lib):
     assert lib.person(lib.ids["dad"]).hidden
 
 
-def test_a_crop_file_in_use_undoes_nothing_and_keeps_the_step(lib, monkeypatch):
+def test_a_crop_file_in_use_is_moved_back_at_the_next_start(lib, monkeypatch):
+    # The files follow the undo once it is saved; one that can't be moved (another program has it open) stays
+    # set aside, and the next start puts it back.
     import rulz.undo as undo_mod
 
     lib.x("UPDATE faces SET manual=1 WHERE id=3")
     with lib.undoable("Remove a face tag"):
         lib.delete_faces([3])
         lib.cleanup_people()
-    after = dump(lib)
 
     def locked(src, dst):
         raise PermissionError("in use")
     with monkeypatch.context() as m:  # not monkeypatch.undo(): that would also drop the test's RULZ_DATA_DIR
         m.setattr(undo_mod.os, "replace", locked)
-        r = lib.undo_last()
-    assert r.status == "files"
-    assert dump(lib) == after and len(lib.undo_steps()) == 1
-    assert lib.undo_last().status == "done"
+        assert lib.undo_last().status == "done"
+    assert lib.face(3) is not None and not config.face_crop_path(3).exists()
+    lib._undo_maintenance()  # what the next start does
     assert config.face_crop_path(3).read_bytes() == b"crop3"
+    assert not any((config.data_dir() / "undo").iterdir())
 
 
 # ---- review fixes (1.10.0) ---------------------------------------------------------------------------------
@@ -791,3 +792,157 @@ def test_adding_100000_photos_to_an_album_undoes_quickly(lib, capsys):
     assert t2 - t1 < 5  # about 1 s on the dev PC; CI machines are slower
     with capsys.disabled():
         print(f"\n[undo timing] 100,000 album photos recorded in {t1 - t0:.3f} s, undone in {t2 - t1:.3f} s")
+
+
+# ---- round 2 ---------------------------------------------------------------------------------------------
+def test_refused_when_a_removed_faces_photo_was_changed(lib):
+    # A scan keeps a photo's id when its file changes and reads it again: a removed face's box and embedding
+    # belong to the old picture, so it isn't put back.
+    lib.x("UPDATE faces SET manual=1 WHERE id=3")
+    photo = lib.one("SELECT photo_id FROM faces WHERE id=3")[0]
+    _older_step(lib)
+    with lib.undoable("Remove a face tag"):
+        lib.delete_faces([3])
+        lib.cleanup_people()
+    _refused(lib, lambda o: o.x("UPDATE photos SET fp='changed' WHERE id=?", (photo,)))
+    assert lib.face(3) is None
+
+
+def test_refused_when_a_tagged_faces_photo_was_changed(lib):
+    rng = np.random.default_rng(11)
+    _older_step(lib)
+    with lib.undoable("Tag a face"):
+        fid = lib.insert_face(3, _detected(rng), manual=True)
+        lib.assign_faces([fid], lib.ids["mom"])
+    _refused(lib, lambda o: o.x("UPDATE photos SET fp='changed' WHERE id=3"))
+    assert lib.face(fid) is not None
+
+
+def test_a_face_step_on_an_unchanged_photo_still_undoes(lib):
+    lib.x("UPDATE faces SET manual=1 WHERE id=3")
+    other = Database()
+    other.x("UPDATE photos SET taken_at=1 WHERE id=1")  # another photo changed: no matter
+    other.close()
+    _round_trip(lib, lambda: (lib.delete_faces([3]), lib.cleanup_people()))
+
+
+def test_undoing_a_merge_repairs_a_profile_photo_a_scan_picked_since(lib):
+    i = lib.ids
+    dad_faces = [r[0] for r in lib.q("SELECT id FROM faces WHERE person_id=?", (i["dad"],))]
+    with lib.undoable("Merge"):
+        lib.merge_people([i["dad"]], i["mom"])
+    # A scan removed Mom's profile photo, and its cleanup picked one of Dad's former faces as hers.
+    other = Database()
+    cover = other.one("SELECT cover_face_id FROM people WHERE id=?", (i["mom"],))[0]
+    other.x("UPDATE people SET cover_face_id=? WHERE id=?", (dad_faces[0], i["mom"]))
+    other.x("UPDATE faces SET ignored=1 WHERE id=?", (cover,))
+    other.close()
+    assert lib.undo_last().status == "done"
+    for pid in (i["mom"], i["dad"]):
+        c = lib.one("SELECT cover_face_id FROM people WHERE id=?", (pid,))[0]
+        assert lib.one("SELECT 1 FROM faces WHERE id=? AND person_id=? AND ignored=0", (c, pid)), pid
+
+
+def test_undo_to_refuses_when_the_history_changed(lib):
+    with lib.undoable("One"):
+        lib.set_favorite([1], True)
+    with lib.undoable("Two"):
+        lib.set_favorite([2], True)
+    one, two = [s for s, _ in reversed(_steps(lib))]
+    before = dump(lib)
+    # The menu showed [Three, Two, One] but Three is gone, or a new step came: nothing is undone.
+    assert [r.status for r in lib.undo_to(one, [two + 5, two, one])] == ["changed"]
+    assert [r.status for r in lib.undo_to(one, [one])] == ["changed"]
+    assert [r.status for r in lib.undo_to(one + 100, [one + 100])] == ["changed"]
+    assert dump(lib) == before and len(_steps(lib)) == 2
+    # The toast's one step: only while it is the newest.
+    assert [r.status for r in lib.undo_to(one, [one])] == ["changed"]
+    assert [r.status for r in lib.undo_to(two, [two])] == ["done"]
+    assert [r.status for r in lib.undo_to(one, [one])] == ["done"]
+    assert lib.favorite_ids() == {5}
+
+
+def test_only_the_newest_step_is_undone_even_when_asked_for_an_older_one(lib):
+    with lib.undoable("One"):
+        lib.set_favorite([1], True)
+    with lib.undoable("Two"):
+        lib.set_favorite([2], True)
+    one = min(s for s, _ in _steps(lib))
+    assert lib._undo(one, "One").status == "changed"
+    assert lib.favorite_ids() == {1, 2, 5}
+
+
+def test_a_face_delete_outside_a_step_that_rolls_back_keeps_its_crop(lib):
+    # A scan's re-analysis whose later write fails: its face deletes roll back, and so must the crop unlinks.
+    with pytest.raises(RuntimeError):
+        with lib.transaction():
+            lib.delete_faces([10, 11])
+            raise RuntimeError("a later write failed")
+    assert lib.face(10) is not None
+    assert config.face_crop_path(10).read_bytes() == b"crop10"
+    lib.delete_faces([10])
+    assert not config.face_crop_path(10).exists()
+
+
+def test_a_crash_after_the_undo_is_saved_is_finished_at_the_next_start(lib, monkeypatch):
+    # The files follow the undo after its COMMIT; if RulZ stops in between, the next start puts the crops back.
+    import rulz.undo as undo_mod
+
+    lib.x("UPDATE faces SET manual=1 WHERE id IN (3, 4)")
+    rng = np.random.default_rng(12)
+    with lib.undoable("Edit"):
+        lib.delete_faces([3, 4])
+        new = lib.insert_face(2, _detected(rng), manual=True)
+        _write_crop(new, b"new")
+        lib.cleanup_people()
+    with monkeypatch.context() as m:
+        m.setattr(undo_mod, "_finish_files", lambda *a: None)  # "crashed" right after the COMMIT
+        assert lib.undo_last().status == "done"
+    assert not config.face_crop_path(3).exists() and lib.face(3) is not None
+    lib._undo_maintenance()
+    assert config.face_crop_path(3).read_bytes() == b"crop3"
+    assert config.face_crop_path(4).read_bytes() == b"crop4"
+    assert not any((config.data_dir() / "undo").iterdir())
+
+
+def test_a_crash_before_the_undo_is_saved_leaves_the_step_and_files(lib, monkeypatch):
+    lib.x("UPDATE faces SET manual=1 WHERE id=3")
+    with lib.undoable("Remove a face tag"):
+        lib.delete_faces([3])
+        lib.cleanup_people()
+    before = dump(lib)
+
+    def crash(step_id):
+        raise SystemExit("power cut")
+    with monkeypatch.context() as m:  # not monkeypatch.undo(): that would also drop the test's RULZ_DATA_DIR
+        m.setattr(lib, "_delete_step_rows", crash)
+        with pytest.raises(SystemExit):
+            lib.undo_last()
+    assert dump(lib) == before and len(_steps(lib)) == 1
+    lib._undo_maintenance()
+    assert not config.face_crop_path(3).exists()
+    assert lib.undo_last().status == "done"
+    assert config.face_crop_path(3).read_bytes() == b"crop3"
+
+
+def test_startup_maintenance_is_quick_with_a_big_history(lib, capsys):
+    # 50 steps of 10,000 changes each (500,000 change rows), plus rows of a step cleared while it was recorded.
+    for s in range(50):
+        with lib.undoable(f"Step {s}"):
+            lib.set_favorite([1], s % 2 == 0)
+    steps = [sid for sid, _ in _steps(lib)]
+    rows = [(steps[n % 50], "photos", "U", n, None) for n in range(500_000)]
+    lib.conn.executemany("INSERT INTO undo_changes(step_id, tbl, op, k1, k2) VALUES(?,?,?,?,?)", rows)
+    orphan = max(steps) + 7
+    lib.x("INSERT INTO undo_changes(step_id, tbl, op, k1, k2) VALUES(?, 'photos', 'U', 1, NULL)", (orphan,))
+    cid = lib.one("SELECT MAX(id) FROM undo_changes")[0]
+    lib.x("INSERT INTO undo_values VALUES(?, 'favorite', 0, 1)", (cid,))
+    t0 = time.perf_counter()
+    lib._undo_maintenance()
+    t = time.perf_counter() - t0
+    assert lib.one("SELECT COUNT(*) FROM undo_changes WHERE step_id=?", (orphan,))[0] == 0
+    assert lib.one("SELECT COUNT(*) FROM undo_values WHERE change_id=?", (cid,))[0] == 0
+    assert len(_steps(lib)) == 50
+    assert t < 1.0  # about 0.01 s on the dev PC
+    with capsys.disabled():
+        print(f"\n[maintenance timing] 500,000 logged changes in 50 steps: {t:.3f} s")

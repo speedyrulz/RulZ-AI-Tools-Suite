@@ -55,31 +55,51 @@ def _install_busy_handler() -> None:
     sys.excepthook = hook
 
 
+def single_instance_lock():
+    """One RulZ per library: a lock file in the library's data folder, held until the app exits. Returns the held
+    QLockFile, or None if another RulZ has this library open. A lock left by a RulZ that crashed (its process is
+    gone) is taken over."""
+    from PySide6.QtCore import QLockFile
+
+    from . import config
+
+    folder = config.data_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(folder / "rulz.lock"))
+    lock.setStaleLockTime(0)  # stale only when its process is gone, never by age (RulZ runs for days)
+    if not lock.tryLock(0):
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            return None
+        return lock  # the lock file can't be written (a read-only folder): don't keep RulZ from starting
+    return lock
+
+
 def _upgrade_library(app) -> None:
     """Once, for a library made before 1.10.0: rebuild its id tables so ids are never handed out again (undo
-    needs it; see Database.upgrade_ids). Before the window opens, so no other connection writes meanwhile. A
-    window says so if it takes more than a second. If it fails, the app works as before with undo off."""
+    needs it; see Database.upgrade_ids). Before the window opens, so no other connection writes meanwhile. A copy
+    of the library as it was (library-before-1.10.0.db) is saved first, with a plain SQLite connection, before
+    this version opens it and adds anything. All of it runs off the UI thread; a window says so if it takes more
+    than a second. If it fails, the app works as before with undo off."""
     import threading
     import traceback
 
-    from .db import Database
+    from . import config
+    from .db import Database, backup_library, backup_path, library_needs_id_upgrade
 
+    path = config.db_path()
     try:
-        db = Database()
-        try:
-            if db.ids_never_reused():
-                return
-        finally:
-            db.close()
+        if not library_needs_id_upgrade(path):
+            return
     except Exception:  # noqa: BLE001 - the window reports a library it can't open
         return
     result: list[str] = []
 
     def work():
         try:
+            backup_library(path, backup_path(path))
             d = Database()
             try:
-                result.append(d.upgrade_ids())
+                result.append(d.upgrade_ids(backup=False))
             finally:
                 d.close()
         except Exception as e:  # noqa: BLE001
@@ -92,8 +112,6 @@ def _upgrade_library(app) -> None:
     if t.is_alive():
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QLabel
-
-        from . import config
 
         note = QLabel("Updating your library for this version of RulZ…\nThis happens once and takes a moment.")
         note.setWindowTitle(config.APP_NAME)
@@ -134,6 +152,12 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_file)))
     # Dark by default; RULZ_THEME=light|dark forces one. The first launch asks (and saves the answer).
     theme.apply(app)
+    lock = single_instance_lock()  # held until main() returns; the OS drops it if RulZ crashes
+    if lock is None:
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.information(None, config.APP_NAME, "RulZ Image Organizer is already open.")
+        return 0
     if theme.env_override() is None and theme.saved_choice() is None:
         from .ui.dialogs import choose_theme_first_run
 
@@ -147,7 +171,10 @@ def main() -> int:
         traceback.print_exc()
     win = MainWindow()
     win.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        lock.unlock()
 
 
 if __name__ == "__main__":

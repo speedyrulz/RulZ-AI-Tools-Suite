@@ -62,6 +62,10 @@ class _NoStep(Exception):
     """The step was cleared (by a regroup or folder removal on the scan thread) before the undo got the lock."""
 
 
+class _Changed(Exception):
+    """The step to undo is no longer the newest (the history changed since the user chose it)."""
+
+
 class _Refused(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -70,7 +74,7 @@ class _Refused(Exception):
 
 @dataclass
 class UndoResult:
-    status: str                      # "done", "refused", "busy", "files" or "empty"
+    status: str                      # "done", "refused", "busy", "changed" or "empty"
     label: str = ""
     reason: str = ""
     cleared: int = 0                 # older steps cleared with a refused one
@@ -178,20 +182,52 @@ class UndoMixin:
 
     def _undo_maintenance(self) -> None:
         """At startup: clear a history made by another version (a restored row would lack the columns a later
-        release added), drop log rows of steps that are gone, keep the newest 50, and delete crop files no step
-        holds any more."""
+        release added), drop log rows of steps that are gone, keep the newest 50, and finish or tidy the crop
+        files of steps that are gone. Cheap: the log is read through its step index, never scanned whole."""
         if self.one("SELECT 1 FROM undo_steps WHERE app_version IS NOT ? LIMIT 1", (config.APP_VERSION,)):
             self.clear_undo_history()
-        with self.transaction():
-            self.x("DELETE FROM undo_changes WHERE NOT EXISTS(SELECT 1 FROM undo_steps s WHERE s.id=step_id)")
-            self.x("DELETE FROM undo_values WHERE NOT EXISTS(SELECT 1 FROM undo_changes c WHERE c.id=change_id)")
+        live = {r[0] for r in self.q("SELECT id FROM undo_steps")}
+        orphans: list[int] = []
+        sid = None
+        for _ in range(10_000):  # the distinct step ids of the log, one index lookup each
+            r = self.one("SELECT MIN(step_id) FROM undo_changes" + ("" if sid is None else " WHERE step_id>?"),
+                         () if sid is None else (sid,))
+            sid = r[0] if r else None
+            if sid is None:
+                break
+            if sid not in live:
+                orphans.append(sid)
+        for o in orphans:  # log rows left by a step cleared while it was still being recorded
+            self._clear_steps("id=?", (o,), orphan=o)
         self._prune_undo()
         root = _aside_root()
         if root.is_dir():
-            live = {str(r[0]) for r in self.q("SELECT id FROM undo_steps")}
             for d in root.iterdir():
-                if d.name not in live:
-                    shutil.rmtree(d, ignore_errors=True)
+                if not d.name.isdigit() or int(d.name) not in live:
+                    self._recover_aside(d)
+
+    def _recover_aside(self, folder) -> None:
+        """A set-aside folder whose step is gone. If an undo put faces back and RulZ stopped before their crop
+        files were moved back, move them now; everything else in it is no longer needed."""
+        try:
+            files = [f for f in folder.iterdir() if f.suffix == ".jpg" and f.stem.isdigit()]
+        except OSError:
+            return
+        if files:
+            ids = [int(f.stem) for f in files]
+            exist = set()
+            for chunk in _chunks(ids, 500):
+                exist |= {r[0] for r in self.q(f"SELECT id FROM faces WHERE id IN ({','.join('?' * len(chunk))})",
+                                               chunk)}
+            for f in files:
+                dst = config.face_crop_path(int(f.stem))
+                if int(f.stem) in exist and not dst.exists():
+                    try:
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(f, dst)
+                    except OSError:
+                        return  # tried again at the next start
+        shutil.rmtree(folder, ignore_errors=True)
 
     # ---- steps ----------------------------------------------------------------
     @contextmanager
@@ -341,33 +377,47 @@ class UndoMixin:
             return UndoResult("empty")
         return self._undo(top[0], step_label(top[1]))
 
-    def undo_to(self, step_id: int) -> list[UndoResult]:
-        """Undo this step and every newer one, newest first, stopping at the first that can't be undone."""
+    def undo_to(self, step_id: int, expected: list[int] | None = None) -> list[UndoResult]:
+        """Undo this step and every newer one, newest first, stopping at the first that can't be undone.
+        ``expected``: the step ids (newest first, down to ``step_id``) the user saw, e.g. in the Undo menu or as
+        the toast's one step; if the history is no longer exactly that, nothing is undone ("changed")."""
+        if self._undo_depth:
+            return [UndoResult("busy")]
+        rows = self.q("SELECT id, label FROM undo_steps WHERE id>=? ORDER BY id DESC", (step_id,))
+        ids = [r[0] for r in rows]
+        if step_id not in ids or (expected is not None and ids != list(expected)):
+            return [UndoResult("changed")]
         done: list[UndoResult] = []
-        while True:
-            top = self.one("SELECT id FROM undo_steps ORDER BY id DESC LIMIT 1")
-            if top is None or top[0] < step_id:
-                return done
-            r = self.undo_last()
+        for sid, label in rows:
+            r = self._undo(sid, step_label(label))  # each checks, under the lock, that it is still the newest
             done.append(r)
             if r.status != "done":
-                return done
+                break
+        return done
 
     def _undo(self, step_id: int, label: str, batched: bool = True) -> UndoResult:
-        moved: list[tuple] = []     # (from, to) file moves, reverted if the transaction fails
-        trash: list = []
         faces: list[int] = []
         try:
             with self.transaction():
                 self.x("PRAGMA defer_foreign_keys=ON")
-                # Read again now that the lock is held: the scan thread may have cleared the history meanwhile.
+                # Read again now that the lock is held: the scan thread may have cleared the history meanwhile,
+                # and only the newest step can be undone.
                 step = self.one("SELECT app_version FROM undo_steps WHERE id=?", (step_id,))
                 if step is None:
                     raise _NoStep()
+                if self.one("SELECT MAX(id) FROM undo_steps")[0] != step_id:
+                    raise _Changed()
                 if step[0] != config.APP_VERSION:
                     raise _Refused(REASON_VERSION)
                 if not self.ids_never_reused():
                     raise _Refused(REASON_VERSION)
+                # A face put back or taken away belongs to the picture it was found in: if the photo's file
+                # changed since (a scan re-analyzed it under the same id), its box and embedding no longer fit.
+                if self.one("SELECT 1 FROM undo_changes c WHERE c.step_id=? AND c.tbl='faces' AND c.op IN "
+                            "('I', 'D') AND (SELECT p.fp FROM photos p WHERE p.id=(SELECT CASE c.op WHEN 'D' "
+                            "THEN v.old ELSE v.new END FROM undo_values v WHERE v.change_id=c.id AND "
+                            "v.col='photo_id')) IS NOT c.fp LIMIT 1", (step_id,)):
+                    raise _Refused(REASON_GONE)
                 columns: dict[str, tuple] = {}
                 for tbl in UNDO_KEYS:
                     columns[tbl] = tuple(r[1] for r in self.q(f"PRAGMA main.table_info({tbl})"))
@@ -404,6 +454,10 @@ class UndoMixin:
                         removed.append(key[0])
                     elif tbl == "people" and op != "I" and "cover_face_id" in cols:
                         covers.add(key[0])
+                # Everyone whose faces the step moved: their profile photos are checked after the walk.
+                touched = {p for r in self.q("SELECT DISTINCT v.old, v.new FROM undo_changes c JOIN undo_values v "
+                                             "ON v.change_id=c.id WHERE c.step_id=? AND c.tbl='faces' AND "
+                                             "v.col='person_id'", (step_id,)) for p in r if p is not None}
                 i = 0
                 while i < len(changes):
                     if batched:
@@ -422,28 +476,17 @@ class UndoMixin:
                                  "f.id=p.cover_face_id AND f.person_id=p.id AND f.ignored=0 WHERE p.id=?", (pid,))
                     if r is not None and r[0] is not None and r[1] is None:
                         raise _Refused(REASON_GONE)
+                # Someone else whose faces moved back may have been given one of them as profile photo since
+                # (a scan's cleanup): that one is picked again, as cleanup_people() does.
+                self._repair_covers(touched - covers)
                 self._delete_step_rows(step_id)
-                # Files last, while the write lock is held.
-                for fid in removed:
-                    src = config.face_crop_path(fid)
-                    if src.exists():
-                        dst = src.with_name(f"{fid}.undo-{step_id}.tmp")
-                        os.replace(src, dst)
-                        moved.append((src, dst))
-                        trash.append(dst)
-                for fid in restored:
-                    src = _aside_dir(step_id) / f"{fid}.jpg"
-                    if src.exists():
-                        dst = config.face_crop_path(fid)
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        os.replace(src, dst)
-                        moved.append((src, dst))
+                # The crop files follow once the undo is saved (a crash before then leaves them as they were; a
+                # crash after it is finished by the next start, see _undo_maintenance).
+                self.after_commit(lambda: _finish_files(step_id, removed, restored))
                 faces = removed + restored
         except _Slow:
-            _revert(moved)
             return self._undo(step_id, label, batched=False)  # change by change, for the exact reason
         except (_Refused, sqlite3.IntegrityError) as e:
-            _revert(moved)
             reason = e.reason if isinstance(e, _Refused) else (
                 REASON_PARENT if "FOREIGN KEY" in str(e) else REASON_TAKEN)
             cleared = 0
@@ -454,26 +497,24 @@ class UndoMixin:
             return UndoResult("refused", label, reason, max(cleared, 0))
         except _NoStep:
             return UndoResult("empty", label)
+        except _Changed:
+            return UndoResult("changed", label)
         except sqlite3.OperationalError as e:
-            _revert(moved)
             if "locked" in str(e) or "busy" in str(e):
                 return UndoResult("busy", label)
             raise
-        except OSError:
-            # A face picture couldn't be moved (another program has it open): nothing was undone, and the step
-            # stays, so it can be tried again.
-            _revert(moved)
-            return UndoResult("files", label)
-        except BaseException:
-            _revert(moved)
-            raise
-        for p in trash:
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        shutil.rmtree(_aside_dir(step_id), ignore_errors=True)
         return UndoResult("done", label, faces=faces)
+
+    def _repair_covers(self, people: set[int]) -> None:
+        for chunk in _chunks(sorted(people), 500):
+            marks = ",".join("?" * len(chunk))
+            self.x(f"UPDATE people SET cover_face_id=NULL WHERE id IN ({marks}) AND cover_face_id IS NOT NULL AND "
+                   "NOT EXISTS(SELECT 1 FROM faces f WHERE f.id=people.cover_face_id AND f.person_id=people.id "
+                   "AND f.ignored=0)", chunk)
+            self.x(f"""UPDATE people SET cover_face_id=(
+                        SELECT f.id FROM faces f WHERE f.person_id=people.id AND f.ignored=0
+                        ORDER BY (f.assigned_by='user') DESC, f.score * f.w * f.h DESC LIMIT 1)
+                      WHERE id IN ({marks}) AND cover_face_id IS NULL""", chunk)
 
     def _delete_step_rows(self, step_id: int) -> None:
         lo, hi, n = self.one("SELECT MIN(id), MAX(id), COUNT(*) FROM undo_changes WHERE step_id=?", (step_id,))
@@ -613,13 +654,15 @@ def _trigger_sql(table: str, cols: list[str]) -> list[str]:
 
     def head(op: str, ref: str) -> str:
         k = [f'{ref}."{c}"' for c in keys] + ["NULL"] * (2 - len(keys))
+        # A face added or removed is logged with its photo's fingerprint: the picture its box and embedding fit.
+        fp = f"(SELECT p.fp FROM photos p WHERE p.id={ref}.photo_id)" if table == "faces" and op != "U" else "NULL"
         # The step row is made with the step's first change, in the same transaction: a step that changed
         # nothing never exists. Once made, a step whose row was deleted (history cleared) is never made again.
         return ("INSERT INTO undo_steps(label, at, app_version) SELECT label, at, ver FROM undo_state "
                 "WHERE step IS NULL; "
                 "UPDATE undo_state SET step=last_insert_rowid() WHERE step IS NULL; "
-                f"INSERT INTO undo_changes(step_id, tbl, op, k1, k2) SELECT step, '{table}', '{op}', {k[0]}, {k[1]} "
-                "FROM undo_state; "
+                f"INSERT INTO undo_changes(step_id, tbl, op, k1, k2, fp) SELECT step, '{table}', '{op}', {k[0]}, "
+                f"{k[1]}, {fp} FROM undo_state; "
                 "UPDATE undo_state SET chg=last_insert_rowid(); ")
 
     def values(old: str, new: str, changed_only: bool) -> str:
@@ -651,12 +694,23 @@ def _aside_dir(step_id: int):
     return _aside_root() / str(int(step_id))
 
 
-def _revert(moved: list[tuple]) -> None:
-    for src, dst in reversed(moved):
-        try:
-            os.replace(dst, src)
-        except OSError:
-            pass
+def _finish_files(step_id: int, removed: list[int], restored: list[int]) -> None:
+    """After an undo was saved: remove the crops of faces it took away, move back those of faces it put back.
+    A crop that can't be moved now stays set aside, and the next start moves it (_recover_aside)."""
+    for fid in removed:
+        _unlink_quietly(config.face_crop_path(fid))  # a left-over crop is harmless: its id is never used again
+    ok = True
+    for fid in restored:
+        src = _aside_dir(step_id) / f"{fid}.jpg"
+        if src.exists():
+            dst = config.face_crop_path(fid)
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(src, dst)
+            except OSError:
+                ok = False
+    if ok:
+        shutil.rmtree(_aside_dir(step_id), ignore_errors=True)
 
 
 def _chunks(seq, n):

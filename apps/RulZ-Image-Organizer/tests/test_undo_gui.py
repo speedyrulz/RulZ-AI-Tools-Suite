@@ -219,18 +219,21 @@ def test_a_multi_step_undo_that_stops_says_what_was_undone(qapp, window, tmp_pat
     window.toggle_favorites([1])
     shown = []
     monkeypatch.setattr(dialogs, "info", lambda parent, title, text: shown.append((title, text)))
+    monkeypatch.setattr(window.toast, "show_message", lambda text, undo=False: shown.append(("toast", text)))
     for last, title in ((UndoResult("busy", "Older"), "Library is busy"),
-                        (UndoResult("files", "Older"), "Couldn't undo")):
+                        (UndoResult("refused", "Older", "a photo was removed"), "Couldn't undo"),
+                        (UndoResult("changed", "Older"), "toast")):
         shown.clear()
-        monkeypatch.setattr(window.db, "undo_to", lambda step_id, last=last: [
+        monkeypatch.setattr(window.db, "undo_to", lambda step_id, expected=None, last=last: [
             UndoResult("done", "Newest"), UndoResult("done", "Middle"), last])
         window.undo(1)
         assert shown[0][0] == title
         text = shown[0][1]
         assert text.startswith("2 steps were undone, back to “Middle”.")
-        assert "the older steps weren't undone" in text and "nothing was undone" not in text
+        if last.status != "refused":
+            assert "the older steps weren't undone" in text and "nothing was undone" not in text
     shown.clear()
-    monkeypatch.setattr(window.db, "undo_to", lambda step_id: [UndoResult("busy", "Newest")])
+    monkeypatch.setattr(window.db, "undo_to", lambda step_id, expected=None: [UndoResult("busy", "Newest")])
     window.undo(1)
     assert "so nothing was undone" in shown[0][1]
 
@@ -291,3 +294,157 @@ def test_drawn_faces_are_named_one_at_a_time(qapp):
     db._undo_depth = 0
     v._next_tag()
     assert v.order[-2:] == [("open", "third"), ("close", "third")]
+
+
+# ---- round 2 ---------------------------------------------------------------------------------------------
+def test_the_toasts_undo_undoes_only_its_own_step(qapp, window, tmp_path, monkeypatch):
+    _library(window, tmp_path)
+    window.toggle_favorites([1])
+    toast_step = window._toast_step
+    window.toggle_favorites([2])
+    window._toast_step = toast_step  # the first edit's toast, clicked after the second edit
+    window.toast.undo_btn.setVisible(True)
+    window.toast.undo_btn.click()
+    assert window.db.favorite_ids() == {1, 2}  # nothing undone
+    assert window.toast.text.toolTip() == "History changed; nothing was undone."
+    window._toast_step = [s for s, _ in window.db.undo_steps(1)][0]
+    window._toast_undo()
+    assert window.db.favorite_ids() == {1}
+
+
+def test_the_undo_menu_undoes_only_what_it_showed(qapp, window, tmp_path, monkeypatch):
+    _library(window, tmp_path)
+    window.toggle_favorites([1])
+    window.toggle_favorites([2])
+    ids = [s for s, _ in window.db.undo_steps()]
+    window.toggle_favorites([3])  # a step the menu didn't show
+    window.undo(ids[-1], ids)
+    assert window.db.favorite_ids() == {1, 2, 3}
+    assert "History changed" in window.toast.text.toolTip()
+    window.undo(ids[-1], [s for s, _ in window.db.undo_steps()])
+    assert window.db.favorite_ids() == set()
+
+
+@pytest.mark.parametrize("state", ["on", "off", "paused"])
+def test_confirm_texts_promise_ctrl_z_only_when_it_works(qapp, window, tmp_path, monkeypatch, state):
+    from types import SimpleNamespace
+
+    from rulz.ui import dialogs
+
+    mom = _library(window, tmp_path)
+    if state == "off":
+        window.db.undo_unavailable = "Undo is off"
+    elif state == "paused":
+        window.scanner.thread = SimpleNamespace(job="regroup")
+    texts = []
+    monkeypatch.setattr(dialogs, "confirm", lambda parent, title, text, **k: texts.append(text) or False)
+    window.open_person(mom)
+    window.people.detail._ungroup()
+    dad = window.db.create_person("Dad")
+    monkeypatch.setattr(dialogs, "pick_person", lambda *a, **k: mom)
+    dialogs.merge_into(window.people.detail, window.db, dad)
+    for t in texts:
+        assert ("You can undo this with Ctrl+Z." in t) == (state == "on"), t
+    assert ("This can't be undone." in texts[1]) == (state == "off")
+    window.scanner.thread = None
+
+
+def _tagger(window, tmp_path, monkeypatch):
+    """The viewer's tag code on a real library, with the dialogs replaced."""
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from rulz import imaging
+    from rulz.ui import dialogs
+    from rulz.ui.viewer import ViewerPage as Viewer
+
+    _library(window, tmp_path)
+    db = window.db
+    ph = db.photo(1)
+    shown, loads = [], []
+    v = SimpleNamespace(ctx=SimpleNamespace(db=db, data_changed=lambda quiet=False: None), _gen=1,
+                        _embed_ctx={1: (ph, Image.new("RGB", (32, 24)))}, changed=False,
+                        _load_faces=lambda: loads.append(1), window=lambda: window)
+    monkeypatch.setattr(dialogs, "info", lambda parent, title, text: shown.append((title, text)))
+    monkeypatch.setattr(imaging, "save_face_crop", lambda *a: None)
+    rng = np.random.default_rng(5)
+    from rulz.faces import DetectedFace, FaceAttrs
+
+    found = DetectedFace((0.5, 0.5, 0.2, 0.2), 0.99, rng.normal(size=128).astype(np.float32),
+                         FaceAttrs("neutral", 0.8, 1.0, 2.0, 3.0))
+    return v, found, shown, loads, lambda: Viewer._tag_face(v, 1, found, "")
+
+
+def test_a_tag_whose_naming_fails_says_the_face_was_added(qapp, window, tmp_path, monkeypatch):
+    import sqlite3
+
+    from rulz.ui import dialogs
+
+    v, found, shown, loads, tag = _tagger(window, tmp_path, monkeypatch)
+    db = window.db
+    faces = db.one("SELECT COUNT(*) FROM faces")[0]
+    monkeypatch.setattr(dialogs, "pick_person", lambda *a, **k: 1)
+
+    def busy(*a):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(db, "assign_faces", busy)
+    tag()
+    assert shown == [("Face not named", "The face was added but not named. Press Ctrl+Z to remove it.")]
+    assert loads and db.one("SELECT COUNT(*) FROM faces")[0] == faces + 1
+    assert [label for _, label in db.undo_steps()] == ["Add a face"]
+    assert db.undo_last().status == "done"
+    assert db.one("SELECT COUNT(*) FROM faces")[0] == faces
+
+
+def test_a_tag_cancel_that_fails_keeps_an_honest_step(qapp, window, tmp_path, monkeypatch):
+    import sqlite3
+
+    from rulz.ui import dialogs
+
+    v, found, shown, loads, tag = _tagger(window, tmp_path, monkeypatch)
+    db = window.db
+    faces = db.one("SELECT COUNT(*) FROM faces")[0]
+    monkeypatch.setattr(dialogs, "pick_person", lambda *a, **k: None)
+    real = db.delete_faces
+    monkeypatch.setattr(db, "delete_faces", lambda *a, **k: (_ for _ in ()).throw(
+        sqlite3.OperationalError("database is locked")))
+    tag()
+    assert shown[0][0] == "Face not named" and loads
+    assert [label for _, label in db.undo_steps()] == ["Add a face"]
+    monkeypatch.setattr(db, "delete_faces", real)
+    assert db.undo_last().status == "done"
+    assert db.one("SELECT COUNT(*) FROM faces")[0] == faces
+
+
+def test_a_cancelled_tag_keeps_no_copy_and_no_step(qapp, window, tmp_path, monkeypatch):
+    from rulz import config
+    from rulz.ui import dialogs
+
+    v, found, shown, loads, tag = _tagger(window, tmp_path, monkeypatch)
+    db = window.db
+    faces = db.one("SELECT COUNT(*) FROM faces")[0]
+    monkeypatch.setattr(dialogs, "pick_person", lambda *a, **k: None)
+    tag()
+    assert shown == [] and loads
+    assert db.undo_steps() == [] and db.one("SELECT COUNT(*) FROM faces")[0] == faces
+    undo_dir = config.data_dir() / "undo"
+    assert not undo_dir.exists() or not any(undo_dir.iterdir())
+
+
+def test_the_tag_queue_goes_on_after_a_failed_tag(qapp):
+    from types import SimpleNamespace
+
+    from rulz.ui.viewer import ViewerPage as Viewer
+
+    order = []
+    v = SimpleNamespace(ctx=SimpleNamespace(db=SimpleNamespace(_undo_depth=0)), _tagging=False,
+                        _tag_queue=[(1, "first", ""), (1, "second", "")],
+                        _tag_timer=SimpleNamespace(start=lambda: order.append("timer")))
+
+    def fail(gen, found, err):
+        raise RuntimeError("the library is busy")
+    v._tag_face = fail
+    with pytest.raises(RuntimeError):
+        Viewer._next_tag(v)
+    assert order == ["timer"] and v._tagging is False and v._tag_queue == [(1, "second", "")]

@@ -97,7 +97,8 @@ class MainWindow(QMainWindow):
         self.ai.saved.connect(self._ai_saved)
         self.ai.finished.connect(self._ai_finished)
         self.toast = Toast(self)
-        self.toast.undo_clicked.connect(self.undo)
+        self._toast_step: int | None = None  # the step the toast's Undo button undoes
+        self.toast.undo_clicked.connect(self._toast_undo)
 
         QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.navigate(self.PHOTOS))
         QShortcut(QKeySequence("Ctrl+2"), self, lambda: self.navigate(self.PEOPLE))
@@ -285,7 +286,8 @@ class MainWindow(QMainWindow):
                 text += f"   ({i + 1} steps)"
             a = m.addAction(text.replace("&", "&&"))
             a.setToolTip(label)
-            a.triggered.connect(lambda _=False, s=step_id: self.undo(s))
+            # The steps this entry undoes, as the menu shows them: undone only if the history is still that.
+            a.triggered.connect(lambda _=False, s=step_id, ids=[st[0] for st in steps[:i + 1]]: self.undo(s, ids))
         m.exec(self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
 
     def _undo_key(self):
@@ -296,10 +298,17 @@ class MainWindow(QMainWindow):
 
     def _step_recorded(self, step_id: int, label: str):
         self._update_undo_button()
+        self._toast_step = step_id
         self.toast.show_message(past_tense(label), undo=self._undo_blocked() is None)
 
-    def undo(self, step_id: int | None = None):
-        """Undo the latest step, or ``step_id`` and every newer one."""
+    def _toast_undo(self):
+        """The toast's Undo: only the step it named, and only while that is still the newest."""
+        if self._toast_step is not None:
+            self.undo(self._toast_step, [self._toast_step])
+
+    def undo(self, step_id: int | None = None, expected: list[int] | None = None):
+        """Undo the latest step, or ``step_id`` and every newer one (``expected``: exactly these step ids, newest
+        first, or nothing is undone)."""
         if self.db._undo_depth:
             return  # an edit's dialog is still open
         blocked = self._undo_blocked()
@@ -315,7 +324,7 @@ class MainWindow(QMainWindow):
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)  # a merge of thousands of faces takes a moment
         try:
-            results = [self.db.undo_last()] if step_id is None else self.db.undo_to(step_id)
+            results = [self.db.undo_last()] if step_id is None else self.db.undo_to(step_id, expected)
         finally:
             QApplication.restoreOverrideCursor()
         done = [r for r in results if r.status == "done"]
@@ -350,10 +359,8 @@ class MainWindow(QMainWindow):
             self.toast.hide()
             dialogs.info(self, "Library is busy", f"{undone}RulZ is saving scan results right now, so {nothing}. "
                                                   "Please try again in a moment.")
-        elif last is not None and last.status == "files":
-            self.toast.hide()
-            dialogs.info(self, "Couldn't undo", f"{undone}A face picture of “{last.label}” is open in another "
-                                                f"program, so {nothing}. Please try again in a moment.")
+        elif last is not None and last.status == "changed":
+            self.toast.show_message(f"{undone}History changed; {nothing}.")
         elif done:
             self.toast.show_message(f"Undone: {done[0].label}" if len(done) == 1 else
                                     f"Undone: {len(done)} steps, back to “{done[-1].label}”")

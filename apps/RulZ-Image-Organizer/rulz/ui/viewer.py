@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import os
+import sqlite3
 import threading
 from datetime import datetime
 
@@ -752,8 +753,8 @@ class ViewerPage(QWidget):
             self._tag_face(gen, found, err)
         finally:
             self._tagging = False
-        if self._tag_queue:
-            self._tag_timer.start()
+            if self._tag_queue:  # also after a failed tag: the boxes drawn meanwhile still get asked about
+                self._tag_timer.start()
 
     def _tag_face(self, gen: int, found, err: str):
         if gen != self._gen:
@@ -770,27 +771,44 @@ class ViewerPage(QWidget):
                                                 "being read, so the face wasn't added.")
             return
         # One step: the new face, a new person if a new name is typed, and the tag (never inside another edit's
-        # step: _next_tag waits for that one to close).
-        with db.undoable("Tag a face") as step:
-            face_id = db.insert_face(ph.id, found, manual=True)
-            try:
-                imaging.save_face_crop(pil, found.box, config.face_crop_path(face_id))
-            except OSError:
-                pass
-            # SQLite may have handed out a just-removed face's id: its old crop must not stay cached.
-            ThumbLoader.instance().invalidate(config.face_crop_file(face_id))
-            pid = dialogs.pick_person(self, db, title="Who is this?")
-            if pid is None:
-                db.delete_faces([face_id])
-                step.drop()  # nothing is left of it
-            else:
-                p = db.person(pid)
-                step.label = f"Tag a face as {p.display_name if p else 'someone'}"
-                db.assign_faces([face_id], pid)
-        if pid is not None:
-            self.changed = True
-            self.ctx.data_changed(quiet=True)
-        self._load_faces()
+        # step: _next_tag waits for that one to close). Each part is saved on its own, so a part that fails after
+        # the face was added says so plainly.
+        pid = None
+        added = False
+        unnamed = False
+        try:
+            with db.undoable("Tag a face") as step:
+                face_id = db.insert_face(ph.id, found, manual=True)
+                added = True
+                try:
+                    imaging.save_face_crop(pil, found.box, config.face_crop_path(face_id))
+                except OSError:
+                    pass
+                ThumbLoader.instance().invalidate(config.face_crop_file(face_id))
+                try:
+                    pid = dialogs.pick_person(self, db, title="Who is this?")
+                    if pid is None:
+                        # Made in this same step: nothing to keep aside for an undo.
+                        db.delete_faces([face_id], keep_for_undo=False)
+                        added = False
+                        step.drop()  # nothing is left of it
+                    else:
+                        p = db.person(pid)
+                        step.label = f"Tag a face as {p.display_name if p else 'someone'}"
+                        db.assign_faces([face_id], pid)
+                        added = False
+                except sqlite3.Error:
+                    pid = None
+                    step.label = "Add a face"
+                    unnamed = True
+        finally:
+            if pid is not None or added:
+                self.changed = True
+                self.ctx.data_changed(quiet=True)
+            self._load_faces()
+        if unnamed:
+            dialogs.info(self, "Face not named", "The face was added but not named."
+                         + (" Press Ctrl+Z to remove it." if dialogs.undo_hint(self) else ""))
 
     # ---- toggles / keys -------------------------------------------------------
     def _toggle_faces(self):

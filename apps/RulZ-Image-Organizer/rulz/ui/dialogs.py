@@ -69,6 +69,17 @@ def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = F
     return dlg.exec() == QDialog.Accepted
 
 
+def undo_hint(parent, otherwise: str = "") -> str:
+    """" You can undo this with Ctrl+Z." when the window's Undo will be able to undo the edit (undo on for this
+    library and not paused by a regroup or a folder removal, which clear the history); ``otherwise`` if not."""
+    try:
+        blocked = getattr(parent.window(), "_undo_blocked", None)
+        ok = blocked is not None and blocked() is None
+    except Exception:  # noqa: BLE001 - no window (a test's stand-in): no promise
+        ok = False
+    return " You can undo this with Ctrl+Z." if ok else otherwise
+
+
 def info(parent, title: str, text: str) -> None:
     dlg = _Base(parent, title)
     lb = QLabel(text)
@@ -290,7 +301,7 @@ def rename_person(parent, db: Database, person_id: int) -> int | None:
     if other and other.id != person_id:
         if confirm(parent, "Same person?",
                    f"You already have someone named “{other.name}”. Are these the same person?\n\n"
-                   f"Their photos will be combined. You can undo this with Ctrl+Z.", ok_text="Yes, merge"):
+                   f"Their photos will be combined." + undo_hint(parent), ok_text="Yes, merge"):
             with db.undoable(f"Merge “{p.display_name}” into “{other.name}”"):
                 db.merge_people([person_id], other.id)
             return other.id
@@ -328,7 +339,7 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
         target = db.person(lst.currentItem().data(Qt.UserRole))
     elif not confirm(parent, "Merge people",
                      f"Combine these {len(people)} groups into one person"
-                     + (f" named “{names[0]}”" if names else "") + "? You can undo this with Ctrl+Z.",
+                     + (f" named “{names[0]}”" if names else "") + "?" + undo_hint(parent),
                      ok_text="Merge"):
         return None
     with db.undoable(f"Merge {len(people)} people" + (f" into “{target.name}”" if target.name else "")):
@@ -348,7 +359,8 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
     keep = (p.name if p and p.name else None) or (t.name if t else None)  # the name the merged person keeps
     if not confirm(parent, "Merge people",
                    f"Merge “{a}” and “{b}”? The two become one person"
-                   + (f" named “{keep}”." if keep else ".") + " You can undo this with Ctrl+Z.",
+                   + (f" named “{keep}”." if keep else ".")
+                   + undo_hint(parent, " This can't be undone." if db.undo_unavailable else ""),
                    ok_text="Merge", danger=True):
         return None
     with db.undoable(f"Merge “{a}” and “{b}”"):

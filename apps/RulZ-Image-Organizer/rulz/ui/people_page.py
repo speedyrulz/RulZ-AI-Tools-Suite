@@ -158,8 +158,8 @@ class PeopleOverview(QWidget):
     def _ungroup(self):
         ids = self._ids()
         if dialogs.confirm(self, "Ungroup", f"Dissolve {plural(len(ids), 'group')}? Their faces become "
-                           "unassigned and won't be grouped together automatically again. Names are removed. "
-                           "You can undo this with Ctrl+Z.",
+                           "unassigned and won't be grouped together automatically again. Names are removed."
+                           + dialogs.undo_hint(self),
                            ok_text="Ungroup", danger=True):
             with self.ctx.db.undoable(f"Ungroup {plural(len(ids), 'group')}"), self.ctx.db.transaction():
                 for i in ids:
@@ -587,7 +587,7 @@ class PersonPage(QWidget):
 
     def _ungroup(self):
         if dialogs.confirm(self, "Ungroup", "Dissolve this group? Its faces become unassigned and the name is "
-                           "removed. You can undo this with Ctrl+Z.", ok_text="Ungroup", danger=True):
+                           "removed." + dialogs.undo_hint(self), ok_text="Ungroup", danger=True):
             with self.ctx.db.undoable(f"Ungroup {self._who()}"):
                 self.ctx.db.ungroup_person(self.person_id)
             self.owner.back()

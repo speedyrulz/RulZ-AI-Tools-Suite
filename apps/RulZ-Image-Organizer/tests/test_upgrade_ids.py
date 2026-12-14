@@ -294,8 +294,112 @@ def test_a_slow_upgrade_shows_a_note_until_it_is_done(data_dir, qapp, monkeypatc
             events.append(("close", self.isVisible()))
             return super().close()
     monkeypatch.setattr(QtWidgets, "QLabel", Note)
-    monkeypatch.setattr(Database, "upgrade_ids", lambda self, *a: time.sleep(1.3) or real(self, *a))
+    monkeypatch.setattr(Database, "upgrade_ids", lambda self, *a, **k: time.sleep(1.3) or real(self, *a, **k))
     app_mod._upgrade_library(qapp)
     assert [e[0] for e in events] == ["show", "close"]
     assert "Updating your library" in events[0][1] and events[1][1] is True
     assert _autoinc(config.db_path()) == {t: True for t in ID_TABLES}
+
+
+# ---- round 2 ---------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("schema", [ORIGINAL, V1_8_0, V1_9_0], ids=["original", "1.8.0", "1.9.0"])
+def test_next_ids_are_above_dangling_references(data_dir, schema):
+    # An old library can refer to rows that are gone (written with foreign keys off, or by a crash): a new row
+    # must never take such an id and become what the reference meant.
+    make_old_library(schema)
+    c = sqlite3.connect(str(config.db_path()), isolation_level=None)
+    tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    c.execute("PRAGMA foreign_keys=OFF")
+    c.execute("UPDATE faces SET person_id=900 WHERE id=1")
+    c.execute("INSERT INTO rejections(face_id, person_id) VALUES(950, 960)")
+    c.execute("UPDATE people SET cover_face_id=980 WHERE id=1")
+    c.execute("UPDATE faces SET photo_id=500 WHERE id=2")
+    want = {"people": 960, "faces": 980, "photos": 500}
+    if "albums" in tables:
+        c.execute("INSERT INTO album_photos(album_id, photo_id, added_at) VALUES(70, 990, 0)")
+        c.execute("UPDATE albums SET cover_photo_id=995 WHERE id=2")
+        want.update(photos=995, albums=70)
+    c.close()
+    db = Database()
+    assert db.upgrade_ids() == "done"
+    seq = dict(db.q("SELECT name, seq FROM sqlite_sequence"))
+    for t, top in want.items():
+        assert seq[t] >= top, t
+    assert db.create_person("New") > 960
+    db.close()
+
+
+def test_a_column_of_another_type_refuses_the_rebuild(data_dir):
+    assert V1_9_0.count("    score REAL,\n") == 1  # faces.score: same name, another declared type
+    make_old_library(V1_9_0.replace("    score REAL,\n", "    score TEXT,\n"))
+    db = Database()
+    before = full_dump(config.db_path())
+    r = db.upgrade_ids()
+    assert r.startswith("failed") and "faces" in r
+    assert full_dump(config.db_path()) == before
+    assert db.enable_undo() is False
+    db.close()
+
+
+def test_the_columns_are_compared_with_their_types_and_hidden_ones():
+    from rulz.db import _column_kind
+
+    mem = sqlite3.connect(":memory:")
+    mem.execute("CREATE TABLE a(id INTEGER PRIMARY KEY, w REAL, h REAL, area REAL)")
+    mem.execute("CREATE TABLE b(id INTEGER PRIMARY KEY, w REAL, h REAL, area REAL AS (w * h))")
+    mem.execute("CREATE TABLE c(id integer PRIMARY KEY, w real, h real, area real)")
+    kinds = {t: sorted(_column_kind(r) for r in mem.execute(f"PRAGMA table_xinfo({t})")) for t in "abc"}
+    assert kinds["a"] != kinds["b"]  # a generated column counts as different
+    assert kinds["a"] == kinds["c"]  # the case of a type name doesn't
+    mem.close()
+
+
+def test_the_copy_is_made_before_this_version_opens_the_library(data_dir, qapp, monkeypatch):
+    from rulz import app as app_mod
+
+    make_old_library(V1_8_0)
+    as_it_was = full_dump(config.db_path())
+    backup = config.db_path().with_name("library-before-1.10.0.db")
+    stale = backup.with_name(backup.name + ".4242.part")  # left by a try that crashed
+    stale.write_bytes(b"half a copy")
+    threads = []
+    real_init = Database.__init__
+
+    def init(self, *a, **k):
+        threads.append(threading.current_thread() is threading.main_thread())
+        real_init(self, *a, **k)
+    monkeypatch.setattr(Database, "__init__", init)
+    app_mod._upgrade_library(qapp)
+    assert full_dump(backup) == as_it_was  # no table or column this version adds
+    assert not stale.exists()
+    assert threads == [False]  # opened (migrated and rebuilt) on the upgrade thread only
+    assert _autoinc(config.db_path()) == {t: True for t in ID_TABLES}
+
+
+def test_one_rulz_per_library(data_dir, qapp):
+    from rulz import app as app_mod
+
+    first = app_mod.single_instance_lock()
+    assert first is not None and first.isLocked()
+    assert app_mod.single_instance_lock() is None  # a second launch on the same library
+    first.unlock()
+    again = app_mod.single_instance_lock()
+    assert again is not None
+    again.unlock()
+
+
+def test_a_lock_left_by_a_crash_is_taken_over(data_dir, qapp):
+    import os
+    import subprocess
+    import sys
+
+    from rulz import app as app_mod
+
+    code = ("import os, sys; from rulz.app import single_instance_lock; l = single_instance_lock(); "
+            "sys.exit(3) if l is None else os._exit(0)")  # holds the lock, then dies without releasing it
+    r = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(os.path.dirname(__file__)), timeout=60)
+    assert r.returncode == 0
+    assert (data_dir / "rulz.lock").exists()
+    lock = app_mod.single_instance_lock()
+    assert lock is not None
+    lock.unlock()

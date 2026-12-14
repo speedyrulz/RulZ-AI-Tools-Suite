@@ -134,7 +134,8 @@ CREATE TABLE IF NOT EXISTS undo_changes(
     step_id INTEGER NOT NULL,
     tbl TEXT NOT NULL,
     op TEXT NOT NULL,                        -- 'I' insert, 'U' update, 'D' delete
-    k1, k2                                   -- the row's key: id, or the two columns of a link table
+    k1, k2,                                  -- the row's key: id, or the two columns of a link table
+    fp                                       -- a face added or removed: its photo's fingerprint then
 );
 CREATE INDEX IF NOT EXISTS ix_undo_changes_step ON undo_changes(step_id);
 CREATE TABLE IF NOT EXISTS undo_values(
@@ -155,6 +156,7 @@ COLUMN_MIGRATIONS = [
     ("faces", "pose", "TEXT"), ("faces", "arms_up", "INTEGER"),
     ("faces", "body_done", "INTEGER NOT NULL DEFAULT 0"),
     ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
+    ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without it
 ]
 
 # Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).
@@ -296,16 +298,19 @@ class Database(UndoMixin):
         self.conn.executescript(AFTER_MIGRATIONS)
 
     # ---- 1.10.0: ids are never handed out again ---------------------------------------------------------------
-    def upgrade_ids(self, backup: Path | str | None = None) -> str:
+    def upgrade_ids(self, backup: Path | str | bool = True) -> str:
         """Rebuild photos, people, faces and albums as AUTOINCREMENT tables, once, for a library made before
         1.10.0: without it SQLite hands the id of the highest deleted row to the next new row, and an undo could
         match a logged change against that unrelated new row. Run by the app before its window opens; never by
-        the scanner or the jobs. A copy of the library is saved first (``backup``, default
-        library-before-1.10.0.db next to it; written again by a later try if this one fails) and kept. Returns "current" (nothing to do), "done", or
-        "failed: why": a failed rebuild changes nothing, and undo stays off."""
+        the scanner or the jobs. ``backup``: True saves a copy of the library first (library-before-1.10.0.db
+        next to it; written again by a later try if this one fails) and keeps it; a path saves it there; False:
+        the caller already saved one (the app does, before the library is opened at all: backup_library()).
+        Returns "current" (nothing to do), "done", or "failed: why": a failed rebuild changes nothing, and undo
+        stays off."""
         if self.ids_never_reused():
             return "current"
-        backup = Path(backup) if backup else Path(self.path).with_name("library-before-1.10.0.db")
+        if backup is True:
+            backup = backup_path(self.path)
         try:
             # Off before BEGIN (inside a transaction it does nothing): dropping the old tables must not cascade.
             self.conn.execute("PRAGMA foreign_keys=OFF")
@@ -314,7 +319,8 @@ class Database(UndoMixin):
                 try:
                     if not self.ids_never_reused():  # not done by another window while this one waited
                         self._check_id_columns()
-                        self._backup_to(backup)  # fresh on every try: a failed one changed nothing
+                        if backup:
+                            self._backup_to(Path(backup))  # fresh on every try: a failed one changed nothing
                         self._rebuild_id_tables()
                     self.conn.execute("COMMIT")
                 except BaseException:
@@ -335,18 +341,7 @@ class Database(UndoMixin):
         """A consistent copy with SQLite's backup API (a file copy could miss what is still in the WAL). Read
         through a second connection: this one holds the write lock (nothing written yet), and in WAL mode a reader
         sees the library as it is before the rebuild."""
-        tmp = backup.with_name(f"{backup.name}.{os.getpid()}.part")
-        try:
-            src = sqlite3.connect(self.path, timeout=30)
-            dest = sqlite3.connect(str(tmp))
-            try:
-                src.backup(dest)
-            finally:
-                dest.close()
-                src.close()
-            os.replace(tmp, backup)
-        finally:
-            _unlink(tmp)
+        backup_library(self.path, backup)
 
     @staticmethod
     def _schema_table(table: str) -> str:
@@ -356,13 +351,14 @@ class Database(UndoMixin):
         return m.group(1)
 
     def _check_id_columns(self) -> None:
-        """Before anything is copied: each id table has exactly the columns this version's SCHEMA gives it."""
+        """Before anything is copied: each id table has exactly the columns this version's SCHEMA gives it, with
+        the same declared types, and no generated or hidden ones."""
         mem = sqlite3.connect(":memory:")
         try:
             for table in ("photos", "people", "faces", "albums"):
                 mem.execute(f'CREATE TABLE "{table}"({self._schema_table(table)}\n)')
-                want = sorted(r[1] for r in mem.execute(f'PRAGMA table_info("{table}")'))
-                have = sorted(r[1] for r in self.q(f'PRAGMA main.table_info("{table}")'))
+                want = sorted(_column_kind(r) for r in mem.execute(f'PRAGMA table_xinfo("{table}")'))
+                have = sorted(_column_kind(r) for r in self.q(f'PRAGMA main.table_xinfo("{table}")'))
                 if want != have:
                     raise RebuildRefused(f"the {table} table has other columns than this version knows")
         finally:
@@ -380,8 +376,8 @@ class Database(UndoMixin):
                                            "type IN ('index', 'trigger') AND sql IS NOT NULL", (table,))]
             self.x(f'DROP TABLE IF EXISTS "{new}"')
             self.x(f'CREATE TABLE "{new}"({self._schema_table(table)}\n)')
-            old_cols = [r[1] for r in self.q(f'PRAGMA main.table_info("{table}")')]
-            new_cols = [r[1] for r in self.q(f'PRAGMA main.table_info("{new}")')]
+            old_cols = [r[1] for r in self.q(f'PRAGMA main.table_xinfo("{table}")')]
+            new_cols = [r[1] for r in self.q(f'PRAGMA main.table_xinfo("{new}")')]
             if sorted(old_cols) != sorted(new_cols):
                 raise RebuildRefused(f"the {table} table has other columns than this version knows")
             cols = ", ".join(f'"{c}"' for c in new_cols)
@@ -394,10 +390,17 @@ class Database(UndoMixin):
                 self.x(sql)
             if self.one(f'SELECT COUNT(*) FROM "{table}"')[0] != n:
                 raise RebuildRefused(f"the rows of {table} changed while it was rebuilt")
-        # The next id: above every row, and above every crop or thumbnail file a deleted row left behind (a new
+        # The next id: above every row, above every id something still refers to (a dangling reference must
+        # never come to mean a new row), and above every crop or thumbnail file a deleted row left behind (a new
         # row must not show an old row's picture).
         for table, folder in (("photos", "thumbs"), ("faces", "faces"), ("people", None), ("albums", None)):
             top = max(self.one(f'SELECT COALESCE(MAX(id), 0) FROM "{table}"')[0], _highest_file_id(folder))
+            for ref_tbl, ref_col in _ID_REFERENCES[table]:
+                try:
+                    top = max(top, self.one(f'SELECT COALESCE(MAX("{ref_col}"), 0) FROM "{ref_tbl}"')[0] or 0)
+                except sqlite3.OperationalError:
+                    pass  # a table this library doesn't have
+
             row = self.one("SELECT seq FROM sqlite_sequence WHERE name=?", (table,))
             if row is None:
                 self.x("INSERT INTO sqlite_sequence(name, seq) VALUES(?, ?)", (table, top))
@@ -567,16 +570,17 @@ class Database(UndoMixin):
                       a.expression, a.expr_conf, a.yaw, a.pitch, a.roll, a.pose, int(a.arms_up)))
         return cur.lastrowid
 
-    def delete_faces(self, face_ids: list[int]) -> None:
-        """Delete faces and their crop files. Inside an undo step each crop is first copied aside for an undo,
-        and unlinked only once the delete is saved (CropKeepFailed, and nothing deleted, if a copy fails)."""
+    def delete_faces(self, face_ids: list[int], keep_for_undo: bool = True) -> None:
+        """Delete faces and their crop files. The crops are unlinked only once the delete is saved (a rollback
+        leaves every face with its crop). Inside an undo step each crop is first copied aside for an undo
+        (CropKeepFailed, and nothing deleted, if a copy fails); ``keep_for_undo=False``: not (a face made in the
+        same step and taken back at once)."""
         with self.transaction():
             for chunk in _chunks(face_ids, 500):
                 self.x(f"DELETE FROM faces WHERE id IN ({','.join('?' * len(chunk))})", chunk)
-            # Unlinked while the write lock is held, so no new face can reuse an id (and its file) meanwhile.
             for fid in face_ids:
-                if not self.keep_crop_for_undo(fid):
-                    _unlink(config.face_crop_path(fid))
+                if not (keep_for_undo and self.keep_crop_for_undo(fid)):
+                    self.after_commit(lambda p=config.face_crop_path(fid): _unlink(p))
 
     def clear_photo_faces(self, photo_id: int) -> None:
         """Delete every face of a photo, crop files included."""
@@ -1131,6 +1135,60 @@ def _run_hooks(hooks: list, which: int) -> None:
 def _chunks(seq, n):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
+
+
+# What refers to the rows of each id table (upgrade_ids seeds the next id above all of them).
+_ID_REFERENCES = {
+    "photos": (("faces", "photo_id"), ("album_photos", "photo_id"), ("albums", "cover_photo_id"),
+               ("ai_tags", "photo_id"), ("ai_answers", "photo_id")),
+    "people": (("faces", "person_id"), ("rejections", "person_id")),
+    "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
+    "albums": (("album_photos", "album_id"),),
+}
+
+
+def backup_path(library: Path | str) -> Path:
+    return Path(library).with_name("library-before-1.10.0.db")
+
+
+def library_needs_id_upgrade(library: Path | str) -> bool:
+    """Read with a plain connection (nothing is created or migrated): a library made before 1.10.0, whose id
+    tables still hand out the ids of deleted rows. False for a new or missing library."""
+    if not Path(library).exists():
+        return False
+    c = sqlite3.connect(str(library), timeout=30)
+    try:
+        rows = dict(c.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN "
+                              "('photos', 'people', 'faces', 'albums')"))
+    finally:
+        c.close()
+    return any(not re.search(r"\bAUTOINCREMENT\b", sql or "", re.I) for sql in rows.values())
+
+
+def backup_library(library: Path | str, dest: Path | str) -> None:
+    """A consistent copy of the library with SQLite's backup API (a file copy could miss what is still in the
+    write-ahead log), through a plain connection. Written to a temporary file first; temporary files a crashed
+    earlier try left behind are removed."""
+    dest = Path(dest)
+    for stale in dest.parent.glob(f"{dest.name}.*.part"):
+        _unlink(stale)
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+    try:
+        src = sqlite3.connect(str(library), timeout=30)
+        out = sqlite3.connect(str(tmp))
+        try:
+            src.backup(out)
+        finally:
+            out.close()
+            src.close()
+        os.replace(tmp, dest)
+    finally:
+        _unlink(tmp)
+
+
+def _column_kind(row) -> tuple:
+    """(name, declared type, hidden) of a PRAGMA table_xinfo row."""
+    return row[1], (row[2] or "").upper(), row[6]
 
 
 def _highest_file_id(folder: str | None) -> int:
