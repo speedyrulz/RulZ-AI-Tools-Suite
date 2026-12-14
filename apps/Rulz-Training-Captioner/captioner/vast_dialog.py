@@ -23,7 +23,7 @@ class _Bridge(QObject):
 
 
 class VastDialog(QDialog):
-    def __init__(self, s, n_selected, n_all, parent=None, api_factory=vast.VastApi, hf_size=vast.hf_size):
+    def __init__(self, s, n_selected, n_all, parent=None, api_factory=vast.VastApi, hf_size=vast.hf_size, n_clips=0):
         super().__init__(parent)
         self.setWindowTitle("Caption on vast.ai")
         self.resize(980, 720)
@@ -65,6 +65,10 @@ class VastDialog(QDialog):
         if n_selected and not n_all:
             self.which.setCurrentIndex(1)
         form.addRow("Images", self.which)
+        if n_clips:  # video clips are never sent: the instance's model reads one picture per request
+            note = QLabel(f"vast.ai captions images only: {n_clips:,} video clip(s) left out.")
+            note.setWordWrap(True)
+            form.addRow("", note)
 
         self.model_box = QComboBox()
         for m in vast.MODELS:

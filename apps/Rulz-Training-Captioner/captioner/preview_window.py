@@ -1,16 +1,35 @@
-"""Large preview: one image at full size next to its caption, with the keyboard to step through the images."""
+"""Large preview: one image at full size next to its caption, with the keyboard to step through the images.
+A video clip shows the still frames the model will be sent (2.0.0), as a grid, with no playback."""
 import os
+import threading
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
-from PySide6.QtGui import QImageReader, QPainter, QPen, QPixmap, QTextCursor
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QImage, QImageReader, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
                                QVBoxLayout, QWidget)
 
+from . import backend, video
+from .config import DEFAULT_SETTINGS
 from .model import PathRole
 
 HINT = ("Page Down / Page Up: next / previous image.  Left / Right: the same, when the caption box is not "
         "selected.  Ctrl+Enter: save and go to the next image.  Tab: switch between the image and the caption "
         "box.  Esc: close.")
+
+
+class _FrameSignals(QObject):
+    done = Signal(str, object, str)  # clip path, [QImage] (or None), error text
+
+
+def frame_grid(n, area):
+    """(columns, rows) for `n` pictures in `area` (a QSize): the arrangement that makes them largest."""
+    best, best_cols = -1.0, 1
+    for cols in range(1, n + 1):
+        rows = -(-n // cols)
+        cell = min(area.width() / cols, area.height() / rows)
+        if cell > best:
+            best, best_cols = cell, cols
+    return best_cols, -(-n // best_cols)
 
 
 class ImageView(QWidget):
@@ -21,15 +40,20 @@ class ImageView(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumSize(200, 200)
         self.image = None
+        self.frames = []   # a clip: the frames the model gets, in time order
         self.message = ""
         self._scaled = None  # (size, QPixmap) of the last scaling
 
     def set_image(self, img):
-        self.image, self.message, self._scaled = img, "", None
+        self.image, self.frames, self.message, self._scaled = img, [], "", None
+        self.update()
+
+    def set_frames(self, imgs):
+        self.image, self.frames, self.message, self._scaled = None, list(imgs), "", None
         self.update()
 
     def set_message(self, text):
-        self.image, self.message, self._scaled = None, text, None
+        self.image, self.frames, self.message, self._scaled = None, [], text, None
         self.update()
 
     def sizeHint(self):
@@ -43,7 +67,9 @@ class ImageView(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         area = self.rect().adjusted(6, 6, -6, -6)
-        if self.image is not None and not self.image.isNull():
+        if self.frames:
+            self._paint_frames(p, area)
+        elif self.image is not None and not self.image.isNull():
             size = self.image.size().scaled(area.size(), Qt.KeepAspectRatio)
             if self._scaled is None or self._scaled[0] != size:
                 pm = QPixmap.fromImage(self.image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
@@ -59,6 +85,18 @@ class ImageView(QWidget):
             p.drawRect(self.rect().adjusted(1, 1, -1, -1))
         p.end()
 
+    def _paint_frames(self, p, area):
+        """The frames in a grid, time order left to right then top to bottom, each scaled to fit its cell."""
+        gap = 6
+        cols, rows = frame_grid(len(self.frames), area.size())
+        cw, ch = (area.width() - gap * (cols - 1)) // cols, (area.height() - gap * (rows - 1)) // rows
+        if self._scaled is None or self._scaled[0] != (cw, ch):
+            self._scaled = ((cw, ch), [QPixmap.fromImage(
+                f.scaled(QSize(cw, ch), Qt.KeepAspectRatio, Qt.SmoothTransformation)) for f in self.frames])
+        for i, pm in enumerate(self._scaled[1]):
+            cell = QRect(area.left() + (i % cols) * (cw + gap), area.top() + (i // cols) * (ch + gap), cw, ch)
+            p.drawPixmap(cell.center().x() - pm.width() // 2, cell.center().y() - pm.height() // 2, pm)
+
     def focusInEvent(self, e):
         super().focusInEvent(e)
         self.update()
@@ -71,9 +109,13 @@ class ImageView(QWidget):
 class PreviewWindow(QDialog):
     """Steps through `proxy` (the grid's filtered, sorted view of `model`) in the order the grid shows."""
 
-    def __init__(self, model, proxy, start_proxy_row=0, on_error=None, parent=None):
+    def __init__(self, model, proxy, start_proxy_row=0, on_error=None, parent=None, settings=None):
         super().__init__(parent)
         self.model, self.proxy, self.on_error = model, proxy, on_error
+        self.settings = settings  # a callable giving the settings (frames per clip, frame size), or None
+        self._clip_cancel = threading.Event()  # stops the frames of the clip being cut when another is shown
+        self._frame_sig = _FrameSignals()
+        self._frame_sig.done.connect(self._frames_ready)
         self.path = None       # the image shown; rows are always looked up from it, never kept
         self.last_row = 0      # where it was in the proxy, to find its neighbour when it leaves the list
         self.failed_text = None  # typed text that could not be saved (a second close then asks first)
@@ -88,6 +130,10 @@ class PreviewWindow(QDialog):
         self.folder.setObjectName("hint")
         self.folder.setWordWrap(True)
         self.folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.clip_note = QLabel()
+        self.clip_note.setObjectName("hint")
+        self.clip_note.setWordWrap(True)
+        self.clip_note.setVisible(False)
         self.edit = QPlainTextEdit()
         self.edit.setTabChangesFocus(True)
         self.edit.setPlaceholderText("No caption yet. Type one here.")
@@ -120,6 +166,7 @@ class PreviewWindow(QDialog):
         sl.setContentsMargins(8, 0, 0, 0)
         sl.addWidget(self.name)
         sl.addWidget(self.folder)
+        sl.addWidget(self.clip_note)
         sl.addWidget(section)
         sl.addWidget(self.edit, 1)
         sl.addWidget(self.issues)
@@ -205,8 +252,57 @@ class PreviewWindow(QDialog):
         self._load_text()
         self._title()
 
+    def _stop_clip(self):
+        """Stop cutting the frames of the clip shown before."""
+        self._clip_cancel.set()
+        video.kill_all("preview")
+
+    def _clip_settings(self):
+        s = dict(DEFAULT_SETTINGS)
+        if self.settings is not None:
+            s.update(self.settings())
+        return video.clamp_frames(s.get("video_frames", 4)), backend.clip_side(s)
+
+    def _load_clip(self, path):
+        """The frames the model will see, cut off the UI thread by the same code that feeds the request."""
+        n, side = self._clip_settings()
+        self.clip_note.setText(f"Video clip: the model is sent these {n} frame(s) in one request, in time order "
+                               "(left to right, top to bottom). No playback.")
+        self.clip_note.setVisible(True)
+        self.view.set_message("Cutting frames…")
+        cancel = self._clip_cancel = threading.Event()
+        sig = self._frame_sig
+
+        def work():
+            try:
+                imgs = [QImage.fromData(b) for b in video.extract_frames(path, n, side, cancel, tag="preview")]
+                result = (imgs, "")
+            except video.Cancelled:
+                return
+            except Exception as e:  # noqa: BLE001
+                result = (None, str(e))
+            try:
+                sig.done.emit(path, result[0], result[1])
+            except RuntimeError:  # the window is gone
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _frames_ready(self, path, imgs, error):
+        if path != self.path or not video.is_video(path):
+            return  # another file is shown now
+        if imgs:
+            self.view.set_frames(imgs)
+        else:
+            self.view.set_message(f"This clip can't be shown: {error or 'no picture could be read'}")
+
     def _load_image(self, path):
+        self._stop_clip()
+        self.clip_note.setVisible(False)
         self.view.set_image(None)
+        if video.is_video(path):
+            self._load_clip(path)
+            return
         reader = QImageReader(path)
         reader.setAutoTransform(True)
         img = reader.read()
@@ -358,6 +454,7 @@ class PreviewWindow(QDialog):
                     "The caption you typed could not be saved. Close without saving it?") != QMessageBox.Yes:
                 return
             self.edit.document().setModified(False)
+        self._stop_clip()
         self._disconnect()
         super().done(result)
 

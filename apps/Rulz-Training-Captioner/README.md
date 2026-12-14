@@ -43,6 +43,20 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   read after a restart uses the same values), in **Preview** (which says when a folder's settings apply) and in
   the caption check (the prefix, suffix and trigger word, and so the `{trigger}` in required words, are the
   image's folder's).
+- **Video clips (2.0.0)**: clips (`.mp4 .mov .webm .mkv .avi .m4v`, the six RulZ Trainer reads) are listed, previewed
+  and captioned like images; the caption of `clip.mp4` is `clip.txt` next to it. The model reads pictures, so the
+  app pulls **Frames per clip** (default 4, 1 to 8) evenly spaced still frames out of each clip with ffmpeg and sends
+  them together in **one** request, in time order: the model must read several images at once (if the server refuses
+  them the message says so; try Frames per clip = 1). The frames are sent at the smaller of **Frame size** (default
+  768 px, **Settings ▸ Video clips**) and **Resize longest image side to**, so several frames do not overflow the
+  context. **Settings ▸ Video clips** also holds the clips' own **system prompt** and **user message**; a clip uses
+  those instead of the main prompt and any folder's own prompts (the folder's prefix, suffix and trigger word still
+  apply, and the `{folder}` `{filename}` `{trigger}` placeholders work). The grid shows the clip's middle frame with a
+  **clip** mark; the large preview (Space) shows the frames the model will get, no playback. **Export dataset**
+  copies clips and their captions too (big files in pieces, so Cancel works at once). It needs **ffmpeg and
+  ffprobe on PATH** (`winget install Gyan.FFmpeg`, then restart the app); without them clips are still listed, with a
+  plain placeholder, and captioning one fails with that hint while the images carry on. **Compare prompts** and
+  **Caption on vast.ai** work on images only: they leave clips out and say how many.
 - **Captions ▸ Compare prompts…** (also in the right-click menu) runs 2 or 3 prompts, or one prompt 2 or 3 times,
   on 1 to 4 selected images and shows the captions side by side. Choose which one to keep for each image (or keep
   the current caption); nothing is written until you save, and the kept captions are one undo step. It works with

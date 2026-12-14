@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
                                QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QSlider, QToolBar, QVBoxLayout,
                                QWidget, QHBoxLayout)
 
-from . import backend, check, config, edits, folder_settings, ignore_ui, placeholders, theme, vast
+from . import backend, check, config, edits, folder_settings, ignore_ui, placeholders, theme, vast, video
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .compare_dialog import CompareDialog
@@ -376,8 +376,11 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ images
     def add_images(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Add images", self.s["last_dir"],
-                                                "Images (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Add images and clips", self.s["last_dir"],
+                                                "Images and clips (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff "
+                                                "*.mp4 *.mov *.webm *.mkv *.avi *.m4v);;"
+                                                "Images (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff);;"
+                                                "Video clips (*.mp4 *.mov *.webm *.mkv *.avi *.m4v)")
         if files:
             self.s["last_dir"] = os.path.dirname(files[0])
             self._add(files)
@@ -416,7 +419,8 @@ class MainWindow(QMainWindow):
         known = set(self.model.index_of)
         n = self.model.add_entries(entries)
         clashes = [g for g in caption_clashes(self.model.index_of) if not known.issuperset(g)] if n else []
-        msg = f"Added {n:,} image(s)"
+        clips = sum(1 for e in entries if video.is_video(e["path"]))
+        msg = f"Added {n:,} image(s)" if not clips else f"Added {n:,} file(s), {clips:,} of them video clip(s)"
         if unreadable:
             msg += f"; {len(unreadable)} folder(s) couldn't be read (see log)"
             for d in unreadable:
@@ -444,10 +448,10 @@ class MainWindow(QMainWindow):
         if len(groups) > 10:
             shown += f"\n…and {len(groups) - 10} more (see View ▸ Log)"
         QMessageBox.warning(
-            self, "Images share a caption file",
-            f"{len(groups)} set(s) of images have the same name with different extensions, so each set "
-            f"shares one caption file:\n\n{shown}\n\nCaptioning or editing one image overwrites the caption "
-            "of the other, and a trainer can't tell which image the caption belongs to. Rename or remove "
+            self, "Files share a caption file",
+            f"{len(groups)} set(s) of files (images or clips) have the same name with different extensions, so "
+            f"each set shares one caption file:\n\n{shown}\n\nCaptioning or editing one file overwrites the "
+            "caption of the other, and a trainer can't tell which file the caption belongs to. Rename or remove "
             "the duplicates.")
 
     def dragEnterEvent(self, e):
@@ -515,7 +519,8 @@ class MainWindow(QMainWindow):
                 old.close()
             except RuntimeError:  # already deleted
                 pass
-        w = PreviewWindow(self.model, self.proxy, idx.row(), on_error=self._save_failed, parent=self)
+        w = PreviewWindow(self.model, self.proxy, idx.row(), on_error=self._save_failed, parent=self,
+                          settings=self.current_settings)
         w.setAttribute(Qt.WA_DeleteOnClose)
         self._preview = w
         w.show()
@@ -979,6 +984,12 @@ class MainWindow(QMainWindow):
                                                      self.user_edit.toPlainText().strip(), s)
         dlg = PreviewDialog(path, (system, user, s_img["prefix"], s_img["suffix"]), self)
         key, own = folder_settings.match(path, s.get("folder_settings"))
+        if video.is_video(path):  # a clip uses the video prompt: the folder's own prompts don't apply to it
+            own = {k: v for k, v in own.items() if k not in ("system", "user")}
+            note = QLabel("This is a video clip: the system prompt and user message are the video prompt "
+                          "(Settings \u25b8 Video clips).")
+            note.setWordWrap(True)
+            dlg.layout().insertWidget(1, note)
         if own:
             names = ", ".join(folder_settings.LABELS[k].lower() for k in folder_settings.FIELDS if k in own)
             where = s["folder_settings"][key].get("path")  # the folder whose settings matched, not the image's own
@@ -1010,9 +1021,14 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Captioning is running: wait for it or stop it first", 4000)
             return
         self._commit_open_editors()
-        rows = self._selected_rows()
+        rows, clips = video.split_clips(self._selected_rows(), lambda r: self.model.items[r]["path"])
+        if clips and not rows:
+            self.statusBar().showMessage(f"Compare prompts works on images only: {clips} clip(s) left out, "
+                                         "nothing to compare", 6000)
+            return
         if not 1 <= len(rows) <= 4:
-            self.statusBar().showMessage("Select 1 to 4 images to compare prompts on", 4000)
+            self.statusBar().showMessage("Select 1 to 4 images to compare prompts on"
+                                         + (f" ({clips} clip(s) left out: Compare works on images only)" if clips else ""), 4000)
             return
         s = self.current_settings()
         if s["backend"] == "external" and not external_endpoints(s):
@@ -1027,6 +1043,9 @@ class MainWindow(QMainWindow):
         dlg = CompareDialog([it["path"] for it in items], rows, [it["caption"] for it in items], self.prompts,
                             (self.sys_edit.toPlainText(), self.user_edit.toPlainText().strip()),
                             self._compare_endpoints, self._apply_changes, s, self)
+        if clips:
+            dlg.setWindowTitle(f"{dlg.windowTitle()} ({clips} clip(s) left out: Compare works on images only)")
+            self.statusBar().showMessage(f"Compare prompts left out {clips} clip(s): it works on images only", 6000)
         dlg.exec()
 
     def export_dataset(self, selected_only=False):
@@ -1200,6 +1219,7 @@ class MainWindow(QMainWindow):
             try:
                 self.engine.cancel()
             finally:
+                video.kill_all()  # ffmpeg runs for clip frames and thumbnails
                 self.servers.stop()
         e.accept()
 
@@ -1211,8 +1231,10 @@ class MainWindow(QMainWindow):
         self._commit_open_editors()
         self._apply_search()
         s = self.current_settings()
-        sel, every = self._job_rows("selected", s), self._job_rows("all", s)
-        dlg = VastDialog(s, len(sel), len(every), self)
+        path_of = lambda r: self.model.items[r]["path"]  # noqa: E731
+        sel, clips = video.split_clips(self._job_rows("selected", s), path_of)
+        every, more = video.split_clips(self._job_rows("all", s), path_of)  # vast.ai captions images only
+        dlg = VastDialog(s, len(sel), len(every), self, **({"n_clips": max(clips, more)} if clips or more else {}))
         accepted = dlg.exec()
         changed = False
         if dlg.saved_key:
