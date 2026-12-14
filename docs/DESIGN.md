@@ -342,20 +342,25 @@ def comfy_target(inst: TrainerInstall, src: Path, arch: str, filename: str) -> d
 def comfy_copy(inst: TrainerInstall, src: Path, target: str, how: str) -> dict
     # how: "new" | "replace" | "keep_both". {ok: True, result: "copied" | "same", target} or {ok: False, message}
 def history_runs(inst: TrainerInstall) -> dict   # the helper's `history` command (120 s), never raises:
-    # {ok: True, history_dir, storage_file, votes: bool (votes.py exists, trainer 4.17.0+), runs: [entry]} or
+    # {ok: True, history_dir, storage_file, votes: bool (votes.py exists, trainer 4.17.0+), runs: [entry],
+    # status_files: [absolute status.json paths]} or
     # {ok: False, message} ("Your runs need a newer RulZ AI Trainer." without history.py). STRICTLY read-only: only
     # history.history_dir / list_runs / rescore and votes.load / latest_blind (no import_jobs, import_fleet_runs,
-    # save_run, set_label), plus a vast record's download-folder status.json. entry: {id, job, job_dir, arch, state,
+    # save_run, set_label), plus the status.json of each run folder's newest record (status_files: every path tried,
+    # missing ones too; a folder whose newest record is running is not read). entry: {id, job, job_dir, arch, state,
     # started, step, total, race (config race or probe_raw names), config (COPYABLE + trigger_word, face_model,
     # body_score from config_all; a record without config_all gives only face_model / body_score from its subset, so
     # no recipe), trigger (trigger_word, else the first datasets[*].trigger), datasets (folder names of
     # datasets[*].path, else dataset_dir), best ({face, body, combined, step}: the max combined probe on the common
     # scale = rescore with span 1.35, curve 1.5, weights 0.7 / 0.3 and probe_ema 0; null without a logged scale, for a
     # race, or when rescore fails), votes ([{opponent, result: won|lost|tie|bad}], one per counting blind vote between
-    # this run's probe and ANOTHER run's; same-run pairs and test items skipped), alias (vast-... records only: the
-    # instance run id in the download folder's status.json)}. A broken record is skipped. Cached per trainer root on
-    # (root, version, history_dir, storage.json mtime/size, names + mtimes + sizes of *.json in history_dir); ok answers
-    # only; the first call always runs the helper
+    # this run's probe and ANOTHER run's; same-run pairs and test items skipped), alias (only the NEWEST record, by
+    # started, of each job_dir (folders compared resolved and case-folded), any kind: the run_id in that folder's
+    # status.json when it differs from the record id and is no record's own id; a pulled vast-... record gets the
+    # instance's id, an ...-imported record the id the trainer gave the run; older records of the folder get none)}.
+    # A broken record is skipped. Cached per trainer root on (root, version, history_dir, storage.json mtime/size,
+    # names + mtimes + sizes of *.json in history_dir, path + mtime + size (or "missing") of each status_files entry);
+    # ok answers only; the key is taken before the helper runs; the first call always runs the helper
 def fleet_instances() -> list[dict]       # id, label, gpu, status, gone, enabled, dph (dollars per hour, None unknown)
 def open_webui(inst: TrainerInstall) -> str      # starts run_webui.bat / run_webui.sh if not already running;
                                                  # returns the message to show the user
@@ -423,6 +428,7 @@ MARKS = ('good', 'ok', 'bad'); MARKS_NAME = "marks.json"; FOLDER_PREFIX = "folde
 class MarksUnreadable(OSError)                   # the file stayed locked: nothing written
 def folder_key(folder) -> str                    # "folder:" + os.path.normcase(resolved path); used by yourruns too
 def run_id_of(folder) -> str | None              # run_id in the folder's status.json (= the history record id)
+def config_time(folder) -> float | None          # mtime (s) of the folder's config.yaml: a folder mark's "started"
 def set_mark(key, mark | None, *, folder='', job='', started=None, path=None) -> None   # key: the history run id when
     # known, else folder_key(folder); None clears; ValueError for an empty key / unknown mark. Atomic (temp + os.replace,
     # retried on PermissionError); a damaged file is moved aside (marks.unreadable-<time>.json) before the write
@@ -440,11 +446,20 @@ MARK_ORDER = {'good': 0, 'ok': 1, None: 2, 'bad': 3}; MIN_VOTES = 2; NEUTRAL_SHA
 @dataclass class Evidence: model_id; subject; runs (same model AND subject, ranked); other_subject (count of runs of
     another known subject; runs without a known subject are counted nowhere); best: YourRun | None; reason
 @dataclass class RunChoice(Choice): run_job: str = ''        # a Choice copied from a run (confidence None)
-def subject_of(trigger, dataset_names) -> str    # lower-case trigger, else first dataset name, else ''
+FOLDER_MARK_WINDOW = 15 * 60                     # s: a folder mark belongs to the record started this close to it
+def clean_subject(text) -> str                   # lower-case, then every character but a-z, 0-9 and _ removed
+def subject_of(trigger, dataset_names) -> str    # clean_subject(trigger), else of each dataset name in turn (one
+    # empty after cleaning is skipped), else ''; used for the runs and the recommendation alike, so "Elena Smith",
+    # "elena smith" and the recommendation's "elenasmith" are one subject
 def evidence(history, marks, model_id, subject) -> Evidence
-    # candidates: arch == model_id, not running, not a race, with best, a mark or votes; group = same subject ('' =
-    # none). Mark: marks[id], [alias], else the folder mark given for this start time (or, without one, the folder's
-    # newest run). Votes count only against runs of the group (bad = a loss). Sort key: (MARK_ORDER, -(win share with
+    # subject is cleaned (clean_subject). candidates: arch == model_id, not running, not a race; group = same subject
+    # ('' = none); other_subject counts candidates of another known subject. Mark: marks[id], [alias], else the
+    # folder mark when it belongs to this record: of all records of that folder (any model or state) the one started
+    # closest to the mark's "started" (its config.yaml time) within FOLDER_MARK_WINDOW, none when no record is that
+    # close; a mark without a time (older marks.json) only when the folder holds exactly one record. A run with
+    # nothing to rank by (no mark, no comparison, no score: e.g. a trainer without rescore) is listed and counted, after
+    # every other run, newest first, and never best by itself. Votes count only against runs of the group (bad = a
+    # loss). Sort key: (nothing to rank by last, MARK_ORDER, -(win share with
     # >= 2 comparisons, ties half; else 0.5), scored first, -combined, newer first); combined only inside the primary
     # scoring sub-group (of the best-marked run, else the most-voted, else the largest). best = the first not Bad with
     # a Good/OK mark, a share >= 0.5 over >= 2 comparisons, or a primary-group score (so a run that lost its votes can
@@ -458,7 +473,7 @@ def apply_recipe(rec, values, run) -> Recommendation   # a NEW one; each COPYABL
     # "From your run <job> (<reason>).", confidence None, sources [], origin your_run; missing keys added; steps,
     # cadence, datasets untouched; ValueError (nothing applied) for an unusable value; the GUESS warning is dropped when
     # no GUESS choice is left
-def arch_map(history) -> dict[str, str]          # {run id (and vast alias): arch} for estimate.run_speeds
+def arch_map(history) -> dict[str, str]          # {run id (and its alias): arch} for estimate.run_speeds
 # Confidence None: export / export_header and recommend's GUESS check are safe; advisor.py prints "your run <job>";
 # ui/common.conf_chip(None) still shows "Guess" (other callers); the Recommend table never reaches it for a your-run
 # row: common.settings_table gets the run's job as a 7th item and shows common.your_run_chip instead
@@ -546,13 +561,19 @@ small secondary toggle buttons **Good** / **OK** / **Bad** (icons `thumb_up`, `t
 form while off; the selected one gets the class `rz-on`, `aria-pressed` and the filled icon), a ghost **Clear** while a
 mark is set, a muted error line and the hint "Marks stay on this PC. The Recommend tab uses them to pick your best run.".
 `open_run` reads the key and mark off the UI thread (`load_mark_info`: `marks.run_id_of(path)` else
-`marks.folder_key(path)`, plus `status.json`'s `started` if numeric). A click calls `marks.set_mark(key, mark,
+`status.json`'s `started` if numeric; else `marks.folder_key(path)` with `marks.config_time(path)`, since
+`status.json` has no start time and that time keeps the mark on this run of the folder). A click calls
+`marks.set_mark(key, mark,
 folder=str(run.path), job=run.job, started=...)` through `common.io`; on any exception the line "Could not save the
 mark: <message>" shows and the selection stays.
 
 **Recommend tab: Your runs** (recommend_page.py). `state.rec` is the current recommendation (Save YAML, Validate, Queue,
-the Ask AI context and the table all read it). After each Recommend click `begin_yours()` bumps a generation counter
-and sets the section to "Reading your runs in RulZ AI Trainer's history..."; `load_yours(gen)` then calls
+the Ask AI context and the table all read it). A Recommend click calls `begin_yours(keep_undo=True)` and
+`draw_yours()` before its first await (so a history answer for the recommendation shown until then is dropped, even
+one arriving while the new recommendation is computed); `begin_yours()` bumps a generation counter and sets the
+section to "Reading your runs in RulZ AI Trainer's history...". When the new recommendation fails, the shown one's runs
+are read again (`load_yours(begin_yours(keep_undo=True))`); when it lands, `begin_yours()` again and `load_yours(gen)`,
+which calls
 `bridge.history_runs(common.get_trainer())` and `marks.load_marks()` and `yourruns.evidence(...)` off the UI thread. An
 answer whose generation is no longer the newest (or after a reset: model or dataset changed) is dropped. No trainer or
 `ok: False`: the section shows that one muted line. Subject: the `trigger_word` choice, else the goals' trigger, else the

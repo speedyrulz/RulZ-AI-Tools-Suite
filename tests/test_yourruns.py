@@ -45,6 +45,19 @@ def test_subject_of():
     assert subject_of(None, []) == ""
 
 
+def test_subject_normalised_the_same_on_both_sides():
+    assert subject_of("Elena Smith", []) == subject_of("elenasmith", []) == subject_of("elena smith", []) == "elenasmith"
+    assert subject_of("O'Brien", []) == subject_of("obrien", []) == "obrien"
+    assert subject_of("Nvrss_Elena", []) == "nvrss_elena"  # the underscore stays
+    assert subject_of("!!", ["--", "My Photos"]) == "myphotos"  # empty after cleaning: the next candidate
+    assert subject_of("", ["???"]) == ""
+    # a run whose trigger keeps the space matches the recommendation's cleaned trigger, and the other way round
+    ev = evidence(hist(run("a", 70, trigger="Elena Smith"), run("b", 60, trigger="", datasets=("elena smith",))), {},
+                  "krea2", "elenasmith")
+    assert ids(ev) == ["a", "b"] and ev.other_subject == 0
+    assert ids(evidence(hist(run("a", 70, trigger="o'brien")), {}, "krea2", "O'Brien")) == ["a"]
+
+
 # ---- grouping
 
 def test_group_by_model_subject_and_filters():
@@ -52,8 +65,8 @@ def test_group_by_model_subject_and_filters():
              run("e", 99, race=True), run("f"),  # f: nothing to go on
              run("g", 60, trigger="", datasets=("Elena",)))
     ev = evidence(h, {}, "krea2", "ELENA")
-    assert ev.subject == "elena" and ids(ev) == ["a", "g"]
-    assert ev.other_subject == 1  # b; the zimage, running, race and empty runs are not counted
+    assert ev.subject == "elena" and ids(ev) == ["a", "g", "f"]  # f has nothing to rank by: listed, last
+    assert ev.other_subject == 1  # b; the zimage, running and race runs are not counted
     assert ev.best.id == "a"
 
 
@@ -193,8 +206,75 @@ def test_folder_mark_tied_to_its_run(tmp_path):
     key = marks.folder_key(folder)
     ev = evidence(hist(old, new), {key: {"mark": "good", "started": 100.0}}, "krea2", "elena")
     assert {r.id: r.mark for r in ev.runs} == {"old": "good", "new": None}
+    # without a time and two runs in the folder it is unknown which run was marked: neither gets it
     ev = evidence(hist(old, new), {key: {"mark": "good", "started": None}}, "krea2", "elena")
-    assert {r.id: r.mark for r in ev.runs} == {"old": None, "new": "good"}  # no time: the newest run of the folder
+    assert {r.id: r.mark for r in ev.runs} == {"old": None, "new": None}
+
+
+def test_folder_mark_with_config_time_stays_on_its_run(tmp_path):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    key = marks.folder_key(folder)
+    t0 = 1_700_000_000.0
+    # the mark was given when the folder held the first run (config.yaml saved 3 s before its record's start)
+    first = run("first", 60, job_dir=str(folder), started=t0 + 3)
+    rerun = run("rerun", 90, job_dir=str(folder), started=t0 + 86_400)  # the job name run again a day later
+    other = run("other", 70, job_dir=str(tmp_path / "x"), started=t0)
+    ev = evidence(hist(first, rerun, other), {key: {"mark": "bad", "started": t0}}, "krea2", "elena")
+    assert {r.id: r.mark for r in ev.runs} == {"first": "bad", "rerun": None, "other": None}
+    assert ev.best.id == "rerun"
+    # the closest record within the window wins
+    near = run("near", 50, job_dir=str(folder), started=t0 + 60)
+    ev = evidence(hist(first, near), {key: {"mark": "good", "started": t0 + 50}}, "krea2", "elena")
+    assert {r.id: r.mark for r in ev.runs} == {"first": None, "near": "good"}
+    # an imported record's start IS its config.yaml time
+    imported = run("j-20261201-imported", 50, job_dir=str(folder), started=t0)
+    ev = evidence(hist(imported), {key: {"mark": "ok", "started": t0}}, "krea2", "elena")
+    assert ev.runs[0].mark == "ok"
+
+
+def test_folder_mark_with_no_record_near_is_unmarked(tmp_path):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    key = marks.folder_key(folder)
+    t0 = 1_700_000_000.0
+    lone = run("lone", 60, job_dir=str(folder), started=t0 + yourruns.FOLDER_MARK_WINDOW + 1)
+    ev = evidence(hist(lone), {key: {"mark": "good", "started": t0}}, "krea2", "elena")
+    assert ev.runs[0].mark is None
+    at_edge = run("edge", 60, job_dir=str(folder), started=t0 + yourruns.FOLDER_MARK_WINDOW)
+    assert evidence(hist(at_edge), {key: {"mark": "good", "started": t0}}, "krea2", "elena").runs[0].mark == "good"
+    no_time = run("nt", 60, job_dir=str(folder), started=None)
+    assert evidence(hist(no_time), {key: {"mark": "good", "started": t0}}, "krea2", "elena").runs[0].mark is None
+
+
+def test_legacy_folder_mark_only_with_one_record(tmp_path):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    key = marks.folder_key(folder)
+    legacy = {key: {"mark": "good", "started": None}}
+    assert evidence(hist(run("only", 60, job_dir=str(folder))), legacy, "krea2", "elena").runs[0].mark == "good"
+    # a record of another model in the same folder still counts: two runs, so nobody gets it
+    h = hist(run("only", 60, job_dir=str(folder)), run("z", 60, arch="zimage", job_dir=str(folder), started=5.0))
+    assert evidence(h, legacy, "krea2", "elena").runs[0].mark is None
+
+
+def test_unranked_runs_listed_last_and_counted_never_best():
+    # an older trainer: no scores (no rescore), no votes, no marks
+    h = hist(run("a", None, started=100.0), run("b", None, started=300.0), run("c", None, started=200.0),
+             run("m", None, trigger="maria"), run("n", None, trigger="nina"))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ids(ev) == ["b", "c", "a"]  # newest first
+    assert ev.best is None and ev.reason == "" and ev.other_subject == 2
+    assert setting_line(ev, "lora_rank", 16) == "Your runs on this model: 3 runs; none stands out yet."
+    # ranked after every run with something to go on, a Bad one included; the scored run is best
+    h = hist(run("u", None, started=900.0), run("s", 40, started=100.0), run("x", 90, started=50.0),
+             run("v", None, started=10.0, votes=[("u", "lost")]))
+    ev = evidence(h, {"x": "bad"}, "krea2", "elena")
+    assert ids(ev) == ["s", "v", "x", "u"] and ev.best.id == "s"
+    assert ev.reason == "combined likeness 40"
+    # with a mark the marked run is best; the unranked one stays last
+    ev = evidence(hist(run("u", None, started=900.0), run("k", None, started=1.0)), {"k": "ok"}, "krea2", "elena")
+    assert ids(ev) == ["k", "u"] and ev.best.id == "k" and ev.reason == "marked OK"
 
 
 def test_mark_by_vast_alias():

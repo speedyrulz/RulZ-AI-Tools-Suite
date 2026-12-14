@@ -206,6 +206,61 @@ def test_vast_record_alias_from_download_folder(tmp_path):
     ids = {r["id"]: r for r in out["runs"]}
     assert ids["vast-abc"]["alias"] == "elena-20261201-1" and "alias" not in ids["r1"]
     assert yourruns.arch_map(out)["elena-20261201-1"] == "krea2"
+    assert str(folder / "status.json") in out["status_files"]
+
+
+def put_status(folder: Path, rid: str, when=OLD) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "status.json"
+    path.write_text(json.dumps({"run_id": rid, "done": True}), encoding="utf-8")
+    os.utime(path, (when, when))
+    return path
+
+
+def test_alias_only_for_the_newest_record_of_a_folder(tmp_path):
+    inst = make_trainer(tmp_path)
+    folder = tmp_path / "out" / "elena"
+    put_status(folder, "elena-20261202-1")  # the folder now holds the newer run, trained on vast.ai and pulled
+    write_history(inst.root / "output" / "_history",
+                  [record("vast-old", job_dir=str(folder), started=1000.0),
+                   record("vast-new", job_dir=str(folder) + os.sep, started=2000.0),  # the same folder, written apart
+                   record("r1", job_dir=str(tmp_path / "out" / "nofolder"))])
+    _, out = run_helper(inst)
+    ids = {r["id"]: r for r in out["runs"]}
+    assert ids["vast-new"]["alias"] == "elena-20261202-1"
+    assert "alias" not in ids["vast-old"] and "alias" not in ids["r1"]
+    # one read per folder; the missing status of r1's folder is listed too, so its appearing is noticed
+    assert len(out["status_files"]) == 2
+    assert str(tmp_path / "out" / "nofolder" / "status.json") in out["status_files"]
+
+
+def test_imported_and_normal_records_get_their_folder_run_id(tmp_path):
+    inst = make_trainer(tmp_path)
+    imp, here, same = tmp_path / "imp", tmp_path / "here", tmp_path / "same"
+    put_status(imp, "elena-20261130-1")  # the id the trainer gave the run; its import is "...-imported"
+    put_status(here, "elena-20261203-9")
+    put_status(same, "r-same")
+    write_history(inst.root / "output" / "_history",
+                  [record("elena-20261130-2-imported", job_dir=str(imp)), record("r-here", job_dir=str(here)),
+                   record("r-same", job_dir=str(same)), record("r-old", job_dir=str(here), started=10.0)])
+    _, out = run_helper(inst)
+    ids = {r["id"]: r for r in out["runs"]}
+    assert ids["elena-20261130-2-imported"]["alias"] == "elena-20261130-1"
+    assert ids["r-here"]["alias"] == "elena-20261203-9" and "alias" not in ids["r-old"]
+    assert "alias" not in ids["r-same"]  # its own id: no alias
+
+
+def test_alias_never_another_records_id_nor_for_a_running_folder(tmp_path):
+    inst = make_trainer(tmp_path)
+    a, b = tmp_path / "a", tmp_path / "b"
+    put_status(a, "r-a1")  # names the OLDER record of the folder: not given to the newer one as well
+    put_status(b, "x-1")
+    write_history(inst.root / "output" / "_history",
+                  [record("r-a1", job_dir=str(a), started=1.0), record("r-a2", job_dir=str(a), started=2.0),
+                   record("r-b", job_dir=str(b), state="running")])
+    _, out = run_helper(inst)
+    assert not any("alias" in r for r in out["runs"])
+    assert out["status_files"] == [str(a / "status.json")]  # a running folder's status is not read
 
 
 def test_history_folder_chosen_in_storage_json(tmp_path, trainer_home):
@@ -313,6 +368,56 @@ def test_bridge_failure_messages(tmp_path, monkeypatch):
     assert bridge.history_runs(inst)["ok"] is False
     monkeypatch.setattr(bridge, "_run", lambda *a: (0, '{"ok": true}'))
     assert bridge.history_runs(inst)["ok"] is False
+
+
+def test_bridge_asks_again_when_a_status_file_changes_or_appears(tmp_path, monkeypatch):
+    inst = make_trainer(tmp_path)
+    hist = inst.root / "output" / "_history"
+    a, b = tmp_path / "a", tmp_path / "b"
+    put_status(a, "vast-inst-1")
+    write_history(hist, [record("vast-x", job_dir=str(a)), record("vast-y", job_dir=str(b))])
+    calls = counting_run(monkeypatch)
+    first = bridge.history_runs(inst)
+    assert {r["id"]: r.get("alias") for r in first["runs"]} == {"vast-x": "vast-inst-1", "vast-y": None}
+    assert bridge.history_runs(inst) is first and len(calls) == 1  # nothing changed: kept
+    put_status(a, "vast-inst-2", OLD + 7)  # the folder's run changed
+    second = bridge.history_runs(inst)
+    assert len(calls) == 2 and {r["id"]: r.get("alias") for r in second["runs"]}["vast-x"] == "vast-inst-2"
+    assert bridge.history_runs(inst) is second and len(calls) == 2
+    put_status(b, "vast-inst-3")  # a status appears where there was none
+    third = bridge.history_runs(inst)
+    assert len(calls) == 3 and {r["id"]: r.get("alias") for r in third["runs"]}["vast-y"] == "vast-inst-3"
+    (b / "status.json").unlink()  # and goes away
+    fourth = bridge.history_runs(inst)
+    assert len(calls) == 4 and {r["id"]: r.get("alias") for r in fourth["runs"]}["vast-y"] is None
+    assert bridge.history_runs(inst) is fourth and len(calls) == 4
+
+
+def test_bridge_does_not_keep_an_answer_whose_status_is_fresh(tmp_path, monkeypatch):
+    inst = make_trainer(tmp_path)
+    a = tmp_path / "a"
+    status = put_status(a, "vast-inst-1")
+    os.utime(status)  # written "now": it may have changed while the helper read it
+    write_history(inst.root / "output" / "_history", [record("vast-x", job_dir=str(a))])
+    calls = counting_run(monkeypatch)
+    bridge.history_runs(inst)
+    bridge.history_runs(inst)
+    assert len(calls) == 2
+
+
+def test_bridge_key_of_an_answer_without_status_files(tmp_path):
+    inst = make_trainer(tmp_path)
+    assert bridge._history_key(inst, {"history_dir": ""})[5] == ()
+    assert bridge._history_key(inst, {"history_dir": "", "status_files": "junk"})[5] == ()
+
+
+def test_status_paths_are_absolute_for_a_relative_job_dir(tmp_path):
+    inst = make_trainer(tmp_path)
+    put_status(inst.root / "output" / "rel", "rel-inst-1")
+    write_history(inst.root / "output" / "_history", [record("vast-rel", job_dir=os.path.join("output", "rel"))])
+    _, out = run_helper(inst)  # the helper runs in the trainer root
+    assert out["status_files"] == [str(inst.root / "output" / "rel" / "status.json")]
+    assert out["runs"][0]["alias"] == "rel-inst-1"
 
 
 def test_bridge_never_raises(tmp_path, monkeypatch):

@@ -2,7 +2,8 @@
 
 A mark is keyed by the run's history id (the trainer's run_id) when it is known, else by its folder
 (`folder:` + the resolved folder path, see folder_key). Each entry keeps the mark and what it was given for:
-{"mark", "folder", "job", "started", "time"}. Written atomically; a damaged file is moved aside before the next write
+{"mark", "folder", "job", "started", "time"}; a folder mark's "started" is the folder's config.yaml time (config_time),
+which ties it to one run of that folder. Written atomically; a damaged file is moved aside before the next write
 and never silently overwritten.
 """
 from __future__ import annotations
@@ -52,6 +53,15 @@ def run_id_of(folder) -> str | None:
         return None
     rid = data.get('run_id') if isinstance(data, dict) else None
     return str(rid) if isinstance(rid, (str, int)) and str(rid).strip() else None
+
+
+def config_time(folder) -> float | None:
+    """The mtime (epoch seconds) of the folder's config.yaml, which the trainer saves as a run starts: a folder mark is
+    kept with it so it stays on that run when the job name is run again in the same folder. None without the file."""
+    try:
+        return float(os.stat(Path(folder) / 'config.yaml').st_mtime)
+    except (OSError, ValueError):
+        return None
 
 
 def _parse(text: str) -> dict:

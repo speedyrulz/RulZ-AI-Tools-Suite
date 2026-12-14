@@ -128,12 +128,18 @@ def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
 
 
 def load_mark_info(path: Path, status: dict | None = None) -> tuple[str, str | None, float | None]:
-    """(the key the run's mark is kept under, its mark or None, the run's start time or None). Blocking (reads
-    status.json and marks.json): run it off the UI thread."""
-    key = marks.run_id_of(path) or marks.folder_key(path)
-    started = (status or {}).get("started")
-    started = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
-    return key, marks.get_mark(key), started
+    """(the key the run's mark is kept under, its mark or None, the time kept with it or None). Keyed by the run id in
+    status.json when there is one (with status.json's "started" if it has one), else by the folder, with the folder's
+    config.yaml time: status.json has no start time, and that time ties the mark to this run of the folder (a later
+    re-run of the job name in the same folder does not get it). Blocking (reads status.json, config.yaml's time and
+    marks.json): run it off the UI thread."""
+    rid = marks.run_id_of(path)
+    if rid:
+        started = (status or {}).get("started")
+        started = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
+        return rid, marks.get_mark(rid), started
+    key = marks.folder_key(path)
+    return key, marks.get_mark(key), marks.config_time(path)
 
 
 class MarkControl:

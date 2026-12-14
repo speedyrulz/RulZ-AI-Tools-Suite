@@ -12,6 +12,8 @@ Ranking inside one group (same model, same subject), as one sort key, best first
      body score and probe kind - face only or face + body - as the best-marked run, else the most-voted run, else the
      largest sub-group); other runs come after the scored ones;
   4. the newer run first.
+A run with nothing to rank it by (no mark, no comparison, no score: e.g. from a trainer too old to rescore) is still
+listed and counted, after every other run (newest first), and is never `best`.
 `best` is the first run in that order that is not marked Bad and has a reason to be there: a Good / OK mark, at least
 MIN_VOTES comparisons with a share of at least a half, or a score in the primary sub-group. Scores are never compared
 or shown across subjects or scoring sub-groups.
@@ -19,6 +21,7 @@ or shown across subjects or scoring sub-groups.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field, replace
 
 from . import marks as marks_mod
@@ -39,7 +42,10 @@ YOUR_RUN = 'your_run'  # Choice.origin of a setting copied from one of your runs
 DEFAULT_FACE_MODEL = str(DEFAULTS.get('face_model', 'buffalo_l'))
 DEFAULT_BODY_SCORE = str(DEFAULTS.get('body_score', 'appearance'))
 GUESS_WARNING = 'Some settings are reasoned defaults without direct evidence.'  # recommend()'s warning
-STARTED_SLACK = 1.0  # seconds: a folder mark given for a run started at this time matches its record
+# seconds: a folder mark (kept with its folder's config.yaml time) belongs to the folder's record started this close to
+# it; the trainer saves config.yaml as a run starts, and an imported record's start IS that file's time
+FOLDER_MARK_WINDOW = 15 * 60
+_NOT_SUBJECT = re.compile(r'[^a-z0-9_]+')  # what a subject loses, as recommend() / the dataset scan clean a trigger
 
 
 @dataclass
@@ -87,15 +93,18 @@ class RunChoice(Choice):
     run_job: str = ''
 
 
+def clean_subject(text) -> str:
+    """Lower-case, then only a-z, 0-9 and _ kept: "Elena Smith" and "elenasmith" are one subject, "O'Brien" is obrien."""
+    return _NOT_SUBJECT.sub('', str(text or '').lower())
+
+
 def subject_of(trigger: str | None, dataset_names: list[str]) -> str:
-    """The subject of a run or a recommendation: the trigger word, else the first dataset folder's name; lower-case."""
-    word = str(trigger or '').strip()
-    if word:
-        return word.lower()
-    for name in dataset_names or []:
-        name = str(name or '').strip()
-        if name:
-            return name.lower()
+    """The subject of a run or a recommendation: the trigger word, else the first dataset folder's name, each cleaned
+    by clean_subject (one that is empty after cleaning is skipped); '' without one."""
+    for candidate in [trigger, *(dataset_names or [])]:
+        subject = clean_subject(candidate)
+        if subject:
+            return subject
     return ''
 
 
@@ -110,9 +119,34 @@ def _number(value) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
-def _mark_of(entry: dict, marks: dict, newest_of_dir: dict) -> str | None:
-    """marks[id] (or the vast.ai download folder's own run id), else the folder mark: one given for this run's start
-    time, or, without a time, the newest run of that folder only (a re-run of the job name keeps the same folder)."""
+def _folder_records(entries: list[dict]) -> dict[str, list[tuple[float | None, str]]]:
+    """{folder key: [(started, id)] of every record trained in that folder} (all models and states)."""
+    out: dict[str, list[tuple[float | None, str]]] = {}
+    for e in entries:
+        try:
+            if e.get('job_dir'):
+                out.setdefault(marks_mod.folder_key(e['job_dir']), []).append((_number(e.get('started')), str(e['id'])))
+        except Exception:  # noqa: BLE001 - an odd entry has no folder
+            continue
+    return out
+
+
+def _folder_mark_owner(value, records: list[tuple[float | None, str]]) -> str | None:
+    """The id of the record a folder mark belongs to: the one started closest to the mark's time (its folder's
+    config.yaml time) within FOLDER_MARK_WINDOW, none when no record is that close (a later re-run of the job name
+    keeps the same folder and must not inherit the mark). A mark without a time (saved before that time was kept)
+    belongs to the folder's only record, and to none when the folder holds several."""
+    given = _number(value.get('started')) if isinstance(value, dict) else None
+    if given is None:
+        return records[0][1] if len(records) == 1 else None
+    near = [(abs(started - given), rid) for started, rid in records
+            if started is not None and abs(started - given) <= FOLDER_MARK_WINDOW]
+    return min(near)[1] if near else None
+
+
+def _mark_of(entry: dict, marks: dict, folders: dict) -> str | None:
+    """marks[id] (or [alias]: the run id its folder's status.json names), else its folder's mark when that mark
+    belongs to this record (_folder_mark_owner)."""
     for key in (entry.get('id'), entry.get('alias')):
         if key and _mark_value(marks.get(str(key))):
             return _mark_value(marks.get(str(key)))
@@ -124,11 +158,7 @@ def _mark_of(entry: dict, marks: dict, newest_of_dir: dict) -> str | None:
     mark = _mark_value(value)
     if not mark:
         return None
-    given = _number(value.get('started')) if isinstance(value, dict) else None
-    started = _number(entry.get('started'))
-    if given is not None:
-        return mark if started is not None and abs(given - started) <= STARTED_SLACK else None
-    return mark if newest_of_dir.get(fkey) == entry.get('id') else None
+    return mark if _folder_mark_owner(value, folders.get(fkey) or []) == str(entry.get('id')) else None
 
 
 def _scoring(config: dict, best: dict | None) -> tuple:
@@ -177,10 +207,15 @@ def _primary_scoring(runs: list[YourRun]) -> tuple | None:
     return max(scored, key=lambda r: (counts[r.scoring], _number(r.started) or 0)).scoring
 
 
+def _unranked(run: YourRun) -> bool:
+    """Nothing to rank the run by: no mark, no comparison, no score (e.g. a trainer too old to rescore)."""
+    return run.mark is None and not run.comparisons and _combined(run) is None
+
+
 def _sort_key(run: YourRun, primary: tuple | None) -> tuple:
     share = run.share
     combined = _combined(run) if run.scoring == primary else None
-    return (MARK_ORDER.get(run.mark, 2), -(share if share is not None else NEUTRAL_SHARE),
+    return (1 if _unranked(run) else 0, MARK_ORDER.get(run.mark, 2), -(share if share is not None else NEUTRAL_SHARE),
             0 if combined is not None else 1, -(combined or 0.0), -(_number(run.started) or 0.0), run.id)
 
 
@@ -234,17 +269,10 @@ def _reason(best: YourRun, ranked: list[YourRun], primary: tuple | None) -> str:
 def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidence:
     """Your runs of `model_id` on `subject`, ranked (see the module text). history: bridge.history_runs' answer;
     marks: marks.load_marks(). Never raises on odd entries (they are skipped)."""
-    subject = str(subject or '').strip().lower()
+    subject = clean_subject(subject)
     entries = [e for e in ((history or {}).get('runs') or []) if isinstance(e, dict) and e.get('id')]
     marks = marks if isinstance(marks, dict) else {}
-    newest_of_dir: dict[str, str] = {}
-    newest_time: dict[str, float] = {}
-    for e in entries:
-        if e.get('job_dir'):
-            key = marks_mod.folder_key(e['job_dir'])
-            when = _number(e.get('started')) or 0.0
-            if key not in newest_time or when > newest_time[key]:
-                newest_time[key], newest_of_dir[key] = when, str(e['id'])
+    folders = _folder_records(entries)
     candidates: list[tuple[YourRun, list]] = []
     for e in entries:
         try:
@@ -254,9 +282,7 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
             best = e.get('best') if isinstance(e.get('best'), dict) and _number(e['best'].get('combined')) is not None \
                 else None
             votes = [v for v in (e.get('votes') or []) if isinstance(v, dict)]
-            mark = _mark_of(e, marks, newest_of_dir)
-            if best is None and mark is None and not votes:
-                continue
+            mark = _mark_of(e, marks, folders)
             trigger = e.get('trigger') or config.get('trigger_word')
             run = YourRun(str(e['id']), str(e.get('job') or ''), model_id, str(e.get('state') or ''),
                           _number(e.get('started')), mark, best, config=dict(config),
@@ -281,8 +307,7 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
                 run.losses += 1
             elif result == 'tie':
                 run.ties += 1
-        if run.best is not None or run.mark is not None or run.comparisons:
-            runs.append(run)
+        runs.append(run)  # one with nothing to rank by is listed too, last (_sort_key), and never best by itself
     primary = _primary_scoring(runs)
     ranked = sorted(runs, key=lambda r: _sort_key(r, primary))
     best = next((r for r in ranked if _qualifies(r, primary)), None)
@@ -293,8 +318,8 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
 
 
 def arch_map(history: dict) -> dict[str, str]:
-    """{run id: arch} for estimate.run_speeds(arch_of=...): each record's id and, for a pulled vast.ai run, the run id
-    its download folder's status.json carries."""
+    """{run id: arch} for estimate.run_speeds(arch_of=...): each record's id and its alias (the run id its folder's
+    status.json carries, given only to the newest record of that folder)."""
     out: dict[str, str] = {}
     for e in (history or {}).get('runs') or []:
         if isinstance(e, dict) and e.get('id') and e.get('arch') and e.get('arch') != 'auto':
