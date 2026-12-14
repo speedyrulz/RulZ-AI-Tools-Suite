@@ -456,11 +456,13 @@ def _read_still_inside(path: Path, ident: tuple[int, int] | None = None) -> byte
     """The file's bytes, from the very file the run folder check found: `path` is the real path that check gave and
     `ident` that file's (device, file id) then. The file is opened first and the open handle compared, so a file (or a
     folder above it) swapped for a link to somewhere else, even at the last moment, is refused, never read."""
+    if ident is None:  # it could not be looked at when the export started: never read unchecked
+        raise OSError("the file could not be checked when the export started")
     if Path(os.path.realpath(path)) != path:
         raise OSError("the file changed into a link since the export started")
     with open(path, "rb") as f:
         st = os.fstat(f.fileno())
-        if ident is not None and (st.st_dev, st.st_ino) != ident:
+        if (st.st_dev, st.st_ino) != ident:
             raise OSError("the file was replaced since the export started")
         return f.read()
 
@@ -617,6 +619,12 @@ def register_export_routes(app: Any, settings: AppSettings) -> None:
             state["starting"] = False
         return {"id": job.id, "total": len(items), "estimate_s": job.estimate_s}
 
+    @app.get("/api/export-running")
+    async def export_running():
+        """The export that is running, if any: a page opened (or reloaded) meanwhile can follow and cancel it."""
+        job = running()
+        return {"export": job.view() if job is not None else None}
+
     @app.get("/api/export/{export_id}")
     async def export_progress(export_id: str):
         job = jobs.get(export_id)
@@ -633,6 +641,7 @@ def register_export_routes(app: Any, settings: AppSettings) -> None:
             raise HTTPException(404, "no such export")
         if job.status == "running":
             job.cancel_requested = True  # the pictures in progress finish; files already written stay
+            job.message = "Cancelling: the pictures in progress finish, files already written stay."
         return job.view()
 
     @app.get("/api/export-settings")

@@ -528,9 +528,12 @@ def test_only_one_export_runs_at_a_time_and_cancel_stops_after_the_pictures_in_p
             time.sleep(0.01)
         assert start(c, "run1", tmp_path / "two").status_code == 409
         assert not (tmp_path / "two").exists()
+        assert c.get("/api/export-running").json()["export"]["id"] == first["id"]  # a reloaded page can follow it
         mid = c.get(f"/api/export/{first['id']}").json()
         assert mid["status"] == "running" and mid["done"] == 0 and mid["total"] == 8
-        assert c.post(f"/api/export/{first['id']}/cancel").json()["status"] == "running"
+        cancelling = c.post(f"/api/export/{first['id']}/cancel").json()
+        assert cancelling["status"] == "running" and cancelling["message"].startswith("Cancelling")
+        assert c.get(f"/api/export/{first['id']}").json()["message"].startswith("Cancelling")  # kept while it ends
         svc.release.set()
         job = wait_export(c, first["id"])
         assert job["status"] == "cancelled" and job["written"] == job["done"] == de.EXPORT_PARALLEL
@@ -538,6 +541,7 @@ def test_only_one_export_runs_at_a_time_and_cancel_stops_after_the_pictures_in_p
         assert len(list((tmp_path / "one").glob("*.png"))) == de.EXPORT_PARALLEL  # files already written stay
         assert c.post(f"/api/export/{first['id']}/cancel").json()["status"] == "cancelled"
         assert c.post("/api/export/nope/cancel").status_code == 404 and c.get("/api/export/nope").status_code == 404
+        assert c.get("/api/export-running").json() == {"export": None}
         # and the next export may start
         assert wait_export(c, start(c, "run1", tmp_path / "three").json()["id"])["status"] == "done"
 
@@ -591,7 +595,7 @@ def test_a_cancel_waits_for_a_picture_write_in_progress(tmp_path, monkeypatch):
         real(*args)
 
     monkeypatch.setattr(de, "write_pair", slow_write)
-    item = de.Item("a.png", folder / "a.png", "a")
+    item = de.Item("a.png", (folder / "a.png").resolve(), "a", de._ident((folder / "a.png").resolve()))
     target = tmp_path / "ds"
     target.mkdir()
 
@@ -645,3 +649,10 @@ def test_a_file_replaced_after_the_check_is_refused_not_read(tmp_path):
     other.rename(a)  # same name, another file
     with pytest.raises(OSError):
         de._read_still_inside(a.resolve(), ident)
+
+
+def test_a_file_that_could_not_be_checked_at_the_start_is_never_read(tmp_path):
+    a = tmp_path / "a.png"
+    a.write_bytes(solid(RED))
+    with pytest.raises(OSError):
+        de._read_still_inside(a.resolve(), None)
