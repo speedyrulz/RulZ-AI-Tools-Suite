@@ -56,7 +56,7 @@ import * as files from './fileTools'
 import type { ToolOutcome } from './fileTools'
 import { LoopGuard, type GuardTrip } from './loopGuard'
 import { cutTurnContent, NoteQueue, noteMessage } from './notes'
-import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, type PageAction, type PageReport, type PageTarget } from './pageCheck'
+import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, practicePageRefusal, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
@@ -164,7 +164,17 @@ type StartOptions = {
    * ends with it before anything is sent. Closes the gap between the queue's own check and the model the task really uses.
    */
   modelCheck?: (choice: { model: string; rental: boolean; cloud?: true }) => string | null
+  /**
+   * A coding practice task (with `batch`): only the file tools in the project folder and check_page. Commands and tool
+   * servers are refused whatever the approval level, tool servers are not loaded, and any other approval is denied.
+   */
+  practice?: boolean
 }
+
+/** What a coding practice task hears when it reaches for a command or an outside tool. */
+export const PRACTICE_REFUSAL = "Practice tasks can't run commands or use outside tools; use the file tools in this folder."
+/** The tools a coding practice task never gets: commands (and their background handles). */
+const PRACTICE_REFUSED = new Set(['run_command', 'start_background_command', 'check_background_command', 'stop_background_command'])
 
 /** Why the app asks to start the owner's app or try out its pages for the saved checks (the model's last words are not the reason). */
 const SAVED_CHECKS_WHY = 'The saved checks try out features that worked before, to see whether they still work after the last change.'
@@ -348,6 +358,8 @@ export class ProjectSession {
   private unattended = false
   /** Batch task started with the owner's yes to use a rental's model. */
   private rentalOk = false
+  /** The running task is a coding practice task (StartOptions.practice): no commands, no tool servers. */
+  private practiceOnly = false
   /** The running task's mode settings (see TaskMode); null between tasks. */
   private taskMode: TaskMode | null = null
   /**
@@ -570,6 +582,7 @@ export class ProjectSession {
     this.data.timeline.push(item)
     this.running = true
     this.unattended = opts.batch === true
+    this.practiceOnly = opts.batch === true && opts.practice === true
     this.modelCheck = opts.modelCheck ?? null
     this.errorRetryable = false
     this.rentalOk = opts.batch === true && opts.rentalOk === true
@@ -726,6 +739,11 @@ export class ProjectSession {
 
   answer(promptId: string, answer: PromptAnswer): void {
     if (this.pending?.request.id === promptId) this.pending.resolve(answer)
+  }
+
+  /** Stops every background command the tasks started (coding practice does this before grading a folder). */
+  stopBackgroundCommands(): Promise<void> {
+    return this.background.stopAll()
   }
 
   async close(): Promise<void> {
@@ -959,7 +977,8 @@ export class ProjectSession {
       this.nCtx = nCtx
       // Pictures go only to a model that can see them.
       if (images.length && !this.taskVision) throw new FriendlyError(NO_VISION_SENTENCE)
-      this.extraServers = (await this.deps.toolServers?.configured().catch(() => [])) ?? []
+      // A coding practice task never loads tool servers: its result must not depend on what else is set up.
+      this.extraServers = this.practiceOnly ? [] : ((await this.deps.toolServers?.configured().catch(() => [])) ?? [])
       // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
       for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
       await this.readTaskSkills(task, signal)
@@ -1023,6 +1042,7 @@ export class ProjectSession {
       }
     } finally {
       this.modelCheck = null
+      this.practiceOnly = false
       this.taskMode = null
       this.taskModel = null
       this.recordingStopped = false
@@ -2297,7 +2317,8 @@ export class ProjectSession {
     const all = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
     const files = this.checking ? all.filter((t) => !CHECK_REFUSED.has(t.function.name)) : all
     const withSkills = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
-    const withSave = this.savingOffered() ? [...withSkills, SAVE_CHECK_DEF] : withSkills
+    const saving = this.savingOffered() ? [...withSkills, SAVE_CHECK_DEF] : withSkills
+    const withSave = this.practiceOnly ? saving.filter((t) => !PRACTICE_REFUSED.has(t.function.name)) : saving
     // check_page's screenshot argument is in the schema only for a model that can see pictures.
     const builtIn = this.screenshotsOffered() ? withScreenshotOption(withSave) : withSave
     if (!this.extraServers.length) return builtIn
@@ -2403,6 +2424,10 @@ export class ProjectSession {
         : ''
       return finish({ text: parsed.error + cut, isError: true })
     }
+    // A coding practice task: commands and outside tools are refused before anything is asked or run.
+    if (this.practiceOnly && (PRACTICE_REFUSED.has(name) || EXTRA_TOOL_NAMES.has(name) || name.includes('__'))) {
+      return finish({ text: `Refused: ${PRACTICE_REFUSAL}`, isError: true }, 'refused', PRACTICE_REFUSAL)
+    }
     const known = TOOL_NAMES.has(name) || (this.extraServers.length > 0 && EXTRA_TOOL_NAMES.has(name))
     const extra = known
       ? undefined
@@ -2471,6 +2496,9 @@ export class ProjectSession {
     opts: { oneTime?: boolean } = {}
   ): Promise<boolean> {
     const list = Array.isArray(actions) ? actions : [actions]
+    // A coding practice task asks nobody: changing files in its own folder and trying its own page are allowed (the file
+    // tools never reach outside the folder), anything else is denied.
+    if (this.practiceOnly) return list.every((a) => a.type === 'read' || a.type === 'write' || a.type === 'delete' || a.type === 'page')
     const level = this.deps.settings().approval
     if (!list.some((a) => needsApproval(level, a, this.allowed))) return true
     this.updateStep(step, { status: 'waiting' })
@@ -2496,7 +2524,9 @@ export class ProjectSession {
     const denied = (what: string): { denied: true; outcome: ToolOutcome } => ({
       denied: true,
       outcome: {
-        text: `The owner did not allow this (${what}). Don't try the same thing another way. Continue without it if you can, or use ask_user to ask what they would like instead.`,
+        text: this.practiceOnly
+          ? `Not allowed (${what}). ${PRACTICE_REFUSAL}`
+          : `The owner did not allow this (${what}). Don't try the same thing another way. Continue without it if you can, or use ask_user to ask what they would like instead.`,
         isError: true
       }
     })
@@ -2603,8 +2633,15 @@ export class ProjectSession {
 
       case 'check_page': {
         if (!this.deps.checkPage) return { text: 'Checking pages is not available here.', isError: true }
-        const target = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
-        if (target instanceof Error) return { text: target.message, isError: true }
+        // A practice task may only open its own files: no address on this computer (another app or server).
+        if (this.practiceOnly) {
+          const refused = await practicePageRefusal(root, args.page ?? args.url ?? args.path)
+          if (refused) return { text: `Refused: ${refused} ${PRACTICE_REFUSAL}`, isError: true }
+        }
+        const found = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
+        if (found instanceof Error) return { text: found.message, isError: true }
+        // In a practice task the window loads nothing but this folder's files.
+        const target: PageTarget = this.practiceOnly ? { ...found, practiceFolder: root } : found
         const parsed = parsePageActions(args.actions)
         if ('error' in parsed) return { text: parsed.error, isError: true }
         const actions = parsed.actions

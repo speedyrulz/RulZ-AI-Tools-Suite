@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<label>Bill <input id="bill"></label>
+<label>Tip % <input id="tip-percent"></label>
+<label>People <input id="people" value="1"></label>
+<button id="calc">Calculate</button>
+<div id="out"></div>
+<script>
+const money = (x) => '$' + (Math.round(x * 100) / 100).toFixed(2)
+document.getElementById('calc').onclick = () => {
+  const bill = parseFloat(document.getElementById('bill').value)
+  const pct = parseFloat(document.getElementById('tip-percent').value)
+  const people = Number(document.getElementById('people').value)
+  const out = document.getElementById('out')
+  if (!Number.isFinite(bill) || !Number.isFinite(pct) || !Number.isInteger(people) || people < 1) { out.textContent = 'Please enter valid numbers'; return }
+  const tip = bill * pct / 100
+  const total = bill + tip
+  out.innerHTML = '<p>Tip: ' + money(tip) + '</p><p>Total: ' + money(total) + '</p><p>Per person: ' + money(total / people) + '</p>'
+}
+</script>
+</body>
+</html>

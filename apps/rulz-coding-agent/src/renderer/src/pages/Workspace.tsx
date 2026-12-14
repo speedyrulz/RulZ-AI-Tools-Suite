@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -8,6 +8,7 @@ import { DraftMeter } from '../components/DraftMeter'
 import { HistoryDialog } from '../components/HistoryDialog'
 import { NotesDialog } from '../components/NotesDialog'
 import { ChecksDialog } from '../components/ChecksDialog'
+import { GithubDialog } from '../components/GithubDialog'
 import { PdfChip } from '../components/PdfChips'
 import { QueuePanel } from '../components/QueuePanel'
 import { ReDialog, useReOverview } from '../components/ReDialog'
@@ -90,12 +91,14 @@ function TopBar() {
   const check = useWorkspace((s) => s.check)
   const memory = useWorkspace((s) => s.memory)
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
+  const setCodingOpen = useApp((s) => s.setCodingOpen)
   const [confirmUndo, setConfirmUndo] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
   const [checksOpen, setChecksOpen] = useState(false)
   const [reOpen, setReOpen] = useState(false)
   const [confirmShare, setConfirmShare] = useState(false)
+  const [githubOpen, setGithubOpen] = useState(false)
   const undoTask = undoableTask(tasks)
   // Labels show on wide windows; narrow ones keep the icons (the aria-label names the button).
   const label = (text: string) => <span className="hidden xl:inline">{text}</span>
@@ -135,6 +138,13 @@ function TopBar() {
           </Button>
         </span>
       </Tooltip>
+      <Tooltip content="Back up this project to a private repository in your GitHub account">
+        <span>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Save to GitHub" disabled={running} onClick={() => setGithubOpen(true)}>
+            <Github size={15} /> {label('Save to GitHub')}
+          </Button>
+        </span>
+      </Tooltip>
       <Tooltip content="Run your app and try it out, without changing anything">
         <span>
           <Button className="h-9.5 px-3 text-sm" aria-label="Check my app" disabled={running} onClick={() => void check()}>
@@ -169,10 +179,16 @@ function TopBar() {
           <Binary size={15} /> {label('Reverse engineering')}
         </Button>
       </Tooltip>
+      <Tooltip content="Coding practice: small web pages the model builds on its own, graded by the app, and a scoreboard of models and settings">
+        <Button className="h-9.5 px-3 text-sm" aria-label="Coding practice" onClick={() => setCodingOpen(true)}>
+          <Trophy size={15} /> {label('Coding practice')}
+        </Button>
+      </Tooltip>
       <ReDialog open={reOpen} onOpenChange={setReOpen} />
       <HistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} />
       <NotesDialog open={notesOpen} onOpenChange={setNotesOpen} />
       <ChecksDialog open={checksOpen} onOpenChange={setChecksOpen} />
+      <GithubDialog open={githubOpen} onOpenChange={setGithubOpen} />
       <Dialog
         open={confirmShare}
         onOpenChange={setConfirmShare}

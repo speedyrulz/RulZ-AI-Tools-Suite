@@ -7,6 +7,7 @@ import { SCREENSHOT_MAX_SIDE } from '../../shared/pdf'
 import { encodeRaster } from '../agent/imageProcess'
 import { rasterOf } from './nativeImages'
 import {
+  fileUrlInside,
   PAGE_ACT_SCRIPT,
   PAGE_COLLECT_SCRIPT,
   PAGE_SNAPSHOT_SCRIPT,
@@ -111,6 +112,8 @@ function isLocal(url: string, target: PageTarget): boolean {
 
 /** Every request check_page's filters look at. */
 const FILTER_URLS = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }
+/** A coding practice page's filter looks at files too (only files in its folder may load). */
+const PRACTICE_FILTER_URLS = { urls: [...FILTER_URLS.urls, 'ftp://*/*', 'file:///*', 'file://*/*'] }
 
 /** Requests that exist to send something (fetch/XHR, beacons, CSP reports), whatever their method. */
 const SENDING_TYPES = new Set(['xhr', 'ping', 'cspReport', 'webSocket'])
@@ -226,6 +229,18 @@ export async function checkPageInWindow(
     if (/^wss?:/i.test(url) || d.resourceType === 'webSocket') {
       if (onServer(target) && isLoopback(url)) return callback({})
       return block({ kind: 'request', url, method: 'WEBSOCKET', step: stepOf() })
+    }
+    // A coding practice page: nothing but its own folder's files, whatever the method or kind (a frame or picture
+    // from a service on this computer could be read off the page or a screenshot).
+    if (target.practiceFolder) {
+      const kind = d.resourceType === 'subFrame' ? ('frame' as const) : ('request' as const)
+      const method = (d.method || 'GET').toUpperCase()
+      if (!/^file:/i.test(url)) return block({ kind, url, ...(kind === 'request' ? { method } : {}), step: stepOf() })
+      void fileUrlInside(url, target.practiceFolder).then(
+        (ok) => (ok ? callback({}) : block({ kind, url, ...(kind === 'request' ? { method } : {}), step: stepOf() })),
+        () => block({ kind, url, ...(kind === 'request' ? { method } : {}), step: stepOf() })
+      )
+      return
     }
     if (d.resourceType === 'subFrame' && !url.startsWith(target.allowedPrefix)) return block({ kind: 'frame', url, step: stepOf() })
     const method = (d.method || 'GET').toUpperCase()
@@ -460,7 +475,7 @@ export async function checkPageInWindow(
     ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false))
     ses.on('will-download', preventDownload)
     downloadsHooked = true
-    ses.webRequest.onBeforeRequest(FILTER_URLS, filter)
+    ses.webRequest.onBeforeRequest(target.practiceFolder ? PRACTICE_FILTER_URLS : FILTER_URLS, filter)
     installed.beforeRequest = true
     ses.webRequest.onCompleted((d) => {
       if (d.statusCode >= 400 && d.resourceType !== 'mainFrame') addFailure(d.url, `status ${d.statusCode}`)

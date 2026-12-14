@@ -201,6 +201,8 @@ describe('RulZ Coding Agent', () => {
   it('shows the Memory meter, keeps notes and instructions, and packages the app with "Share my app"', async () => {
     // 3000 cached + 1000 new prompt tokens + 96 written, of a 64K context.
     await page.getByRole('meter', { name: 'Memory 6% full' }).waitFor()
+    // Only that it is there: opening it would run the real GitHub CLI, which tests never do (see tests/github.test.ts).
+    await page.getByRole('button', { name: 'Save to GitHub' }).waitFor()
 
     await page.getByRole('button', { name: 'Notes' }).click()
     await page.getByRole('textbox', { name: 'Things to always remember' }).fill('Use blue, not purple.')
