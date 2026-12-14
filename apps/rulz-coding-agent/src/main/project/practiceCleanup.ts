@@ -49,13 +49,17 @@ async function removeLink(p: string): Promise<void> {
   }
 }
 
-/** Runs `fn`, and once more after clearing the read-only attribute when Windows refuses (git makes its files read-only). */
-async function withWritable(p: string, fn: () => Promise<void>): Promise<void> {
+/**
+ * Runs `fn`, and once more after clearing the read-only attribute when Windows refuses (git makes its files read-only).
+ * `recheck` (the folder holding `p` is still the one first seen) runs again between the chmod and the retry.
+ */
+export async function withWritable(p: string, fn: () => Promise<void>, recheck: () => Promise<void> = async () => undefined, chmod: (p: string) => Promise<void> = (q) => fs.chmod(q, 0o777)): Promise<void> {
   try {
     await fn()
   } catch (e) {
     if (code(e) !== 'EPERM' && code(e) !== 'EACCES') throw e
-    await fs.chmod(p, 0o777)
+    await chmod(p)
+    await recheck()
     await fn()
   }
 }
@@ -100,11 +104,11 @@ async function removeWalk(p: string, realRoot: string, parent?: { dir: string; s
     for (const name of await fs.readdir(p)) await removeWalk(join(p, name), realRoot, { dir: p, st })
     await verifyDir(p, st, realRoot)
     await check()
-    await withWritable(p, () => fs.rmdir(p))
+    await withWritable(p, () => fs.rmdir(p), check)
     return
   }
   await check()
-  await withWritable(p, () => fs.unlink(p))
+  await withWritable(p, () => fs.unlink(p), check)
 }
 
 /** Throws when `p` exists and is a link (a symlink or a junction): nothing is deleted through it. */
@@ -114,10 +118,33 @@ async function notALink(p: string, what: string): Promise<void> {
 }
 
 /**
- * Deletes `target` (a file, folder or link) only when it is strictly inside `root`, and its parent folder really is
- * inside the real `root` (no link on the way out). Throws otherwise, touching nothing.
+ * Throws when `root`, or any folder between `anchor` (the app's data folder) and it, is a link, or when its real path is
+ * not where its path says (under the real `anchor`). Returns that path, the boundary nothing may be deleted outside of,
+ * or null when `root` is not there.
  */
-export async function removeInside(root: string, target: string): Promise<void> {
+export async function lexicalRoot(anchor: string, root: string): Promise<string | null> {
+  if (!strictlyInside(anchor, root)) throw new Error(`${root} is not inside ${anchor}.`)
+  let p = resolve(anchor)
+  for (const part of relative(p, resolve(root)).split(sep)) {
+    p = join(p, part)
+    const st = await lstatOrNull(p)
+    if (!st) return null
+    if (st.isSymbolicLink()) throw new Error(`${p} is a link, so nothing was deleted through it.`)
+  }
+  const realAnchor = await fs.realpath(anchor)
+  const expected = join(realAnchor, relative(resolve(anchor), resolve(root)))
+  const real = await fs.realpath(root)
+  if (normPath(real) !== normPath(expected)) throw new Error(`${root} leads somewhere else (${real}), so nothing was deleted there.`)
+  return expected
+}
+
+/**
+ * Deletes `target` (a file, folder or link) only when it is strictly inside `root`, and its parent folder really is
+ * inside the real `root` (no link on the way out). Throws otherwise, touching nothing. With `anchor` (the app's data
+ * folder) `root` itself and every folder up to `anchor` must not be links (see lexicalRoot); with `rootSt` the root must
+ * still be the folder first seen (same dev/ino, not a link).
+ */
+export async function removeInside(root: string, target: string, opts: { anchor?: string; rootSt?: Stats } = {}): Promise<void> {
   const abs = resolve(target)
   if (!strictlyInside(root, abs)) throw new Error(`${abs} is not inside ${root}, so it was not deleted.`)
   // Only "not there" (ENOENT) counts as already deleted; any other failure is a failure (kept for a retry).
@@ -125,7 +152,11 @@ export async function removeInside(root: string, target: string): Promise<void> 
     if (code(e) === 'ENOENT') return null
     throw e
   }
-  const realRoot = await fs.realpath(root).catch(gone)
+  if (opts.rootSt) {
+    const now = await lstatOrNull(root)
+    if (!now || !same(opts.rootSt, now) || now.isSymbolicLink()) throw new Error(`${root} changed while it was being deleted, so it was left alone.`)
+  }
+  const realRoot = opts.anchor ? await lexicalRoot(opts.anchor, root) : await fs.realpath(root).catch(gone)
   if (!realRoot) return
   const realParent = await fs.realpath(dirname(abs)).catch(gone)
   if (!realParent) return
@@ -147,7 +178,7 @@ export const forgetProjectKey: ForgetFn = async (userData, key) => {
     ['backups', key],
     ['attachments', key]
   ] as const) {
-    await removeInside(join(userData, dir), join(userData, dir, name)).catch((e: unknown) => errors.push(`${dir}/${name}: ${e instanceof Error ? e.message : String(e)}`))
+    await removeInside(join(userData, dir), join(userData, dir, name), { anchor: userData }).catch((e: unknown) => errors.push(`${dir}/${name}: ${e instanceof Error ? e.message : String(e)}`))
   }
   if (errors.length) throw new Error(errors.join('; '))
 }
@@ -236,6 +267,9 @@ export async function retryPendingForget(userData: string, practiceRoot: string,
   return forgetKeys(userData, practiceRoot, pending, forget)
 }
 
+/** The folder the practice root's parents are checked up to: the app's data folder when the root is inside it. */
+const anchorOf = (userData: string, practiceRoot: string): string => (strictlyInside(userData, practiceRoot) ? userData : dirname(resolve(practiceRoot)))
+
 /**
  * Deletes one run's folders (`<practiceRoot>/<runId>`) and the app's data for each task folder: the keys recorded when
  * the folders were made (`keys`) and those of the folders found there. Refuses a root or run folder that is a link.
@@ -259,7 +293,8 @@ export async function removeRunFolders(userData: string, practiceRoot: string, r
   if (!rootNow || !same(rootSt, rootNow) || rootNow.isSymbolicLink()) throw new Error('The practice folder changed while its run was being deleted, so it was left alone.')
   if (!runNow) return
   if (!same(st, runNow) || runNow.isSymbolicLink()) throw new Error("The run's folder changed while it was being deleted, so it was left alone.")
-  await removeInside(practiceRoot, runDir)
+  // The root is checked against what was seen at the start, not trusted afresh.
+  await removeInside(practiceRoot, runDir, { rootSt, anchor: anchorOf(userData, practiceRoot) })
 }
 
 /**
@@ -276,6 +311,8 @@ export async function cleanupPractice(opts: {
   keysOf?: (runId: string) => PracticeKey[]
   /** The runs the store knows (with their checked keys): an old one whose folder is gone still has its data deleted. */
   runs?: () => Array<{ id: string; startedAt: number; keys: PracticeKey[]; done: boolean }>
+  /** The open project's folder: a run folder holding it is left alone. */
+  openProject?: () => string | null
   forget?: ForgetFn
 }): Promise<Set<string>> {
   const gone = new Set<string>()
@@ -298,10 +335,12 @@ export async function cleanupPractice(opts: {
     if (!st) continue
     const at = opts.startedAt?.(name) ?? st.mtimeMs
     if (opts.now - at <= maxAge) continue
+    const open = opts.openProject?.()
+    if (open && insideRoot(p, open)) continue
     try {
       if (st.isDirectory() && !st.isSymbolicLink()) await removeRunFolders(opts.userData, opts.practiceRoot, name, { keys: opts.keysOf?.(name), forget: opts.forget })
       // A link where a run folder should be: removed as a link, never followed.
-      else await removeInside(opts.practiceRoot, p)
+      else await removeInside(opts.practiceRoot, p, { anchor: anchorOf(opts.userData, opts.practiceRoot), ...(top ? { rootSt: top } : {}) })
       gone.add(name)
     } catch (e) {
       console.error('[coding] could not delete an old practice folder:', e)

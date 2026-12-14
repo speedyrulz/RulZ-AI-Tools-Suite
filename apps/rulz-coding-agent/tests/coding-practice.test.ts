@@ -13,8 +13,8 @@ import { CLOUD_NEEDS_YES, CLOUD_OLD_APP, RENTAL_NEEDS_YES, type ModelChoice } fr
 import type { CodingKit, CodingRun, CodingState, ModelModes } from '@shared/types'
 import { codingKitDir, CODING_KIT_RESOURCE, loadCodingKit, type CheckPageFn } from '../src/main/agent/codingKit'
 import { BatchRunner, BatchStore } from '../src/main/agent/batch'
-import { CODING_ACTIVE_MESSAGE, CODING_FOREIGN_FILE_NOTICE, CODING_HANDS_OFF_CHANNELS, CODING_HANDS_OFF_MESSAGE, CODING_OWNER, codingRefusesSettings, CodingRunner, CodingStore, practiceKeys, practiceModelCheck, readCodingIdentity } from '../src/main/agent/codingRuns'
-import { practicePageRefusal, type PageReport } from '../src/main/agent/pageCheck'
+import { CODING_ACTIVE_MESSAGE, CODING_FOREIGN_FILE_NOTICE, CODING_HANDS_OFF_CHANNELS, CODING_HANDS_OFF_MESSAGE, CODING_OWNER, CODING_REMOVING_MESSAGE, codingHoldsConnection, codingRefusesSettings, CodingRunner, CodingStore, practiceKeys, practiceModelCheck, readCodingIdentity } from '../src/main/agent/codingRuns'
+import { fileUrlInside, practicePageRefusal, type PageReport } from '../src/main/agent/pageCheck'
 import { PRACTICE_REFUSAL, ProjectSession } from '../src/main/agent/session'
 import { removeRunFolders } from '../src/main/project/practiceCleanup'
 import { ProjectSwitcher } from '../src/main/project/projectSwitch'
@@ -1127,6 +1127,86 @@ describe('coding practice: second review fixes', () => {
       expect(summarizeCodingRun(run).score).toEqual({ solved: 0, tried: 0 })
     } finally {
       await h2.close()
+    }
+  }, 60_000)
+})
+
+describe('coding practice: third review fixes', () => {
+  it('a network (UNC) page is refused by its path alone, without any file system call', async () => {
+    const folder = join(base, `unc-folder-${++counter}`)
+    mkdirSync(folder)
+    const spies = [vi.spyOn(fs, 'realpath'), vi.spyOn(fs, 'stat'), vi.spyOn(fs, 'lstat')]
+    try {
+      expect(await fileUrlInside('file://server/share/x.html', folder)).toBe(false)
+      expect(await fileUrlInside('file:////server/share/x.html', folder)).toBe(false)
+      expect(await practicePageRefusal(folder, 'file://server/share/x.html')).toMatch(/not a file inside this folder/)
+      expect(await practicePageRefusal(folder, '\\\\server\\share\\x.html')).toMatch(/not a file inside this folder/)
+      expect(await practicePageRefusal(folder, '//server/share/x.html')).toMatch(/not a file inside this folder/)
+      // Outside the folder by its path: refused before anything is looked at either.
+      expect(await fileUrlInside(pathToFileURL(join(base, 'elsewhere.html')).href, folder)).toBe(false)
+      for (const s of spies) expect(s).not.toHaveBeenCalled()
+    } finally {
+      for (const s of spies) s.mockRestore()
+    }
+  })
+
+  it('while a run is going the connection keeps its address: a reconnection elsewhere (or to nothing) is not taken', () => {
+    const at = { url: 'http://127.0.0.1:7860', status: 'connected' }
+    expect(codingHoldsConnection(true, at, { url: 'http://127.0.0.1:7861', status: 'connected' })).toBe(true)
+    expect(codingHoldsConnection(true, at, { url: '', status: 'disconnected' })).toBe(true)
+    expect(codingHoldsConnection(true, at, at)).toBe(false)
+    // No run: normal reconnection.
+    expect(codingHoldsConnection(false, at, { url: 'http://127.0.0.1:7861', status: 'connected' })).toBe(false)
+    const index = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    expect(index).toMatch(/if \(codingHoldsConnection\(codingRunning\(\), connection, info\)\) return connection/)
+    expect(index).toMatch(/codingRunning = \(\) => coding\.active/)
+  })
+
+  it('no project opens or closes, and no run starts, while a run\'s folders are being removed', async () => {
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }))
+    try {
+      await h.runner.start({ kind: 'task', taskId: 'alpha' }, 1)
+      const run = await h.finished()
+      let release!: () => void
+      let removing = false
+      const deleting = h.runner.delete(run.id, async () => {
+        removing = true
+        await new Promise<void>((r) => (release = r))
+      })
+      await until(() => removing)
+      await expect(h.switcher.open(run.items[0].folder!)).rejects.toThrow(CODING_REMOVING_MESSAGE)
+      await expect(h.switcher.close()).rejects.toThrow(CODING_REMOVING_MESSAGE)
+      await expect(h.runner.start({ kind: 'all' }, 1)).rejects.toThrow(CODING_REMOVING_MESSAGE)
+      release()
+      expect((await deleting).runs).toEqual([])
+      // Afterwards all is normal again.
+      await h.switcher.open(h.owner)
+      expect(h.session()?.root).toBe(h.owner)
+      const index = readFileSync(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+      expect(index).toMatch(/void coding\.whileRemoving\(\(\) => cleanupPractice\(\{[\s\S]*?openProject: \(\) => session\?\.root \?\? null/)
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('a return file without the expected fields is damaged, not "nothing to reopen": kept, and no run starts', async () => {
+    const h = await harness(writer({ 'ALPHA-TASK': 'alpha works' }))
+    try {
+      mkdirSync(h.dataDir, { recursive: true })
+      for (const bad of [{ v: 1, runId: 'x' }, { v: 1, runId: 'x', path: 5 }, { runId: 'x', path: null }, { v: 2, runId: 'x', path: null }, { v: 1, path: h.owner }]) {
+        const text = JSON.stringify(bad)
+        writeFileSync(h.returnFile, text)
+        await expect(h.runner.start({ kind: 'all' }, 1), text).rejects.toThrow(/can't be read, so no run starts/)
+        await h.runner.recover()
+        expect(readFileSync(h.returnFile, 'utf8'), text).toBe(text)
+      }
+      expect(h.opened).toEqual([])
+      // The good shape still works: null means "no project to reopen".
+      writeFileSync(h.returnFile, JSON.stringify({ v: 1, runId: 'x', path: null }))
+      await h.runner.recover()
+      expect(existsSync(h.returnFile)).toBe(false)
+    } finally {
+      await h.close()
     }
   }, 60_000)
 })

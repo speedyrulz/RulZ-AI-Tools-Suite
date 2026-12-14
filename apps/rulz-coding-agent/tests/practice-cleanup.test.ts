@@ -1,11 +1,11 @@
 // The 30-day clean-up of coding practice folders: an old run's folders go with each folder's project file, Undo
 // snapshot (read-only git files included), backups and attachments; a recent run stays; a junction inside is removed
 // as a link and what it points at survives; nothing outside the practice root is ever touched.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, promises as fsp, type PathLike, type Stats } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync, promises as fsp, type PathLike, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { CLEANUP_FILE, cleanupPractice, forgetKeys, forgetProjectKey, insideRoot, PRACTICE_MAX_AGE_MS, removeInside, removeRunFolders, retryPendingForget, verifyDir, type IdentityFs } from '../src/main/project/practiceCleanup'
+import { CLEANUP_FILE, cleanupPractice, forgetKeys, forgetProjectKey, insideRoot, PRACTICE_MAX_AGE_MS, removeInside, removeRunFolders, retryPendingForget, verifyDir, withWritable, type IdentityFs } from '../src/main/project/practiceCleanup'
 import { projectKey } from '../src/main/project/store'
 
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-cleanup-'))
@@ -311,5 +311,65 @@ describe('practice clean-up: second review fixes', () => {
     writeFileSync(join(userData, CLEANUP_FILE), JSON.stringify({ v: 1, keys: [ownerKey] }))
     expect(await retryPendingForget(userData, root)).toEqual([])
     expect(existsSync(join(userData, 'projects', `${ownerKey}.json`))).toBe(true)
+  })
+})
+
+describe('practice clean-up: third review fixes', () => {
+  it('a data folder (backups) that is a junction is never deleted through; the other folders still are', async () => {
+    const { userData, makeRun } = setup()
+    const r = makeRun(RUN_A, 1)
+    const outside = join(base, `outside-backups-${n}`)
+    renameSync(join(userData, 'backups'), outside)
+    symlinkSync(outside, join(userData, 'backups'), 'junction')
+    await expect(forgetProjectKey(userData, r.key)).rejects.toThrow(/backups.*is a link/)
+    expect(readFileSync(join(outside, r.key, 'b.txt'), 'utf8')).toBe('b')
+    expect(existsSync(join(userData, 'projects', `${r.key}.json`))).toBe(false)
+    expect(existsSync(join(userData, 'snapshots', `${r.key}.git`))).toBe(false)
+  })
+
+  it('the retry after clearing read-only checks the folder again first', async () => {
+    const calls: string[] = []
+    const eperm = Object.assign(new Error('read-only'), { code: 'EPERM' })
+    const fn = async (): Promise<void> => {
+      calls.push('delete')
+      if (calls.length === 1) throw eperm
+    }
+    await withWritable('x', fn, async () => void calls.push('check'), async () => void calls.push('chmod'))
+    expect(calls).toEqual(['delete', 'chmod', 'check', 'delete'])
+    // The folder changed meanwhile: no second delete.
+    calls.length = 0
+    await expect(
+      withWritable(
+        'x',
+        fn,
+        async () => {
+          calls.push('check')
+          throw new Error('changed while it was being deleted')
+        },
+        async () => void calls.push('chmod')
+      )
+    ).rejects.toThrow(/changed/)
+    expect(calls).toEqual(['delete', 'chmod', 'check'])
+  })
+
+  it('deleting a run checks the practice root against the folder first seen, not a fresh look', async () => {
+    const { root, makeRun } = setup()
+    const r = makeRun(RUN_A, 1)
+    const other = join(base, `other-root-${n}`)
+    mkdirSync(other)
+    // Stats of another folder stand for "the root was swapped since the start".
+    await expect(removeInside(root, r.runDir, { rootSt: lstatSync(other) })).rejects.toThrow(/changed while it was being deleted/)
+    expect(existsSync(r.task)).toBe(true)
+    await removeInside(root, r.runDir, { rootSt: lstatSync(root) })
+    expect(existsSync(r.runDir)).toBe(false)
+  })
+
+  it('the start-up clean-up leaves the open project\'s folder alone', async () => {
+    const { userData, root, makeRun } = setup()
+    const r = makeRun(RUN_A, 40)
+    const gone = await cleanupPractice({ userData, practiceRoot: root, now: NOW, openProject: () => r.task })
+    expect(gone.size).toBe(0)
+    expect(existsSync(r.task)).toBe(true)
+    expect(existsSync(join(userData, 'projects', `${r.key}.json`))).toBe(true)
   })
 })

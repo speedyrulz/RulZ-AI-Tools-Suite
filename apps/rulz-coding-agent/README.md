@@ -290,13 +290,16 @@ writes small web pages on its own, so you can compare models and their settings.
   Nothing else (a task, the queue, a batch run, a GitHub save) runs while it goes, and while it goes the practice
   task can't be stopped, answered or changed from the project or the phone, and the settings the run depends on
   (server, model, its load settings and mode, sampling, reply length, instructions, approval and the like) can't be
-  changed; the theme and phone access can. Stop the run in Coding practice first.
+  changed; the theme and phone access can. Stop the run in Coding practice first. The app also stays on the server
+  address the run started with: if RulZ LLM Suite stops answering there, tasks fail as server errors instead of
+  moving to another address.
 - **Folders**: each task runs in a new folder, `coding-practice\<run>\<task>-<try>` in the app's data folder
   (`%APPDATA%\RulZ Coding Agent`), opened like a project but never added to your recent projects. **Open folder**
   shows it. Your own project opens again when the run ends; if the app closes during a run, it opens again the next
   time the app starts. Practice folders, with their Undo history, are deleted when the app starts 30 days after the
   run (also the data of an old run whose folder you deleted yourself); the scores stay. Removing a run deletes its
-  folders at once (not while one of them is the open project, or a project is being opened). Data that can't be
+  folders at once (not while one of them is the open project, or a project is being opened; while folders are being
+  removed, opening or closing a project is refused). Data that can't be
   deleted then (a locked file) is deleted at the next start. If the note of which project to reopen can't be read,
   no run starts until you open your project yourself and delete `coding-return.json` in the app's data folder.
 - **From the phone**: the scoreboard and the runs, read only; runs start and stop on the computer.

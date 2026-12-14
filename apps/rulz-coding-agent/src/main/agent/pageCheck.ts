@@ -137,21 +137,35 @@ export async function pageTarget(root: string, input: unknown): Promise<PageTarg
 
 /** True when `url` is a file: URL whose real path (or, for a file that isn't there, its path) is inside `folder`'s real path. */
 export async function fileUrlInside(url: string, folder: string): Promise<boolean> {
-  let path: string
-  try {
-    path = fileURLToPath(url)
-  } catch {
-    return false
-  }
+  const path = localFilePath(url)
+  // Checked by path first, without touching the file system: a network path (\\host\share) is never looked at.
+  if (!path || isNetworkPath(folder) || !lexicallyInside(folder, path)) return false
   const realFolder = await fs.realpath(folder).catch(() => resolve(folder))
   const real = await fs.realpath(path).catch(() => resolve(path))
-  const inside = (root: string, p: string): boolean => {
-    const a = process.platform === 'win32' ? root.toLowerCase() : root
-    const b = process.platform === 'win32' ? p.toLowerCase() : p
-    const rel = relative(a, b)
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  return lexicallyInside(realFolder, real)
+}
+
+/** A UNC or other network path (\\host\share, //host/share): never opened by a practice page. */
+const isNetworkPath = (p: string): boolean => /^[\\/]{2}/.test(p)
+
+/** The local path of a file: URL with no host, or null (another scheme, a host, a network path, a bad URL). */
+function localFilePath(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'file:' || (u.host !== '' && u.host.toLowerCase() !== 'localhost')) return null
+    const path = fileURLToPath(u)
+    return isNetworkPath(path) ? null : path
+  } catch {
+    return null
   }
-  return inside(resolve(folder), resolve(path)) && inside(realFolder, real)
+}
+
+/** `p` is `root` or inside it, by path alone (case ignored on Windows). */
+function lexicallyInside(root: string, p: string): boolean {
+  const a = process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root)
+  const b = process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p)
+  const rel = relative(a, b)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
 }
 
 /**
@@ -167,7 +181,9 @@ export async function practicePageRefusal(root: string, input: unknown): Promise
   }
   const outside = `"${raw}" is not a file inside this folder.`
   try {
-    const path = /^file:/i.test(raw) ? fileURLToPath(raw) : raw.replace(/[?#].*$/, '')
+    const path = /^file:/i.test(raw) ? localFilePath(raw) : raw.replace(/[?#].*$/, '')
+    // By path first (no file system call): a network path or anything outside the folder is refused as it stands.
+    if (!path || isNetworkPath(path) || isNetworkPath(root) || !lexicallyInside(root, isAbsolute(path) ? path : resolve(root, path))) return outside
     const target = await resolveInProject(root, path)
     const realRoot = await fs.realpath(root)
     const real = await fs.realpath(target.abs)

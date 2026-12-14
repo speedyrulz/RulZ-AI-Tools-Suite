@@ -30,6 +30,8 @@ import { gradeFolder, loadCodingKit, prepareFolder, type CheckPageFn } from './c
 import type { ProjectSession } from './session'
 
 export const CODING_ACTIVE_MESSAGE = 'A coding practice run is going. Stop it first.'
+/** What a project switch (or a run) hears while practice folders are being deleted. */
+export const CODING_REMOVING_MESSAGE = "A practice run's folders are being removed. Try again in a moment."
 /** What the owner (or the phone) hears when trying to change the practice task's session while a run is going. */
 export const CODING_HANDS_OFF_MESSAGE = 'A coding practice run is going. Stop it in Coding practice.'
 export const CODING_FOREIGN_FILE_NOTICE =
@@ -86,6 +88,16 @@ export const CODING_HANDS_OFF_CHANNELS: ReadonlySet<string> = new Set([
   // Looking for the server again can land on another address.
   'server:connect'
 ])
+
+/**
+ * While a coding run is going, the connection stays on the address the run started with: a reconnection that would land
+ * elsewhere (or find nothing) is not taken, so a task's requests never move to another server; if that server stops
+ * answering the task fails as a server error (three in a row stop the run). Normal reconnection resumes after the run.
+ */
+export function codingHoldsConnection(runActive: boolean, current: { url: string; status: string }, next: { url: string; status: string }): boolean {
+  if (!runActive || !current.url) return false
+  return next.url !== current.url || next.status !== 'connected'
+}
 
 /** The settings a run does not depend on: only these may change while it is going (theme, phone access, ...). */
 const CODING_FREE_SETTINGS: ReadonlySet<string> = new Set(['theme', 'keepThinkingOpen', 'firstRunDone', 'projectsDir', 'remoteEnabled', 'remotePort', 'remoteToken'])
@@ -386,6 +398,8 @@ export class CodingRunner {
   private closing = false
   /** The model settings read in progress (a quit ends it). */
   private reading: AbortController | null = null
+  /** Practice folders being deleted (Remove, the start-up clean-up). */
+  private removing = 0
   /** A start in progress (idle() waits for it too). */
   private starting: Promise<unknown> = Promise.resolve()
   /** The server address the running run started with. */
@@ -406,6 +420,18 @@ export class CodingRunner {
 
   assertIdle(): void {
     if (this.activeId) throw new Error(CODING_ACTIVE_MESSAGE)
+    // The switcher's guard asks this too: no project opens or closes while practice folders are deleted.
+    if (this.removing) throw new Error(CODING_REMOVING_MESSAGE)
+  }
+
+  /** Runs `fn` (deleting practice folders) with switches and runs refused meanwhile (see assertIdle). */
+  async whileRemoving<T>(fn: () => Promise<T>): Promise<T> {
+    this.removing++
+    try {
+      return await fn()
+    } finally {
+      this.removing--
+    }
   }
 
   /** For handlers that would change the practice task's session (Stop, notes, answers, the app's run command…). */
@@ -494,8 +520,12 @@ export class CodingRunner {
       console.error('[coding] the return file is damaged:', e)
       return UNREADABLE
     }
-    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return UNREADABLE
-    return { v: 1, runId: typeof saved.runId === 'string' ? saved.runId : '', path: typeof saved.path === 'string' ? saved.path : null }
+    // Every field as this app writes it ({ v: 1, runId, path: text or null }); anything else is damaged, not "no return".
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved) || saved.v !== 1 || typeof saved.runId !== 'string' || !('path' in saved) || (saved.path !== null && typeof saved.path !== 'string')) {
+      console.error('[coding] the return file does not have the expected fields; it is kept')
+      return UNREADABLE
+    }
+    return { v: 1, runId: saved.runId, path: saved.path }
   }
 
   private unreadableReturn(): string {
@@ -510,6 +540,7 @@ export class CodingRunner {
   private assertFree(): void {
     if (this.closing) throw new Error('The app is closing.')
     if (this.activeId) throw new Error('A coding practice run is already going.')
+    if (this.removing) throw new Error(CODING_REMOVING_MESSAGE)
     this.deps.othersIdle()
     if (this.deps.switching?.()) throw new Error('A project is being opened or closed. Try again in a moment.')
     const s = this.deps.session()
@@ -619,7 +650,12 @@ export class CodingRunner {
   }
 
   /** Removes a run from the scoreboard, with its practice folders (`removeFolders` does the safe deleting). */
-  async delete(id: string, removeFolders?: (runId: string, keys: PracticeKey[]) => Promise<void>): Promise<CodingState> {
+  delete(id: string, removeFolders?: (runId: string, keys: PracticeKey[]) => Promise<void>): Promise<CodingState> {
+    // Held for the whole removal: a switch to (or a run in) a folder being deleted is refused meanwhile.
+    return this.whileRemoving(() => this.deleteRun(id, removeFolders))
+  }
+
+  private async deleteRun(id: string, removeFolders?: (runId: string, keys: PracticeKey[]) => Promise<void>): Promise<CodingState> {
     await this.deps.store.load()
     if (id === this.activeId) throw new Error('That run is going now. Stop it first.')
     if (this.deps.switching?.()) throw new Error('A project is being opened or closed. Try again in a moment.')

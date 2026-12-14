@@ -11,7 +11,7 @@ import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
 import { codingKitDir } from './agent/codingKit'
-import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, codingRefusesSettings, practiceKeys, readCodingIdentity } from './agent/codingRuns'
+import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, codingHoldsConnection, codingRefusesSettings, practiceKeys, readCodingIdentity } from './agent/codingRuns'
 import { QueueRunner, queueRefusesSettings } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
@@ -162,6 +162,8 @@ async function main(): Promise<void> {
     const s = settings.get()
     return [s.serverUrl, s.lastServerUrl].filter(Boolean).map(normalizeUrl)
   }
+  /** Set once the coding runner exists (below). */
+  let codingRunning = (): boolean => false
   const setConnection = (next: ConnectionInfo): void => {
     if (next.url !== connection.url) client.reset()
     const changed = JSON.stringify(next) !== JSON.stringify(connection)
@@ -179,6 +181,8 @@ async function main(): Promise<void> {
     const promise: Promise<ConnectionInfo> = findServer(candidates(), settings.get().apiKey, ownAddresses())
       .then((info) => {
         if (gen !== generation) return connect()
+        // A coding practice run measures one server: its address never changes under it (see codingHoldsConnection).
+        if (codingHoldsConnection(codingRunning(), connection, info)) return connection
         if (info.status === 'connected') failedAttempts = 0
         else if (connection.status === 'connected') {
           // One slow answer while a task runs (the server busy reading a long prompt, say) must not
@@ -325,6 +329,7 @@ async function main(): Promise<void> {
     appVersion: app.getVersion(),
     broadcast: (state) => broadcast('coding:changed', state)
   })
+  codingRunning = () => coding.active
   // While a coding practice run is going, nothing (this window or the phone) may change its task, project or app:
   // the run is stopped in Coding practice. The runner's own switches go through the switcher, not these handlers.
   setGate((channel, args) => {
@@ -794,11 +799,13 @@ async function main(): Promise<void> {
   // A run cut off by a crash: the owner's project is opened again (before the window, which then shows it).
   await codingStore.load().catch((e) => console.error('[coding] could not read the runs:', e))
   await coding.recover().catch((e) => console.error('[coding] could not reopen the project after a cut-off run:', e))
-  // Practice folders older than 30 days go, with their project data and Undo snapshots.
-  void cleanupPractice({
+  // Practice folders older than 30 days go, with their project data and Undo snapshots. Project switches wait
+  // (whileRemoving), and the open project's folder is never one of them.
+  void coding.whileRemoving(() => cleanupPractice({
     userData,
     practiceRoot,
     now: Date.now(),
+    openProject: () => session?.root ?? null,
     startedAt: (id) => codingStore.get(id)?.createdAt,
     keysOf: (id) => {
       const run = codingStore.get(id)
@@ -811,7 +818,7 @@ async function main(): Promise<void> {
         keys: practiceKeys(practiceRoot, r),
         done: r.items.every((i) => !i.folder || i.folderGone)
       }))
-  })
+  }))
     .then((gone) => codingStore.markFoldersGone(gone))
     .catch((e) => console.error('[coding] clean-up:', e))
   mainWindow = createWindow(settings.get().theme)
