@@ -215,7 +215,9 @@ def near_miss_path(folder: Path, entry: dict[str, Any], scan_root: str | None = 
     folder scan referenced, which must resolve inside that scan's recorded root (`scan_root`; no root recorded
     means no reference is accepted). None when the entry has no acceptable location."""
     if _plain_name(entry.get("file")):
-        return contained(folder / REVIEW_DIR / entry["file"], folder / REVIEW_DIR)
+        # Inside _review/ AND inside the run folder: a _review that is itself a link to elsewhere is refused.
+        real = contained(folder / REVIEW_DIR / entry["file"], folder / REVIEW_DIR)
+        return real if real is not None and contained(real, folder) is not None else None
     src = entry.get("source_path")
     if isinstance(src, str) and scan_root and Path(src).suffix.lower() in LOCAL_IMAGE_EXTS:
         return contained(src, scan_root)

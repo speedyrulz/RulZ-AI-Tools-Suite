@@ -617,3 +617,27 @@ def test_a_live_run_does_not_serve_a_file_that_resolves_outside_its_folder(tmp_p
         monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: real_realpath(secret if Path(p).name == file else p, *a, **k))
         assert c.get(f"/api/runs/{run['id']}/files/{file}").status_code == 404
         monkeypatch.undo()
+
+
+def test_a_review_folder_that_is_itself_a_link_elsewhere_is_refused(tmp_path, monkeypatch):
+    """<run>/_review resolving outside the run (a planted link) must not make its files servable."""
+    import os
+
+    run = tmp_path / "run"
+    (run / "_review").mkdir(parents=True)
+    (run / "_review" / "nm_a.jpg").write_bytes(b"x")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "nm_a.jpg").write_bytes(b"secret")
+    real_realpath = os.path.realpath
+    review_dir = str(run / "_review")
+
+    def planted(p, *a, **kw):
+        sp = str(p)
+        if sp == review_dir or sp.startswith(review_dir + os.sep):
+            sp = str(outside) + sp[len(review_dir):]
+        return real_realpath(sp, *a, **kw)
+
+    assert review_mod.near_miss_path(run, {"file": "nm_a.jpg"}) is not None  # normal case accepted
+    monkeypatch.setattr(os.path, "realpath", planted)
+    assert review_mod.near_miss_path(run, {"file": "nm_a.jpg"}) is None
