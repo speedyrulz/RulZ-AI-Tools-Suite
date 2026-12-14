@@ -317,11 +317,8 @@ async function main(): Promise<void> {
     estimate,
     gpus: (cfg, kept) => freeMemory(cfg, kept).gpus ?? [],
     fitEstimate,
-    // A refresh already under way may have read nvidia-smi before an unload ended: wait for it, then read again.
-    refreshHardware: async () => {
-      await hardware.refresh()
-      await hardware.refresh()
-    },
+    // One nvidia-smi run from now on (two only when one was already running); false when it failed.
+    refreshHardware: (): Promise<boolean> => hardware.readFresh(),
     // Held between requests although nobody holds them this moment: a practice batch run's models, and models an API
     // client leased with X-RulZ-Mode. (pool and apiServer are made further down; this is only asked during a load.)
     busy: (i: LoadedInstance): boolean => (pool.busy && pool.activeInstances.includes(i.instanceId)) || apiServer.leasedUntil(i.modelId) !== null,

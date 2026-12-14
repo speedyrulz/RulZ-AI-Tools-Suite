@@ -325,9 +325,11 @@ export function adjustFree(gpus: GpuFree[], freed: PerGpuBytes[], reserved: PerG
 }
 
 /**
- * The free memory auto-unload estimates a load with: nvidia-smi's reading per GPU, plus what the `freed` instances give
- * back, minus what local loads still starting will take (their memory does not show in the reading yet). `local` is the
- * instances on this PC; `vramBytes` covers the GPUs the config uses.
+ * The free memory auto-unload estimates a load with: nvidia-smi's reading per GPU, plus what the `freed` instances and
+ * the ones already `stopping` (their memory still shows until the process is gone) give back. `local` is the instances
+ * on this PC; `vramBytes` covers the GPUs the config uses. Loads still starting are not counted here: a part of their
+ * memory is in the reading and a part is not, so auto-unload waits for them to settle before it reads (see
+ * InstanceManager.planRoom) instead of guessing.
  */
 export function freeForFit(
   gpus: GpuFree[],
@@ -338,8 +340,7 @@ export function freeForFit(
 ): FreeMemory {
   const adjusted = adjustFree(
     gpus,
-    local.filter((i) => freed.includes(i.instanceId)).map((i) => i.estimate),
-    local.filter((i) => i.status === 'loading' && !freed.includes(i.instanceId)).map((i) => i.estimate)
+    local.filter((i) => freed.includes(i.instanceId) || i.status === 'stopping').map((i) => i.estimate)
   )
   const used = cfg.splitMode === 'single' ? adjusted.filter((g) => g.index === cfg.mainGpu) : adjusted
   return { vramBytes: used.length ? used.reduce((sum, g) => sum + g.freeBytes, 0) : null, ramBytes, gpus: adjusted }

@@ -122,16 +122,21 @@ export interface InstanceManagerDeps {
   /** The OpenRouter side; without it cloud models cannot be connected. */
   cloud?: CloudGateway
   /**
-   * Auto-unload's estimate (calibrated, as `estimate`) of loading `model` on this PC as if the `freed` instances were
-   * unloaded and with the memory of local loads still starting reserved. Without it auto-unload never engages.
+   * Auto-unload's estimate (calibrated, as `estimate`) of loading `model` on this PC as if the `freed` instances (and
+   * those already stopping) were unloaded. Without it auto-unload never engages.
    */
   fitEstimate?: (model: ModelEntry, config: LoadConfig, freed: readonly string[]) => MemoryEstimate | null
-  /** Reads the GPUs' free memory again (nvidia-smi), not an older reading already under way. */
-  refreshHardware?: () => Promise<void>
+  /**
+   * Reads the GPUs' free memory again (nvidia-smi), not an older reading already under way. False when that reading
+   * failed (the snapshot then still holds the previous one): auto-unload decides nothing on it.
+   */
+  refreshHardware?: () => Promise<boolean | void>
   /** Instances auto-unload must leave alone although nobody holds them right now (a batch run's, an API lease). */
   busy?: (instance: LoadedInstance) => boolean
   /** Wait between the free-VRAM readings after an unload, in ms; for tests. */
   vramSettleMs?: number
+  /** How long auto-unload waits for other loads on this PC to finish starting before it reads free memory, in ms. */
+  loadSettleMs?: number
 }
 
 function sameConfig(a: LoadConfig, b: LoadConfig): boolean {
@@ -428,25 +433,60 @@ export class InstanceManager {
   }
 
   /**
-   * VRAM-aware auto-unload, run in the load's turn of this PC's queue before anything is unloaded. Does nothing (null)
-   * unless asked for, on this PC, with "unload the previous model" off, when the estimate says the load does not fit on
-   * its GPUs (an instance of the same model that the load replaces counts as gone) and unloading some idle models would
-   * make it fit. Then 'ask' throws LoadNeedsUnloadError, 'auto' unloads them, and a confirmed set is checked again and
-   * unloaded, or asked about again. Returns the names of what it unloaded, for the check after the unload.
+   * Whether VRAM-aware auto-unload applies to a load at all; decided without reading anything, so a load it does not
+   * apply to keeps its old path exactly (no await between `refuse` and the first unload). It applies only when asked for,
+   * on this PC, with "unload the previous model" off; not to a load that puts no layers on the GPU (its estimate still
+   * carries a per-GPU overhead, so it would ask for room it does not need); and not to a reload whose old instance has no
+   * known memory (what the reload gives back can't be told, so the app would offer needless unloads).
    */
-  private async makeRoom(
+  private autoUnloadApplies(model: ModelEntry, cfg: LoadConfig, host: RemoteHost | undefined, existing: Running | undefined, mode: LoadOptions['autoUnload']): boolean {
+    if (!mode || host || model.remote || model.cloud || !this.deps.fitEstimate || this.deps.unloadPreviousOnLoad()) return false
+    if (cfg.gpuLayers === 0) return false
+    if (existing && !existing.info.estimate?.perGpu?.length) return false
+    return true
+  }
+
+  /**
+   * Waits until no other load on this PC is still starting (`except`: the instance this load replaces), up to
+   * `loadSettleMs`. A starting load has only part of its memory in nvidia-smi's reading, and no reading says which part,
+   * so auto-unload reads only once they have settled. False when one is still starting after the wait.
+   */
+  private async otherLoadsSettled(except: string | undefined): Promise<boolean> {
+    const limit = this.deps.loadSettleMs ?? 180_000
+    const deadline = Date.now() + limit
+    const starting = (): boolean =>
+      [...this.running.values()].some((r) => !r.cloud && !r.host && r.info.status === 'loading' && r.info.instanceId !== except)
+    while (starting()) {
+      if (Date.now() >= deadline) return false
+      await new Promise((r) => setTimeout(r, Math.min(250, Math.max(1, limit))))
+      this.checkDisposed()
+    }
+    return true
+  }
+
+  /**
+   * The planning half of VRAM-aware auto-unload, in the load's turn of this PC's queue; it unloads nothing. After other
+   * loads here have settled and free memory was read again, it estimates the load (the instance of the same model it
+   * replaces counts as gone) and, when it does not fit on its GPUs, picks the least recently used idle models whose
+   * unloading makes it fit. Null: load as always (it fits, it can't be told, or no set of idle models is enough). 'ask'
+   * throws LoadNeedsUnloadError; 'auto' returns the set; a confirmed set is returned when it is still idle and still
+   * enough, asked about again (LoadNeedsUnloadError with `changed`) when another set would do, and refused with a
+   * sentence otherwise.
+   */
+  private async planRoom(
     model: ModelEntry,
     cfg: LoadConfig,
-    host: RemoteHost | undefined,
     existing: Running | undefined,
     kept: readonly string[],
-    mode: LoadOptions['autoUnload']
-  ): Promise<string[] | null> {
-    const fitEstimate = this.deps.fitEstimate
-    if (!mode || host || model.remote || model.cloud || !fitEstimate || this.deps.unloadPreviousOnLoad()) return null
-    // A fresh reading: the decision must not rest on one taken minutes ago while the window was in the background.
-    await this.deps.refreshHardware?.().catch(() => undefined)
+    mode: NonNullable<LoadOptions['autoUnload']>
+  ): Promise<Running[] | null> {
+    const fitEstimate = this.deps.fitEstimate!
+    if (!(await this.otherLoadsSettled(existing?.info.instanceId))) return null
+    // A fresh reading: the decision must not rest on one taken minutes ago while the window was in the background. When
+    // nvidia-smi fails the snapshot still holds the old reading, so nothing is decided on it.
+    const fresh = await (this.deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false)
     this.checkDisposed()
+    if (fresh === false) return null
     const base = existing ? [existing.info.instanceId] : []
     const estimateWithout = (ids: readonly string[]): MemoryEstimate | null => fitEstimate(model, cfg, [...base, ...ids])
     const fitsWithout = (ids: readonly string[]): boolean => fitsPerGpu(estimateWithout(ids)) === true
@@ -466,7 +506,7 @@ export class InstanceManager {
       const ids = [...new Set(mode.confirmed)]
       const confirmed = ids.map((id) => this.running.get(id))
       const valid = ids.length > 0 && confirmed.every((r) => !!r && this.idleCandidate(r, model.id, kept))
-      if (valid && fitsWithout(ids)) return this.unloadForRoom(confirmed as Running[])
+      if (valid && fitsWithout(ids)) return confirmed as Running[]
       if (picked) throw new LoadNeedsUnloadError(this.unloadPlan(model, picked, true))
       const gone = confirmed.findIndex((r) => !r || r.info.status !== 'ready')
       const busy = confirmed.find((r) => !!r && !this.idleCandidate(r, model.id, kept))
@@ -481,33 +521,59 @@ export class InstanceManager {
     // No set of idle models makes it fit: the load goes as it always did (the estimate's warning stays).
     if (!picked) return null
     if (mode === 'ask') throw new LoadNeedsUnloadError(this.unloadPlan(model, picked))
-    return this.unloadForRoom(picked.map((id) => this.running.get(id)!))
+    return picked.map((id) => this.running.get(id)!)
   }
 
-  /** Unloads the instances auto-unload chose; they are marked stopping at once, so nothing can start using them. */
-  private async unloadForRoom(runs: Running[]): Promise<string[]> {
+  /**
+   * Checked in the same synchronous step as the stops: every instance to unload is still this one, loaded and idle.
+   * Throws a sentence (nothing unloaded) when one is not.
+   */
+  private recheckRoom(model: ModelEntry, runs: Running[], kept: readonly string[]): void {
+    const changed = runs.find((r) => this.running.get(r.info.instanceId) !== r || !this.idleCandidate(r, model.id, kept))
+    if (!changed) return
+    const what = this.running.get(changed.info.instanceId) === changed && changed.info.status === 'ready' ? 'is in use now' : 'is no longer loaded'
+    throw new Error(`Could not make room for ${model.name}: ${changed.info.modelName} ${what}. Nothing was unloaded.`)
+  }
+
+  /**
+   * Unloads the instances auto-unload chose. Every stop starts at once, in the caller's synchronous step (each is marked
+   * stopping before the first await), so nothing can start using them. When one cannot be stopped, the sentence says
+   * which were unloaded all the same and that the new model was not loaded.
+   */
+  private async unloadForRoom(model: ModelEntry, runs: Running[]): Promise<string[]> {
     const ids = new Set(runs.map((r) => r.info.instanceId))
-    const names = runs.map((r) => r.info.modelName)
-    await this.unloadWhere((r) => ids.has(r.info.instanceId))
+    try {
+      await this.unloadWhere((r) => ids.has(r.info.instanceId))
+    } catch (err) {
+      const gone = runs.filter((r) => !this.running.has(r.info.instanceId)).map((r) => r.info.modelName)
+      const left = runs.filter((r) => this.running.has(r.info.instanceId)).map((r) => r.info.modelName)
+      const done = gone.length ? ` ${andList(gone)} ${gone.length > 1 ? 'were' : 'was'} unloaded;` : ''
+      throw new Error(`Could not unload ${andList(left) || 'a model'} to make room for ${model.name}: ${(err as Error).message}.${done} ${model.name} was not loaded.`)
+    }
     this.checkDisposed()
-    return names
+    return runs.map((r) => r.info.modelName)
   }
 
   /**
    * After auto-unload: free VRAM is read again (nvidia-smi) and the load stops with a message if it still won't fit. A
-   * driver can take a moment to hand the memory back, and a failed reading repeats the last one, so it reads up to three
-   * times before giving up.
+   * driver can take a moment to hand the memory back, so it reads up to three times. A failed reading repeats the old one
+   * (from before the unload), so it is not judged; when no reading succeeded the load goes on, as it would have without
+   * auto-unload.
    */
   private async checkRoomAfterUnload(model: ModelEntry, cfg: LoadConfig, unloaded: string[]): Promise<void> {
     const fitEstimate = this.deps.fitEstimate!
     let est: MemoryEstimate | null = null
+    let judged = false
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt) await new Promise((r) => setTimeout(r, this.deps.vramSettleMs ?? 500))
-      await this.deps.refreshHardware?.().catch(() => undefined)
+      const fresh = await (this.deps.refreshHardware?.() ?? Promise.resolve()).catch(() => false)
       this.checkDisposed()
+      if (fresh === false) continue
+      judged = true
       est = fitEstimate(model, cfg, [])
       if (fitsPerGpu(est) !== false) return
     }
+    if (!judged) return
     const over = est!.perGpu.filter((g) => g.bytes > g.freeBytes * 0.95).map((g) => `GPU ${g.index}: needs ${gb(g.bytes)}, ${gb(g.freeBytes)} free`)
     throw new Error(`Unloaded ${andList(unloaded)}, but ${model.name} still does not fit in GPU memory (${over.join('; ')}). It was not loaded.`)
   }
@@ -542,18 +608,36 @@ export class InstanceManager {
 
     const existing = [...this.running.values()].find((r) => r.info.modelId === modelId && runKey(r) === key && r.info.status !== 'stopping')
     if (existing && (reuseAny || sameConfig(existing.info.config, cfg))) return { ready: existing.ready, started: false }
-    // Asked in the same step as the first unload, so nothing can start using a model in between; what has to go then goes
-    // at once, not one after another.
-    const why = refuse?.()
-    if (why) throw new Error(why)
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
     const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)
-    // VRAM-aware auto-unload: decided here, in this host's load turn, before anything is unloaded.
-    const madeRoom = await this.makeRoom(model, cfg, host, existing, kept, opts?.autoUnload)
+    // VRAM-aware auto-unload: planned here, in this host's load turn, before anything is unloaded. A load it does not apply
+    // to awaits nothing here, so its `refuse` and first unload stay one synchronous step as before.
+    const autoUnload = opts?.autoUnload
+    let room: Running[] | null = null
+    if (this.autoUnloadApplies(model, cfg, host, existing, autoUnload)) {
+      // Asked before planning too, so a load that would be refused anyway never asks about unloading.
+      const early = refuse?.()
+      if (early) throw new Error(early)
+      room = await this.planRoom(model, cfg, existing, kept, autoUnload!)
+    }
+    // Asked in the same step as the first unload, so nothing can start using a model in between; what has to go then goes
+    // at once, not one after another. From here to the first stop nothing is awaited.
+    const why = refuse?.()
+    if (why) throw new Error(why)
+    // A confirmed reload: the old instance may have started serving a chat or a request while the question was open.
+    if (typeof autoUnload === 'object' && existing && existing.users > 0) {
+      throw new Error(`${model.name} is in use now, so it was not reloaded. Nothing was unloaded.`)
+    }
+    if (room) this.recheckRoom(model, room, kept)
+    const making = room ? this.unloadForRoom(model, room) : null
+    // Awaited below; a failure must not count as unhandled while the old instance is being unloaded.
+    making?.catch(() => undefined)
     if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     // Quitting during any of these waits must not leave a llama-server running after the app is gone.
-    else if (existing) await this.unload(existing.info.instanceId)
+    // (Only while auto-unload planned can it have been ejected meanwhile; then it is not stopped twice.)
+    else if (existing && existing.info.status !== 'stopping') await this.unload(existing.info.instanceId)
+    const madeRoom = making ? await making : null
     this.checkDisposed()
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
     if (this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
