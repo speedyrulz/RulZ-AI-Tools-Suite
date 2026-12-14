@@ -70,6 +70,11 @@ def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
     return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    p = urlsplit(url)
+    return p.scheme, p.hostname or "", p.port
+
+
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
 
@@ -585,9 +590,9 @@ class Run:
                 nxt = redirect_target(current, resp.status, resp.headers)
                 if nxt is None:
                     break
-                if resp.status in (307, 308):
+                if resp.status in (307, 308) and _origin(nxt) == _origin(url):
                     keeps_method = method not in ("GET", "HEAD")
-                else:  # 301/302/303: the next hop is a GET without a body, as browsers do
+                else:  # (a form's data never follows a redirect to another site: the browser's own rules may refuse it)  # 301/302/303: the next hop is a GET without a body, as browsers do
                     method, body, keeps_method = ("HEAD" if method == "HEAD" else "GET"), None, False
                 if risky_link(nxt) or not nxt.startswith(("http://", "https://")):
                     self._refuse(nxt, url)
