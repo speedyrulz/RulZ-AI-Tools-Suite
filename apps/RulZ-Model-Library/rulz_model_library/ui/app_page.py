@@ -12,11 +12,13 @@ from nicegui import app, run, ui
 
 from .. import previews
 from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
+from .batch_dialog import ref_name, result_lists, stopped_by_user
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
 from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
 from .library_tab import LibraryTab
 from .problems_tab import ProblemsTab
+from .runs_tab import RunsTab, register_picture_route
 from .settings_tab import SettingsTab
 from .space_tab import SpaceTab
 from .theme import ICON_URL, STATIC, PageLook
@@ -36,6 +38,7 @@ class ModelLibraryPage:
         self.problems_tab: ProblemsTab | None = None
         self.holding_tab: HoldingTab | None = None
         self.space_tab: SpaceTab | None = None
+        self.runs_tab: RunsTab | None = None
         self.actions = ActionDialogs(library, on_started=self._on_action_started)
         self.settings_tab: SettingsTab | None = None
 
@@ -143,6 +146,8 @@ class ModelLibraryPage:
                     self._prob_badge = ui.badge('', color='negative').props('rounded').classes('ml-1')
                     self._prob_badge.set_visibility(False)
                 ui.tab('space', label='Space', icon='pie_chart')
+                if callable(getattr(self.library, 'runs_view', None)):
+                    ui.tab('runs', label='Runs', icon='model_training')
                 with ui.tab('holding', label='Holding', icon='inventory'):
                     self._hold_badge = ui.badge('', color='primary').props('rounded').classes('ml-1')
                     self._hold_badge.set_visibility(False)
@@ -154,6 +159,8 @@ class ModelLibraryPage:
             self.problems_tab = ProblemsTab(self.library, on_inspect=self._inspect_file)
             self.space_tab = SpaceTab(self.library, on_inspect=self._inspect_file, on_goto=self._switch_tab)
             self.holding_tab = HoldingTab(self.library, self.actions, on_count=self._set_holding_count)
+            if callable(getattr(self.library, 'runs_view', None)):
+                self.runs_tab = RunsTab(self.library, self.actions)
             self.settings_tab = SettingsTab(self.library, self.look, on_roots_changed=self._refresh_all_data)
 
             with ui.tab_panels(tabs, value='library').classes('w-full bg-transparent').props('animated=false'):
@@ -165,6 +172,9 @@ class ModelLibraryPage:
                     self.problems_tab.build()
                 with ui.tab_panel('space').classes('p-0 pt-2'):
                     self.space_tab.build()
+                if self.runs_tab is not None:
+                    with ui.tab_panel('runs').classes('p-0 pt-2'):
+                        self.runs_tab.build()
                 with ui.tab_panel('holding').classes('p-0 pt-2'):
                     self.holding_tab.build()
                 with ui.tab_panel('settings').classes('p-0 pt-2'):
@@ -244,6 +254,8 @@ class ModelLibraryPage:
             self.problems_tab.refresh()
         elif tab_name == 'space' and self.space_tab is not None:
             self.space_tab.refresh(force=True)
+        elif tab_name == 'runs' and self.runs_tab is not None:
+            self.runs_tab.refresh(True)
         elif tab_name == 'holding' and self.holding_tab is not None:
             self.holding_tab.refresh()
         elif tab_name == 'settings' and self.settings_tab is not None:
@@ -317,8 +329,11 @@ class ModelLibraryPage:
         mismatch = (not ok) and code == 'mismatch'
         if mismatch:
             message = f'The copy did not match the original, so the original was kept. {message}'.strip()
+        stopped = op == 'batch' and stopped_by_user(last)  # 0.9.0: a Cancel is not an error
         if ok:
             notify_ok(message or 'Done.')
+        elif stopped:
+            ui.notify(message or 'Stopped.', type='info')
         else:
             notify_error(message or 'The action failed.')
         if self._result_card is None:
@@ -327,8 +342,19 @@ class ModelLibraryPage:
         with self._result_card:
             with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
                 with ui.row().classes('items-center gap-2 min-w-0 flex-1 no-wrap'):
-                    ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
+                    if stopped:
+                        ui.icon('info').classes('rulz-muted')
+                    else:
+                        ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
                     ui.label(message or ('Done.' if ok else 'The action failed.')).classes('text-sm break-all')
+                    if op == 'batch':
+                        not_moved = [ref_name(r) for r in result_lists(last)[1]]
+                        if not_moved:
+                            ui.label('Not moved: ' + not_moved_text(not_moved)).classes('text-xs rz-warn break-all')
+                        unchecked = [ref_name(r) for r in last.get('not_checked') or [] if r]
+                        if unchecked:  # 0.9.0 round 4: moved, but the kept copy could not be confirmed
+                            ui.label('Not checked: ' + not_moved_text(unchecked)) \
+                                .classes('text-xs rz-warn break-all not-checked')
                 with ui.row().classes('items-center gap-1'):
                     if mismatch and self.actions.last_key:
                         ui.button('Hash the original again', icon='fingerprint', color=None,
@@ -676,6 +702,8 @@ class ModelLibraryPage:
             self.problems_tab.refresh()
         elif active == 'space' and self.space_tab is not None:
             self.space_tab.refresh()
+        elif active == 'runs' and self.runs_tab is not None:
+            self.runs_tab.refresh()
 
     def poll_status(self) -> None:
         scan = self.library.scan_status() or {}
@@ -700,6 +728,8 @@ class ModelLibraryPage:
                 self.duplicates_tab.set_busy(busy)
             if self.holding_tab is not None:
                 self.holding_tab.set_busy(busy)
+            if self.runs_tab is not None:
+                self.runs_tab.set_busy(busy)
             if self.settings_tab is not None:
                 self.settings_tab.set_busy(busy)  # the folders' Rescan buttons
 
@@ -745,7 +775,9 @@ class ModelLibraryPage:
                 a_total = int(act.get('total') or 0)
                 phase = str(act.get('phase') or '')
                 sub = phase
-                if a_total > 0:
+                if op == 'batch':  # a batch counts files, not bytes
+                    sub = f'{a_done:,} of {a_total:,} files'
+                elif a_total > 0:
                     sub = (sub + ' · ' if sub else '') + f'{fmt_size(a_done)} of {fmt_size(a_total)}'
                 self._progress_sub.set_text(sub)
                 if a_total > 0:
@@ -815,6 +847,16 @@ class ModelLibraryPage:
         self._last_action_running = act_running
 
 
+NOT_MOVED_SHOWN = 5  # the result strip names at most this many files that were not moved (0.9.0)
+
+
+def not_moved_text(names: list[str]) -> str:
+    """'a, b, c, d, e and 3 more': the strip stays short whatever the batch size."""
+    shown = ', '.join(names[:NOT_MOVED_SHOWN])
+    rest = len(names) - NOT_MOVED_SHOWN
+    return f'{shown} and {rest} more' if rest > 0 else shown
+
+
 def preview_response(library: Any, key: str, n: int) -> Response:
     """The n-th picture of the file with this key, or a 404. Only a picture the Library lists for that key is ever
     opened: the browser sends a key and a number, never a path. Anything that is not a picture of at most 20 MiB is a
@@ -854,6 +896,7 @@ def register_preview_route(library: Any) -> None:
 def register_pages(library: Any) -> None:
     """Register the main NiceGUI route for RulZ Model Library."""
     register_preview_route(library)
+    register_picture_route()
 
     @ui.page('/')
     def index_page() -> None:

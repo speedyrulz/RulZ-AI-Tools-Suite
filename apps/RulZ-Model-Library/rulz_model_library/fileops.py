@@ -76,8 +76,13 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
         elif t == 'stderr':
             notes.append('exit %s: %s' % (line.get('code'), line.get('message') or ''))
 
-    rc = wsl.run_agent(distro, ['fileop', json.dumps(req)], on_line, cancel, idle_timeout=WSL_IDLE_TIMEOUT,
-                       stall_timeout=WSL_STALL_TIMEOUT, cancel_grace=CANCEL_GRACE if graceful else 0.0)
+    if req.get('op') == 'hold-plan':
+        # 0.9.0: a list of hold dry runs can be far longer than wsl.exe's command line: it goes on stdin
+        rc = wsl.run_agent(distro, ['fileop', '-'], on_line, cancel, idle_timeout=WSL_IDLE_TIMEOUT,
+                           stall_timeout=WSL_STALL_TIMEOUT, input_data=json.dumps(req).encode('utf-8'))
+    else:
+        rc = wsl.run_agent(distro, ['fileop', json.dumps(req)], on_line, cancel, idle_timeout=WSL_IDLE_TIMEOUT,
+                           stall_timeout=WSL_STALL_TIMEOUT, cancel_grace=CANCEL_GRACE if graceful else 0.0)
     if cancel is not None and cancel.is_set() and not result:
         raise OpFailed('cancelled', 'Cancelled.')
     if result:
@@ -87,7 +92,8 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
         e = errors[-1]
         msg = e.get('message') or 'error'
         stopped_here = not e.get('code')  # run_agent's own error lines (timeouts) carry no code
-        if stopped_here and req.get('op') not in ('copy', 'held-list', 'stat', 'free') and not req.get('dry_run'):
+        read_only = req.get('op') in ('copy', 'held-list', 'stat', 'free', 'keeper-look')
+        if stopped_here and not read_only and not req.get('dry_run'):
             msg += ' The step may still have finished inside WSL: check the file and the Holding tab, then rescan.'
         raise OpFailed(e.get('code') or 'os', msg)
     raise OpFailed('os', 'The WSL helper gave no result (%s).' % (notes[-1] if notes else 'exit %s' % rc))

@@ -1811,3 +1811,269 @@ The app tells you when Civitai has a newer version of a model you have, for file
   the one-request-per-second spacing in `civitai._wait_turn`, so Civitai never gets more than one request a second.
 - A manual **Check for updates now** during a lookup run is refused with a message. The last run is kept in index
   meta (`updates_last_run`). `other_base` compares with the base model of the stored Civitai answer.
+
+
+# 0.9.0: Batch move to Holding, Keep one copy of each, LoRA run view (level 3)
+
+Deletes many files at once, so every rule below is checked again just before each file. Everything goes to Holding
+(reversible), never removed for good. No hard links are made (owner's choice).
+
+## Batch core (`batch.py`, thin methods in `service.py`)
+
+Only Delete (move to Holding). No batch rename or move.
+
+### Planning: `plan_batch(keys, keep=None, include_no_space=())` (dry run, off the UI loop)
+
+- Each key is planned with the single-file Delete plan (same refusals: source turned off or not listed, Hugging
+  Face cache look-only, broken link, WSL unavailable). A refused file is listed with its reason and left out.
+- Each item carries the single Delete's warnings (links that point at the file, workflows that use it).
+- `keep`: map key to delete -> keeper key (Keep one copy of each). For each pair:
+  - the keeper must be in the index with `hash_state` done and the same SHA-256 as the file;
+  - the keeper must not be in the delete set, not be a link, be in a turned-on folder, and carry no problem flag
+    (`damaged?`, `changed on disk`, `hash mismatch`, `unsafe pickle`); `duplicate` and `copies differ` are allowed;
+  - **same physical file check**: both paths are turned into one physical form and compared. Windows
+    `\\wsl.localhost\<distro>\x` and `\\wsl$\<distro>\x` become WSL `/x` (only for the configured distro, case kept);
+    WSL `/mnt/<d>/x` becomes Windows `<D>:\x`; Windows paths compare case-insensitively. When file and keeper
+    are the same physical file (also via `real_path`), the file is refused: "This is the kept file seen through
+    another path."
+  - a file sharing device and inode with its keeper (same side only, from the plan's `ident`) is a hard link: marked
+    `frees_no_space` and left out unless its key is in `include_no_space`.
+- Answer: `{'items': [{key, name, path, side, size, keeper_key, frees_no_space, refusal, warnings, model_ident}],
+  'total_bytes', 'fingerprint'}`. The batch fingerprint is a SHA-256 over, per included item in order: key, model
+  file path, size and ident, keeper key, plus the keeper's size and mtime. **Side files are not in the batch
+  fingerprint**: side files belong to a model only by exact stem, and while two same-stem models are both in the
+  folder their side files are shared and stay where they are (the plan warns "shared ... stay where they are").
+  Each file is planned again right before its hold, so once one same-stem model has gone to Holding the side files
+  are no longer shared and move with the other one when (and if) it is held. The dialog says side files move with
+  their model unless shared.
+- WSL: the dry run for many WSL files is one agent run, through a new list-taking op (`hold` dry runs for a list of
+  requests, each answered or refused on its own). Windows files are planned in this process.
+
+### Running: `delete_many(keys, keep=None, include_no_space=(), fingerprint=None)`
+
+- `_check_idle`; plan everything again (same rules); a different batch fingerprint raises `PlanChanged`.
+- One action slot (`_take_slot('batch', ...)`) and one worker thread for the whole batch. Per file, in order:
+  1. Stop when Cancel was pressed or the app is closing (checked between files only; a file in progress finishes).
+  2. For a keep pair: re-check the keeper now: index row there, hash done, same SHA-256, no problem flag, and its
+     size and modified time on disk still match the index (`same_stat`). A failed re-check stops the batch.
+  3. The per-file body shared with single actions (pulled out of `_action_worker`, not copied): its own action id,
+     start/end lines in `actions.log` (with a `batch` field naming the batch id), hash-queue release and unblock
+     for that file, the pickle-idle wait, `_do_hold` (which refuses a file whose size or modified time changed). Each
+     file becomes its own Holding entry.
+  4. For a keep pair: after the hold, check the keeper exists on disk. If it is gone, restore that file's entry at
+     once and stop the batch: "The kept copy disappeared when the other was moved: they were the same file. It was
+     put back."
+- The first failure stops the batch; files already done stay in Holding. A batch start and end line (op `batch`, own
+  id) go to `actions.log`; History shows the batch and its files.
+- Status: `_act` shows op `batch`, `done`/`total` in files and the current file's name; `_current_aid` is the
+  current file's id. At the end `last` = `{'op': 'batch', 'ok', 'message', 'time', 'done': [names], 'not_done':
+  [names], 'key': None, 'from_key': None}`. Running is cleared, the pickle check restarted and the index released
+  once, at the end of the batch.
+
+## Keep one copy of each (Duplicates tab)
+
+- `keep_one_plan(rule, root_id='')` -> one entry per duplicate group: `keeper_key`, `delete_keys`, `left_alone`
+  (members never deleted: Hugging Face cache, turned-off folders, links, flagged files, and same-physical-file
+  aliases of the keeper, each with a reason).
+- The keeper is chosen among members that may be keepers (rules above). Rules: `folder` (members under `root_id`
+  first, then oldest), `oldest` and `newest` (modified time), `shortest` (path length); ties by key. A group with no
+  possible keeper, or nothing to delete, is listed as skipped with the reason.
+- UI: choose the rule (and the folder for `folder`); groups listed with a tick each (all ticked); per group the kept
+  file and the ones going to Holding; hard-link copies listed unticked with "frees no space"; warnings shown; total
+  to free. Confirm -> `delete_many` with the dialog's fingerprint; progress with Cancel; at the end, what was and was
+  not done.
+
+## LoRA run view
+
+- `runs_view()` -> runs with at least two linked files: run id, job, started, trigger word, files (epoch or step
+  from the file name when present, size, modified time, key, side, a preview picture next to the file when there is
+  one). Sample pictures from the trainer's job folder only where the trainer's layout is confirmed in
+  `apps/RulZ-AI-Trainer`; otherwise none.
+- UI: a Runs view listing the runs; tick the epochs to keep; at least one stays ticked; Confirm -> `plan_batch` of
+  the unticked ones -> `delete_many`. Same dialog, progress and result as above.
+
+## As built (0.9.0 core review)
+
+Review fixes (each has a test in `tests/test_090_*.py` that fails on the code before the review):
+
+- **Closing during a batch**: no new file starts once closing has begun (checked between files, again right
+  before the hold, and in the `before` hook after the hash and pickle waits, so a hold never starts after closing
+  began). The file in progress finishes its after-move steps (keeper check, Holding look-up, put-back) with the
+  distro the batch started with, even though `_wsl_distro()` answers nothing while closing. `close()` waits for a
+  batch's worker up to `BATCH_CLOSE_WAIT`: the sum of the real limits of every step the current file may still take
+  (hash release 120 s, two pickle waits of 60 s, six WSL agent runs at the 120 s idle limit, plus 60 s: 1080 s).
+  If the worker is still alive after that, the index is **not** closed (the process ends with it open; an error is
+  logged).
+- **"Not checked" lives in the Holding journal (round 3, replaces the actions.log mark as the safety)**: a keep
+  pair's hold request carries `check_pending: true` (next to the nonce); `fsops.hold` writes it into the entry's
+  journal in its first write, before any file moves, and keeps it in the `held` update. held-list returns
+  `check_pending` (an older journal without the key reads as not pending; a key with any value but `false` reads as
+  pending). The flag is cleared only by the new fsops op **`confirm-held`** (holding, id, nonce, keeper path,
+  expected size and mtime, the keeper's identity from the plan): in one run it checks that the entry is this
+  hold's (nonce) and finished, that the keeper is a plain file at its path (not a link) with that size, mtime and
+  inode, and only then rewrites the journal without the flag, answering what it saw (`exists`, `size`, `mtime`,
+  `confirmed`, `cleared`). A WSL keep pair costs no extra agent run (the keeper look and the clear are that run); a
+  keeper on the other side than the entry is looked at there first (round 4: with `keeper-look`, identity
+  included, judged by `confirm-held`). A kill or crash at any point, a failed look, a changed or missing keeper, a put-back that fails or a
+  journal write that fails all leave the flag set. A hard link of the held file is not compared (the user may have
+  chosen to hold one).
+  - **Auto-empty** skips any entry whose listing says `check_pending` (a listing without the key counts as
+    pending), and `fsops.empty(..., older_than)` itself refuses such an entry (code `pending`): it does not depend
+    on actions.log at all.
+  - **Empty all** (`plan_empty_entries(..., empty_all=True)`, `empty(..., empty_all=True)`) refuses pending entries
+    (EMPTY_ALL_PENDING), so the dialog leaves them out and says how many and why. **A single Empty** of a pending
+    entry carries the warning "This file's kept copy was never confirmed after the move. It may be the only copy."
+    first, with the normal confirm. The Empty fingerprint covers the flag (an entry that turns pending changes it;
+    fingerprints of entries without the flag are as before).
+  - **Holding tab**: a pending entry shows a "Not checked" badge (icon `help_outline`) and "Not removed
+    automatically"; "Emptying all would free" leaves pending entries out.
+  - The `batch-check` lines in actions.log stay, only for the startup note and History: the next start logs the
+    file, the Holding folder and the entry id of an unfinished check; History shows "Check after move (batch)",
+    unfinished, from the old path to `<holding>\<id>`. A file whose put-back failed has no end line (it stays an
+    unfinished check). Checks that passed are not shown. An entry the batch could not identify ("may have been
+    moved") was still born pending, so it is never removed automatically either.
+- **A hold that moved the file and then failed**: `_do_hold` records the hold's answer on the plan right after the
+  move. Each batch hold also carries a random token (`nonce`, 32 hex characters) that `fsops.hold` writes into the
+  entry's journal and held-list returns (additive, stdlib, older journals have none). When the per-file body fails
+  without an answer, the batch lists the holding folder and takes only the entry with its own token, and only when
+  that entry finished (state held, no problem) and holds the model file from that path: then the keeper check and
+  put-back run and the file is reported as moved ("was moved to the holding folder, but then: ..."). An entry with
+  its token in any other state (still `moving`, files missing), or no entry while the file is gone from its place,
+  is reported as "may have been moved ... check the Holding tab" and **nothing is put back**. No entry and the file
+  still in place: "was not moved". Any error in the after-move check counts as "could not be looked at" and the
+  file is put back.
+- **Path spellings** (`physical`): `\\?\`, `\\?\UNC\`, `\\.\`, `\\.\UNC\` prefixes; `/` and repeated separators;
+  trailing dots and spaces of each Windows segment; a doubled leading `//` and repeated `/` on WSL;
+  `wsl$` and `wsl.localhost` are one host for any distro (compared without case): only the active distro (the
+  one the WSL rows belong to) maps to `('wsl', /x)`; any other one, the configured one included while a distro
+  change waits for a restart, maps to `('wsl:<distro>', /x)`; `/mnt/<d>/` seen through any distro is the Windows
+  drive. An existing 8.3 short name is made long (`GetLongPathNameW`, only for paths with `~`). Known gap: a short
+  name of a path that does not exist, and bind mounts or other aliases nothing can name; the hard-link check
+  (device + inode) and the after-move keeper check stay the safety net.
+- **Source re-check before each file**: the index row is still there with the planned size and mtime; a file whose
+  hash was done when planned (always for a keep pair) still has that SHA-256 with state done; a keep pair's file has
+  a current hash and no problem flag. Flags do not stop a plain (no keeper) delete, as in its plan.
+- **Settings changed during the waits**: right after the hash-queue release and the pickle wait, immediately before
+  the hold, `_refusal(row)` is checked again with the current settings (`_run_one(before=...)`, batch only).
+- **Keeper re-check** redoes every keeper rule: not in the delete set, not a link, same-physical-file, source on,
+  hash, flags, and size and mtime on disk.
+- **Reporting**: `last.done` / `last.not_done` are `[{name, path, key}]`; `done_names` / `not_done_names` keep the
+  names. Messages name the file by its path. The batch end line's `result` carries the same lists.
+- **Fingerprint**: `delete_many` with a non-empty keep map needs a fingerprint (ValueError without one).
+
+Safer choices made where the text above is silent:
+
+- A Hugging Face cache copy is never a keeper (the cache can remove it by itself). Owner to confirm.
+- The file's own problem flags also block a keep pair; both hashes must be finished and current.
+- The same-file refusal applies to any file of the batch that is any keeper seen through another path, to a file that
+  is itself a keeper in the list, and to a second name of one file in one batch; `keep_one_plan` leaves a second
+  alias of a deleted copy alone.
+- Only the active distro is untagged in the UNC form (second review: the configured one alone could make two
+  different files compare equal).
+- The after-hold check also compares size and mtime; a look that fails counts as gone (the file is put back). After a
+  put-back the index row is not re-inserted: the message says to rescan.
+- `total_bytes` counts model files only, without hard links of their keeper.
+- Additions: `included` on each plan item, `fileop -` (JSON on stdin, `hold-plan` only), `batch` on every History
+  row, `keep` in the batch start line.
+- Each file is planned again right before its hold (same-stem side files, see above); a WSL keep pair costs four
+  agent runs per file (keeper stat, dry run, hold, keeper stat), the plan one run for the whole list.
+- Runs view: the Trainer lives in `apps/RulzTrainer` (not `apps/RulZ-AI-Trainer`); samples only for the Trainer's
+  own `<job>_<step:06d>` names and unprefixed `samples/step<step:06d>_<i>.png`. `runs_view` returns picture paths:
+  the UI must serve them through a route that checks each picture again.
+
+Round 3 (other findings):
+
+- **Runs view, how a file was found**: each file has `found` ("in the run folder" for how `folder`, "same file
+  elsewhere" for how `hash`: a copy outside the run folder with the same SHA-256) and `shared_folder` (the job
+  folder is named by several run records, so runs.link gave the file to this run by its modified time; the row
+  says so). A copy found elsewhere is never in "Move the others" unless the user ticks "Move this copy too" on it
+  (default: kept); the epoch ticks (at least one stays ticked) cover the run-folder files only.
+- **Epoch and step numbers**: only the Trainer's `<job>_<step:06d>` (and `_<6 digits>` at the very end of the stem),
+  kohya's `-<6 digits>` epoch, an epoch word at the very end after a separator (`_e4`, `-ep4`, `.epoch4`) and a
+  `state_<n>` folder are read. Any other number in a name (`furry_e621_v3`, `style_s1024_final`, `char_v1_1024`,
+  `mylora_v2_000`, also `face_step2500`) gives no number; such rows sort by modified time after the numbered ones.
+- **A Cancel is not an error**: the batch's `last` now carries `code`; `cancelled` (Cancel or the app closing)
+  shows a neutral "Stopped" with an info icon in the batch dialog and the page's result strip.
+- **Result strip**: "Not moved" names at most 5 files, then "and N more".
+- **Keep one copy -> batch**: the batch dialog opens first (the Keep dialog is allowed as its opener); the Keep
+  dialog closes only when it opened, otherwise it stays with its ticks and shows the reason.
+- **Test isolation**: `tests/conftest.py` sets `RULZ_ML_TEST_ROOT` (the temp folder pytest's tmp_paths are made
+  in) at import, not through monkeypatch. While it is set, fsops refuses to list, use, empty, restore or confirm a
+  holding folder outside it (code `unsafe`), and `config.data_dir()` raises for a data folder outside it, even when
+  a test undid its fixtures; a session fixture checks the guard is on. Normal runs never set it.
+
+Turned down (round 3):
+
+- **Picture route, a parent junction swapped between realpath and lstat**: needs a local process that can already
+  read those files, on a localhost-only route that only serves PNG/JPEG/WebP up to 32 MB. Not fixed.
+
+Round 4 (Codex and Antigravity reviews of round 3):
+
+- **`confirm-held` fails closed**:
+  - **One look, judged in one place**: the keeper look is `fsops.keeper_look` (lstat: exists, plain = a regular
+    file that is not a link nor a Windows reparse point, size, mtime and identity `{size, mtime_ns, ino}`), also a
+    read-only op **`keeper-look`** (path, roots). A same-side keeper is looked at inside `confirm-held`; a keeper on
+    the other side than the entry is looked at on its own side with `keeper-look`, and that answer goes to
+    `confirm-held` as `keeper_look`, judged by the same rules. `keeper_seen` is gone: a request with neither
+    `keeper` nor `keeper_look` is refused (code `invalid`) and clears nothing.
+  - **The plan must be complete**: `keeper_ident` is required (all of size, mtime_ns, ino as ints, not bools) and
+    `expect_size` an int and `expect_mtime` a finite time; a look without a readable identity counts the same. Then
+    the answer is not confirmed with `unverifiable` and the reason "Kept copy not confirmed: ..."; the flag stays.
+    A keeper that is gone, not plain, of another size or time, or another inode is not confirmed either and the
+    file is put back, as before.
+  - `confirm-held` checks `holding_problem` (a holding folder that is not private) before anything, like hold,
+    restore and empty (code `unsafe`).
+  - **A journal held by a scanner**: an update of an entry's own journal tries the replace again on a Windows
+    PermissionError (5 tries, 0.1 to 0.4 s apart, as `config._replace_retrying`); elsewhere it is final at once.
+  - **Not checked is never a silent success**: an unverifiable keeper, or a confirmation whose clear still failed,
+    makes the batch's after-move check end as `unchecked`: the file stays in Holding (nothing is put back), its
+    entry stays Not checked, and the batch stops there (the first non-clean file stops a batch, as before) with
+    code `unchecked` and a message that names the entry and says to check the kept copy. `last.not_checked` (and the
+    batch end line's `result.not_checked`) lists such files as `{name, path, key}`; the file is also in `done`. The
+    batch dialog shows a "Not checked (n)" list and the result strip "Not checked: names". The `batch-check` end
+    line has `ok: false`, code `unchecked`; History shows that row with the result "Not checked: ...".
+- **Test guard**:
+  - `wsl.run_agent` refuses to start a command line whose program is `wsl.exe` while `RULZ_ML_TEST_ROOT` is set,
+    unless `RULZ_ML_TEST_ALLOW_WSL=1`: an error line with code `unsafe`, exit -1, nothing started. Fakes (a patched
+    `agent_command` running a local python, a patched `run_agent`) are not affected. `wsl.distros()` (`wsl.exe -l`,
+    read only) is not guarded: the conftest already replaces the Library's distro lookups, and its tests patch
+    `subprocess`.
+  - `fsops.ensure_holding` (before it makes the parent) and `fsops.make_holding` call the guard, and so does
+    `Library._win_holding_problem(create=True)` (WSL's `/mnt/<x>` holding made from Windows): under the tests no
+    `<X>:\.rulz-model-trash` is ever made.
+  - `held_list`: a holding entry that is not a valid path is skipped first, as in a normal run; a valid folder
+    outside the test root still raises (code `unsafe`) rather than being skipped quietly.
+- **Runs**: the count of runs per job folder is keyed by the folder as `_run_dir` gives it (`_local_dir`: a WSL job
+  folder is a `\\wsl.localhost` path on Windows), so `shared_folder` is found for translated folders too. "Move the
+  others" needs at least one run-folder file kept: a run whose rows are all "same file elsewhere" has the button off
+  with "No file of this run is in its run folder, so none can be kept", and `_move_others` refuses by the same rule.
+- **Space**: `space.holding_total` leaves Not checked entries out of what Empty all would free (one rule,
+  `space.not_checked`, shared with the Holding tab's `empty_all_size`) and returns `not_checked` and
+  `not_checked_bytes`; the Space tab's Holding card names them ("N not checked (size): their kept copy was never
+  confirmed, so Empty all leaves them out").
+
+Round 5 (Codex and Antigravity reviews of round 4):
+
+- **Only a look that positively says so puts a file back**: a keeper look that is not a complete answer (`exists`
+  missing or not true/false, or `plain` missing or not true/false for a keeper that is there) is `unverifiable`
+  (`exists` answered as unknown), never "gone" or "changed". An error from `keeper-look` or `confirm-held` (a WSL
+  helper timeout, an unsafe holding folder, any exception) is also `unchecked`: no put-back is tried, the file stays
+  in Holding, its entry stays Not checked, it is listed in `not_checked`, and History says "Not checked" (the
+  round-3 "could not be looked at ... It was put back" is gone). Only `exists: false`, a keeper that is not a plain
+  file, of another size or time, or another inode leads to a put-back.
+- **An inode of 0 is not an identity** (`fsops._ident_ok`, as `batch._same_inode`): Windows' lstat fallback and some
+  network or FUSE mounts give it. A plan or a look with it is unverifiable, never a match.
+- **WSL /mnt/<x> holding**: before `keeper-look` and `confirm-held` for a WSL entry, `Library._win_holding_problem`
+  (create=False) checks the folder from the Windows side, as hold, restore, empty and held-list do; a problem
+  raises `unsafe`, which ends as `unchecked` (nothing confirmed, nothing put back).
+- **Plan**: the batch fingerprint covers each keeper's identity (size, mtime_ns, inode), so a keeper swapped for
+  another file of the same size and time between the dialog and the run (or changed on disk at all) raises
+  PlanChanged. A keep pair whose keeper has no complete identity at plan time (the WSL hold-plan run failed: its
+  error is named; or the identity did not come back or reads an inode of 0) is refused with "The kept copy cannot
+  be checked (...), so after the move this file could only stay Not checked in Holding: it is left out."
+  `_wsl_dry_runs` returns the failed run's error as a third value.
+
+Turned down (round 5):
+
+- **A keeper removed in the instant between keeper-look and confirm-held**: a confirmation is a point-in-time check;
+  a keeper deleted a day after a clean check is the same case, and no design prevents it.

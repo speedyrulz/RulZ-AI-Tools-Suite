@@ -192,5 +192,10 @@ class SpaceTab:
                              f"{fmt_size(holding.get('bytes') or 0)}").classes('text-sm')
                 else:
                     ui.label('Nothing in the holding folder would be freed.').classes('text-sm rulz-muted')
+                unchecked = int(holding.get('not_checked') or 0)
+                if unchecked:  # 0.9.0 round 4: left out of Empty all, never emptied automatically
+                    ui.label(f"{unchecked:,} not checked ({fmt_size(holding.get('not_checked_bytes') or 0)}): their "
+                             'kept copy was never confirmed, so Empty all leaves them out') \
+                        .classes('text-sm rz-warn not-checked')
                 ui.button('Open the Holding tab', icon='inventory', on_click=lambda _=None: self._goto('holding'),
                           color=None).props('flat dense no-caps size=sm')

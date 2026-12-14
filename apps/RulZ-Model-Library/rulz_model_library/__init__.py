@@ -1,4 +1,4 @@
 """RulZ Model Library: lists the AI model files on this PC, reads their headers, hashes them, finds duplicates."""
 
-__version__ = '0.8.1'
+__version__ = '0.9.0'
 APP_NAME = 'RulZ Model Library'

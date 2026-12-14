@@ -147,6 +147,12 @@ files under 1 MB are skipped).
   amber icon. The detail panel lists what was found. Prefer a `.safetensors` version of the model where one exists.
   A warning is no proof either way: only use files from sources you trust.
 - **Duplicates:** identical files grouped by SHA-256, biggest wasted space first, with each copy's source and path.
+  **Keep one copy of each** (0.9.0) picks the copy that stays by a rule (the copy in a folder you choose, the oldest,
+  the newest, or the shortest path) and moves the other copies to Holding in one batch (see *Batch move to Holding*).
+- **Runs:** the RulZ Trainer runs that saved several model files (0.9.0), newest first, each with its files in step
+  order: step or epoch, size, date, the picture next to the file and the run's sample pictures. Tick the epochs to
+  keep (at least one stays ticked) and use **Move the others to Holding**. The tab only shows runs the app could link
+  to the Trainer's run history, and only reads the pictures it lists.
 - **Problems:** damaged headers (`Damaged?`), files whose contents changed on the disk (`Changed on disk`, see
   *Disk health re-check*), same-name files with different contents (`Copies differ`), and Hugging Face cache hash
   mismatches (`Hash mismatch`).
@@ -208,6 +214,17 @@ files under 1 MB are skipped).
 **Hash all** and the automatic hashing after a scan only cover folders that are turned on in **Settings**. If Civitai
 asks the app to slow down, the lookup waits (as long as Civitai asks, at most 5 minutes; otherwise 30, 60 and 120
 seconds) and tries the same file again. After three waits for one file the run stops and says so.
+
+## Batch move to Holding
+
+**Keep one copy of each** (Duplicates tab) and **Move the others to Holding** (Runs tab) share one dialog. It lists
+the files that will move (name, path, size, and the kept copy for duplicates), the files left as they are with the
+reason, warnings (links that point at a file, workflows that use it) and the space it frees. A file that is a hard
+link of its kept copy frees no space, so it is unticked; tick it to move it anyway. **Move to Holding** starts the
+batch: you see how many files are done, can **Cancel** (it stops after the file in progress), and at the end the dialog
+lists what was moved and what was not. Every file goes to Holding as its own entry and can be restored one at a time
+from the **Holding** tab; its History tab marks them as part of a batch. If the files changed since the list was made,
+the dialog says so and shows the new list. Nothing is removed for good by a batch.
 
 ## File actions
 
