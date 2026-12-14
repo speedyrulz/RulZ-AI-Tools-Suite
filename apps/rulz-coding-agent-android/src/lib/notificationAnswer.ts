@@ -47,15 +47,19 @@ export interface WaitingButtons {
   kind: PendingPrompt['kind']
   /** Approval only: Allow acts from the notification (on Android 12 and later); otherwise it opens the app. */
   allowHere: boolean
+  /** With allowHere: the whole command Allow runs. The collapsed (heads-up) notification shows it, next to Allow. Otherwise empty. */
+  command: string
 }
 
 export function waitingButtons(prompt: PendingPrompt, where: { computerId: string; projectPath: string }): WaitingButtons {
+  const allowHere = prompt.kind === 'approval' && allowFromNotification(prompt)
   return {
     computerId: where.computerId,
     projectPath: where.projectPath,
     promptId: prompt.id,
     kind: prompt.kind,
-    allowHere: prompt.kind === 'approval' && allowFromNotification(prompt)
+    allowHere,
+    command: allowHere && prompt.kind === 'approval' ? detailLine(prompt) : ''
   }
 }
 

@@ -48,6 +48,8 @@ final class WaitingNotification {
     private static final int RC_CONTINUE = 104;
     private static final int RC_STOP = 105;
     private static final int RC_OPEN_APPROVAL = 106;
+    private static final int RC_OPEN_REPLY = 107;
+    private static final int RC_OPEN_CONTINUE = 108;
     private static final int MAX_KEPT = 16;
 
     /** What the notification shows now. */
@@ -61,15 +63,18 @@ final class WaitingNotification {
         final String kind;
         /** Approval: Allow acts from the notification (no risk warning, a short one-line command; checked in src/lib/notificationAnswer.ts). */
         final boolean allowHere;
+        /** Approval with allowHere: the whole command Allow runs, shown in the collapsed (heads-up) row. Otherwise empty. */
+        final String command;
         final String title;
         final String body;
 
-        private Buttons(String computerId, String projectPath, String promptId, String kind, boolean allowHere, String title, String body) {
+        private Buttons(String computerId, String projectPath, String promptId, String kind, boolean allowHere, String command, String title, String body) {
             this.computerId = computerId;
             this.projectPath = projectPath;
             this.promptId = promptId;
             this.kind = kind;
             this.allowHere = allowHere;
+            this.command = command;
             this.title = title;
             this.body = body;
         }
@@ -83,8 +88,9 @@ final class WaitingNotification {
             String kind = o.getString("kind", "");
             if (computerId.isEmpty() || projectPath.isEmpty() || promptId.isEmpty()) return null;
             if (!KIND_APPROVAL.equals(kind) && !KIND_QUESTION.equals(kind) && !KIND_STUCK.equals(kind)) return null;
-            boolean allowHere = Boolean.TRUE.equals(o.getBoolean("allowHere", false));
-            return new Buttons(computerId, projectPath, promptId, kind, allowHere, title, body);
+            boolean allowHere = KIND_APPROVAL.equals(kind) && Boolean.TRUE.equals(o.getBoolean("allowHere", false));
+            String command = allowHere ? o.getString("command", "") : "";
+            return new Buttons(computerId, projectPath, promptId, kind, allowHere, command, title, body);
         }
     }
 
@@ -197,6 +203,12 @@ final class WaitingNotification {
                     reshow(context);
                     return;
                 }
+            }
+            // Reply and Keep going need the phone unlocked, which Android can require only from Android 12; below
+            // that their buttons open the app, so a press of either can't be one of ours.
+            if (("reply".equals(decision) || "continue".equals(decision)) && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                fallback(context, null, "Open the app to answer this one.");
+                return;
             }
             if ("reply".equals(decision) && (text == null || text.trim().isEmpty())) {
                 // Nothing to send; showing it again also ends Android's "sending" spinner on the reply box.
@@ -342,24 +354,38 @@ final class WaitingNotification {
         NotificationCompat.Builder n = base(context, b.title, b.body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setPublicVersion(publicVersion(context, b.title));
+        // The collapsed (heads-up) row shows only the content text: while Allow acts from here, that is the
+        // command it runs. The expanded text keeps the action, the risk and the command.
+        if (allowActsHere(b) && !b.command.isEmpty()) n.setContentText(b.command);
         if (quiet) n.setOnlyAlertOnce(true).setSilent(true);
+        boolean unlockable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
         switch (b.kind) {
             case KIND_APPROVAL:
                 n.addAction(allowAction(context, b));
                 n.addAction(action(context, b, "deny", "Don't allow", RC_DENY));
                 break;
             case KIND_QUESTION:
-                RemoteInput input = new RemoteInput.Builder(KEY_REPLY).setLabel("Your answer").build();
-                int flags = PendingIntent.FLAG_UPDATE_CURRENT
-                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
-                n.addAction(new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Reply", answerIntent(context, b, "reply", RC_REPLY, flags))
-                    .addRemoteInput(input)
-                    .setAllowGeneratedReplies(false)
-                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
-                    .build());
+                if (unlockable) {
+                    RemoteInput input = new RemoteInput.Builder(KEY_REPLY).setLabel("Your answer").build();
+                    int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE;
+                    n.addAction(new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Reply", answerIntent(context, b, "reply", RC_REPLY, flags))
+                        .addRemoteInput(input)
+                        .setAllowGeneratedReplies(false)
+                        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                        .setAuthenticationRequired(true)
+                        .build());
+                } else {
+                    // Android 7 to 11 can't ask for unlocking first: Reply opens the app instead.
+                    n.addAction(new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Reply", ConnectionService.openApp(context, "question", RC_OPEN_REPLY)).build());
+                }
                 break;
             case KIND_STUCK:
-                n.addAction(action(context, b, "continue", "Keep going", RC_CONTINUE));
+                if (unlockable) {
+                    PendingIntent pi = answerIntent(context, b, "continue", RC_CONTINUE, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                    n.addAction(new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Keep going", pi).setAuthenticationRequired(true).build());
+                } else {
+                    n.addAction(new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Keep going", ConnectionService.openApp(context, "stuck", RC_OPEN_CONTINUE)).build());
+                }
                 n.addAction(action(context, b, "stop", "Stop", RC_STOP));
                 break;
             default:
@@ -368,9 +394,14 @@ final class WaitingNotification {
         return n.build();
     }
 
-    /** Allow acts from the notification, after unlocking, only on Android 12+ and for a short, plain command; otherwise it opens the app's approval sheet. */
+    /** Allow acts from the notification (after unlocking) only on Android 12+ and for a short, plain command. */
+    private static boolean allowActsHere(Buttons b) {
+        return KIND_APPROVAL.equals(b.kind) && b.allowHere && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+    }
+
+    /** Allow, acting from the notification when allowActsHere; otherwise it opens the app's approval sheet. */
     private static NotificationCompat.Action allowAction(Context context, Buttons b) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && b.allowHere) {
+        if (allowActsHere(b)) {
             PendingIntent pi = answerIntent(context, b, "allow", RC_ALLOW, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             return new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Allow", pi)
                 .setAuthenticationRequired(true)

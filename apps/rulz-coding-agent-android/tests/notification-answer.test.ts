@@ -81,9 +81,17 @@ describe('Allow from the notification', () => {
 
   it('the buttons say whether Allow acts here', () => {
     const where = { computerId: 'c1', projectPath: 'C:\\Code\\App' }
-    expect(waitingButtons(approval(), where)).toEqual({ ...where, promptId: 'p1', kind: 'approval', allowHere: true })
-    expect(waitingButtons(approval({ risk: 'Uses the internet.' }), where).allowHere).toBe(false)
-    expect(waitingButtons(question, where)).toMatchObject({ kind: 'question', allowHere: false })
+    expect(waitingButtons(approval(), where)).toEqual({ ...where, promptId: 'p1', kind: 'approval', allowHere: true, command: 'npm install' })
+    expect(waitingButtons(approval({ risk: 'Uses the internet.' }), where)).toMatchObject({ allowHere: false, command: '' })
+    expect(waitingButtons(question, where)).toMatchObject({ kind: 'question', allowHere: false, command: '' })
+  })
+
+  it('the collapsed notification shows the whole command Allow runs, and only then', () => {
+    const where = { computerId: 'c1', projectPath: 'C:\\Code\\App' }
+    expect(waitingButtons(approval({ detail: '  git push origin main  ' }), where).command).toBe('git push origin main')
+    expect(waitingButtons(approval({ detail: 'npm install\nrm -rf x' }), where)).toMatchObject({ allowHere: false, command: '' })
+    expect(waitingButtons(approval({ detail: 'x'.repeat(MAX_ALLOW_DETAIL + 1) }), where)).toMatchObject({ allowHere: false, command: '' })
+    expect(waitingButtons(stuck, where).command).toBe('')
   })
 })
 
@@ -160,7 +168,7 @@ describe('the waiting notification with buttons', () => {
   it('a command too long for Allow is cut to fit (Allow opens the app then)', () => {
     const [a] = alertFor({ type: 'prompt', projectPath: 'C:\\Code\\App', prompt: approval({ detail: 'z'.repeat(5000) }) }, alertCtx({ answerFrom }))
     expect(a.kind === 'show' && a.body.split('\n')[1].length).toBe(MAX_ALLOW_DETAIL)
-    expect(a).toMatchObject({ buttons: { allowHere: false } })
+    expect(a).toMatchObject({ buttons: { allowHere: false, command: '' } })
   })
 })
 

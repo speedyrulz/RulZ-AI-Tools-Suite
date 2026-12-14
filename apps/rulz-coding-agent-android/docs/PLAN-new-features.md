@@ -134,16 +134,24 @@ Safety:
 - **Allow** acts from the notification only on **Android 12** and later (API 31), where Android asks to unlock the
   phone first when it's locked (`setAuthenticationRequired`); when it's unlocked, Allow is one tap. The app supports
   Android 7.0 (`minSdkVersion = 24`), so on Android 7 to 11 **Allow** opens the app on the approval sheet instead.
-  Don't allow, Reply, Keep going and Stop work from the notification on every version. Decision 1 below.
+  Decision 1 below.
+- **Reply** and **Keep going** also need the phone unlocked (owner's decision, 2026-12-13): on Android 12 and later
+  they ask to unlock first like Allow; on Android 7 to 11 they open the app instead (Reply then has no text box).
+  **Don't allow** and **Stop** are one tap on every version.
 - **Double-tap guard:** an Allow press less than one second after the notification appeared is ignored (the
   notification stays as it was), so a tap meant for something else under the finger doesn't allow.
-- The notification shows exactly what is being approved: the command or file on its own line, as it is (not cut,
-  no markdown removed), so you're not approving blind. **Allow opens the app** instead when the request has a risk
-  warning, or when the command is more than one line or longer than 200 characters (`MAX_ALLOW_DETAIL` in
-  `src/lib/notificationAnswer.ts`), or has characters that hide or reorder text.
-- The notification is private with a title-only public version ("Permission needed · project"): a lock screen set
-  to hide sensitive content shows only that title, no command, question or buttons. A lock screen set to show all
-  content shows everything (Android's choice); Allow still asks to unlock there.
+- The notification shows what is being approved: the first line of the command or file on its own line, cut at
+  200 characters, with no markdown removed. **Allow acts from the notification only when that line is the whole
+  command**: it opens the app instead when the request has a risk warning, or when the command is more than one
+  line or longer than 200 characters (`MAX_ALLOW_DETAIL` in `src/lib/notificationAnswer.ts`), or is empty, or has
+  characters that hide or reorder text. While Allow acts from the notification, the collapsed (heads-up) row shows
+  that command, since it shows only one line of text next to the buttons; the expanded text keeps the action, the
+  risk and the command.
+- The notification is private with a title-only public version ("Permission needed · project"). Don't allow and
+  Stop work without unlocking only when the lock screen shows notification content: a lock screen set to hide
+  sensitive content shows only the title there, with no command, question or buttons, so the owner unlocks first.
+  A lock screen set to show all content shows everything (Android's choice); Allow, Reply and Keep going still ask
+  to unlock there.
 - Buttons are only offered while **Stay connected in the background** is on; otherwise the notification stays
   tap-to-open, as now.
 - An answer carries the prompt's id. The computer already ignores an answer whose id isn't the prompt waiting now
@@ -158,11 +166,12 @@ tests (`tests/notification-answer.test.ts`).
 **Team:** the advisor (Fable) reads this plan before building, as a level 3 security-sensitive
 change. Opus builds. Reviews: Codex and Antigravity, plus a background Grok review.
 
-**Phone checklist:** with the phone locked: Allow asks to unlock, Don't allow works without unlocking; reply to
-a question from the notification; answer the same prompt on the computer first and check the notification goes
-away; turn the background connection off and check the buttons go away. Also: press a button after the phone was
-locked 10 minutes or more; with the lock screen set to hide sensitive content, do the buttons still show?; a
-200-character command shows in full in the pop-up (if not, lower the limit).
+**Phone checklist:** with the phone locked: Allow, Reply and Keep going ask to unlock; Don't allow and Stop work
+without unlocking when the lock screen shows notification content; reply to a question from the notification;
+answer the same prompt on the computer first and check the notification goes away; turn the background connection
+off and check the buttons go away. Also: press a button after the phone was locked 10 minutes or more; with the
+lock screen set to hide sensitive content, check that only the title shows there, with no buttons; a 200-character
+command shows in full in the pop-up and in the collapsed heads-up row (if not, lower the limit).
 
 ---
 
