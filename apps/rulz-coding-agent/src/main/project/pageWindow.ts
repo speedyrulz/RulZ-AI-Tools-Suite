@@ -418,15 +418,17 @@ export async function checkPageInWindow(
   const check = async (): Promise<void> => {
     if (actions.length) report.steps = actions.map((action) => ({ action, status: 'not run' }))
     // A check must not run beside a service worker (or data) the last one may have left.
+    // Success is tracked on its own: a failure whose message is empty must still count as a failure.
     const cleared = await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow', limit.signal).then(
-      () => null,
+      () => ({ ok: true as const }),
       (e: unknown) => {
         if (e instanceof Stopped) throw e
-        return e instanceof TimedOut ? `it took more than ${SETUP_TIMEOUT_MS / 1000} seconds` : e instanceof Error ? e.message : String(e)
+        const why = e instanceof TimedOut ? `it took more than ${SETUP_TIMEOUT_MS / 1000} seconds` : e instanceof Error ? e.message : String(e ?? '')
+        return { ok: false as const, why: why || 'no reason given' }
       }
     )
-    if (cleared) {
-      report.crashed = `check_page could not clear the saved data (and service workers) left by an earlier check (${cleared}), so it did not open the page.`
+    if (!cleared.ok) {
+      report.crashed = `check_page could not clear the saved data (and service workers) left by an earlier check (${cleared.why}), so it did not open the page.`
       return
     }
     await bounded(ses.clearCache(), SETUP_TIMEOUT_MS, 'slow', limit.signal).catch(ignoreSlow)
@@ -550,12 +552,13 @@ export async function checkPageInWindow(
       // the window may already be gone
     }
     if (win && !win.isDestroyed()) win.destroy()
-    // A service worker outlives the window: clear it (with the rest of the storage) while this check's
-    // request filter is still on. The filter is then swapped for the closed one, never just removed, so
-    // anything that survives (a clear that failed or took too long) still can't send to the internet.
+    // A service worker outlives the window. The closed filter goes on first, before the storage (and the
+    // worker) is cleared, and is never removed, so nothing that survives can send to the internet, not even
+    // during the clear.
+    // (A check stopped before its own filter went on opened nothing: the earlier closed filter still stands.)
     if (installed.beforeRequest) {
-      await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)
       ses.webRequest.onBeforeRequest(FILTER_URLS, closedFilter)
+      await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)
     }
     if (installed.completed) ses.webRequest.onCompleted(null)
     if (installed.errorOccurred) ses.webRequest.onErrorOccurred(null)

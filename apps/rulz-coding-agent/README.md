@@ -231,8 +231,10 @@ else is open.
   `confirm` and `prompt` are answered (OK, or the default text) without showing anything; links and windows that
   would leave the app (redirects and frames included) are reported; and the page may send data (anything but
   GET/HEAD) only to its own server or other servers on this computer. While it tries the page out, the page's own
-  requests that send data to the internet (fetch, forms, beacons, WebSockets, WebRTC) are blocked; pictures, styles
-  and scripts from the web still load. Service workers are refused and cleared after the check. A whole check,
+  requests that send data to the internet (fetch, forms, beacons, WebSockets) are blocked; pictures, styles
+  and scripts from the web still load. WebRTC is refused in the page and in its frames, and as a backup the window
+  allows no direct UDP for WebRTC. Service workers are refused and cleared after the check, and between checks the
+  check window keeps blocking anything that would send data to the internet, so nothing left behind can. A whole check,
   steps included, takes at most 60 seconds. At the
   **careful** level the agent asks before clicking and typing in the page (its own **Allow for this task**,
   separate from file changes); after a try-out the task's changed files are checked again, since a local server
