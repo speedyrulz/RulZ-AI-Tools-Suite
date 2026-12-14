@@ -73,6 +73,12 @@ def test_parse_status(text, expected):
 
 def test_names_and_texts():
     assert rulz_tray.mutex_name("RulZ AI Trainer", 7870) == "Local\\RulZTray-RulZ_AI_Trainer-7870"
+    assert rulz_tray.quit_event_names("RulZ AI Trainer", 7870) == ("Local\\RulZTrayQuit-RulZ_AI_Trainer-7870",
+                                                                   "Local\\RulZTrayQuitAsk-RulZ_AI_Trainer-7870")
+    # the same sanitising as the mutex: runs of other characters become one "_", "_", "." and "-" stay
+    assert rulz_tray.quit_event_names("A  b/c_d.e-f", 1) == ("Local\\RulZTrayQuit-A_b_c_d.e-f-1",
+                                                             "Local\\RulZTrayQuitAsk-A_b_c_d.e-f-1")
+    assert rulz_tray.mutex_name("A  b/c_d.e-f", 1) == "Local\\RulZTray-A_b_c_d.e-f-1"
     assert rulz_tray.tooltip("App", 1, False) == "App: starting…"
     assert rulz_tray.tooltip("App", 1, True) == "App: http://127.0.0.1:1"
     assert len(rulz_tray.tooltip("A" * 300, 1, True)) == 127
@@ -262,6 +268,7 @@ def test_restart_monitor_starts_a_new_monitor(tmp_path, monkeypatch):
 
 def _main_env(monkeypatch, tmp_path, port):
     monkeypatch.setattr(rulz_tray, "take_mutex", lambda name: (object(), False))
+    monkeypatch.setattr(rulz_tray, "create_quit_events", lambda names: [1, 2])  # no real named events in tests
     opened, boxes, ran = [], [], []
     monkeypatch.setattr(rulz_tray.webbrowser, "open", lambda url: opened.append(url))
     monkeypatch.setattr(rulz_tray, "message_box", lambda text, title, flags: boxes.append(text) or 0)
@@ -686,3 +693,156 @@ def test_standin_without_the_route_is_ended_by_taskkill(tmp_path, monkeypatch):
     finally:
         if tray.proc.poll() is None:
             tray.proc.kill()
+
+
+# ------------------------------------------------------------------ Quit from another program: the named events
+
+
+def _script_wait(tray, script):
+    """A fake wait(handles, timeout_ms): returns the items of `script` in turn (an exception is raised), then sets
+    `ended` and times out."""
+    seen = []
+
+    def wait(handles, timeout_ms):
+        seen.append(list(handles))
+        if script:
+            r = script.pop(0)
+            if isinstance(r, BaseException):
+                raise r
+            return r
+        tray.ended.set()
+        return None
+
+    return wait, seen
+
+
+def _record_quits(tray, monkeypatch):
+    quits = []
+    monkeypatch.setattr(tray, "quit", lambda ask=True: quits.append(ask))
+    return quits
+
+
+def _join_quit_threads():
+    for t in threading.enumerate():
+        if t.name == "rulz-tray-quit":
+            t.join(5)
+
+
+def test_quit_events_dispatch_to_the_right_quit(tmp_path, monkeypatch):
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    tray.quit_events = [101, 202]
+    quits = _record_quits(tray, monkeypatch)
+    wait, seen = _script_wait(tray, [None, 0, None, 1, 0])
+    tray.watch_quit_events(wait)
+    _join_quit_threads()
+    # Quit: no question; QuitAsk: as the menu does. A timeout does nothing. The watcher keeps going after a quit (one
+    # that failed or that the user answered No leaves the tray running: a second Set must retry).
+    assert sorted(quits) == [False, False, True] and quits.count(True) == 1
+    assert all(h == [101, 202] for h in seen) and len(seen) == 6
+    log = (tmp_path / "app.log").read_text(encoding="utf-8")
+    assert log.count("quit requested by another program") == 3 and log.count("(ask when busy)") == 1
+
+
+def test_quit_events_dispatch_order(tmp_path, monkeypatch):
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    tray.quit_events = [101, 202]
+    for index, ask in ((0, False), (1, True)):
+        quits = _record_quits(tray, monkeypatch)
+        tray.ended.clear()
+        wait, _ = _script_wait(tray, [index])
+        tray.watch_quit_events(wait)
+        _join_quit_threads()
+        assert quits == [ask]
+
+
+def test_quit_event_after_a_failed_quit_retries(tmp_path, monkeypatch):
+    proc = _FakeProc(ends_on_kill=False)
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    tray.quit_events = [101, 202]
+    tray.icon = type("I", (), {"stop": lambda self: None})()
+    monkeypatch.setattr(tray, "restart_monitor", lambda: None)
+    runs = _fake_run(monkeypatch, proc, returncode=5)  # taskkill fails, the server survives: the icon stays
+    tray.on_quit_event(False)
+    _join_quit_threads()
+    assert len(runs) == 1 and len(boxes) == 1 and not tray.quitting.is_set()
+    tray.on_quit_event(False)  # the launcher sets the event again
+    _join_quit_threads()
+    assert len(runs) == 2
+
+
+def test_quit_events_watcher_ends_and_survives_errors(tmp_path, monkeypatch):
+    tray, _ = _tray(tmp_path, _FakeProc(), monkeypatch)
+    quits = _record_quits(tray, monkeypatch)
+    calls = []
+    tray.watch_quit_events(lambda h, t: calls.append(1))  # no events (an old tray, or creation failed): no watching
+    assert calls == []
+    tray.quit_events = [None, 202]  # only QuitAsk could be created: index 0 of the wait is QuitAsk
+    wait, seen = _script_wait(tray, [0])
+    tray.watch_quit_events(wait)
+    _join_quit_threads()
+    assert quits == [True] and seen[0] == [202]
+    tray.ended.clear()
+    tray.quit_events = [101, 202]
+    wait, seen = _script_wait(tray, [OSError("WAIT_FAILED")])  # the wait fails: stop, never spin
+    tray.watch_quit_events(wait)
+    assert len(seen) == 1 and quits == [True]
+    assert "waiting for the quit events failed" in (tmp_path / "app.log").read_text(encoding="utf-8")
+    tray.ended.set()  # the tray has ended: a set event found now is not acted on
+    wait, seen = _script_wait(tray, [0])
+    tray.watch_quit_events(wait)
+    assert seen == [] and quits == [True]
+
+
+def test_main_creates_the_quit_events_only_in_the_tray_that_runs(tmp_path, monkeypatch):
+    srv = _serve(200, b"{}")
+    port = srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()  # a free port
+    argv, opened, boxes, ran = _main_env(monkeypatch, tmp_path, port)
+    created, kept = [], []
+    monkeypatch.setattr(rulz_tray, "create_quit_events", lambda names: created.append(names) or [7, 8])
+    monkeypatch.setattr(rulz_tray.Tray, "run", lambda self: kept.append(self.quit_events) or 0)
+    assert rulz_tray.main(argv) == 0
+    assert created == [rulz_tray.quit_event_names("App", port)] and kept == [[7, 8]]
+    created.clear()
+    monkeypatch.setattr(rulz_tray, "take_mutex", lambda name: (object(), True))  # another tray holds the mutex
+    assert rulz_tray.main(argv) == 0
+    assert created == [] and opened == [rulz_tray.local_url(port)]
+
+
+def test_create_quit_events_never_raises_off_windows(monkeypatch):
+    monkeypatch.setattr(rulz_tray.ctypes, "WinDLL", lambda *a, **k: (_ for _ in ()).throw(OSError("no kernel32")),
+                        raising=False)
+    assert rulz_tray.create_quit_events(["a", "b"]) == [None, None]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="named events are Windows")
+def test_real_quit_events_are_auto_reset_and_seen_by_the_wait():
+    import ctypes
+    import os
+
+    names = rulz_tray.quit_event_names(f"Test tray {os.getpid()}", 1)
+    handles = rulz_tray.create_quit_events(names)
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenEventW.restype = ctypes.c_void_p
+    k.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_wchar_p]
+    k.SetEvent.argtypes = [ctypes.c_void_p]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    opened = []
+    try:
+        assert all(handles)
+        assert rulz_tray.wait_for_quit_event(handles, 0) is None  # created not signalled
+        for i, name in enumerate(names):  # as the launcher does: open by name (EVENT_MODIFY_STATE), set
+            h = k.OpenEventW(0x2, False, name)
+            assert h, name
+            opened.append(h)
+            assert k.SetEvent(h)
+            assert rulz_tray.wait_for_quit_event(handles, 1000) == i
+            assert rulz_tray.wait_for_quit_event(handles, 0) is None  # auto-reset: taken by the one wait
+        k.SetEvent(opened[1])
+        k.SetEvent(opened[0])
+        assert rulz_tray.wait_for_quit_event(handles, 0) == 0  # both set: Quit (no question) first
+        assert rulz_tray.wait_for_quit_event(handles, 0) == 1
+    finally:
+        for h in opened + [h for h in handles if h]:
+            k.CloseHandle(h)
