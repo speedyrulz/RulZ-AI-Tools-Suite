@@ -241,6 +241,7 @@ def test_static_files_are_let_through_by_name_only_when_more_than_a_risky_word()
         "https://a.example/account/delete/5.jpg",
         "https://a.example/a.js?action=logout",
         "https://a.example/logout;x=1.js",
-        "https://a.example/img;v=1/a.png",
+        "https://a.example/logout;v=1/a.png",
     ):
         assert risky_link(url), url
+    assert not risky_link("https://a.example/images;size=large/photo.jpg")  # path parameters alone are fine

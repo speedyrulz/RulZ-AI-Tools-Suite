@@ -215,10 +215,9 @@ def risky_link(url: str) -> bool:
     except ValueError:
         return True
     path = unquote(p.path).lower()
-    if ";" in path:  # path parameters (`/logout;x=1.js`): read differently by servers, so never let through
-        return True
     folders, _, last = path.rpartition("/")
-    if _STATIC_FILE.search(last):
+    # A name with path parameters (`/logout;x=1.js`) is read differently by servers: it gets no exception.
+    if ";" not in last and _STATIC_FILE.search(last):
         # A static file is let through by its name only when the name is more than a risky word with an ending
         # (`logout-modal.chunk.js`, not `logout.js` or `sign_out.json.js`): its folders and query are still checked.
         stem = last.split(".", 1)[0]
