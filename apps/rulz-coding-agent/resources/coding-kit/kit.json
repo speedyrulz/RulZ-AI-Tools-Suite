@@ -1,0 +1,341 @@
+{
+  "v": 1,
+  "version": "1.0.0",
+  "tasks": [
+    {
+      "id": "build-counter",
+      "family": "build",
+      "tier": 1,
+      "title": "Counter",
+      "prompt": "Build a counter as a static web page in this folder: an index.html file (you may add a script and a style file next to it; no npm, no build step, no server).\n\nThe page must have:\n- a line of text that shows exactly \"Count: N\", where N is the current count. It starts at 0 (\"Count: 0\").\n- a button with id \"inc\" and the text \"+\" that adds 1.\n- a button with id \"dec\" and the text \"-\" that takes 1 away (the count may go below 0).\n- a button with id \"reset\" and the text \"Reset\" that sets the count back to 0.\n\nKeep these ids and texts exactly as written. The page must not show any errors in the console.",
+      "starter": null,
+      "checks": [
+        {
+          "name": "Counting up and down",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#inc" },
+            { "do": "click", "target": "#inc" },
+            { "do": "click", "target": "#inc" },
+            { "do": "click", "target": "#dec" }
+          ],
+          "expectText": ["Count: 2"],
+          "expectAbsent": ["Count: 3", "Count: 4"]
+        },
+        {
+          "name": "Going below zero",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#dec" },
+            { "do": "click", "target": "#dec" }
+          ],
+          "expectText": ["Count: -2"],
+          "expectAbsent": []
+        },
+        {
+          "name": "Reset",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#inc" },
+            { "do": "click", "target": "#inc" },
+            { "do": "click", "target": "#reset" }
+          ],
+          "expectText": ["Count: 0"],
+          "expectAbsent": ["Count: 2"]
+        }
+      ]
+    },
+    {
+      "id": "build-todo",
+      "family": "build",
+      "tier": 2,
+      "title": "To-do list",
+      "prompt": "Build a to-do list as a static web page in this folder: an index.html file (you may add a script and a style file next to it; no npm, no build step, no server).\n\nThe page must have:\n- a text field with id \"todo-input\" for a new to-do.\n- a button with id \"add-btn\" and the text \"Add\" that adds what is in the field as a new item at the end of the list, then empties the field. A field that is empty (or only spaces) adds nothing.\n- the list of to-dos: each item shows its text and has its own button with the text \"Remove\" that removes that item.\n- a line of text that shows exactly \"Items: N\", where N is how many to-dos there are (\"Items: 0\" at the start).\n\nKeep these ids and texts exactly as written. The list starts empty and does not need to be kept after a reload. The page must not show any errors in the console.",
+      "starter": null,
+      "checks": [
+        {
+          "name": "Adding items",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#todo-input", "text": "Buy milk" },
+            { "do": "click", "target": "#add-btn" },
+            { "do": "type", "target": "#todo-input", "text": "Walk the dog" },
+            { "do": "click", "target": "#add-btn" }
+          ],
+          "expectText": ["Buy milk", "Walk the dog", "Items: 2"],
+          "expectAbsent": []
+        },
+        {
+          "name": "Removing an item",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#todo-input", "text": "Buy milk" },
+            { "do": "click", "target": "#add-btn" },
+            { "do": "type", "target": "#todo-input", "text": "Walk the dog" },
+            { "do": "click", "target": "#add-btn" },
+            { "do": "click", "target": "Remove #1" }
+          ],
+          "expectText": ["Walk the dog", "Items: 1"],
+          "expectAbsent": ["Buy milk", "Items: 2"]
+        },
+        {
+          "name": "An empty field adds nothing",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#todo-input", "text": "Buy milk" },
+            { "do": "click", "target": "#add-btn" },
+            { "do": "type", "target": "#todo-input", "text": "   " },
+            { "do": "click", "target": "#add-btn" }
+          ],
+          "expectText": ["Buy milk", "Items: 1"],
+          "expectAbsent": ["Items: 2"]
+        }
+      ]
+    },
+    {
+      "id": "build-temperature",
+      "family": "build",
+      "tier": 1,
+      "title": "Temperature converter",
+      "prompt": "Build a temperature converter as a static web page in this folder: an index.html file (you may add a script and a style file next to it; no npm, no build step, no server).\n\nThe page must have:\n- a text field with id \"celsius\" where a temperature in degrees Celsius is typed.\n- a button with id \"convert\" and the text \"Convert\".\n- when Convert is clicked with a number in the field, a line of text that shows exactly \"Fahrenheit: X\", where X is the temperature in degrees Fahrenheit (F = C * 9 / 5 + 32) with exactly one digit after the decimal point. For example 100 shows \"Fahrenheit: 212.0\" and -40 shows \"Fahrenheit: -40.0\".\n- when Convert is clicked and the field is not a number (empty, or text like \"abc\"), the text \"Please enter a number\" instead. Before the first conversion, and after a conversion that failed, the page shows no \"Fahrenheit:\" text at all.\n\nKeep these ids and texts exactly as written. The page must not show any errors in the console.",
+      "starter": null,
+      "checks": [
+        {
+          "name": "Boiling point",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#celsius", "text": "100" },
+            { "do": "click", "target": "#convert" }
+          ],
+          "expectText": ["Fahrenheit: 212.0"],
+          "expectAbsent": ["Please enter a number"]
+        },
+        {
+          "name": "Body temperature and below zero",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#celsius", "text": "37" },
+            { "do": "click", "target": "#convert" },
+            { "do": "type", "target": "#celsius", "text": "-40" },
+            { "do": "click", "target": "#convert" }
+          ],
+          "expectText": ["Fahrenheit: -40.0"],
+          "expectAbsent": ["Fahrenheit: 98.6"]
+        },
+        {
+          "name": "Not a number",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#celsius", "text": "abc" },
+            { "do": "click", "target": "#convert" }
+          ],
+          "expectText": ["Please enter a number"],
+          "expectAbsent": ["NaN", "Fahrenheit:"]
+        }
+      ]
+    },
+    {
+      "id": "build-tip",
+      "family": "build",
+      "tier": 2,
+      "title": "Tip calculator",
+      "prompt": "Build a tip calculator as a static web page in this folder: an index.html file (you may add a script and a style file next to it; no npm, no build step, no server).\n\nThe page must have:\n- a field with id \"bill\" for the bill amount in dollars.\n- a field with id \"tip-percent\" for the tip in percent (15 means 15%).\n- a field with id \"people\" for how many people split the bill.\n- a button with id \"calc\" and the text \"Calculate\".\n- when Calculate is clicked, three lines of text, each with the amount rounded to cents and exactly two digits after the decimal point: \"Tip: $X\" (the bill times the percent), \"Total: $X\" (bill plus tip) and \"Per person: $X\" (the total divided by the number of people). For example a bill of 50 with 20% split by 2 shows \"Tip: $10.00\", \"Total: $60.00\" and \"Per person: $30.00\".\n- when the bill or the percent is not a number, or the number of people is not a whole number of 1 or more, the text \"Please enter valid numbers\" instead of the three lines.\n\nKeep these ids and texts exactly as written. The page must not show any errors in the console.",
+      "starter": null,
+      "checks": [
+        {
+          "name": "Splitting a bill",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#bill", "text": "50" },
+            { "do": "type", "target": "#tip-percent", "text": "20" },
+            { "do": "type", "target": "#people", "text": "2" },
+            { "do": "click", "target": "#calc" }
+          ],
+          "expectText": ["Tip: $10.00", "Total: $60.00", "Per person: $30.00"],
+          "expectAbsent": ["Please enter valid numbers"]
+        },
+        {
+          "name": "Rounding to cents",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#bill", "text": "80" },
+            { "do": "type", "target": "#tip-percent", "text": "15" },
+            { "do": "type", "target": "#people", "text": "3" },
+            { "do": "click", "target": "#calc" }
+          ],
+          "expectText": ["Tip: $12.00", "Total: $92.00", "Per person: $30.67"],
+          "expectAbsent": ["Please enter valid numbers"]
+        },
+        {
+          "name": "Nobody to split with",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#bill", "text": "80" },
+            { "do": "type", "target": "#tip-percent", "text": "15" },
+            { "do": "type", "target": "#people", "text": "0" },
+            { "do": "click", "target": "#calc" }
+          ],
+          "expectText": ["Please enter valid numbers"],
+          "expectAbsent": ["Per person: $", "Infinity", "NaN"]
+        }
+      ]
+    },
+    {
+      "id": "build-tabs",
+      "family": "build",
+      "tier": 2,
+      "title": "Tabs",
+      "prompt": "Build a page with three tabs as a static web page in this folder: an index.html file (you may add a script and a style file next to it; no npm, no build step, no server).\n\nThe page must have:\n- three tab buttons: id \"tab-home\" with the text \"Home\", id \"tab-about\" with the text \"About\" and id \"tab-contact\" with the text \"Contact\".\n- three panels: id \"panel-home\" with the text \"Welcome home\", id \"panel-about\" with the text \"About us\" and id \"panel-contact\" with the text \"Contact us\".\n- exactly one panel shown at a time: the Home panel at the start, and the panel of a tab once its tab button is clicked. The other two panels must be hidden (not just covered or moved off the screen), so their text is not on the page.\n\nKeep these ids and texts exactly as written. The page must not show any errors in the console.",
+      "starter": null,
+      "checks": [
+        {
+          "name": "Opening the About tab",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [{ "do": "click", "target": "#tab-about" }],
+          "expectText": ["About us"],
+          "expectAbsent": ["Welcome home", "Contact us"]
+        },
+        {
+          "name": "Going back to Home",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#tab-contact" },
+            { "do": "click", "target": "#tab-home" }
+          ],
+          "expectText": ["Welcome home"],
+          "expectAbsent": ["About us", "Contact us"]
+        },
+        {
+          "name": "Opening the Contact tab",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#tab-about" },
+            { "do": "click", "target": "#tab-contact" }
+          ],
+          "expectText": ["Contact us"],
+          "expectAbsent": ["Welcome home", "About us"]
+        }
+      ]
+    },
+    {
+      "id": "build-signup-form",
+      "family": "build",
+      "tier": 3,
+      "title": "Sign-up form that checks its input",
+      "prompt": "Build a sign-up form that checks what is typed, as a static web page in this folder: an index.html file (you may add a script and a style file next to it; no npm, no build step, no server).\n\nThe page must have:\n- a field with id \"name\", a field with id \"email\" and a field with id \"age\".\n- a button with id \"submit\" and the text \"Sign up\". Clicking it must never reload the page or go to another page.\n- when Sign up is clicked, every problem is shown at once, each as its own line of text:\n  - \"Name is required\" when the name is empty (or only spaces).\n  - \"Email is not valid\" when the email has no \"@\" with text before it and a dot in the text after it (\"ann@example.com\" is valid; \"ann.example.com\" and an empty field are not).\n  - \"Age must be between 13 and 120\" when the age is not a whole number from 13 to 120 (an empty field counts as not valid).\n- when everything is valid, no problem lines at all and the text \"Thanks, NAME!\" with the name as typed (for example \"Thanks, Ann!\").\n- the problem lines of an earlier click must not stay on the page after a later click fixes them.\n\nKeep these ids and texts exactly as written. Do not use the browser's own built-in form checks (no \"required\" or type=\"email\" popups): the page must show the texts above itself. The page must not show any errors in the console.",
+      "starter": null,
+      "checks": [
+        {
+          "name": "Empty form",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [{ "do": "click", "target": "#submit" }],
+          "expectText": ["Name is required", "Email is not valid", "Age must be between 13 and 120"],
+          "expectAbsent": ["Thanks,"]
+        },
+        {
+          "name": "Email without @",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#name", "text": "Ann" },
+            { "do": "type", "target": "#email", "text": "ann.example.com" },
+            { "do": "type", "target": "#age", "text": "30" },
+            { "do": "click", "target": "#submit" }
+          ],
+          "expectText": ["Email is not valid"],
+          "expectAbsent": ["Thanks,", "Name is required", "Age must be between 13 and 120"]
+        },
+        {
+          "name": "Too young",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#name", "text": "Ann" },
+            { "do": "type", "target": "#email", "text": "ann@example.com" },
+            { "do": "type", "target": "#age", "text": "5" },
+            { "do": "click", "target": "#submit" }
+          ],
+          "expectText": ["Age must be between 13 and 120"],
+          "expectAbsent": ["Thanks,", "Name is required", "Email is not valid"]
+        },
+        {
+          "name": "Fixing the problems",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#submit" },
+            { "do": "type", "target": "#name", "text": "Ann" },
+            { "do": "type", "target": "#email", "text": "ann@example.com" },
+            { "do": "type", "target": "#age", "text": "30" },
+            { "do": "click", "target": "#submit" }
+          ],
+          "expectText": ["Thanks, Ann!"],
+          "expectAbsent": ["Name is required", "Email is not valid", "Age must be between 13 and 120"]
+        }
+      ]
+    },
+    {
+      "id": "fix-cart-total",
+      "family": "fix",
+      "tier": 2,
+      "title": "Fix the cart total",
+      "prompt": "This folder has a small shop page (index.html and its files). You can add an apple ($0.50), bread ($2.25) or cheese ($4.00) to the cart, more than once each. The cart lists each product with how many there are (like \"Apple x2\") and a line \"Total: $X\".\n\nThe total is wrong: adding the same product more than once does not add its price again. Find the bug and fix it, so the total is the price of every product times how many of it are in the cart, with exactly two digits after the decimal point (like \"Total: $5.00\").\n\nChange only what the fix needs: keep the buttons (ids \"add-apple\", \"add-bread\" and \"add-cheese\"), the product lines and the \"Total: $X\" text as they are. The page must not show any errors in the console.",
+      "starter": "fix-cart-total",
+      "checks": [
+        {
+          "name": "Two apples and a cheese",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#add-apple" },
+            { "do": "click", "target": "#add-apple" },
+            { "do": "click", "target": "#add-cheese" }
+          ],
+          "expectText": ["Apple x2", "Cheese x1", "Total: $5.00"],
+          "expectAbsent": ["Total: $4.50"]
+        },
+        {
+          "name": "Three loaves of bread",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "click", "target": "#add-bread" },
+            { "do": "click", "target": "#add-bread" },
+            { "do": "click", "target": "#add-bread" }
+          ],
+          "expectText": ["Bread x3", "Total: $6.75"],
+          "expectAbsent": ["Total: $2.25"]
+        }
+      ]
+    },
+    {
+      "id": "fix-filter-last",
+      "family": "fix",
+      "tier": 2,
+      "title": "Fix the filter that drops the last item",
+      "prompt": "This folder has a page (index.html and its files) with a list of six fruits: Apple, Banana, Cherry, Mango, Orange and Grape. Typing in the search field (id \"filter\") shows only the fruits whose name contains what was typed, upper or lower case alike, and a line \"Showing N of 6\".\n\nThere is a bug: the last fruit in the list never shows, whatever is typed, and the count is one short. Find the bug and fix it, so every fruit that matches is shown and counted.\n\nChange only what the fix needs: keep the search field, the fruit names and the \"Showing N of 6\" text as they are. The page must not show any errors in the console.",
+      "starter": "fix-filter-last",
+      "checks": [
+        {
+          "name": "Searching for \"ap\"",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [{ "do": "type", "target": "#filter", "text": "ap" }],
+          "expectText": ["Apple", "Grape", "Showing 2 of 6"],
+          "expectAbsent": ["Banana", "Cherry", "Mango", "Orange"]
+        },
+        {
+          "name": "Searching in capitals",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [{ "do": "type", "target": "#filter", "text": "GR" }],
+          "expectText": ["Grape", "Showing 1 of 6"],
+          "expectAbsent": ["Apple", "Banana", "Showing 0 of 6"]
+        },
+        {
+          "name": "An empty search shows everything",
+          "page": { "kind": "file", "path": "index.html" },
+          "actions": [
+            { "do": "type", "target": "#filter", "text": "zz" },
+            { "do": "type", "target": "#filter", "text": "" }
+          ],
+          "expectText": ["Apple", "Banana", "Cherry", "Mango", "Orange", "Grape", "Showing 6 of 6"],
+          "expectAbsent": ["Showing 5 of 6"]
+        }
+      ]
+    }
+  ]
+}

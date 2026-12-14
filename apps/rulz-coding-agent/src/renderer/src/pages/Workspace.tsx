@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -91,6 +91,7 @@ function TopBar() {
   const check = useWorkspace((s) => s.check)
   const memory = useWorkspace((s) => s.memory)
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
+  const setCodingOpen = useApp((s) => s.setCodingOpen)
   const [confirmUndo, setConfirmUndo] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
@@ -176,6 +177,11 @@ function TopBar() {
       <Tooltip content="Reverse engineering: analyse or clone a program, practice tasks, and the sessions done so far">
         <Button className="h-9.5 px-3 text-sm" aria-label="Reverse engineering" onClick={() => setReOpen(true)}>
           <Binary size={15} /> {label('Reverse engineering')}
+        </Button>
+      </Tooltip>
+      <Tooltip content="Coding practice: small web pages the model builds on its own, graded by the app, and a scoreboard of models and settings">
+        <Button className="h-9.5 px-3 text-sm" aria-label="Coding practice" onClick={() => setCodingOpen(true)}>
+          <Trophy size={15} /> {label('Coding practice')}
         </Button>
       </Tooltip>
       <ReDialog open={reOpen} onOpenChange={setReOpen} />

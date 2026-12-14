@@ -11,11 +11,14 @@ interface AppState {
   connection: ConnectionInfo
   activity: ModelActivity
   settingsOpen: boolean
+  /** The Coding practice dialog (mounted at the top, so it stays open while a run switches projects). */
+  codingOpen: boolean
   init: () => Promise<void>
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
   setTheme: (theme: AppSettings['theme']) => Promise<void>
   reconnect: () => Promise<ConnectionInfo>
   setSettingsOpen: (open: boolean) => void
+  setCodingOpen: (open: boolean) => void
 }
 
 export const useApp = create<AppState>((set, get) => ({
@@ -24,6 +27,7 @@ export const useApp = create<AppState>((set, get) => ({
   connection: { status: 'checking', url: '', models: [] },
   activity: 'idle',
   settingsOpen: false,
+  codingOpen: false,
 
   init: async () => {
     const [settings, info, connection] = await Promise.all([invoke('settings:get'), invoke('app:info'), invoke('server:status')])
@@ -61,7 +65,8 @@ export const useApp = create<AppState>((set, get) => ({
     return connection
   },
 
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen })
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setCodingOpen: (codingOpen) => set({ codingOpen })
 }))
 
 const media = window.matchMedia('(prefers-color-scheme: dark)')

@@ -6,6 +6,9 @@ import type {
   AppSettings,
   BatchOptions,
   BatchState,
+  CodingKit,
+  CodingSelection,
+  CodingState,
   ConnectionInfo,
   FileDiff,
   FolderListing,
@@ -199,6 +202,21 @@ export interface IpcInvoke {
   'github:save': (projectPath: string, planId: string) => GithubSaved
   /** "Leave this file out" (`leave` true) or put it back (false): kept in the app's data, never in the project. */
   'github:leaveOut': (projectPath: string, file: string, leave: boolean) => GithubStatus
+
+  /** The built-in coding practice kit (its tasks, prompts and checks); the phone may read it. */
+  'coding:kit': () => CodingKit
+  /** The saved coding practice runs and the one going now; the phone may read them. */
+  'coding:state': () => CodingState
+  /**
+   * Starts a coding practice run (this computer only): the chosen tasks, each tried `attempts` times (1-3), each in a
+   * fresh practice folder that is opened as the project, unattended, then graded by the app. The owner's project is
+   * reopened at the end. `offMachineOk`: the owner's yes for a model on a rented computer or at OpenRouter.
+   */
+  'coding:start': (selection: CodingSelection, attempts: number, offMachineOk?: boolean) => CodingState
+  /** 'after' finishes the task in progress, then stops; 'now' stops that task too (this computer only). */
+  'coding:stop': (mode: 'after' | 'now') => CodingState
+  /** Removes a run from the scoreboard with its practice folders (not the running one; this computer only). */
+  'coding:delete': (id: string) => CodingState
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
@@ -215,6 +233,8 @@ export interface IpcEvents {
   'batch:changed': BatchState
   /** The open project's task queue changed (a request added, started, finished; the queue paused…). */
   'queue:changed': QueueState
+  /** A coding practice run started, moved on, stopped or was removed. */
+  'coding:changed': CodingState
 }
 
 export type InvokeChannel = keyof IpcInvoke

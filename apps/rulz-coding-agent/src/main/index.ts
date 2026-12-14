@@ -10,6 +10,8 @@ import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
+import { codingKitDir } from './agent/codingKit'
+import { CODING_ACTIVE_MESSAGE, CODING_OWNER, CodingRunner, CodingStore, readCodingIdentity } from './agent/codingRuns'
 import { QueueRunner, queueRefusesSettings } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
@@ -23,6 +25,7 @@ import { ProcessRunner } from './github/tools'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
+import { cleanupPractice, insideRoot, removeRunFolders } from './project/practiceCleanup'
 import { ProjectSwitcher } from './project/projectSwitch'
 import { ProjectStore } from './project/store'
 import { PhoneAccess } from './remote/access'
@@ -263,6 +266,7 @@ async function main(): Promise<void> {
     session: () => session,
     model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
     batchActive: () => batch.active,
+    otherActive: () => (coding.active ? CODING_ACTIVE_MESSAGE : null),
     broadcast: (state) => broadcast('queue:changed', state),
     sleep: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) }
   })
@@ -270,10 +274,39 @@ async function main(): Promise<void> {
   const githubRunner = new ProcessRunner()
   const github = new GithubSaver({ dir: join(userData, 'github'), run: githubRunner.run, userData })
 
-  /** Refuses while a batch run, the queue or a save to GitHub runs: the handlers that start a task, change the project or its history. */
+  // ---- Coding practice (the loop lives here; it opens each practice folder as the project, and the owner's project after) ----
+  const practiceRoot = join(userData, 'coding-practice')
+  const codingStore = new CodingStore(join(userData, 'coding-runs.json'))
+  const coding = new CodingRunner({
+    store: codingStore,
+    kitDir: codingKitDir(app.isPackaged, process.resourcesPath, __dirname),
+    practiceRoot,
+    returnFile: join(userData, 'coding-return.json'),
+    openProject: async (path) => void (await openProject(path, CODING_OWNER)),
+    closeProject: async () => {
+      await switcher.close(CODING_OWNER).catch(afterFailedSwitch)
+      projectChanged()
+    },
+    currentProject: () => session?.root ?? null,
+    session: () => session,
+    model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
+    identity: (choice, offMachineOk) => readCodingIdentity(client, choice, settings.get().modelSampling[choice.model], offMachineOk),
+    checkPage: checkPageInWindow,
+    // A coding run, an RE batch run, the queue and a save to GitHub never run together.
+    othersIdle: () => {
+      batch.assertIdle()
+      queue.assertIdle()
+      github.assertIdle()
+    },
+    appVersion: app.getVersion(),
+    broadcast: (state) => broadcast('coding:changed', state)
+  })
+
+  /** Refuses while a batch run, the queue, a coding practice run or a save to GitHub runs: the handlers that start a task, change the project or its history. */
   const assertIdle = (): void => {
     batch.assertIdle()
     queue.assertIdle()
+    coding.assertIdle()
     github.assertIdle()
   }
 
@@ -310,7 +343,13 @@ async function main(): Promise<void> {
       runner = null
       current = null
     },
-    guard: () => assertIdle(),
+    // A coding practice run switches projects itself (with its own token); nothing else may while it runs.
+    guard: (owner) => {
+      batch.assertIdle()
+      queue.assertIdle()
+      github.assertIdle()
+      if (owner !== CODING_OWNER) coding.assertIdle()
+    },
     // Uploads under way for this project are cancelled (a phone's half-sent PDF).
     dropUploads: (s) => void attachments.dropProject(s.root).catch(() => undefined),
     already: (abs) => (session && current && resolve(session.root).toLowerCase() === abs.toLowerCase() ? session.state(current.name, current.lastOpened) : null),
@@ -323,11 +362,11 @@ async function main(): Promise<void> {
   }
   const closeProject = (): Promise<void> => switcher.close().catch(afterFailedSwitch)
 
-  const openProject = async (path: string): Promise<ProjectState> => {
+  const openProject = async (path: string, owner?: string): Promise<ProjectState> => {
     const abs = resolve(path)
     const st = await fs.stat(abs).catch(() => null)
     if (!st?.isDirectory()) throw new Error(`The folder "${abs}" doesn't exist any more.`)
-    return switcher.open(abs).catch(afterFailedSwitch)
+    return switcher.open(abs, owner).catch(afterFailedSwitch)
   }
 
   /** Builds the session for `abs` and makes it the open one. Runs inside the switcher's queue, after the old one closed. */
@@ -358,6 +397,11 @@ async function main(): Promise<void> {
         } catch (err) {
           console.error('[batch] task-end:', err)
         }
+        try {
+          coding.onAgentEvent(e)
+        } catch (err) {
+          console.error('[coding] task-end:', err)
+        }
       },
       activity: setActivity,
       models: () => connection.models,
@@ -380,7 +424,8 @@ async function main(): Promise<void> {
     })
     current = info
     // The recent list is a convenience: failing to write it must not leave this (already open) project unannounced.
-    await store.touch(info).catch(() => undefined)
+    // Coding practice folders never go on it.
+    if (!insideRoot(practiceRoot, abs)) await store.touch(info).catch(() => undefined)
     projectChanged()
     // The state of the session this call created, whatever the globals say by now.
     return created.state(info.name, info.lastOpened)
@@ -483,7 +528,7 @@ async function main(): Promise<void> {
   handle('models:modes', (model) => admin.modes(model))
   handle('models:reloadMode', (model, mode) => admin.reloadMode(model, mode))
 
-  handle('projects:recent', () => store.recent())
+  handle('projects:recent', async () => (await store.recent()).filter((p) => !insideRoot(practiceRoot, p.path)))
   handle('projects:current', () => currentState())
   handle('projects:create', async (name, parentDir) => {
     const folder = safeFolderName(name)
@@ -528,8 +573,9 @@ async function main(): Promise<void> {
   })
   handle('batch:state', () => batch.state())
   handle('batch:start', (path, label, options, record, rentalOk) => {
-    // A batch run and the queue never run together, nor with a save to GitHub.
+    // A batch run and the queue never run together, nor with a coding practice run or a save to GitHub.
     queue.assertIdle()
+    coding.assertIdle()
     github.assertIdle()
     return batch.start(path, label, options, record, typeof rentalOk === 'boolean' ? rentalOk : undefined)
   })
@@ -540,6 +586,7 @@ async function main(): Promise<void> {
   handle('queue:move', (path, id, delta) => queue.move(path, id, delta))
   // A client that sends no yes is too old to ask for one: a model off this computer is then refused (see QueueRunner.start).
   handle('queue:start', (path, offMachineOk) => {
+    coding.assertIdle()
     github.assertIdle()
     return queue.start(path, typeof offMachineOk === 'boolean' ? offMachineOk : undefined)
   })
@@ -693,7 +740,33 @@ async function main(): Promise<void> {
   })
   handle('github:leaveOut', (path, file, leave) => github.setLeftOut(githubTarget(path), file, leave))
 
+  // ---- Coding practice: the phone reads the kit and the runs; starting, stopping and deleting is this computer's only ----
+  const computerOnly = (): void => {
+    if (currentCaller() !== WINDOW_CALLER) throw new Error('That can only be done on the computer.')
+  }
+  handle('coding:kit', () => coding.readKit())
+  handle('coding:state', () => coding.state())
+  handle('coding:start', (selection, attempts, offMachineOk) => {
+    computerOnly()
+    return coding.start(selection, attempts, typeof offMachineOk === 'boolean' ? offMachineOk : undefined)
+  })
+  handle('coding:stop', (mode) => {
+    computerOnly()
+    return coding.stop(mode === 'now' ? 'now' : 'after')
+  })
+  handle('coding:delete', (id) => {
+    computerOnly()
+    return coding.delete(String(id), (runId) => removeRunFolders(userData, practiceRoot, runId))
+  })
+
   // ---- Lifecycle ----
+  // A run cut off by a crash: the owner's project is opened again (before the window, which then shows it).
+  await codingStore.load().catch((e) => console.error('[coding] could not read the runs:', e))
+  await coding.recover().catch((e) => console.error('[coding] could not reopen the project after a cut-off run:', e))
+  // Practice folders older than 30 days go, with their project data and Undo snapshots.
+  void cleanupPractice({ userData, practiceRoot, now: Date.now(), startedAt: (id) => codingStore.get(id)?.createdAt })
+    .then((gone) => codingStore.markFoldersGone(gone))
+    .catch((e) => console.error('[coding] clean-up:', e))
   mainWindow = createWindow(settings.get().theme)
   // Quitting can take a few seconds after the window is gone (see before-quit): nothing may use it then.
   // Closing the main window quits, even while a hidden page-check window (check_page) is still open: that window
@@ -721,6 +794,8 @@ async function main(): Promise<void> {
     const s = session
     // A run going now is left as stopped, its task in progress as not tried (see BatchRunner.stop).
     batch.stop('now')
+    // The same for a coding practice run; the project to go back to stays on disk for the next start.
+    coding.stop('now')
     // Before the task is stopped: the queue is left paused as "the app was closed", and the computer may sleep again.
     queue.dispose()
     const closeSession = async (): Promise<void> => {
@@ -732,7 +807,7 @@ async function main(): Promise<void> {
       await s.close()
     }
     // switcher.cleanupDone(): a project closed just before (a switch still stopping its app or saving) is waited for too.
-    const work = Promise.allSettled([githubRunner.dispose(), runner?.stop(), closeSession(), switcher.cleanupDone(), toolServers.dispose(), phone.dispose(), attachments.cancelAll(), batch.idle().then(() => batch.flush())])
+    const work = Promise.allSettled([githubRunner.dispose(), runner?.stop(), closeSession(), switcher.cleanupDone(), toolServers.dispose(), phone.dispose(), attachments.cancelAll(), batch.idle().then(() => batch.flush()), coding.idle().then(() => coding.flush())])
     let timer: NodeJS.Timeout | undefined
     await Promise.race([work, new Promise((r) => (timer = setTimeout(r, Math.max(0, deadline - Date.now()))))])
     clearTimeout(timer)

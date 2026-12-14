@@ -1,5 +1,5 @@
 import type { TimelineItem } from '@shared/types'
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, ListPlus, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, ListPlus, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
@@ -12,6 +12,7 @@ import { MessageActions } from '../components/MessageActions'
 import { QuickPrompts } from '../components/QuickPrompts'
 import { QueueBar, QueueSheet, useQueueSync } from '../components/QueueSheet'
 import { Markdown } from '../components/Markdown'
+import { CodingSheet } from '../components/CodingSheet'
 import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
 import { RunView } from '../components/RunView'
@@ -240,7 +241,7 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const check = useWorkspace((s) => s.check)
   const go = useUi((s) => s.go)
   const setTab = useUi((s) => s.setTab)
-  const [sheet, setSheet] = useState<'undo' | 'share' | 'history' | 'notes' | 're' | null>(null)
+  const [sheet, setSheet] = useState<'undo' | 'share' | 'history' | 'notes' | 're' | 'coding' | null>(null)
   const undoTask = undoableTask(tasks)
 
   const row = (icon: ReactNode, label: string, onClick: () => void, opts: { disabled?: boolean; hint?: string } = {}) => (
@@ -277,12 +278,14 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
           }, { disabled: running, hint: 'Run it and try it out, without changing anything' })}
           {row(<Undo2 size={19} />, 'Undo last task', () => setSheet('undo'), { disabled: !undoTask || running, hint: undoTask ? `“${undoTask.title}”` : 'Nothing to undo yet' })}
           {row(<Binary size={19} />, 'Reverse engineering', () => setSheet('re'), { hint: 'Analyse or clone a program, practice tasks, sessions done' })}
+          {row(<Trophy size={19} />, 'Coding practice', () => setSheet('coding'), { hint: 'Scoreboard of models and settings (runs start on the computer)' })}
           {row(<History size={19} />, 'History', () => setSheet('history'))}
           {row(<NotebookPen size={19} />, 'Notes', () => setSheet('notes'), { hint: memory ? 'You have notes for this project' : 'Things I should always remember' })}
           {row(<Settings size={19} />, 'Settings', () => go('settings'))}
         </div>
       </Sheet>
       <ReSheet open={sheet === 're'} onOpenChange={(o) => setSheet(o ? 're' : null)} />
+      <CodingSheet open={sheet === 'coding'} onOpenChange={(o) => setSheet(o ? 'coding' : null)} />
       <HistorySheet open={sheet === 'history'} onOpenChange={(o) => setSheet(o ? 'history' : null)} />
       <NotesSheet open={sheet === 'notes'} onOpenChange={(o) => setSheet(o ? 'notes' : null)} />
       <Sheet

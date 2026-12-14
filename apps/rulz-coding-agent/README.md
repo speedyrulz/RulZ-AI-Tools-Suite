@@ -249,16 +249,45 @@ git settings (no global or system config, an empty home folder for git, no hooks
 - **Limits of the check**: it looks for common kinds of keys, so it can't find every secret. Short or plain passwords
   (`hunter2`, `password = summer2024`) look like any other word and are not found. Hard links (a second name for
   the same file somewhere else on the disk) can't be told apart from ordinary files, so one inside the project is
-  sent. A secret that was already saved to GitHub stays in the repository's history when you take it out later:
-  change that password or key. Look over what you save.
+  sent. Long passwords made only of letters (`password = correcthorsebatterystaple`) are not found either. The app
+  checks that no folder in the project is a link just before and just after it reads the files; a program that swaps a
+  folder for a link in the few milliseconds between those checks is not caught. A secret that was already saved to
+  GitHub stays in the repository's history when you take it out later: change that password or key. Look over what
+  you save.
 - **Safe by design**: the app never makes a repository public and never forces a push. Before every push it checks
   that the repository is still private, still the one it made (same id and name, not renamed or moved) and still
   yours; otherwise it stops. If the repository on GitHub has changes the app didn't make, the save stops rather than
-  overwriting them. If the app's data folder was lost (a new PC), the next save carries on from what is on GitHub, and
-  so does one after a save that was cut off mid-way. If the project's saved repository details look damaged, the app
+  overwriting them. If the app's data folder was lost (a new PC), the next save carries on from what is on GitHub. If a
+  save was cut off and GitHub has anything other than the app's last save or the save it was sending, every save stops
+  until you have sorted it out on GitHub. If the project's saved repository details look damaged, the app
   asks for a repository name again instead of using them.
 - **This computer only**: the phone can't start a save or see this dialog, and nothing else (a task, the queue, a
   practice run, Undo, a check) runs while a save is going.
+
+## Coding practice
+
+**Coding practice** (the trophy button at the top of a project, or on the start page) measures how well the model in use
+writes small web pages on its own, so you can compare models and their settings.
+
+- **What it measures**: a built-in kit of 8 tasks. Six **build** tasks (a counter, a to-do list, a temperature
+  converter, a tip calculator, tabs, a sign-up form check) start from an empty folder; two **fix** tasks (a cart total,
+  a filter that drops the last item) start from a small page with a bug. Each task runs unattended (tools approved
+  automatically) for at most 15 minutes. The app then grades it itself, outside the project: it opens the page in a
+  hidden window and clicks through the task's checks. A task **works** or is **broken**; **could not grade** (the check
+  window failed) and errors are shown but not counted.
+- **Scoreboard**: solved / tried for build and fix tasks and the average time per task, one line per model, settings
+  (mode, sampling, context size; skills off) and kit version. Runs of different kit versions are never mixed. The model
+  and its settings are read when the run starts; if the model or its settings change during the run, it stops.
+- **Uses the GPU**: a run keeps the model busy the whole time, like a batch run. You choose all tasks, the build or fix
+  tasks, or one task, and 1 to 3 tries per task. Models on a rental or OpenRouter need their switch on, for every run.
+  Nothing else (a task, the queue, a batch run, a GitHub save) runs while it goes; **Stop after this task** and
+  **Stop now** end it.
+- **Folders**: each task runs in a new folder, `coding-practice\<run>\<task>-<try>` in the app's data folder
+  (`%APPDATA%\RulZ Coding Agent`), opened like a project but never added to your recent projects. **Open folder**
+  shows it. Your own project opens again when the run ends; if the app closes during a run, it opens again the next
+  time the app starts. Practice folders, with their Undo history, are deleted when the app starts 30 days after the
+  run; the scores stay. Removing a run deletes its folders at once.
+- **From the phone**: the scoreboard and the runs, read only; runs start and stop on the computer.
 
 ## Phone access
 

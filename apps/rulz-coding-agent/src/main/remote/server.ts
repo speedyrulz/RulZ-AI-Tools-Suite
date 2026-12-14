@@ -33,7 +33,11 @@ const COMPUTER_ONLY = new Set([
   'github:status',
   'github:prepare',
   'github:save',
-  'github:leaveOut'
+  'github:leaveOut',
+  // Coding practice: the phone reads the kit and the runs (coding:kit, coding:state, coding:changed), never starts, stops or deletes.
+  'coding:start',
+  'coding:stop',
+  'coding:delete'
 ])
 export const isComputerOnly = (channel: string): boolean => COMPUTER_ONLY.has(channel) || channel.startsWith('remote:') || channel.startsWith('github:')
 

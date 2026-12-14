@@ -416,7 +416,7 @@ export class BatchRunner {
 }
 
 /** Model replies that called tools, in the task's part of the conversation. */
-function toolRounds(session: ProjectSession, task: TaskRecord): number {
+export function toolRounds(session: ProjectSession, task: TaskRecord): number {
   const msgs = session.data.messages
   let start = -1
   for (let i = msgs.length - 1; i >= 0; i--) {
@@ -430,7 +430,7 @@ function toolRounds(session: ProjectSession, task: TaskRecord): number {
 }
 
 /** Why a task ended without a grade: the last error (or warning) the conversation shows for it. */
-function lastProblem(session: ProjectSession, task: TaskRecord): string {
+export function lastProblem(session: ProjectSession, task: TaskRecord): string {
   const notices = session.data.timeline.filter((i) => i.kind === 'notice' && i.taskId === task.id)
   const pick = [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'error') ?? [...notices].reverse().find((i) => i.kind === 'notice' && i.tone === 'warn')
   const text = pick?.kind === 'notice' ? pick.text : ''

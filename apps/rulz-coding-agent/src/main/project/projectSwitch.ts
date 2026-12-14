@@ -44,8 +44,11 @@ export interface SwitchHooks<S extends SwitchSession, R extends { stop(): Promis
   current: () => { session: S | null; runner: R | null }
   /** Lets go of the open project at once: nothing can use it from here on. */
   release: () => void
-  /** Throws a sentence when something (a batch run) forbids switching now. */
-  guard: () => void
+  /**
+   * Throws a sentence when something (a batch run) forbids switching now. `owner` is who switches: a coding practice
+   * run passes its own token, so its own switches go through while it holds the lock.
+   */
+  guard: (owner?: string) => void
   /** Cancels uploads under way for the session's project. */
   dropUploads: (session: S) => void
   /** The state of the project when `abs` is already the open one, else null. */
@@ -62,27 +65,27 @@ export class ProjectSwitcher<S extends SwitchSession, R extends { stop(): Promis
 
   constructor(private readonly hooks: SwitchHooks<S, R, T>) {}
 
-  open(abs: string): Promise<T> {
+  open(abs: string, owner?: string): Promise<T> {
     return this.queue.run(async () => {
       const same = this.hooks.already(abs)
       if (same) return same
-      await this.closeNow()
+      await this.closeNow(owner)
       return this.hooks.create(abs)
     })
   }
 
-  close(): Promise<void> {
-    return this.queue.run(() => this.closeNow())
+  close(owner?: string): Promise<void> {
+    return this.queue.run(() => this.closeNow(owner))
   }
 
   /** Not queued: open() calls it from inside the queue, where waiting for a queued close would never end. */
-  private async closeNow(): Promise<void> {
+  private async closeNow(owner?: string): Promise<void> {
     const h = this.hooks
     const wait = h.cleanupWaitMs ?? CLEANUP_WAIT_MS
     // An earlier switch whose cleanup ran out of time may still be saving or stopping commands: nothing new opens
     // (the same project again included) until it is done.
     if (this.lingering) await withTimeout(this.lingering, wait, 'The last project is still closing. Try again in a moment.')
-    h.guard()
+    h.guard(owner)
     const { session, runner } = h.current()
     if (session?.isRunning) throw new Error('A task is still running. Press Stop first.')
     // An Undo, Redo or Delete under way works on this project's files: closing now would let the next project's

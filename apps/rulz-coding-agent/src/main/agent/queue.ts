@@ -34,6 +34,8 @@ export interface QueueDeps {
   model: () => ModelChoice
   /** A practice batch run is going (the two never run together). */
   batchActive: () => boolean
+  /** Another run that holds the lock (a coding practice run): its sentence, or null. */
+  otherActive?: () => string | null
   broadcast: (state: QueueState) => void
   sleep?: SleepBlocker
   /** How long a request's task may look ended without its task-end reaching the queue before the queue settles it itself. */
@@ -206,6 +208,8 @@ export class QueueRunner {
     if (this.closing) throw new Error('The app is closing.')
     if (s.data.queueState === 'running') throw new Error('The queue is already running.')
     if (this.deps.batchActive()) throw new Error(BATCH_ACTIVE_MESSAGE)
+    const other = this.deps.otherActive?.()
+    if (other) throw new Error(other)
     if (s.isRunning) throw new Error('A task is running. Start the queue once it has finished, or press Stop.')
     if (s.busyWith) throw new Error(`Wait for ${s.busyWith} to finish first.`)
     if (!s.data.queue!.some(startable)) {

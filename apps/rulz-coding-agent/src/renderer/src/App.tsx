@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Toaster } from 'sonner'
+import { CodingPracticeDialog } from './components/CodingPractice'
 import { NotConnectedScreen } from './components/NotConnected'
 import { SettingsDialog } from './components/SettingsDialog'
 import { Button, TooltipProvider } from './components/ui'
@@ -14,6 +15,8 @@ export function App() {
   const settings = useApp((s) => s.settings)
   const connection = useApp((s) => s.connection)
   const project = useWorkspace((s) => s.project)
+  const codingOpen = useApp((s) => s.codingOpen)
+  const setCodingOpen = useApp((s) => s.setCodingOpen)
   const [ready, setReady] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -49,6 +52,8 @@ export function App() {
     <TooltipProvider>
       {page}
       <SettingsDialog />
+      {/* Here, not in a page: a coding practice run opens other projects while it runs, and the dialog stays. */}
+      <CodingPracticeDialog open={codingOpen} onOpenChange={setCodingOpen} />
       <Toaster
         theme={settings.theme === 'light' ? 'light' : settings.theme === 'system' ? 'system' : 'dark'}
         position="bottom-right"
