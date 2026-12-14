@@ -1949,8 +1949,48 @@ describe('saved checks ("Keep what works working")', () => {
       // A task that changed nothing doesn't run them.
       await h.run('Look at the styles')
       expect(seen).toHaveLength(2)
+      // task-end tells what they found (the queue pauses on it); the task without a run says nothing.
+      const ends = h.events.filter((e): e is Extract<AgentEvent, { type: 'task-end' }> => e.type === 'task-end')
+      expect(ends[0].checks).toEqual({ works: 1, broken: 1, couldNotRun: 1 })
+      expect(ends[1]).not.toHaveProperty('checks')
+      expect(ends.every((e) => !('cutOff' in e))).toBe(true)
     } finally {
       await h.close()
+    }
+  }, 60_000)
+
+  it('task-end counts saved checks that could not run: the pages were not allowed, or the run itself failed', async () => {
+    const seen: Seen[] = []
+    const denied = await harness([write('style.css'), { content: 'Done.' }], {
+      settings: { approval: 'careful' },
+      answer: (p) => (p.kind === 'approval' && p.action.startsWith('Click and type') ? { kind: 'approval', decision: 'deny' } : { kind: 'approval', decision: 'allow' }),
+      checkPage: fakePage(seen, () => 'milk')
+    })
+    try {
+      writeFileSync(join(denied.root, 'index.html'), '<button>Add</button>')
+      seed(denied, [{ name: 'One' }, { name: 'Two' }])
+      await denied.run('Change the colours')
+      expect(seen).toHaveLength(0)
+      const end = denied.events.find((e): e is Extract<AgentEvent, { type: 'task-end' }> => e.type === 'task-end')!
+      expect(end.checks).toEqual({ works: 0, broken: 0, couldNotRun: 2 })
+    } finally {
+      await denied.close()
+    }
+    // The run itself failing ("I couldn't run the saved checks") counts as could not run, never as a clean result.
+    const failing = await harness([write('style.css'), { content: 'Done.' }], {
+      checkPage: fakePage(seen, () => 'milk'),
+      appRun: () => {
+        throw new Error('the runner broke')
+      }
+    })
+    try {
+      seed(failing, [{ name: 'Server page', page: { kind: 'server', path: '/' } }, { name: 'File page' }])
+      await failing.run('Change the colours')
+      expect(notices(failing).at(-1)!.text).toMatch(/^I couldn't run the saved checks: the runner broke/)
+      const end = failing.events.find((e): e is Extract<AgentEvent, { type: 'task-end' }> => e.type === 'task-end')!
+      expect(end.checks).toEqual({ works: 0, broken: 0, couldNotRun: 2 })
+    } finally {
+      await failing.close()
     }
   }, 60_000)
 

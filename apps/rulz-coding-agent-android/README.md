@@ -55,6 +55,11 @@ by itself, since every try counts towards the computer's limit; **Try again** on
 - **Quick prompts**: a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text
   in the box (added on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on
   the pencil, to edit or delete it. One list of up to 30, kept on the phone for every project and computer.
+- **Queue** (needs RulZ Coding Agent 0.29.0): the list button beside the message box adds what you typed to the
+  computer's task queue instead of sending it. The **Queue** bar above the box opens the list: each request's state,
+  move up or down and remove for the ones that have not started, **Start queue** (with the warning and your yes for a
+  model on a rented computer or at OpenRouter), **Pause** (after the running task), **Stop queue**, **Clear finished**,
+  and why it paused. Each request runs as an ordinary task that waits for you on approvals and questions.
 - **Is this OK?**: approval requests come up as a sheet over whatever you're looking at. **Allow**, **Allow for this
   task** or **Don't allow**; the back button leaves the app rather than refusing by accident.
 - **Steps** and **Files**: each step with its command and output, and each changed file as a diff. When the agent keeps

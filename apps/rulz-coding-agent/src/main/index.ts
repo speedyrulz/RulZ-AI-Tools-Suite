@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
 import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
@@ -10,6 +10,7 @@ import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
+import { QueueRunner } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
@@ -255,6 +256,20 @@ async function main(): Promise<void> {
     broadcast: (state) => broadcast('batch:changed', state)
   })
 
+  // ---- The task queue (attended: approvals and questions wait for the owner; the loop lives here too) ----
+  const queue = new QueueRunner({
+    session: () => session,
+    model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
+    batchActive: () => batch.active,
+    broadcast: (state) => broadcast('queue:changed', state),
+    sleep: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) }
+  })
+  /** Refuses while a batch run or the queue runs: the handlers that start a task, change the project or its history. */
+  const assertIdle = (): void => {
+    batch.assertIdle()
+    queue.assertIdle()
+  }
+
   // Built from the root the calling session passes, never from whichever project is open now: an Undo that was still
   // running when the project was switched must not restore the old project's files into the new one.
   const snapshotter = async (kind: 'git' | 'copy' | 'auto', root: string): Promise<Snapshotter> => {
@@ -288,7 +303,7 @@ async function main(): Promise<void> {
       runner = null
       current = null
     },
-    guard: () => batch.assertIdle(),
+    guard: () => assertIdle(),
     // Uploads under way for this project are cancelled (a phone's half-sent PDF).
     dropUploads: (s) => void attachments.dropProject(s.root).catch(() => undefined),
     already: (abs) => (session && current && resolve(session.root).toLowerCase() === abs.toLowerCase() ? session.state(current.name, current.lastOpened) : null),
@@ -320,6 +335,7 @@ async function main(): Promise<void> {
       emit: (e) => {
         broadcast('agent:event', e)
         batch.onAgentEvent(e)
+        queue.onAgentEvent(e)
       },
       activity: setActivity,
       models: () => connection.models,
@@ -431,7 +447,7 @@ async function main(): Promise<void> {
     client,
     models: () => connection.models,
     assertIdle: (what) => {
-      batch.assertIdle()
+      assertIdle()
       if (session?.isRunning) throw new Error(`A task is running. Wait for it to finish or press Stop, then ${what}.`)
     },
     refreshModels: () => void refreshModels()
@@ -463,11 +479,11 @@ async function main(): Promise<void> {
   })
 
   handle('task:start', async (path, text, ids) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     // Checked before anything starts: a message with a PDF that is not known here does not start at all.
     const args = await startArguments(s, text, ids)
-    batch.assertIdle()
+    assertIdle()
     if (s !== session) throw new Error('That project is not open.')
     s.start(args.text, { attachments: args.attachments })
   })
@@ -486,17 +502,30 @@ async function main(): Promise<void> {
     return client.setReKit(kitDir)
   })
   handle('batch:state', () => batch.state())
-  handle('batch:start', (path, label, options, record, rentalOk) => batch.start(path, label, options, record, typeof rentalOk === 'boolean' ? rentalOk : undefined))
+  handle('batch:start', (path, label, options, record, rentalOk) => {
+    // A batch run and the queue never run together.
+    queue.assertIdle()
+    return batch.start(path, label, options, record, typeof rentalOk === 'boolean' ? rentalOk : undefined)
+  })
   handle('batch:stop', (mode) => batch.stop(mode))
+  handle('queue:state', (path) => queue.state(path))
+  handle('queue:add', (path, text) => queue.add(path, text))
+  handle('queue:remove', (path, id) => queue.remove(path, id))
+  handle('queue:move', (path, id, delta) => queue.move(path, id, delta))
+  // A client that sends no yes is too old to ask for one: a model off this computer is then refused (see QueueRunner.start).
+  handle('queue:start', (path, offMachineOk) => queue.start(path, typeof offMachineOk === 'boolean' ? offMachineOk : undefined))
+  handle('queue:pause', (path) => queue.pause(path))
+  handle('queue:stop', (path) => queue.stop(path))
+  handle('queue:clearDone', (path) => queue.clearDone(path))
   handle('batch:delete', (id) => batch.delete(id))
   handle('re:start', async (path, req) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     // Decides whether the task gets skills, too (a practice task that asks for them and cannot have them is refused here).
     const t = await buildReTask(req, s.root, client)
     // Preparing the copy takes a moment: a batch run or another task may have started meanwhile.
-    batch.assertIdle()
+    assertIdle()
     if (s !== session) throw new Error('The project was closed.')
     s.start(t.text, { shown: t.shown, re: t.info })
   })
@@ -505,7 +534,7 @@ async function main(): Promise<void> {
   handle('task:cancelNote', (path, id) => requireSession(path).cancelNote(id))
   handle('task:interrupt', (path) => requireSession(path).interrupt())
   handle('task:undo', async (path, taskId) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     const r = runner
     // The app is stopped inside the session's reservation (see ProjectSession.undo): a project switch while it stops is refused.
@@ -514,14 +543,14 @@ async function main(): Promise<void> {
     return stateOf(s)
   })
   handle('task:deleteItem', async (path, itemId) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     await s.deleteItem(itemId)
     if (s === session) projectChanged()
     return stateOf(s)
   })
   handle('task:redo', async (path, taskId, text) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     const r = runner
     await s.redo(taskId, text, async () => {
@@ -552,11 +581,11 @@ async function main(): Promise<void> {
     return requireRunner(path).get()
   })
   handle('run:askAgent', (path) => {
-    batch.assertIdle()
+    assertIdle()
     return requireSession(path).start('How do I run this app?', { howToRun: true })
   })
   handle('run:fix', async (path) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     const r = requireRunner(path)
@@ -568,7 +597,7 @@ async function main(): Promise<void> {
     s.start(fixRunTask(before), { shown: FIX_RUN_SHOWN })
   })
   handle('run:share', async (path) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     // A running app holds its files open, and packaging rebuilds them.
@@ -578,7 +607,7 @@ async function main(): Promise<void> {
     s.start(SHARE_TASK, { shown: SHARE_SHOWN, share: true })
   })
   handle('run:check', async (path) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     // The check starts the app itself, and a running copy would hold its port and files.
@@ -588,14 +617,14 @@ async function main(): Promise<void> {
     s.start(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
   })
   handle('run:fixCheck', (path, taskId) => {
-    batch.assertIdle()
+    assertIdle()
     requireSession(path).startFixCheck(String(taskId))
   })
 
   // ---- Saved checks (the list and Run/Delete are on this computer only; see remote/server.ts) ----
   handle('checks:list', (path) => requireSession(path).listChecks())
   handle('checks:run', (path, ids) => {
-    batch.assertIdle()
+    assertIdle()
     requireSession(path).runChecksNow(ids)
   })
   handle('checks:delete', (path, id) => requireSession(path).deleteCheck(id))
@@ -629,6 +658,8 @@ async function main(): Promise<void> {
     const s = session
     // A run going now is left as stopped, its task in progress as not tried (see BatchRunner.stop).
     batch.stop('now')
+    // Before the task is stopped: the queue is left paused as "the app was closed", and the computer may sleep again.
+    queue.dispose()
     const closeSession = async (): Promise<void> => {
       if (!s) return
       s.stop()

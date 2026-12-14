@@ -1,5 +1,5 @@
 import type { TimelineItem } from '@shared/types'
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, ListPlus, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
@@ -10,6 +10,7 @@ import { toast } from 'sonner'
 import { LogoMark } from '../components/Logo'
 import { MessageActions } from '../components/MessageActions'
 import { QuickPrompts } from '../components/QuickPrompts'
+import { QueueBar, QueueSheet, useQueueSync } from '../components/QueueSheet'
 import { Markdown } from '../components/Markdown'
 import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
@@ -20,11 +21,12 @@ import { cn, formatTokens } from '../lib/format'
 import { composerMode, visibleNotes } from '../lib/composerLogic'
 import { helperAnswer, helperChoices, helperMarker, helperWarning } from '../lib/stuckHelp'
 import { withQuickPrompt } from '../lib/quickPrompts'
-import { useNotesSupported } from '../stores/computerVersion'
+import { useNotesSupported, useQueueSupported } from '../stores/computerVersion'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { draftOf, selectDraft, useComposer } from '../stores/composer'
 import { useUi, type Tab } from '../stores/ui'
 import { undoableTask, useWorkspace } from '../stores/workspace'
+import { useQueue } from '../stores/queue'
 
 const EXAMPLES = ['Make a simple to-do list desktop app', 'Make a calculator website with big buttons', 'Make a video upscaler with a drag-and-drop window']
 
@@ -673,6 +675,21 @@ function Composer() {
   // No attaching while a task runs or a question is open: PDFs only go with the message that starts a task.
   const canAttach = !pdfOlder && !running && !prompt
   const canSend = noting ? !!text.trim() : llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
+  // The task queue (RulZ Coding Agent 0.29.0): a request can be added at any time, without attachments.
+  const queueSupported = useQueueSupported()
+  useQueueSync()
+  const [queueOpen, setQueueOpen] = useState(false)
+  const canQueue = queueSupported && !answering && !!text.trim() && pdfChips.length === 0
+  const queueIt = async (): Promise<void> => {
+    if (!canQueue || sending) return
+    const sent = text
+    sending = true
+    try {
+      if ((await useQueue.getState().add(sent)) && draftOf(projectPath) === sent) setText('')
+    } finally {
+      sending = false
+    }
+  }
 
   useEffect(() => {
     const fill = (e: Event): void => {
@@ -728,6 +745,12 @@ function Composer() {
     <div className="pb-safe shrink-0 border-t border-border bg-panel px-3 pt-2.5">
       <ReloadBar mode="coding" className="mb-2.5" />
       <RentalGoneNote className="mb-2.5" />
+      {queueSupported && (
+        <>
+          <QueueBar onOpen={() => setQueueOpen(true)} />
+          <QueueSheet open={queueOpen} onOpenChange={setQueueOpen} />
+        </>
+      )}
       <PdfChips />
       {waiting.length > 0 && (
         <div className="mb-2.5 flex flex-col gap-1.5" aria-label="Notes waiting for my next step">
@@ -786,6 +809,11 @@ function Composer() {
           )}
           aria-label={noting ? 'Note for the agent' : 'What should I build or change?'}
         />
+        {canQueue && !noting && (
+          <IconButton label="Add to queue" onClick={() => void queueIt()}>
+            <ListPlus size={21} />
+          </IconButton>
+        )}
         {noting ? null : running && !answering ? (
           <Button variant="danger" className="size-11 shrink-0 rounded-full px-0" aria-label="Stop" onClick={stop}>
             <Square size={16} fill="currentColor" />
@@ -800,6 +828,11 @@ function Composer() {
         <div className="-mt-1 pb-2.5">
           <p className="pb-1.5 text-[12px] leading-snug text-faint">Send now cuts my current reply short so the note applies at once.</p>
           <div className="flex items-center justify-end gap-2">
+            {queueSupported && (
+              <IconButton className="size-9" label="Add to queue" disabled={!canQueue} onClick={() => void queueIt()}>
+                <ListPlus size={18} />
+              </IconButton>
+            )}
             <Button size="sm" aria-label="Send now: cut my current reply short so the note applies at once" disabled={!canSend} onClick={() => void submit(true)}>
               <CornerDownRight size={15} /> Send now
             </Button>

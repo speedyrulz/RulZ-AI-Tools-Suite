@@ -166,6 +166,39 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   projects. **Show my built-in instructions** displays the fixed part they're added to (it holds the tool and
   safety rules, so it can't be replaced).
 
+## Queue
+
+Line up several requests for the open project and let the agent work through them, one after another, while you do
+something else. Type a request and press **Add to queue** (beside **Send**; also while a task runs) instead of sending it.
+The **Queue** list above the message box shows each request with its state (waiting, running, done, stopped, failed),
+**Show** for the task a request started, and up, down and remove for requests that have not started.
+
+- **Start queue** runs the waiting requests in order. Each one is an ordinary task, with its own restore point and
+  **Undo last task**. Nothing is approved for you: at **Careful** and **Balanced** every command waits for your yes, a
+  question waits for your answer and an "I'm stuck" pause waits for you, here or on the phone, so choose **Hands-off**
+  if you'll be away. The conversation says so when the queue starts.
+- After a task that finished, the next request starts at once. The queue **pauses**, with the reason, when a task was
+  stopped, failed, ended because the model's replies kept getting cut off, or when the saved checks after it found
+  something broken or could not run: later requests usually build on earlier ones, so have a look, then press
+  **Start again** to go on with the next request (the one that failed is not run again; add it again if you want).
+  When the list is done, the conversation says "The queue is finished."
+- **Pause** pauses once the running task has finished; **Stop queue** stops it now and pauses. **Clear finished** takes
+  the done, stopped and failed requests off the list.
+- While the queue runs, also between two requests, everything that would start other work is refused with "The queue is
+  running. Pause it first.": typing a task, Undo, Redo, Delete, Run again, Fix this, Share my app, Check my app, Fix
+  these, Run now in Checks, batch runs and opening another project. Answering approvals and questions, notes, Stop and
+  adding to the queue keep working. A batch run and the queue never run together.
+- With a model on a rented computer or at OpenRouter, Start asks for your yes first (every time; the app checks it
+  itself). Before each request the model is checked again: the queue pauses if the model went off this computer
+  without that yes, or changed while it was off it.
+- The computer is kept from going to sleep while the queue runs (Windows' "prevent app suspension"); the display may
+  still turn off.
+- Up to 30 requests of up to 4,000 characters, text only (no attachments). The list is saved with the project. If the
+  app is closed while the queue runs, it opens paused ("The app was closed while the queue ran."), with the request that
+  was running marked stopped; it never carries on by itself.
+- **Known limit**: a task that ends by asking you something in its last message (rather than with the question tool)
+  counts as done, and the queue goes on with the next request.
+
 ## Phone access
 
 Watch and control your projects from your Android phone with

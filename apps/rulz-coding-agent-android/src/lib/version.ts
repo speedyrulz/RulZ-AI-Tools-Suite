@@ -4,6 +4,8 @@
 export const NOTES_MIN_VERSION = '0.11.0'
 /** Deleting a message and running a request again (task:deleteItem, task:redo). */
 export const MESSAGE_ACTIONS_MIN_VERSION = '0.12.0'
+/** The task queue (queue:state, queue:add, queue:start…). */
+export const QUEUE_MIN_VERSION = '0.29.0'
 
 /** "0.27.1", "v0.28.0-beta" and "1.2" give their numbers; anything else (empty, garbled) gives null. */
 export function parseVersion(version: string | undefined | null): number[] | null {

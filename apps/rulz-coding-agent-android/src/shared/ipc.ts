@@ -16,6 +16,7 @@ import type {
   ProjectInfo,
   ProjectState,
   PromptAnswer,
+  QueueState,
   ReOverview,
   ReStartRequest,
   RemotePairing,
@@ -137,6 +138,26 @@ export interface IpcInvoke {
   'batch:stop': (mode: 'after' | 'now') => BatchState
   /** Removes a saved run from the scoreboard (not the running one). */
   'batch:delete': (id: string) => BatchState
+  /** The open project's task queue. */
+  'queue:state': (projectPath: string) => QueueState
+  /** Adds a request to the end of the queue (at most 30 items, 4,000 characters each); allowed while a task or the queue runs. */
+  'queue:add': (projectPath: string, text: string) => QueueState
+  /** Removes a request that has not started yet. */
+  'queue:remove': (projectPath: string, id: string) => QueueState
+  /** Moves a request that has not started yet up (negative) or down among the others still waiting. */
+  'queue:move': (projectPath: string, id: string, delta: number) => QueueState
+  /**
+   * Starts (or carries on with) the queue: its requests run one after another as ordinary tasks, each waiting for the
+   * owner on approvals and questions. `offMachineOk`: the owner's yes for a model on a rented computer or at OpenRouter;
+   * the main process refuses such a model without it.
+   */
+  'queue:start': (projectPath: string, offMachineOk?: boolean) => QueueState
+  /** Pauses the queue once the running task ends. */
+  'queue:pause': (projectPath: string) => QueueState
+  /** Stops the running task now and pauses the queue. */
+  'queue:stop': (projectPath: string) => QueueState
+  /** Removes the requests that are done, stopped or failed. */
+  'queue:clearDone': (projectPath: string) => QueueState
   /** Saves the owner's "Things to always remember" for the project. */
   'project:setMemory': (projectPath: string, text: string) => void
 
@@ -177,6 +198,8 @@ export interface IpcEvents {
   'remote:changed': RemoteStatus
   /** A batch run started, moved on, stopped or was removed. */
   'batch:changed': BatchState
+  /** The open project's task queue changed (a request added, started, finished; the queue paused…). */
+  'queue:changed': QueueState
 }
 
 export type InvokeChannel = keyof IpcInvoke

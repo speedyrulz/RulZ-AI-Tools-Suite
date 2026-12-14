@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, ListChecks, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -9,6 +9,7 @@ import { HistoryDialog } from '../components/HistoryDialog'
 import { NotesDialog } from '../components/NotesDialog'
 import { ChecksDialog } from '../components/ChecksDialog'
 import { PdfChip } from '../components/PdfChips'
+import { QueuePanel } from '../components/QueuePanel'
 import { ReDialog, useReOverview } from '../components/ReDialog'
 import { LogoMark } from '../components/Logo'
 import { Markdown } from '../components/Markdown'
@@ -23,6 +24,7 @@ import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
 import { undoableTask, useWorkspace } from '../stores/workspace'
+import { useQueue } from '../stores/queue'
 import { ThemeToggle } from './Home'
 import { whyNotDelete, whyNotRedo } from '@shared/history'
 import { CLOUD_NOTE, CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
@@ -331,7 +333,7 @@ function Conversation() {
           if (item.kind === 'user') {
             if (editing === item.id) return <EditRequest key={item.id} item={item} onClose={() => setEditing(null)} />
             return (
-              <div key={item.id} className="group flex flex-col items-end gap-1">
+              <div key={item.id} className="group flex flex-col items-end gap-1" data-task-request={item.taskId}>
                 {item.note && (
                   <span className="flex items-center gap-1 text-[11px] text-faint">
                     <CornerDownRight size={12} />
@@ -760,6 +762,7 @@ function Composer() {
   const attachPaths = useAttachments((s) => s.attachPaths)
   const removeChip = useAttachments((s) => s.remove)
   const clearSent = useAttachments((s) => s.clearSent)
+  const addToQueue = useQueue((s) => s.add)
   const [text, setText] = useState('')
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
@@ -819,6 +822,19 @@ function Composer() {
     }
   }
 
+  /** Queued requests carry text only; adding is allowed at any time, also while a task or the queue runs. */
+  const canQueue = connected && !!projectPath && !answering && !!text.trim() && chips.length === 0
+  const queueIt = async (): Promise<void> => {
+    if (!canQueue || sending.current) return
+    const sent = text
+    sending.current = true
+    try {
+      if (await addToQueue(sent)) setText((current) => (current === sent ? '' : current))
+    } finally {
+      sending.current = false
+    }
+  }
+
   const pickPdfs = async (): Promise<void> => {
     if (!canAttach || !projectPath) return
     try {
@@ -845,6 +861,7 @@ function Composer() {
   return (
     <div className="mx-auto w-full max-w-3xl px-6 pt-3 pb-5">
       <ReloadBar mode="coding" className="mb-2" />
+      <QueuePanel />
       {running && notes.length > 0 && (
         <div className="mb-2 flex flex-col gap-1.5">
           {notes.map((n) => (
@@ -930,6 +947,21 @@ function Composer() {
             <DraftMeter />
             <CostMeter />
             <ContextMeter />
+            {!answering &&
+              (noting ? (
+                // While a task runs the row is full (Now, Add note, Stop): the icon alone.
+                <IconButton label="Add to queue" disabled={!canQueue} onClick={() => void queueIt()}>
+                  <ListPlus size={16} />
+                </IconButton>
+              ) : (
+                <Tooltip content={chips.length ? 'Queued requests can’t have attachments' : 'Run this after the tasks before it, one after another'}>
+                  <span>
+                    <Button className="h-10 px-3 text-sm" disabled={!canQueue} onClick={() => void queueIt()}>
+                      <ListPlus size={15} /> Add to queue
+                    </Button>
+                  </span>
+                </Tooltip>
+              ))}
             {noting && (
               <>
                 <Tooltip content="Stop my current reply and apply this note now (running commands keep going) · Ctrl+Enter">

@@ -372,6 +372,10 @@ export class ProjectSession {
   private checkBackgroundIds = new Set<string>()
   /** The saved checks started running in this task (their page steps may change files, and a copy restore point can't see that). */
   private checksStarted = false
+  /** The running task ended because the model's replies kept getting cut off (told with task-end, for the queue). */
+  private endCutOff = false
+  /** What the running task's saved checks found (told with task-end, for the queue); null when none ran. */
+  private endChecks: { works: number; broken: number; couldNotRun: number } | null = null
 
   constructor(
     public data: ProjectData,
@@ -501,6 +505,12 @@ export class ProjectSession {
     } finally {
       this.busy = null
     }
+  }
+
+  /** A notice in the conversation from outside a task (the queue): saved with the project. */
+  postNotice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string): void {
+    if (this.closed) return
+    this.notice(text, tone, taskId)
   }
 
   /** `shown` is what the conversation shows when the model gets a longer text (e.g. "Fix this"). */
@@ -885,6 +895,8 @@ export class ProjectSession {
     this.taskPdfs = this.pdfOffered() && !savedChecks ? pdfsForPrompt(this.data.timeline.filter((i): i is Extract<TimelineItem, { kind: 'user' }> => i.kind === 'user')) : []
     let snap: Snapshotter | null = null
     this.checksStarted = false
+    this.endCutOff = false
+    this.endChecks = null
     try {
       this.setStatus({ phase: 'working', text: 'Saving a restore point…' })
       try {
@@ -948,6 +960,7 @@ export class ProjectSession {
       })
 
       const ended = await this.loop(task, signal, snap)
+      if (ended === 'cut-off') this.endCutOff = true
       // Inside the task, before the final look at the files: Stop ends the checks, and Undo covers what the app writes meanwhile.
       if (ended === 'done' && this.savingOffered()) await this.autoChecks(task, signal, snap)
       task.outcome = 'done'
@@ -1047,12 +1060,23 @@ export class ProjectSession {
         this.setStatus({ phase: 'idle' })
         this.deps.activity('idle')
         this.deps.refreshModels()
-        this.emit({ type: 'task-end', task, runCommand: this.data.runCommand })
+        this.emit({
+          type: 'task-end',
+          task,
+          runCommand: this.data.runCommand,
+          ...(this.endCutOff ? { cutOff: true as const } : {}),
+          ...(this.checksFound() ?? {})
+        })
       } catch {
         // Same: the state is already reset; what is left is only telling the screens.
       }
       await this.saveNow().catch(() => undefined)
     }
+  }
+
+  /** What the ending task's saved checks found, for task-end (a method: run() set the field to null at its start, and TypeScript keeps that). */
+  private checksFound(): { checks: { works: number; broken: number; couldNotRun: number } } | null {
+    return this.endChecks ? { checks: { ...this.endChecks } } : null
   }
 
   /** Gives every tool call without a result a "stopped" result, so the conversation stays valid. */
@@ -1364,12 +1388,16 @@ export class ProjectSession {
       if (e instanceof StopTask || signal.aborted) throw e
       this.updateStep(step, { status: 'error', note: (e as Error).message })
       this.notice(`I couldn't run the saved checks: ${(e as Error).message}`, 'warn', task.id)
+      // None of them ran: for the queue that is "could not run", never a clean result.
+      this.endChecks = { works: 0, broken: 0, couldNotRun: n }
       return
     } finally {
       if (app && 'stop' in app && app.stop) await app.stop().catch(() => undefined)
     }
     const at = Date.now()
     for (const r of results) r.check.last = { at, result: r.result, detail: r.detail }
+    const count = (kind: CheckResultKind): number => results.filter((r) => r.result === kind).length
+    this.endChecks = { works: count('works'), broken: count('broken'), couldNotRun: count('could-not-run') }
     this.data.checkRuns = [...(this.data.checkRuns ?? []).filter((x) => x.taskId !== task.id), { taskId: task.id, at, results: results.map((r) => ({ id: r.check.id, result: r.result, detail: r.detail })) }]
     const notice = resultsNotice(results.map((r) => ({ name: r.check.name, result: r.result, detail: r.detail })))
     const word = { works: 'works', broken: 'broken', 'could-not-run': 'could not run' } as const

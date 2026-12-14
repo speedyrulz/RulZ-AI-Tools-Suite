@@ -435,7 +435,16 @@ export type AgentEvent =
   | { type: 'files'; projectPath: string; taskId: string; files: ChangedFile[] }
   | { type: 'prompt'; projectPath: string; prompt: PendingPrompt | null }
   /** `runCommand`: how to run the app after the task (sent since 0.19.0; older versions leave it out). */
-  | { type: 'task-end'; projectPath: string; task: TaskRecord; runCommand?: string | null }
+  | {
+      type: 'task-end'
+      projectPath: string
+      task: TaskRecord
+      runCommand?: string | null
+      /** The model's replies kept getting cut off, so the task ended early (sent since 0.29.0). */
+      cutOff?: true
+      /** What the saved checks run at the end of the task found, when they ran (sent since 0.29.0). */
+      checks?: { works: number; broken: number; couldNotRun: number }
+    }
   | { type: 'tasks'; projectPath: string; tasks: TaskRecord[] }
   | { type: 'context'; projectPath: string; context: ContextUsage }
   | { type: 'draft'; projectPath: string; taskId: string; draft: DraftStats }
@@ -751,4 +760,36 @@ export interface BatchState {
   activeId: string | null
   /** A stop was asked for: 'after' finishes the task in progress first, 'now' stops it too. */
   stopping: 'after' | 'now' | null
+}
+
+// ---------- The task queue (requests that run one after another while the owner is away) ----------
+
+/**
+ * 'paused-here': the queue paused before this request started (the model check failed); it runs when the queue is
+ * started again. 'stopped': its task was stopped. 'failed': its task failed, was cut off, or broke saved checks.
+ */
+export type QueueItemStatus = 'waiting' | 'running' | 'done' | 'stopped' | 'failed' | 'paused-here'
+
+export interface QueueItem {
+  id: string
+  /** The request, as typed (at most 4,000 characters). */
+  text: string
+  status: QueueItemStatus
+  /** The task this request started, once it started. */
+  taskId?: string
+  /** Why it was stopped, failed or paused here. */
+  note?: string
+}
+
+/** 'running' also between two requests; 'paused' after a problem or the owner's Pause/Stop. */
+export type QueueRunState = 'idle' | 'running' | 'paused'
+
+export interface QueueState {
+  projectPath: string
+  items: QueueItem[]
+  state: QueueRunState
+  /** Why the queue paused, in plain words. */
+  pausedWhy?: string
+  /** Pause was pressed: the queue pauses once the running task ends. */
+  pausing?: boolean
 }
