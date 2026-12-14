@@ -195,14 +195,15 @@ sign-in at a shared address such as `github.io` is refused.
 
 What the sign-in guard covers: the crawler itself never opens a risky address, as a link, a start address or a
 redirect step. Every request of a signed-in page and its frames (pictures, scripts, the page's own requests and
-WebSockets) is checked by the browser, each redirect step included. While signed in, a page cannot open windows of its
-own (links and forms meant for a new window open in the same one, and every request of a window that still appears is
-blocked until it is closed), its background workers do not run, and it cannot send requests meant to outlive the page
-(beacons, pings). A file such as a script or picture is not refused for its name alone when the name is more than a
-risky word (`logout-modal.js` loads, `logout.js` does not), so a site action dressed up as such a file
-(`/account/delete-user.js`) is not caught. Known limit: the guard is strong against ordinary sites, but not a guarantee against a page written to
-defeat it. In particular a site's own preloading markup (speculation rules, which prefetch or prerender pages in the
-background) is not checked: no browser setting stops it. It does the same to you when you visit that page in Chrome.
+WebSockets) is checked by the browser, each redirect step included. A window the page opens gets every request blocked
+and is closed at once, while the crawl's page stays where it is. Background workers do not start, and the page cannot
+send requests meant to outlive it (beacons, pings).
+
+Known limits: the guard is strong against ordinary sites, but not a guarantee against a page written to defeat it. A
+site's own preloading markup (speculation rules, which prefetch or prerender pages in the background) is not checked:
+no browser setting stops it, and it does the same to you when you visit that page in Chrome. A file such as a script or
+picture is not refused for its name alone when the name is more than a risky word (`logout-modal.js` loads,
+`logout.js` does not), so a site action dressed up as such a file (`/account/delete-user.js`) is not caught.
 
 **Export as training dataset** (since 1.13.0): on a finished search, **Export as training dataset** copies the shown
 pictures (the chosen description and **Show confidence**, as the zip) into an empty or new folder, each with a
