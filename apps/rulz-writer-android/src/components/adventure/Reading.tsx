@@ -1,15 +1,19 @@
 import { MoreVertical, Square } from 'lucide-react'
 import type { Adventure, AdventureJob, AdventureNode, NodeInput } from '@shared/adventure'
 import { childForChoice } from '@shared/adventure'
+import { readingStyle } from '../../lib/readingPrefs'
+import { useApp } from '../../stores/app'
 import { Button, Field, IconButton, Textarea } from '../ui'
 
 export function PassageCard({ node, next, onMenu }: { node: AdventureNode, next?: NodeInput, onMenu: () => void }) {
+  const textSize = useApp((s) => s.textSize)
+  const lineSpacing = useApp((s) => s.lineSpacing)
   return (
     <article className="rounded-xl border border-border bg-panel p-4">
       <div className="flex justify-end">
         <IconButton label="Passage menu" onClick={onMenu}><MoreVertical size={18} /></IconButton>
       </div>
-      <p className="whitespace-pre-wrap leading-relaxed">{node.text}</p>
+      <p className="whitespace-pre-wrap" style={readingStyle(textSize, lineSpacing)}>{node.text}</p>
       {next && next.kind !== 'start' && (
         <p className="mt-4 text-sm text-muted">{next.kind === 'choice' ? 'You chose: ' : 'You: '}{next.text}</p>
       )}

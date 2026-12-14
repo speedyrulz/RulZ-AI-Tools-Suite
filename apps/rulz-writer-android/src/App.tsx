@@ -82,6 +82,11 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
       return true
     }
     const ui = useUi.getState()
+    // Focus mode ends first; the back button does nothing else this time.
+    if (ui.focus) {
+      ui.setFocus(false)
+      return true
+    }
     if (ui.view === 'projects') return false
     if (ui.view === 'adventure-play') useAdventure.getState().close()
     if (ui.view === 'workspace') {
@@ -118,7 +123,7 @@ export function App() {
     useJobs.getState().clear()
     useAdventure.getState().close()
     useGuided.getState().reset()
-    useUi.setState({ view: 'projects', sceneId: null })
+    useUi.setState({ view: 'projects', sceneId: null, focus: false })
   }, [currentId])
 
   let page

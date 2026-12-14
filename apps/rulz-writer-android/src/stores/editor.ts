@@ -26,6 +26,7 @@ import {
 import { errorMessage } from '../lib/format'
 import { loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
+import { canRedo, canUndo, emptyHistory, recordStep, recordTyping, redoStep, undoStep, type History } from '../lib/undo'
 import { currentComputer } from './link'
 
 // One open text file on the phone (a scene, or a bible entry): the buffer, the autosave, conflicts, the unsaved
@@ -51,10 +52,19 @@ export interface EditorState {
   /** Lets go of the file without saving (another computer was chosen); the unsaved draft stays in Preferences. */
   drop: () => void
   edit: (text: string) => void
+  /** Whether undo() or redo() has a step to go to (history is in memory, per open file). */
+  canUndo: boolean
+  canRedo: boolean
+  /** Puts the earlier text back through the typing path (draft kept, autosave scheduled). Nothing while read-only, locked or in conflict. */
+  undo: () => void
+  redo: () => void
   /** Saves now (waiting for a save in flight). Resolves when the buffer is saved or the save was refused. */
   saveNow: () => Promise<void>
   /** Puts text in the buffer and saves it at once (accepting an AI result). */
   applyText: (text: string) => Promise<boolean>
+  /** Puts an earlier version of `path` back: saves unsaved edits first (so they reach the history), then applies it
+   *  like an accept (saved with a snapshot of the text it replaces, one undo step). Null when done, else why not. */
+  restoreVersion: (path: string, text: string) => Promise<string | null>
   keepMine: () => Promise<void>
   useDisk: () => void
   /** Loads the computer's version, dropping unsaved edits (unless more was typed while it was being read). */
@@ -124,8 +134,15 @@ async function forgetDraft(folder: string, path: string): Promise<void> {
   persistDrafts()
 }
 
-export function createEditor(): EditorStore {
+export function createEditor(now: () => number = Date.now): EditorStore {
   return create<EditorState>((set, get) => {
+    /** The undo history of the open file. Cleared whenever another file opens or the text comes from the computer. */
+    let history: History = emptyHistory
+    const setHistory = (h: History): void => {
+      history = h
+      if (get().canUndo !== canUndo(h) || get().canRedo !== canRedo(h)) set({ canUndo: canUndo(h), canRedo: canRedo(h) })
+    }
+    const clearHistory = (): void => setHistory(emptyHistory)
     let timer: ReturnType<typeof setTimeout> | null = null
     let inflight: Promise<void> | null = null
     let epoch = 0
@@ -137,6 +154,20 @@ export function createEditor(): EditorStore {
     let wanted: { folder: string; path: string } | null = null
     /** Counts open() calls, so an older one that was waiting for leave() gives up. */
     let openId = 0
+
+    /** Puts text into the buffer the way typing does: draft kept, autosave scheduled. Refused (nothing happens) while read-only, in conflict or locked. */
+    const stepHistory = (step: typeof undoStep): void => {
+      const b = get().buffer
+      if (!b || b.readOnly || b.conflict || !editable()) return
+      const r = step(history, b.text)
+      if (!r) return
+      setHistory(r.history)
+      revision++
+      const next = update((x) => edit(x, r.text))
+      if (!next) return
+      void storeDraft(next)
+      schedule(AUTOSAVE_MS)
+    }
 
     const clearTimer = (): void => {
       if (timer) clearTimeout(timer)
@@ -187,6 +218,7 @@ export function createEditor(): EditorStore {
       }
       clearTimer()
       const next = reload(now, file)
+      clearHistory()
       set({ buffer: next })
       void forgetDraft(next.folder, next.path)
     }
@@ -267,6 +299,7 @@ export function createEditor(): EditorStore {
       }
       epoch++
       revision++
+      clearHistory()
       set({ buffer: null, offer: null, loadError: '', pendingSelection: null })
       return true
     }
@@ -278,6 +311,8 @@ export function createEditor(): EditorStore {
       offer: null,
       leaving: false,
       pendingSelection: null,
+      canUndo: false,
+      canRedo: false,
 
       open: async (folder, path) => {
         // Compared with the newest file asked for, not with the buffer: while an older open is still waiting
@@ -295,6 +330,7 @@ export function createEditor(): EditorStore {
         }
         const at = ++epoch
         revision++
+        clearHistory()
         set({ buffer: null, loading: true, loadError: '', offer: null, pendingSelection: null })
         try {
           const file: NovelTextFile = await link.invoke('novel:readFile', folder, path)
@@ -322,6 +358,7 @@ export function createEditor(): EditorStore {
         clearTimer()
         epoch++
         revision++
+        clearHistory()
         set({ buffer: null, offer: null, leaving: false, loadError: '', pendingSelection: null, loading: false })
       },
 
@@ -330,10 +367,16 @@ export function createEditor(): EditorStore {
         const before = get().buffer
         const next = update((b) => edit(b, text))
         if (!next || next.readOnly) return
-        if (before && before.text !== text) revision++
+        if (before && before.text !== text) {
+          revision++
+          setHistory(recordTyping(history, before.text, text, now()))
+        }
         void storeDraft(next)
         if (!next.conflict) schedule(AUTOSAVE_MS)
       },
+
+      undo: () => stepHistory(undoStep),
+      redo: () => stepHistory(redoStep),
 
       saveNow,
 
@@ -341,7 +384,9 @@ export function createEditor(): EditorStore {
         const b0 = get().buffer
         if (!b0 || b0.readOnly || !editable()) return false
         const previous = b0.text
+        const historyBefore = history
         revision++
+        setHistory(recordStep(history, previous, text))
         update((b) => withSnapshot(edit(b, text)))
         await saveNow()
         const b = get().buffer
@@ -350,6 +395,7 @@ export function createEditor(): EditorStore {
           // The save failed or conflicted: the AI text goes back out of the buffer (the job card still has it),
           // so it is not autosaved later and Reject or another alternative still work.
           revision++
+          setHistory(historyBefore)
           clearTimer()
           const rolled = { ...b, text: previous, snapshotNext: false }
           set({ buffer: rolled })
@@ -364,8 +410,24 @@ export function createEditor(): EditorStore {
         await saveNow()
       },
 
+      restoreVersion: async (path, text) => {
+        const b0 = get().buffer
+        if (!b0 || b0.path !== path) return 'Another scene is open now, so nothing was restored.'
+        if (b0.readOnly) return 'This scene is read-only, so nothing was restored.'
+        if (!editable()) return 'The scene is busy, so nothing was restored. Try again.'
+        // Unsaved typing is not on the computer yet: save it first so the restore's snapshot keeps it.
+        await saveNow()
+        const b = get().buffer
+        if (!b || b.path !== path) return 'Another scene is open now, so nothing was restored.'
+        if (b.conflict) return 'The scene is in conflict with the computer: choose which text to keep first.'
+        if (b.error || b.saving !== null || isDirty(b)) return 'Your latest changes could not be saved yet, so nothing was restored.'
+        if (b.text.replace(/\r\n/g, '\n') === text.replace(/\r\n/g, '\n')) return null
+        return (await get().applyText(text)) ? null : 'The restored text could not be saved, so the scene is unchanged.'
+      },
+
       useDisk: () => {
         revision++
+        clearHistory()
         const next = update(takeDisk)
         if (next) void forgetDraft(next.folder, next.path)
       },
@@ -381,6 +443,7 @@ export function createEditor(): EditorStore {
         // A draft made on an older version of the file keeps its old base, so saving it shows the conflict
         // instead of silently overwriting what changed on the computer.
         revision++
+        clearHistory()
         set({
           offer: null,
           buffer: { ...buffer, text: offer.draft.text, baseHash: offer.fileChanged ? offer.draft.baseHash : buffer.baseHash }

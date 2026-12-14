@@ -6,6 +6,7 @@ import { ModelPicker } from '../components/ModelPicker'
 import { Button, Field, IconButton, Input, Switch, TopBar } from '../components/ui'
 import { cn, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
+import { LINE_SPACINGS, TEXT_SIZES } from '../lib/readingPrefs'
 import { link } from '../lib/remote'
 import { useAlerts } from '../stores/alerts'
 import { useApp } from '../stores/app'
@@ -125,6 +126,10 @@ function Notifications() {
 export function Settings() {
   const theme = useApp((s) => s.theme)
   const setTheme = useApp((s) => s.setTheme)
+  const textSize = useApp((s) => s.textSize)
+  const setTextSize = useApp((s) => s.setTextSize)
+  const lineSpacing = useApp((s) => s.lineSpacing)
+  const setLineSpacing = useApp((s) => s.setLineSpacing)
   const back = useUi((s) => s.back)
   const computers = useLink((s) => s.computers)
   const currentId = useLink((s) => s.currentId)
@@ -155,6 +160,24 @@ export function Settings() {
               <div className="flex flex-wrap gap-1.5">
                 {THEMES.map((t) => (
                   <Button key={t.value} size="sm" variant={theme === t.value ? 'primary' : 'secondary'} onClick={() => void setTheme(t.value)}>
+                    {t.label}
+                  </Button>
+                ))}
+              </div>
+            </Field>
+            <Field label="Text size" hint="For writing and reading. Menus keep their size.">
+              <div className="flex flex-wrap gap-1.5">
+                {TEXT_SIZES.map((t) => (
+                  <Button key={t.value} size="sm" variant={textSize === t.value ? 'primary' : 'secondary'} onClick={() => void setTextSize(t.value)}>
+                    {t.label}
+                  </Button>
+                ))}
+              </div>
+            </Field>
+            <Field label="Line spacing">
+              <div className="flex flex-wrap gap-1.5">
+                {LINE_SPACINGS.map((t) => (
+                  <Button key={t.value} size="sm" variant={lineSpacing === t.value ? 'primary' : 'secondary'} onClick={() => void setLineSpacing(t.value)}>
                     {t.label}
                   </Button>
                 ))}

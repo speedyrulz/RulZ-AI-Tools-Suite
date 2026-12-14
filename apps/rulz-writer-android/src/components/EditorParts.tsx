@@ -1,7 +1,9 @@
 import { CloudOff, FileWarning, History } from 'lucide-react'
 import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { isDirty } from '../lib/autosave'
+import { readingStyle } from '../lib/readingPrefs'
 import { wordDiff } from '../lib/wordDiff'
+import { useApp } from '../stores/app'
 import type { EditorStore } from '../stores/editor'
 import { cn } from '../lib/format'
 import { Badge, Button, Sheet, Spinner, Textarea } from './ui'
@@ -166,6 +168,8 @@ export function BufferTextarea({
   const locked = store((s) => !!s.offer || s.leaving)
   const own = useRef<HTMLTextAreaElement>(null)
   const ref = taRef ?? own
+  const textSize = useApp((s) => s.textSize)
+  const lineSpacing = useApp((s) => s.lineSpacing)
 
   useEffect(() => {
     const el = ref.current
@@ -182,7 +186,8 @@ export function BufferTextarea({
   return (
     <Textarea
       ref={ref}
-      className={cn('min-h-0 flex-1 resize-none rounded-none border-0 bg-bg px-4 py-3 text-[16px] leading-[1.7] focus:border-0', className)}
+      className={cn('min-h-0 flex-1 resize-none rounded-none border-0 bg-bg px-4 py-3 focus:border-0', className)}
+      style={readingStyle(textSize, lineSpacing)}
       value={buffer.text}
       readOnly={buffer.readOnly || locked}
       placeholder={placeholder}

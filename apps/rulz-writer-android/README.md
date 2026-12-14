@@ -41,6 +41,15 @@ choose a path or type an action, and use the map to return to earlier passages. 
   on the computer is a conflict, and you see the computer's text next to yours and choose which to keep. If the file
   changes on the computer while you have unsaved edits, a banner says so. Text that couldn't be saved yet stays on the
   phone and is offered back after a restart.
+- **Undo and redo** (0.16.0): the arrows next to **Write with AI** (and in a Bible entry) take back typing, an accepted
+  AI text or a restored version, one step at a time. Typing without a pause of a second counts as one step. The steps
+  are kept while the scene is open, and are cleared when you open another file or take the computer's text.
+- **Earlier versions** (0.16.0): the clock button lists the versions of the scene the computer keeps. Tap one to read
+  it, **Compare** to see what differs from your text now, and **Restore** to put it back. Unsaved edits are saved first,
+  so the text you had is kept in the history too, and **Undo** brings it back. Nothing is restored if your edits can't
+  be saved or the scene is in conflict.
+- **Focus mode** (0.16.0): the button at the top of the Write page hides the bars while you write; the small button in
+  the corner, or Android's back button, brings them back.
 - **Chapters and scenes**: status, rename, move up and down, add, delete (deleted scenes and chapters go to the
   project's trash on the computer; **Trash** restores them), edit a scene's beats.
 - **Write with AI**: Continue, Draft scene, Dialogue, Expand, Condense and Rewrite (tighter, more vivid, change tone,
@@ -69,8 +78,8 @@ choose a path or type an action, and use the map to return to earlier passages. 
 - **OpenRouter models** (0.4.0; needs RulZ LLM Suite 0.36.0) ticked **Allow other apps** on the computer are marked
   **OpenRouter** with **Free** or **Paid**; your text goes to OpenRouter when you choose one.
 - **Settings**: the model of the open project; notifications when a job finishes while the app is in the background,
-  **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look and name;
-  switch or forget computers.
+  **Stay connected in the background** (Android shows a small ongoing notification for it); this phone's look, text
+  size and line spacing for writing and reading (0.16.0), and name; switch or forget computers.
 
 ## Limits
 
@@ -80,7 +89,7 @@ choose a path or type an action, and use the map to return to earlier passages. 
 - One AI job at a time from the phone, and not while the computer's window is generating on the same model.
 - LLM Suite must be running on the computer.
 - Desktop only: the writing benchmark, recording and exporting training data, deleting projects, emptying the trash,
-  the file history.
+  the history of Bible entries and other files than scenes.
 
 ## Security
 
@@ -147,7 +156,7 @@ In a browser, saved computers go to `localStorage`, and a pairing link can be gi
 
 ## Later
 
-Not in this version: the file history and restore, a chapter-wide consistency check, notifications after Android stops
+Not in this version: a chapter-wide consistency check, notifications after Android stops
 the app (push notifications would need a cloud service), a built-in QR scanner (the phone's camera app does it),
 several computers at once.
 

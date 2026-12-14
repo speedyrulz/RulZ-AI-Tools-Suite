@@ -1,4 +1,4 @@
-import { ArrowLeft, BookMarked, ListChecks, ListTree, MessagesSquare, PenLine, ScanSearch, Settings as SettingsIcon, SquareStack } from 'lucide-react'
+import { ArrowLeft, BookMarked, ListChecks, ListTree, Maximize2, MessagesSquare, Minimize2, PenLine, ScanSearch, Settings as SettingsIcon, SquareStack } from 'lucide-react'
 import { useEffect } from 'react'
 import { ModeLine } from '../components/ModeLine'
 import { BibleTab } from '../components/BibleTab'
@@ -72,6 +72,8 @@ export function Workspace() {
   const setScene = useUi((s) => s.setScene)
   const go = useUi((s) => s.go)
   const setOutlineOpen = useUi((s) => s.setOutlineOpen)
+  const focus = useUi((s) => s.focus)
+  const setFocus = useUi((s) => s.setFocus)
   const folder = state?.folder
   const outline = state?.outline
 
@@ -117,8 +119,23 @@ export function Workspace() {
 
   if (!state) return null
 
+  // Focus mode only exists on the Write tab.
+  const focused = focus && tab === 'write'
+
   return (
-    <div className="flex h-full flex-col">
+    <div className={cn('flex h-full flex-col', focused && 'pt-safe pb-safe')}>
+      {focused && (
+        <IconButton
+          label="Leave focus mode"
+          className="fixed right-2 z-40 border border-border bg-panel opacity-40 transition-opacity active:opacity-100 focus-visible:opacity-100"
+          style={{ top: 'calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 8px)' }}
+          onClick={() => setFocus(false)}
+        >
+          <Minimize2 size={20} />
+        </IconButton>
+      )}
+      {!focused && (
+      <>
       <TopBar>
         <IconButton
           label="Back to projects"
@@ -133,6 +150,11 @@ export function Workspace() {
           <div className="truncate text-[12px] text-faint">{found ? `${found.chapterTitle} · ${found.scene.title}` : 'Choose a scene'}</div>
         </button>
         <SaveBadge store={useScene} />
+        {tab === 'write' && (
+          <IconButton label="Focus mode" onClick={() => setFocus(true)}>
+            <Maximize2 size={20} />
+          </IconButton>
+        )}
         <IconButton label="Chapters and scenes" onClick={() => setOutlineOpen(true)}>
           <ListTree size={20} />
         </IconButton>
@@ -141,6 +163,8 @@ export function Workspace() {
         </IconButton>
       </TopBar>
       <ModeLine mode="writing" modelId={state.project.modelId} />
+      </>
+      )}
       <div className="px-safe min-h-0 flex-1">
         {tab === 'write' && <WriteTab />}
         {tab === 'bible' && <BibleTab />}
@@ -149,16 +173,18 @@ export function Workspace() {
         {tab === 'interview' && <InterviewTab />}
         {tab === 'guided' && <GuidedTab />}
       </div>
-      <nav className="pb-safe px-safe shrink-0 border-t border-border bg-panel">
-        <div className="grid grid-cols-6">
-          {TABS.map((t) => (
-            <button key={t.id} className={cn('flex h-14 flex-col items-center justify-center gap-0.5 text-[11.5px]', tab === t.id ? 'text-accent-text' : 'text-muted active:bg-hover')} onClick={() => setTab(t.id)}>
-              <t.icon size={20} />
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </nav>
+      {!focused && (
+        <nav className="pb-safe px-safe shrink-0 border-t border-border bg-panel">
+          <div className="grid grid-cols-6">
+            {TABS.map((t) => (
+              <button key={t.id} className={cn('flex h-14 flex-col items-center justify-center gap-0.5 text-[11.5px]', tab === t.id ? 'text-accent-text' : 'text-muted active:bg-hover')} onClick={() => setTab(t.id)}>
+                <t.icon size={20} />
+                {t.label}
+              </button>
+            ))}
+          </div>
+        </nav>
+      )}
       <OutlineSheet />
       <JobsSheet />
       <ConflictSheet store={useScene} />
