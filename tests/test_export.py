@@ -135,10 +135,44 @@ def test_a_flagged_image_without_caption_counts_as_uncaptioned(tmp_path):
     assert plan.left_nocaption == 1 and plan.left_flagged == 0
 
 
-def test_images_sharing_a_caption_file_export_once(tmp_path):
-    a, b = _img(tmp_path / "s", "p.png"), _img(tmp_path / "s", "p.jpg")
+def test_images_sharing_a_caption_file_are_both_exported_with_one_caption_file(tmp_path):
+    a = _img(tmp_path / "s", "p.png", caption="shared text")
+    b = _img(tmp_path / "s", "p.jpg", caption="shared text")
     plan = export.build_plan(_items(a, b))
-    assert plan.count == 1 and plan.left_shared == 1
+    assert plan.count == 2 and not hasattr(plan, "left_shared")
+    out = export.run_export(plan, tmp_path / "out", "ds", metadata=True)
+    assert _tree(out) == ["metadata.jsonl", "s/p.jpg", "s/p.png", "s/p.txt"]
+    assert (out / "s" / "p.txt").read_text(encoding="utf-8") == "shared text"
+    assert len((out / "metadata.jsonl").read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_a_child_with_count_one_below_a_repeat_folder_is_named_one(tmp_path):
+    a = _img(tmp_path / "x" / "anna", "1.png")
+    b = _img(tmp_path / "x" / "anna" / "close", "2.png")
+    c = _img(tmp_path / "x" / "anna" / "5_wide", "3.png")  # has a count of its own
+    d = _img(tmp_path / "x" / "anna" / "close" / "deep", "4.png")
+    plan = export.build_plan(_items(a, b, c, d), {fs.key_of(tmp_path / "x" / "anna"): 10})
+    assert {f[1] for f in plan.files} == {("10_anna", "1.png"), ("10_anna", "1_close", "2.png"),
+                                         ("10_anna", "5_wide", "3.png"), ("10_anna", "1_close", "deep", "4.png")}  # deep inherits 1
+    assert sorted(f[3] for f in plan.folders)[0].startswith("10_anna")
+    # no repeat anywhere: names stay as they are
+    plain = export.build_plan(_items(a, b))
+    assert {f[1][0:-1] for f in plain.files} == {("anna",), ("anna", "close")}
+    # an original N_ name counts as the ancestor's repeat too
+    orig = _img(tmp_path / "y" / "4_anna", "1.png"), _img(tmp_path / "y" / "4_anna" / "close", "2.png")
+    kept = export.build_plan(_items(*orig))
+    assert {f[1][0:-1] for f in kept.files} == {("4_anna",), ("4_anna", "1_close")}
+
+
+def test_a_renamed_folder_takes_its_listed_children_with_it(tmp_path):
+    a1, a2 = _img(tmp_path / "x" / "a", "1.png"), _img(tmp_path / "x" / "a" / "kid", "2.png")
+    b1, b2 = _img(tmp_path / "x" / "3_a", "3.png"), _img(tmp_path / "x" / "3_a" / "kid", "4.png")
+    plan = export.build_plan(_items(a1, a2, b1, b2), {fs.key_of(tmp_path / "x" / "a"): 3})
+    where = {os.path.basename(f[0]): f[1][:-1] for f in plan.files}
+    assert where["1.png"][0] != where["3.png"][0]  # the two top folders have two names
+    assert where["2.png"][0] == where["1.png"][0] and where["4.png"][0] == where["3.png"][0]
+    assert len({"/".join(v).casefold() for v in where.values()}) == 4  # four distinct folders
+    assert any("(2)" in v[0] for v in where.values())
 
 
 def test_types_the_trainer_skips_are_counted(tmp_path):
@@ -156,7 +190,7 @@ def test_metadata_jsonl_has_relative_forward_slash_paths_and_the_captions(tmp_pa
     lines = (out / "metadata.jsonl").read_text(encoding="utf-8").splitlines()
     rows = [json.loads(x) for x in lines]
     assert rows == [{"file_name": "4_anna/1.png", "text": "a \u00e9 caption"},
-                    {"file_name": "4_anna/close/2.png", "text": "second"}]
+                    {"file_name": "4_anna/1_close/2.png", "text": "second"}]
     assert all((out / r["file_name"]).is_file() for r in rows)
     plain = export.run_export(plan, tmp_path / "out", "ds2")
     assert not (plain / "metadata.jsonl").exists()
@@ -247,6 +281,67 @@ def test_a_target_inside_a_source_or_holding_one_is_refused(tmp_path):
     with pytest.raises(export.ExportError):
         export.run_export(plan, tmp_path / "x" / "anna", "ds")
     assert _tree(tmp_path / "x") == ["anna/1.png"]
+
+
+def test_a_target_reached_through_a_link_into_a_source_is_refused(tmp_path, monkeypatch):
+    a = _img(tmp_path / "x" / "anna", "1.png")
+    plan = export.build_plan(_items(a))
+    link = tmp_path / "elsewhere" / "link"
+    link.parent.mkdir()
+    real_realpath = os.path.realpath
+    monkeypatch.setattr(export.os.path, "realpath",
+                        lambda p, **k: (str(tmp_path / "x" / "anna") + str(p)[len(str(link)):] if str(p).startswith(str(link))
+                                        else real_realpath(p, **k)))
+    assert "inside" in export.target_error(plan, link, "ds")
+    with pytest.raises(export.ExportError):
+        export.run_export(plan, link, "ds")
+    assert _tree(tmp_path / "x") == ["anna/1.png"]
+
+
+def test_a_real_junction_into_a_source_is_refused(tmp_path):
+    import subprocess
+    a = _img(tmp_path / "x" / "anna", "1.png")
+    link = tmp_path / "junction"
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(tmp_path / "x" / "anna")],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        pytest.skip("junctions can't be made here")
+    assert "inside" in export.target_error(export.build_plan(_items(a)), link, "ds")
+
+
+def test_a_realpath_that_fails_falls_back_to_the_plain_path(tmp_path, monkeypatch):
+    a = _img(tmp_path / "x" / "anna", "1.png")
+    plan = export.build_plan(_items(a))
+
+    def boom(p, **k):
+        raise OSError("no")
+    monkeypatch.setattr(export.os.path, "realpath", boom)
+    assert export.target_error(plan, tmp_path / "x" / "anna", "ds")
+    assert export.target_error(plan, tmp_path / "out", "ds") is None
+
+
+def test_a_cleanup_that_fails_is_reported_with_the_folder(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    pairs = [_img(src, f"{i}.png") for i in range(3)]
+    monkeypatch.setattr(export.shutil, "rmtree", lambda *a, **k: None)  # the removal does nothing
+    n = []
+    with pytest.raises(export.ExportError) as e:  # a cancel
+        export.run_export(export.build_plan(_items(*pairs)), tmp_path / "out", "ds",
+                          cancelled=lambda: n.append(1) or len(n) > 5)
+    tmp = tmp_path / "out" / ("ds" + export.PARTIAL)
+    assert str(tmp) in str(e.value) and "could not be fully removed" in str(e.value)
+    assert "Nothing was exported" not in str(e.value) and tmp.exists()
+    tmp_path_cleanup = tmp_path / "out2"
+    real = export.shutil.copy2
+
+    def flaky(s, d):
+        if s.endswith("2.png"):
+            raise PermissionError(13, "locked", s)
+        return real(s, d)
+    monkeypatch.setattr(export.shutil, "copy2", flaky)  # a failure
+    with pytest.raises(export.ExportError) as e2:
+        export.run_export(export.build_plan(_items(*pairs)), tmp_path_cleanup, "ds")
+    assert str(tmp_path_cleanup / ("ds" + export.PARTIAL)) in str(e2.value)
 
 
 def test_not_enough_space_is_refused_before_anything_is_written(tmp_path, monkeypatch):
@@ -423,6 +518,22 @@ def test_cancelling_a_running_export_removes_the_partial_folder(tmp_path, monkey
     assert "Cancelled" in dlg.error.text() and dlg.finished_path is None
     assert os.listdir(tmp_path / "out") == []
     assert dlg.close_btn.isEnabled() and dlg.close_btn.text() == "Close"
+
+
+def test_after_a_successful_export_close_is_the_only_primary_and_the_spin_boxes_are_off(tmp_path):
+    a = _img(tmp_path / "src" / "anna", "1.png")
+    dlg = _dialog(tmp_path, _items(a), state={"parent": str(tmp_path / "out")})
+    dlg.show()
+    spin = dlg.rows[0][1]
+    assert spin.isEnabled()
+    dlg.start()
+    _wait(dlg)
+    assert dlg.finished_path
+    assert dlg.export_btn.isHidden() and not dlg.export_btn.isEnabled()
+    primary = [b for b in dlg.findChildren(QPushButton) if b.objectName() == "primary" and not b.isHidden()]
+    assert primary == [dlg.close_btn] and dlg.close_btn.text() == "Close"
+    assert not spin.isEnabled() and not dlg.table.isEnabled()
+    dlg.close()
 
 
 # ------------------------------------------------------------------ the main window

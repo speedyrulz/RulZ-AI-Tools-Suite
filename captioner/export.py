@@ -37,7 +37,6 @@ class Plan:
     folders: list = field(default_factory=list)  # [(key, shown path, image count, exported name)]
     left_nocaption: int = 0
     left_flagged: int = 0
-    left_shared: int = 0       # images whose caption file is the one of an earlier image (photo.png, photo.jpg)
     not_trainer: int = 0       # exported images of a type RulZ Trainer skips
     repeats_used: bool = False  # a folder is exported as N_name
 
@@ -100,7 +99,9 @@ def layout(folders, repeats=None):
     its own name: the folders are laid out below their common ancestor (one level up when that ancestor is
     itself a source, so a single folder keeps its name). With no common ancestor (other drives) each folder
     is just its name, and a clash gets " (2)". A folder with a repeat count N above 1 gets `N_<name>` for its
-    own name part (an existing `5_` in front of it is replaced)."""
+    own name part (an existing `5_` in front of it is replaced). A listed folder with count 1 below an
+    exported N_ folder is named `1_<name>`, because the Trainer would give it N. Every folder's path is built
+    from the final names of its ancestors, so a renamed folder takes its listed subfolders with it."""
     repeats = repeats or {}
     parts = {k: Path(shown).parts for k, shown in folders.items()}
     if not parts:
@@ -128,25 +129,43 @@ def layout(folders, repeats=None):
             taken[name.casefold()] = k
             rel[k] = (name,)
             starts[k] = len(v) - 1
-    out = {}
-    for k, r in rel.items():
-        full = parts[k]
-        named = []
-        for i, comp in enumerate(r):
-            real = Path(*full[:starts[k] + i + 1]) if n else Path(*full)
-            rk = fs.key_of(real)
-            cnt = repeats.get(rk, 1) if rk in folders else 1
+    out, resolved, taken = {}, {}, set()
+    for k in sorted(rel, key=lambda x: (len(parts[x]), cf[x])):  # ancestors first
+        full, final = parts[k], ()
+        for i, comp in enumerate(rel[k]):
+            end = min(len(full), starts[k] + i + 1)
+            ck = cf[k][:end]
+            if ck in resolved:  # an ancestor already named: its descendants follow its final name
+                final = resolved[ck]
+                continue
+            rk = fs.key_of(Path(*full[:end]))
+            source = rk in folders
+            cnt = repeats.get(rk, 1) if source else 1
             m = REPEAT_RE.match(comp)
-            named.append(f"{cnt}_{comp[m.end(1) + 1:] if m else comp}" if cnt > 1 else comp)
-        out[k] = tuple(named)
-    seen = {}
-    for k in sorted(out, key=lambda x: out[x]):  # two sources can end up as one name: 3_a and a (3 repeats)
-        base, i = out[k], 1
-        while "/".join(out[k]).casefold() in seen:
-            i += 1
-            out[k] = base[:-1] + (f"{base[-1]} ({i})",)
-        seen["/".join(out[k]).casefold()] = k
+            if cnt > 1:
+                name = f"{cnt}_{comp[m.end(1) + 1:] if m else comp}"
+            elif source and not m and _inherited(final) > 1:
+                name = f"1_{comp}"  # RulZ Trainer uses the nearest N_ folder: say "once" for this one
+            else:
+                name = comp
+            cand, j = name, 1
+            while "/".join(final + (cand,)).casefold() in taken:  # two folders ended up with one name
+                j += 1
+                cand = f"{name} ({j})"
+            final += (cand,)
+            taken.add("/".join(final).casefold())
+            resolved[ck] = final
+        out[k] = final
     return out
+
+
+def _inherited(parts):
+    """The repeat count of the nearest N_ folder among `parts` (1 when there is none)."""
+    for p in reversed(parts):
+        m = REPEAT_RE.match(p)
+        if m:
+            return int(m.group(1))
+    return 1
 
 
 def count_flagged(items):
@@ -158,18 +177,13 @@ def build_plan(items, repeats=None, leave_flagged=False):
     """What would be exported from `items` ([(path, caption, flagged)], in list order). Images without a
     caption are always left out; flagged ones only when `leave_flagged`."""
     plan = Plan()
-    kept, seen = [], set()
+    kept = []
     for path, caption, flagged in items:
         if not caption.strip():
             plan.left_nocaption += 1
         elif flagged and leave_flagged:
             plan.left_flagged += 1
         else:
-            stem = os.path.normcase(os.path.splitext(str(path))[0])
-            if stem in seen:  # photo.png and photo.jpg share photo.txt: only the first one is exported
-                plan.left_shared += 1
-                continue
-            seen.add(stem)
             kept.append((str(path), caption))
     folders, shown, counts = {}, {}, {}
     for path, _ in kept:
@@ -193,13 +207,22 @@ def build_plan(items, repeats=None, leave_flagged=False):
 def target_error(plan, parent, name):
     """Why `parent/name` cannot be the new dataset: it would lie inside a folder the images come from, or
     hold one. None when it is fine."""
-    final = fs.key_of(Path(parent) / name.strip())
+    target = Path(parent) / name.strip()
+    finals = {fs.key_of(target), fs.key_of(_real(target))}  # as typed, and with junctions and symlinks followed
     for key, shown, _, _ in plan.folders:
-        if fs.is_inside(final, key):
+        keys = {key, fs.key_of(_real(shown))}
+        if any(fs.is_inside(f, k) for f in finals for k in keys):
             return f"That folder is inside {shown}, which the images come from. Choose another folder."
-        if fs.is_inside(key, final):
+        if any(fs.is_inside(k, f) for f in finals for k in keys):
             return f"That folder would contain {shown}, which the images come from. Choose another folder."
     return None
+
+
+def _real(path):
+    try:
+        return os.path.realpath(str(path))
+    except (OSError, ValueError):
+        return str(path)
 
 
 # ------------------------------------------------------------------ the copy
@@ -246,7 +269,16 @@ def run_export(plan, parent, name, metadata=False, progress=None, cancelled=None
         raise ExportError(f"There is not enough free space on that drive: the copy needs {total / 2**20:,.0f} MB "
                           f"(and a little more) and {free / 2**20:,.0f} MB is free. Nothing was exported.")
     final, tmp = parent / name, parent / (name + PARTIAL)
-    made = False
+    made, written = False, set()
+
+    def cleanup():
+        """Remove our temporary folder; True when something of it is still there."""
+        if made:
+            shutil.rmtree(tmp, ignore_errors=True)
+            return tmp.exists()
+        return False
+
+    failure = None
     try:
         parent.mkdir(parents=True, exist_ok=True)
         tmp.mkdir()
@@ -260,7 +292,10 @@ def run_export(plan, parent, name, metadata=False, progress=None, cancelled=None
                 shutil.copy2(f[0], dest)
             except OSError as e:
                 raise ExportError(f"{f[0]} couldn't be copied ({e.strerror or e}). Nothing was exported.")
-            dest.with_suffix(".txt").write_bytes(f[2].encode("utf-8"))
+            txt = dest.with_suffix(".txt")
+            if os.path.normcase(str(txt)) not in written:  # photo.png and photo.jpg share photo.txt
+                written.add(os.path.normcase(str(txt)))
+                txt.write_bytes(f[2].encode("utf-8"))
             if progress:
                 progress(i, len(plan.files))
         if metadata:
@@ -270,8 +305,14 @@ def run_export(plan, parent, name, metadata=False, progress=None, cancelled=None
         os.rename(tmp, final)
         made = False
         return final
+    except (Cancelled, ExportError) as e:
+        failure = e
     except OSError as e:
-        raise ExportError(f"The export failed ({e.strerror or e}). Nothing was exported.")
-    finally:
-        if made:
-            shutil.rmtree(tmp, ignore_errors=True)  # only our own temporary copy
+        failure = ExportError(f"The export failed ({e.strerror or e}). Nothing was exported.")
+    except BaseException:
+        cleanup()
+        raise
+    if cleanup():  # a cancel or a failure that could not clean up after itself must not claim "nothing"
+        raise ExportError(f"The temporary folder {tmp} could not be fully removed: delete it yourself (it holds "
+                          "only copies; your own images and captions were not changed).")
+    raise failure

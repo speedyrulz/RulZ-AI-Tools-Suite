@@ -218,8 +218,6 @@ class ExportDialog(QDialog):
             left.append(f"{plan.left_nocaption:,} without a caption")
         if plan.left_flagged:
             left.append(f"{plan.left_flagged:,} flagged by the caption check")
-        if plan.left_shared:
-            left.append(f"{plan.left_shared:,} sharing a caption file with another image")
         self.summary.setText(f"{plan.count:,} image(s) with captions will be exported"
                              + (f". Left out: {', '.join(left)}." if left else "."))
         notes = []
@@ -331,8 +329,7 @@ class ExportDialog(QDialog):
         self.bar.setRange(0, max(1, self.plan.count))
         self.bar.setValue(0)
         self.bar.setVisible(True)
-        for c in self._controls:
-            c.setEnabled(False)
+        self._set_controls(False)
         self.export_btn.setEnabled(False)
         self.close_btn.setText("Cancel")
         w.start()
@@ -348,8 +345,7 @@ class ExportDialog(QDialog):
             w.wait()
             w.deleteLater()
         self.bar.setVisible(False)
-        for c in self._controls:
-            c.setEnabled(True)
+        self._set_controls(True)
         self.r_selected.setEnabled(bool(self.selected))
         self.close_btn.setText("Close")
         self.close_btn.setEnabled(True)
@@ -364,8 +360,6 @@ class ExportDialog(QDialog):
             left.append(f"{p.left_nocaption:,} without a caption")
         if p.left_flagged:
             left.append(f"{p.left_flagged:,} flagged")
-        if p.left_shared:
-            left.append(f"{p.left_shared:,} sharing a caption file")
         if left:
             lines.append("Left out: " + ", ".join(left) + ".")
         if p.repeats_used:
@@ -375,9 +369,26 @@ class ExportDialog(QDialog):
         self.show_btn.setVisible(True)
         self.summary.setText("")
         self.export_btn.setEnabled(False)
-        for c in self._controls:  # one export per dialog: Close it and open it again for another
-            c.setEnabled(False)
+        self._set_controls(False)  # one export per dialog: Close it and open it again for another
+        self._primary(self.export_btn, False)  # Close is the only primary button now
+        self._primary(self.close_btn, True)
+        self.export_btn.setVisible(False)
         self.error.setText("")
+
+    @staticmethod
+    def _primary(btn, on):
+        if (btn.objectName() == "primary") != on:
+            btn.setObjectName("primary" if on else "")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _set_controls(self, on):
+        """Switch the inputs on or off, the repeat spin boxes in the table too (they stay looking active
+        otherwise)."""
+        for c in self._controls:
+            c.setEnabled(on)
+        for _, spin in self.rows:
+            spin.setEnabled(on)
 
     def _failed(self, message):
         self._end()
