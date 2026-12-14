@@ -73,6 +73,17 @@ base:
     why: "Both sides: 1e-5 to 2e-5 gave likeness at 1,000-1,500 steps and 3e-4 collapses, but the vendor says 8e-5 to 1e-4 for characters and the wizard uses 1e-4. 5e-5 is the vendor's own 'if training collapses' value, between the two. The AI Toolkit reports, the vendor and the wizard are quoted at alpha equal to rank, so none of them needs converting; OneTrainer's own numbers are at alpha 1 and do (see the OneTrainer facts). OneTrainer's Klein presets once shipped a rate 10x too high (community report); that is one more reason the high end is disputed."
     confidence: DISP
     sources: [f2_lowlr_2026_01, atk_klein_lr_2026_07, web_bfl_f2_training_2026_01, doc_trainer_3_28, ot_klein_lr_2026_11]
+    race_sides:
+      - name: lr2e-5
+        why: "The low side: 2e-5 gave likeness from about 1,500 steps on 30 images (two thumbs-up), and 1e-5 or 2e-5 from about 1,000."
+        sources: [f2_lowlr_2026_01]
+        set:
+          learning_rate: {value: 2.0e-5}
+      - name: lr1e-4
+        why: "The high side: the vendor's 8e-5 to 1e-4 for characters and the wizard's 1e-4."
+        sources: [web_bfl_f2_training_2026_01, doc_trainer_3_28]
+        set:
+          learning_rate: {value: 1.0e-4}
   lr_scheduler:
     value: constant
     why: "Constant, as the trainer's default and Fizgig's recipe."

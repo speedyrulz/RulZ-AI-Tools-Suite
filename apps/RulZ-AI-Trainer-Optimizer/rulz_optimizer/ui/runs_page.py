@@ -7,9 +7,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from nicegui import ui
+from nicegui import background_tasks, ui
 
-from .. import bridge, marks, runs, yourruns
+from .. import advisor, bridge, flawspot, marks, race, runs, settings, yourruns
 from . import common, theme
 from .common import AppState, Output
 
@@ -221,6 +221,278 @@ class MarkControl:
 
 def signed(value: float | None, digits: int = 1) -> str:
     return "-" if value is None else f"{value:+.{digits}f}"
+
+
+MAX_AI_IMAGES = flawspot.MAX_IMAGES
+LOOKING_LINE = "Looking for AI helpers..."
+AI_DECLINED_LINE = ("The provider declined to judge these images; nothing is ticked. This does not mean there are no "
+                    "flaws.")
+AI_NONE_LINE = "No flaws suggested."
+AI_OPINION_LINE = "This is only the AI's opinion: look at the images yourself."
+VERDICT_ICONS = {race.AHEAD: "trending_up", race.BEHIND: "trending_down", race.CLOSE: "drag_handle",
+                 race.REFERENCE: "flag", race.NOISE_RULER: "straighten", race.NOT_ENOUGH: "hourglass_empty",
+                 race.LEFT: "logout"}
+
+
+def race_verdict_section(verdict: Any) -> None:
+    """The "Race verdict" card of a race run (race.race_verdict): each row's second-half mean combined score, its gap
+    to the reference row, the ruler and the words ahead / behind / too close to call, then the verdict's own lines
+    (they always say it is one seed and name the second seed)."""
+    with common.section("Race verdict", "compare_arrows",
+                        f"The mean combined likeness of each row over the second half of the run (from step "
+                        f"{verdict.from_step:g}), against {verdict.reference}."):
+        with ui.element("table").classes("rz-set-table"):
+            with ui.element("thead"), ui.element("tr"):
+                for head in ("Row", "Mean combined", "Gap to " + verdict.reference, "Verdict"):
+                    with ui.element("th"):
+                        ui.label(head)
+            with ui.element("tbody"):
+                for r in verdict.racers:
+                    with ui.element("tr"):
+                        with ui.element("td").classes("key"):
+                            ui.label(r.name)
+                        with ui.element("td"):
+                            ui.label(common.fmt_num(r.mean, 1) + (f" ({r.probes} probes)" if r.mean is not None else ""))
+                        with ui.element("td"):
+                            ui.label("-" if r.name == verdict.reference else signed(r.gap, 1))
+                        with ui.element("td"):
+                            with ui.row().classes("items-center gap-1 no-wrap"):
+                                ui.icon(VERDICT_ICONS.get(r.verdict, "info")).classes("rulz-muted")
+                                ui.label(r.verdict)
+        ui.label(f"Ruler: {verdict.ruler:.1f} points" + (" (set by the twin row)" if verdict.ruler_from_twin else "")
+                 + ". A row counts only when it is further than that from the reference.").classes("text-xs rulz-muted")
+        for line in verdict.lines:
+            ui.label(line).classes("text-sm")
+
+
+def image_groups(run: Any) -> dict[int, list[Path]]:
+    """The probe images and the sample images of a run grouped by step (samples with no step under -1). The probe
+    images are those of the racer that owns the run's result, so a race does not mix its rows."""
+    racer = next((p.racer for p in runs.main_probes(run) if p.racer), "")
+    groups: dict[int, list[Path]] = {}
+    for step, images in runs.probe_images_of(run, racer).items():
+        groups.setdefault(step, []).extend(images)
+    for step, images in runs.sample_steps(run).items():
+        known = groups.setdefault(step, [])
+        known.extend(img for img in images if img not in known)
+    return {step: images for step, images in sorted(groups.items()) if images}
+
+
+class FlawSpotter:
+    """"Ask an AI to look at these images", under the visual flaw ticks: pick up to six probe or sample images of one
+    step and a provider; Ask always opens a confirmation first (the images that will be sent, the provider, where they
+    go) and nothing is remembered. The AI runs off the UI thread; its answer lists suggested flaws that "Add to my
+    ticks" ticks in the list above. `alive()` is false once another run is opened: an answer then is dropped."""
+
+    def __init__(self, run: Any, knowledge: Any, boxes: dict[str, Any], alive: Callable[[], bool]) -> None:
+        self.run, self.knowledge, self.boxes, self.alive = run, knowledge, boxes, alive
+        self.groups = image_groups(run)
+        self.checks: list[tuple[Path, Any]] = []
+        self.suggested: dict[str, Any] = {}
+        self.busy = False
+        with ui.column().classes("w-full gap-2") as self.box:
+            ui.label("Ask an AI to look at these images").classes("text-sm font-semibold")
+            ui.label(f"Pick up to {MAX_AI_IMAGES} probe or sample images of one step. An AI helper on this PC suggests "
+                     "which of the flaws above it sees. Nothing is sent until you confirm.") \
+                .classes("text-xs rulz-muted")
+            if not self.groups:
+                ui.label("This run has no probe or sample images to look at.").classes("text-sm rulz-muted")
+                return
+            steps = sorted(self.groups, reverse=True)
+            self.step = next((s for s in steps if s >= 0), steps[0])
+            self.picker = ui.select({s: self.step_label(s) for s in steps}, value=self.step, label="Step") \
+                .props("outlined dense").classes("w-96")
+            self.picker.on_value_change(lambda e: self.show_step(e.value))
+            self.grid = ui.column().classes("w-full gap-1")
+            self.count = ui.label("").classes("text-xs rulz-muted")
+            self.found: dict[str, Any] = {}
+            with ui.row().classes("items-center gap-3"):
+                self.provider = ui.select({}, value=None, label="Provider").props("outlined dense") \
+                    .classes("w-64")
+                self.ask_btn = common.secondary_button("Ask AI to look at these samples", "image_search", self.ask)
+                self.ask_btn.disable()  # until the providers are found
+                self.spinner = ui.spinner(size="sm")
+                self.spinner.set_visibility(False)
+                self.wait = ui.label("").classes("text-xs rulz-muted")
+            self.answer = ui.column().classes("w-full gap-2")
+            self.wait.set_text(LOOKING_LINE)
+            self.show_step(self.step)
+            background_tasks.create(self.find_providers())
+
+    async def find_providers(self) -> None:
+        """Look for the AI programs on PATH off the UI thread, then fill the select and enable Ask."""
+        try:
+            options, found, first = await common.io(common.provider_choices)
+        except Exception:  # noqa: BLE001
+            options, found, first = {}, {}, None
+        if not self.live():
+            return
+        self.found = found
+        self.provider.set_options(options, value=first)
+        self.wait.set_text("")
+        if not self.busy:
+            self.ask_btn.enable()
+
+    def step_label(self, step: int) -> str:
+        n = len(self.groups[step])
+        return f"Other samples ({n} images)" if step < 0 else f"Step {step}, {n} images"
+
+    def live(self) -> bool:
+        return self.alive() and not self.box.is_deleted
+
+    def picked(self) -> list[Path]:
+        return [img for img, box in self.checks if box.value]
+
+    def show_step(self, step: int) -> None:
+        self.checks = []
+        self.grid.clear()
+        with self.grid:
+            with ui.element("div").classes("rz-probe-grid"):
+                shown = 0
+                for img in self.groups.get(step, []):
+                    url = common.probe_url(self.run.path, img)
+                    if url is None:
+                        continue
+                    with ui.column().classes("gap-1 items-start"):
+                        image = common.image_element(url, img.name, loading="lazy", tabindex=0, role="button",
+                                                     **{"aria-label": f"Enlarge {img.name}"})
+                        for event in ("click", "keydown.enter", "keydown.space.prevent"):
+                            image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))
+                        box = ui.checkbox(img.name, value=shown < MAX_AI_IMAGES)
+                        box.on_value_change(lambda e, box=box: self.toggled(box, e.value))
+                        self.checks.append((img, box))
+                        shown += 1
+        self.update_count()
+
+    def toggled(self, box: Any, on: bool) -> None:
+        if on and len(self.picked()) > MAX_AI_IMAGES:
+            box.set_value(False)
+            ui.notify(f"At most {MAX_AI_IMAGES} images can be sent.", type="warning")
+            return
+        self.update_count()
+
+    def update_count(self) -> None:
+        self.count.set_text(f"{len(self.picked())} of {MAX_AI_IMAGES} images chosen.")
+
+    async def confirm(self, picked: list[Path], label: str) -> bool:
+        """The send confirmation, every time: the exact images, the provider and where they go."""
+        n = len(picked)
+        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("max-width: 92vw"):
+            ui.label(f"Send {n} image{'s' if n != 1 else ''} to {label}?").classes("rz-dialog-title")
+            with ui.element("div").classes("rz-probe-grid"):
+                for img in picked:
+                    url = common.probe_url(self.run.path, img)
+                    if url is not None:
+                        common.image_element(url, img.name)
+            ui.label(f"{'These ' + str(n) + ' images leave' if n != 1 else 'This image leaves'} this PC and go"
+                     f"{'es' if n == 1 else ''} to {label}'s servers. Only the images and the flaw list are sent.") \
+                .classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                common.secondary_button("Cancel", on_click=lambda: dialog.submit(False)).props("autofocus")
+                common.secondary_button("Send", "send", on_click=lambda: dialog.submit(True))
+        try:
+            result = await dialog
+        finally:
+            if not dialog.is_deleted:
+                dialog.delete()
+        return result is True
+
+    async def ask(self) -> None:
+        if self.busy:
+            return
+        picked = self.picked()
+        if not picked:
+            ui.notify("Choose at least one image.", type="warning")
+            return
+        prov = self.provider.value
+        if prov not in advisor.PROVIDERS:
+            ui.notify("Choose a provider.", type="warning")
+            return
+        label = advisor.PROVIDER_LABELS[prov]
+        if not self.found.get(prov):
+            ui.notify(f"{label} was not found on PATH. {advisor.SETUP_HINT[prov]}", type="warning")
+            return
+        self.busy = True  # before the confirm: a second click while it is open must not open another
+        self.ask_btn.disable()
+        try:
+            sure = await self.confirm(picked, label)
+        except BaseException:
+            self.busy = False
+            if not self.box.is_deleted:
+                self.ask_btn.enable()
+            raise
+        if not sure or not self.live():
+            self.busy = False
+            if not self.box.is_deleted:
+                self.ask_btn.enable()
+            return
+        self.spinner.set_visibility(True)
+        self.wait.set_text("Waiting for the answer. This can take a few minutes.")
+        self.answer.clear()
+        started = time.monotonic()
+        model = settings.get().model_for(prov) or None
+        answer, error = None, ""
+        try:
+            answer = await common.io(flawspot.ask_flaws, prov, self.knowledge, picked, model)
+        except ValueError as e:  # an image that cannot be read
+            error = str(e)
+        except Exception as e:  # noqa: BLE001
+            error = f"Could not ask {label}: {e}"
+        finally:
+            self.busy = False
+            if not self.box.is_deleted:
+                self.ask_btn.enable()
+                self.spinner.set_visibility(False)
+                self.wait.set_text("")
+        if not self.live():
+            return
+        self.show_answer(answer, error, picked, label, time.monotonic() - started)
+
+    def show_answer(self, answer: Any, error: str, picked: list[Path], label: str, seconds: float) -> None:
+        self.answer.clear()
+        self.suggested = {}
+        with self.answer:
+            if answer is None:
+                status_line(error or "No answer.", "error", "rz-err")
+                return
+            ok = answer.status == "ok"
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("check_circle" if ok else "error").classes("rz-ok" if ok else "rz-err")
+                ui.label(f"{label}: {'answered' if ok else answer.status} in {seconds:.0f} s") \
+                    .classes("text-sm font-semibold")
+            if ok and answer.suggestions:
+                for s in answer.suggestions:
+                    known = self.knowledge.symptoms.get(s.id)
+                    names = [picked[i - 1].name for i in s.images if 1 <= i <= len(picked)]
+                    with ui.row().classes("items-start gap-2 no-wrap w-full"):
+                        self.suggested[s.id] = ui.checkbox(value=True)
+                        with ui.column().classes("gap-0 min-w-0"):
+                            ui.label(known.label if known else s.id).classes("text-sm font-semibold")
+                            if names:
+                                ui.label("Seen in: " + ", ".join(names)).classes("text-xs rulz-muted")
+                            if s.why:
+                                ui.label(s.why).classes("text-xs rulz-muted")
+                common.secondary_button("Add to my ticks", "playlist_add_check", self.add_ticks)
+                ui.label(AI_OPINION_LINE).classes("text-xs rulz-faint")
+            elif ok:
+                ui.label(AI_NONE_LINE).classes("text-sm")
+                ui.label(AI_OPINION_LINE).classes("text-xs rulz-faint")
+            else:
+                ui.label(AI_DECLINED_LINE if answer.status == "declined"
+                         else f"{answer.message} Nothing is ticked.".strip()).classes("text-sm rz-warn")
+            if answer.raw.strip():
+                with ui.expansion("Show the AI's raw answer", icon="notes").classes("w-full text-sm"):
+                    ui.label(answer.raw).classes("rz-pre w-full")
+
+    def add_ticks(self) -> None:
+        ticked = 0
+        for fid, box in self.suggested.items():
+            target = self.boxes.get(fid)
+            if box.value and target is not None:
+                target.set_value(True)
+                ticked += 1
+        ui.notify(f"Ticked {ticked} flaw{'s' if ticked != 1 else ''} in the list above." if ticked
+                  else "Nothing ticked: no suggested flaw is selected.", type="positive" if ticked else "info")
 
 
 def lineage_section(info: tuple, knowledge: Any) -> None:
@@ -560,6 +832,14 @@ def build(state: AppState) -> None:
             else:
                 ui.label("This run has no likeness probes yet.").classes("rulz-muted")
 
+        try:
+            verdict = race.race_verdict(run)
+        except Exception as e:  # noqa: BLE001  (an odd race record: the rest of the page still works)
+            verdict = None
+            ui.label(f"Could not read the race verdict: {e}").classes("text-xs rulz-muted")
+        if verdict is not None:
+            race_verdict_section(verdict)
+
         if lineage_info is not None:
             lineage_section(lineage_info, knowledge)
 
@@ -639,11 +919,15 @@ def build(state: AppState) -> None:
                             "Tick the flaws you see in the probe or sample images; they add to the detected ones."):
             if not visual:
                 ui.label("No visual flaw list: " + (kerr or "the knowledge base has none.")).classes("rulz-muted")
+            flaw_boxes: dict[str, Any] = {}  # the ticks by flaw id: the AI's suggestions tick them
             with ui.row().classes("gap-x-6 gap-y-1"):
                 for s in visual:
                     cb = ui.checkbox(s.label, on_change=lambda e, sid=s.id: _toggle(sid, e.value))
+                    flaw_boxes[s.id] = cb
                     with cb:
                         ui.tooltip(s.description or s.label)
+            if visual and knowledge is not None:
+                FlawSpotter(run, knowledge, flaw_boxes, lambda: opened["n"] == mine)
             propose_btn = common.primary_button("Propose fixes", "build")
 
         proposals_box = ui.column().classes("w-full gap-3")

@@ -124,3 +124,31 @@ def test_empty_answer_is_a_failure(monkeypatch):
 
 def test_unknown_provider():
     assert not advisor.ask("nope", "c", "q").ok
+
+
+def test_image_command_lines():
+    ins = advisor.image_instruction(["img1.png", "img2.png"])
+    assert "img1.png img2.png" in ins and not set(ins) & set('"&|<>^%`$')
+    assert advisor.build_command("codex", "EXE", None, ["img1.png", "img2.png"]) == [
+        "EXE", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "-i", "img1.png", "-i", "img2.png", "--", ins]
+    assert advisor.build_command("claude", "EXE", None, ["img1.png"])[2] == advisor.image_instruction(["img1.png"])
+    assert advisor.build_command("agy", "EXE", "m", ["img1.png"])[-2:] == ["--model", "m"]
+    with pytest.raises(ValueError):
+        advisor.build_command("codex", "EXE", None, ["a b&c.png"])
+
+
+def test_ask_copies_images_into_folder(monkeypatch, tmp_path):
+    (tmp_path / "img1.png").write_bytes(b"png1")
+    seen = {}
+
+    def fake_run(args, **kw):
+        seen["files"] = sorted(p.name for p in Path(kw["cwd"]).iterdir())
+        seen["data"] = (Path(kw["cwd"]) / "img1.png").read_bytes()
+        return RunResult(0, "ok", "", False)
+
+    monkeypatch.setattr(advisor.shutil, "which", lambda n: "C:/bin/claude.cmd")
+    monkeypatch.setattr(advisor._proc, "run_capture", fake_run)
+    res = advisor.ask("claude", "c", "q", images=[tmp_path / "img1.png"])
+    assert res.ok and seen["files"] == ["advisor_context.md", "img1.png"] and seen["data"] == b"png1"
+    assert "img1.png" in res.command[2]
+    assert not advisor.ask("claude", "c", "q", images=[tmp_path / "missing.png"]).ok
