@@ -304,15 +304,16 @@ class Database(UndoMixin):
         """Rebuild photos, people, faces and albums as AUTOINCREMENT tables, once, for a library made before
         1.10.0: without it SQLite hands the id of the highest deleted row to the next new row, and an undo could
         match a logged change against that unrelated new row. Run by the app before its window opens; never by
-        the scanner or the jobs. ``backup``: True saves a copy of the library first (library-before-1.10.0.db
-        next to it; never overwritten, so a later try keeps the first copy) and keeps it; a path saves it there; False:
-        the caller already saved one (the app does, before the library is opened at all: backup_library()).
-        Returns "current" (nothing to do), "done", or "failed: why": a failed rebuild changes nothing, and undo
-        stays off."""
+        the scanner or the jobs. ``backup``: True saves copies of the library first (backup_before_rebuild:
+        library-before-1.10.0.db, never overwritten, and a fresh library-before-1.10.0-2.db when that one is
+        from an earlier try); a path saves one there; False: the caller already saved them (the app does, before
+        the library is opened at all). On success the undo history is cleared (its steps were logged under ids
+        that could be handed out again). Returns "current" (nothing to do), "done", "busy" (another program kept
+        the library locked), "refused: why" (it can't be rebuilt safely, a lasting reason, kept for the Undo
+        button: REFUSED_KEY) or "failed: why" (an error that a later start may not meet). A rebuild that doesn't
+        finish changes nothing, and undo stays off."""
         if self.ids_never_reused():
             return "current"
-        if backup is True:
-            backup = backup_path(self.path)
         try:
             # Off before BEGIN (inside a transaction it does nothing): dropping the old tables must not cascade.
             self.conn.execute("PRAGMA foreign_keys=OFF")
@@ -321,9 +322,16 @@ class Database(UndoMixin):
                 try:
                     if not self.ids_never_reused():  # not done by another window while this one waited
                         self._check_id_columns()
-                        if backup:
-                            self._backup_to(Path(backup))  # kept from the first try: a failed one changed nothing
+                        if backup is True:
+                            backup_before_rebuild(self.path)
+                        elif backup:
+                            backup_library(self.path, Path(backup))
                         self._rebuild_id_tables()
+                        # Steps logged before (by a test build) name ids that could have been handed out again.
+                        self.x("DELETE FROM undo_values")
+                        self.x("DELETE FROM undo_changes")
+                        self.x("DELETE FROM undo_steps")
+                        self.x("DELETE FROM settings WHERE key=?", (REFUSED_KEY,))
                     self.conn.execute("COMMIT")
                 except BaseException:
                     if self.conn.in_transaction:
@@ -331,19 +339,28 @@ class Database(UndoMixin):
                     raise
             finally:
                 self.conn.execute("PRAGMA foreign_keys=ON")
-        except (sqlite3.Error, OSError, RebuildRefused) as e:
+        except RebuildRefused as e:
+            try:  # for the Undo button of this and later starts: no restart will help
+                self.set_setting(REFUSED_KEY, str(e))
+            except sqlite3.Error:
+                pass
+            return f"refused: {e}"
+        except LibraryBusy:
+            return "busy"
+        except sqlite3.OperationalError as e:
+            if "locked" in str(e) or "busy" in str(e):
+                return "busy"
             return f"failed: {e}"
+        except (sqlite3.Error, OSError) as e:
+            return f"failed: {e}"
+        import shutil
+
+        shutil.rmtree(config.data_dir() / "undo", ignore_errors=True)  # the cleared steps' set-aside crops
         try:
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the rebuild doubled the write-ahead log
         except sqlite3.Error:
             pass
         return "done"
-
-    def _backup_to(self, backup: Path) -> None:
-        """A consistent copy with SQLite's backup API (a file copy could miss what is still in the WAL). Read
-        through a second connection: this one holds the write lock (nothing written yet), and in WAL mode a reader
-        sees the library as it is before the rebuild."""
-        backup_library(self.path, backup)
 
     @staticmethod
     def _schema_table(table: str) -> str:
@@ -1168,8 +1185,24 @@ _ID_REFERENCES = {
 }
 
 
+REFUSED_KEY = "undo_upgrade_refused"  # settings: why the id rebuild was refused for good (for the Undo button)
+
+
 def backup_path(library: Path | str) -> Path:
     return Path(library).with_name("library-before-1.10.0.db")
+
+
+def fresh_backup_path(library: Path | str) -> Path:
+    return Path(library).with_name("library-before-1.10.0-2.db")
+
+
+def backup_before_rebuild(library: Path | str) -> None:
+    """The copies kept before the id rebuild runs: library-before-1.10.0.db, the oldest, never overwritten;
+    when it is from an earlier try that didn't finish, also a fresh library-before-1.10.0-2.db (overwritten by
+    a later try: the first copy stays the oldest). Read through its own connection: in WAL mode it sees the
+    library as it is before the rebuild, even while the caller holds the write lock."""
+    if not backup_library(library, backup_path(library)):
+        backup_library(library, fresh_backup_path(library), overwrite=True)
 
 
 class LibraryBusy(Exception):
@@ -1203,33 +1236,36 @@ def _needs_id_upgrade(library) -> bool:
     return any(not re.search(r"\bAUTOINCREMENT\b", sql or "", re.I) for sql in rows.values())
 
 
-def backup_library(library: Path | str, dest: Path | str) -> bool:
+def backup_library(library: Path | str, dest: Path | str, overwrite: bool = False) -> bool:
     """A consistent copy of the library with SQLite's backup API (a file copy could miss what is still in the
     write-ahead log), through a plain connection. Written to a temporary file first; temporary files a crashed
-    earlier try left behind are removed. A copy that is already there is the first one, made before anything
-    was changed: it is never overwritten (returns False). LibraryBusy if another program keeps the library
-    locked for longer than BUSY_WAIT."""
+    earlier try left behind are removed. A copy that is already there is not overwritten (returns False)
+    unless ``overwrite``. LibraryBusy if another program keeps the library locked for longer than BUSY_WAIT."""
     dest = Path(dest)
-    for stale in dest.parent.glob(f"{dest.name}.*.part"):
-        _unlink(stale)
-    if dest.exists():
+    for pattern in (f"{dest.name}.*.part", f"{dest.name}.*.part-journal"):
+        for stale in dest.parent.glob(pattern):
+            _unlink(stale)
+    if dest.exists() and not overwrite:
         return False
     tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
     try:
         src = sqlite3.connect(str(library), timeout=BUSY_WAIT)
-        out = sqlite3.connect(str(tmp))
         try:
-            src.backup(out)
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e) or "busy" in str(e):
-                raise LibraryBusy(str(e)) from e
-            raise
+            out = sqlite3.connect(str(tmp))
+            try:
+                src.backup(out)
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e) or "busy" in str(e):
+                    raise LibraryBusy(str(e)) from e
+                raise
+            finally:
+                out.close()
         finally:
-            out.close()
             src.close()
         os.replace(tmp, dest)
     finally:
         _unlink(tmp)
+        _unlink(tmp.with_name(tmp.name + "-journal"))
     return True
 
 

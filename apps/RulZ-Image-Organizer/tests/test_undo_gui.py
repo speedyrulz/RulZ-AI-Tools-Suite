@@ -497,3 +497,27 @@ def test_nothing_to_undo_says_so(qapp, window, tmp_path):
     _library(window, tmp_path)
     window.undo()
     assert window.toast.isVisible() and window.toast.text.toolTip() == "Nothing to undo."
+
+
+# ---- round 4 ---------------------------------------------------------------------------------------------
+def test_a_new_album_that_got_no_photos_is_called_what_it_is(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    _library(window, tmp_path)
+    made = []
+    monkeypatch.setattr(dialogs, "pick_album", lambda *a, **k: made.append(window.db.create_album("Empty")) or made[0])
+    window.add_to_album([999])  # a photo removed meanwhile
+    assert [label for _, label in window.db.undo_steps()] == ["Create album “Empty”"]
+    assert window.toast.text.toolTip() == "Created album “Empty”"
+
+
+def test_undo_while_a_dialog_is_open_says_so(qapp, window, tmp_path):
+    _library(window, tmp_path)
+    window.toggle_favorites([1])
+    window.db._undo_depth = 1  # an edit's dialog is open
+    try:
+        window.undo()
+    finally:
+        window.db._undo_depth = 0
+    assert window.toast.text.toolTip() == "Finish the open dialog first."
+    assert window.db.favorite_ids() == {1}

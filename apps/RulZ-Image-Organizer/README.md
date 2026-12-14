@@ -138,7 +138,9 @@ photos only to the AI server you choose, and asks before sending any to another 
   person you made, or a photo was removed, it says so and undoes nothing. That change and the ones before it
   are then taken off the list. Nothing is ever partly undone.
 - The first time 1.10.0 opens a library made by an older version, it updates the library once for undo and
-  keeps a copy of it as it was, `library-before-1.10.0.db`, next to `library.db`.
+  keeps a copy of it as it was, `library-before-1.10.0.db`, next to `library.db`. That copy is never
+  overwritten; if the update didn't finish the first time, the next try also keeps a fresh copy,
+  `library-before-1.10.0-2.db`.
 - A library can be open in one RulZ at a time: starting a second one says "RulZ Image Organizer is already
   open."
 

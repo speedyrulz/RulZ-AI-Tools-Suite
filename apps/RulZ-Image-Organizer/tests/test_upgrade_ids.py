@@ -200,13 +200,18 @@ def test_a_failed_upgrade_changes_nothing_and_leaves_undo_off(data_dir):
     db = Database()
     before = full_dump(config.db_path())
     r = db.upgrade_ids()
-    assert r.startswith("failed") and "faces" in r
+    assert r.startswith("refused") and "faces" in r
     assert db.one("PRAGMA foreign_keys")[0] == 1
     assert not db.conn.in_transaction
+    reason = db.get_setting("undo_upgrade_refused")  # kept for the Undo button: the only change
+    assert "faces" in reason
+    db.x("DELETE FROM settings WHERE key='undo_upgrade_refused'")
     assert full_dump(config.db_path()) == before
+    db.set_setting("undo_upgrade_refused", reason)
     assert _autoinc(config.db_path()) == {t: False for t in ID_TABLES}
     assert db.enable_undo() is False
-    assert "Undo is off" in db.undo_unavailable
+    assert db.undo_unavailable.startswith("Undo isn't available for this library") and "faces" in \
+        db.undo_unavailable and "Restart" not in db.undo_unavailable
     with db.undoable("Hide") as step:  # edits still work, unrecorded
         db.set_hidden(1, True)
         assert step is not None
@@ -324,7 +329,8 @@ def test_a_column_of_another_type_refuses_the_rebuild(data_dir):
     db = Database()
     before = full_dump(config.db_path())
     r = db.upgrade_ids()
-    assert r.startswith("failed") and "faces" in r
+    assert r.startswith("refused") and "faces" in r
+    db.x("DELETE FROM settings WHERE key='undo_upgrade_refused'")
     assert full_dump(config.db_path()) == before
     assert db.enable_undo() is False
     db.close()
@@ -402,13 +408,13 @@ def test_the_first_kept_copy_is_never_overwritten(data_dir, qapp):
     make_old_library(V1_9_0, "ALTER TABLE faces ADD COLUMN later_thing TEXT;")
     as_it_was = full_dump(config.db_path())
     backup = config.db_path().with_name("library-before-1.10.0.db")
-    assert app_mod._upgrade_library(qapp).startswith("failed")
+    assert app_mod._upgrade_library(qapp).startswith("refused")
     first = backup.read_bytes()
     assert full_dump(backup) == as_it_was
     db = Database()
     db.rename_person(1, "Mother")  # used meanwhile, with undo off
     db.close()
-    assert app_mod._upgrade_library(qapp).startswith("failed")
+    assert app_mod._upgrade_library(qapp).startswith("refused")
     assert backup.read_bytes() == first
 
 
@@ -494,3 +500,135 @@ def test_a_library_folder_that_cant_be_made_keeps_rulz_from_starting(tmp_path, q
     monkeypatch.setenv("RULZ_DATA_DIR", str(blocker / "data"))
     lock, problem = app_mod.single_instance_lock()
     assert lock is None and "couldn't lock its library folder" in problem
+
+
+# ---- round 4 ---------------------------------------------------------------------------------------------
+def test_a_rebuild_clears_the_undo_history(data_dir):
+    make_old_library(V1_9_0)
+    db = Database()
+    db.x("INSERT INTO undo_steps(id, label, at, app_version) VALUES(1, 'Old', 0, ?)", (config.APP_VERSION,))
+    db.x("INSERT INTO undo_changes(id, step_id, tbl, op, k1) VALUES(1, 1, 'people', 'U', 1)")
+    db.x("INSERT INTO undo_values VALUES(1, 'name', 'Mom', 'Mother')")
+    aside = config.data_dir() / "undo" / "1"
+    aside.mkdir(parents=True)
+    (aside / "3.jpg").write_bytes(b"crop")
+    assert db.upgrade_ids() == "done"
+    for t in ("undo_steps", "undo_changes", "undo_values"):
+        assert db.one(f"SELECT COUNT(*) FROM {t}")[0] == 0, t
+    assert not aside.exists()
+    db.close()
+
+
+def test_a_try_after_one_that_didnt_finish_keeps_a_fresh_copy_too(data_dir, monkeypatch):
+    make_old_library(V1_9_0)
+    first_copy = config.db_path().with_name("library-before-1.10.0.db")
+    fresh = config.db_path().with_name("library-before-1.10.0-2.db")
+    db = Database()
+    real = Database._rebuild_id_tables
+
+    def io_error(self):
+        raise sqlite3.OperationalError("disk I/O error")
+    with monkeypatch.context() as m:
+        m.setattr(Database, "_rebuild_id_tables", io_error)
+        assert db.upgrade_ids().startswith("failed")
+    assert first_copy.exists() and not fresh.exists()
+    first = first_copy.read_bytes()
+    assert db.get_setting("undo_upgrade_refused") is None  # not a lasting reason
+    assert db.enable_undo() is False and "Restart RulZ" in db.undo_unavailable
+    db.rename_person(1, "Mother")  # used meanwhile, with undo off
+    before = full_dump(config.db_path())
+    assert Database._rebuild_id_tables is real
+    assert db.upgrade_ids() == "done"
+    db.close()
+    assert first_copy.read_bytes() == first  # the oldest copy stays as it was
+    assert full_dump(fresh) == before
+    # A later try overwrites only the second copy.
+    from rulz.db import backup_before_rebuild
+
+    fresh.write_bytes(b"an older second copy")
+    backup_before_rebuild(config.db_path())
+    assert first_copy.read_bytes() == first and fresh.read_bytes() != b"an older second copy"
+
+
+def test_a_library_locked_when_the_rebuild_starts_is_busy(data_dir):
+    make_old_library(V1_9_0)
+    db = Database()
+    holder = sqlite3.connect(str(config.db_path()), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        db.conn.execute("PRAGMA busy_timeout=100")
+        assert db.upgrade_ids() == "busy"
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert not db.ids_never_reused()
+    db.close()
+
+
+def test_a_library_locked_when_it_is_opened_tells_the_user(data_dir, qapp, monkeypatch):
+    from rulz import app as app_mod
+
+    make_old_library(V1_9_0)
+    told = []
+    monkeypatch.setattr(app_mod, "_tell", lambda title, text: told.append(text))
+
+    def locked(self, *a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(Database, "__init__", locked)
+    assert app_mod._upgrade_library(qapp) == "busy"
+    assert told and "another program is using it" in told[0]
+
+
+def test_the_undo_button_says_when_undo_isnt_available_for_this_library(data_dir, qapp):
+    from PySide6.QtCore import QTimer
+
+    from rulz import app as app_mod
+    from rulz.ui.main_window import MainWindow
+
+    make_old_library(V1_9_0, "ALTER TABLE faces ADD COLUMN later_thing TEXT;")
+    assert app_mod._upgrade_library(qapp).startswith("refused")
+    w = MainWindow()
+    try:
+        tip = w.undo_btn.toolTip()
+        assert tip.startswith("Undo isn't available for this library") and "Restart" not in tip
+    finally:
+        w.scanner.thread = None
+        w.close()
+        for t in w.findChildren(QTimer):
+            t.stop()
+        w.db.close()
+
+
+def test_a_backup_that_cant_make_its_file_closes_the_library_and_tidies_up(data_dir, monkeypatch):
+    from rulz import db as db_mod
+
+    make_old_library(V1_9_0)
+    dest = config.db_path().with_name("library-before-1.10.0.db")
+    stale = [dest.with_name(dest.name + ".77.part"), dest.with_name(dest.name + ".77.part-journal")]
+    for f in stale:
+        f.write_bytes(b"left by a crash")
+    opened = []
+    real = sqlite3.connect
+
+    class Src:
+        def __init__(self, c):
+            self.c, self.closed = c, False
+            opened.append(self)
+
+        def backup(self, out):
+            self.c.backup(out)
+
+        def close(self):
+            self.closed = True
+            self.c.close()
+
+    def connect(path, *a, **k):
+        if str(path).endswith(".part"):
+            raise sqlite3.OperationalError("unable to open database file")
+        return Src(real(path, *a, **k))
+    monkeypatch.setattr(db_mod.sqlite3, "connect", connect)
+    with pytest.raises(sqlite3.OperationalError):
+        db_mod.backup_library(config.db_path(), dest)
+    monkeypatch.setattr(db_mod.sqlite3, "connect", real)
+    assert opened and all(s.closed for s in opened)
+    assert not any(f.exists() for f in stale) and not dest.exists()

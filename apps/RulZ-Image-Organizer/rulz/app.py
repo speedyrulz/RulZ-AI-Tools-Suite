@@ -92,12 +92,14 @@ def _upgrade_library(app) -> str:
     this version opens it and adds anything; it is never overwritten by a later try. All of it, the check
     included, runs off the UI thread; a window says so if it takes more than a second. If another program keeps
     the library locked for more than BUSY_WAIT, nothing is done this time and the user is told. If it fails, the
-    app works as before with undo off. Returns "current", "done", "busy" or "failed: why"."""
+    app works as before with undo off. Returns "current", "done", "busy", "refused: why" or "failed: why"."""
     import threading
     import traceback
 
     from . import config
-    from .db import Database, LibraryBusy, backup_library, backup_path, library_needs_id_upgrade
+    import sqlite3
+
+    from .db import Database, LibraryBusy, backup_before_rebuild, library_needs_id_upgrade
 
     path = config.db_path()
     result: list[str] = []
@@ -107,7 +109,7 @@ def _upgrade_library(app) -> str:
             if not library_needs_id_upgrade(path):
                 result.append("current")
                 return
-            backup_library(path, backup_path(path))
+            backup_before_rebuild(path)
             d = Database()
             try:
                 result.append(d.upgrade_ids(backup=False))
@@ -115,6 +117,12 @@ def _upgrade_library(app) -> str:
                 d.close()
         except LibraryBusy:
             result.append("busy")
+        except sqlite3.OperationalError as e:  # Database() opening (or migrating) a library that stays locked
+            if "locked" in str(e) or "busy" in str(e):
+                result.append("busy")
+            else:
+                traceback.print_exc()
+                result.append(f"failed: {e}")
         except Exception as e:  # noqa: BLE001 - the window reports a library it can't open
             traceback.print_exc()
             result.append(f"failed: {e}")
@@ -141,7 +149,7 @@ def _upgrade_library(app) -> str:
         _tell(config.APP_NAME, "RulZ couldn't update your library for undo, because another program is using "
                                "it. RulZ works as usual, with undo off for now.\n\nClose other programs that use "
                                "the library, then restart RulZ to turn undo on.")
-    elif r.startswith("failed"):
+    elif r.startswith(("failed", "refused")):
         print(f"Library update for undo {r}", file=sys.stderr)
     return r
 

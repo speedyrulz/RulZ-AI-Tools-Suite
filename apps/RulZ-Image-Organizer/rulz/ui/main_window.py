@@ -310,7 +310,8 @@ class MainWindow(QMainWindow):
         """Undo the latest step, or ``step_id`` and every newer one (``expected``: exactly these step ids, newest
         first, or nothing is undone)."""
         if self.db._undo_depth:
-            return  # an edit's dialog is still open
+            self.toast.show_message("Finish the open dialog first.")  # an edit's dialog is still open
+            return
         blocked = self._undo_blocked()
         if blocked:
             self._update_undo_button()
@@ -495,10 +496,10 @@ class MainWindow(QMainWindow):
                 return False
             step.label = f"Add {plural(len(ids), 'photo')} to “{album.name}”"
             added = self.db.add_to_album(album_id, ids)
-            # The photos actually added (some may be in it already); a new album and no photo added: as many as
-            # were picked (the step is the new album).
-            if added:
-                step.label = f"Add {plural(added, 'photo')} to “{album.name}”"
+            # The photos actually added (some may be in it already). None added: if the album was made just now
+            # the step is that album alone; otherwise nothing changed and there is no step.
+            step.label = (f"Add {plural(added, 'photo')} to “{album.name}”" if added
+                          else f"Create album “{album.name}”")
         if added == len(ids):
             self._note = f"Added {plural(added, 'photo')} to “{album.name}”."
         elif added:

@@ -153,8 +153,13 @@ class UndoMixin:
         False (and ``undo_unavailable`` says why) when the library still hands out the ids of deleted rows
         again: a logged change could then be matched against an unrelated new row, so undo stays off."""
         if not self.ids_never_reused():
-            self.undo_unavailable = ("Undo is off: your library couldn't be updated for it. "
-                                     "Restart RulZ to try again.")
+            try:
+                refused = self.get_setting("undo_upgrade_refused")  # db.REFUSED_KEY: a lasting reason
+            except sqlite3.Error:
+                refused = None
+            self.undo_unavailable = (
+                f"Undo isn't available for this library: it couldn't be updated for it safely ({refused})."
+                if refused else "Undo is off: your library couldn't be updated for it. Restart RulZ to try again.")
             return False
         self.undo_unavailable = None
         c = self.conn
