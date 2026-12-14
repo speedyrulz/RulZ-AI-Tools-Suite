@@ -1,8 +1,10 @@
-import { ArrowUpCircle, Download, FolderSearch, Loader2, Play, Wrench, X } from 'lucide-react'
+import { ArrowUpCircle, Download, FolderSearch, Globe, Loader2, Play, Square, Wrench, X } from 'lucide-react'
+import { useState } from 'react'
 import type { AppView, JobState } from '@shared/types'
 import { invoke } from '../lib/api'
 import { cn, formatBytes } from '../lib/format'
 import { act, isActive, useApps } from '../stores/apps'
+import { StopDialog } from './StopDialog'
 import { Button, ProgressBar } from './ui'
 
 /** The job to show for an app: the live one from events, else the one in the last app list. */
@@ -41,6 +43,7 @@ export function AppActions({
   const job = useJob(view)
   const id = view.app.id
   const size = compact ? 'sm' : 'lg'
+  const [stopOpen, setStopOpen] = useState(false)
 
   if (isActive(job)) {
     return (
@@ -128,8 +131,41 @@ export function AppActions({
     )
   }
 
+  const icon = compact ? 'size-3.5' : 'size-4.5'
   return (
     <div className="flex items-center gap-2">
+      {view.running && view.browserUrl && (
+        <Button
+          variant="secondary"
+          size={size}
+          className={compact ? 'px-2' : undefined}
+          title="Open in browser"
+          aria-label={`Open ${view.app.name} in browser`}
+          onClick={(e) => {
+            e.stopPropagation()
+            void act(() => invoke('apps:openBrowser', id))
+          }}
+        >
+          <Globe className={icon} />
+          {!compact && 'Open in browser'}
+        </Button>
+      )}
+      {view.running && (
+        <Button
+          variant="secondary"
+          size={size}
+          className={compact ? 'px-2' : undefined}
+          title="Stop"
+          aria-label={`Stop ${view.app.name}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            setStopOpen(true)
+          }}
+        >
+          <Square className={cn('fill-current', compact ? 'size-3' : 'size-3.5')} />
+          {!compact && 'Stop'}
+        </Button>
+      )}
       {view.updateAvailable && (
         <Button
           variant="outline"
@@ -154,6 +190,11 @@ export function AppActions({
         <Play className={cn('fill-current', compact ? 'size-3' : 'size-4')} />
         Launch
       </Button>
+      {stopOpen && (
+        <span onClick={(e) => e.stopPropagation()}>
+          <StopDialog view={view} onClose={() => setStopOpen(false)} />
+        </span>
+      )}
     </div>
   )
 }

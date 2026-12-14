@@ -1,7 +1,20 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { get as httpGet } from 'node:http'
 import { isAbsolute, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import {
+  gpuErrorText,
+  insideDir,
+  parseBusy,
+  parseNvidiaCsv,
+  parseProcessLines,
+  programNames,
+  PROBE_TIMEOUT_MS,
+  usableDir,
+  type ProcInfo
+} from '@shared/running'
+import type { GpuStatus } from '@shared/types'
 
 /** Quotes one argument the way CommandLineToArgvW (and so most Windows programs) reads it back. */
 export function quoteArg(arg: string): string {
@@ -208,7 +221,136 @@ export function programsInside(listing: string | null, dir: string): string[] {
  * started since it opened, and "close on launch" means it often didn't. Empty when the list can't be read.
  */
 export async function programsRunningFrom(dir: string): Promise<string[]> {
-  if (process.platform !== 'win32') return []
-  const listing = await powershell('Get-CimInstance Win32_Process | ForEach-Object { $_.ExecutablePath }')
-  return programsInside(listing, dir)
+  const procs = await listProcessesIn([dir])
+  return procs ? programNames(procs) : []
+}
+
+/** The listings wait for each other: two PowerShell + WMI runs at once would only slow both (and the PC) down. */
+let listingGate: Promise<unknown> = Promise.resolve()
+
+/** The WQL condition for one folder: LIKE has \ and ' escaped, and its own wildcards ([ and %) made harmless. */
+export function likeClause(dir: string): string {
+  const d = dir.replace(/\//g, '\\').replace(/\\+$/, '').replace(/[[%]/g, '_')
+  return `ExecutablePath LIKE '${d.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}\\\\%'`
+}
+
+/** The PowerShell script of listProcessesIn: one JSON line per program running from one of the folders. */
+export function listingScript(dirs: string[], windows: boolean): string {
+  const query = `SELECT ProcessId,ParentProcessId,ExecutablePath,CommandLine FROM Win32_Process WHERE ${dirs.map(likeClause).join(' OR ')}`
+  // Which of them show a window is only asked for a Stop (it costs another look at the PC's programs).
+  const win = windows
+    ? '$win = @{}; if ($rows.Count) { foreach ($p in @(Get-Process -Id @($rows | ForEach-Object { $_.ProcessId }) -ErrorAction SilentlyContinue)) ' +
+      '{ if ($p.MainWindowHandle.ToInt64() -ne 0) { $win[[int]$p.Id] = 1 } } }; '
+    : '$win = @{}; '
+  return (
+    `$rows = @(Get-CimInstance -Query ${psString(query)}); ${win}` +
+    'foreach ($r in $rows) { ConvertTo-Json -Compress @{ p = [int]$r.ProcessId; q = [int]$r.ParentProcessId; ' +
+    'x = [string]$r.ExecutablePath; c = [string]$r.CommandLine; w = [int]$win.ContainsKey([int]$r.ProcessId) } }'
+  )
+}
+
+/**
+ * The programs running from inside any of the folders, with their parent and command line (and, with `windows`,
+ * whether they show a window): one look for all of them (the apps' folders are told apart afterwards). Null when the
+ * list can't be read. One look at a time, in turn.
+ */
+export function listProcessesIn(dirs: string[], windows = false): Promise<ProcInfo[] | null> {
+  if (process.platform !== 'win32') return Promise.resolve([])
+  const usable = [...new Set(dirs.filter(usableDir))]
+  if (!usable.length) return Promise.resolve([])
+  const run = async (): Promise<ProcInfo[] | null> => {
+    const out = await powershell(listingScript(usable, windows), 30_000)
+    if (out === null) return null
+    // WQL LIKE is a superset (an underscore matches any one character): the exact test is made here.
+    return parseProcessLines(out).filter((p) => usable.some((d) => insideDir(p.path, d)))
+  }
+  const turn = listingGate.then(run, run)
+  listingGate = turn.catch(() => undefined)
+  return turn
+}
+
+/** Asks a program to close, as the close button of its window does (taskkill without /F). True when the request was accepted. */
+export function closeProcess(pid: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/pid', String(pid)], { windowsHide: true, timeout: 15_000 }, (err) => resolve(!err))
+  })
+}
+
+/** Ends a program and everything it started (taskkill /T /F). True when it is gone or was not there (exit code 128). */
+export function killProcessTree(pid: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true, timeout: 30_000 }, (err) => {
+      const code = (err as (Error & { code?: unknown }) | null)?.code
+      resolve(!err || code === 128)
+    })
+  })
+}
+
+/** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
+export function localGet(port: number, path: string, timeoutMs: number): Promise<{ status: number; body: string } | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v: { status: number; body: string } | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(v)
+    }
+    const req = httpGet({ host: '127.0.0.1', port, path, agent: false, headers: { Accept: '*/*' } }, (res) => {
+      const chunks: Buffer[] = []
+      let size = 0
+      res.on('data', (c: Buffer) => {
+        size += c.length
+        if (size <= 65536) chunks.push(c)
+        else res.destroy()
+      })
+      const finish = (): void => done({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
+      res.on('end', finish)
+      res.on('close', finish)
+      res.on('error', finish)
+    })
+    const timer = setTimeout(() => {
+      req.destroy()
+      done(null)
+    }, timeoutMs)
+    req.on('error', () => done(null))
+  })
+}
+
+/** Any answer to GET / on this PC's port counts (a 404 is an answer) as long as it comes within `timeoutMs`. */
+export async function portAnswers(port: number, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<boolean> {
+  return (await localGet(port, '/', timeoutMs)) !== null
+}
+
+/** What /_rulz/status of a browser app says: the work that is going on (null: idle), and whether it could be read at all. */
+export async function appBusy(port: number): Promise<{ busy: string | null; unknown: boolean }> {
+  const r = await localGet(port, '/_rulz/status', 2500)
+  if (!r) return { busy: null, unknown: true }
+  // A 404 is how an app without the route answers: not busy, as the tray's Quit reads it.
+  return { busy: r.status === 200 ? parseBusy(r.body) : null, unknown: r.status !== 200 }
+}
+
+/** nvidia-smi's cards, or why there are none: not installed ("No NVIDIA GPU found") or its short error. */
+export function nvidiaStatus(): Promise<GpuStatus> {
+  const args = ['--query-gpu=index,name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits']
+  const run = (file: string): Promise<{ out: string; err: string; missing: boolean; ok: boolean }> =>
+    new Promise((resolve) => {
+      execFile(file, args, { timeout: 3000, windowsHide: true }, (e, stdout, stderr) => {
+        const code = (e as (Error & { code?: unknown }) | null)?.code
+        resolve({ out: String(stdout), err: String(stderr || (e ? e.message : '')), missing: code === 'ENOENT', ok: !e })
+      })
+    })
+  return (async () => {
+    let r = await run('nvidia-smi')
+    if (r.missing) {
+      // Not on PATH: the driver's own folder, where older drivers keep it.
+      const fallback = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')
+      if (existsSync(fallback)) r = await run(fallback)
+    }
+    if (r.ok) {
+      const gpus = parseNvidiaCsv(r.out)
+      return gpus.length ? { gpus, error: null } : { gpus: [], error: 'No NVIDIA GPU found' }
+    }
+    return { gpus: [], error: gpuErrorText(r.missing, r.err) }
+  })()
 }

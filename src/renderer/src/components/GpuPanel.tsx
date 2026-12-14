@@ -1,0 +1,79 @@
+import { useEffect, useState } from 'react'
+import { GPU_EVERY_MS, memoryText } from '@shared/running'
+import type { GpuStatus } from '@shared/types'
+import { errorMessage, invoke } from '../lib/api'
+import { useApps } from '../stores/apps'
+import { Button, Dialog, ProgressBar } from './ui'
+
+/**
+ * The GPU panel: each card's memory and load from nvidia-smi, refreshed every few seconds while the panel is open, and
+ * which of the suite's GPU apps run. Windows gives no memory per app, so none is shown.
+ */
+export function GpuPanel({ onClose }: { onClose: () => void }) {
+  const apps = useApps((s) => s.apps)
+  const [status, setStatus] = useState<GpuStatus | null>(null)
+  const heavy = apps.filter((v) => v.running && v.app.gpuHeavy)
+
+  useEffect(() => {
+    let alive = true
+    let reading = false
+    const read = async (): Promise<void> => {
+      // One read at a time: a slow nvidia-smi must not pile up.
+      if (reading) return
+      reading = true
+      try {
+        const s = await invoke('gpu:status')
+        if (alive) setStatus(s)
+      } catch (e) {
+        if (alive) setStatus({ gpus: [], error: errorMessage(e) })
+      } finally {
+        reading = false
+      }
+    }
+    void read()
+    const timer = setInterval(() => void read(), GPU_EVERY_MS)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [])
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title="Graphics cards"
+      description="Memory in use on each NVIDIA card, updated every few seconds."
+      footer={<Button onClick={onClose}>Close</Button>}
+    >
+      <div className="space-y-4 text-[13px]">
+        {!status && <p className="text-muted">Reading the cards…</p>}
+        {status?.error && <p className="text-muted">{status.error}</p>}
+        {status?.gpus.map((g) => {
+          const share = g.usedMb !== null && g.totalMb ? g.usedMb / g.totalMb : null
+          return (
+            <div key={g.index} className="rounded-lg border border-border bg-panel-2 px-3.5 py-3">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="min-w-0 truncate font-medium text-text">
+                  GPU {g.index}: {g.name}
+                </span>
+                <span className="shrink-0 text-muted tabular-nums">{g.load === null ? 'load not reported' : `${g.load}% load`}</span>
+              </div>
+              <div className="mt-2 flex items-center gap-3">
+                <ProgressBar value={share} className="flex-1" />
+                <span className="shrink-0 text-muted tabular-nums">{memoryText(g)}</span>
+              </div>
+            </div>
+          )
+        })}
+        <div>
+          <div className="text-xs font-medium tracking-wide text-faint uppercase">GPU apps running</div>
+          <p className="mt-1 text-muted">
+            {heavy.length ? heavy.map((v) => v.app.name).join(', ') : "None of the suite's GPU apps are running."}
+          </p>
+          <p className="mt-1 text-xs text-faint">Windows does not say how much memory each app uses, so only the card's total is shown.</p>
+        </div>
+      </div>
+    </Dialog>
+  )
+}

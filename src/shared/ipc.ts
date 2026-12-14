@@ -12,6 +12,9 @@ import type {
   RequirementStatus,
   Settings,
   ShortcutOptions,
+  GpuStatus,
+  StopInfo,
+  StopResult,
   ThemeName,
   VersionList
 } from './types'
@@ -97,6 +100,14 @@ export interface IpcInvoke {
   'apps:locate': (appId: string) => boolean
   'apps:setShortcuts': (appId: string, opts: ShortcutOptions) => void
   'apps:openFolder': (appId: string) => void
+  /** Opens a running browser app's page (127.0.0.1 only) in the user's browser. Throws when its port isn't answering. */
+  'apps:openBrowser': (appId: string) => void
+  /** What the Stop question needs: the app's programs, and whether a browser app says it is busy. Looks at the PC (a few seconds). */
+  'apps:stopInfo': (appId: string) => StopInfo
+  /** Stops the app (see AppManager.stop); `force` ends a window app that did not close. Resolves when it is over. */
+  'apps:stop': (appId: string, force: boolean) => StopResult
+  /** nvidia-smi's cards for the GPU panel and the launch note. Never throws: a missing tool is in `error`. */
+  'gpu:status': () => GpuStatus
   'apps:log': (appId: string) => string[]
 
   /** The newest Android app release with an APK (null when there is none or GitHub was never reached). */

@@ -98,6 +98,15 @@ export interface CatalogApp {
   highlights: string[]
   /** Extra words the search finds the app by (short names, other words for what it does), in lower case. Not shown anywhere. */
   keywords?: string[]
+  /**
+   * A browser app: it runs a small web server on this PC and opens its page in the browser. `port` is the default;
+   * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`).
+   */
+  webui?: { port: number; settingsDir?: string }
+  /** Loads models on this PC's graphics card: the GPU panel lists it while it runs, and its page warns when the card is busy. */
+  gpuHeavy?: boolean
+  /** Works for a long time on one job (training, a render, a transfer): a forced stop can lose the current step. */
+  longJob?: boolean
 }
 
 // ---------- Runtime state ----------
@@ -196,7 +205,10 @@ export interface AppView {
   held?: boolean
   /** The latest version is newer than the installed one, held or not: the page shows "<latest> available" for a held app. */
   newerAvailable?: boolean
+  /** Started by the launcher, or running from the install folder whoever started it (see AppManager.pollRunning). */
   running: boolean
+  /** A browser app that is running and answers on its port: the page to open (always on 127.0.0.1). Absent reads as null. */
+  browserUrl?: string | null
   job: JobState | null
   /** New to the catalog: not installed, and not yet opened or installed by the user (see seen.ts). */
   isNew: boolean
@@ -247,6 +259,42 @@ export interface InstallOptions {
   launchAfter: boolean
   /** Install missing required prerequisites (Python, FFmpeg…) with winget first. */
   installPrerequisites: boolean
+}
+
+/** What the Stop question needs to know before it is asked. */
+export interface StopInfo {
+  /** A browser app is stopped for good; a window app is asked to close first. */
+  kind: 'browser' | 'window'
+  /** Programs run from the app's folder (their names). Empty: nothing runs, there is nothing to stop. */
+  programs: string[]
+  /** A browser app that says work is going on ("Training"); null when it is idle or does not say. */
+  busy: string | null
+  /** The status of a browser app could not be read: it may be busy without saying so. */
+  statusUnknown: boolean
+}
+
+/** How a Stop ended. `remaining` names the programs still running from the app's folder. */
+export interface StopResult {
+  stopped: boolean
+  remaining: string[]
+  /** Window apps: a forced stop may help (the clean close did not end it in time). */
+  canForce: boolean
+}
+
+/** One graphics card, from nvidia-smi. A number is null where nvidia-smi says [N/A]. */
+export interface GpuInfo {
+  index: number
+  name: string
+  usedMb: number | null
+  totalMb: number | null
+  /** Load in percent. */
+  load: number | null
+}
+
+/** The GPU panel's data: the cards, or why there are none. */
+export interface GpuStatus {
+  gpus: GpuInfo[]
+  error: string | null
 }
 
 export interface ShortcutOptions {

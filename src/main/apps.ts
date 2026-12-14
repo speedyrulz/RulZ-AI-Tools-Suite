@@ -20,6 +20,8 @@ import type {
   ReadmeDoc,
   RequirementId,
   ShortcutOptions,
+  StopInfo,
+  StopResult,
   VersionList,
   VersionOffer
 } from '@shared/types'
@@ -59,7 +61,34 @@ import {
   type EtagEntry,
   type Release
 } from './github'
-import { capture, launchDetached, powershell, programsRunningFrom, psString, runCommand } from './process'
+import {
+  assignProcesses,
+  browserUrl,
+  chooseBrowserPort,
+  CLOSE_WAIT_MS,
+  insideDir,
+  portFromProcesses,
+  portFromSettings,
+  programNames,
+  RUNNING_EVERY_MS,
+  stopKind,
+  stopTargets,
+  usableDir,
+  type ProcInfo
+} from '@shared/running'
+import {
+  appBusy,
+  capture,
+  closeProcess,
+  killProcessTree,
+  launchDetached,
+  listProcessesIn,
+  portAnswers,
+  powershell,
+  programsRunningFrom,
+  psString,
+  runCommand
+} from './process'
 import { ensureRequirements, requirementLabel } from './requirements'
 import { createShortcut, foreignShortcutPaths, removeShortcut, shortcutPaths } from './shortcuts'
 import type { Store } from './store'
@@ -199,6 +228,46 @@ export function readLatestCache(cache: LatestCache | null): Map<string, LatestEn
   return out
 }
 
+/**
+ * What the running-apps feature needs from the PC (looking at programs, closing them, asking a port). Tests give it
+ * fakes; the launcher uses the real ones from process.ts.
+ */
+export interface ProcessTools {
+  /** The programs running from inside any of the folders; null when they can't be listed. */
+  list(dirs: string[], windows?: boolean): Promise<ProcInfo[] | null>
+  /** Asks a program to close (taskkill without /F). */
+  close(pid: number): Promise<boolean>
+  /** Ends a program and what it started (taskkill /T /F). */
+  kill(pid: number): Promise<boolean>
+  /** Something answers GET / on this PC's port. */
+  answers(port: number): Promise<boolean>
+  /** What the app's /_rulz/status says. */
+  busy(port: number): Promise<{ busy: string | null; unknown: boolean }>
+  /** The text of settings.json in a folder under %APPDATA% (null when it isn't there). */
+  readSettings(dirName: string): Promise<string | null>
+  sleep(ms: number): Promise<void>
+}
+
+const realTools: ProcessTools = {
+  list: listProcessesIn,
+  close: closeProcess,
+  kill: killProcessTree,
+  answers: (port) => portAnswers(port),
+  busy: appBusy,
+  readSettings: async (dirName) => {
+    const base = process.env.APPDATA
+    if (!base || /[\\/]/.test(dirName)) return null
+    return readFile(join(base, dirName, 'settings.json'), 'utf8').catch(() => null)
+  },
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/** What the last look at the PC found of one app. */
+interface FoundApp {
+  /** The page of a browser app that answered on its port (always 127.0.0.1); null otherwise. */
+  browserUrl: string | null
+}
+
 export interface AppManagerOptions {
   store: Store
   catalogDir: string
@@ -214,6 +283,8 @@ export interface AppManagerOptions {
   emitLog: (lines: LogLine[]) => void
   /** The record of when each app was last started (usage.ts). Left out, nothing is recorded and no app has a time. */
   usage?: { lastUsed(id: string): number | null; record(id: string): Promise<boolean | void>; clear(): Promise<void> }
+  /** How programs are looked at, closed and asked (tests only). */
+  procs?: ProcessTools
 }
 
 function expandEnv(path: string): string {
@@ -323,6 +394,20 @@ export class AppManager {
    * their folder. Counted as running like `running`, but there is no ChildProcess to give.
    */
   private followed = new Set<string>()
+  /**
+   * Apps found running from their folder by the last look (pollRunning), however they were started. Kept current every
+   * RUNNING_EVERY_MS while the launcher's window is showing (setWatching).
+   */
+  private found = new Map<string, FoundApp>()
+  private watching = false
+  private pollTimer: ReturnType<typeof setTimeout> | null = null
+  /** The look in progress: calls made meanwhile share it, so two never run at once. */
+  private pollRun: Promise<void> | null = null
+  /** When the latest look began (`performance.now()`): an answer older than a hand-off proves nothing about it. */
+  private pollStartedAt = -1
+  /** When each followed app was last handed over. */
+  private handoffAt = new Map<string, number>()
+  private readonly tools: ProcessTools
   /** The 5 s look-up of each followed app: its pending timer, or null while a look is in progress. One per app. */
   private followLoops = new Map<string, ReturnType<typeof setTimeout> | null>()
   /** Counts the hand-offs of each followed app: a look whose answer predates the latest one proves nothing about it. */
@@ -348,6 +433,7 @@ export class AppManager {
   private installDirs = new Map<string, string>()
 
   constructor(private readonly o: AppManagerOptions) {
+    this.tools = o.procs ?? realTools
     this.catalog =
       o.catalogCacheDir && o.launcherVersion
         ? new CatalogCache({
@@ -427,7 +513,8 @@ export class AppManager {
       updateAvailable: newer && !held,
       held,
       newerAvailable: newer,
-      running: this.isRunning(app.id),
+      running: this.isRunning(app.id) || this.found.has(app.id),
+      browserUrl: this.found.get(app.id)?.browserUrl ?? null,
       job: this.jobs.get(app.id)?.state ?? null,
       isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
       lastUsed: this.o.usage?.lastUsed(app.id) ?? null
@@ -447,6 +534,7 @@ export class AppManager {
   private follow(appId: string, dir: string): void {
     this.followed.add(appId)
     this.followGen.set(appId, (this.followGen.get(appId) ?? 0) + 1)
+    this.handoffAt.set(appId, performance.now())
     // A second start while followed adds nothing but the new generation: the loop of the first one goes on.
     if (this.followLoops.has(appId) || this.closing) return
     this.followLoops.set(appId, null)
@@ -454,7 +542,13 @@ export class AppManager {
       let running = false
       const gen = this.followGen.get(appId)
       try {
-        running = (await programsRunningFrom(this.o.store.getInstalled(appId)?.dir ?? dir)).length > 0
+        if (this.watching) {
+          // The look for all apps keeps `found` current; only one that began before this hand-off is not enough.
+          if (this.pollStartedAt < (this.handoffAt.get(appId) ?? 0)) await this.pollFresh()
+          running = this.found.has(appId)
+        } else {
+          running = (await programsRunningFrom(this.o.store.getInstalled(appId)?.dir ?? dir)).length > 0
+        }
       } catch {
         // A list that can't be read counts as nothing running, as programsRunningFrom itself does.
       }
@@ -481,6 +575,7 @@ export class AppManager {
       if (timer) clearTimeout(timer)
       this.followLoops.delete(id)
       this.followGen.delete(id)
+      this.handoffAt.delete(id)
       this.followed.delete(id)
     }
   }
@@ -934,6 +1029,7 @@ export class AppManager {
     // The window stays usable while this waits; an install started now would be cut off by the quit.
     this.closing = true
     this.stopFollowing()
+    this.setWatching(false)
     const running = [...this.jobs.values()]
     for (const job of running) job.abort.abort()
     await Promise.race([
@@ -1808,6 +1904,192 @@ export class AppManager {
       await this.o.store.setInstalled(appId, this.externalInfo(app, file, null))
     } finally {
       release()
+    }
+    this.changed()
+  }
+
+  // ---------- Running apps, Open in browser and Stop ----------
+
+  /** The installed apps whose folder can be looked in (a drive root or nothing is no folder to look in). */
+  private runTargets(): { id: string; dir: string }[] {
+    const list: { id: string; dir: string }[] = []
+    for (const app of CATALOG) {
+      const dir = this.o.store.getInstalled(app.id)?.dir
+      if (usableDir(dir)) list.push({ id: app.id, dir })
+    }
+    return list
+  }
+
+  /** The launcher's window is showing (true) or hidden, minimized or closed (false): the looks run only while it shows. */
+  setWatching(on: boolean): void {
+    if (on === this.watching) return
+    this.watching = on
+    if (!on) {
+      if (this.pollTimer) clearTimeout(this.pollTimer)
+      this.pollTimer = null
+      return
+    }
+    if (!this.closing) void this.watchTick()
+  }
+
+  private async watchTick(): Promise<void> {
+    if (this.pollTimer) clearTimeout(this.pollTimer)
+    this.pollTimer = null
+    await this.pollRunning().catch(() => undefined)
+    // The window may have been hidden and shown again during the look: one timer at most.
+    if (this.watching && !this.closing && !this.pollTimer) {
+      this.pollTimer = setTimeout(() => void this.watchTick(), RUNNING_EVERY_MS)
+      this.pollTimer.unref?.()
+    }
+  }
+
+  /** Looks at what runs from the apps' folders now, once for all apps. Calls made during a look share it. */
+  pollRunning(): Promise<void> {
+    if (this.pollRun) return this.pollRun
+    const run: Promise<void> = this.lookForRunning().finally(() => {
+      if (this.pollRun === run) this.pollRun = null
+    })
+    this.pollRun = run
+    return run
+  }
+
+  /** A look that begins after this call: the one in progress (which may predate what the caller knows) is waited for first. */
+  private async pollFresh(): Promise<void> {
+    if (this.pollRun) await this.pollRun.catch(() => undefined)
+    await this.pollRunning()
+  }
+
+  /** The apps' own programs from a listing: each belongs to the app with the deepest folder around it. */
+  private ownPrograms(procs: ProcInfo[], targets: { id: string; dir: string }[]): Map<string, ProcInfo[]> {
+    return assignProcesses(
+      procs.filter((p) => p.pid !== process.pid),
+      targets
+    )
+  }
+
+  /** The port a running browser app listens on: its command line, else its saved setting, else the default. */
+  private async browserPort(app: CatalogApp, procs: ProcInfo[]): Promise<number> {
+    const web = app.webui!
+    const fromCommandLine = portFromProcesses(procs)
+    const saved =
+      fromCommandLine || !web.settingsDir ? null : portFromSettings(await this.tools.readSettings(web.settingsDir))
+    return chooseBrowserPort(fromCommandLine, saved, web.port)
+  }
+
+  private async lookForRunning(): Promise<void> {
+    this.pollStartedAt = performance.now()
+    const targets = this.runTargets()
+    const next = new Map<string, FoundApp>()
+    if (targets.length) {
+      const procs = await this.tools.list(targets.map((t) => t.dir))
+      // A list that can't be read says nothing: what was known stays.
+      if (!procs) return
+      await Promise.all(
+        [...this.ownPrograms(procs, targets)].map(async ([id, list]) => {
+          const app = findApp(id)
+          let url: string | null = null
+          if (app?.webui) {
+            const port = await this.browserPort(app, list)
+            if (await this.tools.answers(port)) url = browserUrl(port)
+          }
+          next.set(id, { browserUrl: url })
+        })
+      )
+    }
+    const same = next.size === this.found.size && [...next].every(([id, f]) => this.found.get(id)?.browserUrl === f.browserUrl)
+    this.found = next
+    if (!same) this.changed()
+  }
+
+  /** The page of a running browser app, in the user's browser. Only this PC's address is ever opened. */
+  async openInBrowser(appId: string): Promise<void> {
+    const app = this.app(appId)
+    const url = this.found.get(appId)?.browserUrl
+    if (!url || !/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url)) throw new Error(`${app.name}'s page isn't answering.`)
+    await shell.openExternal(url)
+  }
+
+  /** The installed app's folder for a stop, or the plain reason it can't be stopped from here. */
+  private stopDir(app: CatalogApp): string {
+    const dir = this.o.store.getInstalled(app.id)?.dir
+    if (!dir) throw new Error(`${app.name} isn't installed.`)
+    if (!usableDir(dir)) throw new Error(`${app.name}'s folder is a whole drive, so its programs can't be told from the rest. Close it yourself.`)
+    return dir
+  }
+
+  /** The programs running from the app's folder, looked at now (with their windows). */
+  private async programsOf(app: CatalogApp, dir: string): Promise<ProcInfo[]> {
+    const targets = this.runTargets()
+    if (!targets.some((t) => t.id === app.id)) targets.push({ id: app.id, dir })
+    const procs = await this.tools.list(
+      targets.map((t) => t.dir),
+      true
+    )
+    if (!procs) throw new Error("Couldn't read which programs are running. Try again in a moment.")
+    // Only the programs of this folder (and not those of an app installed deeper inside it).
+    return (this.ownPrograms(procs, targets).get(app.id) ?? []).filter((p) => insideDir(p.path, dir))
+  }
+
+  /** What the Stop question needs: what runs, and for a browser app whether it is busy with something. */
+  async stopInfo(appId: string): Promise<StopInfo> {
+    const app = this.app(appId)
+    const dir = this.stopDir(app)
+    const procs = await this.programsOf(app, dir)
+    const kind = stopKind(app)
+    let busy: string | null = null
+    let statusUnknown = false
+    if (kind === 'browser' && procs.length) {
+      const status = await this.tools.busy(await this.browserPort(app, procs))
+      busy = status.busy
+      statusUnknown = status.unknown
+    }
+    return { kind, programs: programNames(procs), busy, statusUnknown }
+  }
+
+  /**
+   * Stops the app. A browser app is ended like its tray icon's Quit does it. A window app is asked to close, as its
+   * close button does, and waited for up to CLOSE_WAIT_MS; `force` then ends what is left. Only programs found running
+   * from the app's folder are touched.
+   */
+  async stop(appId: string, force = false): Promise<StopResult> {
+    const app = this.app(appId)
+    const dir = this.stopDir(app)
+    const kind = stopKind(app)
+    const first = await this.programsOf(app, dir)
+    if (!first.length) {
+      this.afterStop(appId, [])
+      return { stopped: true, remaining: [], canForce: false }
+    }
+    // Every id below comes from `first`: nothing outside the folder can get in.
+    const inFolder = new Set(first.map((p) => p.pid))
+    const targets = stopTargets(kind, first, force)
+    let left = first
+    if (targets.close.length) {
+      await Promise.all(targets.close.filter((pid) => inFolder.has(pid)).map((pid) => this.tools.close(pid)))
+      const until = performance.now() + CLOSE_WAIT_MS
+      for (;;) {
+        await this.tools.sleep(1000)
+        left = await this.programsOf(app, dir)
+        if (!left.length || performance.now() >= until) break
+      }
+    } else {
+      for (const pid of targets.kill.filter((id) => inFolder.has(id))) await this.tools.kill(pid)
+      // Programs take a moment to go: looked at up to three times.
+      for (let look = 0; look < 3; look++) {
+        await this.tools.sleep(look === 0 ? 300 : 1000)
+        left = await this.programsOf(app, dir)
+        if (!left.length) break
+      }
+    }
+    this.afterStop(appId, left)
+    return { stopped: left.length === 0, remaining: programNames(left), canForce: kind === 'window' && !force && left.length > 0 }
+  }
+
+  /** Forgets that the app runs when nothing is left of it, and tells the window. */
+  private afterStop(appId: string, left: ProcInfo[]): void {
+    if (!left.length) {
+      this.found.delete(appId)
+      this.stopFollowing(appId)
     }
     this.changed()
   }
