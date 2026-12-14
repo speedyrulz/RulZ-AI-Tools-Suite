@@ -379,7 +379,9 @@ export const useAlerts = create<AlertsState>((set, get) => {
           // Starting the background connection is only allowed while the app is open.
           if (isActive) {
             void syncBackground()
-            void get().refreshStatus()
+            // A channel turned off and on again while the app was away leaves no change to see: look at every
+            // watched computer once more, so a question whose post failed meanwhile is posted (never twice).
+            void get().refreshStatus().then(() => observeWatchersAgain())
           }
           // Going to the background: a question seen on screen and not answered gets its notification now.
           else observeSelected()
