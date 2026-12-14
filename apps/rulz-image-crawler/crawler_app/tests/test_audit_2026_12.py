@@ -213,15 +213,15 @@ def test_shutdown_waits_for_a_save_in_progress_so_the_manifest_lists_it(tmp_path
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real = RunStorage.save
+    real = RunStorage._write_file
     started = threading.Event()
 
-    def slow_save(self, img, confidence, evidence):
+    def slow_save(self, img):  # the file write: the slow part of a save
         started.set()
         time.sleep(0.8)
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", slow_save)
+    monkeypatch.setattr(RunStorage, "_write_file", slow_save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)
@@ -245,20 +245,20 @@ def test_the_cancel_request_returns_while_cleanup_hangs_and_the_run_still_ends(t
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real_init, real_save = Run.__init__, RunStorage.save
+    real_init, real_save = Run.__init__, RunStorage._write_file
     started = threading.Event()
 
     def init(self, *a, **k):
         real_init(self, *a, **k)
         self._context = _HungContext()  # closing it never returns
 
-    def slow_save(self, img, confidence, evidence):
+    def slow_save(self, img):  # the file write: the slow part of a save
         started.set()
         time.sleep(1.2)  # the run is still waiting for this (cleanup) when the Cancel request gives up
-        return real_save(self, img, confidence, evidence)
+        return real_save(self, img)
 
     monkeypatch.setattr(Run, "__init__", init)
-    monkeypatch.setattr(RunStorage, "save", slow_save)
+    monkeypatch.setattr(RunStorage, "_write_file", slow_save)
 
     async def go():
         app = create_app(AppSettings(output_dir=tmp_path / "out"), service=fake_service, browser=object())
@@ -286,15 +286,15 @@ def test_a_cancel_that_times_out_waiting_still_lets_the_run_finish(tmp_path, fak
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real = RunStorage.save
+    real = RunStorage._write_file
     started = threading.Event()
 
-    def slow_save(self, img, confidence, evidence):
+    def slow_save(self, img):  # the file write: the slow part of a save
         started.set()
         time.sleep(0.6)  # the run is still waiting for this when the Cancel request gives up waiting
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", slow_save)
+    monkeypatch.setattr(RunStorage, "_write_file", slow_save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)
@@ -332,15 +332,15 @@ def test_final_match_count_includes_saves_that_finished_after_a_cancel(tmp_path,
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real = RunStorage.save
+    real = RunStorage._write_file
     started = threading.Event()
 
-    def slow_save(self, img, confidence, evidence):
+    def slow_save(self, img):  # the file write: the slow part of a save
         started.set()
         time.sleep(0.4)
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", slow_save)
+    monkeypatch.setattr(RunStorage, "_write_file", slow_save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)

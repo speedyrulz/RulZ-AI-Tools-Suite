@@ -444,10 +444,24 @@ def test_fingerprinting_happens_inside_the_byte_budget(tmp_path, monkeypatch):
     assert len(seen) == 2 and all(used >= cost > 0 for used, cost in seen), seen
 
 
-def test_no_replaced_event_before_the_match_of_the_same_entry(tmp_path):
-    """Review item 5: two saves finish in threads in any order. Here the smaller copy's save is done first
-    but its task resumes last, after the larger copy hid it: the page gets only the larger one's match,
-    never a "replaced" for a card it never got, nor a late "match" for a hidden entry."""
+def _page(snapshot_matches, events):
+    """The page's cards after a snapshot and then these events (as index.html handles them): a snapshot
+    or "match" adds a visible entry's card, "replaced" drops a card (a no-op without one)."""
+    cards = {m["sha256"] for m in snapshot_matches if not m.get("replaced_by")}
+    for e in events:
+        if e["type"] == "match" and not e["match"].get("replaced_by"):
+            cards.add(e["match"]["sha256"])
+        elif e["type"] == "replaced":
+            cards.discard(e["sha256"])
+    return cards
+
+
+def test_events_never_leave_a_hidden_card_whatever_order_saves_finish_in(tmp_path):
+    """Review items 5 and Codex follow-up 1: two saves finish in threads in any order. Here the smaller
+    copy's save is done first but its task resumes last, after the larger copy hid it. A page that
+    connected (snapshot) in between has the small card from the snapshot; one that was connected all
+    along never got it. Both end with only the large card: "replaced" is sent for every entry a save
+    hides, and no late "match" goes out for a hidden entry."""
     import threading
 
     big = photo(1)
@@ -474,19 +488,78 @@ def test_no_replaced_event_before_the_match_of_the_same_entry(tmp_path):
         run.storage.save_match = save_match
         first = asyncio.ensure_future(run._classify_one(a, tags, asyncio.Semaphore(1)))
         await asyncio.to_thread(small_saved.wait, 5)
+        reconnect = run.snapshot()  # a page connecting now: the small match is in its snapshot
+        late = run.subscribe()
         await run._classify_one(b, tags, asyncio.Semaphore(1))
         go_on.set()
         await first
-        out = []
-        while not events.empty():
-            out.append(events.get_nowait())
-        return run, [e for e in out if e["type"] in ("match", "replaced")]
 
-    run, got = asyncio.run(go())
-    assert [(e["type"], (e.get("match") or e)["file"].split("_")[0]) for e in got] == [("match", "large")]
+        def drain(qq):
+            out = []
+            while not qq.empty():
+                out.append(qq.get_nowait())
+            return [e for e in out if e["type"] in ("match", "replaced")]
+
+        return run, a, b, drain(events), reconnect, drain(late)
+
+    run, a, b, got, reconnect, late = asyncio.run(go())
+    kinds = [(e["type"], (e.get("match") or e)["file"].split("_")[0]) for e in got]
+    assert kinds == [("match", "large"), ("replaced", "small")]  # no "match" for the hidden small copy
+    assert a.sha256 in {m["sha256"] for m in reconnect["matches"]}
+    assert _page([], got) == {b.sha256}  # connected all along
+    assert _page(reconnect["matches"], late) == {b.sha256}  # reconnected in between: the card goes
     assert run.stats["matches"] == 1 and run.snapshot()["stats"]["matches"] == 1
     snap = run.snapshot()["matches"]
     assert sum(1 for m in snap if not m.get("replaced_by")) == 1
+
+
+def test_snapshot_count_comes_from_the_same_read_as_its_entries(tmp_path):
+    """Codex follow-up 3: the live stats are updated a moment after a save; a snapshot's count must fit
+    the entries it returns."""
+    big = photo(1)
+    run = _direct_run(tmp_path, Fake(), "s1")
+    _save(run.storage, "small", encode(big.resize((300, 225))), {"pic": _res(True)}, 1)
+    _save(run.storage, "large", encode(big), {"pic": _res(True)}, 1)
+    run.stats["matches"] = 2  # not yet updated by the task that saved "large"
+    snap = run.snapshot()
+    assert snap["stats"]["matches"] == sum(1 for m in snap["matches"] if not m.get("replaced_by")) == 1
+    assert run.stats["matches"] == 2  # the snapshot did not change the live stats
+
+
+def test_reading_entries_never_waits_for_the_disk(tmp_path, monkeypatch):
+    """Codex follow-up 2: a slow image write or matches.json write must not block the event loop's
+    reads (snapshot, the history view, zip snapshot)."""
+    import threading
+    import time as _time
+
+    big = photo(1)
+    run = _direct_run(tmp_path, Fake(), "d1")
+    st = run.storage
+    _save(st, "first", encode(photo(2)), {"pic": _res(True)}, 1)
+    in_write, release = threading.Event(), threading.Event()
+    real_write = RunStorage._write_file
+
+    def slow_write(self, img):
+        in_write.set()
+        release.wait(5)
+        return real_write(self, img)
+
+    monkeypatch.setattr(RunStorage, "_write_file", slow_write)
+    saver = threading.Thread(target=_save, args=(st, "second", encode(big), {"pic": _res(True)}, 1))
+    saver.start()
+    assert in_write.wait(5)
+    holder = threading.Thread(target=lambda: (st._write_lock.acquire(), release.wait(5), st._write_lock.release()))
+    holder.start()  # a matches.json write stuck on the disk
+    began = _time.monotonic()
+    snap = run.snapshot()
+    view = st.view()
+    took = _time.monotonic() - began
+    release.set()
+    saver.join(5)
+    holder.join(5)
+    assert took < 0.5 and len(snap["matches"]) == 1 and len(view["matches"]) == 1
+    assert len(st.entries_copy()) == 2 and st.dirty
+    assert st.flush() and not st.dirty
 
 
 def test_a_paused_run_makes_no_new_model_call_from_a_queued_one(tmp_path):
