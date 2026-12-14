@@ -358,3 +358,59 @@ def test_remove_settings_is_not_a_primary_or_default_button(tmp_path):
     assert d.remove_btn.objectName() != "primary" and not d.remove_btn.autoDefault() and not d.remove_btn.isDefault()
     ok = d.buttons.button(folder_dialog.QDialogButtonBox.Ok)
     assert ok.objectName() == "primary" and ok.isDefault()
+
+
+def test_removing_a_folder_that_is_not_in_the_list_keeps_the_selection_and_editor_in_step(tmp_path):
+    table = _table(tmp_path, gone1=dict(prefix="1, "), gone2=dict(prefix="2, "), gone3=dict(prefix="3, "))
+    d = folder_dialog.FolderSettingsDialog(table, [(str(tmp_path / "anna"), 2)], MAIN)
+    texts = [d.list.item(i).text() for i in range(d.list.count())]
+    assert [t.strip().split()[0] for t in texts] == ["anna", "gone1", "gone2", "gone3"]
+    row = next(i for i in range(d.list.count()) if d.list.item(i).text().strip().startswith("gone1"))
+    d.list.setCurrentRow(row)
+    d.remove_current()
+    assert d.list.count() == 3
+    cur = d.list.currentRow()
+    # what is highlighted is what the editor is bound to
+    assert d.order[cur] == d.current and d.list.item(cur).text().strip().startswith("gone2")
+    assert d.edits["prefix"].text() == "2, "
+    assert not any("gone1" in d.list.item(i).text() for i in range(d.list.count()))
+
+
+def test_the_indentation_is_recomputed_after_a_removal(tmp_path):
+    table = _table(tmp_path, set=dict(prefix="s, "))
+    d = folder_dialog.FolderSettingsDialog(table, [(str(tmp_path / "set" / "p1"), 1)], MAIN)
+    d.list.setCurrentRow(0)
+    d.remove_current()  # the parent has images below it: it stays, no longer custom
+    assert d.list.count() == 2 and d.list.item(0).text() == "set  (1 image)"  # still listed, no longer custom
+    assert d.list.item(1).text() == "    p1  (1 image)"
+    table = _table(tmp_path, top=dict(prefix="t, "))
+    d = folder_dialog.FolderSettingsDialog(table, [(str(tmp_path / "top" / "x"), 1), (str(tmp_path / "top" / "y"), 1)], MAIN)
+    assert d.list.item(1).text().startswith("    ")
+
+
+def test_trigger_and_user_overrides_are_stripped_when_used():
+    table = {fs.key_of("D:/s"): {"trigger": " anna ", "user": "   ", "path": "D:/s"}}
+    assert fs.for_image("D:/s/a.png", table) == {"trigger": "anna", "user": ""}
+    s = backend.fill_for_image("D:/s/a.png", "sys", "main user", dict(DEFAULT_SETTINGS, folder_settings=table,
+                                                                    prefix="{trigger}, "))
+    assert s[2]["prefix"] == "anna, " and s[1] == ""
+
+
+def test_an_entry_with_nothing_overridden_does_not_shadow_a_parent():
+    table = {fs.key_of("D:/s"): fs.new_entry("D:/s", trigger="parent"), fs.key_of("D:/s/sub"): {"path": "D:/s/sub"},
+             fs.key_of("D:/s/sub2"): {}}
+    assert fs.for_image("D:/s/sub/a.png", table) == {"trigger": "parent"}
+    assert fs.for_image("D:/s/sub2/a.png", table) == {"trigger": "parent"}
+
+
+def test_the_dialog_drops_entries_with_nothing_overridden(tmp_path):
+    table = dict(_table(tmp_path, anna=dict(trigger="a")), **{fs.key_of(tmp_path / "empty"): {"path": "x"}})
+    d = folder_dialog.FolderSettingsDialog(table, [(str(tmp_path / "anna"), 1)], MAIN)
+    assert list(d.result_table()) == [fs.key_of(tmp_path / "anna")]
+
+
+def test_match_names_the_folder_whose_settings_apply():
+    table = {fs.key_of("D:/sets/anna"): fs.new_entry("D:/sets/anna", trigger="anna")}
+    key, ov = fs.match("D:/sets/anna/closeups/a.png", table)
+    assert key == fs.key_of("D:/sets/anna") and ov == {"trigger": "anna"}
+    assert fs.match("D:/sets/bob/a.png", table) == (None, {})

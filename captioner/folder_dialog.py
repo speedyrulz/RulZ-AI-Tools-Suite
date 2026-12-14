@@ -45,7 +45,7 @@ class FolderSettingsDialog(QDialog):
         for k in self.order:  # images in the folder and everything below it
             self.counts[k] = sum(n for k2, n in direct.items() if fs.is_inside(k2, k))
             self.work[k] = fs.overrides(self.table.get(k))
-        self.depth = {k: sum(1 for o in self.order if o != k and fs.is_inside(k, o)) for k in self.order}
+        self._set_depths()
         self.current = None
         self._loading = False
 
@@ -127,6 +127,9 @@ class FolderSettingsDialog(QDialog):
         text = "    " * self.depth[k] + name + (f"  ({n:,} image{'s' if n != 1 else ''})" if n else "  (not in the list)")
         return text + ("  - custom" if self.work[k] else "")
 
+    def _set_depths(self):
+        self.depth = {k: sum(1 for o in self.order if o != k and fs.is_inside(k, o)) for k in self.order}
+
     def _fill_list(self):
         self.list.clear()
         for k in self.order:
@@ -204,15 +207,18 @@ class FolderSettingsDialog(QDialog):
         if k is None:
             return
         self.work[k] = {}
-        if self.counts[k] == 0:
-            row = self.order.index(k)
+        row = self.order.index(k)
+        if self.counts[k] == 0:  # no longer in the list and no settings: it leaves
             self.order.pop(row)
-            self.list.takeItem(row)
-            if not self.order:
-                self._select(-1)
-            return
-        self._select(self.order.index(k))
-        self._after_change(k)
+            self._set_depths()
+            row = min(row, len(self.order) - 1)
+        # rebuild the list (the indentation can change) and select the same folder, or the one that took its place
+        self.list.blockSignals(True)
+        self._fill_list()
+        self.list.blockSignals(False)
+        if self.order:
+            self.list.setCurrentRow(row)
+        self._select(row if self.order else -1)
 
     # ------------------------------------------------------------------ result
     def result_table(self):
@@ -220,8 +226,8 @@ class FolderSettingsDialog(QDialog):
         field overridden has no entry."""
         new = {}
         for k, entry in self.table.items():  # entries of folders this dialog did not list stay as they are
-            if k not in self.work:
-                new[k] = dict(entry) if isinstance(entry, dict) else entry
+            if k not in self.work and fs.overrides(entry):
+                new[k] = dict(entry)
         for k in self.work:
             if self.work[k] and k in self.order:
                 old = self.table.get(k)

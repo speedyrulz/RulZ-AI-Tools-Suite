@@ -25,27 +25,33 @@ def new_entry(folder, **fields):
 
 
 def overrides(entry):
-    """The overridden fields of one table entry (text values of the five known fields only)."""
+    """The overridden fields of one table entry (text values of the five known fields only). The trigger word
+    and the user message are stripped, as the main window strips them."""
     if not isinstance(entry, dict):
         return {}
-    return {k: entry[k] for k in FIELDS if isinstance(entry.get(k), str)}
+    out = {k: entry[k] for k in FIELDS if isinstance(entry.get(k), str)}
+    for k in ("trigger", "user"):
+        if k in out:
+            out[k] = out[k].strip()
+    return out
 
 
-def for_image(path, table, cache=None):
-    """The overridden fields {field: value} that apply to the image at `path`: those of the nearest folder with
-    an entry, {} when none. `cache` (a dict, kept by the caller for one pass over many images) remembers the
+def match(path, table, cache=None):
+    """(folder key, overridden fields) of the nearest folder whose entry overrides something, for the image at
+    `path`; (None, {}) when there is none. An entry with nothing overridden is skipped, so it does not hide
+    the settings of a parent. `cache` (a dict, kept by the caller for one pass over many images) remembers the
     answer per folder, so 20,000 images in a few folders cost a few lookups, not 20,000 path walks."""
     if not table:
-        return {}
+        return None, {}
     folder = os.path.dirname(str(path))
     if cache is not None and folder in cache:
         return cache[folder]
-    found = {}
+    found = (None, {})
     here = key_of(folder)
     while True:
-        entry = table.get(here)
-        if entry is not None:
-            found = overrides(entry)
+        ov = overrides(table.get(here))
+        if ov:
+            found = (here, ov)
             break
         parent = os.path.dirname(here)
         if parent == here:
@@ -54,6 +60,11 @@ def for_image(path, table, cache=None):
     if cache is not None:
         cache[folder] = found
     return found
+
+
+def for_image(path, table, cache=None):
+    """The overridden fields {field: value} that apply to the image at `path` (see match()); {} when none."""
+    return match(path, table, cache)[1]
 
 
 def apply(path, system, user, s, table, prompts=True, cache=None):

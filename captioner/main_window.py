@@ -973,10 +973,12 @@ class MainWindow(QMainWindow):
         system, user, s_img = backend.fill_for_image(path, self.sys_edit.toPlainText(),
                                                      self.user_edit.toPlainText().strip(), s)
         dlg = PreviewDialog(path, (system, user, s_img["prefix"], s_img["suffix"]), self)
-        own = folder_settings.for_image(path, s.get("folder_settings"))
+        key, own = folder_settings.match(path, s.get("folder_settings"))
         if own:
             names = ", ".join(folder_settings.LABELS[k].lower() for k in folder_settings.FIELDS if k in own)
-            note = QLabel(f"Folder settings for {os.path.basename(os.path.dirname(path)) or path} apply ({names}).")
+            where = s["folder_settings"][key].get("path")  # the folder whose settings matched, not the image's own
+            where = os.path.basename((where if isinstance(where, str) else key).rstrip("\\/")) or key
+            note = QLabel(f"Folder settings for {where} apply ({names}).")
             note.setWordWrap(True)
             dlg.layout().insertWidget(1, note)
         dlg.exec()
@@ -986,6 +988,8 @@ class MainWindow(QMainWindow):
         s = self.current_settings()
         if s["backend"] == "external":
             return external_endpoints(s)
+        if self.starting:  # llama-server is launched and listed before it can answer
+            raise RuntimeError("The model is still loading. Run again when it is ready.")
         if self.servers.running() and self.server_sig == self._managed_sig():
             return list(self.servers.endpoints)
         return []
@@ -993,8 +997,12 @@ class MainWindow(QMainWindow):
     def compare_prompts(self):
         """Captions > Compare prompts: 2-3 prompts (or tries) on 1-4 selected images, side by side."""
         if self._busy():
-            self._refuse_while_stopping()
-            self.statusBar().showMessage("Captioning is running: wait for it or stop it first", 4000)
+            if self.engine.stopping:
+                self._refuse_while_stopping()
+            elif self.starting:
+                self.statusBar().showMessage("The model is loading: Compare can run when it is ready", 4000)
+            else:
+                self.statusBar().showMessage("Captioning is running: wait for it or stop it first", 4000)
             return
         self._commit_open_editors()
         rows = self._selected_rows()
