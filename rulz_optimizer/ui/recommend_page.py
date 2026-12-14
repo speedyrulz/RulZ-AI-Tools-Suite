@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,44 @@ YOUR_RUNS_SHOWN = 5  # runs listed under "Your runs" before "and N more"
 READING_LINE = "Reading your runs in RulZ AI Trainer's history..."
 NO_TRAINER_LINE = "RulZ AI Trainer not found, so your earlier runs cannot be read. Set its folder in Settings."
 NO_RUNS_LINE = "No earlier runs of this model and subject in RulZ AI Trainer's history."
+# the recipe dialog: what "default" means, the line while the trainer checks it, the start of a refusal, the line
+# without a trainer and the status line's note after a recipe used without a check
+RECIPE_DEFAULT_LINE = ("Settings marked default were not in your run's saved settings: they take RulZ AI Trainer's "
+                       "default, so nothing of the recommendation's set is mixed in.")
+RECIPE_CHECKING_LINE = "Checking these settings with RulZ AI Trainer..."
+RECIPE_REFUSED = "RulZ AI Trainer does not accept these settings, so nothing was changed: "
+RECIPE_UNCHECKED_LINE = "RulZ AI Trainer not found: these settings cannot be checked before they are used."
+RECIPE_NOT_CHECKED = "Not checked: RulZ AI Trainer was not found."
+RECIPE_COULD_NOT_CHECK = "Not checked: RulZ AI Trainer could not check it ({reason})."
+_ERROR_NAME = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_.]*(Error|Exception): ")  # "ValueError: " before a trainer message
+# a validation answer that says the check could not run (bridge._run's timeout / start failure, the helper's import
+# failure, a module the trainer's Python lacks), not that the trainer refused the settings
+_CHECK_DID_NOT_RUN = re.compile(r"^\s*(Timed out after |Could not start |Could not import the trainer |"
+                                r"(ModuleNotFoundError|ImportError): )")
+
+
+def check_did_not_run(message: str) -> bool:
+    """Is a failed bridge.validate answer a check that could not run (then the recipe is used, said to be unchecked)
+    rather than a refusal?"""
+    return bool(_CHECK_DID_NOT_RUN.match(str(message or "")))
+
+
+def _plain_error(text: str) -> str:
+    """The trainer's message without the exception's name in front."""
+    return _ERROR_NAME.sub("", str(text or "").strip()) or "no reason given."
+
+
+def check_config(trainer: Any, cfg: dict, header: str) -> tuple[bool, str]:
+    """(ok, message) of the trainer's own validation (bridge.validate) of cfg, written to a temporary folder that is
+    removed afterwards. Blocking: run it off the UI thread."""
+    from .. import export
+
+    folder = tempfile.mkdtemp(prefix="rulz-recipe-check-")
+    try:
+        path = export.write(cfg, Path(folder) / "recipe-check.yaml", header)
+        return bridge.validate(trainer, path)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _missing_folders(folders: list[Path]) -> list[str]:
@@ -493,8 +533,17 @@ def build(state: AppState) -> None:
             else:
                 with ui.row().classes("items-center gap-2"):
                     ui.icon("check_circle").classes("rulz-muted")
-                    ui.label(f"Using the recipe of {ev.best.job or ev.best.id}.").classes("text-sm")
+                    note = f" {yours['unchecked']}" if yours.get("unchecked") else ""
+                    ui.label(f"Using the recipe of {ev.best.job or ev.best.id}.{note}").classes("text-sm")
                     common.ghost_button("Undo", "undo", undo_recipe, small=True)
+
+    def check_recipe(trainer: Any, new_rec: Any) -> tuple[bool, str]:
+        """The config the new recommendation exports (with the job name in the field, else the default one), checked
+        by the trainer's own validation (bridge.validate) from a temporary file. Blocking: run it off the UI thread."""
+        job = (job_in.value or "").strip()
+        if common.job_name_problem(job):
+            job = _default_job(state)
+        return check_config(trainer, build_cfg(new_rec, job), header(new_rec))
 
     async def ask_recipe(ev: Any, values: dict) -> None:
         rec = state.rec
@@ -502,35 +551,79 @@ def build(state: AppState) -> None:
             ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
             return
         job = ev.best.job or ev.best.id
+        defaults = yourruns.recipe_defaults(ev)
+        busy = {"on": False}
         with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
             ui.label(f"Use the recipe of {job}?").classes("rz-dialog-title")
             with ui.column().classes("gap-0"):
                 for key, new in values.items():
                     old = rec.choices.get(key)
+                    tags = []
                     if old is None:
                         text = f"{key}: (not set) -> {yourruns.fmt_value(new)}"
                     elif yourruns.same_value(old.value, new):
-                        text = f"{key}: {yourruns.fmt_value(new)} (same)"
+                        text = f"{key}: {yourruns.fmt_value(new)}"
+                        tags.append("same")
                     else:
                         text = f"{key}: {yourruns.fmt_value(old.value)} -> {yourruns.fmt_value(new)}"
-                    ui.label(text).classes("text-sm rulz-mono")
+                    if key in defaults:
+                        tags.append("default")
+                    ui.label(text + (f" ({', '.join(tags)})" if tags else "")).classes("text-sm rulz-mono")
             ui.label("Steps, save and probe intervals, batch size and datasets stay as recommended.") \
                 .classes("text-sm rulz-muted")
+            if defaults:
+                ui.label(RECIPE_DEFAULT_LINE).classes("text-sm rulz-muted")
+            if common.get_trainer() is None:
+                ui.label(RECIPE_UNCHECKED_LINE).classes("text-sm rulz-muted")
+            checking = ui.label(RECIPE_CHECKING_LINE).classes("text-sm rulz-muted")
+            checking.set_visibility(False)
             problem = ui.label("").classes("text-sm rz-warn")
             problem.set_visibility(False)
 
-            def use() -> None:
+            def show_problem(text: str) -> None:
+                if not problem.is_deleted:
+                    problem.set_text(text)
+                    problem.set_visibility(True)
+
+            async def use() -> None:
+                if busy["on"]:
+                    return
                 try:
                     new_rec = yourruns.apply_recipe(rec, values, ev.best)
                 except ValueError as e:
-                    problem.set_text(str(e))
-                    problem.set_visibility(True)
+                    show_problem(str(e))
                     return
-                dialog.submit(new_rec)
+                trainer = common.get_trainer()
+                if trainer is None:
+                    dialog.submit((new_rec, RECIPE_NOT_CHECKED))  # nothing to check with: used, the status says so
+                    return
+                busy["on"] = True
+                use_btn.disable()
+                problem.set_visibility(False)
+                checking.set_visibility(True)
+                try:
+                    ok, msg = await common.io(check_recipe, trainer, new_rec)
+                except Exception as e:  # noqa: BLE001
+                    ok, msg = False, str(e)
+                finally:
+                    busy["on"] = False
+                    if not dialog.is_deleted:
+                        use_btn.enable()
+                        checking.set_visibility(False)
+                if dialog.is_deleted:
+                    return
+                if not ok and check_did_not_run(msg):
+                    first = (str(msg or "").strip().splitlines() or [""])[0]
+                    dialog.submit((new_rec, RECIPE_COULD_NOT_CHECK.format(reason=_plain_error(first).rstrip("."))))
+                    return
+                if not ok:
+                    show_problem(RECIPE_REFUSED + _plain_error(msg))
+                    return
+                dialog.submit((new_rec, ""))
 
             with ui.row().classes("w-full justify-end gap-2"):
                 common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
-                common.secondary_button("Use recipe", on_click=use)
+                use_btn = common.secondary_button("Use recipe", on_click=use)
         try:
             result = await dialog
         finally:
@@ -538,11 +631,13 @@ def build(state: AppState) -> None:
                 dialog.delete()
         if result is None:
             return
+        new_rec, unchecked = result  # unchecked: "" when the trainer accepted it, else the status line's note
         if state.rec is not rec:
             ui.notify("The recommendation changed meanwhile: nothing was applied.", type="warning")
             return
         yours["undo"] = rec
-        state.rec = result
+        yours["unchecked"] = unchecked
+        state.rec = new_rec
         show_result()
         state.changed()
 

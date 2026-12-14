@@ -123,7 +123,8 @@ def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:
     # arch '' = the trainer picked the family itself (model_arch auto or none): resolved per call from arch_of, by the
     # run_id kept here (the cached part does not depend on the mapping)
     return RunSpeed(folder, arch, speed, _int_or_default(config, 'resolution'), _int_or_default(config, 'batch_size'),
-                    False, str(run_id) if isinstance(run_id, (str, int)) and str(run_id) else None)
+                    False, str(run_id) if isinstance(run_id, (str, int)) and not isinstance(run_id, bool)
+                    and str(run_id).strip() else None)
 
 
 def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]:

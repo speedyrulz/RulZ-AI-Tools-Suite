@@ -70,6 +70,7 @@ def write_history(folder: Path, records, votes=None):
         (folder / "_votes.json").write_text(json.dumps(votes), encoding="utf-8")
     for p in folder.iterdir():
         os.utime(p, (OLD, OLD))
+    os.utime(folder, (OLD, OLD))  # the folder's own time is part of the cache key too (a deleted run changes it)
 
 
 def vote(a, b, winner, step_a=100, step_b=100, blind=True, probe="face", seed=1, kind_b="probe"):
@@ -234,12 +235,24 @@ def test_alias_only_for_the_newest_record_of_a_folder(tmp_path):
     assert str(tmp_path / "out" / "nofolder" / "status.json") in out["status_files"]
 
 
+def put_config(folder: Path, when: float) -> Path:
+    """The run folder's config.yaml, saved (by the trainer, as the run starts) at `when`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "config.yaml"
+    path.write_text("job_name: x\n", encoding="utf-8")
+    os.utime(path, (when, when))
+    return path
+
+
 def test_imported_and_normal_records_get_their_folder_run_id(tmp_path):
     inst = make_trainer(tmp_path)
     imp, here, same = tmp_path / "imp", tmp_path / "here", tmp_path / "same"
     put_status(imp, "elena-20261130-1")  # the id the trainer gave the run; its import is "...-imported"
     put_status(here, "elena-20261203-9")
     put_status(same, "r-same")
+    # the runs that wrote these statuses saved config.yaml as they started (the records start at 1000.0)
+    for folder in (imp, here, same):
+        put_config(folder, 1000.0 + 5)
     write_history(inst.root / "output" / "_history",
                   [record("elena-20261130-2-imported", job_dir=str(imp)), record("r-here", job_dir=str(here)),
                    record("r-same", job_dir=str(same)), record("r-old", job_dir=str(here), started=10.0)])
@@ -248,6 +261,53 @@ def test_imported_and_normal_records_get_their_folder_run_id(tmp_path):
     assert ids["elena-20261130-2-imported"]["alias"] == "elena-20261130-1"
     assert ids["r-here"]["alias"] == "elena-20261203-9" and "alias" not in ids["r-old"]
     assert "alias" not in ids["r-same"]  # its own id: no alias
+
+
+def test_status_of_a_later_run_without_a_record_is_no_alias(tmp_path):
+    inst = make_trainer(tmp_path)
+    here, gone, edge, dl = tmp_path / "here", tmp_path / "gone", tmp_path / "edge", tmp_path / "dl"
+    t0 = 1_700_000_000.0
+    put_status(here, "elena-20261210-3")  # written by a later re-run in the same folder that has no record yet
+    put_config(here, t0 + 86_400)
+    put_status(gone, "elena-20261210-4")  # no config.yaml: nothing ties the status to the record
+    put_status(edge, "elena-20261210-5")
+    put_config(edge, t0 + _trainer_helper.FOLDER_MARK_WINDOW)
+    put_status(dl, "inst-run-1")  # a vast.ai download folder: config.yaml has the download time, the rule is unchanged
+    put_config(dl, t0 + 86_400)
+    write_history(inst.root / "output" / "_history",
+                  [record("r-here", job_dir=str(here), started=t0), record("r-gone", job_dir=str(gone), started=t0),
+                   record("r-edge", job_dir=str(edge), started=t0), record("vast-dl", job_dir=str(dl), started=t0),
+                   record("r-nostart", job_dir=str(tmp_path / "ns"), started=None)])
+    put_status(tmp_path / "ns", "elena-20261210-6")
+    put_config(tmp_path / "ns", t0)
+    _, out = run_helper(inst)
+    ids = {r["id"]: r for r in out["runs"]}
+    assert "alias" not in ids["r-here"] and "alias" not in ids["r-gone"] and "alias" not in ids["r-nostart"]
+    assert ids["r-edge"]["alias"] == "elena-20261210-5"  # within the window
+    assert ids["vast-dl"]["alias"] == "inst-run-1"
+
+
+def test_folder_mark_window_matches_yourruns():
+    assert _trainer_helper.FOLDER_MARK_WINDOW == yourruns.FOLDER_MARK_WINDOW
+
+
+def test_relative_job_dir_is_resolved_against_the_trainer_root(tmp_path):
+    from rulz_optimizer import marks
+
+    inst = make_trainer(tmp_path)
+    write_history(inst.root / "output" / "_history",
+                  [record("r-rel", job_dir=os.path.join("output", "rel")), record("r-none", job_dir=None)])
+    hist = inst.root / "output" / "_history"
+    data = json.loads((hist / "r-none.json").read_text(encoding="utf-8"))
+    data["job_dir"] = ""
+    (hist / "r-none.json").write_text(json.dumps(data), encoding="utf-8")
+    os.utime(hist / "r-none.json", (OLD, OLD))
+    os.utime(hist, (OLD, OLD))
+    _, out = run_helper(inst)
+    ids = {r["id"]: r for r in out["runs"]}
+    assert ids["r-rel"]["job_dir"] == str(inst.root / "output" / "rel")
+    assert marks.folder_key(ids["r-rel"]["job_dir"]) == marks.folder_key(inst.root / "output" / "rel")
+    assert ids["r-none"]["job_dir"] == ""
 
 
 def test_alias_never_another_records_id_nor_for_a_running_folder(tmp_path):
@@ -409,6 +469,29 @@ def test_bridge_key_of_an_answer_without_status_files(tmp_path):
     inst = make_trainer(tmp_path)
     assert bridge._history_key(inst, {"history_dir": ""})[5] == ()
     assert bridge._history_key(inst, {"history_dir": "", "status_files": "junk"})[5] == ()
+    assert bridge._history_key(inst, {"history_dir": ""})[6] == ()
+
+
+def test_bridge_does_not_keep_an_answer_read_while_a_run_was_deleted(tmp_path, monkeypatch):
+    inst = make_trainer(tmp_path)
+    hist = inst.root / "output" / "_history"
+    write_history(hist, [record("r1"), record("r2", started=2000.0)])
+    calls = []
+    real = bridge._run
+
+    def deleting(args, cwd, timeout):
+        calls.append(1)
+        result = real(args, cwd, timeout)
+        if len(calls) == 1:
+            (hist / "r2.json").unlink()  # deleted while the helper ran: its answer still holds r2
+        return result
+
+    monkeypatch.setattr(bridge, "_run", deleting)
+    first = bridge.history_runs(inst)
+    assert {r["id"] for r in first["runs"]} == {"r1", "r2"}
+    assert str(inst.root) not in bridge.HISTORY_CACHE  # the folder's own time is fresh: not kept
+    second = bridge.history_runs(inst)
+    assert len(calls) == 2 and [r["id"] for r in second["runs"]] == ["r1"]
 
 
 def test_status_paths_are_absolute_for_a_relative_job_dir(tmp_path):

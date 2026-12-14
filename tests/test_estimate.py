@@ -218,3 +218,9 @@ def test_auto_arch_without_run_id_skipped(tmp_path):
 def test_named_arch_ignores_the_mapping(tmp_path):
     make_run(tmp_path, 'a', status={'run_id': 'r1'}, clk=clock(GOOD))
     assert run_speeds([tmp_path], arch_of={'r1': 'krea2'})[0].arch == 'zimage'
+
+
+@pytest.mark.parametrize('rid', [True, False])
+def test_a_true_or_false_run_id_is_no_id(tmp_path, rid):
+    make_run(tmp_path, 'a', cfg={'model_arch': 'auto'}, status={'run_id': rid}, clk=clock(GOOD))
+    assert run_speeds([tmp_path], arch_of={'True': 'krea2', 'False': 'krea2', '1': 'krea2', '0': 'krea2'}) == []

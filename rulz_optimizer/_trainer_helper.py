@@ -26,7 +26,10 @@ HISTORY_MISSING = "Your runs need a newer RulZ AI Trainer."
 # the training settings a run's recipe copies (keep equal to yourruns.COPYABLE; a test checks it)
 COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warmup_steps', 'adam_beta2',
             'network_type', 'lora_rank', 'lora_alpha', 'lokr_factor', 'oft_block_size', 'boft_stages', 'dora',
-            'lora_plus_ratio', 'automagic_lr_reset', 'automagic_lr_reset_to')
+            'lora_plus_ratio', 'automagic_lr_reset', 'automagic_lr_reset_to', 'lora_ema', 'max_grad_norm')
+# seconds: a non-vast record gets its folder's status.json run id as its alias only when the folder's config.yaml (saved
+# as a run starts) is this close to the record's start (keep equal to yourruns.FOLDER_MARK_WINDOW; a test checks it)
+FOLDER_MARK_WINDOW = 15 * 60
 # besides COPYABLE: what the subject and the scoring sub-group of a run are read from
 SUBJECT_KEYS = ('trigger_word', 'face_model', 'body_score')
 # the common likeness scale every run's best point is put on (likeness.py defaults; weights as the trainer's default)
@@ -276,13 +279,42 @@ def _read_status_run_id(folder):
     return str(rid) if isinstance(rid, (str, int)) and not isinstance(rid, bool) and str(rid).strip() else None
 
 
-def _folder_aliases(records):
+def _abs_dir(job_dir, root=None):
+    """A record's job_dir as an absolute path: a relative one is the trainer root's (root, else this process's cwd,
+    which the caller sets to the root); "" stays ""."""
+    text = str(job_dir or "").strip()
+    if not text:
+        return ""
+    return os.path.abspath(os.path.join(str(root), text) if root is not None else text)
+
+
+def _config_time(folder):
+    """The mtime of <folder>/config.yaml (the trainer saves it as a run starts), or None. A stat only."""
+    try:
+        return float(os.stat(Path(folder) / "config.yaml").st_mtime)
+    except (OSError, ValueError):
+        return None
+
+
+def _status_is_this_runs(record, folder):
+    """Did the run of this record write the folder's status.json? A vast-... record's folder is its download folder
+    (its config.yaml time is the download time): yes, as the newest record of the folder. Any other record: only when
+    the folder's config.yaml time is within FOLDER_MARK_WINDOW of the record's start, else the status belongs to a
+    later run in the same folder that has no record (yet)."""
+    if str(record.get("id")).startswith("vast-"):
+        return True
+    started, saved = _started(record), _config_time(folder)
+    return saved is not None and started != float("-inf") and abs(saved - started) <= FOLDER_MARK_WINDOW
+
+
+def _folder_aliases(records, root=None):
     """({record id: alias}, [the status.json paths read]). A run folder's status.json names only the NEWEST run trained
     there (a pulled vast.ai run's: the instance's run id; an imported record's: the id the trainer gave the run, not
     the "-imported" one), so only the newest record (by started) of each folder gets that run id as its alias, when it
-    is not already some record's own id. A folder whose newest record is still running is not read (its status
-    changes every few seconds and the running record is its own run id). Every path tried is listed, missing ones too,
-    so the caller's cache notices a status that changes or appears. Reads only."""
+    is not already some record's own id and the status is that record's run's (_status_is_this_runs). A folder whose
+    newest record is still running is not read (its status changes every few seconds and the running record is its own
+    run id). Every path tried is listed, missing ones too, so the caller's cache notices a status that changes or
+    appears. Reads only."""
     ids = {str(r.get("id")) for r in records if isinstance(r, dict) and r.get("id")}
     newest = {}
     for record in records:
@@ -298,16 +330,16 @@ def _folder_aliases(records):
     for record in newest.values():
         if record.get("state") == "running":
             continue
-        # absolute (a relative one is the trainer root's, this process's cwd): the caller stats these paths itself
-        folder = Path(os.path.abspath(str(record["job_dir"])))
+        # absolute (a relative one is the trainer root's): the caller stats these paths itself
+        folder = Path(_abs_dir(record["job_dir"], root))
         paths.append(str(folder / "status.json"))
         rid = _read_status_run_id(folder)
-        if rid and rid != str(record["id"]) and rid not in ids:
+        if rid and rid != str(record["id"]) and rid not in ids and _status_is_this_runs(record, folder):
             aliases[str(record["id"])] = rid
     return aliases, sorted(paths)
 
 
-def _run_entry(history, record, votes_of, aliases=None):
+def _run_entry(history, record, votes_of, aliases=None, root=None):
     full = record.get("config_all")
     subset = record.get("config") or {}
     full = full if isinstance(full, dict) and full else None
@@ -321,7 +353,8 @@ def _run_entry(history, record, votes_of, aliases=None):
     race_names = raw.get("names") if isinstance(raw, dict) else None
     race = bool(subset.get("race") or (full or {}).get("race") or race_names)
     rid = str(record["id"])
-    entry = {"id": rid, "job": str(record.get("job") or ""), "job_dir": str(record.get("job_dir") or ""),
+    # job_dir absolute (a relative one resolved against the trainer root), so marks.folder_key matches the run folder
+    entry = {"id": rid, "job": str(record.get("job") or ""), "job_dir": _abs_dir(record.get("job_dir"), root),
              "arch": str(record.get("arch") or ""), "state": str(record.get("state") or ""),
              "started": record.get("started"), "step": record.get("step"), "total": record.get("total"),
              "race": race, "config": config, "trigger": _dataset_trigger(full or {}),
@@ -362,13 +395,13 @@ def history_runs(argv):
             counting = []
     votes_of = _votes_by_run(counting)
     try:
-        aliases, status_files = _folder_aliases(records)
+        aliases, status_files = _folder_aliases(records, root)
     except Exception:  # noqa: BLE001 - no aliases rather than no runs
         aliases, status_files = {}, []
     runs = []
     for record in records:
         try:
-            runs.append(_run_entry(history, record, votes_of, aliases))
+            runs.append(_run_entry(history, record, votes_of, aliases, root))
         except Exception:  # noqa: BLE001 - a broken record is skipped
             continue
     storage_file = ""

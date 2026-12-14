@@ -217,11 +217,12 @@ def _status_signature(answer: dict) -> tuple:
 
 def _history_key(inst: TrainerInstall, answer: dict) -> tuple:
     """What decides the answer: the trainer (root, version), the history folder the trainer uses, the trainer's
-    storage.json (where the user's choice of that folder is kept), the folder's *.json files and the run folders'
-    status.json files the helper read (a changed, new or removed one changes a run's alias)."""
+    storage.json (where the user's choice of that folder is kept), the folder's *.json files, the run folders'
+    status.json files the helper read (a changed, new or removed one changes a run's alias) and, last, the history
+    folder's own mtime and size (a run file deleted while the helper ran changes it, see _recent)."""
     folder = str(answer.get("history_dir") or "")
     return (str(inst.root), inst.version, folder, _file_signature(str(answer.get("storage_file") or "")),
-            _folder_signature(folder), _status_signature(answer))
+            _folder_signature(folder), _status_signature(answer), _file_signature(folder))
 
 
 def history_runs(inst: TrainerInstall) -> dict:
@@ -270,11 +271,14 @@ HISTORY_CLOCK_SLACK_NS = 2_000_000_000
 
 
 def _recent(key: tuple, started_ns: int) -> bool:
-    """Does the key hold a file time at or after the helper's start (less the slack)?"""
+    """Does the key hold a file time at or after the helper's start (less the slack)? The history folder's own time
+    counts too: a run file deleted while the helper ran leaves no file time, only the folder's."""
     limit = started_ns - HISTORY_CLOCK_SLACK_NS
     storage, files, statuses = key[3], key[4], key[5]
+    folder = key[6] if len(key) > 6 else ()
     times = [t for _, t, _ in files] + ([storage[0]] if len(storage) == 2 else [])
     times += [s[1] for s in statuses if len(s) == 3]
+    times += [folder[0]] if len(folder) == 2 else []
     return any(t >= limit for t in times)
 
 

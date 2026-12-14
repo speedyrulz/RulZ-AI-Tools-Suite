@@ -137,3 +137,35 @@ def test_config_time(tmp_path):
     (tmp_path / "config.yaml").write_text("job_name: a\n", encoding="utf-8")
     os.utime(tmp_path / "config.yaml", (1_700_000_000.5, 1_700_000_000.5))
     assert marks.config_time(tmp_path) == pytest.approx(1_700_000_000.5)
+
+
+def test_run_id_of_true_or_false_is_no_id(tmp_path):
+    for value in (True, False):
+        (tmp_path / "status.json").write_text(json.dumps({"run_id": value}), encoding="utf-8")
+        assert marks.run_id_of(tmp_path) is None
+    (tmp_path / "status.json").write_text(json.dumps({"run_id": 7}), encoding="utf-8")
+    assert marks.run_id_of(tmp_path) == "7"
+
+
+def test_folder_run_key_and_split(tmp_path):
+    folder = tmp_path / "a@b"  # a path may hold "@" itself
+    folder.mkdir()
+    key = marks.folder_run_key(folder, 1_700_000_123.75)
+    assert key == marks.folder_key(folder) + "@1700000123"
+    assert marks.split_run_key(key) == (marks.folder_key(folder), 1_700_000_123)
+    assert marks.split_run_key(marks.folder_key(folder)) == (marks.folder_key(folder), None)  # "@b" is no time
+    assert marks.split_run_key("run-1@5") == ("run-1@5", None)  # not a folder key
+    for none in (None, True, float("nan"), float("inf"), "12"):
+        assert marks.folder_run_key(folder, none) == marks.folder_key(folder)
+
+
+def test_set_mark_replaces_an_older_key_in_one_write(config_dir):
+    marks.set_mark("folder:x", "good", started=1.0)
+    marks.set_mark("keep", "ok")
+    marks.set_mark("folder:x@1", "bad", replaces="folder:x")
+    assert set(marks.load_marks()) == {"folder:x@1", "keep"} and marks.get_mark("folder:x@1") == "bad"
+    marks.set_mark("folder:y", "good")
+    marks.set_mark("folder:y@2", None, replaces="folder:y")  # clearing a mark shown from the older key removes it
+    assert set(marks.load_marks()) == {"folder:x@1", "keep"}
+    marks.set_mark("keep", "good", replaces="keep")  # the same key is never dropped
+    assert marks.get_mark("keep") == "good"

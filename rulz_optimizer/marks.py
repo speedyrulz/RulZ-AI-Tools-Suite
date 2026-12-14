@@ -1,7 +1,8 @@
 """The user's own Good / OK / Bad mark per run: marks.json in the app's config folder.
 
-A mark is keyed by the run's history id (the trainer's run_id) when it is known, else by its folder
-(`folder:` + the resolved folder path, see folder_key). Each entry keeps the mark and what it was given for:
+A mark is keyed by the run's history id (the trainer's run_id) when it is known, else by its run of the folder
+(`folder:` + the resolved folder path + `@` + the whole seconds of the folder's config.yaml time, see folder_run_key;
+older marks.json files have the per-folder `folder:<path>` key). Each entry keeps the mark and what it was given for:
 {"mark", "folder", "job", "started", "time"}; a folder mark's "started" is the folder's config.yaml time (config_time),
 which ties it to one run of that folder. Written atomically; a damaged file is moved aside before the next write
 and never silently overwritten.
@@ -9,6 +10,7 @@ and never silently overwritten.
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 import threading
@@ -21,6 +23,7 @@ from . import settings
 MARKS = ('good', 'ok', 'bad')
 MARKS_NAME = 'marks.json'
 FOLDER_PREFIX = 'folder:'  # a key made from a run folder (no history id known)
+RUN_TIME_SEP = '@'  # between a folder key and its run's config.yaml time (folder_run_key)
 REPLACE_TRIES = 6  # on Windows a reader (a virus scanner) can hold the file open for a moment
 READ_TRIES = 5  # likewise for reading before a write: a locked file is not a damaged one
 
@@ -44,6 +47,25 @@ def folder_key(folder) -> str:
     return FOLDER_PREFIX + os.path.normcase(str(resolved))
 
 
+def folder_run_key(folder, started) -> str:
+    """The key of one run of a folder: folder_key(folder) + '@' + the whole seconds of its config.yaml time (config_time),
+    so a re-run of the job name in the same folder (a new config.yaml time) gets its own mark; folder_key(folder)
+    alone (the older per-folder key) when there is no time."""
+    number = started if isinstance(started, (int, float)) and not isinstance(started, bool) else None
+    if number is None or not math.isfinite(number):
+        return folder_key(folder)
+    return f'{folder_key(folder)}{RUN_TIME_SEP}{int(number)}'
+
+
+def split_run_key(key: str) -> tuple[str, int | None]:
+    """(the folder part, the time) of a folder_run_key; (key, None) for any other key. The time is after the LAST '@'
+    and all digits (a folder path may itself hold '@')."""
+    head, sep, tail = str(key).rpartition(RUN_TIME_SEP)
+    if sep and head.startswith(FOLDER_PREFIX) and tail.isdigit():
+        return head, int(tail)
+    return str(key), None
+
+
 def run_id_of(folder) -> str | None:
     """The run_id in a run folder's status.json (the trainer writes it at the start = the history record id); None
     when there is none or the file cannot be read."""
@@ -52,7 +74,8 @@ def run_id_of(folder) -> str | None:
     except (OSError, ValueError):
         return None
     rid = data.get('run_id') if isinstance(data, dict) else None
-    return str(rid) if isinstance(rid, (str, int)) and str(rid).strip() else None
+    # true / false is no id (bool is an int)
+    return str(rid) if isinstance(rid, (str, int)) and not isinstance(rid, bool) and str(rid).strip() else None
 
 
 def config_time(folder) -> float | None:
@@ -151,8 +174,10 @@ def _write(path: Path, data: dict) -> None:
         raise
 
 
-def set_mark(key: str, mark: str | None, *, folder='', job: str = '', started=None, path: Path | None = None) -> None:
-    """Give the run `key` the mark (one of MARKS), or clear it with None. Raises ValueError for an empty key or an
+def set_mark(key: str, mark: str | None, *, folder='', job: str = '', started=None, path: Path | None = None,
+             replaces: str | None = None) -> None:
+    """Give the run `key` the mark (one of MARKS), or clear it with None. `replaces`: an older key that held this run's
+    mark (a per-folder key shown for this run), removed in the same write. Raises ValueError for an empty key or an
     unknown mark, MarksUnreadable / OSError when the file cannot be read or written (nothing is lost)."""
     key = str(key or '').strip()
     if not key:
@@ -160,10 +185,14 @@ def set_mark(key: str, mark: str | None, *, folder='', job: str = '', started=No
     if mark is not None and mark not in MARKS:
         raise ValueError(f'Unknown mark {mark!r}.')
     path = Path(path) if path is not None else marks_path()
+    old = str(replaces or '').strip()
     with _lock:
         data = _read_for_write(path)
+        dropped = data.pop(old, None) is not None if old and old != key else False
         if mark is None:
             if key not in data:
+                if dropped:
+                    _write(path, data)
                 return
             data.pop(key)
         else:

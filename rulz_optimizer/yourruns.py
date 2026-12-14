@@ -9,8 +9,9 @@ Ranking inside one group (same model, same subject), as one sort key, best first
   2. the blind win share against runs of the same group ((wins + ties / 2) / comparisons), counted only with at least
      MIN_VOTES comparisons; a run with fewer is ranked at NEUTRAL_SHARE;
   3. the best combined likeness on the common scale, only for runs of the primary scoring sub-group (same face model,
-     body score and probe kind - face only or face + body - as the best-marked run, else the most-voted run, else the
-     largest sub-group); other runs come after the scored ones;
+     body score and probe kind - face only or face + body - as the best-marked run, else the run with the best win
+     share over at least MIN_VOTES comparisons, else the largest sub-group; only runs not marked Bad choose, and only
+     a sub-group holding a scored run not marked Bad is chosen); other runs come after the scored ones;
   4. the newer run first.
 A run with nothing to rank it by (no mark, no comparison, no score: e.g. from a trainer too old to rescore) is still
 listed and counted, after every other run (newest first), and is never `best`.
@@ -32,7 +33,7 @@ from .trainer_keys import DEFAULTS, KEYS
 # optimizer, rank and alpha); keep equal to _trainer_helper.COPYABLE
 COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warmup_steps', 'adam_beta2',
             'network_type', 'lora_rank', 'lora_alpha', 'lokr_factor', 'oft_block_size', 'boft_stages', 'dora',
-            'lora_plus_ratio', 'automagic_lr_reset', 'automagic_lr_reset_to')
+            'lora_plus_ratio', 'automagic_lr_reset', 'automagic_lr_reset_to', 'lora_ema', 'max_grad_norm')
 MARK_ORDER = {'good': 0, 'ok': 1, None: 2, 'bad': 3}
 MARK_WORD = {'good': 'Good', 'ok': 'OK', 'bad': 'Bad'}  # the mark as the UI says it
 MIN_VOTES = 2  # in-group blind comparisons before a run's win share counts
@@ -144,9 +145,21 @@ def _folder_mark_owner(value, records: list[tuple[float | None, str]]) -> str | 
     return min(near)[1] if near else None
 
 
-def _mark_of(entry: dict, marks: dict, folders: dict) -> str | None:
-    """marks[id] (or [alias]: the run id its folder's status.json names), else its folder's mark when that mark
-    belongs to this record (_folder_mark_owner)."""
+def _run_marks(marks: dict) -> dict[str, list[tuple[float, str]]]:
+    """{folder key: [(the time in the key, mark)]} of the per-run folder marks (marks.folder_run_key)."""
+    out: dict[str, list[tuple[float, str]]] = {}
+    for key, value in marks.items():
+        head, when = marks_mod.split_run_key(key)
+        mark = _mark_value(value)
+        if when is not None and mark:
+            out.setdefault(head, []).append((float(when), mark))
+    return out
+
+
+def _mark_of(entry: dict, marks: dict, folders: dict, run_marks: dict | None = None) -> str | None:
+    """marks[id] (or [alias]: the run id its folder's status.json names), else a per-run folder mark whose time
+    belongs to this record (_folder_mark_owner; of several, the closest to its start), else the older per-folder mark
+    when it belongs to this record."""
     for key in (entry.get('id'), entry.get('alias')):
         if key and _mark_value(marks.get(str(key))):
             return _mark_value(marks.get(str(key)))
@@ -154,6 +167,12 @@ def _mark_of(entry: dict, marks: dict, folders: dict) -> str | None:
     if not job_dir:
         return None
     fkey = marks_mod.folder_key(job_dir)
+    records = folders.get(fkey) or []
+    rid, started = str(entry.get('id')), _number(entry.get('started'))
+    near = [(abs(when - started), mark) for when, mark in (run_marks or {}).get(fkey) or []
+            if started is not None and _folder_mark_owner({'started': when}, records) == rid]
+    if near:
+        return min(near)[1]
     value = marks.get(fkey)
     mark = _mark_value(value)
     if not mark:
@@ -188,23 +207,31 @@ def _combined(run: YourRun) -> float | None:
 
 
 def _primary_scoring(runs: list[YourRun]) -> tuple | None:
-    """The scoring sub-group runs are ranked by score in: that of the best-marked run, else the most-voted one, else
-    the one holding the most scored runs (ties: the newest run's)."""
+    """The scoring sub-group runs are ranked by score in. Only runs not marked Bad choose, in this order: the marked
+    (Good / OK) runs as the ranking orders them (mark, then win share, then more comparisons, then newer), then the
+    runs with a win share (at least MIN_VOTES comparisons; higher share, more comparisons, newer first); the first of
+    those whose sub-group holds a scored run not marked Bad gives it. Else the sub-group holding the most scored runs
+    not marked Bad (ties: the newest run's); None without one."""
     usable = [r for r in runs if r.mark != 'bad']
-    marked = [r for r in usable if r.mark in ('good', 'ok')]
-    if marked:
-        top = min(marked, key=lambda r: (MARK_ORDER[r.mark], -r.comparisons, -(_number(r.started) or 0)))
-        return _resolve_scoring(top.scoring, runs)
-    voted = [r for r in usable if r.comparisons]
-    if voted:
-        return _resolve_scoring(max(voted, key=lambda r: (r.comparisons, _number(r.started) or 0)).scoring, runs)
-    scored = [r for r in runs if _combined(r) is not None]
+    scored = [r for r in usable if _combined(r) is not None]
     if not scored:
         return None
+
+    def newer(r: YourRun) -> float:
+        return _number(r.started) or 0.0
+
+    marked = sorted((r for r in usable if r.mark in ('good', 'ok')),
+                    key=lambda r: (MARK_ORDER[r.mark], -_effective_share(r), -r.comparisons, -newer(r)))
+    voted = sorted((r for r in usable if r.mark not in ('good', 'ok') and r.share is not None),
+                   key=lambda r: (-r.share, -r.comparisons, -newer(r)))
+    for run in (*marked, *voted):
+        scoring = _resolve_scoring(run.scoring, usable)
+        if any(r.scoring == scoring for r in scored):
+            return scoring
     counts: dict[tuple, int] = {}
     for r in scored:
         counts[r.scoring] = counts.get(r.scoring, 0) + 1
-    return max(scored, key=lambda r: (counts[r.scoring], _number(r.started) or 0)).scoring
+    return max(scored, key=lambda r: (counts[r.scoring], newer(r))).scoring
 
 
 def _unranked(run: YourRun) -> bool:
@@ -273,6 +300,7 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
     entries = [e for e in ((history or {}).get('runs') or []) if isinstance(e, dict) and e.get('id')]
     marks = marks if isinstance(marks, dict) else {}
     folders = _folder_records(entries)
+    run_marks = _run_marks(marks)
     candidates: list[tuple[YourRun, list]] = []
     for e in entries:
         try:
@@ -282,7 +310,7 @@ def evidence(history: dict, marks: dict, model_id: str, subject: str) -> Evidenc
             best = e.get('best') if isinstance(e.get('best'), dict) and _number(e['best'].get('combined')) is not None \
                 else None
             votes = [v for v in (e.get('votes') or []) if isinstance(v, dict)]
-            mark = _mark_of(e, marks, folders)
+            mark = _mark_of(e, marks, folders, run_marks)
             trigger = e.get('trigger') or config.get('trigger_word')
             run = YourRun(str(e['id']), str(e.get('job') or ''), model_id, str(e.get('state') or ''),
                           _number(e.get('started')), mark, best, config=dict(config),
@@ -384,28 +412,51 @@ def setting_line(ev: Evidence, key: str, current) -> str | None:
 
 def _coerced(values: dict) -> dict:
     """The COPYABLE keys of values that RulZ AI Trainer has, each as its TrainConfig type; ValueError naming the first
-    key that cannot be."""
+    key that cannot be (an infinite or NaN number included)."""
     out = {}
     for key in COPYABLE:
         if key not in values or key not in KEYS:
             continue
         try:
-            out[key] = coerce(key, values[key])
-        except (ValueError, TypeError, KeyError):
+            value = coerce(key, values[key])
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(key)
+            out[key] = value
+        except (ValueError, TypeError, KeyError, OverflowError):  # OverflowError: int(float('inf'))
             raise ValueError(f'The value {values[key]!r} of {key} in your run cannot be used.') from None
     return out
 
 
+def _own_recipe_keys(run: YourRun) -> dict:
+    """The COPYABLE keys the run's config holds (None values left out)."""
+    return {k: v for k, v in (run.config or {}).items() if k in COPYABLE and v is not None}
+
+
 def recipe(ev: Evidence) -> dict:
-    """The best run's COPYABLE keys it actually has (None values left out), typed; {} without a best run or when one of
-    its values cannot be used (the keys are copied together or not at all)."""
+    """The best run's WHOLE coupled set of training settings, typed: every COPYABLE key RulZ AI Trainer has, the run's
+    value, else (the run's trainer did not have the key, or kept None) the trainer default (trainer_keys.DEFAULTS), so
+    nothing of the recommendation's coupled choices survives next to the run's. {} without a best run, when the run
+    holds none of the keys (a record without its whole config), or when one of its values cannot be used (the keys
+    are copied together or not at all)."""
     if ev is None or ev.best is None:
         return {}
-    values = {k: v for k, v in ev.best.config.items() if k in COPYABLE and v is not None}
+    own = _own_recipe_keys(ev.best)
+    if not own:
+        return {}
+    values = {k: own[k] if k in own else DEFAULTS[k] for k in COPYABLE if k in KEYS and (k in own or k in DEFAULTS)}
     try:
         return _coerced(values)
     except ValueError:
         return {}
+
+
+def recipe_defaults(ev: Evidence) -> set[str]:
+    """The keys of recipe(ev) that come from the trainer defaults, not from the run (shown as "default")."""
+    values = recipe(ev)
+    if not values:
+        return set()
+    own = _own_recipe_keys(ev.best)
+    return {k for k in values if k not in own}
 
 
 def why_text(run: YourRun) -> str:
