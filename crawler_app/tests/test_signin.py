@@ -43,9 +43,28 @@ def _jpeg(color) -> bytes:
     return buf.getvalue()
 
 
+def _small_jpeg() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 40), "red").save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+_SMALL = _small_jpeg()
+
+
 class _Site(http.server.BaseHTTPRequestHandler):
     hits: list[str] = []
     images = {"red1.jpg": _jpeg("red"), "red2.jpg": _jpeg((230, 0, 0)), "red3.jpg": _jpeg((210, 10, 10))}
+    posts: list[tuple[str, bytes, str]] = []  # (path, body, content type) of every POST
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlsplit(self.path).path
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        type(self).hits.append(self.path)
+        type(self).posts.append((path, body, self.headers.get("Content-Type") or ""))
+        if path == "/form":  # 307: the same method and body go on to /form2
+            return self._send(307, headers=[("Location", "/form2")])
+        return self._html("posted")
 
     def log_message(self, *args) -> None:
         pass
@@ -103,6 +122,23 @@ class _Site(http.server.BaseHTTPRequestHandler):
             )
         if path == "/page2":
             return self._html('<img src="/img/red3.jpg"><a href="/">home</a>')
+        if path == "/extras":
+            return self._html(
+                '<img src="/pic/1.jpg">'  # 302 -> a picture too small for the crawler to download itself
+                "<script>fetch('/form', {method: 'POST', body: 'a=1&b=2',"
+                " headers: {'Content-Type': 'application/x-www-form-urlencoded'}})</script>"
+                '<a href="/nav1">chain</a>'
+            )
+        if path == "/pic/1.jpg":
+            return self._send(302, headers=[("Location", "/real-small.jpg")])
+        if path == "/real-small.jpg":
+            return self._send(200, _SMALL, "image/jpeg")
+        if path == "/nav1":
+            return self._send(302, headers=[("Location", "/nav2")])
+        if path == "/nav2":
+            return self._send(301, headers=[("Location", "/landing")])
+        if path == "/landing":
+            return self._html('<img src="/img/red1.jpg">')
         if path == "/guarded":
             return self._html(
                 '<img src="/photo/img.jpg"><iframe src="/photo/frame"></iframe>'
@@ -754,3 +790,20 @@ def test_shutdown_while_a_window_is_opening_leaves_no_browser(tmp_path, monkeypa
             await mgr.start("http://localhost:1/")
 
     asyncio.run(go())
+
+
+def test_signed_in_redirects_keep_methods_and_ask_once(tmp_path, fake_service, site_port):
+    url = f"http://localhost:{site_port}/extras"
+    _save_signin(tmp_path / "sessions", url)
+    _Site.hits.clear()
+    _Site.posts.clear()
+    run = asyncio.run(_crawl(tmp_path, fake_service, url, use_signin=True))
+    assert run.status == "done", run.message
+    # (a) the page's own fetch() POST, answered 307: /form2 gets the same method, body and content type
+    assert ("/form", b"a=1&b=2", "application/x-www-form-urlencoded") in _Site.posts
+    assert ("/form2", b"a=1&b=2", "application/x-www-form-urlencoded") in _Site.posts
+    # (b) a picture whose address redirects: the final file is requested once (not again by the browser)
+    assert _Site.hits.count("/pic/1.jpg") == 1 and _Site.hits.count("/real-small.jpg") == 1, _Site.hits
+    # (c) a page-load redirect chain (302 then 301) lands on the right address: its picture is listed as found there
+    (match,) = run.matches
+    assert match["file"].startswith("red1") and match["page"] == f"http://localhost:{site_port}/landing"

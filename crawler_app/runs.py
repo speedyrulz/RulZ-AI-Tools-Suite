@@ -579,26 +579,41 @@ class Run:
                 if k.lower() not in ("cookie", "authorization", "proxy-authorization", "host", "content-length",
                                      "content-type", "origin")
             } or {"accept": "*/*"}
+            method, body = req.method, req.post_data_buffer
+            keeps_method = False  # a 307/308 chain: the browser must send the same method and body to the last address
             for _ in range(MAX_REDIRECTS + 1):
                 nxt = redirect_target(current, resp.status, resp.headers)
                 if nxt is None:
                     break
+                if resp.status in (307, 308):
+                    keeps_method = method not in ("GET", "HEAD")
+                else:  # 301/302/303: the next hop is a GET without a body, as browsers do
+                    method, body, keeps_method = ("HEAD" if method == "HEAD" else "GET"), None, False
                 if risky_link(nxt) or not nxt.startswith(("http://", "https://")):
                     self._refuse(nxt, url)
                     await route.abort("blockedbyclient")
                     return
                 current = target = nxt
-                # The next hop as a plain GET (as a browser does after a redirect), without the first request's
-                # credentials: cookies come from the context's own jar, for that address only.
-                resp = await route.fetch(url=nxt, method="GET", headers=hop_headers, max_redirects=0, timeout=timeout)
+                # The next hop without the first request's credentials: cookies come from the context's own jar,
+                # for that address only. 307/308 keep the method, the body and its content type.
+                headers = dict(hop_headers)
+                if body is not None and req.headers.get("content-type"):
+                    headers["content-type"] = req.headers["content-type"]
+                resp = await route.fetch(
+                    url=nxt, method=method, headers=headers, post_data=body, max_redirects=0, timeout=timeout
+                )
                 fetched.append(resp)
             else:
                 await route.abort("failed")
                 return
-            if target is None:
+            if target is None or not req.is_navigation_request():
+                # pictures, scripts, the page's own fetches: the checked answer itself, so nothing is asked twice
                 await route.fulfill(response=resp)
             else:
-                await route.fulfill(status=302, headers={"location": target}, body="")
+                # A page load is sent on to the chain's last address so that the page knows its real address (its
+                # links, the signed-out check). The browser asks for that address again, unrouted: a site that answers
+                # it differently the second time (a redirect to a risky address) is the one case this cannot stop.
+                await route.fulfill(status=307 if keeps_method else 302, headers={"location": target}, body="")
         except PlaywrightError as e:
             log.info("run %s: signed-in request failed: %s", self.id, str(e).splitlines()[0] if str(e) else e)
             try:

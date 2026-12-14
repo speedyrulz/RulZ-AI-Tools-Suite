@@ -440,6 +440,14 @@ class Job:
         }
 
 
+def _read_still_inside(path: Path) -> bytes:
+    """The file's bytes, checked again just before the read: `path` is the real path the run folder check gave at
+    the start; a file swapped for a link to somewhere else since then no longer resolves to it, and is refused."""
+    if Path(os.path.realpath(path)) != path:
+        raise OSError("the file changed into a link since the export started")
+    return path.read_bytes()
+
+
 async def _export_one(job: Job, item: Item, svc: Any) -> None:
     """One picture. Counts into the job; raises only ModelServerDown (the whole export stops) and CancelledError."""
     opts = job.options
@@ -447,7 +455,7 @@ async def _export_one(job: Job, item: Item, svc: Any) -> None:
         job.skipped["failed"] += 1
         return
     try:
-        data = await asyncio.to_thread(item.path.read_bytes)
+        data = await asyncio.to_thread(_read_still_inside, item.path)
         w, h, rotated = await asyncio.to_thread(inspect_image, data)
         if min(w, h) < opts.min_side:
             job.skipped["small"] += 1
