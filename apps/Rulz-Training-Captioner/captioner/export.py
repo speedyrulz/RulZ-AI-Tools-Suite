@@ -12,11 +12,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import folder_settings as fs
+from .config import VIDEO_EXTS
 
 PARTIAL = ".rulz-partial"
 MARGIN = 16 * 1024 * 1024  # free space wanted on top of the files themselves
-# the image types RulZ Trainer reads (rulztrainer/dataset.py); the Captioner lists a few more (.gif, .tif)
-TRAINER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+COPY_CHUNK = 8 * 1024 * 1024  # a clip can be many GB: copied in pieces, so Cancel works between them
+# the image types RulZ Trainer reads (rulztrainer/dataset.py); the Captioner lists a few more (.gif, .tif).
+# It reads video clips too (config.VIDEO_EXTS), so they are exported with their captions.
+TRAINER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"} | VIDEO_EXTS
 REPEAT_RE = re.compile(r"^(\d+)_.+")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}")  # as RulZ Trainer's dataset_name_error
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
@@ -233,6 +236,20 @@ def _existing(path):
     return p
 
 
+def _copy_file(src, dest, stop):
+    """Copy `src` to `dest` in pieces with the modification time kept (like shutil.copy2), asking `stop()`
+    between pieces: raises Cancelled, leaving a partial `dest` for the caller's cleanup of its folder."""
+    with open(src, "rb") as fin, open(dest, "wb") as fout:
+        while True:
+            if stop():
+                raise Cancelled()
+            piece = fin.read(COPY_CHUNK)
+            if not piece:
+                break
+            fout.write(piece)
+    shutil.copystat(src, dest)
+
+
 def _metadata(plan):
     return "".join(json.dumps({"file_name": plan.rel(f), "text": f[2]}, ensure_ascii=False) + "\n"
                    for f in plan.files)
@@ -289,7 +306,10 @@ def run_export(plan, parent, name, metadata=False, progress=None, cancelled=None
             dest = tmp.joinpath(*f[1])
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
-                shutil.copy2(f[0], dest)
+                if os.path.getsize(f[0]) > COPY_CHUNK:  # a big clip: in pieces, so Cancel works meanwhile
+                    _copy_file(f[0], dest, stop)
+                else:
+                    shutil.copy2(f[0], dest)
             except OSError as e:
                 raise ExportError(f"{f[0]} couldn't be copied ({e.strerror or e}). Nothing was exported.")
             txt = dest.with_suffix(".txt")
