@@ -3628,7 +3628,7 @@ class Library:
         elif op == 'batch-check':  # 0.9.0: to = the Holding entry folder the file is in
             held = start.get('held') if isinstance(start.get('held'), dict) else {}
             h, i = held.get('holding'), held.get('id')
-            sep = '/' if start.get('side') == 'wsl' else '\\'
+            sep = '\\' if start.get('side') != 'wsl' and fsops.IS_WINDOWS else '/'
             frm, to = first, (h.rstrip('/\\') + sep + i if isinstance(h, str) and isinstance(i, str) else '')
         else:  # rename, move, delete
             frm, to = first, target
