@@ -135,7 +135,8 @@ CREATE TABLE IF NOT EXISTS undo_changes(
     tbl TEXT NOT NULL,
     op TEXT NOT NULL,                        -- 'I' insert, 'U' update, 'D' delete
     k1, k2,                                  -- the row's key: id, or the two columns of a link table
-    fp                                       -- a face added or removed: its photo's fingerprint then
+    fp,                                      -- a face added or removed: its photo's fingerprint then
+    pdone                                    -- ... and its photo's faces_done then (0: being read again)
 );
 CREATE INDEX IF NOT EXISTS ix_undo_changes_step ON undo_changes(step_id);
 CREATE TABLE IF NOT EXISTS undo_values(
@@ -156,7 +157,8 @@ COLUMN_MIGRATIONS = [
     ("faces", "pose", "TEXT"), ("faces", "arms_up", "INTEGER"),
     ("faces", "body_done", "INTEGER NOT NULL DEFAULT 0"),
     ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
-    ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without it
+    ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without these
+    ("undo_changes", "pdone", ""),
 ]
 
 # Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).
@@ -303,7 +305,7 @@ class Database(UndoMixin):
         1.10.0: without it SQLite hands the id of the highest deleted row to the next new row, and an undo could
         match a logged change against that unrelated new row. Run by the app before its window opens; never by
         the scanner or the jobs. ``backup``: True saves a copy of the library first (library-before-1.10.0.db
-        next to it; written again by a later try if this one fails) and keeps it; a path saves it there; False:
+        next to it; never overwritten, so a later try keeps the first copy) and keeps it; a path saves it there; False:
         the caller already saved one (the app does, before the library is opened at all: backup_library()).
         Returns "current" (nothing to do), "done", or "failed: why": a failed rebuild changes nothing, and undo
         stays off."""
@@ -320,7 +322,7 @@ class Database(UndoMixin):
                     if not self.ids_never_reused():  # not done by another window while this one waited
                         self._check_id_columns()
                         if backup:
-                            self._backup_to(Path(backup))  # fresh on every try: a failed one changed nothing
+                            self._backup_to(Path(backup))  # kept from the first try: a failed one changed nothing
                         self._rebuild_id_tables()
                     self.conn.execute("COMMIT")
                 except BaseException:
@@ -370,6 +372,10 @@ class Database(UndoMixin):
         order), old table dropped, new one renamed, its indexes and triggers made again. Checked before the
         commit: same row counts, no new foreign key problems. Raises RebuildRefused."""
         problems_before = {tuple(r) for r in self.q("PRAGMA foreign_key_check")}
+        # A table that is AUTOINCREMENT already (an earlier, partial upgrade) loses its sqlite_sequence row when
+        # it is dropped: its next id must still come after every id it ever handed out.
+        old_seq = dict(self.q("SELECT name, seq FROM sqlite_sequence")) if self.one(
+            "SELECT 1 FROM main.sqlite_master WHERE name='sqlite_sequence'") else {}
         for table in ("photos", "people", "faces", "albums"):
             new = f"_rulz_new_{table}"
             extras = [r[0] for r in self.q("SELECT sql FROM main.sqlite_master WHERE tbl_name=? AND "
@@ -394,7 +400,8 @@ class Database(UndoMixin):
         # never come to mean a new row), and above every crop or thumbnail file a deleted row left behind (a new
         # row must not show an old row's picture).
         for table, folder in (("photos", "thumbs"), ("faces", "faces"), ("people", None), ("albums", None)):
-            top = max(self.one(f'SELECT COALESCE(MAX(id), 0) FROM "{table}"')[0], _highest_file_id(folder))
+            top = max(self.one(f'SELECT COALESCE(MAX(id), 0) FROM "{table}"')[0], _highest_file_id(folder),
+                      old_seq.get(table) or 0)
             for ref_tbl, ref_col in _ID_REFERENCES[table]:
                 try:
                     top = max(top, self.one(f'SELECT COALESCE(MAX("{ref_col}"), 0) FROM "{ref_tbl}"')[0] or 0)
@@ -574,12 +581,19 @@ class Database(UndoMixin):
         """Delete faces and their crop files. The crops are unlinked only once the delete is saved (a rollback
         leaves every face with its crop). Inside an undo step each crop is first copied aside for an undo
         (CropKeepFailed, and nothing deleted, if a copy fails); ``keep_for_undo=False``: not (a face made in the
-        same step and taken back at once)."""
+        same step and taken back at once). A library that still hands out the ids of deleted faces (not updated
+        for 1.10.0) unlinks them at once, while the write lock is held: after the commit a new face could already
+        have taken the id, and its crop would be deleted."""
         with self.transaction():
             for chunk in _chunks(face_ids, 500):
                 self.x(f"DELETE FROM faces WHERE id IN ({','.join('?' * len(chunk))})", chunk)
+            reused = not self.ids_never_reused()
             for fid in face_ids:
-                if not (keep_for_undo and self.keep_crop_for_undo(fid)):
+                if keep_for_undo and self.keep_crop_for_undo(fid):
+                    continue
+                if reused:
+                    _unlink(config.face_crop_path(fid))
+                else:
                     self.after_commit(lambda p=config.face_crop_path(fid): _unlink(p))
 
     def clear_photo_faces(self, photo_id: int) -> None:
@@ -948,16 +962,23 @@ class Database(UndoMixin):
         return [Companion(r["id"], r["name"], r["cover_face_id"], r["shared"]) for r in rows]
 
     # ---- favourites ----------------------------------------------------------
-    def set_favorite(self, photo_ids: list[int], on: bool = True) -> None:
-        """Mark photos as favourites (or not). All of them or none, if the library is busy."""
+    def set_favorite(self, photo_ids: list[int], on: bool = True) -> int:
+        """Mark photos as favourites (or not). All of them or none, if the library is busy. Returns how many
+        changed."""
+        n = 0
         with self.transaction():
             for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
-                self.x(f"UPDATE photos SET favorite=? WHERE id IN ({','.join('?' * len(chunk))})",
-                       [int(on), *chunk])
+                n += self.x(f"UPDATE photos SET favorite=? WHERE id IN ({','.join('?' * len(chunk))}) "
+                            "AND favorite IS NOT ?", [int(on), *chunk, int(on)]).rowcount
+        return n
 
     def toggle_favorites(self, photo_ids: list[int]) -> bool:
         """Favourite these photos, or, when every one already is a favourite, un-favourite them. Returns True when
         they are favourites afterwards."""
+        return self.toggle_favorites_counted(photo_ids)[0]
+
+    def toggle_favorites_counted(self, photo_ids: list[int]) -> tuple[bool, int]:
+        """toggle_favorites(), and how many photos changed."""
         ids = list(dict.fromkeys(photo_ids))
         with self.transaction():
             total = have = 0
@@ -967,8 +988,8 @@ class Database(UndoMixin):
                 total += r[0]
                 have += r[1]
             on = have < total or total == 0
-            self.set_favorite(ids, on)
-        return on
+            n = self.set_favorite(ids, on)
+        return on, n
 
     def favorite_ids(self) -> set[int]:
         return {r[0] for r in self.q("SELECT id FROM photos WHERE favorite=1")}
@@ -1151,12 +1172,29 @@ def backup_path(library: Path | str) -> Path:
     return Path(library).with_name("library-before-1.10.0.db")
 
 
+class LibraryBusy(Exception):
+    """Another program kept the library locked for longer than RulZ waits at startup."""
+
+
+BUSY_WAIT = 30.0  # seconds the startup check and copy wait for a library another program has locked
+
+
 def library_needs_id_upgrade(library: Path | str) -> bool:
     """Read with a plain connection (nothing is created or migrated): a library made before 1.10.0, whose id
-    tables still hand out the ids of deleted rows. False for a new or missing library."""
+    tables still hand out the ids of deleted rows. False for a new or missing library. LibraryBusy if another
+    program keeps it locked for longer than BUSY_WAIT."""
     if not Path(library).exists():
         return False
-    c = sqlite3.connect(str(library), timeout=30)
+    try:
+        return _needs_id_upgrade(library)
+    except sqlite3.OperationalError as e:
+        if "locked" in str(e) or "busy" in str(e):
+            raise LibraryBusy(str(e)) from e
+        raise
+
+
+def _needs_id_upgrade(library) -> bool:
+    c = sqlite3.connect(str(library), timeout=BUSY_WAIT)
     try:
         rows = dict(c.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN "
                               "('photos', 'people', 'faces', 'albums')"))
@@ -1165,25 +1203,34 @@ def library_needs_id_upgrade(library: Path | str) -> bool:
     return any(not re.search(r"\bAUTOINCREMENT\b", sql or "", re.I) for sql in rows.values())
 
 
-def backup_library(library: Path | str, dest: Path | str) -> None:
+def backup_library(library: Path | str, dest: Path | str) -> bool:
     """A consistent copy of the library with SQLite's backup API (a file copy could miss what is still in the
     write-ahead log), through a plain connection. Written to a temporary file first; temporary files a crashed
-    earlier try left behind are removed."""
+    earlier try left behind are removed. A copy that is already there is the first one, made before anything
+    was changed: it is never overwritten (returns False). LibraryBusy if another program keeps the library
+    locked for longer than BUSY_WAIT."""
     dest = Path(dest)
     for stale in dest.parent.glob(f"{dest.name}.*.part"):
         _unlink(stale)
+    if dest.exists():
+        return False
     tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
     try:
-        src = sqlite3.connect(str(library), timeout=30)
+        src = sqlite3.connect(str(library), timeout=BUSY_WAIT)
         out = sqlite3.connect(str(tmp))
         try:
             src.backup(out)
+        except sqlite3.OperationalError as e:
+            if "locked" in str(e) or "busy" in str(e):
+                raise LibraryBusy(str(e)) from e
+            raise
         finally:
             out.close()
             src.close()
         os.replace(tmp, dest)
     finally:
         _unlink(tmp)
+    return True
 
 
 def _column_kind(row) -> tuple:

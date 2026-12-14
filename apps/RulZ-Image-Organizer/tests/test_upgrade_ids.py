@@ -263,17 +263,6 @@ def test_a_rebuilt_library_has_the_indexes_of_a_new_one(data_dir, tmp_path, monk
     assert any(r[1] == "ix_faces_photo_ignored_person" for r in rebuilt)
 
 
-def test_the_kept_copy_is_made_fresh(data_dir):
-    make_old_library(V1_9_0)
-    backup = config.db_path().with_name("library-before-1.10.0.db")
-    backup.write_bytes(b"an older try's copy")
-    db = Database()
-    before = full_dump(config.db_path())
-    assert db.upgrade_ids() == "done"
-    db.close()
-    assert full_dump(backup) == before
-
-
 def test_a_slow_upgrade_shows_a_note_until_it_is_done(data_dir, qapp, monkeypatch):
     import time
 
@@ -379,12 +368,12 @@ def test_the_copy_is_made_before_this_version_opens_the_library(data_dir, qapp, 
 def test_one_rulz_per_library(data_dir, qapp):
     from rulz import app as app_mod
 
-    first = app_mod.single_instance_lock()
-    assert first is not None and first.isLocked()
-    assert app_mod.single_instance_lock() is None  # a second launch on the same library
+    first, problem = app_mod.single_instance_lock()
+    assert problem is None and first.isLocked()
+    assert app_mod.single_instance_lock() == (None, app_mod.ALREADY_OPEN)  # a second launch on the same library
     first.unlock()
-    again = app_mod.single_instance_lock()
-    assert again is not None
+    again, problem = app_mod.single_instance_lock()
+    assert again is not None and problem is None
     again.unlock()
 
 
@@ -395,11 +384,113 @@ def test_a_lock_left_by_a_crash_is_taken_over(data_dir, qapp):
 
     from rulz import app as app_mod
 
-    code = ("import os, sys; from rulz.app import single_instance_lock; l = single_instance_lock(); "
+    code = ("import os, sys; from rulz.app import single_instance_lock; l, _ = single_instance_lock(); "
             "sys.exit(3) if l is None else os._exit(0)")  # holds the lock, then dies without releasing it
     r = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(os.path.dirname(__file__)), timeout=60)
     assert r.returncode == 0
     assert (data_dir / "rulz.lock").exists()
-    lock = app_mod.single_instance_lock()
-    assert lock is not None
+    lock, problem = app_mod.single_instance_lock()
+    assert lock is not None and problem is None
     lock.unlock()
+
+
+# ---- round 3 ---------------------------------------------------------------------------------------------
+def test_the_first_kept_copy_is_never_overwritten(data_dir, qapp):
+    from rulz import app as app_mod
+
+    # The rebuild keeps failing (a column this version doesn't know): every launch tries again.
+    make_old_library(V1_9_0, "ALTER TABLE faces ADD COLUMN later_thing TEXT;")
+    as_it_was = full_dump(config.db_path())
+    backup = config.db_path().with_name("library-before-1.10.0.db")
+    assert app_mod._upgrade_library(qapp).startswith("failed")
+    first = backup.read_bytes()
+    assert full_dump(backup) == as_it_was
+    db = Database()
+    db.rename_person(1, "Mother")  # used meanwhile, with undo off
+    db.close()
+    assert app_mod._upgrade_library(qapp).startswith("failed")
+    assert backup.read_bytes() == first
+
+
+def test_a_partly_upgraded_table_keeps_its_next_id(data_dir):
+    # An earlier try left photos AUTOINCREMENT with ids handed out up to 500; dropping it in the rebuild loses
+    # its sqlite_sequence row.
+    make_old_library(V1_9_0.replace("CREATE TABLE IF NOT EXISTS photos(\n    id INTEGER PRIMARY KEY,",
+                                    "CREATE TABLE IF NOT EXISTS photos(\n    id INTEGER PRIMARY KEY AUTOINCREMENT,"))
+    c = sqlite3.connect(str(config.db_path()), isolation_level=None)
+    c.execute("UPDATE sqlite_sequence SET seq=500 WHERE name='photos'")
+    assert c.execute("SELECT seq FROM sqlite_sequence WHERE name='photos'").fetchone() == (500,)
+    c.close()
+    db = Database()
+    assert db.upgrade_ids() == "done"
+    assert db.one("SELECT seq FROM sqlite_sequence WHERE name='photos'")[0] >= 500
+    db.close()
+
+
+def test_a_library_locked_by_another_program_isnt_upgraded_and_the_user_is_told(data_dir, qapp, monkeypatch):
+    import time
+
+    from rulz import app as app_mod
+    from rulz import db as db_mod
+
+    make_old_library(V1_9_0)
+    monkeypatch.setattr(db_mod, "BUSY_WAIT", 0.5)
+    told = []
+    monkeypatch.setattr(app_mod, "_tell", lambda title, text: told.append(text))
+    threads = []
+    real = db_mod.library_needs_id_upgrade
+    monkeypatch.setattr(db_mod, "library_needs_id_upgrade",
+                        lambda p: threads.append(threading.current_thread() is threading.main_thread()) or real(p))
+    holder = sqlite3.connect(str(config.db_path()), isolation_level=None)
+    holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+    holder.execute("BEGIN EXCLUSIVE")
+    holder.execute("UPDATE settings SET value=value")
+    try:
+        t0 = time.monotonic()
+        assert app_mod._upgrade_library(qapp) == "busy"
+        assert time.monotonic() - t0 < 10
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert threads == [False]  # the check runs on the upgrade thread too
+    assert told and "another program is using it" in told[0] and "restart RulZ" in told[0]
+    assert not config.db_path().with_name("library-before-1.10.0.db").exists()
+    assert _autoinc(config.db_path()) == {t: False for t in ID_TABLES}
+    assert app_mod._upgrade_library(qapp) == "done"  # the next launch
+
+
+def test_a_lock_that_cant_be_made_keeps_rulz_from_starting(data_dir, qapp, monkeypatch):
+    from PySide6 import QtCore
+
+    from rulz import app as app_mod
+
+    real = QtCore.QLockFile
+
+    class NoLock:
+        LockError = real.LockError
+
+        def __init__(self, path):
+            pass
+
+        def setStaleLockTime(self, t):
+            pass
+
+        def tryLock(self, t):
+            return False
+
+        def error(self):
+            return real.LockError.PermissionError
+    monkeypatch.setattr(QtCore, "QLockFile", NoLock)
+    lock, problem = app_mod.single_instance_lock()
+    assert lock is None and problem != app_mod.ALREADY_OPEN
+    assert problem.startswith("RulZ Image Organizer couldn't lock its library folder (") and str(data_dir) in problem
+
+
+def test_a_library_folder_that_cant_be_made_keeps_rulz_from_starting(tmp_path, qapp, monkeypatch):
+    from rulz import app as app_mod
+
+    blocker = tmp_path / "a file"
+    blocker.write_text("not a folder")
+    monkeypatch.setenv("RULZ_DATA_DIR", str(blocker / "data"))
+    lock, problem = app_mod.single_instance_lock()
+    assert lock is None and "couldn't lock its library folder" in problem

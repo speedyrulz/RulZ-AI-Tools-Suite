@@ -665,7 +665,7 @@ def test_a_restored_profile_photo_must_be_that_persons_face(lib):
     # The old profile photo is someone else's face now.
     r = _refused(lib, lambda o: o.x("UPDATE faces SET person_id=? WHERE id=?", (i["dad"], old)))
     assert lib.person(i["mom"]).cover_face_id == new
-    assert "re-analyzed" in r.reason
+    assert "changed or removed since" in r.reason
 
 
 def test_a_restored_person_gets_its_profile_photo_checked_too(lib):
@@ -946,3 +946,92 @@ def test_startup_maintenance_is_quick_with_a_big_history(lib, capsys):
     assert t < 1.0  # about 0.01 s on the dev PC
     with capsys.disabled():
         print(f"\n[maintenance timing] 500,000 logged changes in 50 steps: {t:.3f} s")
+
+
+# ---- round 3 ---------------------------------------------------------------------------------------------
+def test_refused_when_a_face_was_removed_while_its_picture_waited_to_be_read_again(lib):
+    # A scan saw the file change: new fingerprint, faces_done=0, the old faces stay until it is read again. A
+    # face removed in that window logs the new fingerprint, so the fingerprint alone can't tell.
+    lib.x("UPDATE faces SET manual=1 WHERE id=3")
+    photo = lib.one("SELECT photo_id FROM faces WHERE id=3")[0]
+    other = Database()
+    other.x("UPDATE photos SET fp='new', faces_done=0 WHERE id=?", (photo,))
+    other.close()
+    _older_step(lib)
+    with lib.undoable("Remove a face tag"):
+        lib.delete_faces([3])
+        lib.cleanup_people()
+    _refused(lib, lambda o: o.x("UPDATE photos SET faces_done=1 WHERE id=?", (photo,)))  # read again since
+    assert lib.face(3) is None
+
+
+def test_refused_while_a_faces_picture_is_waiting_to_be_read_again(lib):
+    lib.x("UPDATE faces SET manual=1 WHERE id=3")
+    photo = lib.one("SELECT photo_id FROM faces WHERE id=3")[0]
+    _older_step(lib)
+    with lib.undoable("Remove a face tag"):
+        lib.delete_faces([3])
+        lib.cleanup_people()
+    # Same fingerprint (say, a scan was asked to read it again), but it is being read now.
+    _refused(lib, lambda o: o.x("UPDATE photos SET faces_done=0 WHERE id=?", (photo,)))
+
+
+def test_an_undo_inside_a_transaction_is_refused_before_it_changes_anything(lib):
+    with lib.undoable("Favourites"):
+        lib.set_favorite([1, 2], True)
+    before = dump(lib)
+    with lib.transaction():
+        with pytest.raises(RuntimeError):
+            lib.undo_last()
+        with pytest.raises(RuntimeError):
+            lib.undo_to(_steps(lib)[0][0])
+    assert dump(lib) == before and len(_steps(lib)) == 1
+    assert lib.undo_last().status == "done"
+
+
+def test_undoing_an_add_resets_an_album_cover_set_meanwhile(lib):
+    a = lib.ids["album"]
+    with lib.undoable("Add to album"):
+        lib.add_to_album(a, [4])
+    other = Database()
+    other.x("UPDATE albums SET cover_photo_id=4 WHERE id=?", (a,))  # another window made it the cover
+    other.close()
+    assert lib.undo_last().status == "done"
+    assert lib.one("SELECT cover_photo_id FROM albums WHERE id=?", (a,))[0] is None
+    assert not lib.one("SELECT 1 FROM album_photos WHERE album_id=? AND photo_id=4", (a,))
+
+
+def test_undoing_an_album_step_keeps_a_cover_that_is_still_in_it(lib):
+    a = lib.ids["album"]
+    with lib.undoable("Add to album"):
+        lib.add_to_album(a, [4])
+    assert lib.undo_last().status == "done"
+    assert lib.one("SELECT cover_photo_id FROM albums WHERE id=?", (a,))[0] == 2
+
+
+def test_a_face_delete_in_a_library_that_still_reuses_ids_unlinks_under_the_lock(data_dir):
+    # Not updated for 1.10.0 (the rebuild failed): a new face may take the id right after the commit, so the
+    # old crop goes while the write lock is held, as before 1.10.0.
+    db = Database()
+    db.x("INSERT INTO folders(id, path, added_at) VALUES(1, 'C:\\pics', 0)")
+    db.x("INSERT INTO photos(id, folder_id, path) VALUES(1, 1, 'C:\\pics\\1.jpg')")
+    db.x("INSERT INTO faces(id, photo_id) VALUES(1, 1), (2, 1)")
+    _write_crop(1, b"one")
+    _write_crop(2, b"two")
+    with db.transaction():
+        db.delete_faces([1])
+        assert config.face_crop_path(1).exists()  # an updated library: after the commit
+    assert not config.face_crop_path(1).exists()
+    sql = db.one("SELECT sql FROM sqlite_master WHERE name='faces'")[0]
+    db.x("PRAGMA foreign_keys=OFF")
+    with db.transaction():  # make it a library from before 1.10.0
+        db.x("ALTER TABLE faces RENAME TO faces_x")
+        db.x(sql.replace("AUTOINCREMENT", ""))
+        db.x("INSERT INTO faces SELECT * FROM faces_x")
+        db.x("DROP TABLE faces_x")
+    db.x("PRAGMA foreign_keys=ON")
+    assert not db.ids_never_reused()
+    with db.transaction():
+        db.delete_faces([2])
+        assert not config.face_crop_path(2).exists()  # at once
+    db.close()

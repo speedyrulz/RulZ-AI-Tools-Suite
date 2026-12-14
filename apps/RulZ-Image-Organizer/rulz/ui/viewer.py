@@ -789,7 +789,10 @@ class ViewerPage(QWidget):
                     pid = dialogs.pick_person(self, db, title="Who is this?")
                     if pid is None:
                         # Made in this same step: nothing to keep aside for an undo.
-                        db.delete_faces([face_id], keep_for_undo=False)
+                        with db.transaction():
+                            db.delete_faces([face_id], keep_for_undo=False)
+                            # A scan may have grouped the face meanwhile and made it someone's profile photo.
+                            db.cleanup_people()
                         added = False
                         step.drop()  # nothing is left of it
                     else:

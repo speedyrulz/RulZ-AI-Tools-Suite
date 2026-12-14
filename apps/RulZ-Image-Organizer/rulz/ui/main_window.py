@@ -319,6 +319,7 @@ class MainWindow(QMainWindow):
         try:
             if not self.db.undo_steps(1):
                 self._update_undo_button()  # cleared on the scan thread
+                self.toast.show_message("Nothing to undo.")
                 return
         except sqlite3.Error:
             return
@@ -359,6 +360,8 @@ class MainWindow(QMainWindow):
             self.toast.hide()
             dialogs.info(self, "Library is busy", f"{undone}RulZ is saving scan results right now, so {nothing}. "
                                                   "Please try again in a moment.")
+        elif last is not None and last.status == "empty" and not done:
+            self.toast.show_message("Nothing to undo.")
         elif last is not None and last.status == "changed":
             self.toast.show_message(f"{undone}History changed; {nothing}.")
         elif done:
@@ -469,9 +472,8 @@ class MainWindow(QMainWindow):
     def toggle_favorites(self, photo_ids: list[int], quiet: bool = False) -> bool:
         """Favourite these photos, or un-favourite them when every one already is. ``quiet`` (the viewer):
         the pages refresh when it closes. Returns True when they are favourites now."""
-        n = len(set(photo_ids))
-        with self.db.undoable() as step:
-            on = self.db.toggle_favorites(photo_ids)
+        with self.db.undoable() as step:  # a step that changed nothing is not kept (and not announced)
+            on, n = self.db.toggle_favorites_counted(photo_ids)
             step.label = (f"Add {plural(n, 'photo')} to favourites" if on
                           else f"Remove {plural(n, 'photo')} from favourites")
         self.data_changed(quiet=quiet)
@@ -493,6 +495,10 @@ class MainWindow(QMainWindow):
                 return False
             step.label = f"Add {plural(len(ids), 'photo')} to “{album.name}”"
             added = self.db.add_to_album(album_id, ids)
+            # The photos actually added (some may be in it already); a new album and no photo added: as many as
+            # were picked (the step is the new album).
+            if added:
+                step.label = f"Add {plural(added, 'photo')} to “{album.name}”"
         if added == len(ids):
             self._note = f"Added {plural(added, 'photo')} to “{album.name}”."
         elif added:

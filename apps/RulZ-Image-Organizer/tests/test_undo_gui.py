@@ -448,3 +448,52 @@ def test_the_tag_queue_goes_on_after_a_failed_tag(qapp):
     with pytest.raises(RuntimeError):
         Viewer._next_tag(v)
     assert order == ["timer"] and v._tagging is False and v._tag_queue == [(1, "second", "")]
+
+
+# ---- round 3 ---------------------------------------------------------------------------------------------
+def test_a_cancelled_tag_that_a_scan_made_a_profile_photo_leaves_no_dangling_cover(qapp, window, tmp_path,
+                                                                                    monkeypatch):
+    from rulz.db import Database
+    from rulz.ui import dialogs
+
+    v, found, shown, loads, tag = _tagger(window, tmp_path, monkeypatch)
+    db = window.db
+    mom = db.one("SELECT id FROM people WHERE name='Mom'")[0]
+
+    def pick(*a, **k):
+        # While "Who is this?" is open, a scan groups the new face into Mom and makes it her profile photo.
+        new = db.one("SELECT MAX(id) FROM faces")[0]
+        other = Database()
+        other.x("UPDATE faces SET person_id=?, assigned_by='auto' WHERE id=?", (mom, new))
+        other.x("UPDATE people SET cover_face_id=? WHERE id=?", (new, mom))
+        other.close()
+        return None
+    monkeypatch.setattr(dialogs, "pick_person", pick)
+    tag()
+    cover = db.one("SELECT cover_face_id FROM people WHERE id=?", (mom,))[0]
+    assert db.one("SELECT 1 FROM faces WHERE id=? AND person_id=? AND ignored=0", (cover, mom))
+    assert db.undo_steps() == []
+
+
+def test_the_toast_counts_the_photos_that_changed(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    _library(window, tmp_path)
+    window.db.set_favorite([1], True)
+    window.toggle_favorites([1, 2, 3])
+    assert window.toast.text.toolTip() == "Added 2 photos to favourites"
+    a = window.db.create_album("Trip")
+    window.db.add_to_album(a, [1, 2])
+    monkeypatch.setattr(dialogs, "pick_album", lambda *a_, **k: a)
+    window.add_to_album([1, 2, 3])
+    assert window.toast.text.toolTip() == "Added 1 photo to “Trip”"
+    steps = window.db.undo_steps()
+    window.toast.hide()
+    window.add_to_album([1, 2])  # all in it already: no step, no toast
+    assert window.db.undo_steps() == steps and not window.toast.isVisible()
+
+
+def test_nothing_to_undo_says_so(qapp, window, tmp_path):
+    _library(window, tmp_path)
+    window.undo()
+    assert window.toast.isVisible() and window.toast.text.toolTip() == "Nothing to undo."

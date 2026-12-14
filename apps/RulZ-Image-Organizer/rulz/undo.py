@@ -51,7 +51,7 @@ _REFERENCES = {
 
 # Why an undo was refused, in plain words (shown after "the library changed since then").
 REASON_CHANGED = "something in these people, faces or albums was changed since"
-REASON_GONE = "a scan re-analyzed some of these photos"
+REASON_GONE = "some of these photos or faces were changed or removed since"
 REASON_ADDED = "faces or photos were added to it since"
 REASON_TAKEN = "a new face, person or album has taken its place"
 REASON_PARENT = "a photo, person or face it refers to was removed since"
@@ -368,8 +368,15 @@ class UndoMixin:
         return True
 
     # ---- undo -----------------------------------------------------------------
+    def _not_nested(self) -> None:
+        # An undo is its own transaction: inside another one, a run reversed before a refusal would stay in the
+        # outer transaction (and be saved with it).
+        if self.conn.in_transaction:
+            raise RuntimeError("an undo must not be run inside a transaction")
+
     def undo_last(self) -> UndoResult:
         """Undo the newest step. Never while a step is open (a dialog of an edit is still up)."""
+        self._not_nested()
         if self._undo_depth:
             return UndoResult("busy")
         top = self.one("SELECT id, label FROM undo_steps ORDER BY id DESC LIMIT 1")
@@ -381,6 +388,7 @@ class UndoMixin:
         """Undo this step and every newer one, newest first, stopping at the first that can't be undone.
         ``expected``: the step ids (newest first, down to ``step_id``) the user saw, e.g. in the Undo menu or as
         the toast's one step; if the history is no longer exactly that, nothing is undone ("changed")."""
+        self._not_nested()
         if self._undo_depth:
             return [UndoResult("busy")]
         rows = self.q("SELECT id, label FROM undo_steps WHERE id>=? ORDER BY id DESC", (step_id,))
@@ -396,6 +404,7 @@ class UndoMixin:
         return done
 
     def _undo(self, step_id: int, label: str, batched: bool = True) -> UndoResult:
+        self._not_nested()
         faces: list[int] = []
         try:
             with self.transaction():
@@ -412,11 +421,14 @@ class UndoMixin:
                 if not self.ids_never_reused():
                     raise _Refused(REASON_VERSION)
                 # A face put back or taken away belongs to the picture it was found in: if the photo's file
-                # changed since (a scan re-analyzed it under the same id), its box and embedding no longer fit.
-                if self.one("SELECT 1 FROM undo_changes c WHERE c.step_id=? AND c.tbl='faces' AND c.op IN "
-                            "('I', 'D') AND (SELECT p.fp FROM photos p WHERE p.id=(SELECT CASE c.op WHEN 'D' "
+                # changed since (a scan keeps its id and reads it again), its box and embedding no longer fit. A
+                # picture that was waiting to be read again when the face was changed, or is now, counts as
+                # changed: until the scan reads it, its old faces stay while its fingerprint is already new.
+                if self.one("SELECT 1 FROM undo_changes c LEFT JOIN photos p ON p.id=(SELECT CASE c.op WHEN 'D' "
                             "THEN v.old ELSE v.new END FROM undo_values v WHERE v.change_id=c.id AND "
-                            "v.col='photo_id')) IS NOT c.fp LIMIT 1", (step_id,)):
+                            "v.col='photo_id') WHERE c.step_id=? AND c.tbl='faces' AND c.op IN ('I', 'D') AND "
+                            "(p.id IS NULL OR p.fp IS NOT c.fp OR c.pdone IS NOT 1 OR p.faces_done IS NOT 1) "
+                            "LIMIT 1", (step_id,)):
                     raise _Refused(REASON_GONE)
                 columns: dict[str, tuple] = {}
                 for tbl in UNDO_KEYS:
@@ -479,6 +491,11 @@ class UndoMixin:
                 # Someone else whose faces moved back may have been given one of them as profile photo since
                 # (a scan's cleanup): that one is picked again, as cleanup_people() does.
                 self._repair_covers(touched - covers)
+                # Likewise an album whose photos the step changed: a cover that is no longer in it is reset.
+                self.x("UPDATE albums SET cover_photo_id=NULL WHERE cover_photo_id IS NOT NULL AND id IN (SELECT "
+                       "c.k1 FROM undo_changes c WHERE c.step_id=? AND c.tbl='album_photos') AND NOT EXISTS("
+                       "SELECT 1 FROM album_photos ap WHERE ap.album_id=albums.id AND "
+                       "ap.photo_id=albums.cover_photo_id)", (step_id,))
                 self._delete_step_rows(step_id)
                 # The crop files follow once the undo is saved (a crash before then leaves them as they were; a
                 # crash after it is finished by the next start, see _undo_maintenance).
@@ -654,15 +671,18 @@ def _trigger_sql(table: str, cols: list[str]) -> list[str]:
 
     def head(op: str, ref: str) -> str:
         k = [f'{ref}."{c}"' for c in keys] + ["NULL"] * (2 - len(keys))
-        # A face added or removed is logged with its photo's fingerprint: the picture its box and embedding fit.
-        fp = f"(SELECT p.fp FROM photos p WHERE p.id={ref}.photo_id)" if table == "faces" and op != "U" else "NULL"
+        # A face added or removed is logged with its photo's fingerprint (the picture its box and embedding fit)
+        # and whether that picture was read (faces_done 0: a changed file waiting to be read again).
+        face = table == "faces" and op != "U"
+        fp = f"(SELECT p.fp FROM photos p WHERE p.id={ref}.photo_id)" if face else "NULL"
+        pdone = f"(SELECT p.faces_done FROM photos p WHERE p.id={ref}.photo_id)" if face else "NULL"
         # The step row is made with the step's first change, in the same transaction: a step that changed
         # nothing never exists. Once made, a step whose row was deleted (history cleared) is never made again.
         return ("INSERT INTO undo_steps(label, at, app_version) SELECT label, at, ver FROM undo_state "
                 "WHERE step IS NULL; "
                 "UPDATE undo_state SET step=last_insert_rowid() WHERE step IS NULL; "
-                f"INSERT INTO undo_changes(step_id, tbl, op, k1, k2, fp) SELECT step, '{table}', '{op}', {k[0]}, "
-                f"{k[1]}, {fp} FROM undo_state; "
+                f"INSERT INTO undo_changes(step_id, tbl, op, k1, k2, fp, pdone) SELECT step, '{table}', '{op}', "
+                f"{k[0]}, {k[1]}, {fp}, {pdone} FROM undo_state; "
                 "UPDATE undo_state SET chg=last_insert_rowid(); ")
 
     def values(old: str, new: str, changed_only: bool) -> str:
