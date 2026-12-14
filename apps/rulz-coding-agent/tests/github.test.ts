@@ -8,8 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { GithubPlan, GithubRepoInfo, TaskRecord } from '@shared/types'
 import { findProgram } from '../src/main/agent/syntaxCheck'
-import { cleanRepoName, commitMessage, GithubSaver, MAX_LEFT_OUT, rootProblem, SAVING_MESSAGE, validRepo, type SaveTarget } from '../src/main/github/save'
-import { decodeText, fixedExcludeOf, knownBinaryKind, leftOutBy, scanBlob, scanText } from '../src/main/github/secrets'
+import { cleanRepoName, commitMessage, GithubSaver, MAX_LEFT_OUT, REMOTE_CHANGED, rootProblem, SAVING_MESSAGE, validRepo, type SaveTarget } from '../src/main/github/save'
+import { decodeText, fixedExcludeOf, knownBinaryKind, leftOutBy, MAX_HITS_PER_FILE, SCAN_TOO_LONG, scanBlob, scanText, textEncoding } from '../src/main/github/secrets'
 import { credentialHelper, ghConfigDir, ghEnv, gitEnv, gitVersionOk, ProcessRunner, type RunOptions, type RunResult, type Runner } from '../src/main/github/tools'
 import { projectKey } from '../src/main/project/store'
 import { isComputerOnly } from '../src/main/remote/server'
@@ -124,7 +124,7 @@ interface Setup {
   data: SaveTarget['data']
 }
 
-function setup(opts: { baseEnv?: NodeJS.ProcessEnv; maxFileBytes?: number; maxFiles?: number; folder?: string } = {}): Setup {
+function setup(opts: { baseEnv?: NodeJS.ProcessEnv; maxFileBytes?: number; maxFiles?: number; maxFolders?: number; folder?: string } = {}): Setup {
   const dir = join(base, `t${++n}`)
   const root = join(dir, opts.folder ?? 'My Cool App')
   const userData = join(dir, 'userData')
@@ -137,7 +137,8 @@ function setup(opts: { baseEnv?: NodeJS.ProcessEnv; maxFileBytes?: number; maxFi
     remoteUrl: fake.remoteUrl,
     baseEnv: opts.baseEnv ?? process.env,
     maxFileBytes: opts.maxFileBytes,
-    maxFiles: opts.maxFiles
+    maxFiles: opts.maxFiles,
+    maxFolders: opts.maxFolders
   })
   const data: SaveTarget['data'] = { tasks: [] }
   return { root, userData, fake, saver, data, target: { root, data, persist: async () => undefined } }
@@ -577,7 +578,7 @@ describe('Save to GitHub: secret patterns', () => {
   })
 
   it('masks to the first 4 characters and gives the line', () => {
-    expect(scanText(`a\nb\nkey = "sk-${'aB3dE5fG7h'.repeat(3)}"`, 'x.js')).toEqual([{ file: 'x.js', line: 3, kind: 'OpenAI API key', masked: 'sk-a…' }])
+    expect(scanText(`a\nb\nkey = "sk-${'aB3dE5fG7h'.repeat(3)}"`, 'x.js')).toEqual([{ file: 'x.js', line: 3, kind: 'OpenAI API key', masked: 'sk-a…', column: 7 }])
   })
 
   it('decodes UTF-16 with a BOM and skips binaries', () => {
@@ -659,19 +660,19 @@ describe.runIf(!!gitPath)('Save to GitHub: review fixes', { timeout: 120_000 }, 
     expect(plan.leftOut.binaries).toEqual(['logo.png'])
   })
 
-  it('item 1: a text file over 8 MB is read to its end, across chunk edges', () => {
+  it('item 1: a text file over 8 MB is read to its end, across chunk edges', async () => {
     const token = 'ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'
     // The token straddles the 4 MB chunk edge, in a line with no line end for a long way.
     const before = 'a'.repeat(4 * 1024 * 1024 - 12)
     const text = `line\n${before} ${token}\n${`${'b'.repeat(99)}\n`.repeat(60_000)}last ${token.replace('ghp', 'gho')}\n`
-    const r = scanBlob(Buffer.from(text), 'big.txt')
+    const r = await scanBlob(Buffer.from(text), 'big.txt')
     expect(r.binary).toBeNull()
     expect(r.hits.map((h) => [h.line, h.masked])).toEqual([
       [2, 'ghp_…'],
       [60_003, 'gho_…']
     ])
     // UTF-16 without a BOM is text too.
-    expect(scanBlob(Buffer.from(`id=${token}\r\n`.repeat(3), 'utf16le'), 'w.txt').hits).toHaveLength(3)
+    expect((await scanBlob(Buffer.from(`id=${token}\r\n`.repeat(3), 'utf16le'), 'w.txt')).hits).toHaveLength(3)
     expect(knownBinaryKind(Buffer.from('%PDF-1.7'))).toBe('PDF')
   })
 
@@ -761,7 +762,7 @@ describe.runIf(!!gitPath)('Save to GitHub: review fixes', { timeout: 120_000 }, 
     expect(s.data.github).toBeUndefined()
   })
 
-  it('item 12: after an interrupted push, a GitHub main that moved past it is fast-forwarded to', async () => {
+  it('item 12 (strict since round 2): after an interrupted push, a GitHub main that moved past it is not adopted', async () => {
     const s = setup()
     write(s.root, 'a.txt', 'a\n')
     await firstSave(s)
@@ -774,17 +775,12 @@ describe.runIf(!!gitPath)('Save to GitHub: review fixes', { timeout: 120_000 }, 
     const pushed = remote(s, 'rev-parse', 'main').trim()
     git(base, '--git-dir', dir, 'fetch', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), 'main')
     git(base, '--git-dir', dir, 'update-ref', 'refs/rulz/pushing', pushed)
-    // Then GitHub's main moved on (another save from another computer).
     write(other, 'b.txt', 'b\n')
     git(other, 'add', '-A')
     git(other, 'commit', '--quiet', '-m', 'later')
     git(other, 'push', '--quiet', 'origin', 'HEAD:main')
-    const later = remote(s, 'rev-parse', 'main').trim()
-    write(s.root, 'a.txt', 'next\n')
-    const plan = await ready(s)
-    await s.saver.save(s.target, plan.planId)
-    expect(remote(s, 'rev-parse', 'main^').trim()).toBe(later)
-    expect(git(base, '--git-dir', dir, 'for-each-ref', 'refs/rulz/pushing').trim()).toBe('')
+    await expect(s.saver.prepare(s.target)).rejects.toThrow(REMOTE_CHANGED)
+    expect(git(base, '--git-dir', dir, 'rev-parse', 'refs/rulz/pushing').trim()).toBe(pushed)
   })
 })
 
@@ -899,5 +895,179 @@ describe('Save to GitHub: review fixes, pure parts', () => {
       for (const pid of readFileSync(pids, 'utf8').trim().split('\n').map(Number)) if (alive(pid)) process.kill(pid)
       await runner.dispose()
     }
+  })
+})
+
+describe.runIf(!!gitPath)('Save to GitHub: second review round', { timeout: 120_000 }, () => {
+  it('r2 item 1: a new repository starts its own history (nothing from the earlier repository is its parent)', async () => {
+    const s = setup()
+    write(s.root, 'a.txt', 'a\n')
+    write(s.root, 'secret-notes.txt', 'old notes\n')
+    await firstSave(s)
+    await s.saver.setLeftOut(s.target, 'secret-notes.txt', true)
+    // The details are damaged: the owner is asked for a name, and the next save goes to a new repository.
+    s.data.github = { ...s.data.github!, url: 'https://evil.example/' }
+    expect((await s.saver.prepare(s.target)).status).toBe('name')
+    const plan = await ready(s, 'fresh-start')
+    expect(plan.repo).toEqual({ fullName: 'octo/fresh-start', isNew: true })
+    await s.saver.save(s.target, plan.planId)
+    const b = (...args: string[]): string => git(s.fake.remotePath('octo', 'fresh-start'), ...args)
+    expect(b('rev-list', '--count', 'main').trim()).toBe('1')
+    expect(b('log', '--all', '--format=%H', '--', 'secret-notes.txt').trim()).toBe('')
+    expect(b('ls-tree', '-r', '--name-only', 'main').trim()).toBe('a.txt')
+  })
+
+  it('r2 item 3: the link walk fails closed past its folder limit', async () => {
+    const s = setup({ maxFolders: 2 })
+    for (const d of ['a', 'b', 'c']) write(s.root, `${d}/x.txt`, d)
+    await expect(s.saver.prepare(s.target, 'my-cool-app')).rejects.toThrow('more than 2 folders')
+  })
+
+  it('r2 item 4: a project opened through a junction is refused, and its real path is what is checked', async () => {
+    const s = setup()
+    write(s.root, 'a.txt', 'a\n')
+    const home = join(base, `home${n}`)
+    write(home, 'app/a.txt', 'a\n')
+    const make = (root: string): Setup['target'] => ({ root, data: { tasks: [] }, persist: async () => undefined })
+    const saver = new GithubSaver({ dir: join(s.userData, 'github'), run: s.fake.run, find: async (x) => (x === 'git' ? gitPath : GH), remoteUrl: s.fake.remoteUrl, home })
+    // The opened folder is itself a junction.
+    const link = join(base, `link${n}`)
+    symlinkSync(join(home, 'app'), link, 'junction')
+    await expect(saver.prepare(make(link), 'x')).rejects.toThrow('Open the real folder, not a link to it')
+    // A junction above it: the real path is the home folder itself.
+    const above = join(base, `above${n}`)
+    symlinkSync(join(home, '..'), above, 'junction')
+    await expect(saver.prepare(make(join(above, `home${n}`)), 'x')).rejects.toThrow('not your whole user folder')
+  })
+
+  it('r2 items 5, 6 and 10: recovery adopts only an exact match, writes it to the stored data, and otherwise keeps refusing', async () => {
+    // GitHub's main IS the commit that was being sent: taken as the last save, in the data that is saved.
+    {
+      const s = setup()
+      let savedJson = ''
+      s.target.persist = async () => {
+        savedJson = JSON.stringify(s.data)
+      }
+      write(s.root, 'a.txt', 'a\n')
+      await firstSave(s)
+      const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+      const other = join(base, `clone${n}`)
+      git(base, 'clone', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), other)
+      write(other, 'a.txt', 'pushed\n')
+      git(other, 'commit', '--quiet', '-am', 'Saved from RulZ Coding Agent')
+      git(other, 'push', '--quiet', 'origin', 'HEAD:main')
+      const pushed = remote(s, 'rev-parse', 'main').trim()
+      git(base, '--git-dir', dir, 'fetch', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), 'main')
+      git(base, '--git-dir', dir, 'update-ref', 'refs/rulz/pushing', pushed)
+      // The project is what was being sent.
+      write(s.root, 'a.txt', 'pushed\n')
+      expect((await s.saver.prepare(s.target)).status).toBe('nothing')
+      expect((JSON.parse(savedJson) as { github: GithubRepoInfo }).github.lastCommit).toBe(pushed)
+    }
+    // GitHub's main moved past it (or anywhere else): refused, the note kept, nothing fetched or adopted, every time.
+    {
+      const s = setup()
+      write(s.root, 'a.txt', 'a\n')
+      await firstSave(s)
+      const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+      const other = join(base, `clone${n}`)
+      git(base, 'clone', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), other)
+      write(other, 'a.txt', 'pushed\n')
+      git(other, 'commit', '--quiet', '-am', 'Saved from RulZ Coding Agent')
+      git(other, 'push', '--quiet', 'origin', 'HEAD:main')
+      const pushed = remote(s, 'rev-parse', 'main').trim()
+      git(base, '--git-dir', dir, 'fetch', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), 'main')
+      git(base, '--git-dir', dir, 'update-ref', 'refs/rulz/pushing', pushed)
+      write(other, 'newer.txt', 'n\n')
+      git(other, 'add', '-A')
+      git(other, 'commit', '--quiet', '-m', 'later')
+      git(other, 'push', '--quiet', 'origin', 'HEAD:main')
+      const later = remote(s, 'rev-parse', 'main').trim()
+      const localBefore = git(base, '--git-dir', dir, 'rev-parse', 'main').trim()
+      write(s.root, 'a.txt', 'next\n')
+      for (let i = 0; i < 2; i++) await expect(s.saver.prepare(s.target)).rejects.toThrow(REMOTE_CHANGED)
+      expect(git(base, '--git-dir', dir, 'rev-parse', 'refs/rulz/pushing').trim()).toBe(pushed)
+      expect(git(base, '--git-dir', dir, 'rev-parse', 'main').trim()).toBe(localBefore)
+      expect(remote(s, 'rev-parse', 'main').trim()).toBe(later)
+      expect(remoteFiles(s)).toContain('newer.txt')
+    }
+    // The push never arrived (GitHub's main is still the app's last save): the note is dropped and saving goes on.
+    {
+      const s = setup()
+      write(s.root, 'a.txt', 'a\n')
+      await firstSave(s)
+      const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+      const tree = git(base, '--git-dir', dir, 'rev-parse', 'main^{tree}').trim()
+      const lost = git(base, '--git-dir', dir, 'commit-tree', tree, '-p', 'main', '-m', 'never arrived').trim()
+      git(base, '--git-dir', dir, 'update-ref', 'refs/rulz/pushing', lost)
+      write(s.root, 'a.txt', 'b\n')
+      const plan = await ready(s)
+      await s.saver.save(s.target, plan.planId)
+      expect(remote(s, 'show', 'main:a.txt')).toBe('b\n')
+      expect(git(base, '--git-dir', dir, 'for-each-ref', 'refs/rulz/pushing').trim()).toBe('')
+    }
+  })
+
+  it('r2 item 9: an entry can be put back at the limit, making room', async () => {
+    const s = setup()
+    s.data.githubLeftOut = Array.from({ length: MAX_LEFT_OUT }, (_v, i) => `f${i}.txt`)
+    await expect(s.saver.setLeftOut(s.target, 'new.txt', true)).rejects.toThrow(`At most ${MAX_LEFT_OUT}`)
+    const st = await s.saver.setLeftOut(s.target, 'f7.txt', false)
+    expect(st.leftOut).toHaveLength(MAX_LEFT_OUT - 1)
+    expect(st.leftOut).not.toContain('f7.txt')
+    expect((await s.saver.setLeftOut(s.target, 'new.txt', true)).leftOut).toContain('new.txt')
+  })
+})
+
+describe('Save to GitHub: second review round, pure parts', () => {
+  it('r2 item 2: text only when valid throughout; every file has its readable runs checked', async () => {
+    const key = 'ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'
+    // An ASCII header, then UTF-16LE text holding a key: not text, and the key is still found.
+    const mixed = Buffer.concat([Buffer.from('HEADER v1 plain ascii here\n'), Buffer.from(`token ${key}`, 'utf16le')])
+    const r = await scanBlob(mixed, 'mixed.dat')
+    expect(r.binary).toBe('unknown')
+    expect(r.hits.map((h) => h.kind)).toEqual(['GitHub token'])
+    // A zero byte after the first 8000 bytes: binary, and its key is found.
+    const late = Buffer.concat([Buffer.from('x'.repeat(9000)), Buffer.from([0]), Buffer.from(` ${key} `)])
+    expect(textEncoding(late)).toBeNull()
+    expect((await scanBlob(late, 'late.bin')).hits.map((h) => h.kind)).toEqual(['GitHub token'])
+    // Broken UTF-8: binary.
+    expect(textEncoding(Buffer.from([0x61, 0x62, 0xc3, 0x28, 0x63]))).toBeNull()
+    // UTF-16 without a BOM must hold its zero-byte pattern across the whole file.
+    const u16 = Buffer.from('hello world, plain text\n'.repeat(500), 'utf16le')
+    expect(textEncoding(u16)?.enc).toBe('utf16le')
+    const broken = Buffer.from(u16)
+    broken[broken.length - 2] = 0
+    expect(textEncoding(broken)).toBeNull()
+    // A key in a text file is named once, with its line.
+    expect((await scanBlob(Buffer.from(`a\nk = ${key}\n`), 't.txt')).hits).toEqual([{ file: 't.txt', line: 2, kind: 'GitHub token', masked: 'ghp_…', column: 4 }])
+  })
+
+  it('r2 item 7: a password in a web address is found however plain, also inside binary files', async () => {
+    const kinds = (t: string): string[] => scanText(t, 'f').map((h) => h.kind)
+    expect(kinds('db = "https://user:a7Q@host/x"')).toEqual(['password in a web address'])
+    expect(kinds('mysql://root:example@localhost')).toEqual(['password in a web address'])
+    for (const t of ['https://u:password@h', 'https://u:***@h', 'https://u:xxx@h', 'https://u:${PASS}@h', 'https://u:$PASS@h', 'https://u:@h'])
+      expect(kinds(t), t).toEqual([])
+    const bin = Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from('conn=ftp://me:a7Q9@files.local/\0')])
+    expect((await scanBlob(bin, 'x.bin')).hits.map((h) => h.kind)).toEqual(['password in a web address'])
+  })
+
+  it('r2 item 8: a 5 MB one-line file of keys is checked quickly, lists 50 and says there are more; the check has a time limit', async () => {
+    const one = 'ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8 '
+    const big = Buffer.from(one.repeat(Math.ceil((5 * 1024 * 1024) / one.length)))
+    const started = Date.now()
+    // Different keys, so none are repeats of each other.
+    let k = 0
+    const varied = Buffer.from(big.toString('latin1').replace(/q7R8/g, () => (k++ % 10000).toString().padStart(4, '0')), 'latin1')
+    const r = await scanBlob(varied, 'keys.txt')
+    expect(Date.now() - started).toBeLessThan(5000)
+    expect(r.hits).toHaveLength(MAX_HITS_PER_FILE)
+    expect(r.more).toBe(true)
+    // Lots of things that look like keys and are not: still quick.
+    const t0 = Date.now()
+    await scanBlob(Buffer.from(`ghp_${'x'.repeat(36)} `.repeat(120_000)), 'stand-ins.txt')
+    expect(Date.now() - t0).toBeLessThan(5000)
+    await expect(scanBlob(big, 'keys.txt', Date.now() - 1)).rejects.toThrow(SCAN_TOO_LONG)
   })
 })

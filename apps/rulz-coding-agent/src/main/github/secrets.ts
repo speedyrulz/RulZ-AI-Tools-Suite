@@ -124,6 +124,8 @@ export interface SecretHit {
   kind: string
   /** The first 4 characters, then "…". */
   masked: string
+  /** Where on its line it starts (counted in characters). */
+  column?: number
 }
 
 /** A known placeholder (`your_api_key_here`, `changeme`, `xxxx`, `<token>`), or a value of one or two repeated characters. */
@@ -158,8 +160,12 @@ function looksRandom(value: string): boolean {
   return /[0-9]/.test(value) && /[A-Za-z]/.test(value) && entropy(value) >= 3.3
 }
 
-/** A password in a web address (`https://user:pass@host`): not empty, not a placeholder or a reference. */
-const realUrlPassword = (v: string): boolean => !isPlaceholder(v) && !isReference(v) && !/^(password|passwd|pass|pwd|secret|token)$/i.test(v)
+/**
+ * A password in a web address (`https://user:pass@host`): any of 3 characters or more, except a plain stand-in
+ * (`password`, `pass`, `***`, `xxx`, `<…>`) or a reference (`${DB_PASS}`, `$DB_PASS`).
+ */
+const realUrlPassword = (v: string): boolean =>
+  !isReference(v) && !/^(password|passwd|pass|pwd|secret|token)$/i.test(v) && !/^[*x.]+$/i.test(v) && !/^<.*>$/.test(v) && !/^\{\{.*\}\}$/.test(v)
 
 interface Pattern {
   kind: string
@@ -167,7 +173,7 @@ interface Pattern {
   /** The part of the match that is the secret (a capture group), default the whole match. */
   group?: number
   check?: (value: string) => boolean
-  /** A pattern for a recognised key format (used inside binary files too); the others are only for text. */
+  /** Looked for inside every file's readable runs too (binary files, mixed files); the others are for text lines only. */
   token: boolean
 }
 
@@ -192,7 +198,7 @@ const PATTERNS: Pattern[] = [
   { kind: 'Azure storage key', re: /AccountKey=([A-Za-z0-9+/=]{40,})/g, group: 1, token: true },
   { kind: 'JSON web token', re: new RegExp(`${B}eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}`, 'g'), token: true },
   { kind: 'Google service account key', re: /"private_key_id"\s*:\s*"([0-9a-fA-F]{16,})"/g, group: 1, token: true },
-  { kind: 'password in a web address', re: /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^:/\s@"'<>]+:([^@\s/"'<>]{3,})@/gi, group: 1, check: realUrlPassword, token: false },
+  { kind: 'password in a web address', re: /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^:/\s@"'<>]+:([^@\s/"'<>]{3,})@/gi, group: 1, check: realUrlPassword, token: true },
   {
     kind: 'password or key',
     re: /(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*["']?([^\s"'`,;]{16,})/gi,
@@ -210,16 +216,56 @@ const mask = (value: string): string => `${value.slice(0, 4)}…`
  */
 const plainStandIn = (value: string): boolean => new Set(value.replace(/^(?:[A-Za-z]+[-_]){1,3}/, '')).size <= 1
 
-/** Secrets in one text: file:line, the kind, and the value masked. `tokensOnly`: recognised key formats only (binary files). */
-export function scanText(text: string, file: string, opts: { tokensOnly?: boolean; firstLine?: number } = {}): SecretHit[] {
+/** The places on one line already taken by a hit, kept sorted: an overlap check is a binary search. */
+class Taken {
+  private readonly starts: number[] = []
+  private readonly ends: number[] = []
+
+  /** Takes [a, b) unless it overlaps a place already taken. */
+  take(a: number, b: number): boolean {
+    let lo = 0
+    let hi = this.starts.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (this.starts[mid] < a) lo = mid + 1
+      else hi = mid
+    }
+    if (lo > 0 && this.ends[lo - 1] > a) return false
+    if (lo < this.starts.length && this.starts[lo] < b) return false
+    this.starts.splice(lo, 0, a)
+    this.ends.splice(lo, 0, b)
+    return true
+  }
+}
+
+/** At most this many secrets are listed per file; the rest are counted as "and more". */
+export const MAX_HITS_PER_FILE = 50
+
+export interface ScanTextOptions {
+  /** Recognised key formats only (the readable runs of a file). */
+  tokensOnly?: boolean
+  /** The first line's number (a file read in chunks). */
+  firstLine?: number
+  /** Whether the file has a service account's `"private_key"` (a file read in chunks knows it from the whole file). */
+  serviceAccount?: boolean
+  /** Where the text starts on its first line (a long line read in pieces). */
+  firstColumn?: number
+  /** Stop after this many hits (default MAX_HITS_PER_FILE + 1, so the caller can tell there were more). */
+  limit?: number
+}
+
+/** Secrets in one text: file:line, the kind, and the value masked. */
+export function scanText(text: string, file: string, opts: ScanTextOptions = {}): SecretHit[] {
   const hits: SecretHit[] = []
+  const limit = opts.limit ?? MAX_HITS_PER_FILE + 1
   const lines = text.split(/\r\n|\n|\r/)
   const patterns = opts.tokensOnly ? PATTERNS.filter((p) => p.token) : PATTERNS
   // A service account key id counts where the same file has its private key.
-  const serviceAccount = text.includes('"private_key"')
+  const serviceAccount = opts.serviceAccount ?? text.includes('"private_key"')
   // Whole lines, however long (a key in one-line JSON or a bundle counts): the patterns are linear.
-  lines.forEach((line, i) => {
-    const taken: [number, number][] = []
+  for (let i = 0; i < lines.length && hits.length < limit; i++) {
+    const line = lines[i]
+    const taken = new Taken()
     for (const p of patterns) {
       if (p.kind === 'Google service account key' && !serviceAccount) continue
       p.re.lastIndex = 0
@@ -227,15 +273,15 @@ export function scanText(text: string, file: string, opts: { tokensOnly?: boolea
         const value = p.group ? m[p.group] : m[0]
         if (!value) continue
         const start = m.index + (p.group ? m[0].lastIndexOf(value) : 0)
-        // Each place counts once (an Anthropic key is not also an OpenAI one; a key in `token = …` not twice).
-        if (taken.some(([a, b]) => start < b && start + value.length > a)) continue
         if (p.check && !p.check(value)) continue
         if (p.token && p.kind !== 'private key' && plainStandIn(value)) continue
-        taken.push([start, start + value.length])
-        hits.push({ file, line: opts.tokensOnly ? 0 : (opts.firstLine ?? 1) + i, kind: p.kind, masked: p.kind === 'private key' ? '-----…' : mask(value) })
+        // Each place counts once (an Anthropic key is not also an OpenAI one; a key in `token = …` not twice).
+        if (!taken.take(start, start + value.length)) continue
+        hits.push({ file, line: opts.tokensOnly ? 0 : (opts.firstLine ?? 1) + i, kind: p.kind, masked: p.kind === 'private key' ? '-----…' : mask(value), column: start + (i === 0 ? (opts.firstColumn ?? 0) : 0) })
+        if (hits.length >= limit) return hits
       }
     }
-  })
+  }
   return hits
 }
 
@@ -243,26 +289,44 @@ export function scanText(text: string, file: string, opts: { tokensOnly?: boolea
 
 type Encoding = 'utf8' | 'utf16le' | 'utf16be'
 
-/** How a file's bytes are text, with the BOM's length; null for binary. UTF-16 without a BOM is told by its zero bytes. */
+const fatalUtf8 = new TextDecoder('utf-8', { fatal: true })
+
+/** Valid UTF-8 from start to end (a broken sequence or a lone surrogate means it is not). */
+function validUtf8(bytes: Buffer): boolean {
+  try {
+    fatalUtf8.decode(bytes)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** UTF-16 without a BOM: every other byte is zero across the WHOLE file (mostly-ASCII text), the other bytes never. */
+function utf16Pattern(bytes: Buffer): 'utf16le' | 'utf16be' | null {
+  if (bytes.length < 16 || bytes.length % 2 !== 0) return null
+  let evenZero = 0
+  let oddZero = 0
+  for (let i = 0; i < bytes.length; i += 2) {
+    if (bytes[i] === 0) evenZero++
+    if (bytes[i + 1] === 0) oddZero++
+  }
+  const half = bytes.length / 2
+  if (oddZero >= half * 0.9 && evenZero === 0) return 'utf16le'
+  if (evenZero >= half * 0.9 && oddZero === 0) return 'utf16be'
+  return null
+}
+
+/**
+ * How a file's bytes are text, with the BOM's length; null for binary. UTF-8 only when the whole file is valid UTF-8
+ * with no zero byte; UTF-16 only with a BOM or a zero-byte pattern that holds across the whole file.
+ */
 export function textEncoding(bytes: Buffer): { enc: Encoding; skip: number } | null {
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return { enc: 'utf16le', skip: 2 }
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return { enc: 'utf16be', skip: 2 }
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return { enc: 'utf8', skip: 3 }
-  const head = bytes.subarray(0, 8000)
-  if (!head.includes(0)) return { enc: 'utf8', skip: 0 }
-  // Mostly ASCII text in UTF-16 has every other byte zero.
-  if (head.length >= 16 && head.length % 2 === 0) {
-    let even = 0
-    let odd = 0
-    for (let i = 0; i < head.length; i += 2) {
-      if (head[i] === 0) even++
-      if (head[i + 1] === 0) odd++
-    }
-    const half = head.length / 2
-    if (odd >= half * 0.9 && even < half * 0.1) return { enc: 'utf16le', skip: 0 }
-    if (even >= half * 0.9 && odd < half * 0.1) return { enc: 'utf16be', skip: 0 }
-  }
-  return null
+  const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0
+  if (!bytes.includes(0) && validUtf8(bytes.subarray(bom))) return { enc: 'utf8', skip: bom }
+  const u16 = utf16Pattern(bytes)
+  return u16 ? { enc: u16, skip: 0 } : null
 }
 
 /** A file's bytes as text (see textEncoding), or null for binary. */
@@ -304,30 +368,57 @@ const OVERLAP = 8 * 1024
 
 export interface BlobScan {
   hits: SecretHit[]
+  /** More secrets than MAX_HITS_PER_FILE were found (only the first ones are in `hits`). */
+  more: boolean
   /** Null for text; for a binary file, its known format, or 'unknown' (which blocks the save). */
   binary: string | null
 }
 
+export const SCAN_TOO_LONG = 'Checking the files for passwords and keys took too long. The save stopped; nothing was sent.'
+
+/** Lets the app's other work run between chunks; throws once the check has used up its time. */
+async function breathe(deadline: number | undefined): Promise<void> {
+  await new Promise<void>((r) => setImmediate(r))
+  if (deadline !== undefined && Date.now() > deadline) throw new Error(SCAN_TOO_LONG)
+}
+
 /**
- * Looks through a whole file's bytes, a chunk at a time. Text: every line, with its number. Binary: the printable runs
- * (ASCII and UTF-16) of at least 8 characters, against the recognised key formats.
+ * Looks through a whole file's bytes, a chunk at a time, yielding between chunks.
+ * - Text (valid UTF-8, or UTF-16): every line with every pattern, with line numbers.
+ * - Every file, text or not: its readable runs (ASCII, and UTF-16LE) of 8+ characters with the recognised key formats,
+ *   so a key can't hide in a mixed file (an ASCII header, then UTF-16 text).
  */
-export function scanBlob(bytes: Buffer, file: string): BlobScan {
+export async function scanBlob(bytes: Buffer, file: string, deadline?: number): Promise<BlobScan> {
+  const hits: SecretHit[] = []
+  const seen = new Set<string>()
+  const limit = MAX_HITS_PER_FILE
+  let more = false
+  // A key the line check named is not named again by the run check (same kind, same start).
+  const named = new Set<string>()
+  const add = (found: SecretHit[], key: (h: SecretHit) => string): void => {
+    for (const h of found) {
+      const k = key(h)
+      if (seen.has(k) || (h.line === 0 && named.has(`${h.kind}|${h.masked}`))) continue
+      seen.add(k)
+      if (h.line > 0) named.add(`${h.kind}|${h.masked}`)
+      if (hits.length >= limit) {
+        more = true
+        return
+      }
+      hits.push(h)
+    }
+  }
+  const serviceAccount = bytes.includes('"private_key"') || bytes.includes(Buffer.from('"private_key"', 'utf16le'))
   const t = textEncoding(bytes)
   if (t) {
-    const hits: SecretHit[] = []
     const decoder = new StringDecoder(t.enc === 'utf8' ? 'utf8' : 'utf16le')
     let carry = ''
     let line = 1
-    const seen = new Set<string>()
-    const scan = (text: string): void => {
-      for (const h of scanText(text, file, { firstLine: line })) {
-        const key = `${h.line}|${h.kind}|${h.masked}`
-        if (!seen.has(key)) hits.push(h)
-        seen.add(key)
-      }
-    }
-    for (let at = t.skip; at < bytes.length; at += CHUNK) {
+    // Where `carry` starts on its line: a piece of a long line seen again (the overlap) gives the same places.
+    let column = 0
+    const scan = (text: string): void =>
+      add(scanText(text, file, { firstLine: line, firstColumn: column, serviceAccount }), (h) => `${h.kind}|${h.line}|${h.column}`)
+    for (let at = t.skip; at < bytes.length && !more; at += CHUNK) {
       let piece = bytes.subarray(at, Math.min(bytes.length, at + CHUNK))
       if (t.enc === 'utf16be') {
         piece = Buffer.from(piece.subarray(0, piece.length & ~1))
@@ -344,24 +435,22 @@ export function scanBlob(bytes: Buffer, file: string): BlobScan {
       scan(done)
       if (cut < 0) {
         carry = text.slice(-OVERLAP)
+        column += text.length - carry.length
       } else {
+        column = 0
         line += (done.match(/\r\n|\n|\r/g) ?? []).length
         carry = text.slice(cut + 1)
       }
+      await breathe(deadline)
     }
-    scan(carry + decoder.end())
-    return { hits, binary: null }
+    if (!more) scan(carry + decoder.end())
   }
-  const hits: SecretHit[] = []
-  const seen = new Set<string>()
-  for (let at = 0; at < bytes.length; at += CHUNK) {
+  // The readable runs of every file.
+  for (let at = 0; at < bytes.length && !more; at += CHUNK) {
     const raw = bytes.subarray(Math.max(0, at - OVERLAP), Math.min(bytes.length, at + CHUNK)).toString('latin1')
     const runs = [...(raw.match(/[\x20-\x7e]{8,}/g) ?? []), ...(raw.match(/(?:[\x20-\x7e]\x00){8,}/g) ?? []).map((r) => r.replace(/\x00/g, ''))]
-    for (const h of scanText(runs.join('\n'), file, { tokensOnly: true })) {
-      const key = `${h.kind}|${h.masked}`
-      if (!seen.has(key)) hits.push(h)
-      seen.add(key)
-    }
+    add(scanText(runs.join('\n'), file, { tokensOnly: true, serviceAccount }), (h) => `${h.kind}|${h.masked}`)
+    await breathe(deadline)
   }
-  return { hits, binary: knownBinaryKind(bytes) ?? 'unknown' }
+  return { hits, more, binary: t ? null : (knownBinaryKind(bytes) ?? 'unknown') }
 }

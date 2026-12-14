@@ -9,7 +9,7 @@ import { Badge, Button, Dialog, Input } from './ui'
 type View = { kind: 'working'; text: string } | { kind: 'error'; text: string } | { kind: 'plan'; plan: GithubPlan }
 
 /** A list of every entry (it scrolls when long), with how many there are. */
-function Names({ title, names, children }: { title: string; names: string[]; children?: ReactNode }) {
+function Names({ title, names, children, action }: { title: string; names: string[]; children?: ReactNode; action?: { label: string; run: (name: string) => void } }) {
   if (!names.length) return null
   return (
     <div>
@@ -19,8 +19,15 @@ function Names({ title, names, children }: { title: string; names: string[]; chi
       {children}
       <ul className="mt-1 max-h-40 space-y-0.5 overflow-auto font-mono text-[12px] text-muted">
         {names.map((n) => (
-          <li key={n} className="truncate" title={n}>
-            {n}
+          <li key={n} className="flex items-center gap-2">
+            <span className="min-w-0 flex-1 truncate" title={n}>
+              {n}
+            </span>
+            {action && (
+              <Button size="sm" onClick={() => action.run(n)}>
+                {action.label}
+              </Button>
+            )}
           </li>
         ))}
       </ul>
@@ -38,6 +45,8 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const project = useWorkspace((s) => s.project)
   const [view, setView] = useState<View>({ kind: 'working', text: 'Checking your project…' })
   const [name, setName] = useState('')
+  // What the owner left out (from github:status): shown with Put back, so the list can always be made smaller.
+  const [leftOut, setLeftOut] = useState<string[]>([])
   // The name the owner chose for the first save, kept for "Check again".
   const chosen = useRef<string | undefined>(undefined)
   const path = project?.path
@@ -53,6 +62,10 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       } catch (e) {
         setView({ kind: 'error', text: errorMessage(e) })
       }
+      await invoke('github:status', path).then(
+        (st) => setLeftOut(st.leftOut),
+        () => undefined
+      )
     },
     [path]
   )
@@ -63,10 +76,10 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     void prepare()
   }, [open, prepare])
 
-  const leaveOut = async (file: string): Promise<void> => {
+  const leaveOut = async (file: string, leave = true): Promise<void> => {
     if (!path) return
     try {
-      await invoke('github:leaveOut', path, file, true)
+      await invoke('github:leaveOut', path, file, leave)
       await prepare(chosen.current)
     } catch (e) {
       setView({ kind: 'error', text: errorMessage(e) })
@@ -199,7 +212,6 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               sent:
             </p>
             <Names title="Always left out (keys, settings with passwords, installed packages, workflows)" names={plan.leftOut.fixed} />
-            <Names title="Left out by you" names={plan.leftOut.owner} />
             <Names title="These folders are separate git projects and are not saved" names={plan.leftOut.nested} />
             <Names title="Pictures, fonts, archives and other binary files sent (the text inside them was checked)" names={plan.leftOut.binaries} />
             <div>
@@ -216,6 +228,10 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               plain password looks like any other word), so look over what you save.
             </p>
           </>
+        )}
+
+        {!working && plan?.status !== 'name' && (
+          <Names title="Left out by you" names={leftOut} action={{ label: 'Put back', run: (n) => void leaveOut(n, false) }} />
         )}
       </div>
     </Dialog>

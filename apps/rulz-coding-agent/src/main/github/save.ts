@@ -12,7 +12,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, parse, resolve, sep } from 'node:path'
 import type { GithubPlan, GithubProblem, GithubRepoInfo, GithubSaved, GithubStatus, TaskRecord } from '@shared/types'
 import { projectKey } from '../project/store'
-import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutBy, scanBlob, scanText } from './secrets'
+import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutBy, MAX_HITS_PER_FILE, scanBlob, scanText } from './secrets'
 import { credentialHelper, findPrograms, ghEnv, gitEnv, gitVersionOk, OLD_GIT, type Programs, type RunResult, type Runner } from './tools'
 
 /** The project as the save sees it: its folder, its saved data (read and written), and how to save that data. */
@@ -39,12 +39,22 @@ export interface GithubSaverDeps {
   userData?: string
   home?: string
   systemDirs?: string[]
+  /** More folders than this to look through for links: the save stops (default 100,000). */
+  maxFolders?: number
+  /** How long the check for passwords and keys may take in all (default 10 minutes). */
+  scanBudgetMs?: number
   now?: () => number
 }
 
 export const SAVING_MESSAGE = 'Saving to GitHub. Wait for it to finish.'
 const MAX_FILE_BYTES = 50 * 1024 * 1024
 const MAX_FILES = 20_000
+const MAX_FOLDERS = 100_000
+const SCAN_BUDGET_MS = 10 * 60_000
+/** The project changed while the save looked at it. */
+export const PROJECT_CHANGED = 'The project changed while it was being checked. Wait until nothing is changing its files, then try again.'
+export const REMOTE_CHANGED =
+  "GitHub has changes this app didn't make, so the save stopped (nothing was sent or overwritten). Look at the repository on GitHub: an earlier save from this app may not have finished."
 /** At most this many files and folders left out by the owner. */
 export const MAX_LEFT_OUT = 500
 const PLAN_TTL_MS = 30 * 60_000
@@ -216,6 +226,26 @@ export class GithubSaver {
     this.plan = null
     await t.persist()
     return this.status(t)
+  }
+
+  /**
+   * The project as it really is on disk: the opened folder must not itself be a link or junction, its real path (links
+   * in the folders above it resolved) is checked as well as the opened one, and the real path is the work tree.
+   */
+  private async realTarget(t: SaveTarget): Promise<SaveTarget> {
+    const opened = resolve(t.root)
+    const st = await fs.lstat(opened).catch(() => null)
+    if (!st || !st.isDirectory()) {
+      if (st?.isSymbolicLink()) throw new Error('This project folder is a link to another folder. Open the real folder, not a link to it.')
+      throw new Error("The project folder can't be found.")
+    }
+    const real = await fs.realpath(opened)
+    const where = { home: this.deps.home ?? homedir(), userData: this.deps.userData ?? dirname(this.deps.dir), systemDirs: this.deps.systemDirs ?? systemDirs() }
+    for (const r of [opened, real]) {
+      const bad = rootProblem(r, where)
+      if (bad) throw new Error(bad)
+    }
+    return { root: real, data: t.data, persist: t.persist }
   }
 
   // ---------- running git and gh ----------
@@ -452,14 +482,9 @@ export class GithubSaver {
     return this.reserved(() => this.prepareNow(t, typeof name === 'string' ? name.trim() : undefined))
   }
 
-  private async prepareNow(t: SaveTarget, name: string | undefined): Promise<GithubPlan> {
+  private async prepareNow(opened: SaveTarget, name: string | undefined): Promise<GithubPlan> {
     this.plan = null
-    const badRoot = rootProblem(t.root, {
-      home: this.deps.home ?? homedir(),
-      userData: this.deps.userData ?? dirname(this.deps.dir),
-      systemDirs: this.deps.systemDirs ?? systemDirs()
-    })
-    if (badRoot) throw new Error(badRoot)
+    const t = await this.realTarget(opened)
     const p = await this.programs(t.root)
     const login = await this.login(p)
     // Damaged details (an edited or broken data file) are never used: the owner names a repository again.
@@ -491,6 +516,9 @@ export class GithubSaver {
       target = { owner: login.login, name, isNew: true }
     }
 
+    // A new repository starts its own history: nothing from the app's history for an earlier repository (files that
+    // were left out since, or that the old repository had) may become its parent.
+    if (!stored) await fs.rm(this.gitDirOf(t.root), { recursive: true, force: true, maxRetries: 3 })
     await this.prepareGitDir(p, t)
     if (stored) await this.finishInterruptedPush(p, t, stored)
     let parent = await this.localMain(p, t.root)
@@ -519,12 +547,13 @@ export class GithubSaver {
     }
     if (parent && stored) {
       const before = String((await this.gitOk(p, t.root, ['rev-parse', `${parent}^{tree}`])).stdout).trim()
-      if (before === tree && stored.lastCommit === parent) return { status: 'nothing', repo: stored }
+      if (before === tree && t.data.github?.lastCommit === parent) return { status: 'nothing', repo: validRepo(t.data.github) ?? stored }
     }
     const fixed = splitZ(
       (await this.gitOk(p, t.root, ['ls-files', '-z', '--others', '--ignored', '--directory', `--exclude-from=${join(this.gitDirOf(t.root), 'info', 'rulz-fixed')}`], { workTree: true, timeoutMs: LONG_MS })).stdout
     )
-    const plan: Plan = { id: randomUUID(), root: resolve(t.root), tree, parent, message, login, repo: target, at: this.now() }
+    if (target.isNew && parent) throw new Error('This save is out of date. Press Save to GitHub again.')
+    const plan: Plan = { id: randomUUID(), root: t.root, tree, parent, message, login, repo: target, at: this.now() }
     this.plan = plan
     return {
       status: 'ready',
@@ -540,8 +569,12 @@ export class GithubSaver {
   }
 
   /**
-   * A save the app was closed in the middle of (after the push, before it noted it): when GitHub's main is the commit
-   * it was sending, that commit is taken as the last save, so the next push is a fast-forward and not refused.
+   * A save the app was closed in the middle of, or whose push failed (the commit it was sending is noted in
+   * refs/rulz/pushing):
+   * - GitHub's main IS that commit: it arrived, and is taken as the last save.
+   * - GitHub's main is still the app's own last save: it never arrived, and the note is dropped.
+   * - Anything else: GitHub has changes this app didn't make. The note is kept and every save stops until the owner
+   *   has sorted it out on GitHub; nothing is fetched or adopted.
    */
   private async finishInterruptedPush(p: Programs, t: SaveTarget, repo: GithubRepoInfo): Promise<void> {
     const r = await this.git(p, t.root, ['rev-parse', '--verify', '--quiet', 'refs/rulz/pushing^{commit}'])
@@ -549,23 +582,19 @@ export class GithubSaver {
     if (!pushing) return
     const ls = await this.git(p, t.root, [...this.pushConfig(p), 'ls-remote', this.remoteUrl(repo.owner, repo.name), 'refs/heads/main'], { timeoutMs: NETWORK_MS })
     if (ls.code !== 0) throw new Error(`Couldn't read ${repo.fullName} from GitHub: ${firstLine(ls)}`)
-    const remoteMain = String(ls.stdout).split(/\s/)[0]
-    let adopt: string | null = null
-    if (remoteMain === pushing) adopt = pushing
-    else if (remoteMain) {
-      // GitHub's main moved on past the commit that was being sent: when it contains it, carry on from there.
-      const fetched = await this.fetchMain(p, t.root, repo)
-      if (fetched) {
-        const contains = await this.git(p, t.root, ['merge-base', '--is-ancestor', pushing, fetched])
-        if (contains.code === 0) adopt = fetched
+    const remoteMain = String(ls.stdout).split(/\s/)[0] || null
+    const local = await this.localMain(p, t.root)
+    if (remoteMain === pushing) {
+      await this.gitOk(p, t.root, ['update-ref', 'refs/heads/main', pushing])
+      // Written to the project's own data (not a copy), then kept.
+      if (t.data.github) {
+        t.data.github.lastCommit = pushing
+        t.data.github.lastSavedAt = this.now()
       }
-    }
-    if (adopt) {
-      await this.gitOk(p, t.root, ['update-ref', 'refs/heads/main', adopt])
-      repo.lastCommit = adopt
       await t.persist()
+    } else if (remoteMain !== local) {
+      throw new Error(REMOTE_CHANGED)
     }
-    // Otherwise local main stays where it was, and a push that isn't a fast-forward is refused as before.
     await this.gitOk(p, t.root, ['update-ref', '-d', 'refs/rulz/pushing'])
   }
 
@@ -672,7 +701,7 @@ export class GithubSaver {
    * lists) and those the owner left out.
    */
   private async linksToCheck(p: Programs, t: SaveTarget): Promise<string[]> {
-    const found = (await findLinks(t.root)).filter((l) => !leftOutBy(l, t.data.githubLeftOut ?? []))
+    const found = (await findLinks(t.root, this.deps.maxFolders ?? MAX_FOLDERS)).filter((l) => !leftOutBy(l, t.data.githubLeftOut ?? []))
     if (!found.length) return []
     // Asked both as a file and as a folder (a link to a folder is a folder to the .gitignore rules that end in /).
     const asked = found.flatMap((l) => [l, `${l}/`])
@@ -708,6 +737,7 @@ export class GithubSaver {
   private async scan(p: Programs, root: string, blobs: { path: string; sha: string; size: number }[]): Promise<{ hits: GithubProblem[]; binaries: string[] }> {
     const hits: GithubProblem[] = []
     const binaries: string[] = []
+    const deadline = Date.now() + (this.deps.scanBudgetMs ?? SCAN_BUDGET_MS)
     // A batch at a time, at most 64 MB of content each (one file is at most the size limit).
     for (let i = 0; i < blobs.length; ) {
       const group: typeof blobs = []
@@ -731,8 +761,9 @@ export class GithubSaver {
         if (header[0] !== b.sha || !Number.isFinite(size)) throw new Error("git's answer while checking for secrets couldn't be read.")
         const content = out.subarray(nl + 1, nl + 1 + size)
         at = nl + 1 + size + 1
-        const found = scanBlob(content, b.path)
+        const found = await scanBlob(content, b.path, deadline)
         for (const h of found.hits) hits.push({ file: h.file, ...(h.line ? { line: h.line } : {}), what: found.binary ? `${h.kind} (inside a binary file)` : h.kind, masked: h.masked })
+        if (found.more) hits.push({ file: b.path, what: `and more passwords or keys in this file (only the first ${MAX_HITS_PER_FILE} are listed)` })
         if (found.binary === 'unknown') hits.push({ file: b.path, what: "a binary file of a kind the check can't read (not a known picture, font, archive, sound or video)" })
         else if (found.binary) binaries.push(b.path)
       }
@@ -747,11 +778,12 @@ export class GithubSaver {
     return this.reserved(() => this.saveNow(t, planId))
   }
 
-  private async saveNow(t: SaveTarget, planId: unknown): Promise<GithubSaved> {
+  private async saveNow(opened: SaveTarget, planId: unknown): Promise<GithubSaved> {
     const plan = this.plan
     this.plan = null
-    if (!plan || typeof planId !== 'string' || plan.id !== planId || plan.root.toLowerCase() !== resolve(t.root).toLowerCase() || this.now() - plan.at > PLAN_TTL_MS)
-      throw new Error('This save is out of date. Press Save to GitHub again.')
+    if (!plan || typeof planId !== 'string' || plan.id !== planId || this.now() - plan.at > PLAN_TTL_MS) throw new Error('This save is out of date. Press Save to GitHub again.')
+    const t = await this.realTarget(opened)
+    if (plan.root.toLowerCase() !== t.root.toLowerCase()) throw new Error('This save is out of date. Press Save to GitHub again.')
     const p = await this.programs(t.root)
     const login = await this.login(p)
     if (login.id !== plan.login.id || login.login !== plan.login.login) throw new Error('The GitHub CLI is signed in as someone else now. Press Save to GitHub again.')
@@ -817,17 +849,27 @@ function systemDirs(): string[] {
   return [env.SystemRoot ?? env.windir, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432].filter((d): d is string => !!d)
 }
 
-/** Symbolic links and junctions in the project (relative paths), not going into .git, node_modules or virtual envs. */
-async function findLinks(root: string): Promise<string[]> {
+/**
+ * Symbolic links and junctions in the project (relative paths), not going into .git, node_modules or virtual envs.
+ * Fails closed: a folder that can't be read, or more folders than `maxFolders`, stops the save.
+ */
+async function findLinks(root: string, maxFolders: number): Promise<string[]> {
   const out: string[] = []
   const skip = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__'])
   let folders = 0
   const walk = async (dir: string, rel: string): Promise<void> => {
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') throw new Error(PROJECT_CHANGED)
+      throw new Error(`The folder "${rel || '.'}" in the project can't be read (${e.code ?? e.message}), so its links can't be checked. The save stopped; nothing was sent.`)
+    })
     for (const e of entries) {
       const r = rel ? `${rel}/${e.name}` : e.name
       if (e.isSymbolicLink()) out.push(r)
-      else if (e.isDirectory() && !skip.has(e.name.toLowerCase()) && ++folders < 100_000) await walk(join(dir, e.name), r)
+      else if (e.isDirectory() && !skip.has(e.name.toLowerCase())) {
+        if (++folders > maxFolders)
+          throw new Error(`This project has more than ${maxFolders.toLocaleString('en-US')} folders to look through. Save to GitHub is for one project folder.`)
+        await walk(join(dir, e.name), r)
+      }
     }
   }
   await walk(root, '')
