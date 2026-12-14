@@ -2159,6 +2159,11 @@ learned share per region for the training pictures and the held-out ones, and th
 limits: with two or three held-out photos the score rests on very few pictures, and a held-out photo that nearly
 matches a training photo (the near-duplicate check names such pairs before training) is not unseen.
 
+**Monitor → Details** shows the held-out photos as thumbnails under the held-out charts, each with its file name and
+its own score: how much of that photo's starting error (subject: face, hair and skin) is gone at its last sweep, or
+"not swept yet". Click one to see it large. A run on a rented machine finds its photos here by file name in the run's
+dataset folders; a photo not on this PC shows a placeholder with its name and score.
+
 Like the training maps, a sweep changes nothing about training (no gradients, eval mode and back, the RNG restored, the
 weight average used), and a failed sweep turns the sweeps off for the rest of the run (in a race: of that configuration).
 They are measured against a first sweep at one resolution, so not with `resolution_step_up`. A resumed run reads
