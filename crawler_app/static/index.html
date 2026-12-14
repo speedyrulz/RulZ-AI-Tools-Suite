@@ -1814,7 +1814,9 @@
       if (seq !== checkSeq) return;
       // Not known (the app busy, a bad address): Start says so once, a second press searches without a sign-in.
       restoredUse = null;
-      if (e.status === 403) signinsLocalOnly(); else { show(box, false); box.dataset.url = url; box.dataset.failed = url; }
+      if (e.status === 403) signinsLocalOnly();
+      else if (e.status === 422) { show(box, false); box.dataset.url = url; delete box.dataset.failed; }  // no sign-in can exist here
+      else { show(box, false); delete box.dataset.url; box.dataset.failed = url; }  // asked again at Start
     }
   }
   function scheduleCheck() {
@@ -1831,17 +1833,21 @@
     // The address can still change while a check runs: ask again until the answer is about the address as it is.
     for (let i = 0; i < 5; i++) {
       if (!signinsAllowed || sourceMode() === "folder" || box.dataset.url === $("url").value.trim()) break;
+      if (i > 0 && box.dataset.failed === $("url").value.trim()) break;  // asked again once: it still fails
       clearTimeout(checkTimer);
       await checkSignin();
     }
     if (!signinsAllowed || sourceMode() === "folder" || !$("url").value.trim()) return true;
-    if (box.dataset.url !== $("url").value.trim()) {  // the address kept changing during the check
+    if (box.dataset.url !== $("url").value.trim() && box.dataset.failed !== $("url").value.trim()) {  // the address kept changing
       $("startNote").textContent = "Still checking this address for a saved sign-in. Press again.";
       scheduleCheck();
       return null;
     }
     if (box.dataset.failed && box.dataset.failed === $("url").value.trim()) {
       delete box.dataset.failed;
+      box.dataset.url = $("url").value.trim();  // the second press searches without a sign-in
+      if (box.dataset.noted === box.dataset.url) return true;  // said once already for this address: go on
+      box.dataset.noted = box.dataset.url;
       $("startNote").textContent = "Could not check whether this site has a saved sign-in. Press again to search without one.";
       return null;  // stop once; the note is already shown
     }
@@ -2120,7 +2126,9 @@
     if (!exJob) return;
     $("exCancel").disabled = true;
     try {
-      exPaint(await api(`/api/export/${encodeURIComponent(exJob)}/cancel`, { method: "POST" }));
+      const j = await api(`/api/export/${encodeURIComponent(exJob)}/cancel`, { method: "POST" });
+      exPaint(j);
+      if (j.status !== "running") { exJob = null; clearTimeout(exTimer); }  // it had already ended
     } catch (e) {
       $("exMessage").textContent = e.message;
       $("exCancel").disabled = false;
