@@ -42,6 +42,7 @@ class TrainerInstall:
     root: Path
     python: Path
     version: str | None
+    has_venv: bool = True  # False: the trainer's own Python (its venv folder) is missing and this app's Python runs it
 
 
 def venv_python(root: Path) -> Path:
@@ -70,9 +71,29 @@ def install_from(root: Path) -> TrainerInstall | None:
     if not is_trainer_root(root):
         return None
     py = venv_python(root)
-    if not py.exists():
-        py = Path(sys.executable)  # no venv yet: validation and queueing need only pyyaml, which this app has
-    return TrainerInstall(root=root, python=py, version=read_version(root))
+    has_venv = py.exists()
+    if not has_venv:
+        py = Path(sys.executable)  # no venv yet: this app's Python, which lacks the trainer's packages (torch, numpy)
+    return TrainerInstall(root=root, python=py, version=read_version(root), has_venv=has_venv)
+
+
+_MISSING_MODULE = re.compile(r"No module named '([^']+)'")
+
+
+def explain_missing(inst: TrainerInstall, text: str) -> str:
+    """A missing-package error from a trainer without its own Python, said in plain words; any other text as it is."""
+    m = _MISSING_MODULE.search(text or "")
+    if inst.has_venv or not m:
+        return text
+    return (f"RulZ AI Trainer's own Python was not found (there is no venv folder in {inst.root}), so this needs "
+            f"packages it does not have ({m.group(1)}). Install RulZ AI Trainer with its installer, or choose a "
+            "trainer folder that has its venv in Settings.")
+
+
+def _explained(inst: TrainerInstall, data: dict) -> dict:
+    if not data.get("ok") and isinstance(data.get("message"), str):
+        data = dict(data, message=explain_missing(inst, data["message"]))
+    return data
 
 
 def find_trainer(hint: Path | None = None) -> TrainerInstall | None:
@@ -109,7 +130,9 @@ def validate(inst: TrainerInstall, cfg_path: Path) -> tuple[bool, str]:
     """TrainConfig.load(path).validate() in the trainer's own Python."""
     code, text = _run([str(inst.python), str(HELPER), "validate", str(inst.root), str(cfg_path)],
                       inst.root, VALIDATE_TIMEOUT)
-    return code == 0, text or ("Valid." if code == 0 else f"Validation failed (exit {code}).")
+    if code == 0:
+        return True, text or "Valid."
+    return False, explain_missing(inst, text) or f"Validation failed (exit {code})."
 
 
 def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool, str]:
@@ -118,7 +141,7 @@ def queue_local(inst: TrainerInstall, cfg_path: Path, label: str) -> tuple[bool,
                       inst.root, QUEUE_TIMEOUT)
     if code == 0:
         return True, f"{text}\n{WEBUI_NOTE}"
-    return False, text or f"Queueing failed (exit {code})."
+    return False, explain_missing(inst, text) or f"Queueing failed (exit {code})."
 
 
 def comfy_name(job: str, step: int | None, kind: str) -> str:
@@ -150,9 +173,9 @@ def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str)
             except ValueError:
                 continue
             if isinstance(data, dict) and "ok" in data:
-                return data
+                return _explained(inst, data)
     tail = text.strip().splitlines()[-1] if text.strip() else ""
-    return {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")}
+    return _explained(inst, {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")})
 
 
 def comfy_target(inst: TrainerInstall, src: Path, arch: str, filename: str) -> dict:
@@ -312,9 +335,9 @@ def dataset_check_run(inst: TrainerInstall, folder: Path | str, resolutions=None
             except ValueError:
                 continue
             if isinstance(data, dict) and "ok" in data:
-                return data
+                return _explained(inst, data)
     tail = text.strip().splitlines()[-1] if text.strip() else ""
-    return {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")}
+    return _explained(inst, {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")})
 
 
 # (trainer root) -> (cache key, the helper's answer); only ok answers are kept

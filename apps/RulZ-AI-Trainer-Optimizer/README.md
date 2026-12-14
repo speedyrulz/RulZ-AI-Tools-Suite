@@ -98,8 +98,8 @@ block swap, attention, devices) are kept and the recommendation overlays the tra
 
 ![Likeness over steps for a finished run](docs/screenshots/03-runs.png)
 
-The Runs tab searches the trainer's `output` folder, pulled vast.ai runs (`~/.rulz_vast/runs`,
-`~/.rulz_vast/fleet/runs`) and any folder you add. Pick a run to see:
+The Runs tab searches the trainer's `output` folder, downloaded vast.ai runs (the download folder chosen on the
+trainer's Fleet page, else `~/.rulz_vast/runs`, one folder per instance) and any folder you add. Pick a run to see:
 
 - a line chart of face, body and combined likeness against step,
 - the best checkpoint for each, with the probe images saved near that step (click one to enlarge). Next to each best

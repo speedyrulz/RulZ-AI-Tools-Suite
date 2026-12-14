@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import json
 import math
+import os
 import re
 import yaml
 
@@ -123,9 +124,45 @@ def _point(row):
                       _number(row.get('face_over')), _number(row.get('body_over')), scale, racer)
 
 
+def _vast_home() -> Path:
+    return Path(os.environ.get('RULZ_VAST_HOME') or Path.home() / '.rulz_vast')
+
+
+def pull_folders() -> list[Path]:
+    """The download folders themselves: the Fleet page's choice (settings.pulls_dir in ~/.rulz_vast/fleet/state.json),
+    older ones it still lists (pulls_roots) and the built-in ~/.rulz_vast/runs."""
+    home = _vast_home()
+    try:
+        settings = json.loads((home / 'fleet' / 'state.json').read_text(encoding='utf-8')).get('settings') or {}
+    except (OSError, ValueError, AttributeError):
+        settings = {}
+    settings = settings if isinstance(settings, dict) else {}
+    chosen, extra = settings.get('pulls_dir'), settings.get('pulls_roots')
+    folders = [Path(v) for v in [chosen, *(extra if isinstance(extra, list) else [])] if isinstance(v, str) and v.strip()]
+    folders.append(home / 'runs')
+    return list(dict.fromkeys(folders))
+
+
+def pulled_roots() -> list[Path]:
+    """Where RulZ AI Trainer's vast.ai tools put downloaded runs: the folder chosen on the WebUI's Fleet page
+    (settings.pulls_dir in ~/.rulz_vast/fleet/state.json), older download folders it still lists (pulls_roots), and the
+    built-in ~/.rulz_vast/runs. A run lies in <folder>/<instance>/<job>, so each instance folder is returned too
+    (find_runs looks one level down)."""
+    out: list[Path] = []
+    for folder in pull_folders():
+        try:
+            instances = sorted(p for p in folder.iterdir() if p.is_dir())
+        except OSError:
+            instances = []
+        for root in (folder, *instances):
+            if root not in out:
+                out.append(root)
+    return out
+
+
 def default_roots(trainer_dir: Path | None) -> list[Path]:
     roots = [Path(trainer_dir) / 'output'] if trainer_dir else []
-    return roots + [Path.home() / '.rulz_vast' / 'runs', Path.home() / '.rulz_vast' / 'fleet' / 'runs']
+    return roots + pulled_roots() + [_vast_home() / 'fleet' / 'runs']
 
 
 def find_runs(roots: list[Path]) -> list[Path]:
