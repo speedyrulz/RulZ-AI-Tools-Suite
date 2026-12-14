@@ -16,6 +16,11 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
+try:  # the route of POST /_rulz/quit reads its annotation from here
+    from starlette.requests import Request
+except ImportError:  # (NiceGUI, and with it Starlette, is not installed: the start says so)
+    Request = None  # type: ignore[assignment,misc]
+
 from . import APP_NAME, __version__, config, instance
 from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
 from .service import Library
@@ -134,6 +139,53 @@ def _find_running(host: str, port: int) -> int | None:
         time.sleep(0.5)
 
 
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    token = (os.environ if env is None else env).get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    name = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def _quit_server() -> None:
+    from nicegui import app
+
+    app.shutdown()
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
 def rulz_status(library) -> dict:
     """What the tray supervisor (rulz_tray.py) asks before it quits the app: {"busy", "what", "urls"}. Busy = work that
     ending the app would cut off: a file action (move, copy, rename, delete). A scan or a hashing pass is not busy: it only
@@ -235,6 +287,10 @@ def main(argv: list[str] | None = None) -> None:
         @app.get('/_rulz/status')
         def status() -> dict:
             return rulz_status(library)
+
+        @app.post('/_rulz/quit')
+        def quit_route(request: Request):
+            return rulz_quit_answer(request, lambda: _quit_server())  # close_library runs on shutdown
 
         app.on_shutdown(close_library)
 

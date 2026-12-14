@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterator
 
 from nicegui import app, run, ui
 from starlette.responses import FileResponse, Response
+from starlette.requests import Request
 
 from .. import APP_NAME, __version__, bridge, settings
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook
@@ -289,6 +290,47 @@ async def io(fn: Callable, *args: Any, **kwargs: Any) -> Any:
             _inflight.pop(token, None)
 
 
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    token = (os.environ if env is None else env).get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    name = host[1:host.find("]")] if host.startswith("[") else host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
 def rulz_status() -> dict:
     """What rulz_tray.py asks before it quits the app: {"busy", "what", "urls"}. Cheap and never raises."""
     try:
@@ -450,6 +492,14 @@ def register_routes() -> None:
     @app.get("/_rulz/status")
     def rulz_status_route() -> dict:
         return rulz_status()
+
+    @app.post("/_rulz/quit")
+    def rulz_quit_route(request: Request):
+        return rulz_quit_answer(request, lambda: _quit_server())
+
+
+def _quit_server() -> None:
+    app.shutdown()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
