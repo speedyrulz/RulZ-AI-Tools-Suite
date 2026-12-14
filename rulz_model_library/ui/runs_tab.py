@@ -116,6 +116,9 @@ def elsewhere(f: dict[str, Any]) -> bool:
     return f.get('how') == 'hash'
 
 
+NO_RUN_FOLDER_FILE = 'No file of this run is in its run folder, so none can be kept'
+
+
 def number_label(f: dict[str, Any]) -> str:
     if f.get('step') is not None:
         return f'Step {int(f["step"]):,}'
@@ -288,6 +291,12 @@ class RunsTab:
             extra.discard(key)
         self._update_run(rid)
 
+    def _kept_now(self, rid: str) -> set[str]:
+        """The run-folder files of this run that stay (ticked). Move the others needs at least one: the button and
+        _move_others both use this, so a run with only copies elsewhere can never move every copy."""
+        run_files = next((r.get('files') or [] for r in self.runs if r['run_id'] == rid), [])
+        return self.kept.get(rid, set()) & {f['key'] for f in run_files if not elsewhere(f)}
+
     def _to_move(self, rid: str) -> list[dict[str, Any]]:
         """The files Move the others sends: run-folder files not ticked, and copies elsewhere ticked to move."""
         run_files = next((r.get('files') or [] for r in self.runs if r['run_id'] == rid), [])
@@ -309,23 +318,23 @@ class RunsTab:
     def _update_run(self, rid: str) -> None:
         run_files = next((r.get('files') or [] for r in self.runs if r['run_id'] == rid), [])
         others = self._to_move(rid)
+        keeps_one = bool(self._kept_now(rid))
         label = self._counts.get(rid)
         if label is not None:
             freed = sum(int(f.get('size') or 0) for f in others)
             label.set_text(f'{len(run_files) - len(others):,} kept · {len(others):,} to Holding · '
-                           f'{fmt_size(freed)} to free')
+                           f'{fmt_size(freed)} to free' if keeps_one else NO_RUN_FOLDER_FILE + '.')
         btn = self._buttons.get(rid)
         if btn is not None:
-            if others and not self.busy:
+            if others and keeps_one and not self.busy:
                 btn.enable()
             else:
                 btn.disable()
-            btn.tooltip(BUSY_TEXT if self.busy else '')
+            btn.tooltip(BUSY_TEXT if self.busy else ('' if keeps_one else NO_RUN_FOLDER_FILE + '.'))
 
     def _move_others(self, rid: str) -> None:
-        kept = self.kept.get(rid, set())
-        if not kept:
-            notify_error('At least one file has to stay ticked.')
+        if not self._kept_now(rid):  # the same rule as the button: at least one run-folder file stays
+            notify_error(NO_RUN_FOLDER_FILE + '.')
             return
         keys = [f['key'] for f in self._to_move(rid)]
         if not keys:

@@ -8,6 +8,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
+from ..space import not_checked
 from .actions import DEBOUNCE_SECONDS, REASON_LABELS, ActionDialogs, holding_days
 from .common import fmt_date, fmt_size, notify_error
 
@@ -41,7 +42,7 @@ def emptiable(e: dict[str, Any]) -> bool:
 def empty_all_size(entries: list[dict[str, Any]]) -> int:
     """Bytes Empty all would free: the entries it would remove (always the whole holding list; an entry whose kept
     copy was never confirmed is left out, 0.9.0)."""
-    return sum(int(e.get('size') or 0) for e in entries if emptiable(e) and not e.get('check_pending'))
+    return sum(int(e.get('size') or 0) for e in entries if emptiable(e) and not not_checked(e))
 
 
 def filter_entries(entries: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
@@ -66,6 +67,8 @@ def history_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             text = 'Done'
         elif result == 'failed':
             text = 'Failed: ' + (str(h.get('reason') or '') or 'no reason given')
+        elif result == 'not checked':  # 0.9.0 round 4: moved, but the kept copy could not be confirmed
+            text = 'Not checked: ' + (str(h.get('reason') or '') or 'the kept copy was not confirmed')
         elif result == 'running':
             text = 'Running'
         else:

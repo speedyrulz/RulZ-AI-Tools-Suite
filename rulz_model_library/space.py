@@ -49,10 +49,20 @@ def emptiable(entry: dict) -> bool:
     return bool(flag) if flag is not None else entry.get('state') not in ('damaged', 'orphan')
 
 
+def not_checked(entry: dict) -> bool:
+    """0.9.0: a Keep one copy entry whose kept copy was never confirmed after the move. Empty all leaves it out (the
+    Holding tab's empty_all_size and this module use this one rule)."""
+    return bool(entry.get('check_pending'))
+
+
 def holding_total(entries: list[dict] | None) -> dict:
-    """Exactly what Empty all would remove: the entries it takes and their size."""
-    take = [e for e in (entries or []) if emptiable(e)]
-    return {'bytes': sum(int(e.get('size') or 0) for e in take), 'entries': len(take)}
+    """Exactly what Empty all would remove: the entries it takes and their size. not_checked / not_checked_bytes:
+    the entries it leaves out because their kept copy was never confirmed (0.9.0 round 4)."""
+    able = [e for e in (entries or []) if emptiable(e)]
+    take = [e for e in able if not not_checked(e)]
+    left = [e for e in able if not_checked(e)]
+    return {'bytes': sum(int(e.get('size') or 0) for e in take), 'entries': len(take),
+            'not_checked': len(left), 'not_checked_bytes': sum(int(e.get('size') or 0) for e in left)}
 
 
 def space(records: list[dict], held: list[dict] | None = None) -> dict:

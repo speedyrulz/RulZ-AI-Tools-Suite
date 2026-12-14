@@ -1913,8 +1913,8 @@ Review fixes (each has a test in `tests/test_090_*.py` that fails on the code be
   hold's (nonce) and finished, that the keeper is a plain file at its path (not a link) with that size, mtime and
   inode, and only then rewrites the journal without the flag, answering what it saw (`exists`, `size`, `mtime`,
   `confirmed`, `cleared`). A WSL keep pair costs no extra agent run (the keeper look and the clear are that run); a
-  keeper on the other side than the entry is looked at there first, then `confirm-held` with `keeper_seen` only
-  clears. A kill or crash at any point, a failed look, a changed or missing keeper, a put-back that fails or a
+  keeper on the other side than the entry is looked at there first (round 4: with `keeper-look`, identity
+  included, judged by `confirm-held`). A kill or crash at any point, a failed look, a changed or missing keeper, a put-back that fails or a
   journal write that fails all leave the flag set. A hard link of the held file is not compared (the user may have
   chosen to hold one).
   - **Auto-empty** skips any entry whose listing says `check_pending` (a listing without the key counts as
@@ -2006,3 +2006,48 @@ Turned down (round 3):
 
 - **Picture route, a parent junction swapped between realpath and lstat**: needs a local process that can already
   read those files, on a localhost-only route that only serves PNG/JPEG/WebP up to 32 MB. Not fixed.
+
+Round 4 (Codex and Antigravity reviews of round 3):
+
+- **`confirm-held` fails closed**:
+  - **One look, judged in one place**: the keeper look is `fsops.keeper_look` (lstat: exists, plain = a regular
+    file that is not a link nor a Windows reparse point, size, mtime and identity `{size, mtime_ns, ino}`), also a
+    read-only op **`keeper-look`** (path, roots). A same-side keeper is looked at inside `confirm-held`; a keeper on
+    the other side than the entry is looked at on its own side with `keeper-look`, and that answer goes to
+    `confirm-held` as `keeper_look`, judged by the same rules. `keeper_seen` is gone: a request with neither
+    `keeper` nor `keeper_look` is refused (code `invalid`) and clears nothing.
+  - **The plan must be complete**: `keeper_ident` is required (all of size, mtime_ns, ino as ints, not bools) and
+    `expect_size` an int and `expect_mtime` a finite time; a look without a readable identity counts the same. Then
+    the answer is not confirmed with `unverifiable` and the reason "Kept copy not confirmed: ..."; the flag stays.
+    A keeper that is gone, not plain, of another size or time, or another inode is not confirmed either and the
+    file is put back, as before.
+  - `confirm-held` checks `holding_problem` (a holding folder that is not private) before anything, like hold,
+    restore and empty (code `unsafe`).
+  - **A journal held by a scanner**: an update of an entry's own journal tries the replace again on a Windows
+    PermissionError (5 tries, 0.1 to 0.4 s apart, as `config._replace_retrying`); elsewhere it is final at once.
+  - **Not checked is never a silent success**: an unverifiable keeper, or a confirmation whose clear still failed,
+    makes the batch's after-move check end as `unchecked`: the file stays in Holding (nothing is put back), its
+    entry stays Not checked, and the batch stops there (the first non-clean file stops a batch, as before) with
+    code `unchecked` and a message that names the entry and says to check the kept copy. `last.not_checked` (and the
+    batch end line's `result.not_checked`) lists such files as `{name, path, key}`; the file is also in `done`. The
+    batch dialog shows a "Not checked (n)" list and the result strip "Not checked: names". The `batch-check` end
+    line has `ok: false`, code `unchecked`; History shows that row with the result "Not checked: ...".
+- **Test guard**:
+  - `wsl.run_agent` refuses to start a command line whose program is `wsl.exe` while `RULZ_ML_TEST_ROOT` is set,
+    unless `RULZ_ML_TEST_ALLOW_WSL=1`: an error line with code `unsafe`, exit -1, nothing started. Fakes (a patched
+    `agent_command` running a local python, a patched `run_agent`) are not affected. `wsl.distros()` (`wsl.exe -l`,
+    read only) is not guarded: the conftest already replaces the Library's distro lookups, and its tests patch
+    `subprocess`.
+  - `fsops.ensure_holding` (before it makes the parent) and `fsops.make_holding` call the guard, and so does
+    `Library._win_holding_problem(create=True)` (WSL's `/mnt/<x>` holding made from Windows): under the tests no
+    `<X>:\.rulz-model-trash` is ever made.
+  - `held_list`: a holding entry that is not a valid path is skipped first, as in a normal run; a valid folder
+    outside the test root still raises (code `unsafe`) rather than being skipped quietly.
+- **Runs**: the count of runs per job folder is keyed by the folder as `_run_dir` gives it (`_local_dir`: a WSL job
+  folder is a `\\wsl.localhost` path on Windows), so `shared_folder` is found for translated folders too. "Move the
+  others" needs at least one run-folder file kept: a run whose rows are all "same file elsewhere" has the button off
+  with "No file of this run is in its run folder, so none can be kept", and `_move_others` refuses by the same rule.
+- **Space**: `space.holding_total` leaves Not checked entries out of what Empty all would free (one rule,
+  `space.not_checked`, shared with the Holding tab's `empty_all_size`) and returns `not_checked` and
+  `not_checked_bytes`; the Space tab's Holding card names them ("N not checked (size): their kept copy was never
+  confirmed, so Empty all leaves them out").

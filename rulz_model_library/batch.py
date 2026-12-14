@@ -512,11 +512,11 @@ def _where(lib, info: dict) -> tuple:
     return 'unknown', None
 
 
-def _confirm(lib, e: dict, info: dict, held: dict) -> tuple:
-    """(present, confirmed) of the keeper after the move, through fsops confirm-held: it looks at the keeper and,
-    only when it is the planned file, clears the entry's check_pending in that same run. A keeper on the other side
-    than the entry is looked at there first, then the entry is confirmed without a second look. present None: it
-    could not be told."""
+def _confirm(lib, e: dict, info: dict, held: dict) -> dict:
+    """The confirm-held answer for the keeper after the move ({'exists', 'confirmed', 'cleared', 'unverifiable',
+    'reason'}): fsops judges the keeper and, only when it is the planned file (plain, size, time and identity),
+    clears the entry's check_pending in that same run. A keeper on the other side than the entry is looked at on its
+    own side first (keeper-look: the same lstat checks, identity included), and that look is judged with the entry."""
     keeper, side = e['keeper'], info['side']
     base = {'op': 'confirm-held', 'holding': (held or {}).get('holding'), 'id': (held or {}).get('id'),
             'nonce': info.get('hold_nonce'), 'expect_size': keeper['size'], 'expect_mtime': keeper['mtime']}
@@ -524,31 +524,44 @@ def _confirm(lib, e: dict, info: dict, held: dict) -> tuple:
     if isinstance(ident, dict):
         base['keeper_ident'] = {k: ident.get(k) for k in fsops.HELD_KEYS}
     if keeper['side'] != side:
-        present, size, mtime = _disk_state(lib, keeper)
-        if present is not True or not same_stat(size, mtime, keeper['size'], keeper['mtime']):
-            return present, False
-        base.update(keeper_seen=True)
+        look = lib._op(keeper['side'], {'op': 'keeper-look', 'path': keeper['path'],
+                                        'roots': lib._all_roots(keeper['side'])})
+        base['keeper_look'] = {k: look.get(k) for k in ('exists', 'plain', 'size', 'mtime', 'ident')}
     else:
         base.update(keeper=keeper['path'], roots=lib._all_roots(side))
     ans = lib._op(side, base)
     if ans.get('confirmed') and not ans.get('cleared'):
         log.warning('the kept copy of %s is there, but its Holding entry %s still says not checked: %s',
                     info['row']['path'], base['id'], ans.get('reason'))
-    return bool(ans.get('exists')), bool(ans.get('confirmed'))
+    return ans
+
+
+NOT_CHECKED = ('%s was moved to the holding folder (entry %s), but its kept copy could not be confirmed (%s). It shows '
+               'as Not checked on the Holding tab and is never emptied automatically: check the kept copy %s, then '
+               'Restore or Empty that entry.')
 
 
 def _check_after_move(lib, e: dict, info: dict, held: dict, bid: str) -> tuple:
     """The keeper must still be on disk, unchanged, after its pair's file went to Holding (confirmed, which clears
-    the entry's check_pending); else the file goes back at once. ('kept' | 'back' | 'stuck', message). Never
-    raises. Anything but a confirmation leaves the entry pending (never emptied automatically)."""
+    the entry's check_pending); else the file goes back at once. ('kept' | 'unchecked' | 'back' | 'stuck',
+    message). 'unchecked': nothing says the keeper changed, but it could not be confirmed (no complete record to
+    compare, or the journal could not be updated): the file stays in Holding, its entry Not checked. Never raises.
+    Anything but a confirmation that was written leaves the entry pending (never emptied automatically)."""
     item, keeper = e['item'], e['keeper']
     try:
-        present, confirmed = _confirm(lib, e, info, held)
+        ans = _confirm(lib, e, info, held)
+        present = bool(ans.get('exists'))
     except Exception:
         log.exception('looking at the kept copy %s failed', keeper.get('path'))
-        present, confirmed = None, False
-    if confirmed:
+        ans, present = {}, None
+    if ans.get('confirmed') and ans.get('cleared'):
         return 'kept', ''
+    if ans.get('confirmed') or ans.get('unverifiable'):
+        why = str(ans.get('reason') or '') if ans.get('unverifiable') else 'the holding journal could not be updated'
+        if why.startswith(fsops.NOT_CONFIRMED):
+            why = why[len(fsops.NOT_CONFIRMED):]
+        why = why.strip().rstrip('.') or 'no complete record to compare'
+        return 'unchecked', NOT_CHECKED % (item['path'], (held or {}).get('id'), why, keeper['path'])
     if present is False:
         first = KEEPER_GONE[:KEEPER_GONE.index(' It was put back.')]
     elif present is None:
@@ -579,6 +592,7 @@ def run_batch(lib, bid: str, entries: list) -> None:
     done stay in Holding."""
     total = len(entries)
     done: list = []  # items whose file is in Holding
+    not_checked: list = []  # 0.9.0 round 4: of those, the ones whose kept copy could not be confirmed
     ok, message, code = True, '', ''
     distro = lib._active or ''
     lib._current_batch = bid
@@ -659,14 +673,16 @@ def run_batch(lib, bid: str, entries: list) -> None:
                         state, after = _check_after_move(lib, e, info, held, bid)
                 finally:
                     lib._current_check = None
+                check_code = {'kept': '', 'unchecked': 'unchecked'}.get(state, 'changed')
                 if state != 'stuck':  # a file that could not be put back stays an unfinished check in History
                     lib._log_action({'event': 'end', 'action': cid, 'op': 'batch-check', 'ok': state == 'kept',
-                                     'code': '' if state == 'kept' else 'changed', 'message': after,
-                                     'result': {'state': state}})
+                                     'code': check_code, 'message': after, 'result': {'state': state}})
                 if state != 'kept':
-                    ok, code, message = False, 'changed', after
-                    if state == 'stuck':
-                        done.append(item)
+                    ok, code, message = False, check_code, after
+                    if state in ('stuck', 'unchecked'):
+                        done.append(item)  # it is in Holding
+                    if state == 'unchecked':
+                        not_checked.append(item)  # moved, but Not checked: never a silent success
                     break
             done.append(item)
             with lib._lock:
@@ -688,8 +704,9 @@ def run_batch(lib, bid: str, entries: list) -> None:
         done_keys = {x['key'] for x in done}
         done_refs = [_file_ref(x) for x in done]
         not_done_refs = [_file_ref(e['item']) for e in entries if e['item']['key'] not in done_keys]
+        not_checked_refs = [_file_ref(x) for x in not_checked]
         lib._log_action({'event': 'end', 'action': bid, 'op': 'batch', 'ok': ok, 'code': code, 'message': message,
-                         'result': {'done': done_refs, 'not_done': not_done_refs}})
+                         'result': {'done': done_refs, 'not_done': not_done_refs, 'not_checked': not_checked_refs}})
         lib._current_aid = None
         lib._current_batch = None
         (log.info if ok else log.warning)('batch %s %s: %s', bid, 'done' if ok else 'stopped', message)
@@ -700,6 +717,7 @@ def run_batch(lib, bid: str, entries: list) -> None:
                                   'done': done_refs, 'not_done': not_done_refs,
                                   'done_names': [x['name'] for x in done_refs],
                                   'not_done_names': [x['name'] for x in not_done_refs],
+                                  'not_checked': not_checked_refs,
                                   'key': None, 'from_key': None})
         lib._start_pickle_check()
         lib._release_index()
@@ -884,12 +902,16 @@ def _dir_key(folder: str) -> str:
 
 
 def _folder_runs(lib) -> dict:
-    """job folder -> how many run records name it (the records _run_dir has read)."""
+    """job folder -> how many run records name it (the records _run_dir has read), keyed by the folder as _run_dir
+    gives it (translated for this process: a WSL job folder is a \\\\wsl.localhost path on Windows), so runs_view
+    looks up the same key."""
     out: dict = {}
     try:
         cache = (getattr(lib, '_runs_cache', None) or (0, {}))[1] or {}
+        local = getattr(lib, '_local_dir', None)
         for r in cache.values():
             jd = r.get('job_dir') or ''
+            jd = (local(jd) if local is not None else jd) if jd else ''
             if jd:
                 out[_dir_key(jd)] = out.get(_dir_key(jd), 0) + 1
     except Exception:
@@ -911,6 +933,7 @@ def runs_view(lib) -> list:
         if isinstance(run, dict) and run.get('run_id'):
             by_run.setdefault(run['run_id'], {'run': run, 'files': []})['files'].append(r)
     out = []
+    folder_runs = None  # counted once, after the first _run_dir has (re)read the records
     for rid, g in by_run.items():
         if len({f['key'] for f in g['files']}) < 2:
             continue
@@ -921,7 +944,9 @@ def runs_view(lib) -> list:
             log.exception('finding the job folder of run %s failed', rid)
             jd = ''
         samples = _samples_by_step(jd) if jd else {}
-        shared = bool(jd) and _folder_runs(lib).get(_dir_key(jd), 0) > 1  # runs.link gave files out by mtime
+        if folder_runs is None and jd:
+            folder_runs = _folder_runs(lib)
+        shared = bool(jd) and (folder_runs or {}).get(_dir_key(jd), 0) > 1  # runs.link gave files out by mtime
         files = []
         for r in g['files']:
             num = file_number(r['name'], r.get('folder') or '', run.get('job') or '')

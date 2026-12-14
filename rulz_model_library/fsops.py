@@ -1213,6 +1213,7 @@ def holding_volume_problem(holding: str) -> str:
 
 def make_holding(holding: str) -> None:
     """Create a holding folder private to this user (its parent must exist)."""
+    guard_test_path(holding)
     if IS_WINDOWS:
         _win_mkdir_private(holding)
     else:
@@ -1223,6 +1224,7 @@ def make_holding(holding: str) -> None:
 def ensure_holding(holding: str) -> str:
     """Make the holding folder (private) when it is missing; '' when it is usable, else the problem."""
     holding = check_path(holding, 'The holding folder')
+    guard_test_path(holding)  # before anything is made (the parent too)
     if not os.path.lexists(holding):
         problem = holding_volume_problem(holding)
         if problem:
@@ -1318,6 +1320,22 @@ def new_entry_id() -> str:
     return time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + os.urandom(4).hex()
 
 
+JOURNAL_REPLACE_TRIES = 5  # Windows: a virus scanner holding the journal refuses the replace for a moment
+
+
+def _replace_journal(tmp: str, final: str) -> None:
+    """os.replace of an entry's own journal; on Windows a PermissionError (a scanner holding the file) is tried again
+    a few times, briefly (as config._replace_retrying). Elsewhere a PermissionError is final at once."""
+    for attempt in range(JOURNAL_REPLACE_TRIES):
+        try:
+            os.replace(tmp, final)
+            return
+        except PermissionError:
+            if not IS_WINDOWS or attempt == JOURNAL_REPLACE_TRIES - 1:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
 def _write_journal(holding: str, eid: str, data: dict, create: bool) -> None:
     """Whole file or nothing: a temporary file (made by this call, exclusively), fsynced, then renamed into place.
     A new journal never replaces anything; an update replaces the entry's own journal (not a model file). Only the
@@ -1334,7 +1352,7 @@ def _write_journal(holding: str, eid: str, data: dict, create: bool) -> None:
         if create:
             rename_noreplace(tmp, final)
         else:
-            os.replace(tmp, final)
+            _replace_journal(tmp, final)
         made = False  # renamed: nothing of ours left at tmp
     finally:
         if made:
@@ -1583,9 +1601,12 @@ def held_list(holdings, side: str) -> list:
     Nothing is cleaned up."""
     out = []
     for holding in holdings or []:
+        try:
+            holding = check_path(holding, 'The holding folder')  # a bad entry is skipped, as in a normal run
+        except OpError:
+            continue
         guard_test_path(holding)  # raises: under the test suite a real holding folder is never even listed
         try:
-            holding = check_path(holding, 'The holding folder')
             names = sorted(os.listdir(holding))
         except (OSError, OpError):
             continue
@@ -1820,18 +1841,84 @@ def _pending(j: dict) -> bool:
     return 'check_pending' in j and j.get('check_pending') is not False
 
 
-def confirm_held(req: dict, side: str) -> dict:
-    """0.9.0, after a Keep one copy hold: look at the kept copy (keeper) and, only when it is there as the very file
-    that was planned, clear the entry's check_pending in its journal. One run: the look and the clear.
+def keeper_look(path: str) -> dict:
+    """0.9.0: the kept copy of a Keep one copy pair as it is now, on its own side (lstat, never following a link).
+    {'exists', 'plain' (a regular file: not a link, not a Windows reparse point), 'size', 'mtime', 'ident'
+    ({size, mtime_ns, ino} of a plain file, else None)}. Read only: confirm_held judges it."""
+    out = {'exists': False, 'plain': False, 'size': None, 'mtime': None, 'ident': None}
+    try:
+        lst = os.lstat(path)
+    except FileNotFoundError:
+        return out
+    out['exists'] = True
+    if stat.S_ISLNK(lst.st_mode) or _is_reparse(lst) or not stat.S_ISREG(lst.st_mode):
+        return out
+    out.update(plain=True, size=lst.st_size, mtime=lst.st_mtime,
+               ident={'size': lst.st_size, 'mtime_ns': lst.st_mtime_ns, 'ino': lst.st_ino})
+    return out
 
-    req: holding, id, nonce (the entry must be this hold's), keeper (path), roots (the keeper's side), expect_size,
-    expect_mtime (the index's), keeper_ident (optional {size, mtime_ns, ino}: the keeper's at plan time).
-    Answers {'exists', 'size', 'mtime', 'confirmed', 'cleared', 'reason'}: confirmed only when the keeper is a
-    regular file at its path, not a link, with that size and time (and identity when given). cleared False with
-    confirmed True: the journal could not be updated (it stays pending, which is safe). keeper_seen True with no
-    keeper: the caller looked at a keeper on the other side; only the clear runs here."""
+
+def _ident_ok(x) -> bool:
+    return isinstance(x, dict) and all(_is_int(x.get(k)) for k in HELD_KEYS)
+
+
+NOT_CONFIRMED = 'Kept copy not confirmed:'
+
+
+def _judge_keeper(look: dict, req: dict, out: dict) -> bool:
+    """True only when the look shows the planned keeper: there, a plain file, the planned size and mtime and the
+    planned identity (size, mtime_ns, inode). A keeper that is gone, not plain or another file: False with a reason
+    (the caller puts the file back). A plan or a look without a complete record to compare: False with
+    out['unverifiable'] (nothing says the keeper changed; the entry just stays Not checked)."""
+    if look.get('exists') is not True:
+        out['reason'] = 'The kept copy is not there.'
+        return False
+    out['exists'] = True
+    if look.get('plain') is not True:
+        out['reason'] = 'The kept copy is not a plain file.'
+        return False
+    size, mtime, got = look.get('size'), look.get('mtime'), look.get('ident')
+    out.update(size=size, mtime=mtime)
+    want_size, want_mtime, want = req.get('expect_size'), req.get('expect_mtime'), req.get('keeper_ident')
+    if not (_is_int(want_size) and _finite_time(want_mtime)):
+        out.update(unverifiable=True, reason='%s its size and time from when you looked are not known.'
+                   % NOT_CONFIRMED)
+        return False
+    if not (_is_int(size) and _finite_time(mtime)):
+        out.update(unverifiable=True, reason='%s its size and time could not be read.' % NOT_CONFIRMED)
+        return False
+    if size != want_size or abs(mtime - want_mtime) >= MTIME_TOLERANCE:
+        out['reason'] = 'The kept copy changed.'
+        return False
+    if not _ident_ok(want):
+        out.update(unverifiable=True, reason='%s which file it was when you looked is not known.' % NOT_CONFIRMED)
+        return False
+    if not _ident_ok(got):
+        out.update(unverifiable=True, reason='%s which file it is now could not be read.' % NOT_CONFIRMED)
+        return False
+    if any(got[k] != want[k] for k in HELD_KEYS):
+        out['reason'] = 'The kept copy is not the file that was planned.'
+        return False
+    return True
+
+
+def confirm_held(req: dict, side: str) -> dict:
+    """0.9.0, after a Keep one copy hold: judge the kept copy (keeper) and, only when it is there as the very file
+    that was planned, clear the entry's check_pending in its journal. One run: the look (or the judging of a look
+    made on the keeper's side) and the clear.
+
+    req: holding, id, nonce (the entry must be this hold's), expect_size, expect_mtime (the index's), keeper_ident
+    ({size, mtime_ns, ino}: the keeper's at plan time; required), and either keeper (path, same side as the entry)
+    with roots, or keeper_look (the keeper-look answer from the keeper's own side, for a keeper on the other side).
+    Answers {'exists', 'size', 'mtime', 'confirmed', 'cleared', 'unverifiable', 'reason'}: confirmed only when the
+    keeper is a plain file with that size, time and identity. unverifiable: the plan or the look has no complete
+    record (the flag stays). cleared False with confirmed True: the journal could not be updated (it stays pending,
+    which is safe)."""
     holding = check_path(req['holding'], 'The holding folder')
     guard_test_path(holding)
+    problem = holding_problem(holding)
+    if problem:
+        raise OpError('unsafe', problem)
     eid = req.get('id')
     j = load_journal(holding, eid, side)
     nonce = req.get('nonce')
@@ -1839,30 +1926,15 @@ def confirm_held(req: dict, side: str) -> dict:
         raise OpError('changed', 'That holding entry is not the one this move made.')
     if j.get('state') != 'held':
         raise OpError('incomplete', 'The move into the holding folder did not finish for this entry.')
-    out = {'exists': False, 'size': None, 'mtime': None, 'confirmed': False, 'cleared': False, 'reason': ''}
-    if req.get('keeper_seen') is True and req.get('keeper') is None:
-        # a keeper on the other side (Windows file, WSL keeper or the other way): the caller looked at it there
-        out.update(exists=True, confirmed=True)
-        return _clear_pending(holding, eid, j, out)
-    keeper = check_path(req['keeper'], 'The kept copy')
-    require_inside(keeper, _roots(req) + _roots(req, 'all_roots'))
-    try:
-        lst = os.lstat(keeper)
-    except FileNotFoundError:
-        out['reason'] = 'The kept copy is not there.'
-        return out
-    out['exists'] = True
-    if stat.S_ISLNK(lst.st_mode) or _is_reparse(lst) or not stat.S_ISREG(lst.st_mode):
-        out['reason'] = 'The kept copy is not a plain file.'
-        return out
-    out.update(size=lst.st_size, mtime=lst.st_mtime)
-    size, mtime = req.get('expect_size'), req.get('expect_mtime')
-    if size is None or mtime is None or int(size) != lst.st_size or abs(float(mtime) - lst.st_mtime) >= MTIME_TOLERANCE:
-        out['reason'] = 'The kept copy changed.'
-        return out
-    want = req.get('keeper_ident')
-    if isinstance(want, dict) and all(_is_int(want.get(k)) for k in HELD_KEYS) and not _is_held_file(lst, want):
-        out['reason'] = 'The kept copy is not the file that was planned.'
+    out = {'exists': False, 'size': None, 'mtime': None, 'confirmed': False, 'cleared': False,
+           'unverifiable': False, 'reason': ''}
+    if req.get('keeper') is None and isinstance(req.get('keeper_look'), dict):
+        look = req['keeper_look']  # a keeper on the other side: its own side looked (keeper-look), identity included
+    else:
+        keeper = check_path(req['keeper'], 'The kept copy')
+        require_inside(keeper, _roots(req) + _roots(req, 'all_roots'))
+        look = keeper_look(keeper)
+    if not _judge_keeper(look, req, out):
         return out
     # (a hard link of the held file is a real second name: the user may have chosen to hold one, so the inode of
     # the entry's file is not compared; an alias of the held file is gone from its path now, which the look sees)
@@ -2353,6 +2425,10 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
                         dry, req.get('verify'), req.get('nonce'), req.get('check_pending') is True)
         if op == 'confirm-held':
             return confirm_held(req, side)
+        if op == 'keeper-look':  # read only: the kept copy on its own side, for confirm-held on the other side
+            path = check_path(req['path'], 'The kept copy')
+            require_inside(path, _roots(req) + _roots(req, 'all_roots'))
+            return keeper_look(path)
         if op == 'held-list':
             holdings = req.get('holdings')
             if not holdings:

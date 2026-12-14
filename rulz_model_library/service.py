@@ -2456,6 +2456,7 @@ class Library:
             return ''
         try:
             if create:
+                fsops.guard_test_path(win)  # under the test suite this PC's real <X>:\.rulz-model-trash is never made
                 return fsops.ensure_holding(win)
             return fsops.holding_problem(win) if os.path.lexists(win) else fsops.holding_volume_problem(win)
         except (OSError, fsops.OpError) as e:
@@ -3547,7 +3548,8 @@ class Library:
         """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
         and actions.log (one action = its start line and its end line). Each row: time, ended (None while there is no
         end line), op, label, name (the first file), from, to, files (how many), result ('done', 'failed', 'running'
-        for the action the worker is on now, 'unfinished' for one that started and never ended), reason (the message
+        for the action the worker is on now, 'unfinished' for one that started and never ended, 'not checked' for a
+        batch's after-move check whose kept copy could not be confirmed), reason (the message
         or error), auto (True for an entry the automatic emptying removed). Delete: from = the folder file, to = the
         holding folder; Restore: to = where the file went back; Empty: from = the file in the holding folder. A line
         that cannot be read is skipped. Never changes a file. Blocks for the read: call it off the UI loop."""
@@ -3634,6 +3636,8 @@ class Library:
             ok = bool(end.get('ok'))
             reason = str(end.get('message') or '') or ('' if ok else str(end.get('code') or ''))
             result = 'done' if ok else 'failed'
+            if op == 'batch-check' and end.get('code') == 'unchecked':
+                result = 'not checked'  # 0.9.0 round 4: the file stays in Holding, its kept copy not confirmed
             ended = end.get('time')
         else:
             result, reason, ended = ('running' if running else 'unfinished'), '', None
