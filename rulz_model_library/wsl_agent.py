@@ -9,6 +9,7 @@ file actions (rename, move, verified copy, holding folder) there.
     python3 wsl_agent.py stat <path>
     python3 wsl_agent.py find-comfyui
     python3 wsl_agent.py find-hf-cache
+    python3 wsl_agent.py workflows <folder>...        stdin: one JSON line per file already known {"path", "size", "mtime"}
     python3 wsl_agent.py fileop '<json>'
 
 One JSON object per line on stdout, flushed after each. scan, hash and the find commands only read. fileop changes
@@ -297,6 +298,55 @@ def cmd_find_hf_cache(_args) -> int:
     return 0
 
 
+def cmd_workflows(args) -> int:
+    """Walks ComfyUI workflow folders (*.json, links not followed) and reads what the changed files name. Read only.
+    Standard input: one JSON line {"path", "size", "mtime"} per file the app already has; such a file whose size and
+    mtime are unchanged is answered with {"type": "same", "path"} and not parsed again. Output: {"type": "workflow",
+    "folder", "path", "size", "mtime", "kind", "refs", "error"} per parsed file, error lines, and {"type": "done",
+    "count"} at the end. Everything on standard input is read before anything is printed."""
+    if not args:
+        sys.stderr.write('workflows needs at least one folder\n')
+        return 2
+    import workflows  # here, not at the top: the other commands run without workflows.py next to the agent
+    known = {}
+    raw = b''
+    try:
+        if not sys.stdin.isatty():
+            raw = sys.stdin.buffer.read()
+    except (OSError, ValueError, AttributeError):
+        raw = b''
+    for text in raw.decode('utf-8', errors='replace').split('\n'):
+        text = text.strip()
+        if not text:
+            continue
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get('path'), str):
+            known[obj['path']] = (obj.get('size'), obj.get('mtime'))
+    state = {'count': 0}
+    on_error = lambda p, m: emit({'type': 'error', 'path': p, 'message': m})  # noqa: E731
+    with Heartbeat(lambda: {'type': 'progress', 'files': state['count']}):
+        for folder in args:
+            if not os.path.isdir(folder):
+                emit({'type': 'error', 'path': folder, 'message': 'folder not found'})
+                continue
+
+            def on_row(row, folder=folder) -> None:
+                emit({'type': 'workflow', 'folder': folder, 'path': row['path'], 'size': row['size'],
+                      'mtime': row['mtime'], 'kind': row['kind'], 'refs': row['refs'], 'error': row['error']})
+                state['count'] += 1
+
+            def on_same(path, size, mtime) -> None:
+                emit({'type': 'same', 'path': path})
+                state['count'] += 1
+
+            workflows.scan_folder(folder, known, on_row, on_same, on_error)
+    emit({'type': 'done', 'count': state['count']})
+    return 0
+
+
 def cmd_fileop(args) -> int:
     """One file operation (fsops.run_op) given as one JSON argument.
 
@@ -400,7 +450,7 @@ def cmd_fileop(args) -> int:
 
 COMMANDS = {'ping': cmd_ping, 'scan': cmd_scan, 'scan-list': cmd_scan_list, 'scan-headers': cmd_scan_headers,
             'hash': cmd_hash, 'stat': cmd_stat, 'find-comfyui': cmd_find_comfyui, 'find-hf-cache': cmd_find_hf_cache,
-            'fileop': cmd_fileop}
+            'workflows': cmd_workflows, 'fileop': cmd_fileop}
 
 
 def main(argv) -> int:

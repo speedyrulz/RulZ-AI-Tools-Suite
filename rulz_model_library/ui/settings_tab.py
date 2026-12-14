@@ -57,6 +57,15 @@ class SettingsTab:
         self._auto_state_row: Any = None  # "Not saved", Save and Undo for that number
         self._auto_shown: int | None = None  # the saved number the field was last brought in line with
         self._rescan_buttons: dict[str, Any] = {}  # folder id -> its Rescan button
+        self._wf_box: Any = None  # workflow folders (0.7.0): the list
+        self._wf_side_select: Any = None
+        self._wf_path_input: Any = None
+        self._wf_label_input: Any = None
+        self._wf_add_button: Any = None
+        self._wf_find_button: Any = None
+        self._wf_rescan_buttons: dict[str, Any] = {}  # workflow folder id -> its Rescan button
+        self._wf_wanted: dict[str, bool] = {}  # workflow folder id -> the switch position to save (latest click)
+        self._wf_saving: set[str] = set()
         self._verify_days_input: Any = None  # disk health re-check: "Re-check every N days (0 = never)"
         self._verify_budget_input: Any = None  # ... and "Read at most N GB in a run"
         self._verify_state_row: Any = None  # "Not saved", Save and Undo for the two numbers
@@ -122,6 +131,36 @@ class SettingsTab:
                     ).props('dense outlined stack-label').classes('w-48')
                     self._add_button = ui.button('Add folder', icon='add', on_click=self._add_folder) \
                         .props('unelevated dense no-caps color=primary')
+
+            # Workflow folders (0.7.0)
+            if callable(getattr(self.library, 'workflow_folders', None)):
+                with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                    with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
+                        with ui.row().classes('items-center gap-2'):
+                            ui.icon('account_tree').classes('rz-sec-icon')
+                            with ui.column().classes('gap-0'):
+                                ui.label('Workflow folders').classes('rz-title')
+                                ui.label('ComfyUI workflow files in these folders are read to show which workflows use '
+                                         'each model. They are only read, never changed, and nothing is sent anywhere.') \
+                                    .classes('text-xs rulz-muted')
+                        self._wf_find_button = ui.button('Find workflow folders', icon='radar',
+                                                         on_click=self._find_workflow_folders, color=None) \
+                            .props('outline dense no-caps')
+                    self._wf_box = ui.column().classes('w-full gap-2')
+                    ui.separator()
+                    ui.label('Add a folder').classes('text-sm font-semibold')
+                    with ui.row().classes('w-full items-end flex-wrap gap-2'):
+                        self._wf_side_select = ui.select(
+                            options={'win': 'Windows', 'wsl': 'WSL'}, value='win', label='Side',
+                        ).props('dense outlined options-dense').classes('w-32')
+                        self._wf_path_input = ui.input(
+                            label='Folder path',
+                            placeholder=r'C:\workflows or /home/user/ComfyUI/user/default/workflows',
+                        ).props('dense outlined stack-label').classes('flex-1 min-w-[260px] rulz-mono')
+                        self._wf_label_input = ui.input(label='Label (optional)', placeholder='My workflows') \
+                            .props('dense outlined stack-label').classes('w-48')
+                        self._wf_add_button = ui.button('Add a folder', icon='add', on_click=self._add_workflow_folder,
+                                                        color=None).props('outline dense no-caps')
 
             # WSL distro
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -499,6 +538,7 @@ class SettingsTab:
         self._show_index_state()
         self._sync_values()
         self._refresh_distro_options()
+        self._refresh_workflow_folders()
         if self._roots_box is None:
             return
         roots = self.library.roots() or []
@@ -551,6 +591,168 @@ class SettingsTab:
                                 remove.disable()
         self._update_rescan_buttons()
 
+    # ---- Workflow folders (0.7.0)
+
+    def _workflow_folders(self) -> list[Any]:
+        get = getattr(self.library, 'workflow_folders', None)
+        try:
+            return list(get() or []) if callable(get) else []
+        except Exception:
+            return []
+
+    def _refresh_workflow_folders(self) -> None:
+        if self._wf_box is None:
+            return
+        folders = self._workflow_folders()
+        locked = self._settings_problem()
+        self._wf_box.clear()
+        self._wf_rescan_buttons = {}
+        with self._wf_box:
+            if not folders:
+                ui.label('No workflow folders are listed while the settings file cannot be read.' if locked else
+                         'No workflow folders yet. Click Find workflow folders or add one below.') \
+                    .classes('text-sm rulz-muted py-2')
+                return
+            for f in folders:
+                with ui.card().classes('w-full rulz-card rz-subcard p-3'):
+                    with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                        with ui.row().classes('items-center gap-3 min-w-0 flex-1'):
+                            switch = ui.switch(
+                                value=bool(f.enabled),
+                                on_change=lambda e, fid=f.id: self._toggle_workflow_folder(fid, bool(e.value)),
+                            ).props('dense')
+                            if locked:
+                                switch.disable()
+                            with ui.column().classes('gap-0 min-w-0 flex-1'):
+                                with ui.row().classes('items-center gap-2 flex-wrap'):
+                                    ui.label(f.label).classes('text-sm font-medium')
+                                    ui.label('WSL' if f.side == 'wsl' else 'Windows').classes('rz-badge rz-muted')
+                                    if not f.detected:
+                                        ui.label('Added').classes('rz-badge rz-accent')
+                                ui.label(f.path).classes('text-xs rulz-mono rulz-muted break-all')
+                        with ui.row().classes('items-center gap-1 no-wrap'):
+                            rescan = ui.button('Rescan', icon='refresh', color=None,
+                                               on_click=lambda _=None, fid=f.id: self._rescan_workflow_folder(fid)) \
+                                .props('outline dense no-caps size=sm')
+                            rescan.tooltip('Read only this folder. Off while the folder is turned off, or a scan or '
+                                           'file action is running.')
+                            self._wf_rescan_buttons[f.id] = rescan
+                            remove = ui.button('Remove', icon='delete_outline', color=None,
+                                               on_click=lambda _=None, fid=f.id: self._remove_workflow_folder(fid)) \
+                                .props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                            remove.tooltip('Forget this folder. The workflow files are not touched.')
+                            if locked:
+                                remove.disable()
+        self._update_workflow_rescan_buttons()
+
+    def _update_workflow_rescan_buttons(self) -> None:
+        if not self._wf_rescan_buttons:
+            return
+        off = self._settings_problem() or self._scan_or_action_running()
+        enabled = {f.id: bool(f.enabled) for f in self._workflow_folders()}
+        for fid, btn in self._wf_rescan_buttons.items():
+            if off or not enabled.get(fid, False):
+                btn.disable()
+            else:
+                btn.enable()
+
+    def _rescan_workflow_folder(self, folder_id: str) -> None:
+        try:
+            self.library.rescan_workflow_folder(folder_id)
+            notify_ok('Reading the workflow folder.')
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not start the scan: {exc}')
+        self._update_rescan_buttons()
+
+    def _read_workflows(self, ids: list[str]) -> None:
+        """Start reading these workflow folders (a new or turned-on folder). A refusal only means "later"."""
+        if not ids:
+            return
+        try:
+            self.library.rescan(workflow_ids=ids)
+        except Exception:
+            notify_ok('Saved. Use Rescan on the folder when the running scan or action has finished.')
+        self._update_rescan_buttons()
+
+    async def _toggle_workflow_folder(self, folder_id: str, enabled: bool) -> None:
+        # saved off the event loop, one save per folder at a time (see _toggle_root)
+        self._wf_wanted[folder_id] = enabled
+        if folder_id in self._wf_saving:
+            return
+        self._wf_saving.add(folder_id)
+        try:
+            while True:
+                value = self._wf_wanted[folder_id]
+                try:
+                    await run.io_bound(self.library.set_workflow_folder_enabled, folder_id, value)
+                except Exception as exc:
+                    notify_error(f'Could not save: {exc}')
+                    self._refresh_workflow_folders()
+                    return
+                if self._wf_wanted[folder_id] == value:
+                    break
+        finally:
+            self._wf_saving.discard(folder_id)
+            wanted = self._wf_wanted.pop(folder_id, None)
+        if wanted:
+            self._read_workflows([folder_id])
+        self._update_workflow_rescan_buttons()
+
+    async def _add_workflow_folder(self) -> None:
+        side = self._wf_side_select.value if self._wf_side_select is not None else 'win'
+        path = (self._wf_path_input.value or '').strip() if self._wf_path_input is not None else ''
+        label = (self._wf_label_input.value or '').strip() if self._wf_label_input is not None else ''
+        if not path:
+            notify_error('Enter a folder path to add.')
+            return
+        if self._wf_add_button is not None:
+            self._wf_add_button.disable()
+        try:
+            added = await run.io_bound(self.library.add_workflow_folder, side, path, label)
+            if self._wf_path_input is not None:
+                self._wf_path_input.value = ''
+            if self._wf_label_input is not None:
+                self._wf_label_input.value = ''
+            notify_ok(f'Added workflow folder: {added.label}')
+            self._refresh_workflow_folders()
+            self._read_workflows([added.id])
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not add the folder: {exc}')
+        finally:
+            if self._wf_add_button is not None:
+                self._wf_add_button.enable()
+
+    async def _remove_workflow_folder(self, folder_id: str) -> None:
+        try:
+            await run.io_bound(self.library.remove_workflow_folder, folder_id)
+            notify_ok('Workflow folder removed from the list. The files were not touched.')
+            self._refresh_workflow_folders()
+        except Exception as exc:
+            notify_error(f'Could not remove the folder: {exc}')
+
+    async def _find_workflow_folders(self) -> None:
+        if self._wf_find_button is not None:
+            self._wf_find_button.disable()
+        try:
+            found = await run.io_bound(self.library.detect_workflow_folders) or []
+            before = {f.id for f in self._workflow_folders()}
+            added = await run.io_bound(self.library.add_detected_workflow_folders, found) if found else 0
+            if not added:
+                notify_ok('No new workflow folders found.')
+                return
+            notify_ok(f'Added {added} workflow folder(s).')
+            self._refresh_workflow_folders()
+            self._read_workflows([f.id for f in self._workflow_folders() if f.id not in before])
+        except Exception as exc:
+            notify_error(f'Workflow folder detection failed: {exc}')
+        finally:
+            if self._wf_find_button is not None:
+                self._wf_find_button.enable()
+
     # ---- Rescan one folder
 
     def _scan_or_action_running(self) -> bool:
@@ -566,7 +768,7 @@ class SettingsTab:
     def _update_rescan_buttons(self) -> None:
         """Each folder's Rescan button: on only for a folder that is turned on, with the settings readable and no scan
         or file action running."""
-        if not self._rescan_buttons:
+        if not self._rescan_buttons and not self._wf_rescan_buttons:
             return
         off = self._settings_problem() or self._scan_or_action_running()
         enabled = {r.id: bool(r.enabled) for r in (self.library.roots() or [])}
@@ -575,6 +777,7 @@ class SettingsTab:
                 btn.disable()
             else:
                 btn.enable()
+        self._update_workflow_rescan_buttons()
 
     def set_busy(self, busy: bool) -> None:
         """The page's poll says a scan or file action started or ended: the Rescan buttons follow."""
