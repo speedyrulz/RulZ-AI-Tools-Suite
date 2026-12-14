@@ -96,7 +96,27 @@ files under 1 MB are skipped).
   RulZ run*), totals (files, total size, hashed count), and a detail panel showing the full path, SHA-256, every header
   metadata key, Civitai match, Hugging Face cache info, and linked RulZ AI Trainer run (job, date, trigger word).
   **Export CSV** downloads the rows the filters show (name, kind, base model, size, modified date, source, side, path,
-  SHA-256, hash state, Civitai model and version, linked run, favourite, tags and note).
+  SHA-256, hash state, Civitai model and version, linked run, favourite, tags, note and `used_by`, the number of
+  workflows that use the file; empty when no workflow folder is read).
+- **Used by (workflows):** the app reads your ComfyUI workflow files (see *Workflow folders* under Settings) and the
+  detail panel of a model says which workflows use it, for example *Used by 3 workflows* with their names, or *Not used
+  by any workflow in your workflow folders*. Nothing shows while no workflow folder is turned on. A workflow is matched
+  to a file by the model name inside it (the usual node settings, the model list ComfyUI keeps in a node, and the
+  nodes inside subgraphs): a file counts when its path ends with the model folder and the name the workflow gives
+  (`loras/flux/x.safetensors` for `flux/x.safetensors`; `\` in a name is read as `/`; case is ignored for Windows files
+  and respected for WSL files). A file that only has the same bare name somewhere else is marked **possible**.
+  **Never used** (a chip, shown only once a workflow folder has been read completely, even when it holds no workflow) lists files that no workflow names. **It
+  only knows the workflow folders listed in Settings.** It cannot know about models named only in prompt text, models
+  that a custom node loads by another file name, workflows kept somewhere else or on another PC, or workflows you have
+  not saved, so check before you delete. Rename, Move and Delete name up to 10 of the workflows that use the file in
+  their warning.
+- **Check a workflow:** the **Check a workflow** button on the Library tab takes a workflow file (`.json`) or a picture
+  made by ComfyUI (`.png`, up to 32 MB) and lists every model it names, with **Have** (which of your files, on which
+  side, and *possible match* where only the bare name fits), **Missing**, or *Not in the same place as ComfyUI* when the
+  file is only on the other side (Windows or WSL) than the ComfyUI install. For a missing model it links to the address
+  stored in the workflow when that is an `https` address on `huggingface.co`, `civitai.com` or `github.com`, and
+  otherwise to a Civitai and a Hugging Face search for the file name. The links only open in a new tab when you click
+  them: the app sends no request itself. The file is read in memory and never saved, and nothing is changed.
 - **Trigger words:** for a file found on Civitai the detail panel shows its type and its trigger words, each with a
   copy button, plus **Copy all**. The trigger word of a linked RulZ run has a copy button too.
 - **Preview pictures:** the detail panel shows a picture of the model: a picture next to it with the same name
@@ -150,6 +170,16 @@ files under 1 MB are skipped).
   good. A line says how much space **Empty all** would free, and a search box filters the list by name or original
   path. **History** lists the last 500 file actions from `actions.log` (rename, move, delete, restore, empty,
   auto-empty), newest first, with their result.
+- **Workflow folders** (Settings): the folders whose ComfyUI workflow files the app reads, kept apart from the model
+  folders (they are never scanned for models). At the first start that has none, and with **Find workflow folders**,
+  the app adds the `user/<name>/workflows` and `user/<name>/subgraphs` folders of the ComfyUI installs it already
+  detected (nothing else is searched for). **Add a folder** takes a Windows or WSL path. Each folder has an on/off
+  switch, **Rescan** and **Remove**; removing or turning off only forgets the folder and what the app read from it. The
+  `.json` files (up to 10,000 per folder, links are not followed) are read again only when their size or modified time
+  changed. Workflows are read at every scan of all folders (start, **Rescan all**, the automatic rescan) and by the
+  folder's own **Rescan**. Workflow files are only read, never changed. Reading UI-format, API-format and picture
+  workflows is built in; a file that cannot be read (damaged, not a workflow, over 32 MB) is listed as read with no
+  model names.
 - **Settings:** each folder has its own **Rescan** button. **Rescan automatically every N minutes** (0 = never, the
   default; otherwise 5 to 1440) rescans all folders in the background; it waits while a scan, a file action or
   hashing is running, and never runs in the first minute after start. Also: manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, set how
@@ -232,6 +262,8 @@ The app shows a message at the top of the page in these cases.
 
 - **Your files:** the app changes model files only through the actions above, after you confirm a plan. It never
   deletes anything because of a hash mismatch or a damaged header: those are only reported.
+- **Workflows:** the app only reads workflow files and pictures; it never writes, moves or renames one, and the
+  workflow feature sends no request. The links in **Check a workflow** are opened by your browser when you click them.
 - **Civitai lookups:** only the file's SHA-256 hash is sent to `civitai.com`, and only when you click **Look up on
   Civitai** or turn on automatic lookup in **Settings**. No file names, paths, or contents are ever uploaded. With
   **Download Civitai preview pictures** on, the app also fetches the picture address Civitai gave for a match.
@@ -250,7 +282,7 @@ The index, settings, and logs are stored locally:
 
 What you can find there:
 
-- `settings.json`: your settings and folder list.
+- `settings.json`: your settings, folder list and workflow folder list.
 - `settings.json.bak`: a copy of the last good settings, used by **Use the backup** above.
 - `index.sqlite`: the index of your model files and their hashes.
 - `app.log` and `actions.log`: what the app did, and every rename, move, delete, restore and empty. When
