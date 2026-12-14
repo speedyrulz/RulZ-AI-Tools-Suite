@@ -51,11 +51,13 @@ export function makeTempDir(prefix = 'rulz-studio-test-'): string {
 }
 
 export function removeDir(dir: string): void {
-  rmSync(dir, { recursive: true, force: true })
+  // a virus scanner can hold a just-written file for a moment on Windows (EBUSY, EPERM, ENOTEMPTY): retry
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 }
 
 export async function waitFor(check: () => boolean, ms = 4000, what = 'condition'): Promise<void> {
-  const end = Date.now() + ms
+  // ms is how long the condition takes on an idle machine; the suite also runs on loaded ones, so it gets four times that
+  const end = Date.now() + ms * 4
   while (!check()) {
     if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`)
     await new Promise((r) => setTimeout(r, 5))

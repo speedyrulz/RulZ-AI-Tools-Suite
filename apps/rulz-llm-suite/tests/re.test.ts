@@ -142,7 +142,9 @@ describe('building training samples', () => {
   })
 })
 
-describe('recording and exporting', () => {
+// Every recorded round does an fsync'd atomic write; on a loaded CI disk a test of ~10 rounds can pass the 5 s default
+// (the test then times out, afterEach deletes the folder under the pending write, and the log shows the ENOENT rename).
+describe('recording and exporting', { timeout: 30_000 }, () => {
   let dir: string
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'rulz-re-test-'))
