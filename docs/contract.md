@@ -2077,3 +2077,243 @@ Turned down (round 5):
 
 - **A keeper removed in the instant between keeper-look and confirm-held**: a confirmation is a point-in-time check;
   a keeper deleted a day after a clean check is the same case, and no design prevents it.
+
+# 0.10.0: Downloads inbox (level 3)
+
+The owner's Downloads folder becomes an inbox: the app notices finished model downloads, hashes them, looks them up
+on Civitai (only when the automatic lookup is on), suggests the ComfyUI folder for each, and moves the ones the owner
+ticks after one plan and one confirm. **It never moves anything on its own.** Core in `inbox.py`; `service.py` has
+thin methods; the Inbox tab is UI work on top of them.
+
+## Owner's decisions (2026-12-14)
+
+- Poll every 30 s (`inbox.POLL_SECONDS`), no file-watcher library. A file is finished when unchanged for 60 s
+  (`inbox.STABLE_SECONDS`) and no partial-download name or side file is there. Never moves on its own.
+
+## Settings (`config.py`)
+
+- `Settings.inbox_path: str = ''` ('' = off, the default; a Windows folder) and `Settings.inbox_target_root: str = ''`
+  (root id of a turned-on `comfyui` source; '' = automatic when exactly one exists). Both are top-level keys of
+  `settings.json`, apart from `roots` (like `workflow_folders`). A value that is not a string is an invalid field and
+  falls back to '' (inbox off), never a settings problem.
+- **Older versions ignore them**: `_check_settings` has always read only the keys it knows ("Unknown and absent keys
+  are fine"), so 0.9.0 reads a 0.10.0 file as `ok` with the same `roots` (checked by loading such a file through
+  0.9.0's `config.py`). An older version that saves its settings writes the file without the two keys (the inbox is
+  then off until it is set again); nothing else is lost.
+- `downloads` is a root kind the code knows (`config.RootKind`, `config.INBOX_KIND`) but it is **not** in
+  `config.ROOT_KINDS`, so a root saved with that kind loads as `custom`, and the inbox is never saved in `roots`. The id
+  `inbox.ROOT_ID` = `downloads-inbox` is reserved: a source with that id in `settings.json` keeps the inbox off (with
+  an error in `inbox_status()`), and `add_root` never makes it (it makes `custom-<n>`).
+- **Refused inbox folders** (`inbox.check_path`, `Library.set_inbox`): not a full Windows path, not an existing
+  folder, a drive root, the same as / inside / containing any listed source of either side (a WSL source under
+  `/mnt/<d>/` counts as the Windows folder `<D>:\...`), any Holding folder (`.rulz-model-trash` as a segment, the
+  holding folder of its drive, `RULZ_ML_HOLDING_WIN`), the app's data folder, or a workflow folder. The other way round,
+  `add_root`, `add_detected_roots`, `detect_roots` and `add_workflow_folder` treat the inbox as taken (same folder,
+  inside or containing it, also a WSL `/mnt/<d>/` folder). `update_settings` refuses the two keys: only `set_inbox` and
+  `set_inbox_target` change them.
+- `inbox.downloads_folder()`: the real Downloads folder from `SHGetKnownFolderPath(FOLDERID_Downloads)` (ctypes), else
+  `%USERPROFILE%\Downloads`; for a "Use my Downloads folder" button. It only reads.
+
+## The inbox root (in memory, never in `roots()`)
+
+`Library._inbox_root()` is a `Root(id='downloads-inbox', label='Downloads inbox', side='win', path=<inbox_path>,
+kind='downloads', enabled=True, detected=False)` while the inbox is on, the Library is not inert and the path is
+still accepted; else None. `Library._roots_all()` = the settings roots + that root. Its rows live in the index like
+any other file's (key `win:<path>`, `root_id` `downloads-inbox`), so hashing, Civitai, Duplicates and Delete work.
+
+Decisions for every place that reads the sources:
+
+| Place | Inbox? | Why |
+| --- | --- | --- |
+| `roots()` (Settings source list, Move dialog destinations, the Library's source chips from `roots()`) | no | it is not a source the user manages; `inbox_settings()` describes it |
+| `_root_by_id` | yes | `_refusal` and every plan resolve the row's root; `_still_listed` style checks |
+| `_action_roots('win')` | yes | fsops `require_inside` of the source, the cross copy's `dest_roots`, Restore's target check |
+| `_all_roots('win')` | yes | the holding folder of the Downloads drive is listed by `held()` (move-source entries show) and holds check "not inside a root" |
+| `_enabled_ids()` | yes | `_assemble` (Library, Duplicates, Problems, Space, facets, CSV), Hash all, the pickle check |
+| `_assemble` / `view_version` signature | yes | root kinds and labels of the inbox count (`actions_allowed` is true for inbox rows) |
+| `_scan_worker` (`rescan()` with or without ids, the automatic rescan, the first scan) | **never** | only `settings.roots` are walked; the inbox is read only by its own scan of ready files |
+| Move destination (`_plan_move`) | **refused** | "Files cannot be moved into the Downloads inbox." |
+| Keep one copy of each (`batch.keeper_problem`, `_member_problem`) | **left alone** | never the kept copy (`keeper_problem` refuses it: the file is about to be sorted, the inbox is not a place to keep), and never a copy that goes (a Downloads file is sorted from the Inbox tab, where `already_have` offers Move to Holding; Keep one copy deleting from Downloads behind the user's back while the inbox shows the same file would be two tools on one file) |
+| Batch move to Holding (`plan_batch`, Delete, Duplicates' Delete this copy) | allowed | the normal Delete of one file; the Inbox tab uses it for `already_have` rows |
+| Hash all | yes | inbox rows are only ever ready files |
+| Disk health re-check (`verify.due_rows`) | no | transient files about to move: not worth re-reading |
+| Space | yes | its own source line "Downloads inbox" |
+| Library source filter / facets | yes | facet `roots['downloads-inbox']`; the UI labels it from `inbox_settings()` |
+| Runs view | yes, read only | a copy with a run's SHA-256 links by hash like any file |
+| Workflows "Used by" | yes, by the normal rules | a Downloads path never matches rule 1 (no model-type folder), only "possible" by bare name when no real match exists |
+| `remove_root('downloads-inbox')`, `set_root_enabled` of it | refused | `set_inbox('')` turns it off |
+| Rebuild index | nothing special | the new index has no inbox rows; the next inbox scan (after the 60 s settle) adds them |
+| WSL distro change (`_sync_wsl_rows`) | not touched | the inbox is Windows only |
+
+When the inbox is turned off or its path changes (`set_inbox`), its rows leave the index (`delete_root`, rows only;
+files on disk untouched). The path the rows belong to is kept in index meta `inbox_path`; a start whose inbox path
+differs (changed while the app was closed, turned off, refused now) drops them too. `set_inbox` is refused while an
+Inbox move runs.
+
+## Readiness (`inbox.Poller`)
+
+- Top level of the inbox folder only (never a sub-folder), model extensions only (the scanner's list, with its
+  "`.bin`/`.pt`/`.pth` under 1 MB are skipped" rule). A `.bin` is listed only when its header reads as a model
+  (`headers.bin_is_model`: a zip holding a `.pkl` entry, a pickle protocol 2-5 start, GGUF magic, or a safetensors
+  header that reads with at least one tensor); the answer is cached per (size, mtime_ns). Links are never candidates.
+- Each candidate is looked at **by path** (`os.stat`), never from the `scandir` entry (Windows directory entries lag
+  for a file another program has open). State in memory only: `{path: (size, mtime_ns, stable_since)}`; a new or
+  changed (size, mtime_ns) sets `stable_since` to the poll's time. After a restart every file needs 60 s again.
+- **Ready** = size and mtime_ns unchanged for >= 60 s, size > 0, its own name has no partial extension (`.part`,
+  `.crdownload`, `.tmp`, `.download`, `.aria2` at the end of the stem or the name), no partial sibling
+  (`<name>.part`, `<name>.crdownload`, `<name>.aria2`, `<name>.download`, `<name>.tmp`, any case), and no `*.crdownload`
+  / `*.part` file in the folder is new or changed (size or mtime_ns) since the last poll (Chrome writes `Unconfirmed
+  N.crdownload` and renames at the end; Firefox makes the final name at 0 bytes plus `<name>.part`).
+- `inbox_waiting()` lists what is seen but not ready, with a reason: `changing` (changed in the last 60 s; `since`
+  says when it last changed), `partial` (a partial name, or its partial side file is there), `empty` (0 bytes),
+  `download` (another download in the folder is still being written). Files named like a partial download of a model
+  (`x.safetensors.part`, `Unconfirmed 1.crdownload`) are listed as `partial` too.
+- A folder that cannot be listed: nothing changes (no file becomes ready or leaves), the error is in `inbox_status()`.
+
+## The inbox scan
+
+- Only the ready files are ever indexed: `scan.scan_root(root, ..., only=<ready paths>)` for kind `downloads` lists
+  exactly those top-level paths (each looked at again by path: `headers.model_file_item`, `bin_is_model` for `.bin`)
+  and nothing else. Without `only` it emits nothing and answers "not complete" (rows kept), so no caller can index a
+  half-written file through the scan path. A complete inbox scan drops the inbox rows it did not see.
+- The poller thread (`ml-inbox`) polls at once and then every 30 s while the app is open, only when the inbox is on and
+  the Library is not inert; never started under the test guard (`RULZ_ML_TEST_ROOT`) unless `Library.INBOX_THREAD_IN_TESTS`
+  is set (tests drive `Library._inbox_tick(now)` with an injected clock instead). `close()` stops and joins it before
+  anything else closes; `set_inbox` replaces it.
+- The scan of ready files runs when the ready set differs from the one last applied, or the inbox rows in the index
+  differ from what that scan left (Rebuild index, rows of an earlier run), and only:
+  - after the poller has existed 60 s (so rows of a restart keep their hashes until the files settle again);
+  - when the app is idle by the automatic rescan's rule: no scan, no file action, the startup finished, no index rebuild
+    request, and no hashing of other files (hashing of inbox files does not hold it back; a re-check only holds it back
+    through queued hash jobs). Otherwise it waits for the next tick.
+  It holds `_inbox_scanning`, which file actions respect (`_take_slot`, `_check_idle`: "The Downloads inbox is being
+  read: try again in a moment."); it does not use or change `scan_status()`. Its writes are under `_write_lock` and
+  only while the inbox is still on with the same path.
+- Then hashing of the new or changed inbox rows is queued (always, whatever `hash_auto` says: a move needs the hash;
+  like any `start_hashing`, this resumes a paused hash queue); when hashing ends, `_after_hashing` runs the Civitai
+  lookup **only when `civitai_auto` is on**.
+
+## Suggestions: `inbox_list()`
+
+Rows: the index rows of the inbox whose path is ready **now** (with the same size and mtime as the poller sees), each:
+
+```python
+{'key', 'name', 'path', 'size', 'mtime', 'kind' (header kind), 'format', 'base_model',
+ 'civitai': {'model', 'version', 'type', 'base_model', 'url'} | None, 'hash_state' ('none'|'queued'|'hashing'|'done'|...),
+ 'sha256', 'suggest_kind' ('loras', ... | ''), 'suggest_from' ('civitai' | 'header' | ''),
+ 'suggest_root_id', 'suggest_root_label', 'suggest_folder' (the kind folder, '' = none),
+ 'side_files': [names that travel with it], 'shared': name of a same-stem model ('' = none),
+ 'already_have': [{'key', 'path', 'root_label'}], 'maybe_unfinished': bool, 'ticked_by_default': bool,
+ 'why_not_ticked': text ('' when ticked)}
+```
+
+- Kind: the Civitai model type when known (`LORA`, `LoCon`, `DoRA`, `LyCORIS` -> `loras`; `Checkpoint` ->
+  `checkpoints`, but `diffusion_models` when the header shows a diffusion-model-only file; `VAE` -> `vae`;
+  `TextualInversion` -> `embeddings`; `Controlnet` -> `controlnet`; `Upscaler` -> `upscale_models`), else the header
+  kind (`lora`, `checkpoint` (same diffusion-only override), `vae`, `text_encoder` -> `text_encoders`,
+  `diffusion_model`, `clip_vision`, `controlnet`, `upscaler` -> `upscale_models`, `embedding`). `llm`, `other` and
+  unknown: no suggestion (the row needs the user to pick).
+- **Diffusion-model-only** (`headers.diffusion_only`): a GGUF file; or a safetensors file with tensors, no LoRA marker,
+  and no VAE or text-encoder tensors (names starting with `first_stage_model.`, `cond_stage_model.`, `conditioner.`,
+  `vae.`, `text_encoders.`, `text_model.`, `encoder.`, `decoder.`). The tensor names are read from the file when needed
+  (cached per path, size and mtime); the index keeps no tensor names.
+- Target: `inbox_target_root` when it names a turned-on `comfyui` source, else the only turned-on `comfyui` source,
+  else none ("Choose the ComfyUI folder for the inbox in Settings.").
+- `already_have`: rows of other turned-on sources with the same finished SHA-256. `maybe_unfinished`: the header could
+  not be read (`damaged?`; "shorter than its header says" is the usual one: curl and wget write the final name
+  directly, and a stalled one passes the 60 s rule). `ticked_by_default` = a suggestion, hash done, not
+  `already_have`, not `maybe_unfinished`; `why_not_ticked` says which.
+
+## Moving: `inbox_plan_moves(items)` / `inbox_move_many(items, fingerprint)` (`inbox.plan_moves`, `inbox.move_many`)
+
+`items = [{'key', 'root_id', 'folder'}]` (the user's choice per file; the UI fills them from the suggestion).
+
+- **One plan** over all files: each file is planned with the single Move plan (`Library._plan('move', ...)`, the same
+  dry runs and refusals) plus the inbox rules. A refused file is listed with its reason and left out; the plan says
+  how many. Refused: not an inbox row; not ready now; no finished, current hash ("Wait until it is hashed": a cross
+  move needs the hash, and the plan binds it); `already_have` (the plan offers nothing: Move to Holding is the
+  existing Delete); `maybe_unfinished`; a destination that is not a turned-on, non-HF source, or is the inbox; a
+  target name another file of the list already takes; not enough free space (below).
+- **Free space**, cross moves only (same-drive moves are renames): the files of the list are summed per destination
+  source in order; a file is refused when the destination's free space (`fileop free`: in this process for Windows,
+  the WSL helper for WSL) is less than the sum so far + 1 GiB (`fsops.FREE_MARGIN`).
+- Answer: `{'items': [{'key', 'name', 'path', 'size' (model + side files), 'root_id', 'folder', 'target', 'cross',
+  'files': [{'path', 'size', 'model'}], 'refusal', 'warnings', 'included'}], 'included': n, 'refused': n,
+  'total_bytes', 'warnings', 'fingerprint'}`. `warnings` says, when any move is cross: "The originals go to the holding
+  folder after each copy is verified: the space in Downloads (C:) is freed only when the holding folder is emptied."
+- **The fingerprint** is a SHA-256 over, per included file in order: key, target root and folder, target path, cross,
+  the row's SHA-256, and every file of its plan (path, size, identity: size, mtime_ns, inode, device). The copy's
+  random `op_id` and partial names are not in it (they are new at every plan).
+- `inbox_move_many`: refused while inert or when an action or scan runs; a fingerprint is required; everything is
+  planned again and a different fingerprint raises `PlanChanged`. One action slot (op **`inbox-batch`**) and one worker
+  thread. Per file, in order:
+  1. Stop on Cancel or closing (between files).
+  2. Still ready now (the poller), then `Library._plan('move', key, root_id=..., folder=...)` again; the model's path,
+     size, identity and SHA-256, the target and cross must be the confirmed ones, and so must the side files, with one
+     exception: a file whose side files were shared at plan time (a same-stem model in Downloads, also in the list) takes
+     the side files that are its alone once the other has moved. Any other difference stops the batch (`changed`).
+  3. `Library._run_one(info, batch=<id>, before=still_allowed)`: the shared per-file body (start/end lines with
+     `batch`, hash-queue release, pickle wait, `_do_move` or `_do_copy`); `still_allowed` refuses when closing began or
+     the row is refused now. After a move the row's kind follows its new folder (`set_kind`, from `FOLDER_KINDS`).
+  The first failure stops the batch; files already moved stay moved. A **cross move that dies between the copy and
+  the hold** of the original is a failed file (`_do_copy`: "Copied and verified, but the original could not be moved
+  to the holding folder ... Both copies are there now."), so it stops the batch.
+- **Cancel**: checked between files; a copy that is running obeys Cancel as a single Move's copy does (its partial is
+  removed, the original stays) and the batch stops there. Steps after the copy (the hold of the original) run to their
+  end.
+- `batch=` works for a move: `_run_one` only adds the `batch` field to the log lines; `held_answer`, `_where` and the
+  keeper checks are Holding-batch things that the inbox batch does not use. The start line of a copy carries its
+  `partials`, so the startup check (`_note_unfinished_actions`) names a half copy of an inbox move like any other.
+- Status: `action_status()` has `op` `inbox-batch`, `name` = the current file, and `batch_done` / `batch_total` (files)
+  while it runs (`done` / `total` are the current copy's bytes, as for a single move). At the end `last` = `{'op':
+  'inbox-batch', 'ok', 'code', 'message', 'time', 'done': [{name, path, key, to}], 'not_done': [{name, path, key}],
+  'key': None, 'from_key': None}`.
+- `actions.log`: a start and end line with op `inbox-batch` (paths, sizes, targets) and one start/end per file (op
+  `move`, `batch` = its id). History: "Move from Downloads (batch)", the batch's id in `batch`; the startup note says
+  "a Downloads inbox move did not finish", never a Holding batch. `close()` waits for it like a Holding batch
+  (`BATCH_CLOSE_WAIT`; the copy itself is cancelled by close).
+
+## Library API (for the UI)
+
+```python
+inbox_settings() -> {'path', 'on', 'target_root', 'target_root_effective', 'target_why',
+                     'target_choices': [{'id', 'label', 'side'}], 'error'}
+set_inbox(path: str) -> None          # '' = off; ValueError with the refusal; saves, drops old rows, (re)starts polling
+set_inbox_target(root_id: str) -> None  # '' = automatic; ValueError unless a turned-on comfyui source
+downloads_folder() -> str             # the real Downloads folder ('' when none)
+inbox_status() -> {'on', 'path', 'polling', 'last_poll' (wall time | None), 'ready', 'waiting', 'scanning', 'error'}
+inbox_list() -> list[dict]            # see "Suggestions"
+inbox_waiting() -> [{'name', 'path', 'size', 'reason', 'why', 'since'}]
+inbox_plan_moves(items) -> dict       # blocks (WSL free space, dry runs): off the UI loop
+inbox_move_many(items, fingerprint) -> None   # starts the batch; follow action_status()
+inbox_check_now() -> None             # a poll at the next moment (the thread wakes)
+```
+
+Every method that changes something refuses while inert (`SETTINGS_PROBLEM`).
+
+## Test guard
+
+While `RULZ_ML_TEST_ROOT` is set, an inbox folder outside the test root is refused (`set_inbox`, at start, and in the
+poller's listing itself), and so is the real Downloads folder (`SHGetKnownFolderPath`, which ignores the tests'
+`USERPROFILE`, and `%USERPROFILE%\Downloads` of the real profile) by name.
+
+## Index
+
+Additive only: index meta `inbox_path`; a new method `Index.set_kind(key, kind)` (rows after an inbox move). No new
+table, no new column. Each inbox scan adds a row to `scans` that is never finished (`last_finished` is unchanged).
+The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): state `ok`, `roots` unchanged.
+
+## Not tested for real
+
+- No run against the owner's real Downloads folder or a real browser download (Chrome, Firefox, curl): the sequences
+  are simulated on temp folders with a fake clock.
+- The cross-side move Downloads -> WSL ComfyUI runs with the WSL helper mocked (copy, free); the Windows -> Windows
+  cross-drive move runs for real on temp folders with `same_fs` patched.
+- `SHGetKnownFolderPath` is only read (its answer is not checked against a known value on another PC).
+- The poller thread itself runs only in one test that turns it on; the others drive the tick with a fake clock.
+
+## Known items after 0.10.0
+
+- A move outside the inbox (the single Move) still carries the old row's kind until a scan reads the header again
+  (the scan reuses a row's kind while its size and mtime are unchanged); only inbox moves set the kind from the new
+  folder.

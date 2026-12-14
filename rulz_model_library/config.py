@@ -13,8 +13,11 @@ from pathlib import Path
 from typing import Literal
 
 Side = Literal['win', 'wsl']
-RootKind = Literal['comfyui', 'trainer', 'llm', 'hf_cache', 'custom']
+RootKind = Literal['comfyui', 'trainer', 'llm', 'hf_cache', 'custom', 'downloads']
+# 'downloads' (0.10.0) is the in-memory Downloads inbox root only: it is never saved in roots, so it is not here (a
+# saved root with that kind loads as 'custom')
 ROOT_KINDS = ('comfyui', 'trainer', 'llm', 'hf_cache', 'custom')
+INBOX_KIND = 'downloads'
 IS_WINDOWS = sys.platform.startswith('win')
 
 
@@ -77,6 +80,8 @@ class Settings:
     civitai_previews: bool = False  # download Civitai preview pictures into the app's data folder (never next to models)
     civitai_updates: bool = False  # 0.8.0: ask Civitai which newer versions exist (sends the Civitai model number only)
     workflow_folders: list[WorkflowFolder] = field(default_factory=list)  # ComfyUI workflow folders (0.7.0); never scanned for models
+    inbox_path: str = ''  # 0.10.0: the Downloads inbox (a Windows folder); '' = off. Never one of the roots
+    inbox_target_root: str = ''  # 0.10.0: id of the turned-on comfyui source the inbox suggests; '' = the only one
 
 
 def data_dir() -> Path:
@@ -133,7 +138,7 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
     bad: list[str] = []
     if not isinstance(data, dict):
         return s, bad
-    for name in ('host', 'wsl_distro'):
+    for name in ('host', 'wsl_distro', 'inbox_path', 'inbox_target_root'):
         if name in data:
             if isinstance(data[name], str):
                 setattr(s, name, data[name])

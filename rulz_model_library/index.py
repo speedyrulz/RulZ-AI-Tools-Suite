@@ -581,6 +581,13 @@ class Index:
             raise
         self._bump()
 
+    def set_kind(self, key: str, kind: str) -> None:
+        """0.10.0: the kind of a row after a Downloads inbox move (it follows the new model-type folder)."""
+        conn = self._conn()
+        conn.execute('UPDATE files SET kind=? WHERE key=?', (kind, key))
+        conn.commit()
+        self._bump()
+
     def delete_key(self, key: str) -> int:
         """Drop one row (the file went to the holding folder)."""
         conn = self._conn()

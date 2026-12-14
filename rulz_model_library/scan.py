@@ -100,10 +100,14 @@ def _root_has_rows(root: Root, known, has_known) -> bool:
 
 def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: list[str],
               cancel: threading.Event | None = None, known: Callable[[str], dict | None] | None = None,
-              has_known: Callable[[], bool] | None = None) -> bool:
+              has_known: Callable[[], bool] | None = None, only: dict | None = None) -> bool:
     """List one root, calling emit(record) per file. Returns True only when the whole root was seen (no error, not
     cancelled): then the caller may drop the rows this scan did not see. `known(key)` gives the index row of a file:
-    a file whose size and mtime did not change is not read again."""
+    a file whose size and mtime did not change is not read again.
+
+    0.10.0, the Downloads inbox (kind 'downloads'): only the files of `only` ({path: (size, mtime_ns)}, the ready
+    files the inbox poller saw) are listed, each looked at again by path and left out when it changed since; the
+    folder is never walked. Without `only` nothing is listed and the answer is "not complete" (rows kept)."""
     problems = []
 
     def note(path: str, message: str) -> None:
@@ -111,6 +115,10 @@ def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: lis
         if len(errors) < MAX_ERRORS:
             errors.append('%s: %s' % (path, message))
 
+    if root.kind == 'downloads':
+        if only is None or root.side != 'win':
+            return False
+        return _scan_ready(root, only, emit, note, cancel, known) and not problems
     if root.side == 'wsl':
         ok = _scan_wsl(root, distro, emit, note, cancel, known if _root_has_rows(root, known, has_known) else None)
         return ok and not problems
@@ -132,6 +140,37 @@ def scan_root(root: Root, distro: str, emit: Callable[[dict], None], errors: lis
         emit(build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], item['is_link'],
                           item['real_path'], header, error))
     return not problems
+
+
+def _scan_ready(root: Root, only: dict, emit, note, cancel, known) -> bool:
+    """The inbox scan (see scan_root): the top-level files of `only` that are still as the poller saw them."""
+    top = os.path.normcase(os.path.normpath(root.path))
+    for path in sorted(only):
+        if cancel is not None and cancel.is_set():
+            return False
+        if os.path.normcase(os.path.dirname(os.path.normpath(path))) != top:
+            continue  # never below the top level
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue  # gone since the poll: not ready any more
+        if (st.st_size, st.st_mtime_ns) != tuple(only[path]):
+            continue  # changed since the poll: not ready any more
+        item = headers.model_file_item(path, note, missing_ok=True)
+        if item is None or item['is_link'] or item['error']:
+            continue
+        if item['fmt'] == 'bin' and not headers.bin_is_model(path):
+            continue
+        key = 'win:' + item['path']
+        old = known(key) if known else None
+        if _unchanged(old, '', item['size'], item['mtime']):
+            emit(_from_row(root, old, item['path'], item['size'], item['mtime'], item['fmt'], False,
+                           item['real_path']))
+            continue
+        header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
+        emit(build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], False, item['real_path'],
+                          header, error))
+    return True
 
 
 def _scan_wsl(root: Root, distro: str, emit, note, cancel, known=None) -> bool:
