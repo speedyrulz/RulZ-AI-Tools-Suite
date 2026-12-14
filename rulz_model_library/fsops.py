@@ -40,6 +40,7 @@ SIDE_SUFFIXES = ('.preview.png', '.preview.jpg', '.preview.jpeg', '.preview.webp
 HOLDING_NAME = '.rulz-model-trash'
 # all used with fullmatch (or search with \Z): '$' would also match before a trailing newline
 ENTRY_ID = re.compile(r'\d{8}T\d{6}Z-[0-9a-f]{8}\Z')
+NONCE = re.compile(r'[0-9a-f]{16,64}\Z')  # 0.9.0: a hold's own token in its journal
 OP_ID = re.compile(r'[0-9a-f]{12}\Z')
 PARTIAL = re.compile(r'\.rulz-partial-[0-9a-f]{12}\Z')
 HEX64 = re.compile(r'[0-9a-f]{64}\Z')
@@ -1444,8 +1445,11 @@ def _verifier(paths, verify):
 
 
 def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots, all_roots, expect_size,
-         expect_mtime, dry: bool = False, verify=None) -> dict:
+         expect_mtime, dry: bool = False, verify=None, nonce=None) -> dict:
     """Move a model file and its side files into a new holding entry (journal first, state moving -> held).
+
+    nonce (0.9.0, optional): a token of the caller's, written in the journal and listed by held-list, so the caller
+    can tell the entry its own hold made (a batch whose hold gave no answer) from any other.
 
     verify: the exact files a verified copy was made of ([{'name','size','mtime_ns', 'ino'?, 'dev'?}]). Then the
     files found now must be exactly those, each unchanged, checked again right before it moves; anything changed,
@@ -1481,6 +1485,8 @@ def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots
             time.sleep(0.01)
     journal = {'version': 1, 'id': eid, 'side': side, 'state': 'moving', 'reason': reason, 'held_at': time.time(),
                'root_id': root_id or '', 'files': files}
+    if isinstance(nonce, str) and _match(NONCE, nonce):
+        journal['nonce'] = nonce
     try:
         _write_journal(holding, eid, journal, create=True)
     except BaseException:
@@ -1612,7 +1618,8 @@ def held_list(holdings, side: str) -> list:
             out.append({'holding': holding, 'id': eid, 'side': side, 'state': j.get('state'),
                         'reason': j.get('reason') or '', 'root_id': j.get('root_id') or '',
                         'held_at': held_at if _finite_time(held_at) else None, 'files': files,
-                        'problem': problem})
+                        'problem': problem,
+                        'nonce': j['nonce'] if isinstance(j.get('nonce'), str) and _match(NONCE, j['nonce']) else ''})
         for n in names:  # entry folders with no journal: shown, never touched
             if _match(ENTRY_ID, n) and n not in journals and _plain_dir(os.path.join(holding, n)):
                 files = _dir_files(os.path.join(holding, n))
@@ -2241,7 +2248,7 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
             return hold(req['path'], req.get('holding') or None, side, req.get('root_id') or '',
                         req.get('reason') or 'delete', req.get('sha256'), _roots(req),
                         _roots(req, 'all_roots') or _roots(req), req.get('expect_size'), req.get('expect_mtime'),
-                        dry, req.get('verify'))
+                        dry, req.get('verify'), req.get('nonce'))
         if op == 'held-list':
             holdings = req.get('holdings')
             if not holdings:

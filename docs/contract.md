@@ -1896,20 +1896,38 @@ Only Delete (move to Holding). No batch rename or move.
 
 Review fixes (each has a test in `tests/test_090_*.py` that fails on the code before the review):
 
-- **Closing during a batch**: no new file starts once closing has begun (checked between files and again right
-  before the hold). The file in progress finishes its after-move steps (keeper check, Holding look-up, put-back) with
-  the distro the batch started with, even though `_wsl_distro()` answers nothing while closing; `close()` waits up to
-  `BATCH_CLOSE_WAIT` (120 s) for a batch's worker instead of 10 s.
+- **Closing during a batch**: no new file starts once closing has begun (checked between files, again right
+  before the hold, and in the `before` hook after the hash and pickle waits, so a hold never starts after closing
+  began). The file in progress finishes its after-move steps (keeper check, Holding look-up, put-back) with the
+  distro the batch started with, even though `_wsl_distro()` answers nothing while closing. `close()` waits for a
+  batch's worker up to `BATCH_CLOSE_WAIT`: the sum of the real limits of every step the current file may still take
+  (hash release 120 s, two pickle waits of 60 s, six WSL agent runs at the 120 s idle limit, plus 60 s: 1080 s).
+  If the worker is still alive after that, the index is **not** closed (the process ends with it open; an error is
+  logged).
+- **A durable mark for the after-move check**: before a keep pair's after-move check, the batch writes a
+  `batch-check` start line in actions.log naming the Holding entry (`held: {holding, id}`) and the keeper; the end
+  line follows when the check (and any put-back) is done. A check that never ended (app killed, or the hard limit
+  above) is an unfinished action: the next start logs the file, the Holding folder and the entry id; History shows
+  it as "Check after move (batch)", unfinished, from the file's old path to the entry folder (`<holding>\<id>`),
+  with a reason that says it is not removed automatically; and the automatic Holding cleanup leaves that entry alone
+  for as long as the line stays unfinished (unfinished lines are carried over by the log rotation), so it stays
+  until the owner restores or empties it by hand. Finished checks that passed are not shown in
+  History.
 - **A hold that moved the file and then failed**: `_do_hold` records the hold's answer on the plan right after the
-  move. When the per-file body fails without it, the file is looked up in its holding folder (an entry made by this
-  batch whose model came from that path) or on disk. Whenever the file is in Holding the keeper check and put-back
-  still run, and the file is reported as moved ("was moved to the holding folder, but then: ..."), put back, or
-  "may have been moved ... check the Holding tab" when neither place can confirm it. Any error in the after-move
-  check counts as "could not be looked at" and the file is put back.
+  move. Each batch hold also carries a random token (`nonce`, 32 hex characters) that `fsops.hold` writes into the
+  entry's journal and held-list returns (additive, stdlib, older journals have none). When the per-file body fails
+  without an answer, the batch lists the holding folder and takes only the entry with its own token, and only when
+  that entry finished (state held, no problem) and holds the model file from that path: then the keeper check and
+  put-back run and the file is reported as moved ("was moved to the holding folder, but then: ..."). An entry with
+  its token in any other state (still `moving`, files missing), or no entry while the file is gone from its place,
+  is reported as "may have been moved ... check the Holding tab" and **nothing is put back**. No entry and the file
+  still in place: "was not moved". Any error in the after-move check counts as "could not be looked at" and the
+  file is put back.
 - **Path spellings** (`physical`): `\\?\`, `\\?\UNC\`, `\\.\`, `\\.\UNC\` prefixes; `/` and repeated separators;
   trailing dots and spaces of each Windows segment; a doubled leading `//` and repeated `/` on WSL;
-  `wsl$` and `wsl.localhost` are one host for any distro (compared without case): the active or configured distro
-  maps to `('wsl', /x)`, another one to `('wsl:<distro>', /x)`; `/mnt/<d>/` seen through any distro is the Windows
+  `wsl$` and `wsl.localhost` are one host for any distro (compared without case): only the active distro (the
+  one the WSL rows belong to) maps to `('wsl', /x)`; any other one, the configured one included while a distro
+  change waits for a restart, maps to `('wsl:<distro>', /x)`; `/mnt/<d>/` seen through any distro is the Windows
   drive. An existing 8.3 short name is made long (`GetLongPathNameW`, only for paths with `~`). Known gap: a short
   name of a path that does not exist, and bind mounts or other aliases nothing can name; the hard-link check
   (device + inode) and the after-move keeper check stay the safety net.
@@ -1931,7 +1949,8 @@ Safer choices made where the text above is silent:
 - The same-file refusal applies to any file of the batch that is any keeper seen through another path, to a file that
   is itself a keeper in the list, and to a second name of one file in one batch; `keep_one_plan` leaves a second
   alias of a deleted copy alone.
-- Both the active and the configured distro count as "configured" for the UNC form.
+- Only the active distro is untagged in the UNC form (second review: the configured one alone could make two
+  different files compare equal).
 - The after-hold check also compares size and mtime; a look that fails counts as gone (the file is put back). After a
   put-back the index row is not re-inserted: the message says to rescan.
 - `total_bytes` counts model files only, without hard links of their keeper.

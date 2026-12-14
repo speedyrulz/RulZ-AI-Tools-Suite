@@ -309,9 +309,11 @@ def test_a_keeper_that_vanishes_with_the_held_file_is_put_back(libs, tmp_path, c
     lines = log_lines(tmp_path)
     bid = lines[0]['action']
     assert [(x['event'], x['op']) for x in lines] == [('start', 'batch'), ('start', 'delete'), ('end', 'delete'),
-                                                      ('start', 'restore'), ('end', 'restore'), ('end', 'batch')]
-    assert all(x.get('batch') == bid for x in lines[1:-1])
-    assert lines[4]['ok'] is True
+                                                      ('start', 'batch-check'), ('start', 'restore'),
+                                                      ('end', 'restore'), ('end', 'batch-check'), ('end', 'batch')]
+    assert all(x.get('batch') == bid for x in lines[1:-1] if x['event'] == 'start')
+    assert lines[5]['ok'] is True and lines[6]['ok'] is False and lines[6]['result'] == {'state': 'back'}
+    assert lines[3]['held']['id'] and lines[3]['action'] == lines[6]['action']
 
 
 def test_a_failed_put_back_says_where_the_file_is(libs, tmp_path, copies, monkeypatch):
@@ -628,3 +630,186 @@ def test_the_keeper_recheck_redoes_the_delete_set_link_and_same_file_rules(libs,
     monkeypatch.setattr(lib._index, 'get',
                         lambda key: dict(real(key), real_path=str(copies['models'])) if key == b else real(key))
     assert batch.recheck_keeper(lib, e, sha) == batch.SAME_FILE
+
+
+# ---------------------------------------------------------------- second review (Codex) fixes
+
+def holding_of(entry):
+    """An entry of lib.held() (its 'entry' is side|holding|id) or of an op answer (holding, id)."""
+    return entry['holding'] if 'holding' in entry else entry['entry'].split('|')[1]
+
+
+def journal_path(entry):
+    return Path(holding_of(entry)) / (entry['id'] + '.json')
+
+
+def edit_journal(entry, **kw):
+    p = journal_path(entry)
+    j = json.loads(p.read_text(encoding='utf-8'))
+    j.update(kw)
+    p.write_text(json.dumps(j), encoding='utf-8')
+
+
+def test_close_waits_long_enough_for_every_step_of_the_current_file():
+    from rulz_model_library import fileops, service
+    steps = service.HASH_RELEASE_TIMEOUT + 2 * service.PICKLE_WAIT + 6 * fileops.WSL_IDLE_TIMEOUT
+    assert service.BATCH_CLOSE_WAIT >= steps
+
+
+def test_close_never_closes_the_index_under_a_running_batch(libs, tmp_path, copies, monkeypatch):
+    import threading
+    from rulz_model_library import service
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    fp = fp_of(lib, [b], {b: a})
+    go, inside = threading.Event(), threading.Event()
+    real = batch._check_after_move
+
+    def slow_check(*args):
+        inside.set()
+        go.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(batch, '_check_after_move', slow_check)
+    monkeypatch.setattr(service, 'BATCH_CLOSE_WAIT', 0.3)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    assert inside.wait(30)
+    worker = lib._act_thread
+    lib.close()  # gives up waiting after 0.3 s here
+    assert worker.is_alive() and not lib._index._closed
+    go.set()
+    worker.join(30)
+    assert not worker.is_alive()
+    lines = log_lines(tmp_path)
+    assert [x['event'] for x in lines if x['op'] == 'batch-check'] == ['start', 'end']
+    lib._index.close()
+
+
+def test_an_unfinished_batch_check_shows_and_holds_back_the_auto_empty(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    fp = fp_of(lib, [b], {b: a})
+
+    def dies(*args):  # the app went away during the check: no end line
+        raise RuntimeError('killed (test)')
+
+    monkeypatch.setattr(batch, '_check_after_move', dies)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    wait_action(lib)
+    (entry,) = lib.held()
+    hist = [r for r in lib.action_history() if r['op'] == 'batch-check']
+    assert [r['result'] for r in hist] == ['unfinished']
+    lib.close()
+    edit_journal(entry, held_at=time.time() - 40 * 86400)
+    monkeypatch.setattr(Library, 'AUTO_EMPTY', True)
+    lib2 = libs(roots3(tmp_path), holding_days=30)
+    import threading
+    assert lib2._unchecked_entries()
+    wait_until(lambda: not any(x.name == 'ml-auto-empty' for x in threading.enumerate()))
+    assert journal_path(entry).exists() and not copies['more'].exists()
+    assert not [x for x in log_lines(tmp_path) if x.get('event') == 'auto-empty']
+
+
+def test_a_batch_hold_writes_its_nonce_in_the_journal(libs, tmp_path, copies):
+    lib = ready(libs, tmp_path)
+    b = k(copies['more'])
+    lib.delete_many([b], fingerprint=fp_of(lib, [b]))
+    assert wait_action(lib)['last']['ok']
+    (entry,) = lib.held()
+    nonce = json.loads(journal_path(entry).read_text(encoding='utf-8'))['nonce']
+    assert len(nonce) == 32
+    from rulz_model_library import fsops
+    (listed,) = fsops.held_list([holding_of(entry)], 'win')
+    assert listed['nonce'] == nonce
+
+
+def test_an_earlier_entry_of_the_same_path_is_not_taken_for_this_hold(libs, tmp_path, copies, make_st, monkeypatch):
+    lib = ready(libs, tmp_path)
+    b = k(copies['more'])
+    lib.delete(b)
+    first = wait_action(lib)
+    assert first['last']['ok'] and len(lib.held()) == 1
+    p = make_st(copies['more'], {'w': ('F32', [8])}, {'same': 'yes'})  # the same path again, right away
+    os.utime(p, (3000.0, 3000.0))
+    scan_and_wait(lib)
+    hash_and_wait(lib)
+    real_op = lib._op
+
+    def op(side, req, *args, **kw):
+        if req.get('op') == 'hold' and not req.get('dry_run'):
+            raise batch.OpFailed('os', 'the WSL helper stopped responding (test)')  # nothing moved
+        return real_op(side, req, *args, **kw)
+
+    fp = fp_of(lib, [b])
+    monkeypatch.setattr(lib, '_op', op)
+    lib.delete_many([b], fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'was not moved' in last['message'] and last['done_names'] == []
+    assert copies['more'].exists() and len(lib.held()) == 1
+
+
+def test_an_unfinished_entry_of_this_hold_is_reported_and_nothing_is_put_back(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    real_op = lib._op
+
+    def op(side, req, *args, **kw):
+        out = real_op(side, req, *args, **kw)
+        if req.get('op') == 'hold' and not req.get('dry_run'):
+            edit_journal(out, state='moving')
+            raise batch.OpFailed('os', 'the WSL helper stopped responding (test)')
+        return out
+
+    fp = fp_of(lib, [b], {b: a})
+    monkeypatch.setattr(lib, '_op', op)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'may have been moved' in last['message'] and 'Holding tab' in last['message']
+    assert not copies['more'].exists()  # not put back from an entry that did not finish
+    assert not [x for x in log_lines(tmp_path) if x.get('op') == 'restore']
+
+
+def test_closing_during_the_waits_stops_a_windows_hold(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    b = k(copies['more'])
+    fp = fp_of(lib, [b])
+    real = lib._hash.release
+
+    def release(side, real_path, timeout):
+        lib._shutdown.set()  # close() begins while the file waits for the hash queue
+        return real(side, real_path, timeout)
+
+    monkeypatch.setattr(lib._hash, 'release', release)
+    lib.delete_many([b], fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'closing' in last['message'] and copies['more'].exists()
+
+
+def test_only_the_active_distro_is_untagged():
+    import types
+    lib = types.SimpleNamespace(_active='Ubuntu', _settings=types.SimpleNamespace(wsl_distro='Debian'))
+    ds = batch._distros(lib)
+    assert ds == ('Ubuntu',)
+    assert physical('win', '\\\\wsl$\\Debian\\h\\x', ds, True) != physical('wsl', '/h/x', ds, True)
+    assert physical('win', '\\\\wsl$\\ubuntu\\h\\x', ds, True) == physical('wsl', '/h/x', ds, True)
+    assert batch._distros(types.SimpleNamespace(_active='', _settings=lib._settings)) == ()
+
+
+def test_an_unfinished_batch_check_names_its_holding_entry(libs, tmp_path, copies, monkeypatch, caplog):
+    import logging
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    fp = fp_of(lib, [b], {b: a})
+    monkeypatch.setattr(batch, '_check_after_move', lambda *args: (_ for _ in ()).throw(RuntimeError('killed (test)')))
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    wait_action(lib)
+    (entry,) = lib.held()
+    folder = str(Path(holding_of(entry)) / entry['id'])
+    lib.close()
+    caplog.set_level(logging.WARNING, logger='rulz_model_library.service')
+    lib2 = libs(roots3(tmp_path))
+    note = [r.getMessage() for r in caplog.records if 'did not finish checking' in r.getMessage()]
+    assert len(note) == 1 and entry['id'] in note[0] and holding_of(entry) in note[0]
+    (row,) = [r for r in lib2.action_history() if r['op'] == 'batch-check']
+    assert row['result'] == 'unfinished' and row['to'] == folder and row['from'] == str(copies['more'])
+    assert folder in row['reason'] and 'not removed automatically' in row['reason']
