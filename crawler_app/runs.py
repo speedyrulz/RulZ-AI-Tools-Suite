@@ -629,7 +629,13 @@ class Run:
             else:
                 await route.abort("failed")
                 return
-            if target is None or not req.is_navigation_request() or req.method not in ("GET", "HEAD"):
+            if target is not None and req.is_navigation_request() and req.method not in ("GET", "HEAD") \
+                    and _origin(target) != _origin(url):
+                # A form sent to one site and redirected to another: never shown under the first site's address (the
+                # other site's page would run as the first site). A 303 sends the browser there with a plain GET; the
+                # form itself is not sent again (a cross-site hop always drops it, see above).
+                await route.fulfill(status=303, headers={"location": target}, body="")
+            elif target is None or not req.is_navigation_request() or req.method not in ("GET", "HEAD"):
                 # Pictures, scripts, the page's own fetches, and any request that is not a GET or HEAD (a form sent by
                 # POST: the guard has sent it already, the browser must never send it again): the checked answer
                 # itself, so nothing is asked twice. A page sent this way keeps its first address.
