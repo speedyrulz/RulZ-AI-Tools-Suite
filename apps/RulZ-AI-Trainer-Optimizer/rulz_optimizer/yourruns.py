@@ -151,7 +151,10 @@ def _run_marks(marks: dict) -> dict[str, list[tuple[float, str]]]:
     for key, value in marks.items():
         head, when = marks_mod.split_run_key(key)
         mark = _mark_value(value)
-        if when is not None and mark:
+        # a per-run mark is saved with the same time it is keyed by; an older per-folder mark of a folder whose own
+        # name ends in "@<digits>" is not (no time, or its config time), so it is not read as another folder's run
+        given = _number(value.get('started')) if isinstance(value, dict) else None
+        if when is not None and mark and given is not None and int(given) == when:
             out.setdefault(head, []).append((float(when), mark))
     return out
 
