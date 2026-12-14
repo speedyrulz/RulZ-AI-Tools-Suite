@@ -179,6 +179,32 @@ page learns of changes by asking for the queue every 3 seconds while it is open 
 that can't be read is moved aside as `queue.json.bad-<time>`; one written by a newer version is shown but never
 changed.
 
+**Sites that need a sign-in** (since 1.13.0): open **Sign-ins**, type the site and press **Open sign-in window**. A
+normal Chromium window opens at the site; sign in there yourself (the app never sees your password), then press
+**Save sign-in** (or **Discard**). Closing the window saves nothing until you press Save. Only the cookies of that
+site and its subdomains are kept (a Google or other provider sign-in leaves its own cookies out), in `sessions\`
+in the app folder, one file per site; they are never shown, logged, zipped or exported. A search of a site with a
+saved sign-in shows **Use my saved sign-in for this site** (ticked); its pictures are then downloaded with the
+session too. While signed in the crawl never opens addresses that look like log out, delete, remove, unsubscribe
+or deactivate, also when a page or picture redirects there, and a start address like that is refused. After three
+pages in a row that send it to a sign-in page, the search stops with "The site seems to have signed you out; sign
+in again." **Forget** deletes a saved sign-in. Sign-ins can only be made or used from this PC itself, never from a
+phone or another device (also with `--host 0.0.0.0`). Limits: some sites ban accounts that crawl; CAPTCHAs and
+two-step sign-in still need you in the window; Google and some other providers may refuse an automated browser;
+sign-in at a shared address such as `github.io` is refused. Known limit: after a checked redirect, a page load
+asks for the final address once more; a site that answers that address differently the second time is not
+checked again.
+
+**Export as training dataset** (since 1.13.0): on a finished search, **Export as training dataset** copies the shown
+pictures (the chosen description and **Show confidence**, as the zip) into an empty or new folder, each with a
+same-name `.txt` caption written by the crawler's own model, the layout RulzTrainer and the Training Captioner use.
+Options: a trigger word at the start of each caption, skip pictures smaller than a size, resize the long edge (never
+enlarged), crop to a square around the subject (the model finds the subject's box; a centre crop when it gives
+none), and the caption prompt (saved, with **Reset to default**). A picture that needs no change is copied byte for
+byte; others stay JPEG (quality 95) or become PNG. Nothing in the folder is ever overwritten and the originals are
+never changed. Expect about 2 s per picture on the GPU (about 2.5 s with crop). Exports can only be started from
+this PC itself.
+
 **Confidence** is the model's own probability for its yes/no answer, so clear-cut images score ~1.00 and
 borderline ones lower; the slider is most useful for subtle prompts.
 
@@ -197,6 +223,8 @@ Expect roughly 1–2 s per new image for each description; images checked before
 | `output/` | saved matches, one folder per run |
 | `checklists.json` | your saved checklists (made when you save the first one) |
 | `queue.json` | the search queue (made when you add the first search) |
+| `sessions/` | saved site sign-ins (cookies), one file per site (`CRAWLER_SESSIONS`); never shared |
+| `export_settings.json` | the training export's saved options and caption prompt |
 | `logs/` | `llama-server-gpu<N>.log(.err)` and `crawler-app.log` from the launcher |
 | `llama.cpp/` | the llama-server build the model runs in (optional: LM Studio's is used otherwise) |
 | `.venv/` | the app's Python environment |
@@ -226,8 +254,8 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 260 tests, real Chromium + a fake model; no GPU needed
-python -m pytest image_detection    # 126 engine tests, no GPU needed
+python -m pytest crawler_app        # 316 tests, real Chromium + a fake model; no GPU needed
+python -m pytest image_detection    # 154 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
 
