@@ -72,8 +72,14 @@ SCHEMA_VERIFY = """
 CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, size INTEGER, mtime REAL,
     expected TEXT, found TEXT, state TEXT, error TEXT, PRIMARY KEY (side, real_path));
 """
+# 0.7.0: what the ComfyUI workflow files name (refs is JSON), added the same way (not in the settings-problem state).
+SCHEMA_WORKFLOWS = """
+CREATE TABLE IF NOT EXISTS workflows (side TEXT, path TEXT, folder_id TEXT, name TEXT, size INTEGER, mtime REAL,
+    kind TEXT, refs TEXT, error TEXT, seen INTEGER, PRIMARY KEY (side, path));
+CREATE TABLE IF NOT EXISTS workflow_scanned (folder_id TEXT PRIMARY KEY, side TEXT);
+"""
 SCHEMA_BASE = SCHEMA
-SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY
+SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY + SCHEMA_WORKFLOWS
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
@@ -828,6 +834,163 @@ class Index:
             conn.rollback()
             return 0
         if cur.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    # ---- workflow files (0.7.0): one row per *.json file of a workflow folder, valid while size and mtime match
+
+    def workflow_rows(self) -> list[dict]:
+        """Every stored workflow file: side, path, folder_id, name, size, mtime, kind, refs (a list), error. A row whose
+        refs cannot be read has none."""
+        try:
+            rows = self._conn().execute('SELECT side, path, folder_id, name, size, mtime, kind, refs, error '
+                                        'FROM workflows').fetchall()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return []
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                refs = json.loads(d['refs']) if d['refs'] else []
+            except (ValueError, TypeError):
+                refs = []
+            d['refs'] = refs if isinstance(refs, list) else []
+            out.append(d)
+        return out
+
+    def workflow_known(self, folder_id: str) -> dict[str, tuple]:
+        """path -> (size, mtime) of the stored files of one folder (what a scan may skip when unchanged)."""
+        try:
+            rows = self._conn().execute('SELECT path, size, mtime FROM workflows WHERE folder_id=?',
+                                        (folder_id,)).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        return {r['path']: (r['size'], r['mtime']) for r in rows}
+
+    def put_workflows(self, folder_id: str, side: str, rows: list[dict], scan_id: int) -> None:
+        """Store parsed workflow files (replacing a row of the same side and path). Nothing in the settings-problem
+        state or without the table."""
+        if not self._repair or not rows:
+            return
+        conn = self._conn()
+        try:
+            for r in rows:
+                name = os.path.basename(r['path'].replace('\\', '/'))
+                conn.execute('INSERT OR REPLACE INTO workflows(side, path, folder_id, name, size, mtime, kind, refs, '
+                             'error, seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                             (side, r['path'], folder_id, name, int(r['size']), float(r['mtime']), r.get('kind') or '',
+                              json.dumps(r.get('refs') or []), (r.get('error') or '')[:300], int(scan_id)))
+            conn.commit()
+        except sqlite3.OperationalError as e:
+            conn.rollback()
+            if 'no such table' in str(e).lower():
+                return
+            raise
+        self._bump()
+
+    def touch_workflows(self, folder_id: str, side: str, paths: list[str], scan_id: int) -> None:
+        """The files a scan saw unchanged: they stay (their `seen` becomes this scan's)."""
+        if not self._repair or not paths:
+            return
+        conn = self._conn()
+        try:
+            conn.executemany('UPDATE workflows SET seen=?, folder_id=? WHERE side=? AND path=?',
+                             [(int(scan_id), folder_id, side, p) for p in paths])
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+
+    def finish_workflow_folder(self, folder_id: str, scan_id: int) -> int:
+        """After a complete scan of a folder: forget its files this scan did not see (rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM workflows WHERE folder_id=? AND seen IS NOT ?', (folder_id, int(scan_id)))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def delete_workflow_folder(self, folder_id: str) -> int:
+        """Forget every stored file of a folder that was turned off or removed, and its scanned marker (rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM workflows WHERE folder_id=?', (folder_id,))
+            mark = conn.execute('DELETE FROM workflow_scanned WHERE folder_id=?', (folder_id,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount or mark.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def delete_workflow_side(self, side: str) -> int:
+        """Forget the stored workflow files and scanned markers of one side (the WSL distro changed; rows only)."""
+        if not self._repair:
+            return 0
+        conn = self._conn()
+        try:
+            cur = conn.execute('DELETE FROM workflows WHERE side=?', (side,))
+            mark = conn.execute('DELETE FROM workflow_scanned WHERE side=?', (side,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount or mark.rowcount:
+            self._bump()
+        return cur.rowcount
+
+    def workflow_scanned_ids(self) -> set:
+        """The ids of the workflow folders whose last scan was complete."""
+        try:
+            return {r['folder_id'] for r in self._conn().execute('SELECT folder_id FROM workflow_scanned').fetchall()}
+        except sqlite3.OperationalError:
+            return set()
+
+    def set_workflow_scanned(self, folder_id: str, side: str, scanned: bool) -> None:
+        """Record (or clear) that a folder was read completely. Nothing in the settings-problem state."""
+        if not self._repair:
+            return
+        conn = self._conn()
+        try:
+            if scanned:
+                cur = conn.execute('INSERT OR REPLACE INTO workflow_scanned(folder_id, side) VALUES (?, ?)',
+                                   (folder_id, side))
+            else:
+                cur = conn.execute('DELETE FROM workflow_scanned WHERE folder_id=?', (folder_id,))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return
+        if cur.rowcount:
+            self._bump()
+
+    def keep_workflow_folders(self, folder_ids) -> int:
+        """Forget the stored files of every folder not in `folder_ids` (turned off, or removed from the settings)."""
+        if not self._repair:
+            return 0
+        ids = list(folder_ids)
+        conn = self._conn()
+        try:
+            if ids:
+                marks = ','.join('?' * len(ids))
+                cur = conn.execute('DELETE FROM workflows WHERE folder_id NOT IN (%s)' % marks, ids)
+                mark = conn.execute('DELETE FROM workflow_scanned WHERE folder_id NOT IN (%s)' % marks, ids)
+            else:
+                cur = conn.execute('DELETE FROM workflows')
+                mark = conn.execute('DELETE FROM workflow_scanned')
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return 0
+        if cur.rowcount or mark.rowcount:
             self._bump()
         return cur.rowcount
 

@@ -30,7 +30,8 @@ from pathlib import Path
 
 from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, verify, wsl
 from . import space as space_calc
-from .config import Root, RootKind, Settings, Side
+from . import workflows
+from .config import Root, RootKind, Settings, Side, WorkflowFolder
 from .fileops import OpFailed
 from .hashing import HashQueue
 from .index import Index, IndexDamaged, same_stat
@@ -64,11 +65,13 @@ AUTO_RESCAN_TICK = 15.0
 AUTO_RESCAN_QUIET = 60.0
 HISTORY_MAX = 500  # the history of file actions shows at most this many (the newest)
 CSV_COLUMNS = ('name', 'kind', 'base model', 'size (bytes)', 'modified', 'source', 'side', 'path', 'sha256',
-               'hash state', 'Civitai model', 'Civitai version', 'linked run', 'favourite', 'tags', 'note')
+               'hash state', 'Civitai model', 'Civitai version', 'linked run', 'favourite', 'tags', 'note',
+               'used_by')
 # 0.3.0: previews and the pickle check
 PREVIEW_SAMPLES = previews.MAX_RUN_SAMPLES  # the linked run's pictures shown under the main one
 RUNS_CACHE_SECONDS = 30.0  # the Trainer's run records are read again after this long (a preview asks for them)
 PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let go of its file
+WORKFLOW_PLAN_NAMES = 10  # a rename, move or delete plan names at most this many workflows that use the file
 PICKLE_KEEP = 200  # at most this many references of each kind are kept in the index per file
 PREVIEW_CACHE_SECONDS = 3.0  # one open file asks for its picture list ~13 times: they share one listing this long
 PREVIEW_QUEUE_MAX = 5000
@@ -225,6 +228,7 @@ class Library:
         self._closed = False
         self._init_thread: threading.Thread | None = None
         self._scan_thread: threading.Thread | None = None
+        self._wf_thread: threading.Thread | None = None  # finds the workflow folders of a start that has none
         # file actions: one at a time, on one worker thread
         self._act = {'running': False, 'op': '', 'name': '', 'phase': '', 'done': 0, 'total': 0, 'message': '',
                      'error': '', 'error_code': '', 'last': None}
@@ -269,6 +273,10 @@ class Library:
         if not self._settings.roots and self._may_first_start():
             self._init_thread = threading.Thread(target=self._first_start, name='ml-first-start', daemon=True)
             self._init_thread.start()
+        elif self._settings.roots and not self._settings.workflow_folders and self._may_first_start():
+            # an install from before 0.7.0 (it has folders, and no workflow folders yet)
+            self._wf_thread = threading.Thread(target=self._auto_workflow_folders, name='ml-wf-detect', daemon=True)
+            self._wf_thread.start()
         if self.AUTO_EMPTY and self._may_auto_empty:
             threading.Thread(target=self._auto_empty, name='ml-auto-empty', daemon=True).start()
         elif self.AUTO_EMPTY:
@@ -434,6 +442,149 @@ class Library:
                 self._settings = new
             return added
 
+    # ------------------------------------------------------------------ workflow folders (0.7.0)
+
+    def workflow_folders(self) -> list[WorkflowFolder]:
+        return list(self._settings.workflow_folders)
+
+    @staticmethod
+    def _free_workflow_id(used) -> str:
+        n = 1
+        while 'wf-%d' % n in used:
+            n += 1
+        return 'wf-%d' % n
+
+    def detect_workflow_folders(self) -> list[WorkflowFolder]:
+        """The user/<name>/workflows and user/<name>/subgraphs folders of the ComfyUI folders already listed, minus those
+        that overlap a workflow folder already listed. Nothing is saved. May look at a WSL folder: call it off the UI
+        loop."""
+        self._refuse_if_inert()
+        distro = self._wsl_distro()
+        kept: list[WorkflowFolder] = []
+        for f in sources.detect_workflow_folders(list(self._settings.roots), distro):
+            if find_overlap(f.side, f.path, list(self._settings.workflow_folders) + kept) is None:
+                kept.append(f)
+        return kept
+
+    def add_detected_workflow_folders(self, found: list[WorkflowFolder]) -> int:
+        """Add detected workflow folders that do not overlap a listed one. Returns how many were added."""
+        self._refuse_if_inert()
+        with self._lock:
+            folders = list(self._settings.workflow_folders)
+            used = {f.id for f in folders}
+            added = 0
+            for f in found:
+                if find_overlap(f.side, f.path, folders) is None:
+                    fid = self._free_workflow_id(used)
+                    used.add(fid)
+                    folders.append(dataclasses.replace(f, id=fid))
+                    added += 1
+            if added:
+                new = dataclasses.replace(self._settings, workflow_folders=folders)
+                self._write_settings(new)
+                self._settings = new
+            return added
+
+    def add_workflow_folder(self, side: Side, path: str, label: str = '') -> WorkflowFolder:
+        """Add a folder of workflow files the user named. The folder must exist and not overlap a listed one."""
+        self._refuse_if_inert()
+        path = (path or '').strip()
+        if side not in ('win', 'wsl') or not path:
+            raise ValueError('Choose a folder.')
+        if side == 'win':
+            path = os.path.normpath(path)
+            if not os.path.isdir(path):
+                raise ValueError('That folder does not exist: %s' % path)
+        else:
+            path = posixpath.normpath(path.replace('\\', '/'))
+            distro = self._wsl_distro()
+            if not distro:
+                raise ValueError('WSL did not answer.' if self._unanswered else 'WSL is not available.')
+            if not path.startswith('/'):
+                raise ValueError('Give the folder as a path inside WSL, like /home/me/ComfyUI/user/default/workflows.')
+            if not os.path.isdir(wsl.unc_path(distro, path)):
+                raise ValueError('That folder does not exist in %s: %s' % (distro, path))
+        with self._lock:
+            hit = find_overlap(side, path, self._settings.workflow_folders)
+            if hit is not None:
+                other, how = hit
+                if how == 'same':
+                    raise ValueError('That folder is already in the list.')
+                if how == 'inside':
+                    raise ValueError('That folder is inside %s, which is already read.' % other.label)
+                raise ValueError('That folder contains %s, which is already read.' % other.label)
+            fid = self._free_workflow_id({f.id for f in self._settings.workflow_folders})
+            base = ntpath.basename(path.rstrip('\\/')) if side == 'win' else posixpath.basename(path.rstrip('/'))
+            folder = WorkflowFolder(id=fid, label=label.strip() or ('%s (WSL)' % (base or path) if side == 'wsl'
+                                                                    else (base or path)),
+                                    side=side, path=path, enabled=True, detected=False)
+            new = dataclasses.replace(self._settings,
+                                      workflow_folders=list(self._settings.workflow_folders) + [folder])
+            self._write_settings(new)
+            self._settings = new
+        return folder
+
+    def set_workflow_folder_enabled(self, folder_id: str, enabled: bool) -> None:
+        """Turn a workflow folder on or off. Turning it off forgets its files in the index (rows only)."""
+        self._refuse_if_inert()
+        with self._lock:
+            folders = [dataclasses.replace(f, enabled=bool(enabled)) if f.id == folder_id else f
+                       for f in self._settings.workflow_folders]
+            new = dataclasses.replace(self._settings, workflow_folders=folders)
+            self._write_settings(new)
+            self._settings = new
+        if not enabled:
+            with self._write_lock:
+                self._index.delete_workflow_folder(folder_id)
+
+    def remove_workflow_folder(self, folder_id: str) -> None:
+        """Forget a workflow folder and its rows. Nothing on disk is touched."""
+        self._refuse_if_inert()
+        with self._lock:
+            new = dataclasses.replace(self._settings, workflow_folders=[f for f in self._settings.workflow_folders
+                                                                        if f.id != folder_id])
+            self._write_settings(new)
+            self._settings = new
+        with self._write_lock:
+            self._index.delete_workflow_folder(folder_id)
+
+    def rescan_workflow_folder(self, folder_id: str) -> None:
+        """Read this one workflow folder again, in the background (same refusals as rescan)."""
+        self._refuse_if_inert()
+        f = next((x for x in self._settings.workflow_folders if x.id == folder_id), None)
+        if f is None:
+            raise ValueError('That workflow folder is not in the list.')
+        if not f.enabled:
+            raise ValueError('Turn the folder on first.')
+        self.rescan(workflow_ids=[folder_id])
+
+    def _auto_workflow_folders(self, scan_after: bool = True) -> int:
+        """Find the workflow folders of the ComfyUI folders listed, once (an install that has none). Returns how many
+        were added. It runs in its own thread, or in the first-start thread (scan_after False: the first scan follows)."""
+        try:
+            if self._inert or not self._wait_startup():
+                return 0
+            if self._settings.workflow_folders or self._index.get_meta('workflow_folders_detected'):
+                return 0
+            found = self.detect_workflow_folders()
+            if not found or self._closed:
+                return 0
+            added = self.add_detected_workflow_folders(found)
+            if added:
+                with self._write_lock:
+                    self._index.set_meta('workflow_folders_detected', str(time.time()))
+                if scan_after and not self._closed:
+                    try:
+                        self.rescan(workflow_ids=[f.id for f in self._settings.workflow_folders])
+                    except ValueError as e:
+                        log.info('the first workflow folder scan did not start: %s', e)
+            return added
+        except Exception:
+            log.exception('finding the workflow folders failed')
+            return 0
+        finally:
+            self._release_index()
+
     # ------------------------------------------------------------------ the WSL distro (fixed per process)
 
     @staticmethod
@@ -477,6 +628,8 @@ class Library:
             if stored is not None or self._index.count_side('wsl'):
                 removed = self._index.delete_side('wsl')
                 log.info('WSL distro is now %s (was %s): dropped %d WSL rows', distro, stored, removed)
+            # the workflow files read through the old distro would look unchanged (same path, size, mtime) next time
+            self._index.delete_workflow_side('wsl')
             self._index.set_meta('wsl_distro', distro)
 
     def _release_index(self) -> None:
@@ -694,6 +847,7 @@ class Library:
                 log.exception('could not save the detected folders')
                 return
             self._settings = new
+        self._auto_workflow_folders(scan_after=False)
         try:
             self.rescan()
         except ValueError:
@@ -707,9 +861,10 @@ class Library:
             if self._scan['running']:
                 self._scan_cancel.set()
 
-    def rescan(self, root_ids: list[str] | None = None) -> None:
+    def rescan(self, root_ids: list[str] | None = None, workflow_ids: list[str] | None = None) -> None:
         """Start a scan in the background (nothing happens when one is running). ValueError while a file action
-        runs: scans and actions exclude each other."""
+        runs: scans and actions exclude each other. A scan of all folders (no root_ids) reads the workflow folders
+        too; workflow_ids scans only those workflow folders (and no model folder)."""
         self._refuse_if_inert()
         with self._lock:
             if self._act['running'] and self._act['op'] != 'auto-empty':  # it only touches holding folders
@@ -718,7 +873,11 @@ class Library:
                 return
             self._scan.update(running=True, root='', files=0, errors=[])
             self._scan_cancel.clear()
-        t = threading.Thread(target=self._scan_worker, args=(root_ids,), name='ml-scan', daemon=True)
+        if workflow_ids is not None:
+            t = threading.Thread(target=self._workflow_scan_worker, args=(list(workflow_ids),), name='ml-scan',
+                                 daemon=True)
+        else:
+            t = threading.Thread(target=self._scan_worker, args=(root_ids,), name='ml-scan', daemon=True)
         self._scan_thread = t
         t.start()
 
@@ -866,6 +1025,12 @@ class Library:
                         log.info('scan of %s: the source was removed meanwhile; nothing kept', root.id)
                 else:
                     log.warning('scan of %s was not complete; rows kept', root.id)
+            if not root_ids and not self._scan_cancel.is_set():  # a scan of all folders reads the workflow folders too
+                try:
+                    self._scan_workflow_folders(None)
+                except Exception as e:
+                    log.exception('reading the workflow folders failed')
+                    errors.append('workflow folders: %s' % e)
             # A cancelled scan (the user's Cancel, or the app closing) is not a finished one: the scan log and
             # "finished_at" record only a scan that went through its list of sources. close() sets _shutdown before
             # it cancels the scan, so a scan that ends in between is not a finished one either.
@@ -889,10 +1054,128 @@ class Library:
             self._start_pickle_check()
             self._release_index()
 
+    def _workflow_scan_worker(self, ids: list[str]) -> None:
+        """A scan of some workflow folders only (their own Rescan)."""
+        try:
+            self._scan_workflow_folders(ids)
+        except Exception as e:
+            log.exception('reading the workflow folders failed')
+            self._scan['errors'].append('workflow folders: %s' % e)
+        finally:
+            with self._lock:
+                self._scan.update(running=False, root='')
+            self._release_index()
+
+    def _scan_workflow_folders(self, only: list[str] | None) -> None:
+        """Read the workflow folders that are on (only those in `only` when given). A scan of all of them also drops
+        the rows of folders that are off or gone. Reads workflow files, writes only the index rows."""
+        if only is None:
+            with self._write_lock:
+                self._index.keep_workflow_folders([f.id for f in self._settings.workflow_folders if f.enabled])
+        folders = [f for f in self._settings.workflow_folders if f.enabled and (only is None or f.id in only)]
+        errors = self._scan['errors']
+        for f in folders:
+            if self._scan_cancel.is_set() or self._shutdown.is_set():
+                break
+            with self._lock:
+                self._scan['root'] = 'workflows'
+            try:
+                self._scan_workflow_folder(f, errors)
+            except Exception as e:
+                log.exception('reading the workflow folder %s failed', f.id)
+                errors.append('%s: %s' % (f.label, e))
+
+    def _workflow_folder_listed(self, f: WorkflowFolder) -> bool:
+        cur = next((x for x in self._settings.workflow_folders if x.id == f.id), None)
+        return cur is not None and cur.enabled and cur.side == f.side and cur.path == f.path
+
+    def _scan_workflow_folder(self, f: WorkflowFolder, errors: list[str]) -> None:
+        """One workflow folder: the files whose size and mtime did not change are kept as they are, the others are read
+        again, files that are gone lose their rows. Rows are written in short transactions."""
+        scan_id = int(time.time() * 1000)
+        known = self._index.workflow_known(f.id)
+        batch: list[dict] = []
+        touched: list[str] = []
+        problems: list[str] = []
+
+        def note(path: str, message: str) -> None:
+            problems.append(message)
+            if len(errors) < scan.MAX_ERRORS:
+                errors.append('%s: %s' % (path, message))
+
+        def flush() -> None:
+            if batch or touched:
+                with self._write_lock:
+                    if self._workflow_folder_listed(f):  # a folder that was removed meanwhile gets no rows back
+                        if batch:
+                            self._index.put_workflows(f.id, f.side, list(batch), scan_id)
+                        if touched:
+                            self._index.touch_workflows(f.id, f.side, list(touched), scan_id)
+                batch.clear()
+                touched.clear()
+
+        def on_row(row: dict) -> None:
+            batch.append(row)
+            if len(batch) >= SCAN_BATCH:
+                flush()
+
+        def on_same(path: str, size=None, mtime=None) -> None:
+            touched.append(path)
+            if len(touched) >= 500:
+                flush()
+
+        if f.side == 'win':
+            _count, complete = workflows.scan_folder(f.path, known, on_row, on_same, note, self._scan_cancel)
+        else:
+            distro = self._wsl_distro()
+            if not distro:
+                note(f.path, 'WSL did not answer' if self._unanswered else 'WSL is not available')
+                return
+            state = {'done': False}
+
+            def on_line(line: dict) -> None:
+                kind = line.get('type')
+                if kind == 'workflow' and isinstance(line.get('path'), str):
+                    refs = line.get('refs')
+                    on_row({'path': line['path'], 'size': int(line.get('size') or 0),
+                            'mtime': float(line.get('mtime') or 0), 'kind': line.get('kind') or '',
+                            'refs': refs if isinstance(refs, list) else [], 'error': line.get('error') or ''})
+                elif kind == 'same' and isinstance(line.get('path'), str):
+                    on_same(line['path'])
+                elif kind == 'error':
+                    note(line.get('path') or f.path, line.get('message') or 'error')
+                elif kind == 'done':
+                    state['done'] = True
+
+            data = ''.join(json.dumps({'path': p, 'size': v[0], 'mtime': v[1]}) + '\n'
+                           for p, v in known.items()).encode('ascii') if known else None
+            rc = wsl.run_agent(distro, ['workflows', f.path], on_line, self._scan_cancel,
+                               idle_timeout=scan.WSL_IDLE_TIMEOUT, input_data=data)
+            complete = rc == 0 and state['done'] and not self._scan_cancel.is_set()
+            if rc != 0 and not self._scan_cancel.is_set():
+                note(f.path, 'the WSL read of the workflow folder did not finish (exit code %s)' % rc)
+        try:
+            flush()
+        except Exception as e:
+            log.exception('writing the workflows of %s failed', f.id)
+            note(f.path, 'could not write the workflows: %s' % e)
+            complete = False
+        done = complete and not problems and not self._scan_cancel.is_set()
+        with self._write_lock:
+            if self._workflow_folder_listed(f):
+                if done:
+                    gone = self._index.finish_workflow_folder(f.id, scan_id)
+                    log.info('read workflow folder %s: %d files no longer there', f.id, gone)
+                # "scanned" is a fact about the last read, not about having files: a folder with none is scanned too
+                self._index.set_workflow_scanned(f.id, f.side, done)
+
     # ------------------------------------------------------------------ reading
 
     def _enabled_ids(self) -> tuple:
         return tuple(sorted(r.id for r in self._settings.roots if r.enabled))
+
+    def _workflow_ids(self) -> tuple:
+        return tuple(sorted(f.id for f in self._settings.workflow_folders if f.enabled))
 
     def view_version(self) -> tuple:
         """Cheap: changes whenever anything files(), file(), facets() or totals() return may have changed (an index
@@ -900,11 +1183,11 @@ class Library:
         can keep what it shows. (Hash progress bytes are not part of it: hash_status() has those.)"""
         return (self._index.revision, self._enabled_ids(), self._active,
                 tuple(sorted((r.id, r.kind, r.label) for r in self._settings.roots)), self._hash.version,
-                self._extra_rev)
+                self._extra_rev, self._workflow_ids())
 
     def _assemble(self) -> tuple[list[dict], dict[str, dict]]:
         sig = (self._index.revision, self._enabled_ids(), self._active,
-               tuple(sorted((r.id, r.kind) for r in self._settings.roots)))
+               tuple(sorted((r.id, r.kind) for r in self._settings.roots)), self._workflow_ids())
         with self._cache_lock:
             if self._cache and self._cache[0] == sig:
                 return self._cache[1], self._cache[2]
@@ -914,6 +1197,13 @@ class Library:
         civ = self._index.civitai_map()
         pickles = self._index.pickle_map()
         vmap = self._index.verify_map()
+        wf_on = set(sig[4])
+        wf_rows = [w for w in self._index.workflow_rows() if w['folder_id'] in wf_on] if wf_on else []
+        # complete: at least one enabled folder was read fully (only then can a file be "never used"); the names a
+        # folder read only in part gave are still shown, never hidden
+        wf_complete = bool(wf_on & self._index.workflow_scanned_ids())
+        wf_scanned = wf_complete or bool(wf_rows)
+        used_by = workflows.used_by_map(wf_rows, rows) if wf_rows else {}
         done = [r for r in rows if r['sha256'] and r['hash_state'] == 'done']
 
         by_sha: dict[str, set] = {}
@@ -974,6 +1264,8 @@ class Library:
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
                 'pickle': pickle, 'verify': verify.public(vres), 'notes_ok': is_done,
+                'used_by': used_by.get(r['key'], []) if wf_scanned else None,
+                'used_by_complete': wf_complete,
                 'flags': [f for f in FLAG_ORDER if f in flags],
                 'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
                                     and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
@@ -1000,7 +1292,8 @@ class Library:
         return out
 
     def files(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
-              flag: str = '', linked_only: bool = False, favourites_only: bool = False, tag: str = '') -> list[dict]:
+              flag: str = '', linked_only: bool = False, favourites_only: bool = False, tag: str = '',
+              never_used: bool = False) -> list[dict]:
         records, _ = self._assemble()
         words = [w for w in (search or '').lower().split() if w]
         queued, current = self._hash.queued_keys(), self._hash.current_key()
@@ -1017,6 +1310,8 @@ class Library:
             if flag and flag not in r['flags']:
                 continue
             if linked_only and not r['run']:
+                continue
+            if never_used and (r.get('used_by') != [] or not r.get('used_by_complete')):  # None: no workflow folder is read, so nothing is known
                 continue
             e = items.get(r['sha256']) if r.get('notes_ok') and r.get('sha256') else None
             if favourites_only and not (e and e['favourite']):
@@ -1053,6 +1348,8 @@ class Library:
         out = {'kinds': {}, 'base_models': {}, 'roots': {}, 'flags': {}, 'tags': {}, 'favourites': 0}
         items = self._notes.items()
         spelled: dict[str, str] = {}
+        if any(r.get('used_by_complete') for r in records):  # a workflow folder is on and has been read fully
+            out['workflows'] = {'never_used': sum(1 for r in records if r.get('used_by') == [])}
         for r in records:
             e = items.get(r['sha256']) if r.get('notes_ok') and r.get('sha256') else None
             if e:
@@ -2088,6 +2385,23 @@ class Library:
             raise ValueError('That holding entry is not in the latest list: refresh the Holding tab.')
         return e
 
+    def _workflow_warning(self, op: str, row: dict) -> str:
+        """The workflows that use this file (up to WORKFLOW_PLAN_NAMES by name), or '' when there are none or the
+        workflow folders are not read."""
+        try:
+            rec = self._assemble()[1].get(row['key'])
+        except Exception:
+            log.exception('could not look up the workflows of %s', row.get('key'))
+            return ''
+        used = (rec or {}).get('used_by') or []
+        if not used:
+            return ''
+        names = [w['workflow'] + (' (possible)' if w['match'] != 'yes' else '') for w in used[:WORKFLOW_PLAN_NAMES]]
+        more = len(used) - len(names)
+        what = {'rename': 'the rename', 'move': 'the move', 'delete': 'the delete'}.get(op, 'this')
+        return 'These workflows use this file and will not find it after %s: %s%s.' % (
+            what, ', '.join(names), ' (and %d more)' % more if more > 0 else '')
+
     def _warnings(self, op: str, row: dict, root: Root | None, cross: bool) -> list[str]:
         out = []
         if not row.get('is_link'):
@@ -2101,7 +2415,10 @@ class Library:
         if run.get('how') == 'folder':
             out.append('This file belongs to the RulZ AI Trainer run "%s" (found by its folder); after this the run '
                        'is found by hash only.' % (run.get('job') or run.get('run_id') or ''))
-        if root is not None and root.kind == 'comfyui':
+        named = self._workflow_warning(op, row)
+        if named:
+            out.append(named)
+        elif root is not None and root.kind == 'comfyui':
             out.append('ComfyUI workflows that name this file need the new name.' if op != 'delete' else
                        'ComfyUI workflows that name this file will not find it.')
         days = self._settings.holding_days
@@ -3121,15 +3438,29 @@ class Library:
                         text(r.get('path')), text(r.get('sha256')), text(r.get('hash_state')),
                         text(civ.get('model')), text(civ.get('version')), text(run.get('job')),
                         'yes' if r.get('favourite') else '', text('; '.join(r.get('tags') or [])),
-                        text(r.get('note'))])
+                        text(r.get('note')), '' if r.get('used_by') is None else len(r['used_by'])])
         return codecs.BOM_UTF8 + out.getvalue().encode('utf-8')
 
     def export_csv(self, search: str = '', root_id: str = '', kind: str = '', base_model: str = '',
                    flag: str = '', linked_only: bool = False, favourites_only: bool = False,
-                   tag: str = '') -> bytes:
+                   tag: str = '', never_used: bool = False) -> bytes:
         """files(...) with the same filters as CSV bytes (records_csv). Writes no file."""
         return self.records_csv(self.files(search, root_id, kind, base_model, flag, linked_only, favourites_only,
-                                           tag))
+                                           tag, never_used))
+
+    # ------------------------------------------------------------------ Check a workflow (0.7.0)
+
+    def check_workflow(self, data: bytes, name: str = '') -> dict:
+        """Which of the models a workflow file names are in the library and which are missing. `data` is the file's
+        bytes (a .json or a ComfyUI .png), read in memory only: nothing is stored or sent. Parses the file, so call it off
+        the UI loop. Answer: {'ok', 'name', 'kind', 'error', 'items': workflows.check_refs(...), 'have', 'missing'}."""
+        records, _ = self._assemble()
+        parsed = workflows.parse(data, name)
+        sides = {r.side for r in self._settings.roots if r.kind == 'comfyui' and r.enabled}
+        items = workflows.check_refs(parsed['refs'], records, sides)
+        return {'ok': not parsed['error'], 'name': name, 'kind': parsed['kind'], 'error': parsed['error'],
+                'items': items, 'have': sum(1 for i in items if i['status'] != 'missing'),
+                'missing': sum(1 for i in items if i['status'] == 'missing')}
 
     # ------------------------------------------------------------------ helpers for the UI
 
@@ -3184,6 +3515,9 @@ class Library:
         scan_t = self._scan_thread
         if scan_t is not None and scan_t is not threading.current_thread():
             scan_t.join(10)  # the scan thread writes to the index: let it end before the index closes
+        wf_t = self._wf_thread
+        if wf_t is not None and wf_t is not threading.current_thread():
+            wf_t.join(5)  # the workflow folder detection writes settings and meta
         if self._startup_thread is not threading.current_thread():
             self._startup_thread.join(5)
         self._index.close()
