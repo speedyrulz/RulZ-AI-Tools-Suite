@@ -3,7 +3,10 @@ simulation with a fake Library."""
 from __future__ import annotations
 
 import asyncio
+import os
+import threading
 import time
+import types
 from typing import Any
 
 from nicegui import ui
@@ -17,6 +20,7 @@ from test_ui_pages import FakeLibrary
 KEEPER = 'wsl:/home/user/ComfyUI/models/loras/style_v1.safetensors'
 COPY = r'win:C:\LLM\style_v1_copy.safetensors'
 LINK = r'win:C:\LLM\style_v1_link.safetensors'
+LINK2 = r'win:C:\LLM\style_v1_link2.safetensors'
 NOPE = r'win:C:\LLM\broken.gguf'
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
@@ -36,19 +40,26 @@ class Lib90(FakeLibrary):
         self.keep_calls: list[tuple[str, str]] = []
         self.runs: list[dict[str, Any]] = []
         self.skip_group = False
+        self.gate: threading.Event | None = None  # when set, plan_batch waits for it
+        self.file_threads: list[int] = []
+
+    def file(self, key):
+        self.file_threads.append(threading.get_ident())
+        return super().file(key)
 
     # -- planning
     def plan_batch(self, keys, keep=None, include_no_space=()):
         self.plan_calls.append((list(keys), keep, list(include_no_space)))
+        if self.gate is not None and len(self.plan_calls) > 1:
+            self.gate.wait(5)
         items = []
         for k in keys:
             rec = self.file(k) or {'name': k, 'path': k, 'size': 100}
             item = {'key': k, 'name': rec['name'], 'path': rec['path'], 'side': 'win', 'size': 100,
                     'keeper_key': (keep or {}).get(k, ''), 'frees_no_space': False, 'refusal': '',
                     'warnings': [], 'model_ident': None}
-            if k == LINK:
-                item.update(name='style_v1_link.safetensors', path=r'C:\LLM\style_v1_link.safetensors',
-                            frees_no_space=True)
+            if k in (LINK, LINK2):
+                item.update(name=k.split('\\')[-1], path=k[4:], frees_no_space=True)
             if k == NOPE:
                 item['refusal'] = 'That source is turned off.'
             if k == COPY:
@@ -418,3 +429,87 @@ def test_the_runs_tab_lists_its_pictures_for_the_route(tmp_path) -> None:
 def test_version_is_0_9_0() -> None:
     import rulz_model_library
     assert rulz_model_library.__version__ == '0.9.0'
+
+
+# ---------------------------------------------------------------- review fixes
+
+def test_the_picture_route_refuses_a_path_that_is_or_goes_through_a_link(tmp_path, monkeypatch) -> None:
+    pic = tmp_path / 'p.png'
+    pic.write_bytes(PNG)
+    pics = runs_tab.RunPictures()
+    pics.set_from_runs([{'files': [{'preview': str(pic), 'samples': []}]}])
+    assert runs_tab.picture_response(pics, str(pic)).status_code == 200
+    # a link or junction somewhere in the chain: the real path is not the listed one
+    other = tmp_path / 'other.png'
+    other.write_bytes(PNG)
+    with monkeypatch.context() as m:
+        m.setattr(os.path, 'realpath', lambda p, **k: str(other))
+        assert runs_tab.picture_response(pics, str(pic)).status_code == 404
+    # the file was swapped between the check and the open: the open handle is not the file that was looked at
+    real_lstat = os.lstat
+
+    def other_file(p, **k):
+        st = real_lstat(p, **k)
+        return types.SimpleNamespace(st_mode=st.st_mode, st_dev=st.st_dev, st_ino=st.st_ino + 1, st_size=st.st_size)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, 'lstat', other_file)
+        assert runs_tab.picture_response(pics, str(pic)).status_code == 404
+    assert runs_tab.picture_response(pics, str(pic)).status_code == 200
+
+
+def test_the_picture_route_refuses_a_linked_parent_folder(tmp_path) -> None:
+    real = tmp_path / 'real'
+    real.mkdir()
+    (real / 'p.png').write_bytes(PNG)
+    link = tmp_path / 'link'
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        import pytest
+        pytest.skip('no permission to make a link here')
+    pics = runs_tab.RunPictures()
+    pics.set_from_runs([{'files': [{'preview': str(link / 'p.png'), 'samples': []}]}])
+    assert runs_tab.picture_response(pics, str(link / 'p.png')).status_code == 404
+
+
+def test_the_keepers_are_looked_up_off_the_ui_loop() -> None:
+    async def _run() -> None:
+        lib = Lib90()
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            lib.file_threads.clear()
+            bd = h['page'].actions.open_batch([COPY], {COPY: KEEPER})
+            await until(lambda: not bd.pending)
+            assert 'Kept: /home/user/ComfyUI/models/loras/style_v1.safetensors' in dialog_text(bd)
+            assert lib.file_threads and threading.get_ident() not in lib.file_threads
+            lib.file_threads.clear()
+            bd._render()  # drawing again asks the Library nothing
+            assert lib.file_threads == []
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_ticks_made_while_a_plan_is_pending_are_kept_and_sent() -> None:
+    async def _run() -> None:
+        lib = Lib90()
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            bd = h['page'].actions.open_batch([COPY, LINK, LINK2], {COPY: KEEPER, LINK: KEEPER, LINK2: KEEPER})
+            await until(lambda: not bd.pending)
+            lib.gate = threading.Event()
+            boxes = [e for e in bd.dialog.descendants() if isinstance(e, ui.checkbox)]
+            assert len(boxes) == 2
+            boxes[0].set_value(True)
+            await until(lambda: bd.pending and len(lib.plan_calls) == 2)
+            boxes[1].set_value(True)  # the first re-plan has not come back yet
+            lib.gate.set()
+            await until(lambda: not bd.pending and len(lib.plan_calls) == 3)
+            assert sorted(lib.plan_calls[-1][2]) == sorted([LINK, LINK2])
+            assert bd.include_no_space == {LINK, LINK2}
+            assert [e.value for e in bd.dialog.descendants() if isinstance(e, ui.checkbox)] == [True, True]
+            assert '3 files to move to Holding' in dialog_text(bd)
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
