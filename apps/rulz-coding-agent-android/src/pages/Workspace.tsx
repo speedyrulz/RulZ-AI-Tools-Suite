@@ -1,5 +1,5 @@
 import type { TimelineItem } from '@shared/types'
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Square, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
@@ -15,9 +15,10 @@ import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
 import { RunView } from '../components/RunView'
 import { CostReadout, DraftReadout, FileCount, FileList, PlanList, StepList, TaskPicker } from '../components/TaskViews'
-import { Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
+import { Badge, Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
 import { cn, formatTokens } from '../lib/format'
 import { composerMode, visibleNotes } from '../lib/composerLogic'
+import { helperAnswer, helperChoices, helperMarker, helperWarning } from '../lib/stuckHelp'
 import { withQuickPrompt } from '../lib/quickPrompts'
 import { useNotesSupported } from '../stores/computerVersion'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
@@ -550,9 +551,13 @@ function PromptCard() {
   const answer = useWorkspace((s) => s.answer)
   const [changing, setChanging] = useState(false)
   const [text, setText] = useState('')
+  const [helping, setHelping] = useState(false)
+  const [helper, setHelper] = useState('')
   useEffect(() => {
     setChanging(false)
     setText('')
+    setHelping(false)
+    setHelper('')
   }, [prompt?.id])
 
   if (prompt?.kind === 'question') {
@@ -560,6 +565,9 @@ function PromptCard() {
   }
   if (prompt?.kind !== 'stuck') return null
   const limit = prompt.reason === 'limit'
+  // Offered only when the computer sent other models (0.29.0 or later, never at the step limit).
+  const others = helperChoices(prompt)
+  const chosen = others.find((m) => m.id === helper)
   return (
     <div className="mx-4 rounded-xl border border-warn/40 bg-warn/10 p-3.5">
       <p className="text-[15px]">{prompt.message}</p>
@@ -576,10 +584,57 @@ function PromptCard() {
           ) : (
             <Button onClick={() => setChanging(true)}>Try another way</Button>
           ))}
+        {others.length > 0 && (
+          <Button onClick={() => setHelping(true)}>
+            <Sparkles size={16} aria-hidden /> Get help from another model
+          </Button>
+        )}
         <Button variant="ghost" onClick={() => answer(prompt.id, { kind: 'stuck', decision: 'stop' })}>
           Stop
         </Button>
       </div>
+      <Sheet
+        open={helping && others.length > 0}
+        onOpenChange={(o) => {
+          setHelping(o)
+          if (!o) setHelper('')
+        }}
+        title="Get help from another model"
+        description="It carries on this task from here. Your model setting stays as it is: the next task uses it again."
+        footer={
+          <Button
+            variant="primary"
+            disabled={!chosen}
+            onClick={() => {
+              if (!chosen) return
+              setHelping(false)
+              void answer(prompt.id, helperAnswer(chosen))
+            }}
+          >
+            <Sparkles size={16} aria-hidden />
+            {chosen?.where === 'cloud' ? 'Yes, send this task to OpenRouter' : chosen?.where === 'rental' ? 'Yes, use the rented computer' : 'Use this model'}
+          </Button>
+        }
+      >
+        <div className="grid gap-2 px-4 pb-4" role="radiogroup" aria-label="Model to get help from">
+          {others.map((m) => (
+            <button
+              key={m.id}
+              role="radio"
+              aria-checked={helper === m.id}
+              onClick={() => setHelper(m.id)}
+              className={cn(
+                'flex min-h-11 items-center gap-2 rounded-lg border px-3.5 py-2.5 text-left text-[15px] transition-colors',
+                helper === m.id ? 'border-accent bg-accent-soft/50' : 'border-border bg-panel-2 active:bg-hover'
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{m.label}</span>
+              {helperMarker(m) && <Badge tone="warn">{helperMarker(m)}</Badge>}
+            </button>
+          ))}
+          {chosen && helperWarning(chosen) && <div className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">{helperWarning(chosen)}</div>}
+        </div>
+      </Sheet>
     </div>
   )
 }

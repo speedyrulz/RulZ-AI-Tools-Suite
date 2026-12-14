@@ -294,6 +294,14 @@ else is open.
 - **Loop guard**: the same call three times in a row, five failures in a row, or the step limit (40 by default)
   pauses the task and asks you whether to keep going, try another way, or stop (at the step limit only keep
   going or stop).
+- **Get help from another model**: when the loop guard pauses a task (not at the step limit), the pause also offers
+  the other models of the model list. The one you pick carries on this task from where it is: the app loads it, reads
+  its context length and whether it sees pictures, tidies up the history if it has less room, and notes "Switched to
+  ... for the rest of this task." Your model setting is not changed, so the next task uses it again. A model on a
+  rented computer or at OpenRouter (which costs money) shows the same warning as the model list and needs your yes;
+  the app checks that yes itself, whatever the screen sends. If the model can't be loaded, the task stays with its
+  first model (loaded again if needed) and asks again. A recorded task stops recording at the switch, so a training
+  sample never mixes two models. Not offered in batch runs, practice tasks or **Check my app**.
 - **Context**: requests stay under ~80% of the model's context. Older tool results are shortened first; if that
   isn't enough, older turns are summarised. The system prompt and the current task are never dropped. Sizes are
   estimated at 3.2 characters per token, then corrected after every reply by the exact count llama.cpp reports

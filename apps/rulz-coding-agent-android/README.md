@@ -36,7 +36,9 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   computer's folders with **Open folder**. The computer has one open project at a time, so opening one here opens it
   there too, and the computer's window follows.
 - **Chat**: what you asked and what the agent says, live. Type the next task and press the arrow; the red square stops
-  the task. Questions from the agent and "I'm stuck" pauses show here as on the computer. The model's thoughts show
+  the task. Questions from the agent and "I'm stuck" pauses show here as on the computer, including **Get help from
+  another model** (needs RulZ Coding Agent 0.29.0; a model on a rental or at OpenRouter shows its warning and needs your
+  yes; the notification keeps only Keep going and Stop). The model's thoughts show
   live in a **Thinking…** box above its reply, which folds away into **Thought process** when the answer starts (tap it
   to open or close); turn on **Keep thinking open after the answer** in Settings to leave it open. When thinking is off
   or its budget is 0 in Model settings, the status says so instead. Thoughts need RulZ Coding Agent 0.10.0 on the

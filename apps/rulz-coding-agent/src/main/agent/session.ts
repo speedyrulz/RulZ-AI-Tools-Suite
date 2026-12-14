@@ -20,6 +20,7 @@ import type {
   RunState,
   SavedCheckInfo,
   Step,
+  StuckHelperModel,
   ReTaskInfo,
   TaskRecord,
   TimelineItem,
@@ -29,7 +30,7 @@ import type {
 import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_INSTRUCTION_CHARS } from '@shared/defaults'
 import { appendText, contentText, imageIds } from '@shared/content'
 import { dropExchange, dropReply, exchangeRange, forModel, requestItem, whyNotDelete, whyNotRedo } from '@shared/history'
-import { chooseModel, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, requestSkipsThinking, taskSamplingFields, withApiOverride } from '@shared/modes'
+import { chooseModel, CLOUD_NEEDS_YES, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, RENTAL_NEEDS_YES, requestSkipsThinking, shortModelName, taskSamplingFields, withApiOverride } from '@shared/modes'
 import { splitThink } from '@shared/think'
 import { attachedLabelOf, isImageAttachment, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE, MAX_SCREENSHOTS_PER_STEP, NO_VISION_SENTENCE, PDF_ID, type PdfAttachment } from '@shared/pdf'
 import { friendlyServerError, RE_SESSION_HEADER, ServerError, type RulzClient, type TurnResult } from '../rulz/client'
@@ -336,6 +337,13 @@ export class ProjectSession {
   private rentalOk = false
   /** The running task's mode settings (see TaskMode); null between tasks. */
   private taskMode: TaskMode | null = null
+  /**
+   * The model the running task uses now: the settings model at the start, another one after "Get help from another model".
+   * Task-local: the settings are never changed, so the next task resolves its model as usual. Null between tasks.
+   */
+  private taskModel: { model: string; rental: boolean; cloud: boolean } | null = null
+  /** Set when the running task switched models: its RE recording stopped there, so a training sample never mixes models. */
+  private recordingStopped = false
   /** Set when the server refused the last task's requests for a rental (a batch run stops on it). */
   private refusal: string | null = null
   /** The refusal was a fatal OpenRouter error (a batch run keeps that task pending, since it never got its try). */
@@ -893,6 +901,7 @@ export class ProjectSession {
 
       const choice = this.resolveModel()
       const model = choice.model
+      this.taskModel = { model, rental: choice.rental, cloud: !!choice.cloud }
       // Read before the first request and kept for the whole task, so the system prompt stays stable.
       this.taskMode = await this.readModes(task, model, choice.rental, !!choice.cloud, signal)
       const nCtx = await this.prepareModel(model, signal)
@@ -925,7 +934,7 @@ export class ProjectSession {
         task: task.id
       })
 
-      const ended = await this.loop(task, model, nCtx, signal, snap)
+      const ended = await this.loop(task, signal, snap)
       // Inside the task, before the final look at the files: Stop ends the checks, and Undo covers what the app writes meanwhile.
       if (ended === 'done' && this.savingOffered()) await this.autoChecks(task, signal, snap)
       task.outcome = 'done'
@@ -965,6 +974,8 @@ export class ProjectSession {
       }
     } finally {
       this.taskMode = null
+      this.taskModel = null
+      this.recordingStopped = false
       this.taskPdfs = []
       this.taskVision = false
       this.taskSkills = []
@@ -1549,10 +1560,10 @@ export class ProjectSession {
   }
 
   /** Makes sure the model is loaded and learns its context length and chat template. */
-  private async prepareModel(model: string, signal: AbortSignal): Promise<number> {
+  private async prepareModel(model: string, signal: AbortSignal, named = false): Promise<number> {
     const info = this.deps.models().find((m) => m.id === model)
     if (!info?.loaded) {
-      this.setStatus({ phase: 'loading', text: 'Loading the model… (this can take a minute)' })
+      this.setStatus({ phase: 'loading', text: `Loading ${named ? shortModelName(model) : 'the model'}… (this can take a minute)` })
       this.deps.activity('loading')
     }
     let nCtx: number | undefined
@@ -1594,7 +1605,7 @@ export class ProjectSession {
   }
 
   /** Runs the model until it answers without a tool call: 'done', or 'cut-off' when its replies kept getting cut off. */
-  private async loop(task: TaskRecord, model: string, nCtx: number, signal: AbortSignal, snap: Snapshotter | null): Promise<'done' | 'cut-off'> {
+  private async loop(task: TaskRecord, signal: AbortSignal, snap: Snapshotter | null): Promise<'done' | 'cut-off'> {
     const settings = this.deps.settings()
     let limit = settings.maxSteps
     let steps = 0
@@ -1607,6 +1618,9 @@ export class ProjectSession {
 
     for (;;) {
       if (signal.aborted) throw new StopTask()
+      // Read every turn: "Get help from another model" can switch the model (and its context) mid-task.
+      const model = this.taskModel!.model
+      const nCtx = this.nCtx
       this.deliverNotes(task)
       const request = await this.buildRequest(model, nCtx, signal)
       let turn: Awaited<ReturnType<ProjectSession['streamTurn']>>
@@ -1743,18 +1757,103 @@ export class ProjectSession {
     this.notice(message, 'warn', task.id)
     // Nobody is watching a batch task: stuck ends it as an error instead of waiting for a decision.
     if (this.unattended) throw new FriendlyError('Stopped: the agent got stuck.')
-    const answer = await this.ask({ kind: 'stuck', message, reason }, signal)
-    if (!answer || answer.kind !== 'stuck' || answer.decision === 'stop') throw new StopTask()
-    if (answer.decision === 'change') {
-      const said = answer.text?.trim()
-      if (said) this.addItem({ id: randomUUID(), kind: 'user', text: said, taskId: task.id })
-      this.data.messages.push({
-        role: 'user',
-        content: said
-          ? `[The owner paused you because you seemed stuck and says:] ${said}`
-          : '[The owner paused you because you seemed stuck and asks you to try a different approach. Think about why the last attempts failed and change course.]'
-      })
+    // Asked again after a refused or failed "Get help from another model".
+    for (;;) {
+      const others = this.helperModels(task, reason)
+      const answer = await this.ask({ kind: 'stuck', message, reason, ...(others.length ? { others } : {}) }, signal)
+      if (!answer || answer.kind !== 'stuck' || answer.decision === 'stop') throw new StopTask()
+      if (answer.decision === 'helper') {
+        // Never trusted: the client may be old, wrong or hostile. Checked against the list as it is now.
+        const refusal = this.helperRefusal(task, reason, answer)
+        if (refusal) {
+          this.notice(refusal, 'warn', task.id)
+          continue
+        }
+        if (await this.switchModel(task, answer.model, signal)) return
+        continue
+      }
+      if (answer.decision === 'change') {
+        const said = answer.text?.trim()
+        if (said) this.addItem({ id: randomUUID(), kind: 'user', text: said, taskId: task.id })
+        this.data.messages.push({
+          role: 'user',
+          content: said
+            ? `[The owner paused you because you seemed stuck and says:] ${said}`
+            : '[The owner paused you because you seemed stuck and asks you to try a different approach. Think about why the last attempts failed and change course.]'
+        })
+      }
+      return
     }
+  }
+
+  /**
+   * The models "Get help from another model" offers: every model the model picker shows except the one in use (a rental that is
+   * reconnecting can't take over now). None at the step limit (that pause isn't about being stuck), in batch, practice and
+   * "Check my app" tasks, and in a task that only runs saved checks.
+   */
+  private helperModels(task: TaskRecord, reason: GuardTrip | 'limit'): StuckHelperModel[] {
+    const current = this.taskModel
+    if (!current || reason === 'limit' || this.unattended || this.checking || task.re?.practice || task.request?.savedChecks) return []
+    return this.deps
+      .models()
+      .filter((m) => m.id !== current.model && !m.rental?.reconnecting)
+      .sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
+      .map((m) => ({ id: m.id, label: shortModelName(m.id), where: m.cloud ? 'cloud' : m.rental ? 'rental' : 'local' }))
+  }
+
+  /** Why a "helper" answer can't be followed (null: it can). A rental's or an OpenRouter model needs the owner's explicit yes. */
+  private helperRefusal(task: TaskRecord, reason: GuardTrip | 'limit', answer: { model?: unknown; offMachineOk?: unknown }): string | null {
+    const offered = this.helperModels(task, reason)
+    if (!offered.length) return "Getting help from another model isn't possible in this task."
+    const id = answer.model
+    if (typeof id !== 'string' || !id) return 'No model was chosen. Choose one of the models in the list.'
+    if (id === this.taskModel?.model) return `${shortModelName(id)} is already working on this task. Choose another model.`
+    const info = offered.find((m) => m.id === id)
+    if (!info) return `${shortModelName(id)} isn't in RulZ LLM Suite's model list now. Choose another model.`
+    if (info.where === 'cloud' && answer.offMachineOk !== true) return CLOUD_NEEDS_YES
+    if (info.where === 'rental' && answer.offMachineOk !== true) return RENTAL_NEEDS_YES
+    return null
+  }
+
+  /**
+   * Carries on the running task with another model: its mode settings and request headers, its context, whether it sees pictures,
+   * and a fresh token-count correction. The settings are not changed. When it can't be loaded, the task goes back to the model it
+   * had (loaded again if the Suite unloaded it meanwhile) and false is returned, so the question is asked again.
+   */
+  private async switchModel(task: TaskRecord, id: string, signal: AbortSignal): Promise<boolean> {
+    const info = this.deps.models().find((m) => m.id === id)
+    const before = { model: this.taskModel!, mode: this.taskMode, nCtx: this.nCtx, vision: this.taskVision, scale: this.scale }
+    const name = shortModelName(id)
+    this.setStatus({ phase: 'loading', text: `Loading ${name}… (this can take a minute)` })
+    try {
+      // The mode settings first: they decide the headers prepareModel's requests carry (a rental's model is refused without them).
+      this.taskModel = { model: id, rental: !!info?.rental, cloud: !!info?.cloud }
+      this.taskMode = await this.readModes(task, id, !!info?.rental, !!info?.cloud, signal)
+      // Asked, not taken from the cache: properties cached by an earlier task say nothing about whether it loads now.
+      this.deps.client.forgetProps(id)
+      this.nCtx = await this.prepareModel(id, signal, true)
+    } catch (e) {
+      if (signal.aborted) throw new StopTask()
+      this.taskModel = before.model
+      this.taskMode = before.mode
+      this.taskVision = before.vision
+      this.scale = before.scale
+      const why = e instanceof FriendlyError ? e.message : friendlyServerError(e)
+      this.notice(`I couldn't load ${name} (${why}), so this task stays with ${shortModelName(before.model.model)}.`, 'warn', task.id)
+      // The Suite may have unloaded the first model to make room: it is asked again, not taken from the cache, and prepared
+      // again (an error here ends the task as usual).
+      this.deps.client.forgetProps(before.model.model)
+      this.nCtx = await this.prepareModel(before.model.model, signal, true)
+      return false
+    }
+    // The correction learnt from the old model's token counts says nothing about the new one's.
+    this.scale = 1
+    if (this.recorded(task) && !this.recordingStopped) {
+      this.notice('Recording for training stopped: this task now uses two models.', 'info', task.id)
+    }
+    this.recordingStopped = true
+    this.notice(`Switched to ${name} for the rest of this task.`, 'info', task.id)
+    return true
   }
 
   private ask(req: DistributiveOmit<PendingPrompt, 'id'>, signal: AbortSignal): Promise<PromptAnswer | null> {
@@ -1801,7 +1900,8 @@ export class ProjectSession {
   }
 
   private reRecording(task: TaskRecord): Record<string, string> {
-    if (!this.recorded(task)) return {}
+    // A task that switched models is recorded no further: a training sample never mixes two models.
+    if (this.recordingStopped || !this.recorded(task)) return {}
     const id = `agent-${task.id}`
     if (!this.reDescribed.has(task.id)) {
       this.reDescribed.add(task.id)

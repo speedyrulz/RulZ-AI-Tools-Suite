@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, ListChecks, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, ListChecks, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -17,7 +17,7 @@ import { RunPanel } from '../components/RunPanel'
 import { SidePanel } from '../components/SidePanel'
 import { modelLabel, rentalText } from '../components/common'
 import { ReloadBar } from '../components/ReloadBar'
-import { Button, Dialog, DropdownMenu, IconButton, Kbd, Textarea, Tooltip } from '../components/ui'
+import { Badge, Button, Dialog, DropdownMenu, IconButton, Kbd, Select, Textarea, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
@@ -25,9 +25,9 @@ import { chipsOf, useAttachments } from '../stores/attachments'
 import { undoableTask, useWorkspace } from '../stores/workspace'
 import { ThemeToggle } from './Home'
 import { whyNotDelete, whyNotRedo } from '@shared/history'
-import { CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
+import { CLOUD_NOTE, CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
 import { attachedLabelOf, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE } from '@shared/pdf'
-import type { TimelineItem } from '@shared/types'
+import type { StuckHelperModel, TimelineItem } from '@shared/types'
 import { splitThink, thinkingOpen } from '@shared/think'
 
 const EXAMPLES = [
@@ -649,9 +649,13 @@ function PromptCard() {
   const answer = useWorkspace((s) => s.answer)
   const [changing, setChanging] = useState(false)
   const [text, setText] = useState('')
+  const [helping, setHelping] = useState(false)
+  const [helper, setHelper] = useState('')
   useEffect(() => {
     setChanging(false)
     setText('')
+    setHelping(false)
+    setHelper('')
   }, [prompt?.id])
 
   if (prompt?.kind === 'question') {
@@ -663,6 +667,9 @@ function PromptCard() {
   }
   if (prompt?.kind !== 'stuck') return null
   const limit = prompt.reason === 'limit'
+  // Only a computer that offers other models (0.29.0 or later, not at the step limit) gets the third choice.
+  const others = prompt.others ?? []
+  const chosen = others.find((m) => m.id === helper)
   return (
     <div className="mx-auto w-full max-w-3xl px-6">
       <div className="rounded-xl border border-warn/40 bg-warn/10 p-4">
@@ -677,6 +684,28 @@ function PromptCard() {
             onChange={(e) => setText(e.target.value)}
           />
         )}
+        {helping && others.length > 0 && (
+          <div className="mt-3 space-y-2">
+            <div className="text-[13px] text-muted">Another model carries on this task from here. Your model setting stays as it is: the next task uses it again.</div>
+            <Select aria-label="Model to get help from" value={helper} onChange={(e) => setHelper(e.target.value)} className="h-10 text-sm">
+              <option value="">Choose a model</option>
+              {others.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                  {helperMarker(m) ? `  (${helperMarker(m)})` : ''}
+                </option>
+              ))}
+            </Select>
+            {chosen && chosen.where !== 'local' && (
+              <div className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">
+                <div className="mb-1 flex items-center gap-2">
+                  <Badge tone="warn">{helperMarker(chosen)}</Badge>
+                </div>
+                {chosen.where === 'cloud' ? CLOUD_NOTE : RENTAL_NOTE}
+              </div>
+            )}
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap gap-2">
           <Button variant="primary" onClick={() => answer({ kind: 'stuck', decision: 'continue' })}>
             Keep going
@@ -687,6 +716,20 @@ function PromptCard() {
             ) : (
               <Button onClick={() => setChanging(true)}>Try another way</Button>
             ))}
+          {others.length > 0 &&
+            (helping ? (
+              <Button
+                disabled={!chosen}
+                onClick={() => chosen && answer({ kind: 'stuck', decision: 'helper', model: chosen.id, ...(chosen.where !== 'local' ? { offMachineOk: true } : {}) })}
+              >
+                <Sparkles size={14} />
+                {chosen?.where === 'cloud' ? 'Yes, send this task to OpenRouter' : chosen?.where === 'rental' ? 'Yes, use the rented computer' : 'Use this model'}
+              </Button>
+            ) : (
+              <Button onClick={() => setHelping(true)}>
+                <Sparkles size={14} /> Get help from another model
+              </Button>
+            ))}
           <Button variant="ghost" onClick={() => answer({ kind: 'stuck', decision: 'stop' })}>
             Stop
           </Button>
@@ -694,6 +737,11 @@ function PromptCard() {
       </div>
     </div>
   )
+}
+
+/** "Rented computer" / "OpenRouter, costs money" next to a model offered to carry on a stuck task; empty for one on this computer. */
+function helperMarker(m: StuckHelperModel): string {
+  return m.where === 'cloud' ? 'OpenRouter, costs money' : m.where === 'rental' ? 'Rented computer' : ''
 }
 
 function Composer() {
