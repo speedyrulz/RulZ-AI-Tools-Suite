@@ -133,7 +133,9 @@ describe('pick rules', () => {
 
 describe('feed rule', () => {
   it('feeds two servers 8 jobs, the fast one more, never with two waiting at one server', async () => {
-    h = createHarness({ servers: [{ name: 'fast', autoMs: 15 }, { name: 'slow', autoMs: 45 }] })
+    // The speeds are far apart on purpose: filing a result (files and a database commit) costs the scheduler tens of ms
+    // a job, more on a loaded machine, and with 15 and 45 ms the split came out 4 and 4 there.
+    h = createHarness({ servers: [{ name: 'fast', autoMs: 15 }, { name: 'slow', autoMs: 500 }] })
     await h.scheduler.start()
     const { jobIds } = h.submit({ count: 8 })
     await waitFor(() => jobIds.every((id) => state(id) === 'done'), 8000, 'all 8 jobs')

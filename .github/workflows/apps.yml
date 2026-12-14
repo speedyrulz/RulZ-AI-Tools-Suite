@@ -66,12 +66,14 @@ jobs:
       music_shard_count: ${{ steps.shards.outputs.music_count }}
       llm_shards: ${{ steps.shards.outputs.llm_list }}
       llm_shard_count: ${{ steps.shards.outputs.llm_count }}
+      llm_suite_shards: ${{ steps.shards.outputs.llm_suite_list }}
+      llm_suite_shard_count: ${{ steps.shards.outputs.llm_suite_count }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       # How many parallel jobs run each app's tests. The only place the numbers are written: the trainer-tests,
-      # music-tests and llm-tests matrices, .github/scripts/trainer_shard.py and .github/scripts/trainer_already_tested.py
+      # music-tests, llm-tests and llm-suite-tests matrices, .github/scripts/trainer_shard.py and .github/scripts/trainer_already_tested.py
       # all take them from here.
       - id: shards
         shell: bash
@@ -85,6 +87,9 @@ jobs:
           echo "music_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
           echo "llm_count=$n" >> "$GITHUB_OUTPUT"
           echo "llm_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+          # LLM Suite (3,928 vitest tests, about 7 minutes in one process): three shards, dealt out by vitest itself.
+          echo "llm_suite_count=$n" >> "$GITHUB_OUTPUT"
+          echo "llm_suite_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
       - id: pick
         shell: bash
         env:
@@ -378,9 +383,49 @@ jobs:
           python -m pytest -q --durations=15 @files
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+  # RulZ LLM Suite's tests (3,928 in 159 files, about 7 minutes in one process) split over three parallel Windows jobs with
+  # vitest's own --shard, which deals out the test files of every project in vitest.config.ts (unit and recorder-enabled).
+  # The tests mock Electron, so its binary is not downloaded. Every shard installs the packages (about 20 seconds). The
+  # build job below still typechecks and builds the installer, but does not build or release the LLM Suite unless every
+  # shard passed.
+  llm-suite-tests:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-suite') }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.llm_suite_shards) }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/rulz-llm-suite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/rulz-llm-suite/package-lock.json
+      - name: Install the packages
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # One --shard per vitest project, not one over both: vitest 4 deals files out by a hash of the file path alone,
+      # and the S4 suites are in both projects (unit and recorder-enabled), so their two entries tie. A tie on a shard
+      # boundary, sorted in a different order on two runners, could run one project's copy twice and the other's not at
+      # all with every shard green. Within one project every path is unique. These are the two projects a plain
+      # `vitest run` runs (vitest.config.ts): a new project there must be added here too.
+      - name: Run this shard's tests
+        run: |
+          npm test -- --project unit --shard=${{ matrix.shard }}/${{ needs.plan.outputs.llm_suite_shard_count }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test -- --project recorder-enabled --shard=${{ matrix.shard }}/${{ needs.plan.outputs.llm_suite_shard_count }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
   build:
-    needs: [plan, trainer-already-tested, trainer-tests, music-tests, llm-tests]
-    # !cancelled(), not success(): trainer-tests, music-tests and llm-tests are skipped for every app but their own, and
+    needs: [plan, trainer-already-tested, trainer-tests, music-tests, llm-tests, llm-suite-tests]
+    # !cancelled(), not success(): trainer-tests, music-tests, llm-tests and llm-suite-tests are skipped for every app but their own, and
     # a skipped need would skip this job. Each app's own gate is the first step below, so a failed shard stops only
     # that app's build.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.apps != '[]' }}
@@ -426,6 +471,14 @@ jobs:
         run: |
           if ($env:TESTS -eq 'success') { 'All LLM Trainer test shards passed.'; exit 0 }
           throw "The LLM Trainer tests did not pass (llm-tests: '$env:TESTS'). Not building or releasing the LLM Trainer."
+      # The LLM Suite's vitest tests run in llm-suite-tests; the Electron step below skips them for it.
+      - if: env.APP == 'llm-suite'
+        name: Check the LLM Suite tests passed
+        env:
+          TESTS: ${{ needs.llm-suite-tests.result }}
+        run: |
+          if ($env:TESTS -eq 'success') { 'All LLM Suite test shards passed.'; exit 0 }
+          throw "The LLM Suite tests did not pass (llm-suite-tests: '$env:TESTS'). Not building or releasing the LLM Suite."
 
       - uses: actions/checkout@v4
         with:
@@ -505,13 +558,21 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: ${{ env.DIR }}/package-lock.json
+      # Every command's exit code is checked: a failed typecheck, test or build fails the job. The LLM Suite's tests
+      # already ran in the llm-suite-tests shards (gate step at the top), so only the other Electron apps run them here.
       - if: env.KIND == 'electron'
         working-directory: ${{ env.DIR }}
         run: |
           npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run typecheck
-          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:APP -ne 'llm-suite') {
+            npm test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           npm run build:win -- --publish never
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - if: env.KIND == 'electron'
