@@ -1,5 +1,5 @@
 import type { TimelineItem } from '@shared/types'
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Cloud, EllipsisVertical, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Square, Undo2, Wrench } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Square, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
@@ -8,6 +8,8 @@ import { ReloadBar } from '../components/ReloadBar'
 import { sourceOf, usePdf, usePdfScope } from '../stores/pdf'
 import { toast } from 'sonner'
 import { LogoMark } from '../components/Logo'
+import { MessageActions } from '../components/MessageActions'
+import { QuickPrompts } from '../components/QuickPrompts'
 import { Markdown } from '../components/Markdown'
 import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
@@ -15,6 +17,9 @@ import { RunView } from '../components/RunView'
 import { CostReadout, DraftReadout, FileCount, FileList, PlanList, StepList, TaskPicker } from '../components/TaskViews'
 import { Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
 import { cn, formatTokens } from '../lib/format'
+import { composerMode, visibleNotes } from '../lib/composerLogic'
+import { withQuickPrompt } from '../lib/quickPrompts'
+import { useNotesSupported } from '../stores/computerVersion'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { draftOf, selectDraft, useComposer } from '../stores/composer'
 import { useUi, type Tab } from '../stores/ui'
@@ -377,8 +382,14 @@ function Conversation() {
 const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: TimelineItem; streaming: boolean; thinking: boolean }) {
   if (item.kind === 'user') {
     return (
-      <div className="flex justify-end">
-        <div className="flex max-w-[88%] min-w-0 flex-col items-end gap-1.5">
+      <MessageActions item={item} align="end">
+        <div className="flex max-w-[84%] min-w-0 flex-col items-end gap-1.5">
+          {item.note && (
+            <span className="flex items-center gap-1 text-[11px] text-faint">
+              <CornerDownRight size={12} aria-hidden />
+              {item.note === 'cut' ? 'Note: stopped my reply to add this' : 'Note added while I was working'}
+            </span>
+          )}
           {!!item.attachments?.length && (
             <div className="flex max-w-full flex-col items-end gap-1.5">
               {item.attachments.map((p) => (
@@ -390,7 +401,7 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
             <div className="rounded-2xl rounded-br-md bg-accent-soft px-3.5 py-2.5 text-[15px] whitespace-pre-wrap">{item.text}</div>
           )}
         </div>
-      </div>
+      </MessageActions>
     )
   }
   if (item.kind === 'assistant') {
@@ -399,15 +410,17 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
     if (!reasoning && !inline.answer) return null
     const live = thinking && !inline.answer
     return (
-      <div className="flex gap-2.5">
-        <span className="mt-1 w-5 shrink-0">
-          <LogoMark className="w-5" />
-        </span>
-        <div className="min-w-0 flex-1 space-y-2">
-          {reasoning && <ThinkingBox text={reasoning} live={live} />}
-          {inline.answer && <Markdown text={inline.answer} className="text-[15px]" streaming={streaming} />}
+      <MessageActions item={item} align="start">
+        <div className="flex gap-2.5">
+          <span className="mt-1 w-5 shrink-0">
+            <LogoMark className="w-5" />
+          </span>
+          <div className="min-w-0 flex-1 space-y-2">
+            {reasoning && <ThinkingBox text={reasoning} live={live} />}
+            {inline.answer && <Markdown text={inline.answer} className="text-[15px]" streaming={streaming} />}
+          </div>
         </div>
-      </div>
+      </MessageActions>
     )
   }
   return (
@@ -579,6 +592,11 @@ function Composer() {
   const prompt = useWorkspace((s) => s.prompt)
   const send = useWorkspace((s) => s.send)
   const stop = useWorkspace((s) => s.stop)
+  const notes = useWorkspace((s) => s.notes)
+  const addNote = useWorkspace((s) => s.addNote)
+  const cancelNote = useWorkspace((s) => s.cancelNote)
+  const interrupt = useWorkspace((s) => s.interrupt)
+  const notesSupported = useNotesSupported()
   const llmReady = useApp((s) => s.connection.status === 'connected')
   // A chosen model that was on a rental and is gone: nothing starts, and no other model takes its place.
   const rentalGone = useApp((s) => chosenRentalGone(s.settings, s.connection) !== null)
@@ -589,6 +607,9 @@ function Composer() {
   const ref = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const answering = prompt?.kind === 'question'
+  // While a task runs, what is typed is a note for it (RulZ Coding Agent 0.11.0 or later; an older computer keeps the box as it was).
+  const noting = composerMode(running, answering, notesSupported) === 'note'
+  const waiting = visibleNotes(notes, running, notesSupported)
   usePdfScope()
   const pdfChips = usePdf((s) => s.chips)
   const pdfOlder = usePdf((s) => s.older)
@@ -596,7 +617,7 @@ function Composer() {
   const pdfIds = pdfChips.flatMap((c) => (c.state === 'ready' && c.attachment ? [c.attachment.id] : []))
   // No attaching while a task runs or a question is open: PDFs only go with the message that starts a task.
   const canAttach = !pdfOlder && !running && !prompt
-  const canSend = llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
+  const canSend = noting ? !!text.trim() : llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
 
   useEffect(() => {
     const fill = (e: Event): void => {
@@ -614,10 +635,20 @@ function Composer() {
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`
   }, [text])
 
-  const submit = async (): Promise<void> => {
+  /** `now` cuts the model's current reply short so the note applies at once. */
+  const submit = async (now = false): Promise<void> => {
     // A double tap must not start the task twice.
     if (!canSend || sending) return
     const sent = text
+    if (noting) {
+      sending = true
+      try {
+        if (await addNote(sent, now) && draftOf(projectPath) === sent) setText('')
+      } finally {
+        sending = false
+      }
+      return
+    }
     const ids = answering ? [] : usePdf.getState().ids()
     if (!answering && usePdf.getState().blocked()) return
     sending = true
@@ -643,8 +674,34 @@ function Composer() {
       <ReloadBar mode="coding" className="mb-2.5" />
       <RentalGoneNote className="mb-2.5" />
       <PdfChips />
+      {waiting.length > 0 && (
+        <div className="mb-2.5 flex flex-col gap-1.5" aria-label="Notes waiting for my next step">
+          {waiting.map((n) => (
+            <div key={n.id} className="flex items-center gap-1.5 rounded-lg border border-dashed border-border bg-panel-2 py-1 pr-1 pl-3 text-[13px]">
+              <Clock size={14} className="shrink-0 text-faint" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[11px] text-faint">Before my next step</span>
+                <span className="block truncate">{n.text}</span>
+              </span>
+              <IconButton className="size-9" label="Send now: stop my current reply so this applies at once (running commands keep going)" onClick={interrupt}>
+                <CornerDownRight size={16} />
+              </IconButton>
+              <IconButton className="size-9" label="Don’t send this note" onClick={() => cancelNote(n.id)}>
+                <X size={16} />
+              </IconButton>
+            </div>
+          ))}
+        </div>
+      )}
+      <QuickPrompts
+        text={text}
+        onPick={(p) => {
+          setText(withQuickPrompt(text, p))
+          ref.current?.focus()
+        }}
+      />
       <div className="flex items-end gap-2 pb-2.5">
-        {!pdfOlder && (
+        {!pdfOlder && !noting && (
           <>
             <input
               ref={fileRef}
@@ -667,14 +724,14 @@ function Composer() {
           value={text}
           onChange={(e) => setText(e.target.value)}
           rows={1}
-          placeholder={answering ? 'Type your answer…' : running ? 'I’m working on it…' : 'What should I build or change?'}
+          placeholder={answering ? 'Type your answer…' : noting ? 'Note for the agent: I’ll take it into account before my next step.' : running ? 'I’m working on it…' : 'What should I build or change?'}
           className={cn(
             'max-h-42 min-h-11 flex-1 resize-none rounded-2xl border bg-panel-2 px-3.5 py-2.5 text-[16px] leading-snug placeholder:text-faint',
             answering ? 'border-accent/60' : 'border-border focus:border-accent'
           )}
-          aria-label="What should I build or change?"
+          aria-label={noting ? 'Note for the agent' : 'What should I build or change?'}
         />
-        {running && !answering ? (
+        {noting ? null : running && !answering ? (
           <Button variant="danger" className="size-11 shrink-0 rounded-full px-0" aria-label="Stop" onClick={stop}>
             <Square size={16} fill="currentColor" />
           </Button>
@@ -684,6 +741,22 @@ function Composer() {
           </Button>
         )}
       </div>
+      {noting && (
+        <div className="-mt-1 pb-2.5">
+          <p className="pb-1.5 text-[12px] leading-snug text-faint">Send now cuts my current reply short so the note applies at once.</p>
+          <div className="flex items-center justify-end gap-2">
+            <Button size="sm" aria-label="Send now: cut my current reply short so the note applies at once" disabled={!canSend} onClick={() => void submit(true)}>
+              <CornerDownRight size={15} /> Send now
+            </Button>
+            <Button size="sm" variant="primary" disabled={!canSend} onClick={() => void submit()}>
+              <MessageSquarePlus size={15} /> Add note
+            </Button>
+            <Button variant="danger" size="sm" className="size-9 shrink-0 rounded-full px-0" aria-label="Stop" onClick={stop}>
+              <Square size={14} fill="currentColor" />
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

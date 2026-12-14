@@ -49,7 +49,7 @@ class TagIn(BaseModel):
     @field_validator("id")
     @classmethod
     def _valid_id(cls, v: str) -> str:
-        if not TAG_ID_RE.match(v):
+        if not TAG_ID_RE.fullmatch(v):
             raise ValueError("tag id must be snake_case: lowercase letters, digits, underscores (max 64)")
         return v
 

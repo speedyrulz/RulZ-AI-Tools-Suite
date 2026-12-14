@@ -16,6 +16,7 @@ Any unexpected error after the create call stops the instance (or destroys it wh
 and keeps the run open.
 """
 import base64
+import copy
 import json
 import os
 import tarfile
@@ -25,7 +26,7 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
-from . import backend, vast, vast_reaper
+from . import backend, folder_settings, placeholders, vast, vast_reaper
 
 POLL_S = 20
 READY_TIMEOUT_S = 25 * 60
@@ -204,11 +205,15 @@ class VastEngine(QObject):
         except ValueError as e:
             self.stop_reason = str(e)
             return
+        record_s = dict({k: s[k] for k in ("prefix", "suffix", "single_line")}, trigger=s.get("trigger", ""))
+        if s.get("folder_settings"):  # a result read after a restart must use the folder values of this run
+            record_s["folder_settings"] = copy.deepcopy(s["folder_settings"])
         run = {"run_id": run_id, "label": label, "instance_id": None, "state": "creating", "after": job["after"],
                "created": int(self.clock()), "deadline": deadline, "model": {k: model[k] for k in (
                    "key", "repo", "file", "mmproj", "size", "mmproj_size")},
                "offer": {k: offer[k] for k in ("id", "gpu", "n", "dph", "machine_id", "host_id") if k in offer}, "ids": ids, "manifest": [],
-               "settings": {k: s[k] for k in ("prefix", "suffix", "single_line")}, "started": False,
+               "settings": record_s,
+               "started": False,
                "uploaded": False}
         if self._cancelled_before_renting():
             return
@@ -541,6 +546,14 @@ class VastEngine(QObject):
             manifest = {"ids": manifest_ids, "system": job["system"], "user": job["user"], "slots": int(job["slots"]),
                         "settings": {k: s[k] for k in ("temperature", "max_tokens", "disable_thinking",
                                                        "thinking_budget")}}
+            table, seen = s.get("folder_settings"), {}
+            if (placeholders.has_placeholder(job["system"]) or placeholders.has_placeholder(job["user"])
+                    or any(folder_settings.for_image(run["ids"][i]["path"], table, seen) for i in manifest_ids)):
+                # each image's own text, by id (the folder's prompts and trigger word included, exactly as
+                # the local engine builds them): the runner falls back to the global system and user
+                manifest["prompts"] = {i: list(backend.fill_for_image(run["ids"][i]["path"], job["system"],
+                                                                      job["user"], s)[:2])
+                                       for i in manifest_ids}
             with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as f:
                 json.dump(manifest, f)
             with open(os.path.join(tmp, "runner.py"), "w", encoding="utf-8", newline="\n") as f:
@@ -655,12 +668,16 @@ class VastEngine(QObject):
                 if entry["path"] in self._dropped:
                     self._acked.add(ident)  # off the list: nothing to write, nothing to wait for
                     continue
-            kind, text, cut = self.result(rec, s)
+            kind, text, cut = self.result(rec, s, entry["path"])
             self._emit(run["run_id"], ident, entry["path"], kind, text, cut)
 
     @staticmethod
-    def result(rec, s):
-        """(kind, text, cut): one result line read as the local engine reads a reply."""
+    def result(rec, s, path=None):
+        """(kind, text, cut): one result line read as the local engine reads a reply. With the image's `path`,
+        the placeholders in the run's prefix and suffix are filled for that image (a record from before the
+        Trigger word setting has no "trigger": that is empty)."""
+        if path is not None:
+            s = backend.fill_for_image(path, "", "", s, folder_prompts=False)[2]
         err = rec.get("error")
         if err:
             return "failed", backend.OUT_OF_TOKENS if err == "OUT_OF_TOKENS" else str(err), False
@@ -675,7 +692,9 @@ class VastEngine(QObject):
         good, bad = set(), set()
         for rec in vast.records(self._local(run)):
             ident = str(rec["id"])
-            (good if self.result(rec, s)[0] == "caption" else bad).add(ident)
+            entry = run["ids"].get(ident)
+            path = entry["path"] if entry else None
+            (good if self.result(rec, s, path)[0] == "caption" else bad).add(ident)
         return good, bad - good
 
     def count_ok(self, run):

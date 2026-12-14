@@ -4,7 +4,7 @@
 // "favorite_machines"); the engine in WSL never reads the file.
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { VastMachine, VastMachinesList } from '@shared/quant'
@@ -160,6 +160,30 @@ export function favoriteIds(opts: IgnoreOptions = {}): number[] {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * After a stale takeover rename: checks the renamed file. Still stale: it is deleted and false comes back (retry the
+ * create at once). Fresh: another program replaced the stale lock just before our rename and we moved its live lock,
+ * so it is put back with an exclusive hard link (which fails if a new lock exists already), the renamed name is
+ * removed and true comes back (wait, then retry). Without a stat or hard links, the renamed file is deleted as before.
+ */
+async function putBackLiveLock(lock: string, renamed: string, staleMs: number): Promise<boolean> {
+  let live = false
+  try {
+    live = Date.now() - (await stat(renamed)).mtimeMs <= staleMs
+  } catch {
+    // cannot tell: treat it as the stale lock
+  }
+  if (live) {
+    try {
+      await link(renamed, lock)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') live = false // no hard links here: delete it as before
+    }
+  }
+  await unlink(renamed).catch(() => undefined)
+  return live
+}
+
 /** Takes the lock and returns this process's token. A stale lock is taken over by renaming it, never by deleting its own name. */
 async function takeLock(lock: string, o: Required<Omit<IgnoreOptions, 'file'>>): Promise<string> {
   const deadline = Date.now() + o.lockWaitMs
@@ -192,11 +216,10 @@ async function takeLock(lock: string, o: Required<Omit<IgnoreOptions, 'file'>>):
         try {
           await rename(lock, stale) // only one program's rename can succeed
           renamed = true
-          await unlink(stale).catch(() => undefined)
         } catch {
           // someone else took it over, or it cannot be renamed: wait, then retry the create
         }
-        if (!renamed) await sleep(o.retryMs)
+        if (!renamed || (await putBackLiveLock(lock, stale, o.staleMs))) await sleep(o.retryMs)
         continue
       }
     } catch {

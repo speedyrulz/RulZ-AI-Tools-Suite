@@ -173,17 +173,31 @@ class _Lock:
         self.held = False
 
     def _take_over_stale(self) -> bool:
-        """True when our rename took the stale lock over; False when it failed (the caller waits and retries)."""
+        """True when our rename took the stale lock over; False when it failed or the renamed file turned out to be
+        a live lock (the caller waits and retries). Live means another app replaced the stale lock just before our
+        rename: its lock is put back with an exclusive hard link (fails if a new lock exists already) and the renamed
+        name is removed. Without a stat or hard links, the renamed file is deleted as before."""
         stale = self.path.with_name(f"{self.path.name}.stale-{os.getpid()}-{random.randrange(16 ** 6):06x}")
         try:
             os.rename(self.path, stale)
         except OSError:  # someone else took it over (or deleted it), or it cannot be renamed
             return False
         try:
+            live = time.time() - stale.stat().st_mtime <= LOCK_STALE
+        except OSError:  # cannot tell: treat it as the stale lock
+            live = False
+        if live:
+            try:
+                os.link(stale, self.path)
+            except FileExistsError:  # a new lock is there already: leave it, wait
+                pass
+            except (OSError, AttributeError):  # no hard links here: delete it as before
+                live = False
+        try:
             stale.unlink()
         except OSError:
             pass
-        return True
+        return not live
 
     def __enter__(self):
         try:

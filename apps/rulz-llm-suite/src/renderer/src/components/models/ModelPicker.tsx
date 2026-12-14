@@ -23,12 +23,16 @@ import { EstimateView, useEstimate } from './EstimateView'
 import { LoadSettingsForm } from './LoadSettingsForm'
 import { ColorDot, FilterSelect, TagBadges } from './ModelLabels'
 import { OwnSampling } from './OwnSampling'
+import { UnloadToLoadDialog } from './UnloadToLoadDialog'
 
 export function ModelPicker() {
   const open = useApp((s) => s.pickerOpen)
   const preselect = useApp((s) => s.pickerModelId)
   const close = useApp((s) => s.closePicker)
   return (
+    <>
+    {/* Opened by a load after the picker has closed, so it lives out here (VRAM-aware auto-unload). */}
+    <UnloadToLoadDialog />
     <DialogPrimitive.Root open={open} onOpenChange={(o) => !o && close()}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-40 bg-black/30 dark:bg-black/50 backdrop-blur-[2px]" />
@@ -39,6 +43,7 @@ export function ModelPicker() {
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
+    </>
   )
 }
 
@@ -327,7 +332,8 @@ function LoadPanel({ model, onDone }: { model: ModelEntry; onDone: () => void })
     // Loading for a mode from that mode's own page stays there.
     if (!scope || scope === 'chat' || useApp.getState().page !== scope) useApp.getState().setPage('chat')
     if (plan?.kind === 'load') await loadRemoteModel(plan.rentalId, model.id, config)
-    else await load(model.id, config)
+    // Asks before unloading idle models to make room (VRAM-aware auto-unload).
+    else await load(model.id, config, undefined, true)
   }
 
   return (

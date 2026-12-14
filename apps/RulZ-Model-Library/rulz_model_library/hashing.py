@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Callable
 
-from . import wsl
+from . import fsops, verify, wsl
 
 log = logging.getLogger(__name__)
 
@@ -26,13 +26,37 @@ LOCK_RETRY_PAUSE = 2.0  # seconds between those tries
 WSL_STALL_TIMEOUT = 300.0  # the heartbeat comes even when read() is stuck: the bytes read must keep growing
 
 
+def _identity(f):
+    """(st_dev, st_ino) of the file a reader has open: its own identity() (the Windows unbuffered reader has no
+    descriptor), else os.fstat of its descriptor; None when it cannot be told."""
+    ident = getattr(f, 'identity', None)
+    if callable(ident):
+        return ident()
+    fd = f.fileno()
+    if fd >= 0:
+        st = os.fstat(fd)
+        return (st.st_dev, st.st_ino)
+    return None
+
+
+def same_identity(got, want) -> bool:
+    """got (from _identity) names the file want (st_dev, st_ino) names. The older Windows call gives a 32-bit volume
+    serial, so the volume is compared on its low 32 bits and the file index on its low 64 bits."""
+    if got == want:
+        return True
+    return ((int(got[0]) & 0xFFFFFFFF) == (int(want[0]) & 0xFFFFFFFF)
+            and (int(got[1]) & 0xFFFFFFFFFFFFFFFF) == (int(want[1]) & 0xFFFFFFFFFFFFFFFF))
+
+
 class HashQueue:
     def __init__(self, index, distro: Callable[[], str], on_done: Callable[[list[str]], None] | None = None,
-                 on_idle: Callable[[], None] | None = None) -> None:
+                 on_idle: Callable[[], None] | None = None,
+                 on_verify_done: Callable[[dict], None] | None = None) -> None:
         self.index = index
         self._distro = distro
         self._on_done = on_done
         self._on_idle = on_idle
+        self._on_verify_done = on_verify_done
         self._lock = threading.Lock()
         self._pending: dict[str, int] = {}  # key -> size
         self._pending_real: dict[tuple, str] = {}  # (side, real_path) -> key
@@ -53,7 +77,21 @@ class HashQueue:
         self._gate.set()
         self._cancel = threading.Event()
         self._closed = False
+        # held while a re-check result is stored or announced, and by close(): nothing of a re-check touches the index
+        # once close() has returned
+        self._store_guard = threading.Lock()
         self._version = 0  # bumped whenever the queued keys or the current key change (the page redraws on it)
+        # disk health re-check jobs (0.6.0): a second kind of job, run only when no hash job is queued. They share the
+        # worker, Pause and cancel with hashing and never write a hash.
+        self._vpending: list[dict] = []  # jobs in the order they run (index 0 first)
+        self._vcurrent: dict | None = None
+        self._vrun: dict | None = None  # the counters of the run in progress (None: none)
+        self._vtotal = 0
+        self._vdone = 0
+        self._vbytes_total = 0
+        self._vbytes_done = 0
+        self._verrors: list[str] = []
+        self._vlast: dict | None = None  # the counters of the last finished re-check run
 
     @property
     def version(self) -> int:
@@ -100,6 +138,60 @@ class HashQueue:
                 self._threads = [t for t in self._threads if t.is_alive()] + [self._worker]
         return added
 
+    def start_verify(self, jobs: list[dict], front: bool = False) -> int:
+        """Queue re-check jobs (verify.job_from_row) and resume if paused. front=True puts them before the other
+        re-check jobs (a file asked for by name). A file a file action has blocked, or that is already queued or being
+        checked, is not added again (front moves a queued one to the front). Returns how many were added."""
+        self._gate.set()
+        added = 0
+        with self._lock:
+            if self._closed:
+                return 0
+            if not self._vpending and self._vcurrent is None:  # a new run
+                self._vrun = {'started': time.time(), 'files': 0, 'bytes': 0, 'changed': 0, 'errors': 0, 'skipped': 0}
+                self._vtotal = self._vdone = self._vbytes_total = self._vbytes_done = 0
+                self._verrors = []
+            at = 0
+            for job in jobs:
+                real = (job['side'], job['real_path'])
+                if real in self._blocked or real == self._current_real:
+                    continue
+                queued = [j for j in self._vpending if (j['side'], j['real_path']) == real]
+                if queued:
+                    if front:
+                        self._vpending.remove(queued[0])
+                        self._vpending.insert(at, queued[0])
+                        at += 1
+                    continue
+                if front:
+                    self._vpending.insert(at, job)
+                    at += 1
+                else:
+                    self._vpending.append(job)
+                self._vtotal += 1
+                self._vbytes_total += int(job.get('size') or 0)
+                added += 1
+            if added or front:
+                self._version += 1
+            if self._vpending and self._worker is None:
+                self._cancel.clear()
+                self._worker = threading.Thread(target=self._run, name='hash-queue', daemon=True)
+                self._worker.start()
+                self._threads = [t for t in self._threads if t.is_alive()] + [self._worker]
+        return added
+
+    def verify_state(self) -> dict:
+        """The re-check run in progress or just over: running, files done and queued, bytes, and the counters."""
+        with self._lock:
+            run = dict(self._vrun) if self._vrun else {}
+            running = bool(self._vpending) or self._vcurrent is not None
+            return {'running': running, 'done': self._vdone, 'total': self._vtotal,
+                    'bytes_done': self._vbytes_done + (self._current_done if self._vcurrent is not None else 0),
+                    'bytes_total': self._vbytes_total, 'files': run.get('files', 0), 'bytes': run.get('bytes', 0),
+                    'changed': run.get('changed', 0), 'errors': run.get('errors', 0),
+                    'skipped': run.get('skipped', 0), 'started': run.get('started'),
+                    'current': self._vcurrent['key'] if self._vcurrent else None}
+
     def pause(self) -> None:
         self._gate.clear()
 
@@ -112,6 +204,7 @@ class HashQueue:
             self._pending.clear()
             self._pending_real.clear()
             self._rows_real.clear()
+            self._vpending.clear()
             self._version += 1
         self._cancel.set()
         self._gate.set()
@@ -127,6 +220,7 @@ class HashQueue:
                 self._pending.pop(key, None)
                 self._version += 1
             self._pending_real.pop(real, None)
+            self._vpending = [j for j in self._vpending if (j['side'], j['real_path']) != real]
         end = time.monotonic() + timeout
         while True:
             with self._lock:
@@ -174,14 +268,22 @@ class HashQueue:
                 t.join(max(0.0, deadline - time.monotonic()))
 
     def close(self) -> None:
-        self._closed = True
+        with self._store_guard:  # waits for a re-check result being stored; later ones store nothing
+            self._closed = True
         self.cancel()
         self._join_threads(5)
 
     def status(self) -> dict:
         with self._lock:
             running = self._worker is not None
-            return {'running': running, 'paused': not self._gate.is_set(), 'current': self._current,
+            if self._vcurrent is not None or (not self._pending and self._vpending):  # re-checking, not hashing
+                return {'running': running, 'paused': not self._gate.is_set(), 'mode': 'verify',
+                        'hash_queue': len(self._pending),  # hash jobs queued meanwhile: they go first
+                        'current': self._vcurrent['key'] if self._vcurrent else None,
+                        'done_bytes': self._vbytes_done + (self._current_done if self._vcurrent else 0),
+                        'total_bytes': self._vbytes_total, 'queue': len(self._vpending),
+                        'errors': list(self._verrors)}
+            return {'running': running, 'paused': not self._gate.is_set(), 'current': self._current, 'mode': 'hash',
                     'done_bytes': self._done_bytes + (self._current_done if self._current else 0),
                     'total_bytes': self._total_bytes, 'queue': len(self._pending), 'errors': list(self._errors)}
 
@@ -214,25 +316,44 @@ class HashQueue:
                     log.exception('could not close the hash worker index connection')
 
     def _run_jobs(self) -> None:
+        ran_hash = ran_verify = False  # an on_idle hook is for a run that hashed (or was cut short), not a re-check
         try:
             while True:
                 while not self._gate.wait(0.3):
                     if self._cancel.is_set():
                         break
                 with self._lock:
-                    if not self._pending or self._closed:
+                    if self._closed or (not self._pending and not self._vpending):
                         self._worker = None
                         if self._current is not None:
                             self._version += 1
                         self._current = None
                         break
-                    key = min(self._pending, key=self._pending.get)
-                    size = self._pending.pop(key)
-                    queued_real = self._rows_real.pop(key, None)  # released in the finally, whatever the job does
-                    self._version += 1
-                    self._current = key
-                    self._current_done = 0
-                    self._cancel.clear()
+                    if not self._pending:  # no hash job is queued: the next re-check job
+                        vjob = self._vpending.pop(0)
+                        self._vcurrent = vjob
+                        self._current_done = 0
+                        self._cancel.clear()
+                        vreal = (vjob['side'], vjob['real_path'])
+                        if vreal not in self._blocked:  # a file action owns it now: not read
+                            self._current_real = vreal
+                        else:
+                            vjob = dict(vjob, blocked=True)
+                        self._version += 1
+                    else:
+                        vjob = None
+                        key = min(self._pending, key=self._pending.get)
+                        size = self._pending.pop(key)
+                        queued_real = self._rows_real.pop(key, None)  # released in the finally, whatever the job does
+                        self._version += 1
+                        self._current = key
+                        self._current_done = 0
+                        self._cancel.clear()
+                if vjob is not None:
+                    ran_verify = True
+                    self._run_verify_job(vjob)
+                    continue
+                ran_hash = True
                 row = None
                 distro = None
                 try:
@@ -281,11 +402,146 @@ class HashQueue:
             with self._lock:
                 if self._worker is threading.current_thread():
                     self._worker = None
-        if self._on_idle and not self._closed:
+            self._finish_verify_run()
+        if self._on_idle and not self._closed and not (ran_verify and not ran_hash):
             try:
                 self._on_idle()
             except Exception:
                 log.exception('after-hashing hook failed')
+
+    # ---- disk health re-check jobs (0.6.0)
+
+    def _verify_note(self, text: str) -> None:
+        log.warning('re-check: %s', text)
+        with self._lock:
+            if len(self._verrors) < MAX_ERRORS:
+                self._verrors.append(text)
+
+    def _run_verify_job(self, job: dict) -> None:
+        """One re-check job (the caller took it under the lock: _vcurrent is set, and _current_real unless a file
+        action owns the file). Reads the file from the disk, compares with the stored hash and stores the verdict. It
+        never calls set_hash: the file's hash, hash_state, sha_size and sha_mtime stay as they are."""
+        size = int(job.get('size') or 0)
+        outcome = 'skipped'
+        try:
+            if job.get('blocked') or self._closed:
+                return
+            distro = None
+            if job['side'] == 'wsl':
+                distro = self._distro()
+                if not distro:
+                    if not self._cancel.is_set() and not self._closed:
+                        self._verify_note('%s: skipped, WSL is not available' % job['name'])
+                    return
+            row = self.index.get(job['key'])
+            # the row must still be what the job was made from: the same hash, made at the same size and mtime
+            if (row is None or row.get('sha256') != job['expected'] or not verify.hash_is_current(row)
+                    or int(row.get('size') or 0) != size or row.get('mtime') is None
+                    or abs(float(row['mtime']) - float(job['mtime'])) >= 0.002):
+                return
+            result = self._verify_windows(job) if job['side'] == 'win' else \
+                self._hash_wsl(job['path'], distro, nocache=True)
+            if result is None:  # cancelled
+                return
+            if result.get('stale'):  # the file is not what the index row says (a rescan will see it)
+                return
+            judged = verify.judge(job, result)
+            if judged is None:
+                return
+            if judged[0] == 'error':
+                self._verify_note('%s: %s' % (job['name'], judged[2]))
+            with self._store_guard:
+                if self._closed:
+                    return  # closing: the index may be closed any moment
+                verify.store(self.index, job, judged)
+            outcome = judged[0]
+        except Exception as e:  # one bad file must not stop the run
+            log.exception('re-checking %s failed', job.get('key'))
+            self._verify_note('%s: %s' % (job.get('name') or job.get('key'), e))
+            outcome = 'error'
+        finally:
+            with self._lock:
+                run = self._vrun
+                if run is not None:
+                    if outcome in ('ok', 'changed'):
+                        run['files'] += 1
+                        run['bytes'] += size
+                        if outcome == 'changed':
+                            run['changed'] += 1
+                    elif outcome == 'error':
+                        run['errors'] += 1
+                    else:
+                        run['skipped'] += 1
+                self._vdone += 1
+                self._vbytes_done += size
+                self._vcurrent = None
+                self._current_real = None
+                self._current_done = 0
+                self._version += 1
+            if not self._vpending:
+                self._finish_verify_run()
+
+    def _finish_verify_run(self) -> None:
+        """The re-check jobs are all over (done, cancelled or the worker ended): tell the owner once."""
+        with self._lock:
+            if self._vrun is None or self._vpending or self._vcurrent is not None:
+                return
+            run, self._vrun = self._vrun, None
+            self._vlast = dict(run, finished=time.time())
+        if self._on_verify_done is not None:
+            with self._store_guard:
+                if self._closed:
+                    return
+                try:
+                    self._on_verify_done(dict(self._vlast))
+                except Exception:
+                    log.exception('after-re-check hook failed')
+
+    def _verify_windows(self, job: dict) -> dict | None:
+        """Read a Windows file again from the disk (not the file cache): fsops._UncachedReader (a normal read only
+        when the drive refuses unbuffered reads). Same stability checks as hashing: the path names the same file
+        before and after, and size and mtime did not change. None when cancelled."""
+        path = job['path']
+        try:
+            st0 = os.stat(path)
+            if int(st0.st_size) != int(job['size']) or abs(st0.st_mtime - float(job['mtime'])) >= 0.002:
+                return {'stale': True}
+            h = hashlib.sha256()
+            buf = bytearray(CHUNK)
+            view = memoryview(buf)
+            total = 0
+            f = fsops._open_verify(path)
+            want = (st0.st_dev, st0.st_ino)
+            try:
+                got = _identity(f)
+                if got is not None and not same_identity(got, want):  # the opened file is not the path's file
+                    return {'error': 'the file changed while it was read'}
+                while True:
+                    while not self._gate.wait(0.3):
+                        if self._cancel.is_set():
+                            return None
+                    if self._cancel.is_set():
+                        return None
+                    n = f.readinto(buf)
+                    if not n:
+                        break
+                    h.update(view[:n])
+                    total += n
+                    self._current_done += n
+                got = _identity(f)  # again after the loop: a fallback to a normal read may have happened meanwhile
+                if got is not None and not same_identity(got, want):
+                    return {'error': 'the file changed while it was read'}
+                fd = f.fileno()
+                st2 = os.fstat(fd) if fd >= 0 else None
+            finally:
+                f.close()
+            st3 = os.stat(path)
+        except OSError as e:
+            return {'error': 'could not be read: %s' % e}
+        if (total != st0.st_size or (st2 is not None and (st2.st_size != st0.st_size or st2.st_mtime != st0.st_mtime))
+                or not os.path.samestat(st0, st3) or st3.st_size != st0.st_size or st3.st_mtime != st0.st_mtime):
+            return {'error': 'the file changed while it was read'}
+        return {'sha256': h.hexdigest(), 'size': st0.st_size, 'mtime': st0.st_mtime}
 
     def _hash_one(self, row: dict, distro: str | None = None) -> None:
         side, path, real = row['side'], row['path'], row['real_path']
@@ -364,7 +620,7 @@ class HashQueue:
             return {'error': 'the file changed while it was hashed'}
         return {'sha256': h.hexdigest(), 'size': st.st_size, 'mtime': st.st_mtime}
 
-    def _hash_wsl(self, path: str, distro: str) -> dict | None:
+    def _hash_wsl(self, path: str, distro: str, nocache: bool = False) -> dict | None:
         if not distro:
             return {'error': 'WSL is not available'}
         why = ''
@@ -383,7 +639,8 @@ class HashQueue:
                 elif t == 'stderr':
                     notes.append('exit %s: %s' % (line.get('code'), line.get('message') or ''))
 
-            rc = wsl.run_agent(distro, ['hash', path], on_line, self._cancel, idle_timeout=WSL_IDLE_TIMEOUT,
+            args = ['hash', '--nocache', path] if nocache else ['hash', path]  # --nocache: re-read from the disk
+            rc = wsl.run_agent(distro, args, on_line, self._cancel, idle_timeout=WSL_IDLE_TIMEOUT,
                                stall_timeout=WSL_STALL_TIMEOUT)
             if self._cancel.is_set():
                 return None

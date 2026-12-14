@@ -1,0 +1,237 @@
+"""Reads a running ComfyUI server's own status (queue and GPU memory) over its HTTP API.
+
+``GET /queue`` says how many jobs run and wait; ``GET /system_stats`` says how much GPU
+memory the server's PyTorch holds. ``StatusPoller`` asks every watched server each
+interval without ever blocking the window (Qt network replies are asynchronous), and
+notices a server that stopped answering, so a stuck server is not mistaken for an idle one.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from time import monotonic
+
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+
+_GIB = 1024 ** 3
+_DOT = chr(0xB7)
+
+
+@dataclass(frozen=True)
+class DeviceStatus:
+    """One GPU as ComfyUI reports it (bytes)."""
+    name: str
+    index: int
+    vram_total: int
+    vram_free: int
+    torch_vram_total: int
+
+
+@dataclass(frozen=True)
+class ServerStatus:
+    """What one server said in one round: its queue and its devices."""
+    running: int
+    pending: int
+    devices: tuple[DeviceStatus, ...]
+    read_at: float
+
+    @property
+    def busy(self) -> bool:
+        return self.running + self.pending > 0
+
+    @property
+    def server_vram_bytes(self) -> int:
+        """GPU memory this server's PyTorch has reserved (not the whole card's use)."""
+        return sum(d.torch_vram_total for d in self.devices)
+
+    def text(self) -> str:
+        gb = f"{self.server_vram_bytes / _GIB:.1f} GB"
+        if not self.busy:
+            return f"Idle {_DOT} {gb}"
+        return f"{self.running} running {_DOT} {self.pending} waiting {_DOT} {gb}"
+
+
+def _count(value) -> int | None:
+    return len(value) if isinstance(value, (list, tuple)) else None
+
+
+def parse_queue(data) -> tuple[int, int] | None:
+    """(running, pending) from a ``/queue`` answer, or None when it is not that shape."""
+    if not isinstance(data, dict):
+        return None
+    running, pending = _count(data.get("queue_running")), _count(data.get("queue_pending"))
+    if running is None or pending is None:
+        return None
+    return running, pending
+
+
+def _int(value, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return int(value)
+    return default
+
+
+def parse_system_stats(data) -> tuple[DeviceStatus, ...] | None:
+    """The devices from a ``/system_stats`` answer; junk entries are skipped, a bad shape is None."""
+    if not isinstance(data, dict):
+        return None
+    devices = data.get("devices")
+    if not isinstance(devices, list):
+        return None
+    out = []
+    for i, d in enumerate(devices):
+        if not isinstance(d, dict):
+            continue
+        out.append(DeviceStatus(
+            name=str(d.get("name", "")),
+            index=_int(d.get("index"), i),
+            vram_total=_int(d.get("vram_total")),
+            vram_free=_int(d.get("vram_free")),
+            torch_vram_total=_int(d.get("torch_vram_total")),
+        ))
+    return tuple(out)
+
+
+def _loads(raw: bytes):
+    try:
+        return json.loads(bytes(raw).decode("utf-8", "replace"))
+    except ValueError:
+        return None
+
+
+class _Watch:
+    """The state of one watched server. A new object per watch, so a late reply can tell it is stale."""
+
+    def __init__(self, profile_id: str, url: str):
+        self.profile_id = profile_id
+        self.url = url.rstrip("/")
+        self.replies: dict[str, QNetworkReply] = {}   # kind -> reply in flight
+        self.results: dict[str, object] = {}           # kind -> parsed value, or None for a failure
+        self.answered = False                          # a round succeeded at least once
+        self.responding = True
+        self.fails = 0
+
+    @property
+    def in_flight(self) -> bool:
+        return bool(self.replies)
+
+
+class StatusPoller(QObject):
+    """Polls ``/queue`` and ``/system_stats`` of each watched server on a timer.
+
+    ``status(profile_id, ServerStatus)`` fires when both replies of a round arrived and parsed.
+    ``responding(profile_id, bool)`` fires False once after ``fail_limit`` failed rounds in a row,
+    and True once when a round succeeds again; never for a server that has not answered yet
+    (it is still loading). ``round_failed(profile_id)`` fires for every failed round, so a caller
+    can treat the gap as unknown even before ``responding(False)``.
+    """
+    status = Signal(str, object)
+    responding = Signal(str, bool)
+    round_failed = Signal(str)
+
+    _PATHS = {"queue": "/queue", "stats": "/system_stats"}
+
+    def __init__(self, interval_ms: int = 5000, timeout_ms: int = 3000, fail_limit: int = 3,
+                 parent: QObject | None = None):
+        super().__init__(parent)
+        self._timeout_ms = int(timeout_ms)
+        self._fail_limit = max(1, int(fail_limit))
+        self._watches: dict[str, _Watch] = {}
+        self._nam = QNetworkAccessManager(self)
+        self._timer = QTimer(self)
+        self._timer.setInterval(int(interval_ms))
+        self._timer.timeout.connect(self.poll_now)
+
+    # -- watching ----------------------------------------------------------
+    def watch(self, profile_id: str, url: str) -> None:
+        cur = self._watches.get(profile_id)
+        if cur is not None:
+            if cur.url == url.rstrip("/"):
+                return
+            self.unwatch(profile_id)
+        self._watches[profile_id] = _Watch(profile_id, url)
+        if not self._timer.isActive():
+            self._timer.start()
+        QTimer.singleShot(0, self, lambda pid=profile_id: self._poll(pid))
+
+    def unwatch(self, profile_id: str) -> None:
+        w = self._watches.pop(profile_id, None)
+        if w is not None:
+            self._abort(w)
+        if not self._watches:
+            self._timer.stop()
+
+    def unwatched_all(self) -> None:
+        for pid in list(self._watches):
+            self.unwatch(pid)
+
+    def watched(self) -> list[str]:
+        return list(self._watches)
+
+    def set_interval(self, interval_ms: int) -> None:
+        if self._timer.interval() != int(interval_ms):
+            self._timer.setInterval(int(interval_ms))
+
+    # -- polling -----------------------------------------------------------
+    def poll_now(self) -> None:
+        for pid in list(self._watches):
+            self._poll(pid)
+
+    def _poll(self, profile_id: str) -> None:
+        w = self._watches.get(profile_id)
+        if w is None or w.in_flight:
+            return    # never two requests of one kind at once: wait for (or time out) the last round
+        w.results = {}
+        for kind, path in self._PATHS.items():
+            req = QNetworkRequest(QUrl(w.url + path))
+            req.setTransferTimeout(self._timeout_ms)
+            req.setAttribute(QNetworkRequest.Attribute.CacheLoadControlAttribute,
+                             QNetworkRequest.CacheLoadControl.AlwaysNetwork)
+            reply = self._nam.get(req)
+            w.replies[kind] = reply
+            if w.url.startswith("https:"):
+                # The user's own server on this PC, often with a self-signed certificate.
+                reply.sslErrors.connect(lambda _errs, r=reply: r.ignoreSslErrors())
+            reply.finished.connect(lambda w=w, kind=kind, reply=reply: self._on_finished(w, kind, reply))
+
+    def _abort(self, w: _Watch) -> None:
+        replies, w.replies = list(w.replies.values()), {}
+        for r in replies:
+            r.finished.disconnect()    # an aborted reply still emits finished: nobody should hear it
+            r.abort()
+            r.deleteLater()
+
+    def _on_finished(self, w: _Watch, kind: str, reply: QNetworkReply) -> None:
+        if self._watches.get(w.profile_id) is not w or w.replies.get(kind) is not reply:
+            reply.deleteLater()    # unwatched (or re-watched) meanwhile: drop it
+            return
+        del w.replies[kind]
+        parsed = None
+        if reply.error() == QNetworkReply.NetworkError.NoError:
+            code = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+            if code is None or int(code) == 200:
+                data = _loads(reply.readAll().data())
+                parsed = parse_queue(data) if kind == "queue" else parse_system_stats(data)
+        reply.deleteLater()
+        w.results[kind] = parsed
+        if not w.replies:
+            self._finish_round(w)
+
+    def _finish_round(self, w: _Watch) -> None:
+        queue, devices = w.results.get("queue"), w.results.get("stats")
+        if queue is None or devices is None:
+            w.fails += 1
+            self.round_failed.emit(w.profile_id)
+            if w.answered and w.responding and w.fails >= self._fail_limit:
+                w.responding = False
+                self.responding.emit(w.profile_id, False)
+            return
+        w.fails = 0
+        w.answered = True
+        if not w.responding:
+            w.responding = True
+            self.responding.emit(w.profile_id, True)
+        self.status.emit(w.profile_id, ServerStatus(queue[0], queue[1], devices, monotonic()))

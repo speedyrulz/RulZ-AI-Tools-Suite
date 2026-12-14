@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 from bisect import bisect_left, bisect_right
 import sys
 import threading
@@ -32,8 +33,9 @@ from .export import (ExportSettings, ExportJob, NVENC_CODECS, FPS_PRESETS, parse
                      make_export_job, default_output_path, unique_path, keeps_rotation_flag,
                      lossless_can_rotate, lossless_end_ok, lossless_start_ok)
 from . import theme
-from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, video_key,
-                       DONE, FAILED, PENDING, RUNNING)
+from .cliplist import (BatchExport, ClipEntry, ClipList, ClipListPanel, clean_store, entry_settings,
+                       video_key, DONE, FAILED, PENDING, RUNNING)
+from .frames import (FramesItem, FramesRun, estimate_bytes, fmt_bytes, frame_count, unique_dir)
 from .colormatch import ColorMatchDialog, apply_tables, clean_temp, write_cube_1d
 from .scenes import (DEFAULT_SENSITIVITY, SENSITIVITY, SENSITIVITY_LABELS, SceneScanThread, SceneScores,
                      clean_scores, load_scores, scenes_between)
@@ -193,6 +195,7 @@ class ProbeThread(QThread):
 SCENE_EPS = 1e-4   # seconds: a decoded frame's time and a scene cut's are the same frame times
 NO_FFMPEG = "ffmpeg / ffprobe were not found on PATH. Install them (e.g. `winget install Gyan.FFmpeg`)."
 BATCH_BUSY = "The clip list is being exported; wait for it to finish or cancel it first."
+FRAMES_BUSY = "PNG frames are being written; wait for them to finish or cancel them first."
 
 
 # ----------------------------------------------------------------------------
@@ -639,6 +642,11 @@ class MainWindow(QMainWindow):
                            "Export the selection, or the whole video if nothing is selected, straight to the "
                            "output folder with the default NVENC settings (no dialog)", self.quick_export)
         self.quick_job: ExportJob | None = None
+        self.frames_run: FramesRun | None = None   # "Frames as PNG", while it writes
+        self.b_frames = btn("Frames as PNG…  [Ctrl+P]",
+                            "Write every frame of the selection as a PNG into a folder of its own in the "
+                            "output folder, with the rotation, flip, crop, scale, colour match and "
+                            "distortion repair as they are now", self.save_all_frames)
         self.b_quick.setObjectName("primary")
         self.b_export.setObjectName("primary")
         self.b_add = btn("Add to list  [A]", "Keep this selection, with the rotation, flip, crop, colour match "
@@ -651,6 +659,7 @@ class MainWindow(QMainWindow):
         self.clip_panel.resetRequested.connect(self._reset_clips)
         self.clip_panel.clearRequested.connect(self._clear_clips)
         self.clip_panel.exportRequested.connect(self.export_list)
+        self.clip_panel.framesRequested.connect(self.export_entry_frames)
         self.batch.changed.connect(self._refresh_clips)
         self.batch.clip_started.connect(self._batch_clip_started)
         self.batch.progress.connect(self._batch_progress)
@@ -681,6 +690,7 @@ class MainWindow(QMainWindow):
             wdg.setVisible(False)
             self.status.addPermanentWidget(wdg)
         self.b_export.setEnabled(False)
+        self.b_frames.setEnabled(False)
         self.b_snap = btn("Save frame PNG  [S]", "Save the current frame as a PNG to the output folder",
                           self.save_frame, QStyle.SP_DialogSaveButton)
         self.b_rotate = btn("Rotate 90° ⟳  [R]", "Rotate the view 90° clockwise per press; exports keep it",
@@ -813,6 +823,7 @@ class MainWindow(QMainWindow):
         marks.addWidget(self.len_frames)
         marks.addStretch(1)
         marks.addWidget(self.b_last)
+        marks.addWidget(self.b_frames)
         marks.addWidget(self.b_quick)
         marks.addWidget(self.b_export)
 
@@ -887,6 +898,7 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu("&File")
         a_open = QAction("&Open…", self, shortcut=QKeySequence.Open, triggered=self.open_dialog)
         a_export = QAction("&Export clip…", self, shortcut="Ctrl+E", triggered=self.export_clip)
+        a_frames = QAction("Save every frame as &PNG…", self, shortcut="Ctrl+P", triggered=self.save_all_frames)
         self.a_last = QAction("Open &last export", self, shortcut="Ctrl+Shift+O", triggered=self.open_last_export)
         self.a_close = QAction("&Close video", self, shortcut="Ctrl+W", triggered=self.close_video)
         self.a_close.setEnabled(False)
@@ -895,6 +907,7 @@ class MainWindow(QMainWindow):
         a_export_list = QAction("Export clip l&ist", self, shortcut="Ctrl+Shift+A", triggered=self.export_list)
         m.addAction(a_open)
         m.addAction(a_export)
+        m.addAction(a_frames)
         m.addAction(a_add_clip)
         m.addAction(a_export_list)
         m.addAction(self.a_last)
@@ -1429,6 +1442,7 @@ class MainWindow(QMainWindow):
         self.in_label.setText("In: \u2014")
         self.out_label.setText("Out: \u2014")
         self.b_export.setEnabled(False)
+        self.b_frames.setEnabled(False)
         self.b_export.setText("Export\u2026  [Ctrl+E]")
         self._set_enabled(False)
         self._crop_panel_enabled(False)
@@ -2251,6 +2265,7 @@ class MainWindow(QMainWindow):
         self.out_label.setText(lab("Out", self.mark_out))
         ready = self._export_range() is not None
         self.b_export.setEnabled(ready and not self.batch.running)
+        self.b_frames.setEnabled(ready)   # (a run in progress is refused with a message, as Quick export is)
         if ready:
             self.b_export.setText("Export (lossless)…  [Ctrl+E]" if self._lossless_possible()
                                   else "Export (NVENC)…  [Ctrl+E]")
@@ -2299,6 +2314,9 @@ class MainWindow(QMainWindow):
         if self.batch.running:
             self.status.showMessage(BATCH_BUSY, 5000)
             return
+        if self.frames_run is not None:
+            self.status.showMessage(FRAMES_BUSY, 5000)
+            return
         if not have_ffmpeg():
             QMessageBox.critical(self, "Quick export", NO_FFMPEG)
             return
@@ -2336,8 +2354,11 @@ class MainWindow(QMainWindow):
         self.quick_job.start()
 
     def _quick_cancel(self):
-        if self.batch.running:   # (the status bar's Cancel button serves both)
+        if self.batch.running:   # (the status bar's Cancel button serves all three)
             self.batch.cancel()
+            return
+        if self.frames_run is not None:
+            self.frames_run.cancel()
             return
         if self.quick_job is not None:
             self._quick_cancelled = True
@@ -2367,10 +2388,138 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Quick export failed",
                                  f"ffmpeg failed.\n\nCommand:\n{cmd_text}\n\nLog:\n{log}")
 
+    # ---------------------------------------------------------- every frame as PNG
+    def _frames_name(self, start: float, repaired: bool, cropped: bool) -> str:
+        """Folder name of one clip's frames: <video>_<In timecode>_f<In frame>[_repair][_crop]_frames
+        (the S key names a single frame's PNG the same way)."""
+        stem = os.path.splitext(os.path.basename(self.info.path))[0]
+        t = max(start - self.info.start_time, 0.0)
+        tags = ("_repair" if repaired else "") + ("_crop" if cropped else "")
+        return f"{stem}_{fmt_time(t).replace(':', '-')}_f{round(t * self.info.fps)}{tags}_frames"
+
+    def _frames_blocked(self, title: str) -> bool:
+        """Refuse (and say why) while another export runs or ffmpeg is missing."""
+        if self.quick_job is not None:
+            self.status.showMessage("Wait for the export that is running to finish.", 5000)
+        elif self.batch.running:
+            self.status.showMessage(BATCH_BUSY, 5000)
+        elif self.frames_run is not None:
+            self.status.showMessage(FRAMES_BUSY, 5000)
+        elif not have_ffmpeg():
+            QMessageBox.critical(self, title, NO_FFMPEG)
+        else:
+            return False
+        return True
+
+    def save_all_frames(self):
+        """Write every frame of the selection as a PNG, with the picture settings a clip export uses."""
+        rng = self._export_range()
+        if not self.info or rng is None:
+            QMessageBox.information(self, "Frames as PNG", "Set an In or Out mark first, or enable Fixed length.")
+            return
+        if self._frames_blocked("Frames as PNG"):
+            return
+        self.stop()
+        crop, out_size = self._export_geometry()
+        s = ExportSettings(mode="nvenc", rotation=self.rotation, hflip=self.flip, crop=crop, out_size=out_size,
+                           lut_path=self._lut_for_export(), repair=self._repair_export())
+        name = self._frames_name(rng[0], s.repair is not None, crop is not None)
+        self._start_frames([FramesItem(self.info, rng[0], rng[1], s, name)])
+
+    def export_entry_frames(self, entries):
+        """Clip list > Export frames as PNG: each selected clip with its own stored picture settings.
+        The clips' export statuses (the clip files) are not touched."""
+        if not self.info or self.clips is None or not entries:
+            return
+        if self._frames_blocked("Frames as PNG"):
+            return
+        if not self.info.keyframes and any(t.token == self._video_token and t.isRunning()
+                                           for t in self._probe_threads):
+            self.status.showMessage("The keyframes of this video are still being read; try again in a moment.",
+                                    5000)
+            return
+        self.stop()
+        chosen = {id(e) for e in entries}
+        items, skipped = [], []
+        for e in self.clips.entries:   # (in list order)
+            if id(e) not in chosen:
+                continue
+            try:
+                s = entry_settings(self.info, e, ExportSettings(), False)
+            except Exception as err:  # noqa: BLE001 - e.g. a repair that needs OpenCV: that clip is left out
+                skipped.append(str(err) or type(err).__name__)
+                continue
+            items.append(FramesItem(self.info, e.start, e.end, s,
+                                    self._frames_name(e.start, s.repair is not None, e.crop is not None)))
+        note = f"{len(skipped)} clip{'s' if len(skipped) != 1 else ''} left out: {skipped[0]}" if skipped else ""
+        if not items:
+            QMessageBox.warning(self, "Frames as PNG", note or "Nothing to write.")
+            return
+        self._start_frames(items, note)
+
+    def _start_frames(self, items: list[FramesItem], note: str = ""):
+        """Ask (frame count, disk size, folder), then write the items' frames in the background."""
+        out_dir = self._effective_output_dir()
+        frames = sum(frame_count(it.info, it.start, it.end) for it in items)
+        size = sum(estimate_bytes(it.info, it.start, it.end, it.s) for it in items)
+        if len(items) == 1:
+            where = f"into the new folder\n{unique_dir(os.path.join(out_dir, items[0].folder))}"
+        else:
+            where = f"from {len(items)} clips, a new folder each, into\n{out_dir}"
+        text = (f"Write {frames:,} frame{'s' if frames != 1 else ''} as PNG {where}\n\n"
+                f"Roughly {fmt_bytes(size)} of disk space (an estimate; sharp or noisy video takes more).")
+        try:
+            free = shutil.disk_usage(out_dir).free
+        except OSError:
+            free = None
+        if free is not None and size > free:
+            text += f"\n\nOnly {fmt_bytes(free)} is free on that drive."
+        if note:
+            text += f"\n\n{note}"
+        box = QMessageBox(QMessageBox.Warning if free is not None and size > free else QMessageBox.Question,
+                          "Frames as PNG", text, QMessageBox.Ok | QMessageBox.Cancel, self)
+        box.setDefaultButton(QMessageBox.Ok)
+        if box.exec() != QMessageBox.Ok:
+            return
+        run = self.frames_run = FramesRun(items, out_dir, self)
+        run.clip_started.connect(self._frames_clip_started)
+        run.progress.connect(lambda f: self.qx_progress.setValue(int(f * 1000)))
+        run.finished.connect(self._frames_done)
+        self.b_quick.setEnabled(False)
+        run.start()
+
+    def _frames_clip_started(self, name: str, n: int, total: int):
+        self.qx_label.setText(("Writing frames" if total == 1 else f"Writing frames, clip {n} of {total}")
+                              + f" → {name}")
+        self.qx_progress.setValue(0)
+        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
+            wdg.setVisible(True)
+
+    def _frames_done(self, frames: int, failed: int, cancelled: bool):
+        for wdg in (self.qx_label, self.qx_progress, self.qx_cancel):
+            wdg.setVisible(False)
+        run = self.frames_run
+        self.frames_run = None
+        self.b_quick.setEnabled(self.b_play.isEnabled() and not self._exporting())
+        if run is None:
+            return
+        run.deleteLater()   # (a repair job's remap tables go with it)
+        if cancelled:
+            self.status.showMessage("Frames export cancelled" + (f" ({frames:,} frames of finished clips kept)."
+                                                                   if frames else "."), 8000)
+            return
+        if run.clips_saved:
+            where = run.last_folder if run.total == 1 else f"{run.clips_saved} folders in {run.out_dir}"
+            self.status.showMessage(f"Saved {frames:,} frame{'s' if frames != 1 else ''}: {where}", 10000)
+        if failed:
+            QMessageBox.critical(self, "Frames as PNG",
+                                 f"{failed} clip{'s' if failed != 1 else ''} could not be written (its folder was "
+                                 f"removed). The first one:\n\n{run.first_failure}")
+
     # ------------------------------------------------------------ clip list
     def _exporting(self) -> bool:
-        """Quick export or the clip list is writing a file (one export runs at a time)."""
-        return self.quick_job is not None or self.batch.running
+        """Quick export, the clip list or a PNG frames export is writing (one export runs at a time)."""
+        return self.quick_job is not None or self.batch.running or self.frames_run is not None
 
     def _open_clip_list(self):
         """Attach the opened video's stored clip list."""
@@ -2788,7 +2937,7 @@ class MainWindow(QMainWindow):
         """Export every clip of the list that is not saved yet, in the background, one by one."""
         if not self.info or self.clips is None:
             return
-        if self.quick_job is not None:
+        if self.quick_job is not None or self.frames_run is not None:
             self.status.showMessage("Wait for the export that is running to finish.", 5000)
             return
         waiting = self.clips.waiting()
@@ -2862,6 +3011,9 @@ class MainWindow(QMainWindow):
         if self.batch.running:
             self.status.showMessage(BATCH_BUSY, 5000)
             return
+        if self.frames_run is not None:
+            self.status.showMessage(FRAMES_BUSY, 5000)
+            return
         self.stop()
         crop, out_size = self._export_geometry()
         dlg = ExportDialog(self.info, rng[0], rng[1], self._lossless_possible(),
@@ -2876,6 +3028,9 @@ class MainWindow(QMainWindow):
         if self.batch.running:   # the clips not written yet stay in their lists for next time
             self.batch.cancel()
             self.batch.wait()
+        if self.frames_run is not None:   # (its partial PNGs are removed as it ends)
+            self.frames_run.cancel()
+            self.frames_run.wait()
         if self.quick_job is not None:  # don't leave ffmpeg running and a half-written clip behind
             self._quick_cancel()
             self.quick_job.wait()

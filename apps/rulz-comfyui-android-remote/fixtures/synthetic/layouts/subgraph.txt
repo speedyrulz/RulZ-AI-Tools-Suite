@@ -1,0 +1,13 @@
+## Prompt
+  PROMPT      Prompt  [10.value]
+  PROMPT      Text · 1  [7.text]
+  PROMPT      Text · 2  [8.text]
+## Settings
+  SEED        Seed  [5.seed]
+  NUMBER      Steps  [5.steps]
+  NUMBER      CFG  [5.cfg]
+  NUMBER      Denoise  [5.denoise]
+  READ_ONLY   Sampler  [5.sampler_name]
+  READ_ONLY   Scheduler  [5.scheduler]
+## Models
+  READ_ONLY   Checkpoint  [1.ckpt_name]

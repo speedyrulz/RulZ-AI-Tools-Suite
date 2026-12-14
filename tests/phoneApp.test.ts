@@ -6,6 +6,7 @@ import {
   PHONE_APP_SOURCES,
   PHONE_OLD_REPO,
   PHONE_TAG_PREFIX,
+  STUDIO_TAG_PREFIX,
   WRITER_TAG_PREFIX
 } from '../src/main/phoneApp'
 import { SUITE_REPO } from '../src/shared/catalog'
@@ -90,6 +91,10 @@ describe('latestPhoneApp', () => {
       [PHONE_OLD_REPO, 'v']
     ])
     expect(PHONE_APP_SOURCES['writer-android']).toEqual([[SUITE_REPO, WRITER_TAG_PREFIX]])
+  })
+
+  it('configures studio-android with the suite repo only (no old-repo fallback)', () => {
+    expect(PHONE_APP_SOURCES['studio-android']).toEqual([[SUITE_REPO, STUDIO_TAG_PREFIX]])
   })
 
   it('looks up and caches writer-android independently from coding-agent-android', async () => {

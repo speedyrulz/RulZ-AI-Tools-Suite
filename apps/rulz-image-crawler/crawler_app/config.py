@@ -50,6 +50,10 @@ def _env_float(name: str, default: float) -> float:
 class AppSettings:
     # Where each run's matched images go: <output_dir>/<run folder>/
     output_dir: Path = field(default_factory=lambda: Path(os.environ.get("CRAWLER_OUTPUT", REPO_ROOT / "output")))
+    # The saved checklists (a description and its checklist under a name), one JSON file.
+    checklists_path: Path = field(
+        default_factory=lambda: Path(os.environ.get("CRAWLER_CHECKLISTS", REPO_ROOT / "checklists.json"))
+    )
     # Images being prepared or judged by the model at once. 0 = three per model slot (2 slots per
     # llama-server), which keeps every slot busy with the next image already decoded.
     classify_in_flight: int = field(default_factory=lambda: _env_int("CLASSIFY_IN_FLIGHT", 0, 0))

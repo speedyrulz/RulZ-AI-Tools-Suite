@@ -33,7 +33,7 @@ if "%TRAY%"=="1" (
 
 if "%TRAY%"=="1" (
     if not exist "logs" mkdir "logs"
-    start "" ".venv\Scripts\pythonw.exe" rulz_tray.py --name "RulZ Image Crawler" --icon "assets\icon.ico" --port %PORT% --log "logs\start_app.log" --start-timeout 360 -- powershell.exe -NoProfile -ExecutionPolicy Bypass -File start_app.ps1 -Hidden %ARGS%
+    start "" ".venv\Scripts\pythonw.exe" rulz_tray.py --name "RulZ Image Crawler" --icon "assets\icon.ico" --port %PORT% --log "logs\start_app.log" --start-timeout 360 --quit-timeout 30 -- powershell.exe -NoProfile -ExecutionPolicy Bypass -File start_app.ps1 -Hidden %ARGS%
     exit /b 0
 )
 

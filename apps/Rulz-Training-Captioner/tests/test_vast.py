@@ -1173,3 +1173,80 @@ def test_waiting_for_acks_ends_on_a_cancel():
     threading.Timer(0.2, lambda: e.cancel("stop")).start()
     t0 = time.monotonic()
     assert e._wait_acks() is False and time.monotonic() - t0 < 5
+
+
+# --------------------------------------------------------------------------- placeholders on vast.ai
+def _placeholder_paths(tmp_path):
+    d = tmp_path / "red_dress"
+    d.mkdir()
+    return [_image(d / "front_view.png"), _image(d / "back.png")]
+
+
+def test_placeholders_get_each_image_its_own_prompts_and_prefix_on_vast(tmp_path):
+    paths = _placeholder_paths(tmp_path)
+    api = FakeApi()
+    remote = FakeRemote(results_for(["000000", "000001"]))
+    e = make_engine(api, remote)
+    got = collect(e)
+    job = dict(job_for(paths), system="Photos of {trigger}. Folder: {folder}.", user="File {filename}. {keep}",
+               s=dict(DEFAULT_SETTINGS, trigger="ohwx", prefix="{filename}: ", suffix=", {folder}"))
+    start_engine(e, job)
+    assert remote.manifest["prompts"] == {
+        "000000": ["Photos of ohwx. Folder: red dress.", "File front view. {keep}"],
+        "000001": ["Photos of ohwx. Folder: red dress.", "File back. {keep}"]}
+    # the global texts stay as templates: a runner that knows no "prompts" still gets a (generic) prompt
+    assert remote.manifest["system"] == "Photos of {trigger}. Folder: {folder}."
+    assert run_of()["settings"] == {"prefix": "{filename}: ", "suffix": ", {folder}", "single_line": True,
+                                    "trigger": "ohwx"}
+    assert got["captioned"] == [(paths[0], "front view: cap 000000, red dress"),
+                                (paths[1], "back: cap 000001, red dress")]
+
+
+def test_no_prompts_in_the_manifest_without_placeholders(tmp_path):
+    paths = [_image(tmp_path / "a.png")]
+    remote = FakeRemote(results_for(["000000"]))
+    e = make_engine(FakeApi(), remote)
+    collect(e)
+    start_engine(e, dict(job_for(paths), user="Describe {this} {Folder}"))  # not placeholders
+    assert "prompts" not in remote.manifest and remote.manifest["user"] == "Describe {this} {Folder}"
+
+
+def test_a_prefix_placeholder_alone_needs_no_prompts_but_is_filled_on_return(tmp_path):
+    paths = _placeholder_paths(tmp_path)[:1]
+    remote = FakeRemote(results_for(["000000"]))
+    e = make_engine(FakeApi(), remote)
+    got = collect(e)
+    start_engine(e, dict(job_for(paths), s=dict(DEFAULT_SETTINGS, trigger="ohwx", prefix="{trigger} {folder}, ")))
+    assert "prompts" not in remote.manifest
+    assert got["captioned"] == [(paths[0], "ohwx red dress, cap 000000")]
+
+
+def test_a_run_record_without_trigger_fills_it_empty():
+    old = {"prefix": "{trigger}|", "suffix": "", "single_line": True}  # written by a version before this setting
+    rec = {"content": "a cat", "finish_reason": "stop", "error": None}
+    assert VastEngine.result(rec, old, "C:/x/red_dress/a.png") == ("caption", "|a cat", False)
+    assert VastEngine.result(rec, dict(old, trigger="ohwx"), "C:/x/red_dress/a.png") == ("caption", "ohwx|a cat", False)
+    assert VastEngine.result(rec, old) == ("caption", "{trigger}|a cat", False)  # no path: as stored
+
+
+def test_runner_uses_the_prompts_of_the_image_and_falls_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(vast_runner, "W", str(tmp_path))
+    (tmp_path / "images").mkdir()
+    for i in ("a", "b"):
+        (tmp_path / "images" / f"{i}.jpg").write_bytes(b"jpg")
+    asked = []
+
+    def fake_caption(body, opener, wait):
+        asked.append([m["content"] if isinstance(m["content"], str) else m["content"][0]["text"]
+                      for m in body["messages"]])
+        return {"content": "a dog", "finish_reason": "stop", "error": None}
+    monkeypatch.setattr(vast_runner, "caption", fake_caption)
+    m = {"ids": ["a", "b"], "system": "global sys", "user": "global user", "settings": DEFAULT_SETTINGS,
+         "prompts": {"a": ["sys A", "user A"]}}
+    assert vast_runner.Runner(m).run(1) is None
+    assert sorted(asked) == [["global sys", "global user"], ["sys A", "user A"]]
+    asked.clear()
+    (tmp_path / "results.jsonl").unlink()
+    del m["prompts"]  # a manifest without the map still runs
+    assert vast_runner.Runner(m).run(1) is None
+    assert asked == [["global sys", "global user"]] * 2
