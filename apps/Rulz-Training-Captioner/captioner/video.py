@@ -62,11 +62,44 @@ def clamp_frames(n, default=4):
 _live = {}        # live Popen -> tag, so another thread can kill them (Stop, closing the window)
 _killed = set()   # processes kill_all() killed: their failure is a stop, not an error
 _lock = threading.Lock()
+# Stop must also catch a process that is being started: every kill_all() bumps a counter, and a run that
+# began before the bump kills its own process the moment it is registered (a later run of the same tag
+# takes a new stamp, so a Stop never poisons it).
+_stops_all = 0
+_stops = {}
+_shutdown = False  # the app is closing: nothing new may start
+
+
+def _stamp(tag):
+    with _lock:
+        return _stops_all, _stops.get(tag, 0)
+
+
+def shutdown():
+    """The app is closing: kill every process and refuse to start any more (waiting thumbnail jobs return
+    a null image instead)."""
+    global _shutdown
+    with _lock:
+        _shutdown = True
+    kill_all()
+
+
+def restart():
+    """Allow processes again after shutdown() (for tests)."""
+    global _shutdown
+    with _lock:
+        _shutdown = False
 
 
 def kill_all(tag=None):
-    """Kill the ffmpeg/ffprobe processes running now: those started with `tag`, or all of them."""
+    """Kill the ffmpeg/ffprobe processes running now: those started with `tag`, or all of them. A run of that
+    tag that began before this call and has not registered its process yet is killed when it does."""
+    global _stops_all
     with _lock:
+        if tag is None:
+            _stops_all += 1
+        else:
+            _stops[tag] = _stops.get(tag, 0) + 1
         procs = [p for p, t in _live.items() if tag is None or t == tag]
         _killed.update(procs)
     for p in procs:
@@ -82,13 +115,28 @@ def _cancelled(cancel):
     return bool(cancel() if callable(cancel) else cancel.is_set())
 
 
-def _run(args, timeout, tag=""):
-    """(returncode, stdout bytes, stderr text) of one run. Raises Cancelled when kill_all() killed it and
-    RuntimeError when it timed out (the process is killed)."""
+def _run(args, timeout, tag="", stamp=None):
+    """(returncode, stdout bytes, stderr text) of one run. Raises Cancelled when kill_all() killed it (or was
+    called since `stamp`, taken when the caller began) and RuntimeError when it timed out (killed)."""
+    if stamp is None:
+        stamp = _stamp(tag)
+    with _lock:
+        if _shutdown or stamp != (_stops_all, _stops.get(tag, 0)):
+            raise Cancelled()
     proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             creationflags=CREATE_NO_WINDOW)
     with _lock:
         _live[proc] = tag
+        if _shutdown or stamp != (_stops_all, _stops.get(tag, 0)):  # a Stop came while it was starting
+            _killed.add(proc)
+            late = True
+        else:
+            late = False
+    if late:
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
     try:
         try:
             out, err = proc.communicate(timeout=timeout)
@@ -139,14 +187,14 @@ def parse_probe(data):
     return Info(dur, int(_float(st.get("width"))), int(_float(st.get("height"))))
 
 
-def probe(path, timeout=PROBE_TIMEOUT, tag="probe"):
+def probe(path, timeout=PROBE_TIMEOUT, tag="probe", stamp=None):
     """Duration (seconds, 0 when unknown) and picture size of a clip, through ffprobe."""
     if not have_ffmpeg():
         raise RuntimeError(MISSING_MSG)
     args = [shutil.which("ffprobe"), "-v", "error", "-select_streams", "v:0",
             "-show_entries", "format=duration:stream=duration,width,height,nb_frames,avg_frame_rate",
             "-of", "json", "-i", str(path)]
-    code, out, err = _run(args, timeout, tag)
+    code, out, err = _run(args, timeout, tag, stamp)
     if code != 0:
         raise RuntimeError(f"ffprobe could not read {os.path.basename(str(path))}: {err or 'exit code ' + str(code)}")
     try:
@@ -171,12 +219,12 @@ def _scale(max_side):
     return (f"scale='if(gt(iw,ih),min(iw,{m}),-2)':'if(gt(iw,ih),-2,min(ih,{m}))',format=yuvj420p")
 
 
-def _grab(path, t, max_side, tag):
+def _grab(path, t, max_side, tag, stamp=None):
     """One JPEG at `t` seconds: (bytes, stderr text). Empty bytes when ffmpeg found no frame there."""
     args = [shutil.which("ffmpeg"), "-nostdin", "-loglevel", "error", "-ss", f"{max(0.0, t):.3f}", "-i", str(path),
             "-an", "-sn", "-dn", "-frames:v", "1", "-vf", _scale(max_side),
             "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "-"]
-    code, out, err = _run(args, FRAME_TIMEOUT, tag)
+    code, out, err = _run(args, FRAME_TIMEOUT, tag, stamp)
     return (out if code == 0 else b""), err
 
 
@@ -189,14 +237,17 @@ def extract_frames(path, n, max_side, cancel=None, tag="frames"):
     if not have_ffmpeg():
         raise RuntimeError(MISSING_MSG)
     n = clamp_frames(n)
-    info = probe(path, tag=tag)
+    stamp = _stamp(tag)  # a Stop after this point kills whatever is started, even a process still starting
+    if _cancelled(cancel):
+        raise Cancelled()
+    info = probe(path, tag=tag, stamp=stamp)
     frames, seen, last_err = [], set(), ""
     for t in frame_times(info.duration, n):
         if _cancelled(cancel):
             raise Cancelled()
         data = b""
         for at in (t, t * 0.9, 0.0):
-            data, err = _grab(path, at, max_side, tag)
+            data, err = _grab(path, at, max_side, tag, stamp)
             last_err = err or last_err
             if data:
                 break
@@ -224,4 +275,6 @@ thumb_gate = threading.BoundedSemaphore(THUMB_SLOTS)
 def middle_frame(path, max_side):
     """JPEG bytes of the frame in the middle of the clip (the grid thumbnail), at most THUMB_SLOTS at a time."""
     with thumb_gate:
+        if _shutdown:  # the app closed while this waited for its turn
+            raise Cancelled()
         return extract_frames(path, 1, max_side, tag="thumb")[0]

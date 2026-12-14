@@ -223,7 +223,7 @@ def test_cancel_is_checked_between_frames(monkeypatch):
 
     def cancel():
         n.append(1)
-        return len(n) > 1  # the first frame is cut, then Stop
+        return len(n) > 2  # checked before the probe and before frame 1; the first frame is cut, then Stop
     with pytest.raises(video.Cancelled):
         video.extract_frames("c.mp4", 3, 256, cancel=cancel)
     assert len(ff.seeks()) == 1
@@ -800,3 +800,123 @@ def test_the_preview_says_when_ffmpeg_is_missing(win, tmp_path, monkeypatch):
     finally:
         w.close()
         w.deleteLater()
+
+
+# ------------------------------------------------------------------ review fixes (Stop races, close, stale preview)
+@pytest.fixture(autouse=True)
+def _video_running_again():
+    video.restart()
+    yield
+    video.restart()
+
+
+def test_a_stop_while_a_process_is_starting_kills_it_and_does_not_poison_the_next_run(monkeypatch):
+    kills = []
+
+    class P(FakeProc):
+        def kill(self):
+            kills.append(self.args[0])
+            super().kill()
+
+    def popen_with_stop_in_the_gap(args, **kw):
+        video.kill_all("job")  # Stop lands after Popen began but before the process is registered
+        return P(lambda p, t: (b'{"streams":[{"duration":"2"}]}' if "ffprobe" in p.args[0] else b"x", b""), args)
+    monkeypatch.setattr(video, "have_ffmpeg", lambda: True)
+    monkeypatch.setattr(video.shutil, "which", lambda name: name)
+    monkeypatch.setattr(video.subprocess, "Popen", popen_with_stop_in_the_gap)
+    with pytest.raises(video.Cancelled):
+        video.extract_frames("c.mp4", 2, 256, tag="job")
+    assert kills == ["ffprobe"] and video._live == {} and video._killed == set()
+    # a new run with the same tag starts clean
+    FakeFfmpeg(monkeypatch, frames=(b"a", b"b"))
+    assert video.extract_frames("c.mp4", 2, 256, tag="job") == [b"a", b"b"]
+
+
+def test_cancel_is_checked_before_the_probe(monkeypatch):
+    ff = FakeFfmpeg(monkeypatch)
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(video.Cancelled):
+        video.extract_frames("c.mp4", 2, 256, cancel=ev)
+    assert ff.runs == []
+
+
+def test_shutdown_stops_waiting_thumbnail_jobs_from_starting_ffmpeg(monkeypatch):
+    ff = FakeFfmpeg(monkeypatch, frames=(b"\xff\xd8x",))
+    gate_held = video.thumb_gate.acquire(), video.thumb_gate.acquire()
+    out = []
+    t = threading.Thread(target=lambda: out.append(_catch(lambda: video.middle_frame("c.mp4", 64))))
+    t.start()
+    time.sleep(0.1)
+    video.shutdown()
+    for _ in gate_held:
+        video.thumb_gate.release()
+    t.join(5)
+    assert isinstance(out[0], video.Cancelled) and ff.runs == []
+    with pytest.raises(video.Cancelled):  # nothing new starts after the shutdown, whatever the tag
+        video.extract_frames("c.mp4", 1, 64)
+    assert ff.runs == []
+    video.restart()
+    assert video.middle_frame("c.mp4", 64)
+
+
+def test_closing_the_window_shuts_video_down_and_clears_queued_thumbnails(win, monkeypatch):
+    calls = []
+    monkeypatch.setattr(video, "shutdown", lambda: calls.append("shutdown"))
+    monkeypatch.setattr(win.model, "drop_queued_thumbs", lambda: calls.append("drop"))
+    win.close()
+    assert calls == ["shutdown", "drop"] or calls == ["drop", "shutdown"] or set(calls) == {"shutdown", "drop"}
+
+
+def test_stop_during_the_last_frame_sends_nothing(tmp_path, monkeypatch):
+    eng_box = []
+    sent = []
+
+    def frames(path, n, side, cancel=None):
+        eng_box[0].cancel()  # Stop lands as the last frame is finished
+        return ["F0"]
+    monkeypatch.setattr(video, "frames_b64", frames)
+    monkeypatch.setattr(backend, "request_caption", lambda *a: sent.append(a) or ("x", "stop"))
+    eng = backend.CaptionEngine()
+    eng_box.append(eng)
+    got = {"failed": [], "captioned": [], "started": []}
+    eng.failed.connect(lambda p, e: got["failed"].append(p), Qt.DirectConnection)
+    eng.captioned.connect(lambda p, c: got["captioned"].append(p), Qt.DirectConnection)
+    eng.started.connect(lambda p: got["started"].append(p), Qt.DirectConnection)
+    done = threading.Event()
+    eng.finished.connect(done.set, Qt.DirectConnection)
+    eng.start([str(tmp_path / "a.mp4")], [EP], "", "u", _settings())
+    assert done.wait(10)
+    assert sent == [] and got == {"failed": [], "captioned": [], "started": []}
+
+
+def test_an_old_frame_answer_for_the_same_clip_is_ignored(win, tmp_path, monkeypatch):
+    from captioner.preview_window import PreviewWindow
+    a, b = str(tmp_path / "a.mp4"), str(tmp_path / "b.mp4")
+    for p in (a, b):
+        (tmp_path / os.path.basename(p)).write_bytes(b"x")
+    win.model.add_paths([a, b])
+    monkeypatch.setattr(video, "extract_frames", lambda *a, **k: (_ for _ in ()).throw(video.Cancelled()))
+    w = PreviewWindow(win.model, win.proxy, 0, settings=win.current_settings)
+    try:
+        first = w._clip_gen
+        w._show(b)
+        w._show(a)  # A -> B -> A
+        assert w._clip_gen > first + 1
+        w._frames_ready(a, [QImage(8, 8, QImage.Format_RGB32)], "", first)  # the first visit's answer
+        assert w.view.frames == []
+        w._frames_ready(a, [QImage(8, 8, QImage.Format_RGB32)], "", w._clip_gen)
+        assert len(w.view.frames) == 1
+    finally:
+        w.close()
+        w.deleteLater()
+
+
+def test_status_text_counts_clips_and_keeps_the_old_text_without_them(win, tmp_path):
+    _add_to_window(win, tmp_path, ["a.png", "b.png"])
+    assert win.stats.text().startswith("2 images · 0 captioned · 2 missing")
+    for n in ("c.mp4", "d.webm", "e.mkv"):
+        (tmp_path / n).write_bytes(b"x")
+    win._add([str(tmp_path)])
+    _wait_adds(win)
+    assert win.stats.text().startswith("5 files (3 clips) · 0 captioned · 5 missing")

@@ -547,7 +547,9 @@ class MainWindow(QMainWindow):
         shown = self.proxy.rowCount()
         self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
-        self.stats.setText(f"{n} images · {c} captioned · {n - c} missing{review}"
+        clips = sum(1 for it in self.model.items if video.is_video(it["path"])) if n else 0
+        what = f"{n} files ({clips} clips)" if clips else f"{n} images"
+        self.stats.setText(f"{what} · {c} captioned · {n - c} missing{review}"
                            + (f" · showing {shown}" if shown != n else ""))
 
     def _context_menu(self, pos):
@@ -1219,7 +1221,8 @@ class MainWindow(QMainWindow):
             try:
                 self.engine.cancel()
             finally:
-                video.kill_all()  # ffmpeg runs for clip frames and thumbnails
+                video.shutdown()  # kill ffmpeg runs for frames and thumbnails; waiting ones never start
+                self.model.drop_queued_thumbs()
                 self.servers.stop()
         e.accept()
 
