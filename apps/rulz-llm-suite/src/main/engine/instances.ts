@@ -656,7 +656,9 @@ export class InstanceManager {
     // acquire one of them after the check: what is checked is what is marked stopping.
     let guarded: Promise<void> | null = null
     if (opts?.refuseReloadInUse) {
-      const victims = [...this.running.values()].filter((r) => r.info.status !== 'stopping' && (r === existing || (this.deps.unloadPreviousOnLoad() && goes(r))))
+      // The setting is read once: this one value decides both the victims checked here and what is evicted.
+      const unloadPrevious = this.deps.unloadPreviousOnLoad()
+      const victims = [...this.running.values()].filter((r) => r.info.status !== 'stopping' && (r === existing || (unloadPrevious && goes(r))))
       const busy = victims.find((r) => r.users > 0)
       if (busy) {
         throw new Error(busy === existing ? `${model.name} is in use now, so it was not reloaded. Nothing was unloaded.` : `${busy.info.modelName} is in use now, so ${model.name} was not loaded. Nothing was unloaded.`)
@@ -668,15 +670,16 @@ export class InstanceManager {
     const making = room ? this.unloadForRoom(model, room) : null
     // Awaited below; a failure must not count as unhandled while the old instance is being unloaded.
     making?.catch(() => undefined)
-    if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
+    // A guarded load (refuseReloadInUse) has already started every stop it checked; nothing else is evicted after the await.
+    if (guarded) await guarded
+    else if (refuse && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     // Quitting during any of these waits must not leave a llama-server running after the app is gone.
     // (Only while auto-unload planned can it have been ejected meanwhile; then it is not stopped twice.)
     else if (existing && existing.info.status !== 'stopping') await this.unload(existing.info.instanceId)
-    if (guarded) await guarded
     const madeRoom = making ? await making : null
     this.checkDisposed()
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.
-    if (this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
+    if (!guarded && this.deps.unloadPreviousOnLoad()) await this.unloadWhere(goes)
     this.checkDisposed()
     if (madeRoom) await this.checkRoomAfterUnload(model, cfg, madeRoom)
     this.checkDisposed()

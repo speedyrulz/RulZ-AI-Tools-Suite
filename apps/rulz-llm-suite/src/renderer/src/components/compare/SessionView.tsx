@@ -124,6 +124,7 @@ function TurnView({ session, turn, last, notes }: { session: CompareSession; tur
 
 /** One compare session: the turns with both columns, the vote buttons, Continue with A / B, and the box for the next prompt. */
 export function SessionView({ session }: { session: CompareSession }) {
+  const stoppingLoad = useCompare((s) => s.stoppingLoad)
   const runningHere = useCompare((s) => s.runningId === session.id)
   const runningElsewhere = useCompare((s) => s.running && s.runningId !== session.id)
   const running = runningHere || runningElsewhere
@@ -141,8 +142,8 @@ export function SessionView({ session }: { session: CompareSession }) {
   useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [session.turns.length])
   const submit = (): void => {
     if (!text.trim() || running) return
-    void send(text)
-    setText('')
+    // The text goes only when the turn ran; any refusal (the model is busy, a blind compare needs its models loaded) keeps it.
+    void send(text).then((ran) => ran && setText(''))
   }
   return (
     <div className="space-y-5">
@@ -196,6 +197,7 @@ export function SessionView({ session }: { session: CompareSession }) {
               Send to both
             </Button>
           )}
+          {runningHere && stoppingLoad && <span className="text-[12.5px] text-muted">Stopping: waiting for the model load to end…</span>}
         </div>
       </div>
     </div>

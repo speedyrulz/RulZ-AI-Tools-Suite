@@ -61,6 +61,8 @@ interface CompareState {
   runningId: string | null
   /** Lines under a column while it waits ("waits for its model to load"); never saved. */
   notes: Partial<Record<CompareSlot, string>>
+  /** Stop was pressed while a model load was still running: the compare waits for it to end. */
+  stoppingLoad: boolean
   /** The scoreboard view is up instead of the list / a session. */
   board: boolean
   /** Chat shows the compare view instead of the chat (kept while you visit another page). */
@@ -72,7 +74,8 @@ interface CompareState {
   /** Starts a session with its first prompt. */
   create: (setup: CompareSetup, prompt: string) => Promise<void>
   /** Sends another prompt to both sides of the open session. */
-  send: (prompt: string) => Promise<void>
+  /** True when the turn ran; false when it was refused for any reason (the caller keeps the typed text). */
+  send: (prompt: string) => Promise<boolean>
   stop: () => void
   remove: (id: string) => Promise<void>
   /** `vote` is what the columns read ('a' = column A won); it is saved as the candidate that won. */
@@ -200,20 +203,16 @@ export function adaptersToLoad(session: Pick<CompareSession, 'a' | 'b'>, c: Comp
 /** How long a stop waits for a cancelled load to be gone before it gives the gate back anyway (a load's own unload waits about as long). */
 export const cancelWait = { ms: 15_000 }
 
-const TIMED_OUT = Symbol('timed out')
-
 /**
- * While `signal` is aborted, cancels the loads of `modelId` (as Cancel loading does). `race` lets a pending call give way to the
- * stop: it settles with TIMED_OUT once `cancelWait.ms` have passed since the stop. `finish` ends the watch and, after an abort,
- * waits until the unload calls have answered and no instance of the model is still loading or stopping, but never past that same
- * deadline (which starts at the stop), so the gate is not held for ever.
+ * While `signal` is aborted, cancels the loads of `modelId` (as Cancel loading does), over and over until `finish`. A load call
+ * that is still pending after a stop is NOT given up on (`wait`): the gate stays held until main answers it, as chat's stop does
+ * during its own load; a load that then succeeds is unloaded at once (`unloadLoaded`). Only the cleanup after the load call
+ * has settled is bounded by `cancelWait.ms`: `finish` waits until the unload calls have answered and no instance of the model
+ * is still loading or stopping, but not longer than that.
  */
 function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string | undefined) {
   let timer: ReturnType<typeof setInterval> | null = null
-  let deadlineTimer: ReturnType<typeof setTimeout> | null = null
-  let deadline = 0
-  let expire: (v: typeof TIMED_OUT) => void = () => undefined
-  const expired = new Promise<typeof TIMED_OUT>((r) => (expire = r))
+  let pending = false
   const asked = new Map<string, Promise<unknown>>()
   const live = (): LoadedInstance[] => useModels.getState().instances.filter((i) => i.modelId === modelId && (i.status === 'loading' || i.status === 'stopping'))
   const cancel = (): void => {
@@ -224,30 +223,41 @@ function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string |
     }
   }
   const start = (): void => {
-    deadline = Date.now() + cancelWait.ms
-    deadlineTimer = setTimeout(() => expire(TIMED_OUT), cancelWait.ms)
     cancel()
     timer = setInterval(cancel, 500)
+    if (pending) useCompare.setState({ stoppingLoad: true })
   }
   if (signal.aborted) start()
   else signal.addEventListener('abort', start, { once: true })
+  const within = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, Math.max(0, ms)))
   return {
-    race: <T>(p: Promise<T>): Promise<T | typeof TIMED_OUT> => Promise.race([p, expired]),
+    wait: async <T>(p: Promise<T>): Promise<T> => {
+      pending = true
+      if (signal.aborted) useCompare.setState({ stoppingLoad: true })
+      try {
+        return await p
+      } finally {
+        pending = false
+      }
+    },
+    /** A load that finished after the stop: its instance goes at once (the unload call is bounded). */
+    unloadLoaded: async (instanceId: string): Promise<void> => {
+      await Promise.race([invoke('instances:unload', instanceId, token).catch(() => undefined), within(cancelWait.ms)])
+    },
     finish: async (): Promise<void> => {
       signal.removeEventListener('abort', start)
       try {
         if (!signal.aborted) return
-        const left = (): Promise<void> => new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now())))
+        const deadline = Date.now() + cancelWait.ms
         for (;;) {
           cancel()
           // The unload calls race the deadline: one that never answers cannot hold the gate for ever.
-          await Promise.race([Promise.all([...asked.values()]), left()])
+          await Promise.race([Promise.all([...asked.values()]), within(deadline - Date.now())])
           if (!live().length || Date.now() >= deadline) return
-          await new Promise((r) => setTimeout(r, 50))
+          await within(50)
         }
       } finally {
         if (timer) clearInterval(timer)
-        if (deadlineTimer) clearTimeout(deadlineTimer)
       }
     }
   }
@@ -266,14 +276,17 @@ export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], toke
   let inst = readyInstance(c.modelId)
   if (!inst && !models.models.some((m) => m.id === c.modelId)) return { failed: `${c.modelName} is no longer in your models folder.` }
   const watch = signal ? cancelLoadOnAbort(signal, c.modelId, token) : null
-  // A call that is still pending when the stop's deadline passes is given up (null): the stop must end the compare in time.
-  const within = async <T>(p: Promise<T>): Promise<T | typeof TIMED_OUT> => (watch ? watch.race(p) : p)
+  // A load call still pending after a stop is waited for, not given up on; one that succeeds then is unloaded.
+  const within = async <T>(p: Promise<T>): Promise<T> => (watch ? watch.wait(p) : p)
   try {
     if (!inst) {
       const got = await within(
         (async () => (wanted.length ? models.load(c.modelId, { ...(await savedLoadConfig(c.modelId)), adapters: wanted }, token, false, callOpts) : models.ensure(c.modelId, 'chat', token, callOpts)))()
       )
-      if (got === TIMED_OUT) return null
+      if (got && signal?.aborted) {
+        await watch?.unloadLoaded(got.instanceId)
+        return null
+      }
       inst = got ?? undefined
     }
     if (!inst) return null
@@ -287,7 +300,10 @@ export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], toke
         merged = wanted
       }
       const got = await within(models.load(c.modelId, { ...inst.config, adapters: merged }, token, true, callOpts))
-      if (got === TIMED_OUT) return null
+      if (got && signal?.aborted) {
+        await watch?.unloadLoaded(got.instanceId)
+        return null
+      }
       inst = got ?? undefined
       if (!inst) return null
     }
@@ -308,11 +324,13 @@ export const BLIND_LOAD_FIRST =
  */
 export function blindLoadProblem(blind: boolean, a: CompareCandidate, b: CompareCandidate): string | null {
   if (!blind || a.modelId === b.modelId) return null
-  const ready = (c: CompareCandidate): boolean => {
-    const inst = readyInstance(c.modelId)
-    return !!inst && adaptersLoaded(inst.adapters, adaptersNeeded(c))
-  }
-  return ready(a) && ready(b) ? null : BLIND_LOAD_FIRST
+  return candidateReady(a) && candidateReady(b) ? null : BLIND_LOAD_FIRST
+}
+
+/** The candidate's model is loaded with every adapter it needs. */
+function candidateReady(c: CompareCandidate): boolean {
+  const inst = readyInstance(c.modelId)
+  return !!inst && adaptersLoaded(inst.adapters, adaptersNeeded(c))
 }
 
 /** Adapters of two lists in one, the first list's strengths winning. */
@@ -359,7 +377,9 @@ export const useCompare = create<CompareState>((set, get) => {
    */
   const prepare = (session: CompareSession) => async (c: CompareCandidate, token: string | undefined, signal: AbortSignal): Promise<PreparedSide | PrepareFailure | null> => {
     // Checked before the gate; if a model went away since, this side fails rather than load during a blind turn.
-    if (blindLoadProblem(session.blind, session.a, session.b)) return { failed: BLIND_LOAD_FIRST }
+    // Only this side's own model is checked here (the both-models check was made before the gate); if the other model went
+    // away meanwhile, that side fails when its turn comes and this one still answers.
+    if (session.blind && session.a.modelId !== session.b.modelId && !candidateReady(c)) return { failed: BLIND_LOAD_FIRST }
     const gone = missingAdapters(c)
     if (gone.length) return { failed: `${gone.length === 1 ? 'An adapter' : 'Adapters'} of ${c.label} (${gone.map((g) => g.id).join(', ')}) ${gone.length === 1 ? 'is' : 'are'} no longer in your models folder, so this side cannot answer as set up.` }
     // A blind turn's load failures are not toasted: the toast would name the model (the column shows a sentence without names).
@@ -369,9 +389,9 @@ export const useCompare = create<CompareState>((set, get) => {
   }
 
   /** Answers `turnId` of the session on both sides. The flag is set before the gate is asked for, so a second start finds it. */
-  const runTurn = async (sessionId: string, turnId: string): Promise<void> => {
+  const runTurn = async (sessionId: string, turnId: string): Promise<boolean> => {
     const session = sessionOf(sessionId)
-    if (!session) return
+    if (!session) return false
     const ctrl = new AbortController()
     stopper = ctrl
     set({ notes: {} })
@@ -420,7 +440,7 @@ export const useCompare = create<CompareState>((set, get) => {
       if (stopper === ctrl) stopper = null
     }
     for (const slot of ['a', 'b'] as const) if (held[slot]) apply(slot, held[slot] as Partial<CompareReply>)
-    set({ running: false, runningId: null, notes: {} })
+    set({ running: false, runningId: null, stoppingLoad: false, notes: {} })
     setCompareRunning(false)
     if (result.refused) {
       // Nothing ran: the turn is taken back, so the prompt can be sent again once the model is free.
@@ -434,10 +454,11 @@ export const useCompare = create<CompareState>((set, get) => {
           set((s) => ({ entries: s.entries.filter((e) => entryId(e) !== sessionId), openId: s.openId === sessionId ? null : s.openId }))
         }
       }
-      return
+      return false
     }
     const done = patchSession(sessionId, (s) => ({ ...s, updatedAt: new Date().toISOString() }))
     if (done) await save(done)
+    return true
   }
 
   /** The checks every start makes; true when it may go on. */
@@ -457,6 +478,7 @@ export const useCompare = create<CompareState>((set, get) => {
     openId: null,
     running: false,
     runningId: null,
+    stoppingLoad: false,
     notes: {},
     board: false,
     active: false,
@@ -494,15 +516,18 @@ export const useCompare = create<CompareState>((set, get) => {
       const text = prompt.trim()
       const id = get().openId
       const session = id ? sessionOf(id) : undefined
-      if (!text || !session || !mayStart([session.a, session.b])) return
+      if (!text || !session || !mayStart([session.a, session.b])) return false
       const blindProblem = blindLoadProblem(session.blind, session.a, session.b)
-      if (blindProblem) return void toast.error(blindProblem)
+      if (blindProblem) {
+        toast.error(blindProblem)
+        return false
+      }
       set({ running: true, runningId: session.id })
       setCompareRunning(true)
       const now = new Date().toISOString()
       const turn = newTurn(session, text, now, uid(), Math.random)
       patchSession(session.id, (s) => ({ ...s, turns: [...s.turns, turn], updatedAt: now }))
-      await runTurn(session.id, turn.id)
+      return runTurn(session.id, turn.id)
     },
 
     stop: () => stopper?.abort(),
