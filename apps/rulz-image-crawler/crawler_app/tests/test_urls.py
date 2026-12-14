@@ -218,9 +218,29 @@ def test_rate_limited_host_falls_back_and_skips_originals_while_cooling():
 def test_risky_link_lets_static_files_through_unless_their_query_is_risky():
     from crawler_app.urls import risky_link
 
-    for u in ("/static/logout-modal.chunk.js", "/img/remove-bg.png", "/fonts/delete-icon.woff2", "/a/signout.css",
-              "/js/logout.mjs", "/x/logout.js.map", "/v/unsubscribe.mp4", "/i/delete.JPEG", "/p/remove.svg"):
+    for u in ("/static/logout-modal.chunk.js", "/img/remove-bg.png", "/fonts/delete-icon.woff2", "/a/signout-btn.css",
+              "/v/unsubscribe-promo.mp4", "/i/Delete-Icon.JPEG"):
         assert not risky_link("https://example.com" + u), u
+    # A bare risky word with a file ending can be a route with a format suffix (Rails `/users/sign_out.js`).
+    for u in ("/a/signout.css", "/js/logout.mjs", "/x/logout.js.map", "/v/unsubscribe.mp4", "/i/delete.JPEG",
+              "/p/remove.svg"):
+        assert risky_link("https://example.com" + u), u
     for u in ("/logout", "/a.js?action=logout", "/img/x.png?do=delete", "/logout.php", "/remove/", "/logout.png/",
               "/logout.png;x", "/static/logout-modal.chunk.js/../../logout"):
         assert risky_link("https://example.com" + u), u
+
+
+def test_static_files_are_let_through_by_name_only_when_more_than_a_risky_word():
+    from crawler_app.urls import risky_link
+
+    assert not risky_link("https://a.example/static/logout-modal.chunk.js")
+    assert not risky_link("https://a.example/img/remove-bg.png")
+    for url in (
+        "https://a.example/logout.js",
+        "https://a.example/users/sign_out.png",
+        "https://a.example/account/delete/5.jpg",
+        "https://a.example/a.js?action=logout",
+        "https://a.example/logout;x=1.js",
+        "https://a.example/img;v=1/a.png",
+    ):
+        assert risky_link(url), url
