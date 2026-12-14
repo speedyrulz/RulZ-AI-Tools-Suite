@@ -74,6 +74,15 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   apps. Switch with the button at the bottom left (or Ctrl+Shift+L, or in Preferences); it takes
   effect at once and is remembered.
 
+- **Start with Windows.** An option in Preferences adds a shortcut to your Startup folder, so the
+  launcher opens in the tray when you sign in. A second option then starts the configurations that
+  are ticked, once WSL answers for every distro they use (right after sign-in it is often not ready yet). Both are off by
+  default. A configuration that a normal start would have asked about is not started (see
+  **Remote control**).
+- **Remote control.** `rcl.exe`, next to the launcher, starts and stops configurations and reads
+  their state from a terminal or a script. An optional HTTP service on `127.0.0.1` does the same
+  for programs on this PC. See **Remote control** below.
+
 ## Requirements
 
 - Windows 10 or 11 with WSL 2 and a distro that has ComfyUI installed.
@@ -130,6 +139,87 @@ The **Command** box always shows what will run.
 | Warn when WSL RAM available is below | A percentage of WSL's RAM (default 10). It drives the red state of the RAM readout, the warning before a start, the refusal of an automatic restart, and the RAM message. |
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Pause between simultaneous starts | Also the pause between automatic restarts of several servers that crashed together. |
+| Start the launcher when I sign in to Windows | Adds or removes a shortcut in your Startup folder. It opens the launcher in the tray (`--minimized --autostart`). Shown ticked only when the shortcut starts this copy of the launcher; if the Startup folder has a shortcut for another copy, the box is unticked with a note, and ticking it replaces that shortcut. Unticking removes only a shortcut of this copy. A launcher started with `--config` manages its own shortcut. Off by default. |
+| Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL (up to 2 minutes; every distro the ticked configurations use must answer), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error) is not started. It says so in a tray message (always shown, whatever the notification settings, once the tray icon is there) and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
+| Let programs on this PC control the launcher, Port, Token | The HTTP control service. See **Remote control**. Off by default. |
+
+## Remote control
+
+### rcl
+
+`rcl.exe` sits next to `RulZ ComfyUI Launcher.exe` (from source: `python rcl_main.py ...`). It talks to
+the running launcher through a local pipe that only your Windows user can open. Names are matched
+without regard to case; the id works too.
+
+```
+rcl --status                       prints every configuration and its state as JSON
+rcl --start "Name" [--wait 120]    starts one; with --wait, waits until it is running
+rcl --stop "Name"                  stops one
+rcl --stop-all                     stops every configuration
+rcl --config <file> ...            talks to the launcher that was started with --config <file>
+```
+
+`--start` and `--status` start a launcher in the tray when none is running; `--stop` and `--stop-all`
+do not. Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done (with `--wait`: the configuration is running). |
+| 2 | Wrong arguments, or a name that matches several configurations (use the id). |
+| 3 | No configuration has that name. |
+| 4 | The start was refused; the reasons are printed. A configuration that is still stopping is refused too: start it again when it has stopped. |
+| 5 | The launcher cannot be reached, is closing, is waiting for an answer in its window (a "Start anyway?" question is open), or is too old for rcl. |
+| 6 | `--wait`: the configuration failed or stopped. |
+| 7 | `--wait`: still not running when the time was up. |
+
+A start nobody is watching (rcl, the control service, the start at sign-in) never opens a question
+box. Anything a normal start would have warned or asked about refuses the start instead: low WSL RAM,
+two servers on one GPU, a port that something else uses, an option conflict. The reasons are printed
+(rcl), returned (control service) or written in the log of the configuration, and the log says who
+started the server ("Started by rcl."). When several start one after the other (at sign-in), each is
+checked again right before it really starts; one refused then gets "Not started: ..." in its log. A
+configuration given as an id is always found by its id, even when another one is named like it.
+
+### Control service
+
+An HTTP service for scripts and programs on this PC. It is **off by default**; switch it on in
+Preferences. It listens on `127.0.0.1` only (never on another address, and it does not try another
+port when the port is taken; Preferences, the status bar and a tray message say so).
+
+- **Token.** Every request needs the header `Authorization: Bearer <token>`. The token is made when
+  the service is first switched on and is kept in `<config name>.control-token` next to the config
+  file (for the default config: `%APPDATA%\RulZ ComfyUI Launcher\config.control-token`), never in
+  `config.json` or a log. Only your Windows user can read that file: the launcher sets that every time
+  the service starts, and when it cannot, the service stays off and Preferences and a tray message say
+  why. Ticking the box shows a new token at once, but the file is written only when you press OK. If
+  it cannot be written then, the service stays off, the box is unticked again and the reason is shown;
+  no other token is made in its place.
+  **Copy** copies the token the running service uses; **Make a new one** replaces it at once, also in
+  the running service and also if you then press Cancel, and the old token stops working.
+- **Routes.**
+
+| Request | Does |
+| --- | --- |
+| `GET /status` | The configurations and their state (the same list as `rcl --status`). |
+| `POST /start` with `{"name": "..."}` | Starts one, with the "nobody is watching" checks above. |
+| `POST /stop` with `{"name": "..."}` | Stops one. |
+| `POST /stop-all` | Stops every configuration. |
+
+- **Status codes.** 200 done. 400 wrong request (bad JSON, unknown field, a name that matches several
+  configurations). 401 token missing or wrong (many wrong tokens in a minute are answered slowly).
+  403 the Host header is not `127.0.0.1:<port>` or `localhost:<port>`, or the request has an `Origin`
+  header. 404 unknown address or no configuration with that name. 405 wrong method for that address.
+  408 the request did not arrive in time. 409 the start was refused (the reasons are in the reply), or
+  the configuration is still stopping. 411, 413, 431 length problems (a client that keeps sending far
+  past the limit may see the connection reset instead). 503 the launcher is closing, or it is waiting
+  for an answer in its window.
+- **Browsers cannot use it.** Web pages are refused (any `Origin` header gets 403) and no CORS header
+  is ever sent, so a page you have open cannot drive your servers. Use a script or curl, and write
+  `127.0.0.1` rather than `localhost`.
+
+```
+curl.exe -H "Authorization: Bearer <token>" http://127.0.0.1:8799/status
+```
 
 ## How GPU selection works
 
@@ -179,7 +269,9 @@ A crash restart keeps the card the server was started with.
 | --- | --- |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences, including the theme. |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs. |
-| `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. |
+| `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. Also what a quiet start (`--minimized`, `--autostart`) could not show in a box. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
+| Startup folder (`shell:startup`), `RulZ ComfyUI Launcher.lnk` | The sign-in shortcut from Preferences. A launcher with `--config` uses a name with a short code after it. |
 | `%APPDATA%\RulZ ComfyUI Launcher\logs\` | Log files of the configurations that have **Save the log of each run to a file** on, one folder for each. It sits next to the config file, so a launcher started with `--config` has its own. |
 
 ## Code layout
@@ -194,6 +286,9 @@ A crash restart keeps the card the server was started with.
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
 | `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
 | `rulz_comfy_launcher/comfyapi.py`, `idle.py` | Reads a running server's queue and GPU memory over its HTTP API and notices a server that stops answering; the idle-time logic. |
+| `rulz_comfy_launcher/control.py`, `ipc.py`, `pipename.py`, `rcl.py` | The one command handler behind `rcl` and the control service, the local pipe between the launcher and `rcl`, the pipe name rule, and the `rcl` program (`rcl_main.py` starts it). |
+| `rulz_comfy_launcher/httpcontrol.py` | The HTTP control service on `127.0.0.1` and its token file. |
+| `rulz_comfy_launcher/startup.py` | The Startup shortcut (make, remove, read) and the wait for WSL at sign-in. |
 | `rulz_comfy_launcher/ui/` | The window. `ui/theme.py` holds the RulZ colours for the dark and light theme (logo red `#ED000D`). |
 | `rulz_comfy_launcher/assets/` | The RulZ logo and app icon (see [LOGO-NOTICE.md](LOGO-NOTICE.md)). |
 | `rulz_comfy_launcher/scripts/introspect_args.py` | Runs inside WSL and lists ComfyUI's options. |

@@ -221,6 +221,9 @@ class Settings:
     ram_notify: bool = False       # also send a tray message for the low-RAM warning
     log_file_max_mb: int = 20      # size of one log file before a new one is started (1..500)
     log_files_keep: int = 10       # how many log files are kept per configuration (1..100)
+    control_http_enabled: bool = False   # the HTTP control service on 127.0.0.1 (off by default)
+    control_http_port: int = 8799        # its port (1024..65535)
+    autostart_checked: bool = False      # a start at sign-in (Startup shortcut) also starts the checked ones
 
     def to_dict(self) -> dict:
         return {
@@ -236,6 +239,9 @@ class Settings:
             "ram_notify": self.ram_notify,
             "log_file_max_mb": self.log_file_max_mb,
             "log_files_keep": self.log_files_keep,
+            "control_http_enabled": self.control_http_enabled,
+            "control_http_port": self.control_http_port,
+            "autostart_checked": self.autostart_checked,
             "last_profile": self.last_profile,
             "geometry": self.geometry,
             "splitter": list(self.splitter),
@@ -269,6 +275,9 @@ class Settings:
         s.ram_notify = _flag(data, "ram_notify", False)
         s.log_file_max_mb = _clamped_int(data, "log_file_max_mb", 20, 1, 500)
         s.log_files_keep = _clamped_int(data, "log_files_keep", 10, 1, 100)
+        s.control_http_enabled = _flag(data, "control_http_enabled", False)
+        s.control_http_port = _clamped_int(data, "control_http_port", 8799, 1024, 65535)
+        s.autostart_checked = _flag(data, "autostart_checked", False)
         s.last_profile = str(data.get("last_profile") or "")
         s.geometry = str(data.get("geometry") or "")
         splitter = data.get("splitter") or []
