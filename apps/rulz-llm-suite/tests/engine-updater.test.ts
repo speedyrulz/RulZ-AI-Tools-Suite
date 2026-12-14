@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
-import type { EngineBuildRecord } from '@shared/engineUpdate'
+import { applyLogLine, applyLogSnapshot, type EngineBuildRecord, type EngineLogLine } from '@shared/engineUpdate'
 import type { AppSettings, EngineInfo } from '@shared/types'
 import { CheckoutLock } from '../src/main/engine/checkoutLock'
 import { EngineService } from '../src/main/engine/engine'
@@ -1160,7 +1160,7 @@ describe('second review: stale checks, log, previous, records', () => {
 
   it('returns the log with its run', async () => {
     const w = world()
-    expect(w.updater.logLines()).toEqual({ runId: 0, lines: [] })
+    expect(w.updater.logLines()).toEqual({ runId: 0, lines: [], lastIndex: 0 })
     await w.updater.start({ build: 13171, addUpstream: false })
     await w.finished()
     const log = w.updater.logLines()
@@ -1194,5 +1194,137 @@ describe('second review: stale checks, log, previous, records', () => {
     expect(w.settings.get().engineBuilds.map((x) => x.dir)).toEqual([a.dir, b.dir])
     await Promise.all([u.removeRecord(a.dir), u.saveRecord({ ...b, state: 'failed' })])
     expect(w.settings.get().engineBuilds).toMatchObject([{ dir: b.dir, state: 'failed' }])
+  })
+})
+
+describe('third review', () => {
+  const orphanOn = (w: ReturnType<typeof world>, match: string): void => {
+    const base = w.deps.spawn!
+    w.deps.spawn = (cmd, args, o) =>
+      cmd === 'git' && args.join(' ') === match ? { pid: 1, done: Promise.resolve({ code: null, output: '[timed out]', stdout: '', orphaned: true }) } : base(cmd, args, o)
+  }
+  const converterOf = (lock: CheckoutLock) =>
+    new AdapterConverter({
+      checkoutLock: lock,
+      resolveExe: async () => OLD_EXE,
+      getModelsDir: () => 'C:\\LLM',
+      findPython: async () => null,
+      onLog: () => undefined,
+      onConverted: () => undefined
+    })
+
+  it('a git killed during the check keeps the checkout locked, so a conversion is refused until restart', async () => {
+    const w = world()
+    orphanOn(w, 'rev-parse --is-shallow-repository')
+    const u = new EngineUpdater(w.deps)
+    await u.checkNow().catch(() => undefined)
+    expect(w.lock.heldBy()).toBe('git')
+    const r = await converterOf(w.lock).convert({ sourceDir: 'C:\\peft', outName: 'x.gguf' } as never)
+    expect(r).toMatchObject({ ok: false })
+    expect((r as { error: string }).error).toMatch(/Restart the app/)
+    await expect(u.start({ build: 13171, addUpstream: false })).rejects.toThrow(/Restart the app/)
+  })
+
+  it('a git killed while a conversion holds the lock still refuses every later take after it is released', async () => {
+    const w = world()
+    orphanOn(w, 'rev-parse --is-shallow-repository')
+    const release = w.lock.take('convert') as () => void
+    const u = new EngineUpdater(w.deps)
+    await u.checkNow().catch(() => undefined)
+    release()
+    expect(w.lock.heldBy()).toBe('git')
+    expect(typeof w.lock.take('convert')).toBe('string')
+  })
+
+  it('bumps the engine generation before an engine-folder write runs', async () => {
+    const w = world()
+    const u = w.updater as unknown as { engineGen: number }
+    const before = u.engineGen
+    let seen = -1
+    await w.updater.guardEnginePathWrite(async () => {
+      seen = u.engineGen
+    })
+    expect(seen).toBe(before + 1)
+  })
+
+  it('refuses the update when the engine folder changes after the check inside start', async () => {
+    const w = world()
+    const gate = deferred<void>()
+    let reached = false
+    const base = w.deps.spawn!
+    w.deps.spawn = (cmd, args, o) => {
+      if (cmd === 'git' && args[0] === 'status') {
+        reached = true
+        return { pid: 1, done: gate.promise.then(() => base(cmd, args, o).done) }
+      }
+      return base(cmd, args, o)
+    }
+    const u = new EngineUpdater(w.deps)
+    const starting = u.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(reached).toBe(true))
+    const writing = u.guardEnginePathWrite(async () => undefined)
+    gate.resolve()
+    await writing
+    await expect(starting).rejects.toThrow(/engine in use changed/)
+    expect(w.gitCalls().some((c) => c.startsWith('fetch'))).toBe(false)
+  })
+
+  it('publishes no stale inspection when the engine changed during every try', async () => {
+    const w = world()
+    const base = w.deps.fetch!
+    let u: EngineUpdater | null = null
+    let calls = 0
+    w.deps.fetch = (async (...a: Parameters<typeof fetch>) => {
+      calls++
+      void u!.engineChanged()
+      return base(...a)
+    }) as typeof fetch
+    u = new EngineUpdater(w.deps)
+    const s = await u.checkNow()
+    expect(calls).toBe(3)
+    expect(s.check?.problem).toMatch(/engine in use changed during the check\. Press Check again/)
+    expect(s.check?.checkout).toBeNull()
+    expect(s.check?.upstreamRemote).toBeNull()
+    expect(s.check?.cmakeArgs).toBeNull()
+    expect(s.check?.updateAvailable).toBe(false)
+    expect(s.check?.installed.build).toBe(12681)
+  })
+
+  it('numbers the log lines of each run, and the snapshot carries the index of its last line', async () => {
+    const w = world()
+    const lines: EngineLogLine[] = []
+    w.deps.onLog = (e) => lines.push(e)
+    const u = new EngineUpdater(w.deps)
+    await u.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(u.status().running).toBe(false))
+    expect(lines.length).toBeGreaterThan(2)
+    expect(lines.map((l) => l.index)).toEqual(lines.map((_, i) => i + 1))
+    expect(lines.every((l) => l.runId === 1)).toBe(true)
+    const snap = u.logLines()
+    expect(snap.lastIndex).toBe(lines.length)
+    expect(snap.lines).toEqual(lines.map((l) => l.line))
+
+    // A new run starts again at 1.
+    lines.length = 0
+    await u.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(u.status().running).toBe(false))
+    expect(lines[0]).toMatchObject({ runId: 2, index: 1 })
+    expect(u.logLines().lastIndex).toBe(lines.length)
+  })
+
+  it('keeps event lines newer than the snapshot when the snapshot is applied', () => {
+    let view = { lines: [] as string[], runId: 0, lastIndex: 0 }
+    // Events 1-3 arrive, then the snapshot taken after line 2 (answer sent before line 3 was logged is impossible, but
+    // a snapshot taken at line 2 that is applied after event 3 is the race).
+    for (const [i, line] of ['a', 'b', 'c'].entries()) view = applyLogLine(view, { runId: 4, index: i + 1, line })
+    view = applyLogSnapshot(view, { runId: 4, lines: ['a', 'b'], lastIndex: 2 }, 4)
+    expect(view).toEqual({ lines: ['a', 'b', 'c'], runId: 4, lastIndex: 3 })
+    // Window opened mid-run: only event 7 seen, the snapshot holds 1-6.
+    let late = applyLogLine({ lines: [], runId: 0, lastIndex: 0 }, { runId: 4, index: 7, line: 'g' })
+    late = applyLogSnapshot(late, { runId: 4, lines: ['a', 'b', 'c', 'd', 'e', 'f'], lastIndex: 6 }, 4)
+    expect(late.lines).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'])
+    // A duplicate event after the snapshot is dropped; a snapshot of another run is ignored.
+    expect(applyLogLine(late, { runId: 4, index: 7, line: 'g' })).toBe(late)
+    expect(applyLogSnapshot(late, { runId: 3, lines: ['old'], lastIndex: 1 }, 4)).toBe(late)
   })
 })

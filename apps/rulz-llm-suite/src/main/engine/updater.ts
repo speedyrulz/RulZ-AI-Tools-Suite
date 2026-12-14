@@ -9,6 +9,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import type {
   EngineBuildRecord,
   EngineCleanupItem,
+  EngineLogLine,
+  EngineLogSnapshot,
   EngineSwitchResult,
   EngineSwitchTarget,
   EngineUpdateCheck,
@@ -339,7 +341,7 @@ export interface UpdaterDeps {
   /** Sends a folder to the Recycle Bin (Electron's shell.trashItem). */
   trash: (path: string) => Promise<void>
   onStatus: (status: EngineUpdateStatus) => void
-  onLog: (line: string) => void
+  onLog: (entry: EngineLogLine) => void
   /** After a switch (or its undo) changed the engine in use. */
   onEngineChanged?: (info: EngineInfo) => void
   spawn?: SpawnProc
@@ -380,6 +382,8 @@ export class EngineUpdater {
   private seq = 0
   /** Counts accepted updates; a new one means a new log. */
   private runId = 0
+  /** Index of the last log line of this run (lines are numbered from 1 per run). */
+  private logIndex = 0
   /** A killed git step did not report that it ended; no update runs until the app restarts. */
   private gitOrphaned = false
   /** Grows when the engine in use changes (switch, Settings); a check begun before is stale. */
@@ -437,6 +441,8 @@ export class EngineUpdater {
   async guardEnginePathWrite<T>(write: () => Promise<T>): Promise<T> {
     if (this.switching) throw new Error('The llama.cpp engine is being switched. Try again in a moment.')
     if (this.cleaning) throw new Error('Clean up is removing old llama.cpp builds. Change the engine folder when it has finished.')
+    // Before the write: a check or an update preparing now is stale from this moment.
+    this.engineGen++
     const p = write()
     this.enginePathWrites.add(p)
     try {
@@ -474,9 +480,9 @@ export class EngineUpdater {
     return this.status()
   }
 
-  /** The log of the running or last update, with the run it belongs to. */
-  logLines(): { runId: number; lines: string[] } {
-    return { runId: this.runId, lines: this.log.slice() }
+  /** The log of the running or last update, with the run it belongs to and the index of its last line. */
+  logLines(): EngineLogSnapshot {
+    return { runId: this.runId, lines: this.log.slice(), lastIndex: this.logIndex }
   }
 
   private emit(): void {
@@ -508,7 +514,7 @@ export class EngineUpdater {
   private addLog(line: string): void {
     this.log.push(line)
     if (this.log.length > LOG_MAX) this.log.splice(0, this.log.length - LOG_MAX)
-    this.deps.onLog(line)
+    this.deps.onLog({ runId: this.runId, index: ++this.logIndex, line })
   }
 
   private setStep(step: string): void {
@@ -536,8 +542,10 @@ export class EngineUpdater {
     const h = this.spawn('git', args, { cwd, env: this.env(), timeoutMs, onLine: opts.logged ? (l) => this.addLog(l) : undefined })
     const r = await h.done
     if (r.orphaned) {
-      // The killed git may still be changing the checkout: its lock stays held (see run) until the app restarts.
+      // The killed git may still be changing the checkout (this includes the read-only checks before run() takes the
+      // lock): the lock refuses everyone until the app restarts.
       this.gitOrphaned = true
+      this.deps.checkoutLock.markOrphaned()
       throw new GitOrphaned(`git ${args[0]} timed out and may still be running in the llama.cpp folder. Restart the app before you update again or convert a LoRA.`)
     }
     return r
@@ -654,9 +662,18 @@ export class EngineUpdater {
         break
       }
       if (attempt >= 2) {
-        this.check = check
+        // Never the stale inspection: only what does not depend on the engine (the newest release) is kept.
         const info = await this.readEngine().catch(() => null)
-        if (info) this.noteInstalled(info)
+        this.check = {
+          installed: { ...parseBuild(info?.version), exePath: info?.exePath ?? null },
+          checkout: null,
+          newest: check.newest,
+          newestError: check.newestError,
+          upstreamRemote: null,
+          cmakeArgs: null,
+          problem: 'The engine in use changed during the check. Press Check again.',
+          updateAvailable: false
+        }
         break
       }
     }
@@ -695,6 +712,7 @@ export class EngineUpdater {
     this.runId++
     this.outcome = null
     this.log = []
+    this.logIndex = 0
     this.emit()
     void this.run(plan)
     return this.status()
@@ -727,6 +745,9 @@ export class EngineUpdater {
     if ('error' in cm) throw new Refusal(cm.error)
     const cmake = cm.cmake && this.fs.exists(cm.cmake) ? cm.cmake : 'cmake'
     const { config, exeRel } = buildConfigOf(relative(co.buildDir, dirname(check.installed.exePath!)))
+    const oldDevices = (await this.readEngine()).devices.length
+    // Tested again after the last wait: the engine must not have changed at any point of the preparation.
+    if (gen !== this.engineGen) throw new Refusal('The engine in use changed while the update was being checked. Check again.')
     return {
       target: check.newest.build,
       tag: check.newest.tag,
@@ -736,7 +757,7 @@ export class EngineUpdater {
       cacheText,
       remote,
       cmake,
-      oldDevices: (await this.readEngine()).devices.length
+      oldDevices
     }
   }
 

@@ -401,7 +401,7 @@ async function main(): Promise<void> {
     checkoutLock,
     trash: (path) => shell.trashItem(path),
     onStatus: (s) => broadcast('engineUpdate:changed', s),
-    onLog: (line) => broadcast('engineUpdate:log', line),
+    onLog: (entry) => broadcast('engineUpdate:log', entry),
     onEngineChanged: (info) => {
       calibrationBuild = info.version
     }

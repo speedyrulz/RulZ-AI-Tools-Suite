@@ -99,7 +99,7 @@ export interface EngineUpdateIpcInvoke {
   /** Stops the running cmake (only then). */
   'engineUpdate:cancel': () => void
   /** The running or last update's log lines, with the run they belong to. */
-  'engineUpdate:log': () => { runId: number; lines: string[] }
+  'engineUpdate:log': () => EngineLogSnapshot
   /** `unloadFirst`: unload every model on this PC (inside the same gate hold), then switch. */
   'engineUpdate:switch': (target: EngineSwitchTarget, unloadFirst: boolean) => EngineSwitchResult
   'engineUpdate:cleanupList': () => EngineCleanupItem[]
@@ -109,5 +109,47 @@ export interface EngineUpdateIpcInvoke {
 
 export interface EngineUpdateIpcEvents {
   'engineUpdate:changed': EngineUpdateStatus
-  'engineUpdate:log': string
+  'engineUpdate:log': EngineLogLine
+}
+
+/** One log line of an update; `index` counts the run's lines from 1. */
+export interface EngineLogLine {
+  runId: number
+  index: number
+  line: string
+}
+
+/** The log as main has it: the lines kept (the newest LOG_MAX) and the index of the last one. */
+export interface EngineLogSnapshot {
+  runId: number
+  lines: string[]
+  lastIndex: number
+}
+
+/** The window's copy of the log: the lines, the run they belong to and the index of the last one. */
+export interface EngineLogView {
+  lines: string[]
+  runId: number
+  lastIndex: number
+}
+
+export const ENGINE_LOG_MAX = 3000
+
+/** A log line event: a new run starts a new log; a line already shown (same or lower index) is dropped. */
+export function applyLogLine(view: EngineLogView, e: EngineLogLine): EngineLogView {
+  if (e.runId !== view.runId) return { lines: [e.line], runId: e.runId, lastIndex: e.index }
+  if (e.index <= view.lastIndex) return view
+  const lines = [...view.lines, e.line]
+  return { lines: lines.length > ENGINE_LOG_MAX ? lines.slice(-ENGINE_LOG_MAX) : lines, runId: view.runId, lastIndex: e.index }
+}
+
+/**
+ * The snapshot from engineUpdate:log, applied over what events already brought: lines of the same run with a higher
+ * index than the snapshot's last are kept after it. A snapshot of another run than `currentRunId` is ignored.
+ */
+export function applyLogSnapshot(view: EngineLogView, snap: EngineLogSnapshot, currentRunId: number): EngineLogView {
+  if (snap.runId !== currentRunId) return view
+  const newer = view.runId === snap.runId && view.lastIndex > snap.lastIndex ? view.lines.slice(-(view.lastIndex - snap.lastIndex)) : []
+  const lines = [...snap.lines, ...newer]
+  return { lines: lines.slice(-ENGINE_LOG_MAX), runId: snap.runId, lastIndex: Math.max(snap.lastIndex, view.runId === snap.runId ? view.lastIndex : 0) }
 }

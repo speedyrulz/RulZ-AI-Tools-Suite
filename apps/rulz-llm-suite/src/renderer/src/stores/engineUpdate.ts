@@ -2,25 +2,32 @@
 // The work runs in the main process (src/main/engine/updater.ts).
 import { create } from 'zustand'
 import { toast } from 'sonner'
-import type { EngineCleanupItem, EngineSwitchTarget, EngineUpdateStatus } from '@shared/engineUpdate'
+import { applyLogLine, applyLogSnapshot, type EngineCleanupItem, type EngineLogView, type EngineSwitchTarget, type EngineUpdateStatus } from '@shared/engineUpdate'
 import { errorMessage, invoke, on } from '../lib/api'
 import { once } from '../lib/once'
 import { useApp } from './app'
-
-const LOG_MAX = 3000
 
 /**
  * Takes a status unless it is older than the one shown (an invoke's answer can arrive after a newer event). A new
  * runId means a new update was accepted: its log starts empty.
  */
-function nextStatus(s: { status: EngineUpdateStatus | null; log: string[] }, status: EngineUpdateStatus): Partial<{ status: EngineUpdateStatus; log: string[] }> {
+function nextStatus(s: { status: EngineUpdateStatus | null; logView: EngineLogView }, status: EngineUpdateStatus): Partial<{ status: EngineUpdateStatus; log: string[]; logView: EngineLogView }> {
   if (s.status && status.seq <= s.status.seq) return {}
-  return s.status && status.runId !== s.status.runId ? { status, log: [] } : { status }
+  if (!s.status || status.runId === s.status.runId || s.logView.runId === status.runId) return { status }
+  const logView = { lines: [], runId: status.runId, lastIndex: 0 }
+  return { status, log: logView.lines, logView }
+}
+
+/** The log state after a line event or the snapshot. */
+function withLog(logView: EngineLogView): { log: string[]; logView: EngineLogView } {
+  return { log: logView.lines, logView }
 }
 
 interface EngineUpdateState {
   status: EngineUpdateStatus | null
   log: string[]
+  /** The log with its run and the index of its last line (main numbers the lines of each run). */
+  logView: EngineLogView
   checking: boolean
   /** Clean up is listing (and sizing) the folders. */
   sizing: boolean
@@ -41,25 +48,21 @@ interface EngineUpdateState {
 export const useEngineUpdate = create<EngineUpdateState>((set, get) => ({
   status: null,
   log: [],
+  logView: { lines: [], runId: 0, lastIndex: 0 },
   checking: false,
   sizing: false,
   unloadPrompt: null,
 
   init: once(async () => {
     on('engineUpdate:changed', (status) => set((s) => nextStatus(s, status)))
-    on('engineUpdate:log', (line) =>
-      set((s) => {
-        const log = [...s.log, line]
-        return { log: log.length > LOG_MAX ? log.slice(-LOG_MAX) : log }
-      })
-    )
+    on('engineUpdate:log', (entry) => set((s) => withLog(applyLogLine(s.logView, entry))))
     try {
       const status = await invoke('engineUpdate:status')
       set((s) => nextStatus(s, status))
-      // Log lines sent before this answer are in it (IPC keeps order); later ones are appended as they come. A log of an
-      // older run than the one shown now is not applied.
+      // Lines that events brought after the snapshot was taken (higher index) are kept after it. A log of an older run
+      // than the one shown now is not applied.
       const log = await invoke('engineUpdate:log')
-      set((s) => (s.status && log.runId === s.status.runId ? { log: log.lines.slice(-LOG_MAX) } : {}))
+      set((s) => (s.status ? withLog(applyLogSnapshot(s.logView, log, s.status.runId)) : {}))
     } catch (e) {
       toast.error(`Could not read the llama.cpp updater's state: ${errorMessage(e)}`)
     }
