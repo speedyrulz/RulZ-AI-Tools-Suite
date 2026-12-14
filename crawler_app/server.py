@@ -72,7 +72,7 @@ class TagIn(BaseModel):
     @field_validator("id")
     @classmethod
     def _valid_id(cls, v: str) -> str:
-        if not TAG_ID_RE.match(v):
+        if not TAG_ID_RE.fullmatch(v):
             raise ValueError("tag id must be snake_case: lowercase letters, digits, underscores (max 64)")
         return v
 
@@ -303,7 +303,9 @@ def _host_name(host_header: str) -> str:
 
 
 def _attachment(filename: str) -> str:
-    """Content-Disposition for a download, with the RFC 5987 form for names that aren't plain ASCII."""
+    """Content-Disposition for a download, with the RFC 5987 form for names that aren't plain ASCII.
+    Control characters (a line break could split the header) are dropped."""
+    filename = "".join(ch for ch in filename if ch.isprintable()) or "download"
     if filename.isascii() and '"' not in filename and "\\" not in filename:
         return f'attachment; filename="{filename}"'
     return f"attachment; filename*=utf-8''{quote(filename)}"
@@ -583,7 +585,7 @@ def create_app(
 
     def _send_zip(st: RunStorage, min_confidence: float, tag: str | None = None) -> StreamingResponse:
         # Streamed while it is made (see RunStorage.iter_zip); the generator runs in a worker thread.
-        if tag is not None and tag not in st.tag_ids():
+        if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
             raise HTTPException(422, "that search has no description with this tag name")
         return StreamingResponse(
             st.iter_zip(min_confidence, tag),

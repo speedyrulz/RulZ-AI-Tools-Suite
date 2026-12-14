@@ -787,12 +787,14 @@
     const tags = [], seen = new Set();
     for (const [i, r] of rows.entries()) {
       const which = rows.length > 1 ? `Description ${i + 1}` : "The description";
-      const id = r.tagId.value.trim(), rubric = r.rubric.value.trim(), threshold = Number(r.threshold.value);
+      const id = r.tagId.value.trim(), rubric = r.rubric.value.trim(), rawThreshold = r.threshold.value.trim();
+      const threshold = Number(rawThreshold);
       if (!rubric) return `${which} has no checklist yet: generate one${rows.length > 1 ? " or remove it" : ""}.`;
       if (rubric.length > 2000) return `${which}: the checklist can be at most 2000 characters.`;
       if (!TAG_ID_RE.test(id)) return `${which}: the tag name must be lowercase letters, digits and underscores (at most 64), starting with a letter or digit.`;
       if (seen.has(id)) return `Two descriptions have the tag name '${id}'. Give each its own.`;
-      if (!(threshold >= 0 && threshold <= 1)) return `${which}: the confidence must be between 0 and 1.`;
+      // an empty box is Number("") = 0, which would save everything: refuse it, never send 0
+      if (rawThreshold === "" || !(threshold >= 0 && threshold <= 1)) return `${which}: the confidence must be between 0 and 1.`;
       seen.add(id);
       tags.push({ id, rubric, threshold, prompt: r.prompt.value.trim().slice(0, 300) });
     }
@@ -878,6 +880,9 @@
     setError($("runError"), "");
     show($("progress"), true);
     show($("newBtn"), false);
+    // A checklist still being generated would fill its row (and turn Generate back on) during the
+    // search: its answer is ignored from now on.
+    rows.forEach(stopWaitingForGeneration);
     $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = true);
     renderStats({});
     $("progress").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -887,9 +892,7 @@
     es = new EventSource(`/api/runs/${id}/events`);
     es.addEventListener("snapshot", (ev) => {
       const run = JSON.parse(ev.data).run;
-      run.matches.forEach(addMatch);
-      // after a reconnect: matches hidden meanwhile behind a larger copy lose their cards
-      run.matches.filter(m => m.replaced_by).forEach(m => dropMatch(m.sha256));
+      syncMatches(run.matches);
       renderStats(run.stats, run.current_page);
       renderErrors(run.errors);
       setFolder(run.folder);
@@ -949,6 +952,8 @@
     try {
       const run = await api(`/api/runs/${id}`);
       if (id !== runId) return;  // another run is shown now: this answer is for the old one
+      // Saves that finished after the stream closed (a Cancel during a save) show here.
+      syncMatches(run.matches);
       renderErrors(run.errors);
       renderStats(run.stats, null);
       setFolder(run.folder);
@@ -1033,6 +1038,18 @@
     renderCounts();
   }
 
+  // The cards from a snapshot of the run (on connecting, and once more when it ends): matches not shown
+  // yet get a card, and matches now hidden behind a larger copy lose theirs.
+  function syncMatches(list) {
+    const keep = new Set();
+    for (const m of list || []) {
+      if (!visible(m)) continue;
+      keep.add(m.sha256);
+      addMatch(m);
+    }
+    for (const sha of [...matches.keys()]) if (!keep.has(sha)) dropMatch(sha);
+  }
+
   // A larger copy of the picture now stands for this match: its card goes.
   function dropMatch(sha256) {
     if (!matches.delete(sha256) || !view.live) return;
@@ -1077,6 +1094,8 @@
         view.chip = id;
         renderChips();
         resetSlider();
+        // each card's headline confidence and evidence are the chosen description's
+        $("grid").replaceChildren(...[...$("grid").children].map(c => card(c._match)));
         renderMatches();
       });
       return b;
@@ -1126,8 +1145,11 @@
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
     thumb.append(el("img", { src: fileUrl, alt: m.evidence || m.file, loading: "lazy" }));
     const meta = el("div", { class: "meta" });
-    meta.append(el("span", { class: "conf" }, `${Math.round(m.confidence * 100)}% confident`),
-                el("span", { class: "evidence" }, m.evidence || ""));
+    // A chip chosen: that description's confidence and evidence; else the match's own (best or weakest).
+    const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
+    const head = own ? { confidence: Number(own.confidence), evidence: own.evidence } : m;
+    meta.append(el("span", { class: "conf" }, `${Math.round(head.confidence * 100)}% confident`),
+                el("span", { class: "evidence" }, head.evidence || ""));
     if (view.tags.length > 1) {
       const got = passedTags(m);
       if (got.length) {

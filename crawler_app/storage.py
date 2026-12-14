@@ -15,6 +15,7 @@ from typing import Any, Iterator
 from image_detection.rubrics import TAG_ID_RE
 
 from .fetcher import FetchedImage
+from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
 
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
@@ -118,6 +119,8 @@ class RunStorage:
         self.folder = folder
         self.meta = meta
         self.entries: list[dict[str, Any]] = []
+        self.visible = 0  # entries not hidden behind a larger copy (an int: read without the lock)
+        self._hidden: set[str] = set()  # sha256 of entries hidden behind a larger copy
         self._names: set[str] = set()
         # Saves come from several classify batches at once (in worker threads); one writer at a time.
         self._lock = threading.RLock()
@@ -139,6 +142,7 @@ class RunStorage:
             if isinstance(e, dict) and _plain_name(e.get("file")) and (folder / e["file"]).is_file()
         ]
         st._names = {e["file"] for e in st.entries}
+        st.visible = sum(1 for e in st.entries if is_visible(e))
         return st
 
     def save(self, img: FetchedImage, confidence: float, evidence: str) -> dict[str, Any]:
@@ -153,37 +157,65 @@ class RunStorage:
         evidence: str,
         tags: dict[str, Any] | None = None,
         group: int | None = None,
+        fp: Fingerprint | None = None,
+        max_distance: int = 0,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Saves a match; (its entry, the entries it hid). `tags`: the per-description results (format 2).
-        `group`: its near-duplicate group. Within a group, of two visible matches the smaller one is hidden
-        (`replaced_by` the larger one's file) only when the larger one passed every description the smaller
-        one passed; otherwise both stay. The new entry itself can be the one hidden (a smaller copy that
-        finished after the larger). Hidden files stay on disk."""
-        # The lock (re-entrant) is held across save() and the additions, so no flush writes the entry
-        # half done; save() does the writing, as it always has.
-        with self._lock:
-            entry = self.save(img, confidence, evidence)
+        """Saves a match; (a copy of its entry, copies of the entries it hid). `tags`: the per-description
+        results (format 2). `group`, `fp`: its near-duplicate group and fingerprint (kept as "group" and
+        "dhash"). Of two visible matches that are near-duplicates of EACH OTHER (fingerprints within
+        max_distance and the same shape; a shared group alone is not enough), the smaller one is hidden
+        (`replaced_by` the larger one's file) only when the larger one passed every description the
+        smaller one passed; otherwise both stay. The new entry itself can be the one hidden (a smaller copy
+        that finished after the larger). Hidden files stay on disk.
+
+        Entries are never changed once in the list: a hidden one is replaced by an updated copy, all under
+        the lock, so readers that copy the list under the lock (snapshot(), the zip, matches.json) never see
+        a half-built or changing entry."""
+        with self._lock:  # re-entrant: held across save() (which writes the file) and the rest
+            entry = dict(self.save(img, confidence, evidence))
             if tags is not None:
                 entry["tags"] = tags
-            hidden: list[dict[str, Any]] = []
             if group is not None:
                 entry["group"] = group
-                for other in self.entries:
-                    if other is entry or other.get("group") != group or not is_visible(other):
-                        continue
-                    if not is_visible(entry):
-                        break
-                    small, large = sorted((other, entry), key=_area)
-                    if _area(small) == _area(large) or not _passed(small) <= _passed(large):
-                        continue
-                    small["replaced_by"] = large["file"]
-                    if small is other:
-                        hidden.append(other)
-            return entry, hidden
+            if fp is not None:
+                entry["dhash"] = fp.to_json()
+            hidden: list[dict[str, Any]] = []
+            if fp is not None and max_distance > 0:
+                pairs = [
+                    (k, other) for k, other in enumerate(self.entries[:-1])
+                    if is_visible(other)
+                    and (ofp := Fingerprint.from_json(other.get("dhash"))) is not None
+                    and near(fp, ofp, max_distance)
+                ]
+                # a larger copy that passed everything this one did stands for it
+                cover = [o for _, o in pairs if _area(o) > _area(entry) and _passed(entry) <= _passed(o)]
+                if cover:
+                    entry["replaced_by"] = max(cover, key=_area)["file"]
+                else:
+                    for k, other in pairs:
+                        if _area(other) < _area(entry) and _passed(other) <= _passed(entry):
+                            self.entries[k] = {**other, "replaced_by": entry["file"]}
+                            hidden.append(dict(self.entries[k]))
+                            self._hidden.add(other.get("sha256"))
+                            self.visible -= 1
+            self.entries[-1] = entry  # the finished entry in place of the one save() appended
+            if not is_visible(entry):
+                self.visible -= 1
+                self._hidden.add(entry.get("sha256"))
+            return dict(entry), hidden
+
+    def entries_copy(self) -> list[dict[str, Any]]:
+        """The entries as they are now (the list copied under the lock; entries are never changed in place)."""
+        with self._lock:
+            return list(self.entries)
 
     def visible_count(self) -> int:
         with self._lock:
             return sum(1 for e in self.entries if is_visible(e))
+
+    def is_hidden(self, sha256: str) -> bool:
+        """Hidden behind a larger copy (a set lookup: no lock, so the event loop never waits on a flush)."""
+        return sha256 in self._hidden
 
     def view(self) -> dict[str, Any]:
         """The run as the API gives it: format-1 runs read as one description ("tags", "mode", and each
@@ -221,6 +253,7 @@ class RunStorage:
             "original": img.is_original,
         }
         self.entries.append(entry)
+        self.visible += 1
         # matches.json is rewritten by flush() (the run's ticker, twice a second, and at the end),
         # not once per match: rewriting the whole list per match is O(n^2) bytes on big runs.
         self._dirty = True
@@ -279,14 +312,19 @@ class RunStorage:
         # Snapshot under the lock, zip outside it: saves (and the manifest flush) carry on meanwhile.
         # Saved image files are never rewritten, so reading them unlocked is safe.
         with self._lock:
-            doc = self._doc()
-            # copies: a near-duplicate save can add "replaced_by" to an entry while this zip is sent
-            doc["matches"] = [dict(e) for e in doc["matches"]]
+            doc = self._doc()  # a copy of the list; entries themselves are never changed in place
         several = len(run_tags(doc)) > 1
+        # All mode, every description: an entry is in when its own (top-level) confidence, the lowest of
+        # its descriptions', reaches min_confidence, as the page's "All" chip shows it; then it goes in
+        # the folder of each description (all passed).
+        whole = several and tag is None and doc.get("mode") == "all"
         out = _ZipStream()
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED) as zf:
             for e in doc["matches"]:
                 if not is_visible(e):
+                    continue
+                top = e.get("confidence")
+                if whole and not (isinstance(top, (int, float)) and top >= min_confidence):
                     continue
                 if several:
                     tags = e.get("tags") if isinstance(e.get("tags"), dict) else {}
@@ -294,9 +332,9 @@ class RunStorage:
                         f"{zip_folder_name(tid)}/{e['file']}"
                         for tid, r in tags.items()
                         if (tag is None or tid == tag)
-                        and isinstance(tid, str) and TAG_ID_RE.match(tid)  # a hand-edited "../x" never names a folder
+                        and isinstance(tid, str) and TAG_ID_RE.fullmatch(tid)  # a hand-edited "../x" never names a folder
                         and isinstance(r, dict) and r.get("passed")
-                        and isinstance(r.get("confidence"), (int, float)) and r["confidence"] >= min_confidence
+                        and (whole or isinstance(r.get("confidence"), (int, float)) and r["confidence"] >= min_confidence)
                     ]
                 else:
                     conf = e.get("confidence")

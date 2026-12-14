@@ -103,7 +103,10 @@ counted or zipped, but its file stays in the run folder. That happens only when 
 description the smaller one did. **Strict** treats pictures as copies when their 64-bit visual fingerprints
 differ in at most 4 bits, **Loose** at most 8, and their shapes (width to height) within 2%. Crops and edited
 copies are not caught. The fingerprint ignores colour, so recoloured copies count as the same picture; plain or
-nearly empty pictures never do. **Off** checks every picture.
+nearly empty pictures never do. A copy is skipped only once the one it copies has been checked; while that
+one is still with the model the copy waits, and if checking it fails the copy is checked instead. A match is
+replaced only by a copy of that match itself (its fingerprint is kept in `matches.json` as `"dhash"`). **Off**
+checks every picture.
 
 **Link patterns** (since 1.10.0, websites only): with the crawl limits, **Only follow links containing** and
 **Never follow links containing** take one pattern per line, at most 20 lines of 200 characters each. A pattern
@@ -178,7 +181,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 176 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 186 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 120 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
