@@ -59,9 +59,9 @@ def fake(monkeypatch):
 def run_runner(paths, variants, s, endpoints=(EP,)):
     r = CompareRunner()
     got, bad, order = {}, {}, []
-    r.result.connect(lambda i, v, t: (got.__setitem__((i, v), t), order.append("result")))
-    r.failed.connect(lambda i, v, m: (bad.__setitem__((i, v), m), order.append("failed")))
-    r.finished.connect(lambda: order.append("finished"))
+    r.result.connect(lambda r_, i, v, t: (got.__setitem__((i, v), t), order.append("result")))
+    r.failed.connect(lambda r_, i, v, m: (bad.__setitem__((i, v), m), order.append("failed")))
+    r.finished.connect(lambda *_: order.append("finished"))
     r.start(paths, variants, list(endpoints), s)
     assert pump(lambda: "finished" in order)
     return r, got, bad, order
@@ -90,7 +90,7 @@ def test_cancel_stops_and_nothing_after_finished(fake):
     order = []
     r.result.connect(lambda *a: order.append("result"))
     r.failed.connect(lambda *a: order.append("failed"))
-    r.finished.connect(lambda: order.append("finished"))
+    r.finished.connect(lambda *_: order.append("finished"))
     r.start(["a.png", "b.png", "c.png", "d.png"], [("", "x"), ("", "y"), ("", "z")], [EP], settings())
     time.sleep(0.05)
     r.cancel()
@@ -104,7 +104,7 @@ def test_cancel_stops_and_nothing_after_finished(fake):
 def test_no_endpoints_finishes_at_once(fake):
     r = CompareRunner()
     order = []
-    r.finished.connect(lambda: order.append("finished"))
+    r.finished.connect(lambda *_: order.append("finished"))
     r.start(["a.png"], [("", "x"), ("", "y")], [], settings())
     assert order == ["finished"]
 
@@ -137,9 +137,7 @@ def test_down_server_cell_is_not_lost_when_the_healthy_worker_has_left(monkeypat
 
     monkeypatch.setattr(backend, "request_with_retry", req)
     r, got, bad, order = run_runner(["a.png"], [("", "x"), ("", "y")], settings(), endpoints=eps)
-    assert len(got) + len(bad) == 2  # every cell is answered one way or the other
-    assert not any("No server is responding" in m for m in bad.values())
-    assert any("a is down" in m for m in bad.values())
+    assert set(got) == {(0, 0), (0, 1)} and not bad  # the healthy worker waited for the cell and took it
 
 
 def test_down_server_cell_goes_to_the_live_worker_still_running(monkeypatch, fake):
@@ -161,7 +159,7 @@ def test_an_old_run_cannot_finish_a_new_one(fake):
     r = CompareRunner()
     order = []
     r.result.connect(lambda *a: order.append("result"))
-    r.finished.connect(lambda: order.append("finished"))
+    r.finished.connect(lambda *_: order.append("finished"))
     r.start(["a.png"], [("", "x")], [EP], settings())
     time.sleep(0.03)
     r.cancel()
@@ -277,7 +275,7 @@ def test_stop_button_cancels_and_marks_cells(boxes, fake):
 def test_no_endpoints_message_and_no_run(boxes, fake):
     d = make(boxes, fake, endpoints=())
     d.run()
-    assert not d.running and "not loaded" in d.message.text()
+    assert not d.running and "not loaded" in d.message.text() and "Start Servers" in d.message.text()
     assert all(c[0].text() == "Not run yet" for c in d.cells.values())
 
 
@@ -337,3 +335,69 @@ def test_one_primary_button_run_then_save(boxes, fake):
     assert d.run_btn.objectName() == "primary" and d.save_btn.objectName() != "primary"
     run_dialog(d)
     assert d.save_btn.objectName() == "primary" and d.run_btn.objectName() != "primary"
+
+
+def test_stale_signals_of_a_stopped_run_are_ignored(boxes, fake):
+    d = make(boxes, fake, n=1)
+    d.boxes[1].combo.setCurrentIndex(1)
+    d.run()
+    old = d.run_id
+    d.stop()
+    d.run()
+    assert d.run_id != old and d.running
+    d._on_result(old, 0, 0, "text of the old run")  # queued from the first run, lands after the second began
+    d._on_failed(old, 0, 1, "old failure")
+    d._on_finished(old)
+    assert (0, 0) not in d.texts and d.running
+    assert pump(lambda: not d.running)
+    assert "old" not in d.texts[(0, 0)] and len(d.texts) == 2
+
+
+def test_dialog_closed_with_signals_in_flight_is_quiet(boxes, fake):
+    fake["delay"] = 0.05
+    d = make(boxes, fake)
+    d.run()
+    d.reject()
+    time.sleep(0.2)
+    QApplication.processEvents()
+    assert d.texts == {}
+
+
+def test_all_servers_down_fails_everything_at_once(monkeypatch, fake):
+    eps = [dict(EP, name="a", slots=2), dict(EP, name="b", slots=2)]
+    calls = []
+
+    def req(ep, b64, system, user, s, session, wait=None):
+        calls.append(ep["name"])
+        raise backend.EndpointDown(ep["name"] + " refused")
+
+    monkeypatch.setattr(backend, "request_with_retry", req)
+    r, got, bad, order = run_runner(["a.png", "b.png", "c.png"], [("", "x"), ("", "y")], settings(), endpoints=eps)
+    assert not got and len(bad) == 6
+    assert len(calls) <= 4  # one try per worker, not one per cell
+    assert all("refused" in m for m in bad.values())
+
+
+def test_a_listed_server_without_a_worker_takes_over(monkeypatch, fake):
+    eps = [dict(EP, name="a", slots=1), dict(EP, name="b", slots=1), dict(EP, name="c", slots=1)]
+
+    def req(ep, b64, system, user, s, session, wait=None):
+        if ep["name"] in ("a", "b"):
+            raise backend.EndpointDown(ep["name"] + " down")
+        return "ok " + user, "stop"
+
+    monkeypatch.setattr(backend, "request_with_retry", req)
+    r, got, bad, order = run_runner(["a.png"], [("", "x"), ("", "y")], settings(), endpoints=eps)
+    assert set(got) == {(0, 0), (0, 1)} and not bad
+
+
+def test_runner_signals_carry_the_run_id(fake):
+    r = CompareRunner()
+    ids = []
+    r.result.connect(lambda rid, *a: ids.append(rid))
+    r.finished.connect(lambda rid: ids.append(rid))
+    first = r.start(["a.png"], [("", "x")], [EP], settings())
+    assert pump(lambda: not r.active)
+    second = r.start(["a.png"], [("", "x")], [EP], settings())
+    assert pump(lambda: not r.active)
+    assert second != first and ids == [first, first, second, second]

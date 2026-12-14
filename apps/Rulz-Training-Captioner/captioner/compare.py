@@ -13,10 +13,12 @@ MAX_WORKERS = 12  # 3 prompts x 4 images; more would only queue behind the serve
 
 
 class CompareRunner(QObject):
-    started = Signal(int, int)           # image index, variant index: the request is going out
-    result = Signal(int, int, str)       # image index, variant index, caption (prefix and suffix included)
-    failed = Signal(int, int, str)       # image index, variant index, message
-    finished = Signal()                  # once per run, after the last result; nothing is emitted after it
+    # Every signal starts with the run id start() returned: signals are queued across threads, so one of a
+    # stopped run can land after the next run began. The receiver ignores ids that are not its current run.
+    started = Signal(int, int, int)      # run id, image index, variant index: the request is going out
+    result = Signal(int, int, int, str)  # run id, image index, variant index, caption (prefix, suffix included)
+    failed = Signal(int, int, int, str)  # run id, image index, variant index, message
+    finished = Signal(int)               # run id; once per run, after the last result; nothing follows it
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -24,13 +26,15 @@ class CompareRunner(QObject):
         self._cancel = threading.Event()
         self._closed = True              # no run is going (or finished has been emitted)
         self._threads = []
+        self._run_id = 0
 
     @property
     def active(self):
         return not self._closed
 
     def start(self, paths, variants, endpoints, s):
-        """paths: image files; variants: [(system, user)]; endpoints: dicts with url/model/slots/name."""
+        """paths: image files; variants: [(system, user)]; endpoints: dicts with url/model/slots/name.
+        Returns the run id that every signal of this run carries."""
         if not self._closed:
             raise RuntimeError("A comparison is already running")
         tasks = queue.Queue()
@@ -39,10 +43,12 @@ class CompareRunner(QObject):
                 tasks.put((i, v))
         total = tasks.qsize()
         self._cancel = threading.Event()  # a fresh flag: a worker of an older run can't see this one
+        self._run_id += 1
+        run_id = self._run_id
         self._closed = False
         if not total or not endpoints:
             self._close(self._cancel)
-            return
+            return run_id
         # one worker per slot, dealt out over the endpoints in turns, at most MAX_WORKERS
         slots = {ep["name"]: max(1, int(ep.get("slots", 1))) for ep in endpoints}
         plan = []
@@ -51,14 +57,17 @@ class CompareRunner(QObject):
                 if slots[ep["name"]] > 0 and len(plan) < min(MAX_WORKERS, total):
                     slots[ep["name"]] -= 1
                     plan.append(ep)
-        run = {"tasks": tasks, "cancel": self._cancel, "paths": list(paths), "variants": list(variants),
+        planned = {ep["name"] for ep in plan}
+        run = {"id": run_id, "spare": [ep for ep in endpoints if ep["name"] not in planned], "error": "",
+               "tasks": tasks, "cancel": self._cancel, "paths": list(paths), "variants": list(variants),
                "s": dict(s), "b64": {}, "b64_lock": threading.Lock(), "running": len(plan), "by_ep": {},
-               "down": set(), "names": {ep["name"] for ep in endpoints}}
+               "down": set(), "flying": 0, "names": {ep["name"] for ep in endpoints}}
         for ep in plan:
             run["by_ep"][ep["name"]] = run["by_ep"].get(ep["name"], 0) + 1
         self._threads = [threading.Thread(target=self._worker, args=(ep, run), daemon=True) for ep in plan]
         for t in self._threads:
             t.start()
+        return run_id
 
     def cancel(self):
         """Stop at once: requests already sent are abandoned, and finished is emitted now."""
@@ -75,15 +84,22 @@ class CompareRunner(QObject):
                 return
             was_open = not self._closed
             self._closed = True
+            run_id = self._run_id
         if was_open:
-            self.finished.emit()
+            try:
+                self.finished.emit(run_id)
+            except RuntimeError:  # the window is gone
+                pass
 
     def _emit(self, cancel, signal, *args):
         """Emit unless this run was cancelled or already finished."""
         with self._lock:
             if cancel.is_set() or self._closed or cancel is not self._cancel:
                 return
-            signal.emit(*args)
+            try:
+                signal.emit(self._run_id, *args)
+            except RuntimeError:  # the window (our parent) was deleted
+                cancel.set()
 
     @staticmethod
     def _leave(run, ep):
@@ -91,6 +107,10 @@ class CompareRunner(QObject):
         run["running"] -= 1
         run["by_ep"][ep["name"]] -= 1
         return True
+
+    def _landed(self, run):
+        with self._lock:
+            run["flying"] -= 1
 
     def _image(self, run, i):
         with run["b64_lock"]:
@@ -110,14 +130,25 @@ class CompareRunner(QObject):
         left = False  # this worker already took itself off the running count
         try:
             while not cancel.is_set():
+                wait = False
                 with self._lock:
                     # looking and leaving are one step, so a worker retiring with a cell (below) can't
                     # put it back after the last one that could take it has gone
-                    try:
-                        i, v = tasks.get_nowait()
-                    except queue.Empty:
+                    if ep["name"] in run["down"]:  # known down: no more cells go there
                         left = self._leave(run, ep)
                         return
+                    try:
+                        i, v = tasks.get_nowait()
+                        run["flying"] += 1
+                    except queue.Empty:
+                        if run["flying"] > 0:
+                            wait = True  # a cell in flight may come back (its server fails): stay for it
+                        else:
+                            left = self._leave(run, ep)
+                            return
+                if wait:
+                    cancel.wait(0.02)
+                    continue
                 self._emit(cancel, self.started, i, v)
                 try:
                     b64 = self._image(run, i)
@@ -128,23 +159,36 @@ class CompareRunner(QObject):
                                                               wait=cancel.wait)
                     text = backend.clean_caption(raw, s_p)
                 except backend.Stopped:
+                    self._landed(run)
                     return
                 except backend.EndpointDown as e:
                     if cancel.is_set():
+                        self._landed(run)
                         return
                     with self._lock:
+                        run["flying"] -= 1
                         run["down"].add(ep["name"])
-                        # hand the cell on only if a worker of a live server is still running to take it
-                        if any(n not in run["down"] and c > 0 for n, c in run["by_ep"].items()):
-                            tasks.put((i, v))
-                            left = self._leave(run, ep)
-                            return
-                    self._emit(cancel, self.failed, i, v, str(e))
-                    continue
+                        run["error"] = str(e)
+                        # the cell goes back, and this worker leaves; a listed server that had no worker
+                        # yet gets one. When no worker is left the last one out fails every waiting cell
+                        # with this error at once (no more retries on a server known to be down).
+                        tasks.put((i, v))
+                        while run["spare"]:
+                            nxt = run["spare"].pop(0)
+                            if nxt["name"] in run["down"]:
+                                continue
+                            run["running"] += 1
+                            run["by_ep"][nxt["name"]] = run["by_ep"].get(nxt["name"], 0) + 1
+                            threading.Thread(target=self._worker, args=(nxt, run), daemon=True).start()
+                            break
+                        left = self._leave(run, ep)
+                        return
                 except Exception as e:  # noqa: BLE001
                     self._emit(cancel, self.failed, i, v, str(e))
+                    self._landed(run)
                     continue
                 self._emit(cancel, self.result, i, v, text)
+                self._landed(run)
         finally:
             session.close()
             with self._lock:
@@ -159,5 +203,5 @@ class CompareRunner(QObject):
                             i, v = tasks.get_nowait()
                         except queue.Empty:
                             break
-                        self._emit(cancel, self.failed, i, v, "No server is responding")
+                        self._emit(cancel, self.failed, i, v, run["error"] or "No server is responding")
                 self._close(cancel)

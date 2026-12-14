@@ -80,6 +80,7 @@ class CompareDialog(QDialog):
         self.runner.failed.connect(self._on_failed)
         self.runner.finished.connect(self._on_finished)
         self.running = False
+        self.run_id = 0  # the run whose signals count; those of an earlier run are ignored
         self.n_variants = 0
         self.texts = {}      # (image, variant) -> caption
         self.cells = {}      # (image, variant) -> (status label, text label, radio)
@@ -208,7 +209,7 @@ class CompareDialog(QDialog):
         except RuntimeError as e:
             return None, str(e)
         if not eps:
-            return None, "The model is not loaded. Start it with Server > Start, then Run."
+            return None, "The model is not loaded. Start it with Server ▸ Start Servers, then Run."
         return eps, ""
 
     def run(self):
@@ -229,19 +230,19 @@ class CompareDialog(QDialog):
         self._build_grid("Waiting")
         self.running = True
         self._set_buttons()
-        self.runner.start(self.paths, variants, eps, s)
+        self.run_id = self.runner.start(self.paths, variants, eps, s)
 
     def stop(self):
         if self.running:
             self.runner.cancel()  # emits finished
-            self._on_finished()
+            self._on_finished(self.run_id)
 
-    def _on_started(self, i, v):
-        if self.running and (i, v) in self.cells:
+    def _on_started(self, run, i, v):
+        if run == self.run_id and self.running and (i, v) in self.cells:
             self.cells[(i, v)][0].setText("Running")
 
-    def _on_result(self, i, v, text):
-        if not self.running or (i, v) not in self.cells:
+    def _on_result(self, run, i, v, text):
+        if run != self.run_id or not self.running or (i, v) not in self.cells:
             return
         status, label, radio = self.cells[(i, v)]
         self.texts[(i, v)] = text
@@ -252,13 +253,13 @@ class CompareDialog(QDialog):
         radio.setEnabled(True)
         self._set_buttons()
 
-    def _on_failed(self, i, v, message):
-        if not self.running or (i, v) not in self.cells:
+    def _on_failed(self, run, i, v, message):
+        if run != self.run_id or not self.running or (i, v) not in self.cells:
             return
         self.cells[(i, v)][0].setText(message)
 
-    def _on_finished(self):
-        if not self.running:
+    def _on_finished(self, run):
+        if run != self.run_id or not self.running:
             return
         self.running = False
         for (i, v), (status, _label, _radio) in self.cells.items():
@@ -387,4 +388,5 @@ class CompareDialog(QDialog):
         if self.running:
             self.runner.cancel()
             self.running = False
+        self.run_id = -1  # whatever is still queued for this window is dropped
         super().done(code)

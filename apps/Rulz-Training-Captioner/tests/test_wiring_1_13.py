@@ -126,7 +126,7 @@ def test_compare_refuses_while_busy_and_with_no_external_endpoints(win, tmp_path
     _select(win, 2)
     win.starting = True
     win.compare_prompts()
-    assert not opened and "running" in win.statusBar().currentMessage()
+    assert not opened and "loading" in win.statusBar().currentMessage()
     win.starting = False
     win.s["backend"], win.s["external_urls"] = "external", ""
     win.compare_prompts()
@@ -169,3 +169,46 @@ def test_compare_asks_to_load_the_model_and_starts_it_on_yes(win, tmp_path, monk
     monkeypatch.setattr(main_window.QMessageBox, "question", staticmethod(lambda *a, **k: main_window.QMessageBox.Yes))
     win.compare_prompts()
     assert started == [1] and len(opened) == 1
+
+
+def test_compare_endpoints_refuse_while_the_model_loads(win):
+    import pytest
+    win.s["backend"] = "managed"
+    win.starting = True
+    with pytest.raises(RuntimeError, match="still loading"):
+        win._compare_endpoints()
+
+
+def test_compare_refusal_messages_fit_the_reason(win, tmp_path, monkeypatch):
+    _fill(win, tmp_path)
+    _select(win, 1)
+    monkeypatch.setattr(main_window.CompareDialog, "exec", lambda self: None)
+    win.starting = True
+    win.compare_prompts()
+    assert "loading" in win.statusBar().currentMessage()
+    win.starting = False
+    win.vast.active = True
+    try:
+        win.compare_prompts()
+        assert "Captioning is running" in win.statusBar().currentMessage()
+    finally:
+        win.vast.active = False
+
+
+def test_preview_note_names_the_folder_whose_settings_matched(win, tmp_path, monkeypatch):
+    paths = _fill(win, tmp_path, 1, folders=("anna",))
+    sub = tmp_path / "anna" / "closeups"
+    sub.mkdir()
+    img = QImage(20, 20, QImage.Format_RGB32)
+    img.fill(QColor("red"))
+    assert img.save(str(sub / "c.png"))
+    win.model.add_paths([str(sub / "c.png")])
+    win.s["folder_settings"] = {fs.key_of(tmp_path / "anna"): fs.new_entry(tmp_path / "anna", trigger="a")}
+    labels = []
+    monkeypatch.setattr(main_window.PreviewDialog, "exec", lambda self: labels.extend(
+        l.text() for l in self.findChildren(main_window.QLabel)))
+    row = win.model.index_of[str(sub / "c.png")]
+    win.grid.selectionModel().clearSelection()
+    win.grid.selectionModel().select(win.proxy.mapFromSource(win.model.index(row)), QItemSelectionModel.Select)
+    win.preview_prompt()
+    assert any("Folder settings for anna apply" in t for t in labels)
