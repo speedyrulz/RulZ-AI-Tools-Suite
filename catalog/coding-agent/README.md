@@ -105,6 +105,16 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
   agent reads them with its `read_pdf` tool, a few pages at a time, and can search them. It also reads PDFs that are in
   the project. Text only: scanned pages have none. Attached PDFs are copied to the app's data folder and go when their
   message is deleted. Practice tasks don't get the tool.
+- **Pictures**: the same paperclip (or a drop) also takes up to 4 PNG, JPEG or WebP pictures per message, 10 MB each, on
+  this computer only (the phone cannot attach them, but shows them as name chips). A picture is checked by its first
+  bytes, not its name, scaled down to at most 1,536 pixels on its long side and written anew (so camera and place
+  data are not kept); a WebP is stored as a PNG or JPEG. The model sees the pictures of the task you send them with.
+  Pictures are only accepted when the model in use can see images (a vision projector, `mmproj`, loaded in RulZ LLM
+  Suite, read from its `/props`); otherwise the message is refused with a sentence saying so and nothing is sent. In
+  later tasks a picture is replaced by a line of text. Each picture counts as about 1,000 tokens of the memory. The
+  picture files live in the app's data folder (`attachments/<project>/<id>/`), never in the conversation or the project
+  file; they are deleted with the request (delete, Run again, or when older history is folded into a summary), and
+  unused ones are swept a day after the project opens.
 - **Settings per mode** (0.23.0, RulZ LLM Suite 0.35.0): coding tasks use the model's **Coding** settings from RulZ LLM
   Suite, and reverse-engineering, practice and batch tasks its **Reverse engineering** settings: sampling, system prompt
   and load settings. Coding sampling set in this app's Model settings wins over the Suite's; for reverse engineering the
@@ -155,6 +165,43 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **Settings → Instructions for every project** adds your own instructions to the agent's system prompt in all
   projects. **Show my built-in instructions** displays the fixed part they're added to (it holds the tool and
   safety rules, so it can't be replaced).
+
+## Queue
+
+Line up several requests for the open project and let the agent work through them, one after another, while you do
+something else. Type a request and press **Add to queue** (beside **Send**; also while a task runs) instead of sending it.
+The **Queue** list above the message box shows each request with its state (waiting, running, done, stopped, failed),
+**Show** for the task a request started, and up, down and remove for requests that have not started.
+
+- **Start queue** runs the waiting requests in order. Each one is an ordinary task, with its own restore point and
+  **Undo last task**. Nothing is approved for you: at **Careful** and **Balanced** every command waits for your yes, a
+  question waits for your answer and an "I'm stuck" pause waits for you, here or on the phone, so choose **Hands-off**
+  if you'll be away. The conversation says so when the queue starts.
+- After a task that finished, the next request starts at once. The queue **pauses**, with the reason, when a task was
+  stopped, failed, ended because the model's replies kept getting cut off, or when the saved checks after it found
+  something broken or could not run: later requests usually build on earlier ones, so have a look, then press
+  **Start again** to go on with the next request (the one that failed is not run again; add it again if you want).
+  When the error was not the request's own (the connection or the server, the model could not be used, a rented
+  computer or OpenRouter refused), the queue pauses too, but **Start again** runs that request again.
+  When the list is done (also when you pressed **Pause** during the last request), the conversation says "The queue is
+  finished."
+- **Pause** pauses once the running task has finished; **Stop queue** stops it now and pauses. **Clear finished** takes
+  the done, stopped and failed requests off the list.
+- While the queue runs, also between two requests, everything that would start other work is refused with "The queue is
+  running. Pause it first.": typing a task, Undo, Redo, Delete, Run again, Fix this, Share my app, Check my app, Fix
+  these, Run now in Checks, batch runs and opening another project. Answering approvals and questions, notes, Stop and
+  adding to the queue keep working. A batch run and the queue never run together. Settings stay open, but the model, the
+  server address and the API key can only change once the queue is paused.
+- With a model on a rented computer or at OpenRouter, Start asks for your yes first (every time; the app checks it
+  itself). Before each request, and again where the task picks its model, the model is checked: the queue pauses if the
+  model went off this computer without that yes, or changed while it was off it.
+- The computer is kept from going to sleep while the queue runs (Windows' "prevent app suspension"); the display may
+  still turn off.
+- Up to 30 requests of up to 4,000 characters, text only (no attachments). The list is saved with the project. If the
+  app is closed while the queue runs, it opens paused ("The app was closed while the queue ran."), with the request that
+  was running marked stopped; it never carries on by itself.
+- **Known limit**: a task that ends by asking you something in its last message (rather than with the question tool)
+  counts as done, and the queue goes on with the next request.
 
 ## Phone access
 
@@ -239,6 +286,10 @@ else is open.
   written), and passed over when the project's own `node_modules/typescript` is newer. CSS (0.28.0; `.css` only, not
   Sass or Less) is checked for balance only: an unclosed `{`, an extra `}`, or an unclosed comment or string. HTML is
   not checked.
+- **Page screenshots**: when the model can see images, `check_page` takes a `screenshot` option (absent from its tools and
+  prompt otherwise). The picture is taken after the page's steps, scaled to at most 1,280 pixels, and comes back in one
+  message after the step's tool results. Only the newest screenshot of a task is sent to the model; older ones are
+  deleted from disk and become text. "Check my app" and saved checks take none.
 - **Checking pages**: `check_page` opens a local address (`localhost`) or an HTML file in the project in a hidden,
   sandboxed window with its own throwaway storage. It reports script errors, files that failed to load, and the text,
   buttons and fields the page shows, so the agent sees a broken or empty page that a server log wouldn't reveal.
@@ -280,6 +331,14 @@ else is open.
 - **Loop guard**: the same call three times in a row, five failures in a row, or the step limit (40 by default)
   pauses the task and asks you whether to keep going, try another way, or stop (at the step limit only keep
   going or stop).
+- **Get help from another model**: when the loop guard pauses a task (not at the step limit), the pause also offers
+  the other models of the model list. The one you pick carries on this task from where it is: the app loads it, reads
+  its context length and whether it sees pictures, tidies up the history if it has less room, and notes "Switched to
+  ... for the rest of this task." Your model setting is not changed, so the next task uses it again. A model on a
+  rented computer or at OpenRouter (which costs money) shows the same warning as the model list and needs your yes;
+  the app checks that yes itself, whatever the screen sends. If the model can't be loaded, the task stays with its
+  first model (loaded again if needed) and asks again. A recorded task stops recording at the switch, so a training
+  sample never mixes two models. Not offered in batch runs, practice tasks or **Check my app**.
 - **Context**: requests stay under ~80% of the model's context. Older tool results are shortened first; if that
   isn't enough, older turns are summarised. The system prompt and the current task are never dropped. Sizes are
   estimated at 3.2 characters per token, then corrected after every reply by the exact count llama.cpp reports
