@@ -592,7 +592,7 @@ export function stopTexts(name: string): {
   noWindow: string
 } {
   return {
-    stillRunning: `${name} is still stopping or waiting for an answer on its tray icon.`,
+    stillRunning: `${name} is still running: it may still be stopping, waiting for an answer on its tray icon, or you chose not to quit it there.`,
     unknown: `Couldn't check whether ${name} closed.`,
     oldTray: `${name} can't be stopped from here: it is an older version, or its tray couldn't set this up. Update it, or use Quit on its tray icon.`,
     noTray: `${name} isn't running under its tray icon (it may have been started with its console), so it can't be stopped from here. Close it yourself.`,

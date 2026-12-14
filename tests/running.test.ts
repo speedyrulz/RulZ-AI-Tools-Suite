@@ -434,7 +434,7 @@ describe('the Stop question', () => {
   })
   it('says what follows in plain words', () => {
     const t = stopTexts('RulZ AI Trainer')
-    expect(t.stillRunning).toBe('RulZ AI Trainer is still stopping or waiting for an answer on its tray icon.')
+    expect(t.stillRunning).toBe('RulZ AI Trainer is still running: it may still be stopping, waiting for an answer on its tray icon, or you chose not to quit it there.')
     expect(t.unknown).toBe("Couldn't check whether RulZ AI Trainer closed.")
     expect(t.oldTray).toBe("RulZ AI Trainer can't be stopped from here: it is an older version, or its tray couldn't set this up. Update it, or use Quit on its tray icon.")
     expect(t.didntClose).toBe("RulZ AI Trainer didn't close. Close it yourself.")

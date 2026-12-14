@@ -2445,7 +2445,9 @@ export class AppManager {
     if (state === 'gone') {
       // The tray asked about has ended since the question. One on another port now is another tray: a new question.
       const d = await this.describeBrowser(app).catch(() => null)
-      if (d && d.info.tray !== 'none') return { ...none, stopped: false, needsConfirm: this.askBrowser(app.id, d) }
+      // A failed look can't tell whether a tray runs on another port now: never report stopped from it.
+      if (!d) throw new Error(`Couldn't check whether ${app.name} still runs. Try again in a moment.`)
+      if (d.info.tray !== 'none') return { ...none, stopped: false, needsConfirm: this.askBrowser(app.id, d) }
       this.afterStop(app.id, 0)
       return none
     }
