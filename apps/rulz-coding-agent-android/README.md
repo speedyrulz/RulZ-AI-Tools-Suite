@@ -108,12 +108,12 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   - After a press the notification says "Sending your answer…" and goes away once your computer has it. If it can't
     be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to
     open the app.
-- **Share into the agent** (0.19.0): RulZ Agent is in Android's share menu for text, links and PDFs. Shared text
+- **Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links and PDFs. Shared text
   goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs are
   attached like ones from the paperclip (up to 10, 50 MB each; PDFs need RulZ Coding Agent 0.23.0) once no task is
   running. If no computer is connected or no project is open, a strip says what the shared item is waiting for, with
   an X to drop it.
-- **Widget and Quick Settings tile** (0.19.0): a home-screen widget and a tile in the pull-down panel show what the
+- **Widget and Quick Settings tile** (0.20.0): a home-screen widget and a tile in the pull-down panel show what the
   agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They
   stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect".
 - **Model quick switch**: tap the model under the project name to switch models (not during a task), with a shortcut to
