@@ -124,6 +124,7 @@ def test_cleanup_records_set_null_on_faces(lib):
     i = lib.ids
     # An ignored face still points at the unnamed group: deleting the group sets it to NULL (ON DELETE SET NULL).
     lib.x("UPDATE faces SET ignored=1 WHERE person_id=? AND id=8", (i["unnamed"],))
+    lib.cleanup_people()  # as the app keeps it: a profile photo is never an ignored face
     before = dump(lib)
     with lib.undoable("Not a face"):
         lib.ignore_faces([9])
@@ -601,3 +602,192 @@ def test_a_crop_file_in_use_undoes_nothing_and_keeps_the_step(lib, monkeypatch):
     assert dump(lib) == after and len(lib.undo_steps()) == 1
     assert lib.undo_last().status == "done"
     assert config.face_crop_path(3).read_bytes() == b"crop3"
+
+
+# ---- review fixes (1.10.0) ---------------------------------------------------------------------------------
+def test_a_new_face_never_takes_a_merged_face_id(lib):
+    # The merged person owns the highest face; a scan deletes it and finds a new face for the target. The new face
+    # gets a new id, so the undo can't move the unrelated face: it is refused.
+    i = lib.ids
+    lib.x("UPDATE faces SET person_id=?, assigned_by='auto' WHERE id=11", (i["kid"],))
+    _older_step(lib)
+    with lib.undoable("Merge"):
+        lib.merge_people([i["kid"]], i["dad"])
+
+    def rescan(o):
+        o.x("DELETE FROM faces WHERE id=11")
+        new = o.x("INSERT INTO faces(photo_id, x, y, w, h, score, person_id, assigned_by) "
+                  "VALUES(2, 0, 0, .1, .1, .5, ?, 'auto')", (i["dad"],)).lastrowid
+        assert new > 11
+    _refused(lib, rescan)
+    assert lib.one("SELECT person_id FROM faces WHERE id=12")[0] == i["dad"]
+
+
+def test_a_new_photo_never_takes_a_removed_album_photo_id(lib):
+    a = lib.ids["album"]
+    lib.add_to_album(a, [6])
+    _older_step(lib)
+    with lib.undoable("Remove from album"):
+        lib.remove_from_album(a, [6])
+
+    def rescan(o):
+        o.x("DELETE FROM photos WHERE id=6")
+        assert o.x("INSERT INTO photos(folder_id, path) VALUES(1, 'C:\\pics\\new.jpg')").lastrowid > 6
+    r = _refused(lib, rescan)
+    assert "removed since" in r.reason
+    assert lib.one("SELECT COUNT(*) FROM album_photos WHERE album_id=?", (a,))[0] == 3
+
+
+def test_a_new_group_never_takes_a_deleted_group_id(lib):
+    i = lib.ids
+    lib.set_hidden(i["unnamed"], True)
+    _older_step(lib)
+    with lib.undoable("Unhide"):
+        lib.set_hidden(i["unnamed"], False)
+
+    def regroup(o):
+        o.x("UPDATE faces SET person_id=NULL WHERE person_id=?", (i["unnamed"],))
+        o.cleanup_people()
+        new = o.create_person()
+        assert new > i["unnamed"]
+        o.x("UPDATE faces SET person_id=? WHERE id IN (8, 9)", (new,))
+    _refused(lib, regroup)
+
+
+def test_a_restored_profile_photo_must_be_that_persons_face(lib):
+    i = lib.ids
+    old = lib.person(i["mom"]).cover_face_id
+    new = next(f for f in (1, 2, 3) if f != old)
+    _older_step(lib)
+    with lib.undoable("Change the profile photo of Mom"):
+        lib.set_cover(i["mom"], new)
+    # The old profile photo is someone else's face now.
+    r = _refused(lib, lambda o: o.x("UPDATE faces SET person_id=? WHERE id=?", (i["dad"], old)))
+    assert lib.person(i["mom"]).cover_face_id == new
+    assert "re-analyzed" in r.reason
+
+
+def test_a_restored_person_gets_its_profile_photo_checked_too(lib):
+    i = lib.ids
+    cover = lib.person(i["unnamed"]).cover_face_id
+    _older_step(lib)
+    with lib.undoable("Merge"):
+        lib.merge_people([i["unnamed"]], i["mom"])
+    # The merged person's profile photo is now marked "not a face" (its person is left alone).
+    _refused(lib, lambda o: o.x("UPDATE faces SET ignored=1 WHERE id=?", (cover,)))
+
+
+def test_a_rolled_back_face_delete_keeps_its_crop(lib):
+    lib.x("UPDATE faces SET manual=1 WHERE id=3")
+    before = dump(lib)
+    with pytest.raises(RuntimeError):
+        with lib.undoable("Remove a face tag"):
+            with lib.transaction():
+                lib.delete_faces([3])
+                raise RuntimeError("the rest of the edit failed")
+    assert dump(lib) == before
+    assert config.face_crop_path(3).read_bytes() == b"crop3"
+    assert _steps(lib) == []
+
+
+def test_a_crop_that_cant_be_kept_stops_the_delete(lib, monkeypatch):
+    import rulz.undo as undo_mod
+
+    lib.x("UPDATE faces SET manual=1 WHERE id=3")
+    before = dump(lib)
+
+    def fail(src, dst):
+        raise PermissionError("in use")
+    monkeypatch.setattr(undo_mod.shutil, "copyfile", fail)
+    with pytest.raises(undo_mod.CropKeepFailed):
+        with lib.undoable("Remove a face tag"):
+            lib.delete_faces([3])
+    assert dump(lib) == before
+    assert config.face_crop_path(3).read_bytes() == b"crop3"
+    assert _steps(lib) == []
+
+
+@pytest.mark.parametrize("job", ["regroup", "remove"])
+def test_history_is_cleared_before_a_regroup_or_folder_removal_starts(lib, qapp, job, monkeypatch):
+    from rulz.ui import worker
+
+    with lib.undoable("Hide"):
+        lib.set_hidden(lib.ids["dad"], True)
+    seen = []
+    if job == "regroup":
+        real = worker.clustering.regroup
+        monkeypatch.setattr(worker.clustering, "regroup",
+                            lambda db, t: seen.append(db.undo_steps()) or real(db, t))
+    else:
+        lib.x("INSERT INTO folders(id, path) VALUES(2, 'D:\\other')")
+        real = Database.remove_folder
+        monkeypatch.setattr(Database, "remove_folder", lambda db, f: seen.append(db.undo_steps()) or real(db, f))
+    worker._Thread(job, 0.4 if job == "regroup" else 2).run()
+    assert seen == [[]]
+    assert lib.undo_steps() == []
+
+
+def test_album_renames_that_change_only_case_undo(lib):
+    a = lib.ids["album"]
+    _round_trip(lib, lambda: lib.rename_album(a, "TRIP"))
+    _older_step(lib)
+    with lib.undoable("Rename"):
+        lib.rename_album(a, "TRIP")
+    _refused(lib, lambda o: o.x("UPDATE albums SET name='trip' WHERE id=?", (a,)))  # changed again, by case only
+    assert lib.album(a).name == "trip"
+
+
+def test_an_inner_step_neither_names_nor_drops_the_outer_one(lib):
+    with lib.undoable() as outer:
+        lib.set_hidden(lib.ids["dad"], True)
+        with lib.undoable("Inner label") as inner:
+            lib.set_hidden(lib.ids["kid"], True)
+            inner.label = "Inner set"
+            inner.drop()
+        assert outer.label is None
+        outer.label = "Hide two people"
+    assert [s[1] for s in _steps(lib)] == ["Hide two people"]
+    assert lib.undo_last().status == "done"
+    assert not lib.person(lib.ids["kid"]).hidden
+
+
+def test_a_change_without_its_values_is_refused(lib):
+    _older_step(lib)
+    with lib.undoable("Hide"):
+        lib.set_hidden(lib.ids["dad"], True)
+    lib.x("DELETE FROM undo_values WHERE change_id=(SELECT MAX(id) FROM undo_changes)")
+    before = dump(lib)
+    r = lib.undo_last()
+    assert r.status == "refused"
+    assert dump(lib) == before
+
+
+def test_a_batch_that_doesnt_match_falls_back_to_the_exact_reason(lib):
+    with lib.undoable("Favourites"):
+        lib.set_favorite([1, 2, 3, 4], True)
+    other = Database()
+    other.x("UPDATE photos SET favorite=0 WHERE id=3")
+    other.close()
+    before = dump(lib)
+    r = lib.undo_last()
+    assert r.status == "refused" and "changed since" in r.reason
+    assert dump(lib) == before
+
+
+def test_adding_100000_photos_to_an_album_undoes_quickly(lib, capsys):
+    lib.conn.executemany("INSERT INTO photos(folder_id, path, taken_at) VALUES(1, ?, 0)",
+                         [(f"C:\\pics\\big{n}.jpg",) for n in range(100_000)])
+    ids = [r[0] for r in lib.q("SELECT id FROM photos WHERE path LIKE 'C:\\pics\\big%'")]
+    a = lib.create_album("Everything")
+    before = dump(lib)
+    t0 = time.perf_counter()
+    with lib.undoable("Add to album"):
+        assert lib.add_to_album(a, ids) == 100_000
+    t1 = time.perf_counter()
+    r = lib.undo_last()
+    t2 = time.perf_counter()
+    assert r.status == "done"
+    assert dump(lib) == before
+    assert t2 - t1 < 5  # about 1 s on the dev PC; CI machines are slower
+    with capsys.disabled():
+        print(f"\n[undo timing] 100,000 album photos recorded in {t1 - t0:.3f} s, undone in {t2 - t1:.3f} s")

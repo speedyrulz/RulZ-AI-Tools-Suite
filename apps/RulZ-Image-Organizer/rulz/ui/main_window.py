@@ -54,6 +54,7 @@ class MainWindow(QMainWindow):
         self._engine: FaceEngine | None = None
         # Bumped whenever library data changes; pages use it to know when cached results are stale.
         self.data_version = 0
+        self.undo_seq = 0  # bumped by every undo that changed something
         self._closing = False
         self._scan_stats: dict | None = None  # library counts at the last refresh during a scan
         self._note = ""  # how the last copy / move went, shown under the library counts for a while
@@ -234,9 +235,21 @@ class MainWindow(QMainWindow):
         """Where the content area starts: the toast is centered over it."""
         return 0 if self.root.currentWidget() is self.viewer else 232
 
+    def _undo_blocked(self) -> str | None:
+        """Why Undo can't be used right now, or None."""
+        if self.db.undo_unavailable:
+            return self.db.undo_unavailable
+        t = self.scanner.thread
+        if t is not None and t.job == "regroup":
+            return "Undo is paused while faces are regrouped."
+        if t is not None and t.job == "remove":
+            return "Undo is paused while a folder is removed."
+        return None
+
     def _update_undo_button(self):
+        blocked = self._undo_blocked()
         try:
-            steps = self.db.undo_steps(1)
+            steps = [] if blocked else self.db.undo_steps(1)
         except sqlite3.Error:
             return
         label = steps[0][1] if steps else ""
@@ -253,9 +266,11 @@ class MainWindow(QMainWindow):
         # "&" would make the next letter an Alt shortcut: "Tom & Anna" must show as it is.
         self.undo_btn.setText("  " + QFontMetrics(self.undo_btn.font()).elidedText(text, Qt.ElideRight, width)
                               .replace("&", "&&"))
-        self.undo_btn.setToolTip(f"Undo “{label}” (Ctrl+Z)" if steps else "Nothing to undo")
+        self.undo_btn.setToolTip(blocked or (f"Undo “{label}” (Ctrl+Z)" if steps else "Nothing to undo"))
 
     def _undo_menu(self):
+        if self._undo_blocked():
+            return
         try:
             steps = self.db.undo_steps()
         except sqlite3.Error:
@@ -281,12 +296,17 @@ class MainWindow(QMainWindow):
 
     def _step_recorded(self, step_id: int, label: str):
         self._update_undo_button()
-        self.toast.show_message(past_tense(label), undo=True)
+        self.toast.show_message(past_tense(label), undo=self._undo_blocked() is None)
 
     def undo(self, step_id: int | None = None):
         """Undo the latest step, or ``step_id`` and every newer one."""
         if self.db._undo_depth:
             return  # an edit's dialog is still open
+        blocked = self._undo_blocked()
+        if blocked:
+            self._update_undo_button()
+            self.toast.show_message(blocked)
+            return
         try:
             if not self.db.undo_steps(1):
                 self._update_undo_button()  # cleared on the scan thread
@@ -304,6 +324,7 @@ class MainWindow(QMainWindow):
             for fid in r.faces:
                 loader.invalidate(config.face_crop_file(fid))
         if done:
+            self.undo_seq += 1  # suggestions are worked out again, even while a scan runs
             if self.root.currentWidget() is self.viewer:
                 self.data_changed(quiet=True)
                 self.viewer.changed = True
@@ -312,19 +333,27 @@ class MainWindow(QMainWindow):
                 self.data_changed()  # a person or album page that is gone goes back to its overview
         self._update_undo_button()
         last = results[-1] if results else None
+        # Steps undone before the one that stopped stay undone: say which.
+        if not done:
+            undone, nothing = "", "nothing was undone"
+        elif len(done) == 1:
+            undone, nothing = f"“{done[0].label}” was undone. ", "the older steps weren't undone"
+        else:
+            undone, nothing = (f"{len(done)} steps were undone, back to “{done[-1].label}”. ",
+                               "the older steps weren't undone")
         if last is not None and last.status == "refused":
             self.toast.hide()
-            dialogs.info(self, "Couldn't undo", f"Couldn't undo “{last.label}”: the library changed since then "
-                                                f"({last.reason})." + (" Older steps were cleared too."
-                                                                        if last.cleared else ""))
+            dialogs.info(self, "Couldn't undo", f"{undone}Couldn't undo “{last.label}”: the library changed since "
+                                                f"then ({last.reason})." + (" Older steps were cleared too."
+                                                                             if last.cleared else ""))
         elif last is not None and last.status == "busy":
             self.toast.hide()
-            dialogs.info(self, "Library is busy", "RulZ is saving scan results right now, so nothing was undone. "
+            dialogs.info(self, "Library is busy", f"{undone}RulZ is saving scan results right now, so {nothing}. "
                                                   "Please try again in a moment.")
         elif last is not None and last.status == "files":
             self.toast.hide()
-            dialogs.info(self, "Couldn't undo", f"Couldn't undo “{last.label}”: a face picture is open in another "
-                                                "program, so nothing was undone. Please try again in a moment.")
+            dialogs.info(self, "Couldn't undo", f"{undone}A face picture of “{last.label}” is open in another "
+                                                f"program, so {nothing}. Please try again in a moment.")
         elif done:
             self.toast.show_message(f"Undone: {done[0].label}" if len(done) == 1 else
                                     f"Undone: {len(done)} steps, back to “{done[-1].label}”")
@@ -705,6 +734,7 @@ class MainWindow(QMainWindow):
     # ---- scan status -----------------------------------------------------------
     def _scan_started(self):
         self._scan_stats = None
+        self._update_undo_button()  # paused while a regroup or folder removal runs
         if self._closing:
             return  # a confirmed folder removal still runs; keep saying "Finishing…"
         self.side_progress.show()

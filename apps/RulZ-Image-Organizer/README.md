@@ -133,10 +133,12 @@ photos only to the AI server you choose, and asks before sending any to another 
   redo.
 - Scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, and
   **Copy to folder** are not undone. **Apply and regroup**, removing a folder and updating RulZ clear the list,
-  since older changes can no longer be undone safely after them.
+  since older changes can no longer be undone safely after them; Undo waits while they run.
 - RulZ checks first that nothing changed since: if a scan re-analyzed those photos, a face was grouped into a
   person you made, or a photo was removed, it says so and undoes nothing. That change and the ones before it
   are then taken off the list. Nothing is ever partly undone.
+- The first time 1.10.0 opens a library made by an older version, it updates the library once for undo and
+  keeps a copy of it as it was, `library-before-1.10.0.db`, next to `library.db`.
 
 ### How corrections stick
 - Faces you assign by hand are never moved automatically.

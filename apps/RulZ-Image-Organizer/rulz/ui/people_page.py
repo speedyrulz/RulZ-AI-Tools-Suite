@@ -202,6 +202,7 @@ class _PersonData:
     photos: list | None = None                  # the person's photos, newest first (the timeline groups them)
     make_tile: object = None                    # photo id -> its tile, shared by the month and year grids
     timeline_sections: list[Section] | None = None  # computed when the timeline tab is first shown
+    undo_seq: int = 0                           # the window's undo count when this was worked out
 
 
 class _CompanionCard(QFrame):
@@ -427,10 +428,12 @@ class PersonPage(QWidget):
                 photos=photos, make_tile=make_tile)
             if self._carry_sug is not None and self._carry_sug[0] == person_id:
                 data.suggestion_tiles = self._carry_sug[1]
-            elif old is not None and old.suggestion_tiles is not None and self.ctx.scanner.running:
+            elif (old is not None and old.suggestion_tiles is not None and self.ctx.scanner.running
+                  and old.undo_seq == getattr(self.ctx, "undo_seq", 0)):  # not after an undo
                 # The scan changes the data every few seconds; working out the suggestions again each time
                 # froze the window for about a second. They are worked out again when the scan has ended.
                 data.suggestion_tiles = old.suggestion_tiles
+            data.undo_seq = getattr(self.ctx, "undo_seq", 0)
             self._cache[person_id] = data
         self._carry_sug = None
         self._cache.move_to_end(person_id)

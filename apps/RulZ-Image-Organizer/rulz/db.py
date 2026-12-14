@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import calendar
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -28,8 +29,10 @@ CREATE TABLE IF NOT EXISTS folders(
     path TEXT UNIQUE NOT NULL,
     added_at REAL
 );
+-- AUTOINCREMENT on photos, people, faces and albums (1.10.0): a deleted row's id is never handed to a new row,
+-- so an undo can't mistake a new row for the one it logged. Older libraries are rebuilt once (upgrade_ids).
 CREATE TABLE IF NOT EXISTS photos(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
     path TEXT UNIQUE NOT NULL,
     size INTEGER,
@@ -43,14 +46,14 @@ CREATE TABLE IF NOT EXISTS photos(
     favorite INTEGER NOT NULL DEFAULT 0      -- 1: the user marked it as a favourite
 );
 CREATE TABLE IF NOT EXISTS people(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT,
     cover_face_id INTEGER,
     hidden INTEGER NOT NULL DEFAULT 0,
     created_at REAL
 );
 CREATE TABLE IF NOT EXISTS faces(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
     x REAL, y REAL, w REAL, h REAL,          -- normalized to the oriented image
     score REAL,
@@ -107,7 +110,7 @@ CREATE INDEX IF NOT EXISTS ix_ai_answers_photo ON ai_answers(photo_id);
 CREATE INDEX IF NOT EXISTS ix_faces_photo_ignored_person ON faces(photo_id, ignored, person_id);
 -- Albums. Deleting an album, or a photo, only removes the link: never a photo file.
 CREATE TABLE IF NOT EXISTS albums(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     cover_photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
     created_at REAL
@@ -209,6 +212,10 @@ class Person:
         return self.name or "Unnamed"
 
 
+class RebuildRefused(Exception):
+    """The id tables could not be rebuilt safely (upgrade_ids); nothing was changed."""
+
+
 class Gone(Exception):
     """Something an edit refers to was changed or removed since the screen was drawn."""
 
@@ -264,6 +271,7 @@ class Database(UndoMixin):
         self.path = str(path or config.db_path())
         self.conn = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
+        self._tx_hooks: list = []  # (on commit, on rollback) of the open transaction, see after_commit()
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -287,6 +295,119 @@ class Database(UndoMixin):
                     raise
         self.conn.executescript(AFTER_MIGRATIONS)
 
+    # ---- 1.10.0: ids are never handed out again ---------------------------------------------------------------
+    def upgrade_ids(self, backup: Path | str | None = None) -> str:
+        """Rebuild photos, people, faces and albums as AUTOINCREMENT tables, once, for a library made before
+        1.10.0: without it SQLite hands the id of the highest deleted row to the next new row, and an undo could
+        match a logged change against that unrelated new row. Run by the app before its window opens; never by
+        the scanner or the jobs. A copy of the library is saved first (``backup``, default
+        library-before-1.10.0.db next to it; written again by a later try if this one fails) and kept. Returns "current" (nothing to do), "done", or
+        "failed: why": a failed rebuild changes nothing, and undo stays off."""
+        if self.ids_never_reused():
+            return "current"
+        backup = Path(backup) if backup else Path(self.path).with_name("library-before-1.10.0.db")
+        try:
+            # Off before BEGIN (inside a transaction it does nothing): dropping the old tables must not cascade.
+            self.conn.execute("PRAGMA foreign_keys=OFF")
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+                try:
+                    if not self.ids_never_reused():  # not done by another window while this one waited
+                        self._check_id_columns()
+                        self._backup_to(backup)  # fresh on every try: a failed one changed nothing
+                        self._rebuild_id_tables()
+                    self.conn.execute("COMMIT")
+                except BaseException:
+                    if self.conn.in_transaction:
+                        self.conn.execute("ROLLBACK")
+                    raise
+            finally:
+                self.conn.execute("PRAGMA foreign_keys=ON")
+        except (sqlite3.Error, OSError, RebuildRefused) as e:
+            return f"failed: {e}"
+        try:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the rebuild doubled the write-ahead log
+        except sqlite3.Error:
+            pass
+        return "done"
+
+    def _backup_to(self, backup: Path) -> None:
+        """A consistent copy with SQLite's backup API (a file copy could miss what is still in the WAL). Read
+        through a second connection: this one holds the write lock (nothing written yet), and in WAL mode a reader
+        sees the library as it is before the rebuild."""
+        tmp = backup.with_name(f"{backup.name}.{os.getpid()}.part")
+        try:
+            src = sqlite3.connect(self.path, timeout=30)
+            dest = sqlite3.connect(str(tmp))
+            try:
+                src.backup(dest)
+            finally:
+                dest.close()
+                src.close()
+            os.replace(tmp, backup)
+        finally:
+            _unlink(tmp)
+
+    @staticmethod
+    def _schema_table(table: str) -> str:
+        m = re.search(rf"CREATE TABLE IF NOT EXISTS {table}\((.*?)\n\);", SCHEMA, re.S)
+        if m is None:
+            raise RebuildRefused(f"no definition for {table}")
+        return m.group(1)
+
+    def _check_id_columns(self) -> None:
+        """Before anything is copied: each id table has exactly the columns this version's SCHEMA gives it."""
+        mem = sqlite3.connect(":memory:")
+        try:
+            for table in ("photos", "people", "faces", "albums"):
+                mem.execute(f'CREATE TABLE "{table}"({self._schema_table(table)}\n)')
+                want = sorted(r[1] for r in mem.execute(f'PRAGMA table_info("{table}")'))
+                have = sorted(r[1] for r in self.q(f'PRAGMA main.table_info("{table}")'))
+                if want != have:
+                    raise RebuildRefused(f"the {table} table has other columns than this version knows")
+        finally:
+            mem.close()
+
+    def _rebuild_id_tables(self) -> None:
+        """SQLite's 12-step table rebuild for each id table, inside the caller's transaction (foreign keys off):
+        new table from SCHEMA, rows copied by column name (older libraries have migrated columns in another
+        order), old table dropped, new one renamed, its indexes and triggers made again. Checked before the
+        commit: same row counts, no new foreign key problems. Raises RebuildRefused."""
+        problems_before = {tuple(r) for r in self.q("PRAGMA foreign_key_check")}
+        for table in ("photos", "people", "faces", "albums"):
+            new = f"_rulz_new_{table}"
+            extras = [r[0] for r in self.q("SELECT sql FROM main.sqlite_master WHERE tbl_name=? AND "
+                                           "type IN ('index', 'trigger') AND sql IS NOT NULL", (table,))]
+            self.x(f'DROP TABLE IF EXISTS "{new}"')
+            self.x(f'CREATE TABLE "{new}"({self._schema_table(table)}\n)')
+            old_cols = [r[1] for r in self.q(f'PRAGMA main.table_info("{table}")')]
+            new_cols = [r[1] for r in self.q(f'PRAGMA main.table_info("{new}")')]
+            if sorted(old_cols) != sorted(new_cols):
+                raise RebuildRefused(f"the {table} table has other columns than this version knows")
+            cols = ", ".join(f'"{c}"' for c in new_cols)
+            n = self.x(f'INSERT INTO "{new}"({cols}) SELECT {cols} FROM "{table}" ORDER BY id').rowcount
+            if n != self.one(f'SELECT COUNT(*) FROM "{table}"')[0]:
+                raise RebuildRefused(f"not every row of {table} was copied")
+            self.x(f'DROP TABLE "{table}"')
+            self.x(f'ALTER TABLE "{new}" RENAME TO "{table}"')
+            for sql in extras:
+                self.x(sql)
+            if self.one(f'SELECT COUNT(*) FROM "{table}"')[0] != n:
+                raise RebuildRefused(f"the rows of {table} changed while it was rebuilt")
+        # The next id: above every row, and above every crop or thumbnail file a deleted row left behind (a new
+        # row must not show an old row's picture).
+        for table, folder in (("photos", "thumbs"), ("faces", "faces"), ("people", None), ("albums", None)):
+            top = max(self.one(f'SELECT COALESCE(MAX(id), 0) FROM "{table}"')[0], _highest_file_id(folder))
+            row = self.one("SELECT seq FROM sqlite_sequence WHERE name=?", (table,))
+            if row is None:
+                self.x("INSERT INTO sqlite_sequence(name, seq) VALUES(?, ?)", (table, top))
+            elif row[0] < top:
+                self.x("UPDATE sqlite_sequence SET seq=? WHERE name=?", (top, table))
+        if not {tuple(r) for r in self.q("PRAGMA foreign_key_check")} <= problems_before:
+            raise RebuildRefused("the rebuilt tables don't fit together")
+        if not self.ids_never_reused():
+            raise RebuildRefused("the rebuilt tables still reuse ids")
+
     def close(self):
         self.conn.close()
 
@@ -301,7 +422,15 @@ class Database(UndoMixin):
         return self.conn.execute(sql, params)
 
     def transaction(self):
-        return _Tx(self.conn)
+        return _Tx(self.conn, self)
+
+    def after_commit(self, on_commit, on_rollback=None) -> None:
+        """Run ``on_commit`` once the open transaction (``transaction()``) is saved, or ``on_rollback`` if it
+        is rolled back. Outside a transaction ``on_commit`` runs now."""
+        if not self.conn.in_transaction:
+            on_commit()
+            return
+        self._tx_hooks.append((on_commit, on_rollback))
 
     # ---- settings ------------------------------------------------------------
     def get_setting(self, key: str, default=None):
@@ -439,13 +568,14 @@ class Database(UndoMixin):
         return cur.lastrowid
 
     def delete_faces(self, face_ids: list[int]) -> None:
-        """Delete faces and their crop files. Inside an undo step the crops are set aside for an undo instead."""
+        """Delete faces and their crop files. Inside an undo step each crop is first copied aside for an undo,
+        and unlinked only once the delete is saved (CropKeepFailed, and nothing deleted, if a copy fails)."""
         with self.transaction():
             for chunk in _chunks(face_ids, 500):
                 self.x(f"DELETE FROM faces WHERE id IN ({','.join('?' * len(chunk))})", chunk)
             # Unlinked while the write lock is held, so no new face can reuse an id (and its file) meanwhile.
             for fid in face_ids:
-                if not self.set_crop_aside(fid):
+                if not self.keep_crop_for_undo(fid):
                     _unlink(config.face_crop_path(fid))
 
     def clear_photo_faces(self, photo_id: int) -> None:
@@ -951,8 +1081,9 @@ def _photo(r) -> Photo:
 
 
 class _Tx:
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, db: "Database | None" = None):
         self.conn = conn
+        self.db = db
         self.nested = False
 
     def __enter__(self):
@@ -960,11 +1091,16 @@ class _Tx:
             self.nested = True
         else:
             self.conn.execute("BEGIN IMMEDIATE")
+            if self.db is not None:
+                self.db._tx_hooks = []
         return self
 
     def __exit__(self, exc_type, exc, tb):
         if self.nested:
             return False
+        hooks = self.db._tx_hooks if self.db is not None else []
+        if self.db is not None:
+            self.db._tx_hooks = []
         if exc_type is None:
             try:
                 self.conn.execute("COMMIT")
@@ -972,15 +1108,52 @@ class _Tx:
                 # Never leave the transaction open: every later write would join it and never be saved.
                 if self.conn.in_transaction:
                     self.conn.execute("ROLLBACK")
+                _run_hooks(hooks, 1)
                 raise
-        elif self.conn.in_transaction:
-            self.conn.execute("ROLLBACK")
+            _run_hooks(hooks, 0)
+        else:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            _run_hooks(hooks, 1)
         return False
+
+
+def _run_hooks(hooks: list, which: int) -> None:
+    for pair in hooks:
+        fn = pair[which]
+        if fn is not None:
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - file tidying must never turn a saved edit into an error
+                pass
 
 
 def _chunks(seq, n):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
+
+
+def _highest_file_id(folder: str | None) -> int:
+    """The highest id among the crop or thumbnail files (``faces``, ``thumbs``) in the library's folder."""
+    if folder is None:
+        return 0
+    top = 0
+    root = config.data_dir() / folder
+    try:
+        subs = list(os.scandir(root))
+    except OSError:
+        return 0
+    for sub in subs:
+        if not sub.is_dir():
+            continue
+        try:
+            for f in os.scandir(sub.path):
+                stem = f.name.split(".", 1)[0]
+                if stem.isdigit():
+                    top = max(top, int(stem))
+        except OSError:
+            pass
+    return top
 
 
 def _unlink(path: Path) -> None:

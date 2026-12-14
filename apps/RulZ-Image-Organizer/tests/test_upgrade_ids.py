@@ -1,0 +1,301 @@
+"""1.10.0: a library made by an older version is rebuilt once so photos, people, faces and albums never hand a
+deleted row's id to a new row (undo must never match a logged change against an unrelated new row). Every row,
+every value and its type, every index survive; a copy of the library is kept; a failed rebuild changes nothing
+and leaves undo off."""
+import sqlite3
+import threading
+
+import numpy as np
+import pytest
+
+from rulz import config
+from rulz.db import Database
+from old_schemas import ORIGINAL, V1_8_0, V1_9_0
+
+ID_TABLES = ("photos", "people", "faces", "albums")
+
+
+def full_dump(path):
+    """Every row of every table (by rowid), each value with its type, keyed by column name; and the indexes."""
+    c = sqlite3.connect(str(path))
+    out = {}
+    for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                          "ORDER BY name"):
+        cols = [r[1] for r in c.execute(f'PRAGMA table_info("{t}")')]
+        sel = ", ".join(f'"{x}", typeof("{x}")' for x in cols)
+        rows = c.execute(f'SELECT {sel} FROM "{t}"').fetchall()
+        out[t] = sorted((tuple(sorted(zip(cols, zip(r[0::2], r[1::2])), key=lambda v: v[0])) for r in rows),
+                        key=repr)
+    out["indexes"] = sorted(r for r in c.execute(
+        "SELECT name, tbl_name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"))
+    c.close()
+    return out
+
+
+def _autoinc(path):
+    c = sqlite3.connect(str(path))
+    rows = dict(c.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
+    c.close()
+    return {t: "AUTOINCREMENT" in rows[t].upper() for t in ID_TABLES}
+
+
+def make_old_library(schema: str, extra_sql: str = "") -> None:
+    """A library as an older release made it: its SCHEMA, rows in every table it has, and the highest photo,
+    face and person deleted (their ids are free for reuse in that library)."""
+    path = config.db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(str(path), isolation_level=None)
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA foreign_keys=ON")
+    c.executescript(schema + extra_sql)
+    have = {t: [r[1] for r in c.execute(f"PRAGMA table_info({t})")]
+            for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    rng = np.random.default_rng(1)
+
+    def ins(t, **vals):
+        vals = {k: v for k, v in vals.items() if k in have[t]}
+        c.execute(f"INSERT INTO {t}({', '.join(vals)}) VALUES({', '.join('?' * len(vals))})", list(vals.values()))
+
+    ins("folders", id=1, path="C:\\pics", added_at=1.5)
+    for i in range(1, 13):
+        ins("photos", id=i, folder_id=1, path=f"C:\\pics\\{i}.jpg", size=1000 + i, mtime=1.7e9 + i / 3, fp=f"fp{i}",
+            width=640, height=480, taken_at=None if i == 4 else 1.6e9 + i, faces_done=1, error=None,
+            favorite=int(i % 5 == 0))
+    for i, name in enumerate(["Mom", None, "Dad", None, "Kid"], 1):
+        ins("people", id=i, name=name, cover_face_id=None, hidden=int(i == 4), created_at=1.0 + i)
+    for i in range(1, 31):
+        ins("faces", id=i, photo_id=1 + i % 12, x=0.1 + i / 1000, y=0.2, w=0.3, h=0.25, score=0.9,
+            embedding=rng.normal(size=128).astype(np.float32).tobytes(), person_id=1 + i % 5 if i % 7 else None,
+            assigned_by="user" if i % 3 == 0 else "auto", ignored=int(i == 13), manual=int(i == 14),
+            expression="happy" if i % 2 else None, expr_conf=0.5, yaw=1.25 * i, pitch=-2.0, roll=0, attrs_done=1,
+            pose="standing" if i % 4 == 0 else None, arms_up=0, body_done=1)
+    c.execute("UPDATE people SET cover_face_id=(SELECT MIN(id) FROM faces f WHERE f.person_id=people.id)")
+    ins("rejections", face_id=3, person_id=1)
+    ins("rejections", face_id=4, person_id=3)
+    ins("settings", key="match_threshold", value="0.42")
+    if "albums" in have:
+        ins("albums", id=1, name="Trip", cover_photo_id=2, created_at=3.0)
+        ins("albums", id=2, name="Beach", cover_photo_id=None, created_at=4.0)
+        for p in (1, 2, 3):
+            ins("album_photos", album_id=1, photo_id=p, added_at=5.0 + p)
+    if "ai_tags" in have:
+        ins("ai_tags", photo_id=2, fp="fp2", tags=" dog | ball ", model="m", at=6.0)
+        ins("ai_searches", id=1, text="red sweater", created_at=7.0)
+        ins("ai_answers", search_id=1, photo_id=2, found=1, fp="fp2", model="m", at=8.0)
+    # The highest rows deleted: an old library hands these ids out again.
+    c.execute("DELETE FROM faces WHERE id=30")
+    c.execute("DELETE FROM photos WHERE id=12")
+    c.execute("DELETE FROM people WHERE id=5")
+    c.close()
+
+
+@pytest.mark.parametrize("schema", [ORIGINAL, V1_8_0, V1_9_0], ids=["original", "1.8.0", "1.9.0"])
+def test_upgrade_keeps_every_row_and_index(data_dir, schema):
+    make_old_library(schema)
+    db = Database()  # adds the columns and tables the old release lacked, as opening it in 1.10.0 does
+    assert not db.ids_never_reused()
+    before = full_dump(config.db_path())
+    assert db.upgrade_ids() == "done"
+    assert db.ids_never_reused()
+    assert db.one("PRAGMA foreign_keys")[0] == 1
+    assert db.one("PRAGMA integrity_check")[0] == "ok"
+    assert db.q("PRAGMA foreign_key_check") == []
+    db.close()
+    assert full_dump(config.db_path()) == before
+    assert _autoinc(config.db_path()) == {t: True for t in ID_TABLES}
+    backup = config.db_path().with_name("library-before-1.10.0.db")
+    assert full_dump(backup) == before
+    assert not _autoinc(backup)["faces"]
+    db = Database()
+    assert db.upgrade_ids() == "current"  # once only
+    assert db.enable_undo() and db.undo_unavailable is None
+    db.close()
+
+
+def test_columns_in_another_order_are_copied_by_name(data_dir):
+    # A library whose faces table has its columns in another order than SCHEMA.
+    schema = V1_9_0.replace("""CREATE TABLE IF NOT EXISTS faces(
+    id INTEGER PRIMARY KEY,
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,""", """CREATE TABLE IF NOT EXISTS faces(
+    id INTEGER PRIMARY KEY,
+    body_done INTEGER NOT NULL DEFAULT 1,
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,""").replace(
+        """    pose TEXT, arms_up INTEGER,              -- see body.py
+    body_done INTEGER NOT NULL DEFAULT 1     -- 0: added before body poses existed, needs analysis""",
+        """    pose TEXT, arms_up INTEGER               -- see body.py""")
+    assert schema != V1_9_0
+    make_old_library(schema)
+    db = Database()
+    before = full_dump(config.db_path())
+    assert [r[1] for r in db.q("PRAGMA table_info(faces)")][1] == "body_done"
+    assert db.upgrade_ids() == "done"
+    db.close()
+    assert full_dump(config.db_path()) == before
+
+
+def test_new_ids_are_never_reused(data_dir):
+    make_old_library(V1_9_0)
+    db = Database()
+    assert db.upgrade_ids() == "done"
+    for table, sql in (("faces", "INSERT INTO faces(photo_id, x, y, w, h) VALUES(1, 0, 0, .1, .1)"),
+                       ("photos", "INSERT INTO photos(folder_id, path) VALUES(1, 'C:\\pics\\new.jpg')"),
+                       ("people", "INSERT INTO people(name) VALUES('New')"),
+                       ("albums", "INSERT INTO albums(name) VALUES('New')")):
+        top = db.one(f"SELECT MAX(id) FROM {table}")[0]
+        db.x(f"DELETE FROM {table} WHERE id=?", (top,))
+        new = db.x(sql).lastrowid
+        assert new > top, table
+    db.close()
+
+
+def test_a_new_library_never_reuses_ids(db):
+    db.x("INSERT INTO folders(id, path) VALUES(1, 'C:\\p')")
+    a = db.x("INSERT INTO photos(folder_id, path) VALUES(1, 'a')").lastrowid
+    b = db.x("INSERT INTO photos(folder_id, path) VALUES(1, 'b')").lastrowid
+    db.x("DELETE FROM photos WHERE id=?", (b,))
+    assert db.x("INSERT INTO photos(folder_id, path) VALUES(1, 'c')").lastrowid > b > a
+    assert db.ids_never_reused() and db.upgrade_ids() == "current"
+
+
+def test_next_id_is_above_a_left_over_crop_file(data_dir):
+    make_old_library(V1_9_0)
+    stray = config.face_crop_path(41)  # a crop of a deleted face that couldn't be removed
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_bytes(b"old")
+    db = Database()
+    assert db.upgrade_ids() == "done"
+    assert db.x("INSERT INTO faces(photo_id, x, y, w, h) VALUES(1, 0, 0, .1, .1)").lastrowid == 42
+    db.close()
+
+
+def test_two_windows_racing_the_upgrade(data_dir):
+    make_old_library(V1_9_0)
+    Database().close()
+    before = full_dump(config.db_path())
+    results = []
+    gate = threading.Barrier(2)
+
+    def run():
+        d = Database()
+        try:
+            gate.wait()
+            results.append(d.upgrade_ids())
+        finally:
+            d.close()
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert sorted(results) in (["current", "done"], ["done", "done"])
+    assert full_dump(config.db_path()) == before
+    assert _autoinc(config.db_path()) == {t: True for t in ID_TABLES}
+    assert full_dump(config.db_path().with_name("library-before-1.10.0.db")) == before
+    assert not list(config.db_path().parent.glob("*.part"))
+
+
+def test_a_failed_upgrade_changes_nothing_and_leaves_undo_off(data_dir):
+    # A column this version doesn't know (say, from a newer release): the rebuild refuses.
+    make_old_library(V1_9_0, "ALTER TABLE faces ADD COLUMN later_thing TEXT;")
+    db = Database()
+    before = full_dump(config.db_path())
+    r = db.upgrade_ids()
+    assert r.startswith("failed") and "faces" in r
+    assert db.one("PRAGMA foreign_keys")[0] == 1
+    assert not db.conn.in_transaction
+    assert full_dump(config.db_path()) == before
+    assert _autoinc(config.db_path()) == {t: False for t in ID_TABLES}
+    assert db.enable_undo() is False
+    assert "Undo is off" in db.undo_unavailable
+    with db.undoable("Hide") as step:  # edits still work, unrecorded
+        db.set_hidden(1, True)
+        assert step is not None
+    assert db.undo_steps() == []
+    db.close()
+
+
+def test_the_app_upgrades_before_its_window_opens(data_dir, qapp):
+    from rulz import app as app_mod
+
+    make_old_library(V1_9_0)
+    app_mod._upgrade_library(qapp)
+    assert _autoinc(config.db_path()) == {t: True for t in ID_TABLES}
+    app_mod._upgrade_library(qapp)  # nothing to do the second time
+
+
+def test_the_undo_button_says_why_undo_is_off(data_dir, qapp):
+    from PySide6.QtCore import QTimer
+
+    from rulz.ui.main_window import MainWindow
+
+    make_old_library(V1_9_0, "ALTER TABLE faces ADD COLUMN later_thing TEXT;")
+    w = MainWindow()
+    try:
+        assert not w.undo_btn.isEnabled()
+        assert "Undo is off" in w.undo_btn.toolTip()
+        w.undo()  # does nothing but say why
+        assert "Undo is off" in w.toast.text.toolTip()
+    finally:
+        w.scanner.thread = None
+        w.close()
+        for t in w.findChildren(QTimer):
+            t.stop()
+        w.db.close()
+
+
+@pytest.mark.parametrize("schema", [ORIGINAL, V1_8_0, V1_9_0], ids=["original", "1.8.0", "1.9.0"])
+def test_a_rebuilt_library_has_the_indexes_of_a_new_one(data_dir, tmp_path, monkeypatch, schema):
+    def schema_objects(path):
+        c = sqlite3.connect(str(path))
+        rows = sorted(c.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', "
+                                "'trigger') ORDER BY name"))
+        c.close()
+        return rows
+    make_old_library(schema)
+    db = Database()
+    assert db.upgrade_ids() == "done"
+    db.close()
+    rebuilt = schema_objects(config.db_path())
+    monkeypatch.setenv("RULZ_DATA_DIR", str(tmp_path / "fresh"))
+    Database().close()
+    assert rebuilt == schema_objects(config.db_path())
+    assert any(r[1] == "ix_faces_person_ignored_photo" for r in rebuilt)
+    assert any(r[1] == "ix_faces_photo_ignored_person" for r in rebuilt)
+
+
+def test_the_kept_copy_is_made_fresh(data_dir):
+    make_old_library(V1_9_0)
+    backup = config.db_path().with_name("library-before-1.10.0.db")
+    backup.write_bytes(b"an older try's copy")
+    db = Database()
+    before = full_dump(config.db_path())
+    assert db.upgrade_ids() == "done"
+    db.close()
+    assert full_dump(backup) == before
+
+
+def test_a_slow_upgrade_shows_a_note_until_it_is_done(data_dir, qapp, monkeypatch):
+    import time
+
+    from PySide6 import QtWidgets
+
+    from rulz import app as app_mod
+
+    make_old_library(V1_9_0)
+    real = Database.upgrade_ids
+    events = []
+
+    class Note(QtWidgets.QLabel):
+        def show(self):
+            events.append(("show", self.text()))
+            super().show()
+
+        def close(self):
+            events.append(("close", self.isVisible()))
+            return super().close()
+    monkeypatch.setattr(QtWidgets, "QLabel", Note)
+    monkeypatch.setattr(Database, "upgrade_ids", lambda self, *a: time.sleep(1.3) or real(self, *a))
+    app_mod._upgrade_library(qapp)
+    assert [e[0] for e in events] == ["show", "close"]
+    assert "Updating your library" in events[0][1] and events[1][1] is True
+    assert _autoinc(config.db_path()) == {t: True for t in ID_TABLES}

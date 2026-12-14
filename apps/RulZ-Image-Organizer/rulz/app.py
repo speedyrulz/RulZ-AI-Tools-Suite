@@ -13,6 +13,7 @@ def _install_busy_handler() -> None:
     import sqlite3
 
     from .db import Gone
+    from .undo import CropKeepFailed
 
     default = sys.excepthook
     showing = False
@@ -21,6 +22,9 @@ def _install_busy_handler() -> None:
         if issubclass(exc_type, sqlite3.OperationalError) and "locked" in str(exc):
             return ("Library is busy", "RulZ is saving scan results right now, so this change wasn't saved. "
                     "Please try again in a moment.")
+        if issubclass(exc_type, CropKeepFailed):
+            return ("Couldn't remove the face", "The face's picture couldn't be kept for an undo (another program "
+                    "may have it open), so nothing was changed. Please try again in a moment.")
         if issubclass(exc_type, Gone) or (issubclass(exc_type, sqlite3.IntegrityError)
                                           and "FOREIGN KEY" in str(exc)):
             return ("Library changed", "That person, face or album was just changed by a scan, a regroup or "
@@ -49,6 +53,60 @@ def _install_busy_handler() -> None:
         default(exc_type, exc, tb)
 
     sys.excepthook = hook
+
+
+def _upgrade_library(app) -> None:
+    """Once, for a library made before 1.10.0: rebuild its id tables so ids are never handed out again (undo
+    needs it; see Database.upgrade_ids). Before the window opens, so no other connection writes meanwhile. A
+    window says so if it takes more than a second. If it fails, the app works as before with undo off."""
+    import threading
+    import traceback
+
+    from .db import Database
+
+    try:
+        db = Database()
+        try:
+            if db.ids_never_reused():
+                return
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 - the window reports a library it can't open
+        return
+    result: list[str] = []
+
+    def work():
+        try:
+            d = Database()
+            try:
+                result.append(d.upgrade_ids())
+            finally:
+                d.close()
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            result.append(f"failed: {e}")
+
+    t = threading.Thread(target=work, name="upgrade-ids", daemon=True)
+    t.start()
+    t.join(1.0)
+    if t.is_alive():
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+
+        from . import config
+
+        note = QLabel("Updating your library for this version of RulZ…\nThis happens once and takes a moment.")
+        note.setWindowTitle(config.APP_NAME)
+        note.setAlignment(Qt.AlignCenter)
+        note.setContentsMargins(32, 24, 32, 24)
+        note.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        note.show()
+        while t.is_alive():
+            app.processEvents()
+            t.join(0.05)
+        note.close()
+    if result and result[0].startswith("failed"):
+        print(f"Library update for undo {result[0]}", file=sys.stderr)
 
 
 def main() -> int:
@@ -81,6 +139,12 @@ def main() -> int:
 
         choose_theme_first_run()
     _install_busy_handler()
+    try:
+        _upgrade_library(app)
+    except Exception:  # noqa: BLE001 - the app still starts; undo stays off
+        import traceback
+
+        traceback.print_exc()
     win = MainWindow()
     win.show()
     return app.exec()

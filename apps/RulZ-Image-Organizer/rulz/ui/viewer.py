@@ -7,7 +7,8 @@ import threading
 from datetime import datetime
 
 import numpy as np
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import (QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer,
+                            Signal)
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
@@ -313,6 +314,13 @@ class ViewerPage(QWidget):
         self._embed_sig.done.connect(self._face_embedded)
         self._embeds = 0       # drawn boxes still being embedded (busy cursor while > 0)
         self._embed_ctx: dict[int, tuple] = {}
+        # Drawn faces read and waiting for their "Who is this?": one dialog at a time, each face its own step.
+        self._tag_queue: list[tuple] = []
+        self._tagging = False
+        self._tag_timer = QTimer(self)
+        self._tag_timer.setSingleShot(True)
+        self._tag_timer.setInterval(200)
+        self._tag_timer.timeout.connect(self._next_tag)
         self._faces: list[Face] = []
         self._ai_mode = "off"
         self._hl_person: int | None = None  # whose face to mark in every photo (a person's timeline)
@@ -727,6 +735,27 @@ class ViewerPage(QWidget):
     def _face_embedded(self, gen: int, found, err: str):
         self._embeds -= 1
         QGuiApplication.restoreOverrideCursor()
+        self._tag_queue.append((gen, found, err))
+        self._next_tag()
+
+    def _next_tag(self):
+        """Ask about the next drawn face, unless a naming dialog (or another edit's dialog) is open: a second box
+        read meanwhile waits for it, so each tag is its own undo step and a cancel takes back only its own face."""
+        if self._tagging or not self._tag_queue:
+            return
+        if self.ctx.db._undo_depth:
+            self._tag_timer.start()  # after that edit's dialog has closed
+            return
+        gen, found, err = self._tag_queue.pop(0)
+        self._tagging = True
+        try:
+            self._tag_face(gen, found, err)
+        finally:
+            self._tagging = False
+        if self._tag_queue:
+            self._tag_timer.start()
+
+    def _tag_face(self, gen: int, found, err: str):
         if gen != self._gen:
             return  # the user left that photo while the face was being read
         ph, pil = self._embed_ctx.get(gen, (None, None))
@@ -740,8 +769,8 @@ class ViewerPage(QWidget):
             dialogs.info(self, "Photo removed", "This photo was removed from your library while the face was "
                                                 "being read, so the face wasn't added.")
             return
-        # One step: the new face, a new person if a new name is typed, and the tag. If this arrives while another
-        # edit's dialog is open (the face was read in the background), it joins that edit's step.
+        # One step: the new face, a new person if a new name is typed, and the tag (never inside another edit's
+        # step: _next_tag waits for that one to close).
         with db.undoable("Tag a face") as step:
             face_id = db.insert_face(ph.id, found, manual=True)
             try:
@@ -779,6 +808,7 @@ class ViewerPage(QWidget):
     def close_viewer(self):
         self._gen += 1  # ignore a decode (and a face read) still in flight
         self._embed_ctx.clear()
+        self._tag_queue.clear()
         self._loading = False
         self.unsetCursor()
         self.pil = None

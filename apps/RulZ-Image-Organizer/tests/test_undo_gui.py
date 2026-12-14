@@ -190,3 +190,104 @@ def test_the_viewer_shows_an_undone_favourite(qapp, window, tmp_path):
     v.setFocus()
     _ctrl_z(v)
     assert not v.fav_btn.isChecked() and window.db.favorite_ids() == set()
+
+
+# ---- review fixes (1.10.0) ---------------------------------------------------------------------------------
+@pytest.mark.parametrize("job, words", [("regroup", "regrouped"), ("remove", "folder is removed")])
+def test_undo_is_paused_while_a_regroup_or_folder_removal_runs(qapp, window, tmp_path, job, words):
+    from types import SimpleNamespace
+
+    _library(window, tmp_path)
+    window.toggle_favorites([2])
+    window.scanner.thread = SimpleNamespace(job=job)  # the job is running on the scan thread
+    window._scan_started()
+    assert not window.undo_btn.isEnabled() and words in window.undo_btn.toolTip()
+    window.photos.grid.setFocus()
+    _ctrl_z(window.photos.grid)
+    assert window.db.favorite_ids() == {2}  # nothing undone
+    assert words in window.toast.text.toolTip()
+    window.scanner.thread = None
+    window._update_undo_button()
+    assert window.undo_btn.isEnabled()
+
+
+def test_a_multi_step_undo_that_stops_says_what_was_undone(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+    from rulz.undo import UndoResult
+
+    _library(window, tmp_path)
+    window.toggle_favorites([1])
+    shown = []
+    monkeypatch.setattr(dialogs, "info", lambda parent, title, text: shown.append((title, text)))
+    for last, title in ((UndoResult("busy", "Older"), "Library is busy"),
+                        (UndoResult("files", "Older"), "Couldn't undo")):
+        shown.clear()
+        monkeypatch.setattr(window.db, "undo_to", lambda step_id, last=last: [
+            UndoResult("done", "Newest"), UndoResult("done", "Middle"), last])
+        window.undo(1)
+        assert shown[0][0] == title
+        text = shown[0][1]
+        assert text.startswith("2 steps were undone, back to “Middle”.")
+        assert "the older steps weren't undone" in text and "nothing was undone" not in text
+    shown.clear()
+    monkeypatch.setattr(window.db, "undo_to", lambda step_id: [UndoResult("busy", "Newest")])
+    window.undo(1)
+    assert "so nothing was undone" in shown[0][1]
+
+
+def test_suggestions_are_worked_out_again_after_an_undo_during_a_scan(qapp, data_dir, monkeypatch):
+    from types import SimpleNamespace
+
+    from rulz.db import Database
+    from rulz.ui import people_page
+    from rulz.ui.people_page import PersonPage
+
+    db = Database()
+    calls = []
+    monkeypatch.setattr(people_page.clustering, "suggestions", lambda d, pid: calls.append(pid) or [(7, 0.9)])
+    ctx = SimpleNamespace(db=db, data_version=1, undo_seq=0, scanner=SimpleNamespace(running=True))
+    page = PersonPage(ctx, SimpleNamespace(back=lambda: None))
+    page.person_id = 5
+    page._show_suggestions()
+    ctx.data_version = 2  # the scan changed something: kept
+    page._show_suggestions()
+    assert len(calls) == 1
+    ctx.data_version, ctx.undo_seq = 3, 1  # an undo: worked out again, scan or not
+    page._show_suggestions()
+    assert len(calls) == 2
+    ctx.data_version = 4
+    page._show_suggestions()
+    assert len(calls) == 2
+    db.close()
+
+
+def test_drawn_faces_are_named_one_at_a_time(qapp):
+    """A second box read while the first one's "Who is this?" is open waits for it (no nested dialog, no shared
+    step); one read while another edit's dialog is open waits for that."""
+    from types import SimpleNamespace
+
+    from rulz.ui.viewer import ViewerPage as Viewer
+
+    db = SimpleNamespace(_undo_depth=0)
+    v = SimpleNamespace(ctx=SimpleNamespace(db=db), _tag_queue=[], _tagging=False, _embeds=2, order=[],
+                        _tag_timer=SimpleNamespace(start=lambda: v.order.append("timer")))
+    v._next_tag = lambda: Viewer._next_tag(v)
+
+    def tag(gen, found, err):
+        v.order.append(("open", found))
+        if found == "first":  # the second box is read while this dialog is open
+            Viewer._face_embedded(v, gen, "second", "")
+            assert v._tag_queue == [(gen, "second", "")]
+        v.order.append(("close", found))
+    v._tag_face = tag
+    Viewer._face_embedded(v, 1, "first", "")
+    assert v.order == [("open", "first"), ("close", "first"), "timer"]
+    v._next_tag()
+    assert v.order[-2:] == [("open", "second"), ("close", "second")] and v._tag_queue == []
+    db._undo_depth = 1  # another edit's dialog is open
+    v.order.clear()
+    Viewer._face_embedded(v, 1, "third", "")
+    assert v.order == ["timer"] and v._tag_queue
+    db._undo_depth = 0
+    v._next_tag()
+    assert v.order[-2:] == [("open", "third"), ("close", "third")]

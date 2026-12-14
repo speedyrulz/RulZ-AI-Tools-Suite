@@ -11,10 +11,17 @@ against the row as it is now (an update: the changed columns still hold the step
 still there as inserted and nothing else points at it; a delete: the key is still free) and reversed right away,
 so the next one is checked against the state the step left it in. One failed check rolls everything back: the
 step and every older one are cleared (they can't be undone in order any more), and nothing is partly undone.
+Runs of like changes (same table, kind and columns, no row twice) are checked and reversed as one SQL statement;
+if a run doesn't match exactly, the whole undo is walked again change by change for the exact reason.
+
+Undo is only turned on for a library whose photos, people, faces and albums are AUTOINCREMENT tables (see
+Database.upgrade_ids): there a deleted row's id is never given to a new row, so a logged key always means the
+same row.
 """
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -63,7 +70,7 @@ class _Refused(Exception):
 
 @dataclass
 class UndoResult:
-    status: str                      # "done", "refused", "busy" or "empty"
+    status: str                      # "done", "refused", "busy", "files" or "empty"
     label: str = ""
     reason: str = ""
     cleared: int = 0                 # older steps cleared with a refused one
@@ -87,17 +94,43 @@ class Step:
 
     @label.setter
     def label(self, text: str | None) -> None:
-        if self._db._undo_depth > 1 and self._db._undo_label:
-            return  # joined another edit's step: that edit names it
         self._db._set_undo_label(text)
 
     def drop(self) -> None:
         """Forget this step at its close: for an edit taken back by the user (a tagged face whose name dialog was
-        cancelled is deleted again), which would otherwise leave a step that does nothing. Inside another edit's
-        step it does nothing: that step holds more than this edit."""
-        if self._db._undo_depth == 1:
-            self.dropped = True
+        cancelled is deleted again), which would otherwise leave a step that does nothing."""
+        self.dropped = True
 
+
+class _JoinedStep:
+    """What an inner ``undoable`` gets: it joined another edit's step, which holds more than this edit, so it
+    can neither name that step nor drop it."""
+
+    def __init__(self, outer: Step | None):
+        self._outer = outer
+
+    @property
+    def label(self) -> str | None:
+        return self._outer.label if self._outer is not None else None
+
+    @label.setter
+    def label(self, text: str | None) -> None:
+        pass
+
+    def drop(self) -> None:
+        pass
+
+
+class CropKeepFailed(Exception):
+    """A deleted face's picture couldn't be kept for an undo, so the delete was not made."""
+
+
+class _Slow(Exception):
+    """A batch of changes didn't reverse exactly: the undo is walked again change by change, for the reason."""
+
+
+# Tables whose ids must never be handed out again for the undo to be safe (see Database.upgrade_ids).
+ID_TABLES = ("photos", "people", "faces", "albums")
 
 
 class UndoMixin:
@@ -107,11 +140,19 @@ class UndoMixin:
     _undo_depth = 0
     _undo_label: str | None = None
     _undo_step_obj: Step | None = None
+    undo_unavailable: str | None = None   # why undo is off for this library (shown on the Undo button)
     on_step_recorded = None           # callable(step_id, label) after a step was recorded (the UI's toast)
 
     # ---- setup ----------------------------------------------------------------
-    def enable_undo(self) -> None:
-        """Record this connection's edits made inside ``undoable()``. Called by the UI for its own connection only."""
+    def enable_undo(self) -> bool:
+        """Record this connection's edits made inside ``undoable()``. Called by the UI for its own connection only.
+        False (and ``undo_unavailable`` says why) when the library still hands out the ids of deleted rows
+        again: a logged change could then be matched against an unrelated new row, so undo stays off."""
+        if not self.ids_never_reused():
+            self.undo_unavailable = ("Undo is off: your library couldn't be updated for it. "
+                                     "Restart RulZ to try again.")
+            return False
+        self.undo_unavailable = None
         c = self.conn
         c.execute("DROP TABLE IF EXISTS temp.undo_state")
         c.execute("CREATE TEMP TABLE undo_state(active INTEGER NOT NULL, step INTEGER, label TEXT, at REAL, "
@@ -126,6 +167,14 @@ class UndoMixin:
             self._undo_maintenance()
         except sqlite3.OperationalError:  # a busy library at startup: tidy up next time
             pass
+        return True
+
+    def ids_never_reused(self) -> bool:
+        """True when people, faces, photos and albums are AUTOINCREMENT tables (a deleted row's id is never
+        handed to a new row)."""
+        rows = dict(self.q("SELECT name, sql FROM main.sqlite_master WHERE type='table' AND name IN "
+                           f"({','.join('?' * len(ID_TABLES))})", ID_TABLES))
+        return all(_autoincrement(rows.get(t)) for t in ID_TABLES)
 
     def _undo_maintenance(self) -> None:
         """At startup: clear a history made by another version (a restored row would lack the columns a later
@@ -148,15 +197,13 @@ class UndoMixin:
     @contextmanager
     def undoable(self, label: str | None = None):
         """One undo step. Re-entrant: an inner ``undoable`` joins the outer step, so a compound action (a rename
-        that turns into a merge, a new person then an assignment) is one step. A step may span several
-        transactions and a dialog; it must not be opened inside a transaction. A step that changed nothing is not
-        kept."""
+        that turns into a merge, a new person then an assignment) is one step; the outer edit alone names it and
+        may drop it. A step may span several transactions and a dialog; it must not be opened inside a
+        transaction. A step that changed nothing is not kept."""
         if self._undo_depth:
-            if label and not self._undo_label:
-                self._set_undo_label(label)
             self._undo_depth += 1
             try:
-                yield self._undo_step_obj
+                yield _JoinedStep(self._undo_step_obj)
             finally:
                 self._undo_depth -= 1
             return
@@ -233,7 +280,7 @@ class UndoMixin:
                 self.q("SELECT id, label FROM undo_steps ORDER BY id DESC LIMIT ?", (limit,))]
 
     def clear_undo_history(self) -> None:
-        """Forget every step (after a regroup or a folder removal: they may no longer be undone safely)."""
+        """Forget every step (around a regroup or a folder removal: they may no longer be undone safely)."""
         self._clear_steps("1", ())
 
     def _prune_undo(self) -> None:
@@ -261,19 +308,27 @@ class UndoMixin:
         return len(ids) - (1 if orphan is not None else 0)
 
     # ---- crop files -----------------------------------------------------------
-    def set_crop_aside(self, face_id: int) -> bool:
-        """While a step is open, keep a deleted face's crop file for an undo. False: no step, unlink it."""
+    def keep_crop_for_undo(self, face_id: int) -> bool:
+        """While a step is open, copy a face's crop file aside for an undo of its delete. Called inside the
+        delete's transaction: the original is unlinked only once that transaction commits (a rollback leaves the
+        face with its crop). False: no step is open. Raises CropKeepFailed if the copy can't be made."""
         step_id = self.open_step_id()
         if step_id is None:
             return False
         src = config.face_crop_path(face_id)
-        if src.exists():
-            dst = _aside_dir(step_id) / f"{face_id}.jpg"
+        if not src.exists():
+            return True
+        dst = _aside_dir(step_id) / f"{face_id}.jpg"
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+        except OSError as e:
             try:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(src, dst)
+                dst.unlink()
             except OSError:
                 pass
+            raise CropKeepFailed(str(e)) from e
+        self.after_commit(lambda: _unlink_quietly(src), lambda: _unlink_quietly(dst))
         return True
 
     # ---- undo -----------------------------------------------------------------
@@ -298,7 +353,7 @@ class UndoMixin:
             if r.status != "done":
                 return done
 
-    def _undo(self, step_id: int, label: str) -> UndoResult:
+    def _undo(self, step_id: int, label: str, batched: bool = True) -> UndoResult:
         moved: list[tuple] = []     # (from, to) file moves, reverted if the transaction fails
         trash: list = []
         faces: list[int] = []
@@ -311,41 +366,64 @@ class UndoMixin:
                     raise _NoStep()
                 if step[0] != config.APP_VERSION:
                     raise _Refused(REASON_VERSION)
-                rows = self.q("SELECT c.id, c.tbl, c.op, c.k1, c.k2, v.col, v.old, v.new FROM undo_changes c "
-                              "JOIN undo_values v ON v.change_id=c.id WHERE c.step_id=? ORDER BY c.id DESC",
-                              (step_id,))
+                if not self.ids_never_reused():
+                    raise _Refused(REASON_VERSION)
+                columns: dict[str, tuple] = {}
+                for tbl in UNDO_KEYS:
+                    columns[tbl] = tuple(r[1] for r in self.q(f"PRAGMA main.table_info({tbl})"))
+                if batched:
+                    # Runs of like changes are checked and reversed in SQL, without reading their values here. An
+                    # insert or delete logged every column (checked per run in _reverse_set); an update only the
+                    # ones it changed.
+                    changes = [(r[1], r[2], (r[3], r[4])[:len(UNDO_KEYS.get(r[1], (0,)))],
+                                (tuple(r[5].split(",")) if r[5] else ()) if r[2] == "U" else columns.get(r[1], ()),
+                                r[0])
+                               for r in self.q("SELECT c.id, c.tbl, c.op, c.k1, c.k2, CASE WHEN c.op='U' THEN "
+                                               "(SELECT group_concat(v.col, ',') FROM undo_values v WHERE "
+                                               "v.change_id=c.id) END FROM undo_changes c WHERE c.step_id=? "
+                                               "ORDER BY c.id DESC", (step_id,))]
+                else:
+                    rows = self.q("SELECT c.id, c.tbl, c.op, c.k1, c.k2, v.col, v.old, v.new FROM undo_changes c "
+                                  "LEFT JOIN undo_values v ON v.change_id=c.id WHERE c.step_id=? "
+                                  "ORDER BY c.id DESC", (step_id,))
+                    changes = [(t, o, k, tuple(v), cid, v) for t, o, k, v, cid in _group_changes(rows)]
                 restored: list[int] = []
                 removed: list[int] = []
-                columns: dict[str, set[str]] = {}
-                self._covers: list[int] = []
-                i = 0
-                while i < len(rows):
-                    cid = rows[i][0]
-                    j = i
-                    vals: dict[str, tuple] = {}
-                    while j < len(rows) and rows[j][0] == cid:
-                        vals[rows[j][5]] = (rows[j][6], rows[j][7])
-                        j += 1
-                    tbl, op, k1, k2 = rows[i][1], rows[i][2], rows[i][3], rows[i][4]
-                    if tbl not in UNDO_KEYS or op not in ("I", "U", "D"):
-                        raise _Refused(REASON_CHANGED)
-                    if tbl not in columns:
-                        columns[tbl] = {r[1] for r in self.q(f"PRAGMA main.table_info({tbl})")}
-                    if not set(vals) <= columns[tbl]:
-                        raise _Refused(REASON_CHANGED)  # a column that no longer exists
-                    self._reverse(tbl, op, (k1, k2)[:len(UNDO_KEYS[tbl])], vals)
+                covers: set[int] = set()    # people whose profile photo was put back
+                known = {t: set(c) for t, c in columns.items()}
+                for ch in changes:
+                    tbl, op, key, cols = ch[0], ch[1], ch[2], ch[3]
+                    if tbl not in UNDO_KEYS or op not in ("I", "U", "D") or not cols:
+                        raise _Refused(REASON_CHANGED)  # not a change this version logs, or its values are gone
+                    if not set(cols) <= known[tbl] or (op != "U" and len(set(cols)) != len(known[tbl])) or \
+                            None in key:
+                        raise _Refused(REASON_CHANGED)  # columns that no longer exist, or values that are gone
                     if tbl == "faces" and op == "D":
-                        restored.append(k1)
+                        restored.append(key[0])
                     elif tbl == "faces" and op == "I":
-                        removed.append(k1)
+                        removed.append(key[0])
+                    elif tbl == "people" and op != "I" and "cover_face_id" in cols:
+                        covers.add(key[0])
+                i = 0
+                while i < len(changes):
+                    if batched:
+                        j = _run_end(changes, i)
+                        run = changes[i:j]
+                        self._reverse_set(run[0][0], run[0][1], run[0][3], step_id, run[-1][4], run[0][4], len(run))
+                    else:
+                        j = i + 1
+                        tbl, op, key, _cols, _cid, vals = changes[i]
+                        self._reverse(tbl, op, key, vals)
                     i = j
-                # A profile photo put back must be a face that exists once the whole step is reversed (the
-                # cover may be restored before its face, which comes back later in the walk).
-                for fid in self._covers:
-                    if self.one("SELECT 1 FROM faces WHERE id=?", (fid,)) is None:
+                # A profile photo put back must be one of that person's faces once the whole step is reversed
+                # (the cover may come back before its face, which is restored later in the walk).
+                for pid in covers:
+                    r = self.one("SELECT p.cover_face_id, f.id FROM people p LEFT JOIN faces f ON "
+                                 "f.id=p.cover_face_id AND f.person_id=p.id AND f.ignored=0 WHERE p.id=?", (pid,))
+                    if r is not None and r[0] is not None and r[1] is None:
                         raise _Refused(REASON_GONE)
                 self._delete_step_rows(step_id)
-                # Files last, while the write lock is held: no other connection can take these face ids now.
+                # Files last, while the write lock is held.
                 for fid in removed:
                     src = config.face_crop_path(fid)
                     if src.exists():
@@ -361,6 +439,9 @@ class UndoMixin:
                         os.replace(src, dst)
                         moved.append((src, dst))
                 faces = removed + restored
+        except _Slow:
+            _revert(moved)
+            return self._undo(step_id, label, batched=False)  # change by change, for the exact reason
         except (_Refused, sqlite3.IntegrityError) as e:
             _revert(moved)
             reason = e.reason if isinstance(e, _Refused) else (
@@ -395,25 +476,26 @@ class UndoMixin:
         return UndoResult("done", label, faces=faces)
 
     def _delete_step_rows(self, step_id: int) -> None:
-        self.x("DELETE FROM undo_values WHERE change_id IN (SELECT id FROM undo_changes WHERE step_id=?)", (step_id,))
+        lo, hi, n = self.one("SELECT MIN(id), MAX(id), COUNT(*) FROM undo_changes WHERE step_id=?", (step_id,))
+        if n and hi - lo + 1 == n:  # the usual case: the step's changes are one range of ids (a quick delete)
+            self.x("DELETE FROM undo_values WHERE change_id BETWEEN ? AND ?", (lo, hi))
+        else:
+            self.x("DELETE FROM undo_values WHERE change_id IN (SELECT id FROM undo_changes WHERE step_id=?)",
+                   (step_id,))
         self.x("DELETE FROM undo_changes WHERE step_id=?", (step_id,))
         self.x("DELETE FROM undo_steps WHERE id=?", (step_id,))
 
     def _reverse(self, tbl: str, op: str, key: tuple, vals: dict[str, tuple]) -> None:
-        """Check one logged change against the row as it is now, then reverse it. Raises _Refused."""
+        """Check one logged change against the row as it is now, then reverse it. Raises _Refused with the
+        exact reason."""
         keys = UNDO_KEYS[tbl]
-        where = " AND ".join(f'"{k}" IS ?' for k in keys)
-        if any(k is None for k in key):
-            raise _Refused(REASON_CHANGED)
+        where = " AND ".join(f'"{k}" IS ? COLLATE BINARY' for k in keys)
+        cols = list(vals)
+        same = " AND ".join(f'"{c}" IS ? COLLATE BINARY' for c in cols)
         if op == "U":
-            cols = list(vals)
             sets = ", ".join(f'"{c}"=?' for c in cols)
-            same = " AND ".join(f'"{c}" IS ?' for c in cols)
-            old = [vals[c][0] for c in cols]
-            if tbl == "people" and vals.get("cover_face_id", (None,))[0] is not None:
-                self._covers.append(vals["cover_face_id"][0])  # checked at the end
             n = self.x(f'UPDATE "{tbl}" SET {sets} WHERE {where} AND {same}',
-                       [*old, *key, *[vals[c][1] for c in cols]]).rowcount
+                       [*(vals[c][0] for c in cols), *key, *(vals[c][1] for c in cols)]).rowcount
             if n != 1:
                 exists = self.one(f'SELECT 1 FROM "{tbl}" WHERE {where}', key)
                 raise _Refused(REASON_CHANGED if exists else REASON_GONE)
@@ -421,19 +503,106 @@ class UndoMixin:
             for ref_tbl, ref_col in _REFERENCES.get(tbl, ()):
                 if self.one(f'SELECT 1 FROM "{ref_tbl}" WHERE "{ref_col}"=? LIMIT 1', (key[0],)):
                     raise _Refused(REASON_ADDED)
-            cols = list(vals)
-            same = " AND ".join(f'"{c}" IS ?' for c in cols)
-            n = self.x(f'DELETE FROM "{tbl}" WHERE {where} AND {same}',
-                       [*key, *[vals[c][1] for c in cols]]).rowcount
+            n = self.x(f'DELETE FROM "{tbl}" WHERE {where} AND {same}', [*key, *(vals[c][1] for c in cols)]).rowcount
             if n != 1:
                 exists = self.one(f'SELECT 1 FROM "{tbl}" WHERE {where}', key)
                 raise _Refused(REASON_CHANGED if exists else REASON_GONE)
         else:  # "D": put the deleted row back, with its id and every column
             if self.one(f'SELECT 1 FROM "{tbl}" WHERE {where}', key):
                 raise _Refused(REASON_TAKEN)
-            cols = list(vals)
             self.x(f'INSERT INTO "{tbl}"({", ".join(chr(34) + c + chr(34) for c in cols)}) '
                    f'VALUES({",".join("?" * len(cols))})', [vals[c][0] for c in cols])
+
+    def _reverse_set(self, tbl: str, op: str, cols: tuple, step_id: int, lo: int, hi: int, n: int) -> None:
+        """Check and reverse a run of ``n`` like changes (same table, kind and columns, no row twice: their order
+        doesn't matter) in SQL: the step's changes with ids ``lo``..``hi``. Raises _Refused, or _Slow when the
+        rows don't all match (the change-by-change walk then finds the exact reason)."""
+        keys = UNDO_KEYS[tbl]
+        run = "undo_changes c WHERE c.step_id=? AND c.id BETWEEN ? AND ?"
+        args = (step_id, lo, hi)
+        if op != "U":  # every column's value must be there (an update's columns were read per change)
+            marks = ",".join("?" * len(cols))
+            have = self.one(f"SELECT COUNT(*) FROM {run.replace(' WHERE ', ' JOIN undo_values v ON '
+                                                                 'v.change_id=c.id WHERE ', 1)} "
+                            f"AND v.col IN ({marks})", (*args, *cols))[0]
+            if have != n * len(cols):
+                raise _Slow()
+
+        def val(c: str, which: str) -> str:
+            return f"(SELECT v.{which} FROM undo_values v WHERE v.change_id=c.id AND v.col='{c}')"
+        on = " AND ".join(f't."{k}"=c.k{n_ + 1}' for n_, k in enumerate(keys))
+        if op == "D":
+            if self.one(f'SELECT 1 FROM {run.replace(" WHERE ", f" JOIN {tbl} t ON {on} WHERE ", 1)} LIMIT 1',
+                        args):
+                raise _Refused(REASON_TAKEN)
+            got = self.x(f'INSERT INTO "{tbl}"({", ".join(chr(34) + c + chr(34) for c in cols)}) '
+                         f'SELECT {", ".join(val(c, "old") for c in cols)} FROM {run} ORDER BY c.id DESC',
+                         args).rowcount
+            if got != n:
+                raise _Slow()
+            return
+        same = " AND ".join(f't."{c}" IS {val(c, "new")} COLLATE BINARY' for c in cols)
+        matched = f'SELECT t.rowid FROM {run.replace(" WHERE ", f" JOIN {tbl} t ON {on} WHERE ", 1)} AND {same}'
+        if op == "I":
+            for ref_tbl, ref_col in _REFERENCES.get(tbl, ()):
+                if self.one(f'SELECT 1 FROM "{ref_tbl}" WHERE "{ref_col}" IN (SELECT c.k1 FROM {run}) LIMIT 1',
+                            args):
+                    raise _Refused(REASON_ADDED)
+            got = self.x(f'DELETE FROM "{tbl}" WHERE rowid IN ({matched})', args).rowcount
+        else:  # "U": rows that still hold the step's values get the old ones back
+            pick = ", ".join(f'{val(c, "old")} AS "o_{c}", {val(c, "new")} AS "n_{c}"' for c in cols)
+            sets = ", ".join(f'"{c}"=u."o_{c}"' for c in cols)
+            on_u = " AND ".join(f'"{tbl}"."{k}"=u.k{n_ + 1}' for n_, k in enumerate(keys))
+            same_u = " AND ".join(f'"{tbl}"."{c}" IS u."n_{c}" COLLATE BINARY' for c in cols)
+            got = self.x(f'UPDATE "{tbl}" SET {sets} FROM (SELECT c.k1 AS k1, c.k2 AS k2, {pick} FROM {run}) AS u '
+                         f"WHERE {on_u} AND {same_u}", args).rowcount
+        if got != n:
+            raise _Slow()
+
+
+def _group_changes(rows) -> list[tuple]:
+    """The joined change/value rows (newest change first) as (table, op, key, {column: (old, new)}, change id)."""
+    out = []
+    i = 0
+    while i < len(rows):
+        cid = rows[i][0]
+        tbl, op, k1, k2 = rows[i][1], rows[i][2], rows[i][3], rows[i][4]
+        vals: dict[str, tuple] = {}
+        ok = True
+        while i < len(rows) and rows[i][0] == cid:
+            if rows[i][5] is None:
+                ok = False  # a change row without its values
+            else:
+                vals[rows[i][5]] = (rows[i][6], rows[i][7])
+            i += 1
+        out.append((tbl, op, (k1, k2)[:len(UNDO_KEYS.get(tbl, (0,)))], vals if ok else {}, cid))
+    return out
+
+
+def _run_end(changes: list, i: int) -> int:
+    """The end of the run of changes starting at ``i`` that can be reversed as one set: same table, kind and
+    columns, and no row twice (so their order doesn't matter). ``changes``: (table, op, key, columns, id)."""
+    tbl, op, key, cols = changes[i][:4]
+    seen = {key}
+    j = i + 1
+    while j < len(changes):
+        t, o, k, c = changes[j][:4]
+        if t != tbl or o != op or c != cols or k in seen:
+            break
+        seen.add(k)
+        j += 1
+    return j
+
+
+def _autoincrement(sql: str | None) -> bool:
+    return bool(sql) and re.search(r"\bAUTOINCREMENT\b", sql, re.IGNORECASE) is not None
+
+
+def _unlink_quietly(path) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def _trigger_sql(table: str, cols: list[str]) -> list[str]:
@@ -456,7 +625,7 @@ def _trigger_sql(table: str, cols: list[str]) -> list[str]:
     def values(old: str, new: str, changed_only: bool) -> str:
         parts = " UNION ALL ".join(f"SELECT '{c}' AS c, {old.format(c)} AS o, {new.format(c)} AS n" for c in cols)
         return ("INSERT INTO undo_values(change_id, col, old, new) SELECT (SELECT chg FROM undo_state), c, o, n "
-                f"FROM ({parts})" + (" WHERE o IS NOT n" if changed_only else "") + "; ")
+                f"FROM ({parts})" + (" WHERE o IS NOT n COLLATE BINARY" if changed_only else "") + "; ")
 
     on = "(SELECT active FROM undo_state)"
     q_old, q_new = 'OLD."{}"', 'NEW."{}"'
@@ -466,7 +635,8 @@ def _trigger_sql(table: str, cols: list[str]) -> list[str]:
                    + head("I", "NEW") + values("NULL", q_new, False) + "END")
         out.append(f"CREATE TEMP TRIGGER undo_{table}_d AFTER DELETE ON main.{table} WHEN {on} BEGIN "
                    + head("D", "OLD") + values(q_old, "NULL", False) + "END")
-    changed = " OR ".join(f'OLD."{c}" IS NOT NEW."{c}"' for c in cols)
+    # BINARY: albums.name is NOCASE, and a rename from "foo" to "Foo" is a change too.
+    changed = " OR ".join(f'OLD."{c}" IS NOT NEW."{c}" COLLATE BINARY' for c in cols)
     of = " OF favorite" if table == "photos" else ""
     out.append(f"CREATE TEMP TRIGGER undo_{table}_u AFTER UPDATE{of} ON main.{table} WHEN {on} AND ({changed}) "
                "BEGIN " + head("U", "NEW") + values(q_old, q_new, True) + "END")

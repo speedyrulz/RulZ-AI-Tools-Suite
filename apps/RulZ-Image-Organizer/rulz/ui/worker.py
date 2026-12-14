@@ -29,15 +29,19 @@ class _Thread(QThread):
             db = Database()
             if self.job == "regroup":
                 self.progress.emit(0, 0, "Regrouping faces…")
+                # Steps made before the regroup can't be undone safely after it, nor while it runs (the window
+                # blocks Undo meanwhile); an edit made during it is cleared at the end.
+                _clear_undo(db)
                 r = clustering.regroup(db, self.arg)
-                _clear_undo(db)  # steps made before the regroup can't be undone safely after it
+                _clear_undo(db)
                 self.changed.emit()
                 self.done.emit(f"Grouping updated · {r['new_people']} groups found")
                 return
             if self.job == "remove":
                 self.progress.emit(0, 0, "Removing the folder from your library…")
+                _clear_undo(db)  # nor around a folder removal
                 self.rewritten.emit(*db.remove_folder(self.arg))  # their ids may come back for new photos
-                _clear_undo(db)  # nor after a folder removal
+                _clear_undo(db)
                 self.changed.emit()
                 self.done.emit("Folder removed")
                 return
