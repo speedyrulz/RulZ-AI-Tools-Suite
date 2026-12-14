@@ -179,13 +179,20 @@ def fetch_status(port: int, timeout: float = 2.0) -> dict:
         return parse_status(None)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is not an answer to the quit request (and the token must not follow it anywhere): an HTTPError."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def request_quit(port: int, token: str, timeout: float = 3.0) -> bool:
     """POST /_rulz/quit with the token. True only when the app accepted (2xx); a 404/405 (an app without the route), a
     403, a refused or timed-out connection is False. Never through a proxy: the token is for this computer only."""
     if not token:
         return False
     req = urllib.request.Request(local_url(port, QUIT_PATH), data=b"", method="POST", headers={TOKEN_HEADER: token})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     try:
         with opener.open(req, timeout=timeout) as r:
             return 200 <= r.status < 300
@@ -576,6 +583,7 @@ class Tray:
             # The server may still run (the error box said so): keep the icon so that Quit can be tried again, and watch
             # the server again (the monitor ended when `quitting` was set).
             self.log("the server could not be stopped: the icon stays")
+            self.set_tip(self.ready, "" if self.ready else "starting…")  # (not "stopping…" any more)
             with self.decide:
                 self.quitting.clear()
             self.stop_failed = False
