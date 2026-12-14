@@ -394,7 +394,7 @@ export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedF
     case 'tool':
       return action.destructive || level !== 'handsoff'
     case 'page':
-      // Only the owner's own page, in a sandboxed window that can't send anything to the internet.
+      // Only the owner's own page, in a sandboxed window whose requests that send data to the internet are blocked.
       return level === 'careful'
   }
 }

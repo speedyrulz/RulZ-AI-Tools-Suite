@@ -86,7 +86,11 @@ describe('reading the steps', () => {
     expect(hasPageActions({ page: 'index.html', actions: [{ do: 'fly' }] })).toBe(false)
     expect(describeStep('check_page', { page: 'index.html' })).toBe('Looking at the page')
     expect(describeStep('check_page', { page: 'index.html', actions: [] })).toBe('Looking at the page')
-    expect(describeStep('check_page', { page: 'index.html', actions: [{ do: 'fly' }] })).toBe('Trying out the page')
+    // The same rule as the approval: no valid steps is a look, whatever form the empty list takes.
+    expect(describeStep('check_page', { page: 'index.html', actions: [{ do: 'fly' }] })).toBe('Looking at the page')
+    expect(describeStep('check_page', { page: 'index.html', actions: '[]' })).toBe('Looking at the page')
+    expect(describeStep('check_page', { page: 'index.html', actions: '   ' })).toBe('Looking at the page')
+    expect(describeStep('check_page', { page: 'index.html', actions: '[{"do": "reload"}]' })).toBe('Trying out the page')
     expect(describeStep('check_page', { page: 'index.html', actions: [{ do: 'click', target: 'Add' }] })).toBe('Trying out the page')
     expect(describeStep('check_page', { page: 'index.html', actions: [{ do: 'click', target: 'Add' }], summary: 'Trying the cart' })).toBe('Trying the cart')
   })
@@ -232,7 +236,7 @@ describe('the report after trying out a page', () => {
         '2. click button "Delete": done',
         '   - the page moved to http://localhost:5173/done',
         '   - pop-up message (confirm): "Delete milk?" (answered OK)',
-        '   - sending data to https://tracker.example/collect (POST) was blocked: the agent may not send anything to the internet without asking',
+        '   - sending data to https://tracker.example/collect (POST) was blocked: in check_page the page may not send data to the internet',
         '   - 1 new error in the page (listed below)',
         '3. click "Pay": failed: it is covered by div#cookie "Accept cookies", so a person could not click it',
         '4. reload the page: not run',

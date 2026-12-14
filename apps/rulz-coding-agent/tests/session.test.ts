@@ -439,7 +439,8 @@ describe('the agent loop', () => {
         ['Looking at the page', 'done'],
         ['Trying out the page', 'done'],
         ['Checking the cart is kept', 'done'],
-        ['Trying out the page', 'error'],
+        // Steps that aren't valid make it a look, the same rule as the approval.
+        ['Looking at the page', 'error'],
         ['Writing a note', 'done']
       ])
       const results = h.requests[5].body.messages!.filter((m) => m.role === 'tool').map((m) => m.content)
@@ -448,6 +449,12 @@ describe('the agent loop', () => {
       expect(results[3]).toMatch(/Step 1: "do" must be one of click, type/)
       // The file the "server" saved when the button was clicked is listed with the task's changes.
       expect(task.files).toEqual(expect.arrayContaining([{ path: 'cart.json', change: 'created' }, { path: 'notes.txt', change: 'created' }]))
+      // ...right after the try-out, not only by the rescan when the task ends.
+      const listed = h.events.findIndex((e) => e.type === 'files' && e.files.some((x) => x.path === 'cart.json'))
+      const nextStep = h.events.findIndex((e) => e.type === 'step' && e.step.title === 'Checking the cart is kept')
+      expect(listed).toBeGreaterThan(-1)
+      expect(nextStep).toBeGreaterThan(-1)
+      expect(listed).toBeLessThan(nextStep)
     } finally {
       await h.close()
     }

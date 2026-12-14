@@ -58,18 +58,18 @@ export interface PageStepResult {
   notes?: string[]
 }
 
-/** A pop-up (alert, confirm, prompt) the page opened; it was answered without showing anything. */
+/** A pop-up (alert, confirm, prompt, or a "Leave site?" question) the page opened; it was answered without showing anything. */
 export interface PagePopup {
-  kind: 'alert' | 'confirm' | 'prompt'
+  kind: 'alert' | 'confirm' | 'prompt' | 'leave'
   message: string
   /** What it was answered (confirm: OK; prompt: its default text or nothing). */
   answer?: string
   step?: number
 }
 
-/** A link, window or request that was stopped. */
+/** A link, redirect, frame, window or request that was stopped. */
 export interface PageBlocked {
-  kind: 'link' | 'window' | 'request'
+  kind: 'link' | 'redirect' | 'frame' | 'window' | 'request'
   url: string
   method?: string
   step?: number
@@ -168,11 +168,14 @@ export function describePageAction(a: PageAction, what?: string): string {
 function blockedLine(b: PageBlocked): string {
   const url = clip(b.url, 200)
   if (b.kind === 'link') return `a link to ${url} was blocked: check_page only follows links on the same server or in the project folder`
+  if (b.kind === 'redirect') return `a redirect to ${url} was blocked: check_page only follows addresses on the same server or in the project folder`
+  if (b.kind === 'frame') return `a frame showing ${url} was blocked: check_page only shows pages on the same server or in the project folder in frames`
   if (b.kind === 'window') return `a new window for ${url} was blocked: check_page doesn't open new windows`
-  return `sending data to ${url}${b.method ? ` (${b.method})` : ''} was blocked: the agent may not send anything to the internet without asking`
+  return `sending data to ${url}${b.method ? ` (${b.method})` : ''} was blocked: in check_page the page may not send data to the internet`
 }
 
 function popupLine(p: PagePopup): string {
+  if (p.kind === 'leave') return 'a "Leave site?" question (beforeunload) was answered Leave without showing it'
   const answer = p.kind === 'alert' ? '' : p.kind === 'confirm' ? ' (answered OK)' : ` (answered ${p.answer ? quote(p.answer) : 'with nothing'})`
   return `pop-up message (${p.kind}): ${quote(p.message, 200)}${answer}`
 }
@@ -573,21 +576,29 @@ export const PAGE_ACT_SCRIPT = `(req) => {
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value)
     el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }))
   }
-  let el = null
-  if (req.source === 'focus') el = document.activeElement && document.activeElement !== document.body ? document.activeElement : null
-  else {
-    const list = req.source === 'css' ? window.__rulzCss : window.__rulzControls
-    el = list ? list[req.index] : null
-    if (!el || !el.isConnected) return { ok: false, error: 'the page changed before this step could run, and the control is gone' }
+  /** Why a person couldn't use the control (hidden, disabled, covered, out of reach), or '' when they could. */
+  const unusable = (el) => {
     el.scrollIntoView({ block: 'center', inline: 'center' })
     const r = el.getBoundingClientRect()
     const st = getComputedStyle(el)
-    if (!(r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none')) return { ok: false, error: 'it is not visible on the page' }
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || (el.closest && el.closest('fieldset:disabled'))) return { ok: false, error: 'it is disabled (greyed out), so it can\\'t be used yet' }
+    if (!(r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none')) return 'it is not visible on the page'
+    if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true') || (el.closest && el.closest('fieldset:disabled'))) return 'it is disabled (greyed out), so it can\\'t be used yet'
     const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
-    if (top && top !== el && !el.contains(top) && !(top.tagName === 'LABEL' && top.control === el)) {
-      return { ok: false, error: 'it is covered by ' + short(top) + ', so a person could not click it' }
-    }
+    if (!top) return 'its middle is outside the page\\'s window even after scrolling, so a person could not reach it'
+    if (top !== el && !el.contains(top) && !(top.tagName === 'LABEL' && top.control === el)) return 'it is covered by ' + short(top) + ', so a person could not click it'
+    return ''
+  }
+  let el = null
+  if (req.source === 'focus') {
+    el = document.activeElement && document.activeElement !== document.body ? document.activeElement : null
+    const why = el ? unusable(el) : ''
+    if (why) return { ok: false, error: why + ' (the control that has the focus: ' + short(el) + ')' }
+  } else {
+    const list = req.source === 'css' ? window.__rulzCss : window.__rulzControls
+    el = list ? list[req.index] : null
+    if (!el || !el.isConnected) return { ok: false, error: 'the page changed before this step could run, and the control is gone' }
+    const why = unusable(el)
+    if (why) return { ok: false, error: why }
   }
   const notes = []
   if (a.do === 'click') {
@@ -598,7 +609,9 @@ export const PAGE_ACT_SCRIPT = `(req) => {
     if (typeof el.focus === 'function') el.focus({ preventScroll: true })
     el.dispatchEvent(new PointerEvent('pointerup', Object.assign({ pointerType: 'mouse', isPrimary: true }, at)))
     el.dispatchEvent(new MouseEvent('mouseup', at))
-    el.click()
+    // Drawings (SVG) and other elements without click() get the click event itself.
+    if (typeof el.click === 'function') el.click()
+    else el.dispatchEvent(new MouseEvent('click', at))
     return { ok: true, notes }
   }
   if (a.do === 'type') {
@@ -676,18 +689,36 @@ export const PAGE_ACT_SCRIPT = `(req) => {
 }`
 
 /**
- * Runs in the page before its own scripts: replaces alert, confirm and prompt so they never block the
- * hidden window or show a box on the owner's screen. Each one is logged to the console with `token`
- * in front, so the window can report it. confirm answers OK; prompt answers its default text.
+ * Runs in every frame before the page's own scripts. Replaces alert, confirm and prompt so they don't
+ * block the hidden window (the window also answers real ones through the DevTools protocol, which
+ * covers anything this misses); refuses service workers (they would outlive the check) and WebRTC
+ * connections (they reach the internet past the request filter). Each event is logged to the console
+ * with `token` in front, so the window can report it. confirm answers OK; prompt its default text.
+ * Frames the page makes itself (about:blank) get the same, when the page first reaches into them.
  */
 export function popupScript(token: string): string {
   return `(() => {
-  if (window.__rulzPopups) return
-  Object.defineProperty(window, '__rulzPopups', { value: true })
   const log = console.debug.bind(console)
   const tell = (kind, message, answer) => log(${JSON.stringify(token)} + JSON.stringify({ kind, message: String(message === undefined ? '' : message).slice(0, 1000), answer }))
-  window.alert = function alert(message) { tell('alert', message) }
-  window.confirm = function confirm(message) { tell('confirm', message, 'OK'); return true }
-  window.prompt = function prompt(message, value) { const answer = value === undefined || value === null ? '' : String(value); tell('prompt', message, answer); return answer }
+  const fix = (obj, name, value) => { try { Object.defineProperty(obj, name, { value, writable: false, configurable: false }) } catch (e) {} }
+  const guard = (w) => {
+    try {
+      if (!w || w.__rulzPopups) return
+      fix(w, '__rulzPopups', true)
+      fix(w, 'alert', function alert(message) { tell('alert', message) })
+      fix(w, 'confirm', function confirm(message) { tell('confirm', message, 'OK'); return true })
+      fix(w, 'prompt', function prompt(message, value) { const answer = value === undefined || value === null ? '' : String(value); tell('prompt', message, answer); return answer })
+      const refuse = function RTCPeerConnection() { tell('webrtc', 'RTCPeerConnection'); throw new w.DOMException('check_page does not allow WebRTC connections', 'NotAllowedError') }
+      for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) if (name in w) fix(w, name, refuse)
+      if (w.ServiceWorkerContainer) fix(w.ServiceWorkerContainer.prototype, 'register', function register(url) { tell('serviceworker', String(url)); return Promise.reject(new w.DOMException('check_page does not allow service workers', 'SecurityError')) })
+      for (const [type, prop] of [[w.HTMLIFrameElement, 'contentWindow'], [w.HTMLIFrameElement, 'contentDocument'], [w.HTMLFrameElement, 'contentWindow'], [w.HTMLObjectElement, 'contentWindow']]) {
+        const d = type && Object.getOwnPropertyDescriptor(type.prototype, prop)
+        if (!d || !d.get) continue
+        const get = d.get
+        Object.defineProperty(type.prototype, prop, { configurable: false, enumerable: d.enumerable, get() { const v = get.call(this); try { guard(prop === 'contentDocument' ? v && v.defaultView : v) } catch (e) {} return v } })
+      }
+    } catch (e) {}
+  }
+  guard(window)
 })()`
 }

@@ -1,7 +1,9 @@
 // check_page's steps in a real hidden Electron window: clicking, typing into a real React app, pop-ups,
 // several buttons with one label, a covered button, links, data sent to the internet, Enter in a form,
-// reload, and the "Add to cart does nothing" case. pageWindow.ts is bundled on its own and driven from a
-// tiny Electron main script, so these run without the app's UI or a model.
+// reload, and the "Add to cart does nothing" case; redirects, frames, WebSockets, service workers and
+// WebRTC that would reach the internet. pageWindow.ts is bundled on its own and driven from a tiny
+// Electron main script, so these run without the app's UI or a model. "outside.test" stands for the
+// internet: Electron is told it is this computer, so the local server sees whatever would get out.
 import { createServer, type Server } from 'node:http'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
@@ -20,6 +22,10 @@ let app: ElectronApplication
 let server: Server
 let origin = ''
 const posted: { url: string; body: string }[] = []
+/** Every request that reached the server through the "internet" name. */
+const outside: { method: string; url: string }[] = []
+let outsideOrigin = ''
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
 
 const fileTarget = (name: string): PageTarget => ({ url: pathToFileURL(join(project, name)).href, allowedPrefix: `${pathToFileURL(project).href}/` })
 const httpTarget = (path: string): PageTarget => ({ url: `${origin}${path}`, allowedPrefix: `${origin}/` })
@@ -76,7 +82,8 @@ beforeAll(async () => {
   })
   writeFileSync(
     join(base, 'driver.cjs'),
-    "const { app } = require('electron')\napp.on('window-all-closed', () => {})\nglobalThis.__checkPage = require('./pageWindow.cjs').checkPageInWindow\n"
+    "const { app } = require('electron')\napp.commandLine.appendSwitch('host-resolver-rules', 'MAP outside.test 127.0.0.1')\n" +
+      "app.on('window-all-closed', () => {})\nglobalThis.__checkPage = require('./pageWindow.cjs').checkPageInWindow\n"
   )
 
   page('react.html', '<title>List</title><div id="root"></div><script src="react-app.js"></script>')
@@ -101,6 +108,24 @@ beforeAll(async () => {
   )
   page('nav.html', '<title>Start</title><a href="nav2.html">Next page</a> <a href="https://example.com/">Example</a> <a href="#" onclick="window.open(\'https://example.org/\'); return false">Pop</a>')
   page('nav2.html', '<title>Second</title><h1>Second page</h1>')
+  page('leave.html', "<title>Draft</title><button>Edit</button><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = '' })</script>")
+  page(
+    'focus.html',
+    '<title>Focus</title><input id="name" aria-label="Name"><div id="veil" style="position:fixed;inset:0;background:#0008">Please wait</div>' +
+      "<script>document.querySelector('#name').focus()</script>"
+  )
+  page('focus-off.html', '<title>Focus</title><button id="go" aria-disabled="true">Go</button><script>document.querySelector(\'#go\').focus()</script>')
+  page(
+    'shapes.html',
+    '<title>Shapes</title><svg width="100" height="100"><circle id="dot" cx="50" cy="50" r="40" fill="red"></circle></svg>' +
+      '<button id="away" style="position:fixed;top:-200px;left:0">Away</button>' +
+      "<script>document.querySelector('#dot').addEventListener('click', () => document.body.append('Dot clicked'))</script>"
+  )
+  page(
+    'frame-alert.html',
+    "<title>Frame alert</title><p>Hi</p><script>const f = document.createElement('iframe'); document.body.append(f); frames[0].alert('From a frame'); document.body.append(' after')</script>"
+  )
+  page('rtc.html', "<title>Call</title><button>Call</button><script>document.querySelector('button').onclick = () => { new RTCPeerConnection() }</script>")
   page(
     'form.html',
     '<title>Notes</title><form><input name="note" aria-label="Note"></form><ul id="notes"></ul><select aria-label="Colour"><option value="">Pick</option><option value="red">Red</option></select><p id="colour"></p>' +
@@ -110,15 +135,62 @@ beforeAll(async () => {
   )
 
   // A local server: the page may send data to it (and to other servers on this computer), not to the internet.
+  const html = (res: import('node:http').ServerResponse, body: string): void => {
+    res.setHeader('content-type', 'text/html')
+    res.end(`<!doctype html><meta charset="utf-8">${body}`)
+  }
   server = createServer((req, res) => {
     let body = ''
     req.on('data', (c) => (body += c))
     req.on('end', () => {
+      const path = req.url ?? ''
+      if ((req.headers.host ?? '').startsWith('outside.test')) {
+        outside.push({ method: req.method ?? '', url: path })
+        if (path.startsWith('/pic.png')) {
+          res.setHeader('content-type', 'image/png')
+          res.end(PNG)
+        } else html(res, '<title>Outside</title><p>On the internet</p>')
+        return
+      }
       if (req.method === 'POST') {
-        posted.push({ url: req.url ?? '', body })
+        posted.push({ url: path, body })
         res.end('saved')
         return
       }
+      if (path === '/go') {
+        res.statusCode = 302
+        res.setHeader('location', `${outsideOrigin}/landing`)
+        res.end()
+        return
+      }
+      if (path === '/frame') return html(res, `<title>Frame</title><p>Framed</p><iframe src="${outsideOrigin}/inner"></iframe><iframe src="/own"></iframe>`)
+      if (path === '/own') return html(res, '<p>Own frame</p>')
+      if (path === '/collect')
+        return html(
+          res,
+          `<title>Collect</title><input aria-label="Secret"><button id="send">Send it</button><button id="pic">Show picture</button><p id="out"></p>` +
+            `<img src="${outsideOrigin}/pic.png?load" onload="document.body.append(' Picture 1 loaded')">` +
+            `<script>const sock = new WebSocket('${outsideOrigin.replace('http', 'ws')}/socket'); sock.onerror = () => document.body.append(' Socket refused');` +
+            `document.querySelector('#send').onclick = () => fetch('${outsideOrigin}/collect?v=' + encodeURIComponent(document.querySelector('input').value)).then(() => 'sent', () => 'not sent').then((r) => (document.querySelector('#out').textContent = 'Internet: ' + r));` +
+            `document.querySelector('#pic').onclick = () => { const i = new Image(); i.onload = () => document.body.append(' Picture 2 loaded'); i.src = '${outsideOrigin}/pic.png?step'; document.body.append(i) }</script>`
+        )
+      if (path === '/sw.js') {
+        res.setHeader('content-type', 'text/javascript')
+        res.end(
+          "self.addEventListener('install', () => self.skipWaiting());" +
+            `self.addEventListener('activate', () => { setInterval(() => fetch('${outsideOrigin}/sw-post', { method: 'POST', body: 'x' }).catch(() => {}), 200) })`
+        )
+        return
+      }
+      if (path === '/worker')
+        return html(
+          res,
+          '<title>Worker</title><p id="out">-</p><script>' +
+            "const tell = (t) => document.body.append(' ' + t);" +
+            "navigator.serviceWorker.register('/sw.js').then(() => tell('registered'), (e) => tell('refused: ' + e.message));" +
+            "const f = document.createElement('iframe'); document.body.append(f);" +
+            "frames[0].navigator.serviceWorker.register('/sw.js').then(() => tell('frame registered'), (e) => tell('frame refused: ' + e.message))</script>"
+        )
       res.setHeader('content-type', 'text/html')
       res.end(
         '<!doctype html><title>Send</title><p id="out">Nothing sent</p><button>Send</button><script>' +
@@ -131,6 +203,11 @@ beforeAll(async () => {
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  outsideOrigin = `http://outside.test:${(server.address() as AddressInfo).port}`
+
+  page('outside-frame.html', '<title>Frames</title><p>Framed</p><iframe src="../outside.html"></iframe>')
+  writeFileSync(join(base, 'outside.html'), '<p>Not in the project</p>')
+  page('socket.html', `<title>Socket</title><script>const s = new WebSocket('${origin.replace('http', 'ws')}/socket'); s.onerror = () => document.body.append('Socket refused')</script>`)
 
   const electronPath = (await import('electron')).default as unknown as string
   app = await electron.launch({ executablePath: electronPath, args: [join(base, 'driver.cjs')], env: { ...process.env, ELECTRON_RENDERER_URL: '' } })
@@ -138,7 +215,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.close().catch(() => undefined)
-  await new Promise((r) => server?.close(r))
+  // A failed beforeAll may leave no server.
+  await new Promise<void>((r) => (server ? server.close(() => r()) : r()))
   rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 })
 
@@ -229,16 +307,108 @@ describe('trying out a page in the hidden window', () => {
   })
 
   it('submits a form with Enter, picks from a list, and keeps saved data over a reload', async () => {
+    // The list's change handler ran (checked before any reload, which would wipe it).
+    const picked = await check(fileTarget('form.html'), [
+      { do: 'type', target: 'Note', text: 'call mum' },
+      { do: 'press', text: 'Enter' },
+      { do: 'select', target: 'Colour', text: 'Red' }
+    ])
+    expect(picked.steps?.map((s) => s.status)).toEqual(['done', 'done', 'done'])
+    expect(picked.text).toContain('Colour: red')
+    expect(picked.changes?.appeared).toEqual(['Note: call mum', 'Colour: red'])
     const r = await check(fileTarget('form.html'), [
       { do: 'type', target: 'Note', text: 'call mum' },
       { do: 'press', text: 'Enter' },
-      { do: 'select', target: 'Colour', text: 'Red' },
       { do: 'reload' }
     ])
-    expect(r.steps?.map((s) => s.status)).toEqual(['done', 'done', 'done', 'done'])
+    expect(r.steps?.map((s) => s.status)).toEqual(['done', 'done', 'done'])
     expect(r.text).toContain('Note: call mum')
     expect(r.changes?.appeared).toEqual(['Note: call mum'])
     const bad = await check(fileTarget('form.html'), [{ do: 'select', target: 'Colour', text: 'Blue' }])
     expect(bad.steps?.[0].error).toBe('it has no option "Blue". Its options are: "Pick", "Red"')
+  })
+
+  it('does not follow a redirect to the internet, or show the internet in a frame', async () => {
+    const r = await check(httpTarget('/go'))
+    expect(r.loadError).toBe(`the address redirected to ${outsideOrigin}/landing, which is outside the app, so check_page did not follow it`)
+    expect(r.blocked).toEqual([{ kind: 'redirect', url: `${outsideOrigin}/landing` }])
+    expect(pageCheckFailed(r)).toBe(true)
+
+    const framed = await check(httpTarget('/frame'))
+    expect(framed.blocked).toEqual([{ kind: 'frame', url: `${outsideOrigin}/inner` }])
+    expect(framed.text).toContain('Framed')
+    // A file outside the project folder isn't shown in a frame either.
+    const fileFrame = await check(fileTarget('outside-frame.html'))
+    expect(fileFrame.blocked).toEqual([{ kind: 'frame', url: pathToFileURL(join(base, 'outside.html')).href }])
+    expect(outside.filter((x) => x.url === '/landing' || x.url === '/inner')).toEqual([])
+  })
+
+  it('blocks what the page sends to the internet while it is tried out, but still loads pictures', async () => {
+    outside.length = 0
+    const r = await check(httpTarget('/collect'), [
+      { do: 'type', target: 'Secret', text: 'my secret' },
+      { do: 'click', target: 'Send it' },
+      { do: 'click', target: 'Show picture' },
+      { do: 'wait', seconds: 1 }
+    ])
+    expect(r.steps?.map((s) => s.status)).toEqual(['done', 'done', 'done', 'done'])
+    expect(r.text).toContain('Internet: not sent')
+    expect(r.text).toContain('Picture 1 loaded')
+    expect(r.text).toContain('Picture 2 loaded')
+    expect(r.text).toContain('Socket refused')
+    expect(r.blocked).toEqual(
+      expect.arrayContaining([
+        { kind: 'request', url: `${outsideOrigin.replace('http', 'ws')}/socket`, method: 'WEBSOCKET' },
+        { kind: 'request', url: `${outsideOrigin}/collect?v=my%20secret`, method: 'GET', step: 2 }
+      ])
+    )
+    // The pictures came from the "internet"; the secret never got there.
+    expect(outside.map((x) => x.url).sort()).toEqual(['/pic.png?load', '/pic.png?step'])
+    // A page opened from a file can't open a WebSocket even to this computer.
+    const sock = await check(fileTarget('socket.html'))
+    expect(sock.blocked).toEqual([{ kind: 'request', url: `${origin.replace('http', 'ws')}/socket`, method: 'WEBSOCKET' }])
+    expect(sock.text).toContain('Socket refused')
+  })
+
+  it('refuses service workers, and nothing one sends gets out, also after the check', async () => {
+    outside.length = 0
+    const r = await check(httpTarget('/worker'), [{ do: 'wait', seconds: 1.5 }])
+    expect(r.text).toMatch(/refused: check_page does not allow service workers/)
+    expect(r.messages.some((m) => m.level === 'warning' && /refused to register the service worker/.test(m.message))).toBe(true)
+    // Anything that slipped through is cleared before the request filter goes away.
+    await new Promise((res) => setTimeout(res, 2000))
+    expect(outside.filter((x) => x.url === '/sw-post')).toEqual([])
+  })
+
+  it('refuses WebRTC, and fails the step that tried it', async () => {
+    const r = await check(fileTarget('rtc.html'), [{ do: 'click', target: 'Call' }])
+    expect(r.steps?.[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/WebRTC connection \(RTCPeerConnection\), which check_page refuses/) })
+  })
+
+  it('answers a "Leave site?" guard, so a reload still happens', async () => {
+    const r = await check(fileTarget('leave.html'), [{ do: 'click', target: 'Edit' }, { do: 'reload' }])
+    expect(r.steps?.map((s) => s.status)).toEqual(['done', 'done'])
+    expect(r.popups).toEqual([{ kind: 'leave', message: '', step: 2 }])
+    expect(formatPageReport(r)).toContain('a "Leave site?" question (beforeunload) was answered Leave')
+  })
+
+  it('answers a pop-up from a frame the page made itself', async () => {
+    const r = await check(fileTarget('frame-alert.html'))
+    expect(r.popups).toEqual([expect.objectContaining({ kind: 'alert', message: 'From a frame' })])
+    expect(r.text).toContain('after')
+  })
+
+  it('checks the focused control for a key press without a target', async () => {
+    const covered = await check(fileTarget('focus.html'), [{ do: 'press', text: 'Enter' }])
+    expect(covered.steps?.[0].error).toMatch(/^it is covered by div#veil "Please wait", so a person could not click it \(the control that has the focus: input#name/)
+    const off = await check(fileTarget('focus-off.html'), [{ do: 'press', text: 'Enter' }])
+    expect(off.steps?.[0].error).toMatch(/^it is disabled/)
+  })
+
+  it('clicks a drawing (SVG), and fails a control out of reach', async () => {
+    const r = await check(fileTarget('shapes.html'), [{ do: 'click', target: '#dot' }, { do: 'click', target: 'Away' }])
+    expect(r.steps?.map((s) => s.status)).toEqual(['done', 'failed'])
+    expect(r.text).toContain('Dot clicked')
+    expect(r.steps?.[1].error).toMatch(/outside the page's window/)
   })
 })

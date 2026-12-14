@@ -246,6 +246,14 @@ async function checkTypeScript(abs: string, source: string, ext: string, root: s
 
 // ---------- CSS ----------
 
+/** Whether `url(` at `i` is followed (after any amount of white space) by something other than a quote. */
+function unquotedUrlAt(source: string, i: number): boolean {
+  if (!/^url\(/i.test(source.slice(i, i + 4))) return false
+  let j = i + 4
+  while (j < source.length && /\s/.test(source[j])) j++
+  return j < source.length && source[j] !== '"' && source[j] !== "'"
+}
+
 /**
  * Balance only: braces, comments and strings. An unquoted url(...) is one opaque token, so a data
  * URI or an odd character inside it is never taken for syntax. Nothing else is judged.
@@ -258,7 +266,8 @@ export function checkCss(source: string): string | null {
     const c = source[i]
     if (c === '\n') line++
     else if (c === '\\') {
-      // An escaped character (".a\{b", "\}") is a name, not syntax.
+      // An escaped character (".a\{b", "\}") is a name, not syntax. "\" before \r\n escapes the whole line break.
+      if (source[i + 1] === '\r' && source[i + 2] === '\n') i++
       if (source[i + 1] === '\n') line++
       i++
     } else if (c === '/' && source[i + 1] === '*') {
@@ -273,6 +282,8 @@ export function checkCss(source: string): string | null {
       for (; j < n; j++) {
         const d = source[j]
         if (d === '\\') {
+          // An escaped line break (\r\n in a file saved with Windows line endings) continues the string.
+          if (source[j + 1] === '\r' && source[j + 2] === '\n') j++
           if (source[j + 1] === '\n') line++
           j++
         } else if (d === c) break
@@ -280,7 +291,7 @@ export function checkCss(source: string): string | null {
       }
       if (j >= n) return `Line ${start}: unclosed string (the end of the file comes before the closing ${c})`
       i = j
-    } else if ((c === 'u' || c === 'U') && /^url\(\s*(?!["'\s])/i.test(source.slice(i, i + 40)) && !/[\w-]/.test(source[i - 1] ?? '')) {
+    } else if ((c === 'u' || c === 'U') && unquotedUrlAt(source, i) && !/[\w-]/.test(source[i - 1] ?? '')) {
       // Unquoted url(...): runs to the first ")" that isn't escaped.
       const start = line
       let j = i + 4

@@ -283,6 +283,19 @@ describe('the syntax check after a file is written', () => {
     expect(checkCss('')).toBeNull()
   })
 
+  it('reads CSS saved with Windows line endings, escaped line breaks and spaced-out url( alike', () => {
+    // A backslash before \r\n continues the string (valid CSS); the line count stays right after it.
+    expect(checkCss('a {\r\n  content: "one \\\r\ntwo";\r\n}\r\n')).toBeNull()
+    expect(checkCss('a {\r\n  content: "one \\\r\ntwo";\r\n}\r\n}\r\n')).toMatch(/^Line 5: extra "}"/)
+    expect(checkCss('.a\\\r\nb { color: red }\r\n')).toBeNull()
+    expect(checkCss('a { color: red }\r\nb {\r\n  color: blue\r\n')).toMatch(/^Line 2: .*never closed/)
+    expect(checkCss('a { content: "abc }\r\nb { }\r\n')).toMatch(/^Line 1: unclosed string/)
+    // url( with a lot of white space before a quoted string is a quoted url, not an unquoted one.
+    expect(checkCss(`a { background: url(${' '.repeat(60)}"x).png"${' '.repeat(5)}) }\n`)).toBeNull()
+    expect(checkCss(`a { background: url(\r\n${' '.repeat(50)}'a{b.png') }\r\n`)).toBeNull()
+    expect(checkCss(`\n\na { background: url(${' '.repeat(60)}x.png }\n`)).toMatch(/^Line 3: unclosed url\(/)
+  })
+
   it('reports unbalanced CSS with the line of the problem', async () => {
     expect(checkCss('a { color: red }\nb {\n  color: blue\n')).toMatch(/^Line 2: .*never closed/)
     expect(checkCss('a { color: red }\n}\n')).toMatch(/^Line 2: extra "}"/)
