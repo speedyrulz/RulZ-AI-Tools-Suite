@@ -26,6 +26,19 @@ export async function savePref(key: string, value: unknown): Promise<void> {
   }
 }
 
+/** As loadPref, but a value that can't be read or parsed throws instead of giving the fallback. */
+export async function loadPrefStrict<T>(key: string, fallback: T): Promise<T> {
+  const raw = isNative ? (await Preferences.get({ key })).value : localStorage.getItem(key)
+  return raw ? (JSON.parse(raw) as T) : fallback
+}
+
+/** As savePref, but a failed save throws: for callers that may act only once the value is kept. */
+export async function savePrefStrict(key: string, value: unknown): Promise<void> {
+  const raw = JSON.stringify(value)
+  if (isNative) await Preferences.set({ key, value: raw })
+  else localStorage.setItem(key, raw)
+}
+
 export async function openInBrowser(url: string): Promise<void> {
   if (isNative) await Browser.open({ url })
   else window.open(url, '_blank', 'noopener')

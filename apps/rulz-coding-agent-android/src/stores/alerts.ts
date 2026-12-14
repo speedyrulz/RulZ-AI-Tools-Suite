@@ -96,6 +96,9 @@ const notifier = new Notifier()
  */
 let syncedAtSelect = 0
 
+/** Counts changes that can make a failed notification post work now (permission, Android's channel, the waiting setting). */
+let availability = 0
+
 export const useAlerts = create<AlertsState>((set, get) => {
   /**
    * Carries out the notifier's actions, one batch after the other: a later batch's question must never be
@@ -105,10 +108,11 @@ export const useAlerts = create<AlertsState>((set, get) => {
   let queue: Promise<void> = Promise.resolve()
   const show = (actions: AlertAction[], computerId?: string, force = false): Promise<void> => {
     if (!actions.length) return queue
-    queue = queue.then(() => run(actions, computerId, force))
+    const queuedAt = availability
+    queue = queue.then(() => run(actions, computerId, force, queuedAt))
     return queue
   }
-  const run = async (actions: AlertAction[], computerId: string | undefined, force: boolean): Promise<void> => {
+  const run = async (actions: AlertAction[], computerId: string | undefined, force: boolean, queuedAt: number): Promise<void> => {
     for (const a of actions) {
       try {
         if (a.kind === 'cancel') {
@@ -122,8 +126,9 @@ export const useAlerts = create<AlertsState>((set, get) => {
       } catch (e) {
         if (a.kind === 'show') {
           set({ last: { title: a.title, at: Date.now(), error: message(e) } })
-          // Not shown: a question isn't counted as notified, so the next look posts it again.
-          if (computerId) notifier.postFailed(computerId, a)
+          // Not shown: a question isn't counted as notified, so the next look posts it again. If notifications
+          // became possible meanwhile, that look already happened (and skipped it): one more look, now.
+          if (computerId && notifier.postFailed(computerId, a, availability !== queuedAt)) observeAgain(computerId)
         }
       }
     }
@@ -167,15 +172,25 @@ export const useAlerts = create<AlertsState>((set, get) => {
   // Set up as the store is made, not in init (which waits for the saved settings first): a connection that drops,
   // comes back or fails its first resync before init still counts.
   useLink.subscribe((s, prev) => {
-    if (s.currentId !== prev.currentId) syncedAtSelect = useWorkspace.getState().synced
+    if (s.currentId !== prev.currentId) {
+      syncedAtSelect = useWorkspace.getState().synced
+      syncBusy()
+    }
   })
   link.onState((s) => {
     // A dropped connection: what the workspace shows is old until the next resync after reconnecting.
-    if (s.kind !== 'connected') syncedAtSelect = useWorkspace.getState().synced
-    else ensureSelectedSynced()
+    if (s.kind !== 'connected') {
+      syncedAtSelect = useWorkspace.getState().synced
+      syncBusy()
+    } else ensureSelectedSynced()
   })
 
   /** The computer on screen, as the workspace shows it. */
+  /** One more look at a computer, on screen or watched. */
+  const observeAgain = (computerId: string): void => {
+    if (computerId === useLink.getState().currentId) observeSelected()
+    else observeWatchersAgain(computerId)
+  }
   const observeSelected = (): void => {
     if (!selectedReady()) return
     const c = computerOf(useLink.getState().currentId!)
@@ -347,9 +362,11 @@ export const useAlerts = create<AlertsState>((set, get) => {
       set({ prefs: { ...DEFAULT_ALERT_PREFS, ...(await loadPref<Partial<AlertPrefs>>('alerts', {})) } })
       syncWatchersBackground()
       setWatchObserver({ observe: observeWatched, carry: (id, taskIds) => notifier.carry(id, taskIds) })
-      // Notifications became allowed (or waiting ones were turned on): what couldn't be posted is posted now.
+      // Notifications became allowed, a channel Android had turned off came back (problem gone or changed), or
+      // waiting ones were turned on or off: what couldn't be posted is posted now.
       useAlerts.subscribe((s, prev) => {
-        if ((s.permission === 'granted' && prev.permission !== 'granted') || s.prefs.waiting !== prev.prefs.waiting) {
+        if ((s.permission === 'granted' && prev.permission !== 'granted') || s.problem !== prev.problem || s.prefs.waiting !== prev.prefs.waiting) {
+          availability++
           observeSelected()
           observeWatchersAgain()
         }
@@ -375,7 +392,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
       }
 
       useWorkspace.subscribe((s, prev) => {
-        if (s.running !== prev.running) syncBusy()
+        // Also when the resync after a reconnect completes: the running task counts again once the workspace is ready.
+        if (s.running !== prev.running || s.synced !== prev.synced) syncBusy()
         if (s.prompt !== prev.prompt || s.running !== prev.running || s.project !== prev.project || s.synced !== prev.synced) observeSelected()
         if (s.running !== prev.running || s.prompt !== prev.prompt || s.status !== prev.status || s.project !== prev.project || s.synced !== prev.synced) refreshOngoing()
       })

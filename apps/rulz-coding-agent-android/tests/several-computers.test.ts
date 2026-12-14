@@ -577,6 +577,21 @@ describe('the waiting notification within one observation', () => {
     expect(n.observe('b', { ...o, prompt: question('q2') }, ctx(1))).toEqual([])
   })
 
+  it('asks for one more look when notifications became possible while a failed post was on its way', () => {
+    const n = new Notifier()
+    const o: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+    const posted = n.observe('b', o, ctx(1)).find((a) => a.kind === 'show' && a.id === 1001)!
+    // The look taken when permission came back saw it as posted and skipped it.
+    expect(n.observe('b', o, ctx(1))).toEqual([])
+    // The rejection arrives afterwards: reset, and one more look is asked for.
+    expect(n.postFailed('b', posted, true)).toBe(true)
+    expect(shows(n.observe('b', o, ctx(1)))).toMatchObject([{ id: 1001, channel: 'waiting' }])
+    // No change meanwhile, or an older post failing: no extra look.
+    const second = n.observe('b', { ...o, prompt: question('q2') }, ctx(1)).find((a) => a.kind === 'show')!
+    expect(n.postFailed('b', second, false)).toBe(false)
+    expect(n.postFailed('b', posted, true)).toBe(false)
+  })
+
   it('still never cancels a question in the same observation that posts it', () => {
     const n = new Notifier()
     n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: null, tasks: [task('A', 'running')] }, ctx(0))

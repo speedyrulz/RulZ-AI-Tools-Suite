@@ -7,7 +7,7 @@ import { ShareHost } from './components/ShareHost'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
-import { isNative, loadPref, onBackButton, onPairingLink, onResume, savePref } from './lib/native'
+import { isNative, loadPrefStrict, onBackButton, onPairingLink, onResume, savePrefStrict } from './lib/native'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
 import { Settings } from './pages/Settings'
@@ -73,8 +73,9 @@ const markTime = (mark: string): number | null => {
 async function tapKind(url: string): Promise<'retry' | 'open' | 'ignore'> {
   const mark = linkParam(url, 'tap')
   if (!mark) return 'open'
-  handledTaps ??= loadPref<string[]>('handledTaps', []).then(
-    (v) => (Array.isArray(v) ? v : []),
+  // Strict: a read or save that fails must not look like nothing handled, or like a kept mark.
+  handledTaps ??= loadPrefStrict<unknown>('handledTaps', []).then(
+    (v) => (Array.isArray(v) ? (v as string[]) : null),
     () => null
   )
   const list = await handledTaps
@@ -92,7 +93,7 @@ async function tapKind(url: string): Promise<'retry' | 'open' | 'ignore'> {
   })
   list.splice(0, list.length, ...keep)
   try {
-    await savePref('handledTaps', list)
+    await savePrefStrict('handledTaps', list)
   } catch {
     return 'open'
   }

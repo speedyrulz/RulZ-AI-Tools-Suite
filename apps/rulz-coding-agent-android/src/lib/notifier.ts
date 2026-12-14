@@ -181,13 +181,17 @@ export class Notifier {
   /**
    * Posting `action` failed (no permission to show notifications, say): if it is the computer's latest waiting
    * notification, it doesn't count as notified, so the next observation posts it again.
+   * `availabilityChanged`: notifications became possible again while the post was on its way (the look taken
+   * then still counted it as posted). Returns whether the computer should be looked at once more now; never
+   * for an older post, so a failing post can't loop.
    */
-  postFailed(computerId: string, action: AlertAction): void {
+  postFailed(computerId: string, action: AlertAction, availabilityChanged = false): boolean {
     const t = this.trackers.get(computerId)
-    if (!t || t.notifiedShow !== action) return
+    if (!t || t.notifiedShow !== action) return false
     t.notified = null
     t.notifiedShow = null
     t.shown = null
+    return availabilityChanged
   }
 
   /** A notification button press for `computerId` is being answered (until pressEnd). */

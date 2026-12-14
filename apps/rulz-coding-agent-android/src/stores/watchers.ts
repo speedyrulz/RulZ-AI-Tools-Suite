@@ -87,10 +87,10 @@ export function setWatchObserver(o: WatchObserver): void {
   watchers.replay((w, obs) => o.observe(w.computer, obs))
 }
 
-/** Hands every watcher's current state to the observer again (e.g. notifications became allowed: what failed to post is posted now). */
-export function observeWatchersAgain(): void {
+/** Hands every watcher's current state (or only computer `only`'s) to the observer again (e.g. notifications became allowed: what failed to post is posted now). */
+export function observeWatchersAgain(only?: string): void {
   const o = observer
-  if (o) watchers.replay((w, obs) => o.observe(w.computer, obs))
+  if (o) watchers.replay((w, obs) => { if (!only || w.computer.id === only) o.observe(w.computer, obs) })
 }
 
 /** Whether the watchers keep running while the app is in the background (owner's Decision 5). */
