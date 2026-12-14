@@ -975,10 +975,11 @@
       const folderRun = !!opts.folder;
       document.querySelector(`input[name="source"][value="${folderRun ? "folder" : "web"}"]`).checked = true;
       if (folderRun) { $("folderPath").value = opts.folder; $("recursive").checked = opts.recursive !== false; }
-      else $("url").value = opts.url || "";
+      else { $("url").value = opts.url || ""; restoredUse = !!opts.use_signin; }
     }
     applySourceMode();
     renumberRows();
+    if (typeof checkSignin === "function") { delete $("signinUse").dataset.url; $("useSignin").checked = !!opts.use_signin; checkSignin(); }
   }
 
   addRow();
@@ -1041,7 +1042,8 @@
   $("startBtn").addEventListener("click", async () => {
     if ($("startBtn").disabled) return;
     $("startBtn").disabled = true;  // at once: a second click while the sign-in check runs starts nothing
-    await signinChecked();  // the "Use my saved sign-in" box must describe the address being started
+    // the "Use my saved sign-in" box must describe the address being started
+    if (!(await signinChecked())) { $("startBtn").disabled = false; signinNote(); return; }
     const req = buildRequest();
     if (!req) { $("startBtn").disabled = false; return; }
     const { body, folderMode } = req;
@@ -1057,7 +1059,7 @@
   $("queueBtn").addEventListener("click", async () => {
     if ($("queueBtn").disabled) return;
     $("queueBtn").disabled = true;
-    await signinChecked();
+    if (!(await signinChecked())) { $("queueBtn").disabled = false; signinNote(); return; }
     const req = buildRequest();
     if (!req) { $("queueBtn").disabled = false; return; }
     try {
@@ -1787,20 +1789,22 @@
     if (signinPoll) { clearInterval(signinPoll); signinPoll = null; }
   }
 
+  let restoredUse = null;  // a restored search's own choice, used (once) when its box appears
   async function checkSignin() {
     const seq = ++checkSeq, url = $("url").value.trim();
     const box = $("signinUse");
-    if (!signinsAllowed || sourceMode() === "folder" || !url) { show(box, false); return; }
+    if (!signinsAllowed || sourceMode() === "folder" || !url) { show(box, false); delete box.dataset.url; return; }
     try {
       const r = await api(`/api/signins/check?url=${encodeURIComponent(url)}`);
       if (seq !== checkSeq) return;
       const was = !box.classList.contains("hidden");
       box.dataset.url = url;  // the address this answer is about
       show(box, !!r.saved);
-      if (r.saved && !was) $("useSignin").checked = true;  // ticked by default when it appears
+      if (r.saved && !was) $("useSignin").checked = restoredUse ?? true;  // ticked by default when it appears
+      restoredUse = null;
     } catch (e) {
       if (seq !== checkSeq) return;
-      if (e.status === 403) signinsLocalOnly(); else show(box, false);
+      if (e.status === 403) signinsLocalOnly(); else { show(box, false); box.dataset.url = url; }
     }
   }
   function scheduleCheck() {
@@ -1809,16 +1813,27 @@
     checkTimer = setTimeout(checkSignin, 400);
   }
   // Before a search starts: when the box's answer is not about the address as it is now, ask again at once.
+  // True when the search may start. False when this last check showed or hid "Use my saved sign-in": the person
+  // looks at it and presses again, so a search never starts signed in (or out) without the box having been seen.
   async function signinChecked() {
+    const box = $("signinUse"), shownBefore = !box.classList.contains("hidden");
     // The address can still change while a check runs: ask again until the answer is about the address as it is.
     for (let i = 0; i < 5; i++) {
-      if (!signinsAllowed || sourceMode() === "folder" || $("signinUse").dataset.url === $("url").value.trim()) return;
+      if (!signinsAllowed || sourceMode() === "folder" || box.dataset.url === $("url").value.trim()) break;
       clearTimeout(checkTimer);
       await checkSignin();
     }
+    if (!signinsAllowed || sourceMode() === "folder") return true;
+    return shownBefore === !box.classList.contains("hidden");
   }
   $("url").addEventListener("input", scheduleCheck);
   document.querySelectorAll('input[name="source"]').forEach(r => r.addEventListener("change", scheduleCheck));
+
+  function signinNote() {
+    $("startNote").textContent = $("signinUse").classList.contains("hidden")
+      ? "There is no saved sign-in for this address. Press again to search without one."
+      : "This site has a saved sign-in. Check \u201cUse my saved sign-in\u201d, then press again.";
+  }
 
   function useSigninFlag() {
     const box = $("signinUse");
@@ -1841,6 +1856,7 @@
     try {
       const s = await api("/api/signin/state");
       paintSigninState(s);
+      if (s.active) $("signinPanel").open = true;  // a window still open (or closed, waiting for Save) is shown
       if (s.active && !signinPoll) signinPoll = setInterval(refreshSigninState, 2000);
       if (!s.active && signinPoll) { clearInterval(signinPoll); signinPoll = null; }
     } catch (e) {
@@ -1872,6 +1888,8 @@
         } catch (e) {
           if (e.status === 403) { signinsLocalOnly(); return; }
           setError($("signinError"), e.message);
+        } finally {
+          forget.disabled = false;
         }
         await loadSignins();
         checkSignin();
@@ -1884,14 +1902,19 @@
   async function signinAction(path, body, button) {
     setError($("signinError"), "");
     button.disabled = true;
+    let started = false;
     try {
       const s = await api(path, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
-      if (path.endsWith("/start")) paintSigninState(s);
+      if (path.endsWith("/start")) {
+        started = true;
+        paintSigninState(s);
+        if (!signinPoll) signinPoll = setInterval(refreshSigninState, 2000);
+      }
     } catch (e) {
       if (e.status === 403) { signinsLocalOnly(); return; }
       setError($("signinError"), e.message);
     } finally {
-      button.disabled = false;
+      if (!started) button.disabled = false;  // after a start, paintSigninState decides
     }
     await refreshSigninState();
     if (!path.endsWith("/start")) { await loadSignins(); checkSignin(); }
@@ -2001,8 +2024,12 @@
     $("exStatus").textContent = `${j.done} of ${total} done · ${j.written} written · skipped: ${sk.small || 0} small, ` +
       `${sk.refused || 0} refused, ${sk.failed || 0} failed`;
     $("exMessage").textContent = j.message || "";
+    const hadFocus = document.activeElement === $("exCancel");
     show($("exCancel"), running);
     show($("exDone"), !running);
+    if (!running && hadFocus) $("exDone").focus();
+    if (running && j.message && j.message.startsWith("Cancelling")) $("exCancel").disabled = true;
+    if (!running) $("exCancel").disabled = false;
     if (running) { $("exSummary").textContent = ""; return; }
     const word = { done: "Finished", cancelled: "Cancelled", failed: "Failed" }[j.status] || j.status;
     $("exSummary").textContent = `${word}: ${j.written} picture${j.written === 1 ? "" : "s"} written to ${j.target}`;
@@ -2035,10 +2062,25 @@
     }
     $("exStart").disabled = true;
     try {
-      // the options are remembered when the export starts (a failed save never stops it)
+      let r;
+      try {
+        r = await api(`/api/history/${encodeURIComponent(exCtx.name)}/export-dataset`, { method: "POST",
+          body: JSON.stringify({ ...opts, target, min_confidence: exCtx.min, tag: exCtx.tag }) });
+      } catch (e) {
+        // an export started earlier (this page reloaded meanwhile) is still running: follow that one
+        const cur = e.status === 409 ? (await api("/api/export-running").catch(() => ({}))).export : null;
+        if (!cur) throw e;
+        exJob = cur.id;
+        exShow(true);
+        exPaint(cur);
+        $("exMessage").textContent = "An export started earlier is still running: it is shown here.";
+        $("exCancel").focus();
+        clearTimeout(exTimer);
+        exTimer = setTimeout(exPoll, 1000);
+        return;
+      }
+      // the options are remembered once the export has started (a failed save never stops it)
       api("/api/export-settings", { method: "POST", body: JSON.stringify({ ...opts, target }) }).catch(() => {});
-      const r = await api(`/api/history/${encodeURIComponent(exCtx.name)}/export-dataset`, { method: "POST",
-        body: JSON.stringify({ ...opts, target, min_confidence: exCtx.min, tag: exCtx.tag }) });
       exJob = r.id;
       exPaint({ done: 0, total: r.total, written: 0, skipped: {}, status: "running", message: "Starting…", target });
       exShow(true);
@@ -2055,11 +2097,9 @@
     if (!exJob) return;
     $("exCancel").disabled = true;
     try {
-      await api(`/api/export/${encodeURIComponent(exJob)}/cancel`, { method: "POST" });
-      $("exMessage").textContent = "Cancelling: the pictures in progress finish, files already written stay.";
+      exPaint(await api(`/api/export/${encodeURIComponent(exJob)}/cancel`, { method: "POST" }));
     } catch (e) {
       $("exMessage").textContent = e.message;
-    } finally {
       $("exCancel").disabled = false;
     }
   });
