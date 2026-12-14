@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   AgentStatus,
   ContextUsage,
+  PendingNote,
   PendingPrompt,
   ProjectInfo,
   ProjectState,
@@ -14,6 +15,7 @@ import type {
   TimelineItem
 } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { notesAfterEvent } from '../lib/composerLogic'
 import { useUi } from './ui'
 
 // The same state and event handling as the computer's workspace, fed over the connection.
@@ -28,6 +30,8 @@ interface WorkspaceState {
   running: boolean
   status: AgentStatus
   prompt: PendingPrompt | null
+  /** Notes written while the task runs, waiting for the agent's next step (RulZ Coding Agent 0.11.0 or later sends them). */
+  notes: PendingNote[]
   runCommand: string | null
   memory: string
   context: ContextUsage | null
@@ -43,6 +47,14 @@ interface WorkspaceState {
   close: () => Promise<void>
   send: (text: string, promptId?: string, attachments?: string[]) => Promise<boolean>
   stop: () => void
+  /** A note for the running task: before its next step, or at once (cutting the model's reply short) with `interrupt`. Needs RulZ Coding Agent 0.11.0. */
+  addNote: (text: string, interrupt: boolean) => Promise<boolean>
+  cancelNote: (id: string) => void
+  /** Cuts the model's current reply short so the waiting notes apply now. */
+  interrupt: () => void
+  /** Delete a message (a request takes its replies with it) and run the latest request again, edited when `text` is given. Need RulZ Coding Agent 0.12.0. */
+  deleteItem: (itemId: string) => Promise<boolean>
+  redo: (taskId: string, text?: string) => Promise<boolean>
   answer: (promptId: string, answer: PromptAnswer) => Promise<boolean>
   undo: (taskId?: string) => Promise<void>
   startRun: () => Promise<void>
@@ -64,6 +76,7 @@ const CLOSED = {
   tasks: [],
   running: false,
   prompt: null,
+  notes: [],
   run: null,
   memory: '',
   context: null,
@@ -114,6 +127,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       tasks: state.tasks,
       running: state.running,
       prompt: state.prompt,
+      notes: state.notes ?? [],
       runCommand: state.runCommand,
       memory: state.memory,
       context: state.context,
@@ -143,6 +157,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   on('agent:event', (e: AgentEvent) => {
     if (!isMine(e.projectPath)) return
     if (e.type !== 'delta' && e.type !== 'reasoning' && e.type !== 'output') flushChunks()
+    if (e.type === 'notes' || e.type === 'task-end') set((s) => ({ notes: notesAfterEvent(s.notes, e) }))
     switch (e.type) {
       case 'task-start':
         set((s) => ({ tasks: [...s.tasks, e.task], timeline: [...s.timeline, e.item], running: true, selectedTaskId: null }))
@@ -311,6 +326,48 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     stop: () => void withProject((p) => invoke('task:stop', p)),
+
+    addNote: async (text, interrupt) => {
+      const project = get().project
+      if (!project || !text.trim()) return false
+      try {
+        await invoke('task:note', project.path, text, interrupt)
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
+    },
+
+    cancelNote: (id) => void withProject((p) => invoke('task:cancelNote', p, id)),
+
+    interrupt: () => void withProject((p) => invoke('task:interrupt', p)),
+
+    deleteItem: async (itemId) => {
+      const project = get().project
+      if (!project) return false
+      try {
+        const state = await invoke('task:deleteItem', project.path, itemId)
+        if (isMine(project.path)) apply(state, true)
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
+    },
+
+    redo: async (taskId, text) => {
+      const project = get().project
+      if (!project) return false
+      try {
+        const state = await invoke('task:redo', project.path, taskId, text)
+        if (isMine(project.path)) apply(state, true)
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
+    },
 
     answer: async (promptId, answer) => {
       const { project, prompt } = get()
