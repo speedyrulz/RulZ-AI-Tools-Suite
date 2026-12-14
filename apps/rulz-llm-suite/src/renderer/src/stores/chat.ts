@@ -26,6 +26,7 @@ import { type QueuedNote, takeQueued } from '../lib/interject'
 import { editMessages, idsToDelete, removeMessages, restoreMessages } from '../lib/messages'
 import { chatDefaultsFor, followChatDefaults, isFollowable, modesFor } from '../lib/modes'
 import { once } from '../lib/once'
+import { COMPARE_BUSY, compareRunning } from '../lib/compareFlag'
 import { WBENCH_BUSY, wbenchRunning } from '../lib/wbenchFlag'
 import { acquireModelLock, isCloudModel, ModelLockCancelled, type ModelLockHold } from '../lib/modelLock'
 import { buildWire } from '../lib/wire'
@@ -60,12 +61,13 @@ export const NEW_CHAT_TITLE = 'New Chat'
 let chatOpenSeq = 0
 
 /**
- * Why a chat reply cannot start now because of a benchmark, or null. A writing benchmark blocks every chat; a hardware
+ * Why a chat reply cannot start now because of a benchmark, or null. A writing benchmark and a side-by-side compare block every chat; a hardware
  * benchmark unloads the models on this PC, so it blocks all but an OpenRouter model (which uses nothing here).
  * The stores are read at call time only (stores/bench imports lib/aiBusy, which imports this file).
  */
 export function chatBenchRefusal(modelId?: string | null): string | null {
   if (wbenchRunning()) return WBENCH_BUSY
+  if (compareRunning()) return COMPARE_BUSY
   const b = useBench.getState()
   if ((b.starting || activeBenchRun(b.runs)) && !(modelId && isCloudModelId(modelId))) return 'A hardware benchmark is running.'
   return null

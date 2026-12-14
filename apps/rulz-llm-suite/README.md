@@ -97,6 +97,16 @@ Document folders (RAG) and the other features still to come are planned (see [do
   rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
   exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
   addresses are left out. Regenerated and edited replies are only recorded from this version on.
+- **Compare** (0.67.0) — **Chat ▸ Compare** sends one prompt to two candidates and shows the replies side by side, each
+  with its tokens per second. A candidate is a local model with its own sampling (temperature, top-p, reply length), system
+  prompt and adapter strengths, so it can be two models, or one model against itself with a different temperature, prompt
+  or LoRA strength (the model loads once; an adapter you do not tick runs at strength 0). A compare is one model job: it
+  takes the app-wide model lock once, so chats, batch runs and Writing wait. Two models that are both loaded (say one per
+  GPU) answer at the same time; otherwise B answers after A, and the column says it waits for its model to load. **Blind
+  mode** shuffles the sides each turn as A and B and shows the names after you vote (A, B, tie or skip). Each new prompt
+  goes to both sides, each keeping its own history. Votes feed an Elo **Scoreboard** across all your compares (the same rating
+  as the writing benchmark's). **Continue with A / B** turns that side into a normal chat with its model, settings and
+  replies. Compares are saved like chats (both columns and the votes), and can be reopened and deleted.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and
   a new chat with the same settings continues from it.
 - **MCP tools** — configure servers in `mcp.json` (same format as LM Studio / Cursor; stdio `command` or remote

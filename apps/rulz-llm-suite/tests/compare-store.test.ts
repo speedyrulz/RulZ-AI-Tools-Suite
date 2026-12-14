@@ -1,0 +1,261 @@
+/// <reference lib="dom" />
+// Side-by-side chat compare (feature 3), the renderer store with the real model gate behind a fake IPC: one gate take per
+// turn, both requests carry the token, sessions are saved, votes and Continue work, and a busy model refuses the compare.
+declare global {
+  interface Window {
+    rulz: import('@shared/ipc').RulzApi
+  }
+}
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SAMPLING } from '@shared/defaults'
+import type { CompareCandidate, CompareSession } from '@shared/compare'
+import type { ChatRequest, Conversation, LoadedInstance, ModelEntry, StreamEvent } from '@shared/types'
+import { gateFake, type GateFake } from './helpers/gateFake'
+
+const toastError = vi.fn()
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: (...a: unknown[]) => toastError(...a), message: vi.fn(), success: vi.fn(), warning: vi.fn() }) }))
+
+type Call = { channel: string; args: unknown[] }
+let calls: Call[] = []
+const listeners = new Map<string, ((p: unknown) => void)[]>()
+const newLock = (): GateFake => gateFake(1, (st) => (listeners.get('gate:changed') ?? []).forEach((fn) => fn(st)))
+let lock: GateFake = newLock()
+/** What the fake chat:start does with each request. */
+let onChatStart: (req: ChatRequest) => void = () => undefined
+/** Answers instances:ensure when set (a model load). */
+let onEnsure: ((args: unknown[]) => unknown) | null = null
+
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined })
+vi.stubGlobal('window', {
+  matchMedia: () => ({ matches: false, addEventListener: () => undefined }),
+  rulz: {
+    invoke: async (channel: string, ...args: unknown[]) => {
+      calls.push({ channel, args })
+      const g = lock.handle(channel, args)
+      if (g) return g.value
+      if (channel === 'instances:ensure' && onEnsure) return onEnsure(args)
+      if (channel === 'chat:start') {
+        onChatStart(args[0] as ChatRequest)
+        return undefined
+      }
+      if (channel === 'compare:list') return []
+      if (channel === 'compare:save') return args[0]
+      if (channel === 'conversations:save') {
+        const c = args[0] as Conversation
+        savedChat = c
+        return { id: c.id, title: c.title, folder: null, pinned: false, updatedAt: c.updatedAt, messageCount: c.messages.length, modelId: c.modelId }
+      }
+      if (channel === 'conversations:get') return savedChat
+      if (channel === 'conversations:list' || channel === 'folders:list' || channel === 'presets:list' || channel === 're:poolChats') return []
+      if (channel === 'models:modeDefaults') return {}
+      return null
+    },
+    on: (channel: string, fn: (p: unknown) => void) => {
+      listeners.set(channel, [...(listeners.get(channel) ?? []), fn])
+      return () => undefined
+    }
+  }
+})
+let savedChat: Conversation | null = null
+
+const emit = (e: StreamEvent): void => {
+  for (const fn of listeners.get('chat:event') ?? []) fn(e)
+}
+const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
+const waitFor = async (test: () => boolean): Promise<void> => {
+  for (let i = 0; i < 300 && !test(); i++) await tick()
+  expect(test()).toBe(true)
+}
+
+/** Answers every request with `<model>:<temperature>` and a speed. */
+const answering = (): void => {
+  onChatStart = (req) => {
+    setTimeout(() => {
+      emit({ type: 'delta', requestId: req.requestId, content: `${req.modelId}@${req.sampling.temperature}` })
+      emit({ type: 'done', requestId: req.requestId, stats: { tokensPerSecond: 25, predictedTokens: 10, stopReason: 'stop' } })
+    }, 0)
+  }
+}
+
+const model = (id: string): ModelEntry => ({ id, name: id, folder: '', path: id, files: [id], sizeBytes: 1, info: null, modifiedAt: 0 }) as unknown as ModelEntry
+const instance = (modelId: string, instanceId: string): LoadedInstance => ({ instanceId, modelId, modelName: modelId, status: 'ready', adapters: [], config: {} }) as unknown as LoadedInstance
+const cand = (label: string, modelId: string, temperature: number): CompareCandidate => ({ label, modelId, modelName: modelId, sampling: { ...DEFAULT_SAMPLING, temperature }, systemPrompt: '', adapters: [] })
+
+let store: typeof import('../src/renderer/src/stores/compare')
+let models: typeof import('../src/renderer/src/stores/models')
+let chat: typeof import('../src/renderer/src/stores/chat')
+let flag: typeof import('../src/renderer/src/lib/compareFlag')
+
+beforeEach(async () => {
+  vi.resetModules()
+  calls = []
+  listeners.clear()
+  toastError.mockClear()
+  lock = newLock()
+  answering()
+  savedChat = null
+  onEnsure = null
+  store = await import('../src/renderer/src/stores/compare')
+  models = await import('../src/renderer/src/stores/models')
+  chat = await import('../src/renderer/src/stores/chat')
+  flag = await import('../src/renderer/src/lib/compareFlag')
+  models.useModels.setState({ models: [model('m.gguf'), model('n.gguf')], instances: [instance('m.gguf', 'i-m')], activeModelId: 'm.gguf' })
+  await store.useCompare.getState().init()
+})
+
+const saves = (): CompareSession[] => calls.filter((c) => c.channel === 'compare:save').map((c) => c.args[0] as CompareSession)
+const sessionNow = (): CompareSession => {
+  const e = store.useCompare.getState().entries[0]
+  if (!e?.ok) throw new Error('no session')
+  return e.session
+}
+
+describe('the compare store', () => {
+  it('one model with two samplings: one gate take, both requests carry its token, the session is saved with both replies', async () => {
+    const a = cand('cold', 'm.gguf', 0.1), b = cand('hot', 'm.gguf', 1.4)
+    await store.useCompare.getState().create({ blind: false, a, b }, 'Write a haiku')
+    expect(lock.taken).toHaveLength(1)
+    expect(lock.taken[0]).toMatch(/^compare:/)
+    const starts = calls.filter((c) => c.channel === 'chat:start').map((c) => c.args[0] as ChatRequest)
+    expect(starts.map((r) => r.sampling.temperature)).toEqual([0.1, 1.4])
+    expect(starts.every((r) => r.gateToken === 'gate-token-1' && r.instanceId === 'i-m')).toBe(true)
+    // No load: the model was ready.
+    expect(calls.some((c) => c.channel === 'instances:load' || c.channel === 'instances:ensure')).toBe(false)
+    const s = sessionNow()
+    expect(s.turns).toHaveLength(1)
+    expect(s.turns[0].a).toMatchObject({ status: 'done', text: 'm.gguf@0.1', tokensPerSecond: 25, tokens: 10 })
+    expect(s.turns[0].b).toMatchObject({ status: 'done', text: 'm.gguf@1.4' })
+    expect(saves().at(-1)?.turns[0].b.text).toBe('m.gguf@1.4')
+    expect(store.useCompare.getState().running).toBe(false)
+    expect(flag.compareRunning()).toBe(false)
+    expect(lock.gate.heldBy()).toBeNull()
+  })
+
+  it('a second prompt goes to both sides, each with its own history', async () => {
+    await store.useCompare.getState().create({ blind: false, a: cand('cold', 'm.gguf', 0.1), b: cand('hot', 'm.gguf', 1.4) }, 'first')
+    await store.useCompare.getState().send('second')
+    const starts = calls.filter((c) => c.channel === 'chat:start').map((c) => c.args[0] as ChatRequest)
+    expect(starts).toHaveLength(4)
+    expect(starts[2].messages.map((m) => m.content)).toEqual(['first', 'm.gguf@0.1', 'second'])
+    expect(starts[3].messages.map((m) => m.content)).toEqual(['first', 'm.gguf@1.4', 'second'])
+    expect(lock.taken).toHaveLength(2)
+    expect(sessionNow().turns).toHaveLength(2)
+  })
+
+  it('two models: the second is loaded with the same gate token after the first has answered', async () => {
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m')] })
+    const order: string[] = []
+    const wrapped = onChatStart
+    onChatStart = (req) => { order.push(`start:${req.modelId}`); wrapped(req) }
+    let ensureToken: unknown
+    onEnsure = (args) => {
+      order.push('ensure')
+      ensureToken = args[2]
+      const inst = instance(args[0] as string, 'i-n')
+      models.useModels.setState((s) => ({ instances: [...s.instances, inst] }))
+      return inst
+    }
+    await store.useCompare.getState().create({ blind: false, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    expect(order).toEqual(['start:m.gguf', 'ensure', 'start:n.gguf'])
+    expect(ensureToken).toBe('gate-token-1')
+    expect(lock.taken).toHaveLength(1)
+    expect(sessionNow().turns[0].b.text).toBe('n.gguf@0.7')
+  })
+
+  it('two models both loaded answer at the same time', async () => {
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m'), instance('n.gguf', 'i-n')] })
+    const pending: ChatRequest[] = []
+    onChatStart = (req) => { pending.push(req) }
+    const run = store.useCompare.getState().create({ blind: false, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    await waitFor(() => pending.length === 2)
+    expect(pending.map((r) => r.instanceId).sort()).toEqual(['i-m', 'i-n'])
+    for (const req of pending) {
+      emit({ type: 'delta', requestId: req.requestId, content: 'x' })
+      emit({ type: 'done', requestId: req.requestId, stats: { stopReason: 'stop' } })
+    }
+    await run
+    expect(sessionNow().turns[0].a.status).toBe('done')
+    expect(sessionNow().turns[0].b.status).toBe('done')
+  })
+
+  it('stop ends both sides and gives the model back', async () => {
+    const pending: ChatRequest[] = []
+    onChatStart = (req) => { pending.push(req) }
+    const run = store.useCompare.getState().create({ blind: false, a: cand('c', 'm.gguf', 0.1), b: cand('h', 'm.gguf', 1.4) }, 'hi')
+    await waitFor(() => pending.length === 1)
+    emit({ type: 'delta', requestId: pending[0].requestId, content: 'partial' })
+    store.useCompare.getState().stop()
+    await waitFor(() => calls.some((c) => c.channel === 'chat:abort'))
+    emit({ type: 'done', requestId: pending[0].requestId, stats: { stopReason: 'stopped' } })
+    await run
+    const t = sessionNow().turns[0]
+    expect(t.a).toMatchObject({ status: 'stopped', text: 'partial' })
+    expect(t.b.status).toBe('stopped')
+    expect(pending).toHaveLength(1)
+    expect(lock.gate.heldBy()).toBeNull()
+    expect(store.useCompare.getState().running).toBe(false)
+  })
+
+  it('a model held by another job refuses the compare, and the session is not kept', async () => {
+    const other = lock.gate.take('adventure:1') as () => void
+    await store.useCompare.getState().create({ blind: false, a: cand('c', 'm.gguf', 0.1), b: cand('h', 'm.gguf', 1.4) }, 'hi')
+    expect(calls.some((c) => c.channel === 'chat:start')).toBe(false)
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('an adventure'))
+    expect(store.useCompare.getState().entries).toEqual([])
+    expect(store.useCompare.getState().running).toBe(false)
+    other()
+  })
+
+  it('a compare blocks a chat reply while it runs (the chat sees the flag)', async () => {
+    const pending: ChatRequest[] = []
+    onChatStart = (req) => { pending.push(req) }
+    const run = store.useCompare.getState().create({ blind: false, a: cand('c', 'm.gguf', 0.1), b: cand('h', 'm.gguf', 1.4) }, 'hi')
+    await waitFor(() => pending.length === 1)
+    expect(chat.chatBenchRefusal('m.gguf')).toMatch(/compare is running/)
+    store.useCompare.getState().stop()
+    emit({ type: 'done', requestId: pending[0].requestId, stats: { stopReason: 'stopped' } })
+    await run
+    expect(chat.chatBenchRefusal('m.gguf')).toBeNull()
+  })
+
+  it('a vote is saved once; blind sessions shuffle and reveal; the scoreboard reads the saved votes', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.1)
+    await store.useCompare.getState().create({ blind: true, a: cand('cold', 'm.gguf', 0.1), b: cand('hot', 'm.gguf', 1.4) }, 'hi')
+    const turn = sessionNow().turns[0]
+    expect(turn.flip).toBe(true)
+    // Column A is candidate b (hot): voting for column A is a vote for 'hot'.
+    store.useCompare.getState().vote(turn.id, 'a')
+    store.useCompare.getState().vote(turn.id, 'b')
+    expect(sessionNow().turns[0].vote).toBe('b')
+    expect(saves().filter((s) => s.turns[0].vote !== null)).toHaveLength(1)
+    const { compareScores } = await import('../src/shared/compare')
+    const rows = compareScores(store.sessionsOf(store.useCompare.getState().entries))
+    expect(rows[0]).toMatchObject({ label: 'hot', wins: 1 })
+    vi.restoreAllMocks()
+  })
+
+  it('Continue with B saves a chat with B\'s model, settings and replies, opens it and leaves compare mode', async () => {
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m'), instance('n.gguf', 'i-n')] })
+    await store.useCompare.getState().create({ blind: false, a: cand('cold', 'm.gguf', 0.1), b: cand('hot', 'n.gguf', 1.4) }, 'hi')
+    store.useCompare.getState().setActive(true)
+    savedChat = null
+    await store.useCompare.getState().continueWith('b')
+    const saved = calls.find((c) => c.channel === 'conversations:save')?.args[0] as Conversation
+    expect(saved).toMatchObject({ modelId: 'n.gguf' })
+    expect(saved.sampling.temperature).toBe(1.4)
+    expect(saved.messages.map((m) => m.content)).toEqual(['hi', 'n.gguf@1.4'])
+    expect(store.useCompare.getState().active).toBe(false)
+    expect(store.useCompare.getState().openId).toBeNull()
+    expect(models.useModels.getState().activeModelId).toBe('n.gguf')
+    expect(chat.useChat.getState().summaries[0]?.id).toBe(saved.id)
+  })
+
+  it('removes a session from the list and from disk', async () => {
+    await store.useCompare.getState().create({ blind: false, a: cand('c', 'm.gguf', 0.1), b: cand('h', 'm.gguf', 1.4) }, 'hi')
+    const id = sessionNow().id
+    await store.useCompare.getState().remove(id)
+    expect(calls.find((c) => c.channel === 'compare:delete')?.args).toEqual([id])
+    expect(store.useCompare.getState().entries).toEqual([])
+  })
+})

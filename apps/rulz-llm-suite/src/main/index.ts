@@ -47,6 +47,7 @@ import { createRemoteService } from './remote/service'
 import { BenchmarkRunner } from './bench/runner'
 import { BenchStore } from './bench/store'
 import { WritingBenchStore } from './wbench/store'
+import { CompareStore } from './compare/store'
 import { gradePractice, listPractice, preparePractice, prunePracticeFolders } from './re/practice'
 import { SetGenerator, setFolder } from './re/generate'
 import { buildOverview, MAX_OVERVIEW_SESSIONS } from './re/overview'
@@ -406,6 +407,7 @@ async function main(): Promise<void> {
   benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
   void benchStore.list().then((runs) => { sampleIndex = samplesFromRuns(runs) }).catch(() => undefined)
   const writingBenchStore = new WritingBenchStore(userData)
+  const compareStore = new CompareStore(userData)
   // One model job at a time on the whole computer (docs/guided-writing-design.md, section 3): main's own jobs take it
   // directly, the window over gate:take (below).
   const modelGate = new ModelGate()
@@ -1086,6 +1088,9 @@ async function main(): Promise<void> {
   handle('wbench:delete', (id) => writingBenchStore.delete(id))
   handle('wbench:prompts', () => writingBenchStore.prompts())
   handle('wbench:savePrompts', (prompts) => writingBenchStore.savePrompts(prompts))
+  handle('compare:list', () => compareStore.list())
+  handle('compare:save', (session) => compareStore.save(session))
+  handle('compare:delete', (id) => compareStore.delete(id))
   handle('bench:start', (req) => {
     if (pool.busy) throw new Error('A batch run is in progress. Wait for it or stop it first.')
     // The benchmark unloads every model on this PC; one that is answering something would be killed mid-reply.

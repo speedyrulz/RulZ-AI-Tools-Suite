@@ -13,6 +13,7 @@ import type { PdfAttachmentResult } from './pdf'
 import type { PhoneIpcEvents, PhoneIpcInvoke, WritingIpcEvents, WritingIpcInvoke } from './phone'
 import type { BatchTarget, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
 import type { WritingBenchIpcInvoke } from './writingBench'
+import type { CompareIpcInvoke } from './compare'
 import type {
   AdapterConvertRequest,
   AdapterConvertResult,
@@ -100,7 +101,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -162,8 +163,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
 
   /**
    * The one model gate (src/main/modelGate.ts): a window job takes it for its whole job and gets a token, which its
-   * requests to a model on this PC or a rental carry (ChatRequest.gateToken). `holder` starts with chat:, editor: or
-   * wbench:. The window's tokens are released when it reloads, crashes or closes.
+   * requests to a model on this PC or a rental carry (ChatRequest.gateToken). `holder` starts with chat:, editor:, wbench: or
+   * compare:. The window's tokens are released when it reloads, crashes or closes.
    */
   'gate:take': (holder: string) => GateTakeResult
   'gate:release': (token: string) => void
