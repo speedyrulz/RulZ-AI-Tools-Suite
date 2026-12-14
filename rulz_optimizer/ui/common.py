@@ -292,7 +292,8 @@ class Output:
 # What the tray supervisor (rulz_tray.py) is told before it quits the app: the blocking calls that start another program
 # or write to the trainer's folders. Ending the app in the middle of one cuts it off.
 _BUSY_LABELS = {"ask": "A question to an AI helper", "validate": "A config check", "queue_local": "A run being queued",
-                "queue_vast": "A run being queued on vast.ai"}
+                "queue_vast": "A run being queued on vast.ai", "ask_flaws": "An AI look at sample images",
+                "dataset_check_run": "A dataset check"}
 _inflight: dict[int, str] = {}
 _inflight_lock = threading.Lock()
 _inflight_next = 0
@@ -604,7 +605,8 @@ def section(title: str, icon: str, subtitle: str = "") -> ui.card:
 def settings_table(rows: list[tuple]) -> None:
     """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection). A row may
     carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
-    confidence column shows the "Your run" chip instead of a rating)."""
+    confidence column shows the "Your run" chip instead of a rating), then a third: {"on_click": fn} for a "Race these"
+    button under the why, or {"blocked": text} for the same button switched off with the reason in words."""
     with ui.element("table").classes("rz-set-table"):
         with ui.element("thead"):
             with ui.element("tr"):
@@ -615,6 +617,7 @@ def settings_table(rows: list[tuple]) -> None:
             for key, value, why, conf, sources, *extra in rows:
                 note = extra[0] if extra else None
                 run_job = extra[1] if len(extra) > 1 else None
+                race = extra[2] if len(extra) > 2 else None
                 with ui.element("tr"):
                     for css, text in (("key", key), ("val", value)):
                         with ui.element("td").classes(css):
@@ -623,6 +626,8 @@ def settings_table(rows: list[tuple]) -> None:
                         ui.label(why)
                         if note:
                             ui.label(note).classes("text-xs rulz-muted")
+                        if race:
+                            race_button(race)
                     with ui.element("td"):
                         if run_job is not None:
                             your_run_chip(run_job)
@@ -630,6 +635,35 @@ def settings_table(rows: list[tuple]) -> None:
                             conf_chip(conf)
                     with ui.element("td").classes("src"):
                         ui.label(sources)
+
+
+RACE_TIP = ("Train the recommendation and the other side or sides of this disputed setting on the same images, "
+            "and read which one wins from the likeness probes.")
+
+
+def race_button(race: dict) -> ui.button:
+    """The "Race these" button of a disputed setting's row (see settings_table for the race dict)."""
+    btn = secondary_button("Race these", "compare_arrows", race.get("on_click"), small=True)
+    with btn:
+        ui.tooltip(RACE_TIP)
+    if race.get("blocked"):
+        btn.disable()
+        ui.label(str(race["blocked"])).classes("text-xs rulz-muted")
+    return btn
+
+
+def provider_choices() -> tuple[dict[str, str], dict[str, Any], str | None]:
+    """The Ask AI providers as the Advisor page lists them: ({id: label, "(not installed)" when missing}, {id: path or
+    None}, the id that starts selected: Settings' default when it is installed, else the first installed one, else
+    None). Looks for the programs on PATH: run it off the UI thread when it matters."""
+    from .. import advisor
+
+    found = advisor.available()
+    options = {p: advisor.PROVIDER_LABELS[p] + ("" if found[p] else " (not installed)") for p in advisor.PROVIDERS}
+    wanted = settings.get().advisor
+    first = wanted if wanted in advisor.PROVIDERS and found.get(wanted) else \
+        next((p for p in advisor.PROVIDERS if found.get(p)), None)
+    return options, found, first
 
 
 def python_is_windows() -> bool:

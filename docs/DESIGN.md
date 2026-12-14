@@ -45,6 +45,8 @@ apps/RulZ-AI-Trainer-Optimizer/
     caption_check.py             # warnings about caption files (no trigger, too short or long, fixed traits)
     recommend.py                 # recommendation engine
     trainer_keys.py              # snapshot of RulZ AI Trainer TrainConfig keys (generated)
+    race_keys.py                 # snapshot of what a race row may change and its name rule (generated)
+    race.py                      # race a disputed setting: rows, race config, cost, verdict
     export.py                    # build + write the trainer YAML
     runs.py                      # read run folders
     diagnose.py                  # run -> flaws -> fixes -> next config
@@ -54,13 +56,18 @@ apps/RulZ-AI-Trainer-Optimizer/
     yourruns.py                  # the user's runs as evidence: best run per model + subject, its recipe (override layer)
     gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
-    advisor.py                   # run Claude Code / Codex / Grok Build / Antigravity read-only
+    advisor.py                   # run Claude Code / Codex / Grok Build / Antigravity read-only (optionally with images)
+    flawspot.py                  # ask an AI helper which visual flaws it sees in a few sample images (opt-in per ask)
+    framing.py                   # the trainer's dataset check (framing counts, warnings) -> the knowledge's dataset rules
     _proc.py                     # run a command with a timeout that kills the whole process tree (advisor, bridge)
-    _trainer_helper.py           # run with the trainer's own Python: validate / queue / comfy-* / history (bridge.py)
+    _trainer_helper.py           # run with the trainer's own Python: validate / queue / comfy-* / history /
+                                 # datacheck-report / datacheck-run (bridge.py)
     static/                      # icon.png, logo-dark.png, logo-light.png (served by the app)
     ui/ __init__.py  theme.py  common.py  recommend_page.py  runs_page.py  advisor_page.py  knowledge_page.py
         settings_page.py
-  tools/snapshot_trainer_keys.py # regenerates trainer_keys.py from apps/RulzTrainer/rulztrainer/config.py
+  tools/snapshot_trainer_keys.py # regenerates trainer_keys.py from apps/RulzTrainer/rulztrainer/config.py and
+                                 # race_keys.py from its race.py (read as text: it imports torch); --race-only
+                                 # writes race_keys.py alone
   tests/                         # pytest, no network, no GPU, no real CLIs
 ```
 
@@ -165,6 +172,33 @@ sources:
     note: "optional"
 ```
 
+### Race sides (`race_sides`)
+
+A `base` setting whose confidence is `DISP` may list the alternatives worth racing against it (race.py builds a
+RulZ AI Trainer race from them). The recommendation itself is always the race's own `current` row, so only the other
+side(s) are listed:
+
+```yaml
+optimizer:
+  value: adamw8bit
+  why: "Both sides: ..."
+  confidence: DISP
+  sources: [...]
+  race_sides:
+    - name: automagic             # a trainer race row name: [A-Za-z0-9_.+-]{1,40}, unique, not current or twin
+      why: "Automagic v3 at 1e-4 with batch 2 (reported by ...)."
+      sources: [...]              # optional; why, confidence and sources default to the entry's
+      set:                        # parsed like base settings (source_alpha / source_rank convert, op allowed)
+        optimizer: {value: automagic3}
+        learning_rate: {value: 1.0e-4}
+```
+
+Rules (`load` raises on a bad shape; `validate` reports the rest): only on a DISP entry of a model's `base`; 1-3 sides;
+every `set` key is in the trainer's race `ALLOWED` set (race_keys.py) and a TrainConfig key; the set includes the
+disputed key itself and differs from the entry's value; no `prodigyplus`, `delora` or `psoft` (the trainer cannot race
+them). Sides come from the entry's own `why`, its facts and its sources' notes; an entry whose dispute names no
+concrete value gets none. An optimizer side carries the rate its source used.
+
 ### `knowledge/general.yaml`
 
 ```yaml
@@ -263,6 +297,9 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     # -> dataset keys (datasets: [{path, repeats, trigger}] or dataset_dir, trigger_word, caption_ext)
     # -> model_arch, model_path (unless base_config gives model keys)
     # likeness_patience 5 (trainer wizard value) is added when probe_every > 0 and no base/variant/rule set it
+    # recommend(..., pins=None): pins (dict[str, Setting], a race side) apply after the adjust rules (origin
+    # "race_side") and survive the closing rules that drop or reset a setting (learning_rate under automagic, the
+    # OFT rate); the rules still act on every other key. Recommendation.scan keeps the scan it was made from.
 
 # trainer_keys.py  (generated; do not edit by hand)
 TRAINER_VERSION = "4.69.0"   # the trainer version the snapshot was taken from (the current value is in the file)
@@ -535,6 +572,55 @@ def run_roots(extra: str = "") -> list[Path]
     # used by the Runs tab and by the estimate on the Recommend tab
 def probe_url(run_path: Path, image: Path) -> str | None      # /run-file/{token}/{rel}, images inside the folder only
 def resolve_run_file(token: str, rel: str) -> Path | None     # an existing image file inside the token's folder, else None
+
+# race.py   (race a disputed setting; nothing here writes a file)
+# The owner's race practice, not the trainer's defaults: every row trains all the steps (no drops), a row counts only
+# when its mean combined score over the second half is at least about 4 points from current (the twin row is the
+# noise ruler) in the same direction on two seeds (42 and 1234).
+def sides_of(k, model_id, setting_key) -> list[RaceSide]; def raceable(k, model_id) -> dict[str, list[RaceSide]]
+def race_rows(k, rec, setting_key, side_names=None, twin=True) -> list[dict]
+    # [{name: current}, one row per side (keys that differ from the current config), {name: twin}]. A side's row is
+    # recommend(..., pins=side.set) diffed with a fresh recommend() (effective values: a key the recommender leaves
+    # out runs at the trainer default); ValueError when that changes a key outside ALLOWED (race them as two runs),
+    # when a self-tuning optimizer row would run under isolation (the trainer trains it as AdamW), for no sides, an
+    # unknown or no-op named side, or nothing left to race
+def race_config(cfg, rows, seed=None) -> tuple[dict, list[str]]
+    # a copy with race on, race_configs = rows, race_drop_lowest false, race_warmup_probes 0, race_patience_drop
+    # false, steps rounded up to a multiple of probe_every; ValueError: no probe_every, no refs, resume_state /
+    # resume_from, resolution_step_up, prodigyplus / delora / psoft, a self-tuning optimizer row under isolation,
+    # bad rows
+def second_seed(seed) -> int                     # 1234 after 42, else 42
+def race_cost(rows, steps) -> int                # rows x steps
+def race_verdict(run) -> RaceVerdict | None      # per row: mean ProbePoint.combined from step steps/2 on; reference
+    # current (else the first row); ruler max(4, |twin - reference|); ahead / behind / too close to call / not enough
+    # probes yet / left the race; None without two named rows; the text always says one seed and names the second.
+    # A row in the trainer's race state `dropped` but also in `finished` trained all its steps (it did not leave);
+    # while a race runs, rows are compared only up to the last step every row with second-half probes has reached.
+    # race_config also sets race_drop_drift 0, so no row leaves early.
+
+# flawspot.py   (AI flaw spotting; nothing here sends anything by itself)
+# On the user's opt-in for each ask (a confirm dialog, nothing remembered, off by default), up to 6 probe or sample
+# images are re-encoded to RGB PNG with no metadata and at most 1024 px on the long side (img1.png...), copied into the
+# advisor's fresh temp folder next to advisor_context.md, and the chosen CLI is asked read-only for JSON
+# {"flaws": [{"id", "images", "why"}]} limited to the knowledge's visual symptoms. Codex gets -i per image and -- before
+# the instruction; claude, grok and agy read the files from the working folder, which the instruction names. The
+# context holds no paths, run names, prompts, trigger words or captions. A refusal, empty text, non-JSON, an answer
+# naming only unknown flaws, or refusal wording around an empty list comes back as declined or unusable and is never
+# shown as no flaws found. Suggestions are only ticks for the user to confirm.
+def prepare_images(paths, out_dir) -> list[Path]; def build_context(knowledge) -> str
+def parse_answer(text, known_ids, n_images) -> FlawAnswer   # status ok | declined | unusable (| failed from ask_flaws)
+def ask_flaws(provider, knowledge, image_paths, model=None, timeout=600) -> FlawAnswer   # blocks: worker thread
+
+# framing.py + bridge.dataset_check_report / dataset_check_run   (the trainer's dataset check)
+# dataset_check_report reads <folder>/.rulz_cache/check.json through the helper's datacheck-report (read-only).
+# dataset_check_run runs datacheck.run_check on the CPU exactly as the trainer's Dataset page does (the trainer's
+# Python, cwd the trainer root, models_dir "models", no control folder, CUDA_VISIBLE_DEVICES=-1), so the check.json
+# it writes is the one the trainer would write. Progress comes as PROGRESS lines; a cancel or timeout kills the
+# process tree and returns no report. Needs RulZ AI Trainer 4.18.0 or newer. framing_view maps the trimmed report to
+# framing counts and shares, the trainer's warnings verbatim, a stale flag, and the dataset rules few_closeups,
+# one_framing and no_distant_shots, using the trainer's own thresholds (SPREAD_MIN_PHOTOS, FRAME_MIN_SHARE,
+# SIZE_EDGES) and none of its own.
+def framing_view(report, knowledge) -> FramingView
 ```
 
 ## Settings

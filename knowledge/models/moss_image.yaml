@@ -68,6 +68,19 @@ base:
     why: "Plain LoRA reached likeness much sooner than LoKr in RulZ AI Trainer's tests and loads everywhere; LoRA rank 32 locked a face for users and is the SimpleTuner and AI Toolkit default. LoKr factor 4 (4,000 steps) and factor 8 are the other winners."
     confidence: DISP
     sources: [moss_net_2026_10, web_moss_2026_10, doc_trainer_3_28]
+    race_sides:
+      - name: lokr4
+        why: "LoKr factor 4 is the most common network among users with finished faces (often 4,000 steps)."
+        sources: [moss_net_2026_10]
+        set:
+          network_type: {value: lokr}
+          lokr_factor: {value: 4}
+      - name: lokr8
+        why: "LoKr factor 8 is the other LoKr winner reported on MOSS."
+        sources: [moss_net_2026_10]
+        set:
+          network_type: {value: lokr}
+          lokr_factor: {value: 8}
   lora_rank:
     value: 32
     why: "Rank 32 with alpha 32 and 1e-4 is the standard LoRA recipe (SimpleTuner, the AI Toolkit default, an aggregator entry) and locked a face at about 3,000 steps for one user. Against it: rank 8 at 4e-4 in a tool's defaults and the general low-rank trend for one person."
@@ -83,6 +96,14 @@ base:
     why: "Both sides: about 32 runs favour AdamW fixed at 1e-4 for about 100 epochs, and automagic's LR collapse on MOSS is well documented, while a second stack with automagic v3, a 3e-5 floor and a high-noise bias also finished faces. A fixed-rate AdamW cannot collapse."
     confidence: DISP
     sources: [moss_stackB_2026_10, moss_stackA_2026_10, atk_automagic_floor_2026_10]
+    race_sides:
+      - name: automagic
+        why: "Stack A: automagic v3 starting at 1e-4 with a 3e-5 floor also finished faces (two users with samples)."
+        sources: [moss_stackA_2026_10, atk_automagic_floor_2026_10]
+        set:
+          optimizer: {value: automagic3}
+          learning_rate: {value: 1.0e-4}
+          automagic_min_lr: {value: 3.0e-5}
   learning_rate:
     value: 1.0e-4
     why: "AdamW fixed at 1e-4 for about 100 epochs; the common LoRA rate on MOSS (SimpleTuner, AI Toolkit default, several users) with weight decay 5e-5 to 2e-4."
@@ -98,6 +119,17 @@ base:
     why: "The stack-A user runs EMA 0.98 and calls it a big difference; others used 0.99 and one suspected EMA off is better. 0.98 is also the trainer's default."
     confidence: DISP
     sources: [moss_nov_2026_11, doc_trainer_3_28]
+    race_sides:
+      - name: ema0.99
+        why: "Others used EMA 0.99 (an aggregator entry among them)."
+        sources: [moss_nov_2026_11, web_moss_2026_10]
+        set:
+          lora_ema: {value: 0.99}
+      - name: ema-off
+        why: "One user suspected EMA off is better."
+        sources: [moss_nov_2026_11]
+        set:
+          lora_ema: {value: 0.0}
   lr_scheduler:
     value: constant
     why: "Constant is the trainer's default; cosine with 100 warm-up is the AI Toolkit default for the LoRA recipe."

@@ -86,11 +86,25 @@ base:
     why: "Both sides: AdamW at 1e-4 is what the measured run used (and what two other users ran for 800-1,000 steps), while one user got about 80% identity with automagic v3 at 3,000 steps and the Fizgig preset uses automagic v4 at 2.5e-4. Automagic v4 fried the sibling P-H3-Image model, so stay on v3 if you choose automagic."
     confidence: DISP
     sources: [meas_h3image_2026_11, atk_h3i_burn_2026_11, bano_h3i_2026_11, web_fizgig_2026_11]
+    race_sides:
+      - name: fizgig
+        why: "The Fizgig likeness preset: automagic v4 at 2.5e-4 with the max LR capped at 2.5e-4 (its 0.25 MP and clean-end schedule are not part of this row). Automagic v4 fried the sibling P-H3-Image model."
+        sources: [web_fizgig_2026_11]
+        set:
+          optimizer: {value: automagic4}
+          learning_rate: {value: 2.5e-4}
+          automagic_max_lr: {value: 2.5e-4}
   learning_rate:
     value: 1.0e-4
     why: "Rank 16 at 1e-4 is in the two web recipes and the measured run; AcademiaSD uses 4e-4 and Fizgig 2.5e-4 with automagic v4. The model learns and burns quickly: likeness near 500 steps and good at 800-1,000 at 1e-4."
     confidence: DISP
     sources: [web_musetta_2026_11, web_sepiablue_h3i_2026, web_academiasd_2026_11, meas_h3image_2026_11]
+    race_sides:
+      - name: academiasd
+        why: "AcademiaSD's defaults: 4e-4 at rank 16 and alpha 32, which is 8e-4 at alpha = rank. High for a model that burns quickly: watch the early probes."
+        sources: [web_academiasd_2026_11]
+        set:
+          learning_rate: {value: 4.0e-4, source_alpha: 32, source_rank: 16}
   lr_scheduler:
     value: constant
     why: "Constant in the web recipes and AcademiaSD's defaults."
