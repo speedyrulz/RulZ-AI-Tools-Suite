@@ -23,6 +23,7 @@ from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, 
                        launch_signature, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
+from ..detachedrun import DetachedRecords, records_path
 from ..gpus import GpuMonitor
 from ..gpus import read_once as read_gpus_once
 from ..httpcontrol import HttpControlService
@@ -541,6 +542,7 @@ class MainWindow(QMainWindow):
         self._autostart_waiting: set[str] = set()
         self._autostart_ids: list[str] | None = None   # remembered by begin_autostart
         self._autostart_refused: list[str] = []
+        self._quit_keeps_detached = False   # this exit leaves the servers that keep running alone
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(theme.app_icon())
@@ -596,6 +598,14 @@ class MainWindow(QMainWindow):
         start = self.store.find(self.store.settings.last_profile) or self.store.profiles[0]
         self._select_profile(start)
         self._restore_geometry()
+        # Servers an earlier launcher left running: busy at once, before the control service (here) or the
+        # local socket and the start at sign-in (app.py, after this) can serve a command.
+        self.detached_records = DetachedRecords(records_path(self.store.path))
+        self.manager.set_detached_records(self.detached_records)
+        self.manager.set_log_lines(self.store.settings.log_max_lines)
+        self.manager.reattach_gone.connect(self._on_reattach_gone)
+        self.manager.detached_gone.connect(self._on_detached_gone)
+        self._reattach_detached()
 
         self.gpu_monitor.start()
         self._sync_watched_ports()
@@ -857,6 +867,41 @@ class MainWindow(QMainWindow):
         else:
             self._show_load_error()
 
+    def _reattach_detached(self) -> None:
+        """Load the record file and take over the servers listed in it (see detached.py)."""
+        records = self.detached_records
+        records.load()
+        if records.load_error:
+            self.statusBar().showMessage(records.load_error, 30000)
+            self._tray_notice(records.load_error)
+        if not records.servers:
+            return
+        for profile_id in records.servers:
+            self._ensure_log(profile_id)
+
+        def catalog_for(snapshot: Profile) -> Catalog:
+            return self.catalog_for(self.store.find(snapshot.id) or snapshot)
+
+        self.manager.reattach(catalog_for, self.store.settings.stop_timeout)
+
+    def _on_reattach_gone(self, names: list) -> None:
+        if not names:
+            return
+        quoted = [f"'{n}'" for n in names]
+        if len(quoted) == 1:
+            text = f"{quoted[0]} was not running any more when the launcher started."
+        else:
+            text = f"{', '.join(quoted[:-1])} and {quoted[-1]} were not running any more when the launcher started."
+        self._tray_notice(text)
+
+    def _on_detached_gone(self, profile_id: str) -> None:
+        if self.notifier is not None:
+            self.notifier.detached_gone(self._profile_name(profile_id))
+
+    def _detached_inst(self, profile_id: str):
+        inst = self.manager.instance(profile_id)
+        return inst if inst is not None and getattr(inst, "detached", False) and inst.active else None
+
     def _show_load_error(self) -> None:
         if self._load_error_pending:
             self._load_error_pending = False
@@ -1025,6 +1070,12 @@ class MainWindow(QMainWindow):
         if state == State.RUNNING and self._responding.get(profile.id, True) is False:
             # Yellow, not red: it may only be busy loading a large model.
             return "Not responding", theme.TONE_BUSY, False
+        detached = self._detached_inst(profile.id)
+        if detached is not None:
+            if state == State.STARTING and detached.checking:
+                return "Checking", theme.TONE_BUSY, False
+            if state == State.RUNNING:
+                return "Running (detached)", theme.TONE_OK, False
         return state.value, theme.STATE_TONES[state], False
 
     def _refresh_row(self, profile: Profile):
@@ -1036,6 +1087,8 @@ class MainWindow(QMainWindow):
         status = self._statuses.get(profile.id)
         if state == State.RUNNING and status is not None and self._responding.get(profile.id, True):
             text = status.text()   # "2 running · 5 waiting · 14.2 GB" instead of the word Running
+            if self._detached_inst(profile.id) is not None:
+                text += " (detached)"
         sub = f"port {profile.port}  ·  {gpu_summary(profile)}"
         if external:
             sub = "In use  ·  " + sub
@@ -1807,7 +1860,7 @@ class MainWindow(QMainWindow):
         self._sync_watched_ports()
         self._sync_polling()
         self._refresh_tray_tip()
-        if self._quitting and not self.manager.any_active():
+        if self._quitting and not self._quit_still_waiting():
             self._finish_quit()
 
     # ======================================================================
@@ -2265,6 +2318,7 @@ class MainWindow(QMainWindow):
                 self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
             for log in self._logs.values():
                 log.setMaximumBlockCount(settings.log_max_lines)
+            self.manager.set_log_lines(settings.log_max_lines)
             if dialog.close_to_tray.isEnabled():
                 self._set_close_to_tray(dialog.close_to_tray.isChecked())
             if dialog.control_enabled is not None:
@@ -2361,7 +2415,8 @@ class MainWindow(QMainWindow):
     def _refresh_tray_tip(self):
         if self._tray is None:
             return
-        running = [p.name for p in self.store.profiles if self.manager.state(p.id) == State.RUNNING]
+        running = [p.name + (" (detached)" if self._detached_inst(p.id) is not None else "")
+                   for p in self.store.profiles if self.manager.state(p.id) == State.RUNNING]
         self._tray.setToolTip(f"{APP_NAME}\nRunning: {', '.join(running)}" if running else APP_NAME)
 
     def _on_tray_activated(self, reason):
@@ -2419,6 +2474,7 @@ class MainWindow(QMainWindow):
         if self._session_ending:
             # Windows is ending the session: no tray, no question, no waiting.
             self._closing_for_real = True
+            self.manager.release_detached()   # one that did not stop in time keeps its record
             event.accept()
             return
         if self._quitting:
@@ -2437,7 +2493,18 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(APP_NAME)
         count = len(self.manager.active_profiles())
         box.setText(f"{count} ComfyUI instance{'s are' if count != 1 else ' is'} still running.")
-        box.setInformativeText("Instances belong to the launcher: they stop when it exits.")
+        kept = len(self.manager.detached_ids())
+        leave = None
+        if kept:
+            others = count - kept
+            box.setInformativeText(
+                f"{kept} server{'s keep' if kept != 1 else ' keeps'} running after the launcher exits "
+                "(Keep running when the launcher closes)"
+                + (f"; the other{'s stop' if others != 1 else ' stops'}." if others > 0 else ".")
+                + " Stop all and exit stops every one.")
+            leave = box.addButton("Exit", QMessageBox.ButtonRole.AcceptRole)
+        else:
+            box.setInformativeText("Instances belong to the launcher: they stop when it exits.")
         stop = box.addButton("Stop all and exit", QMessageBox.ButtonRole.DestructiveRole)
         theme.set_role(stop, primary=False, danger=True)
         keep = box.addButton("Keep running in the tray", QMessageBox.ButtonRole.AcceptRole) \
@@ -2454,6 +2521,8 @@ class MainWindow(QMainWindow):
         event.ignore()
         if clicked is stop:
             self._begin_quit()
+        elif leave is not None and clicked is leave:
+            self._begin_quit(keep_detached=True)
         elif keep is not None and clicked is keep:
             self._hide_to_tray()
 
@@ -2501,17 +2570,35 @@ class MainWindow(QMainWindow):
         if not self._closing_for_real:
             self._session_ending = False
 
-    def _begin_quit(self):
+    def _begin_quit(self, keep_detached: bool = False):
+        """Stop the servers and exit once they have stopped. ``keep_detached``: leave the servers that keep
+        running when the launcher closes alone (they are not signalled and their records stay)."""
         self._quitting = True
+        self._quit_keeps_detached = bool(keep_detached)
         self._page_opener.stop()
         self.setEnabled(False)
         self.statusBar().showMessage("Stopping all instances ...")
-        self.manager.stop_all()
+        if keep_detached:
+            self.manager.stop_all(include_detached=False)
+        else:
+            self.manager.stop_all()
         limit = (self.store.settings.stop_timeout + 12) * 1000
-        QTimer.singleShot(limit, self.manager.force_stop_all)
+        QTimer.singleShot(limit, self._force_stop_for_quit)
         QTimer.singleShot(limit + 5000, self._finish_quit)
-        if not self.manager.any_active():
+        if not self._quit_still_waiting():
             self._finish_quit()
+
+    def _quit_still_waiting(self) -> bool:
+        """Whether an exit still waits for servers to stop (not for the ones it leaves running)."""
+        if self._quit_keeps_detached:
+            return self.manager.any_active(include_detached=False)
+        return self.manager.any_active()
+
+    def _force_stop_for_quit(self) -> None:
+        if self._quit_keeps_detached:
+            self.manager.force_stop_all(include_detached=False)
+        else:
+            self.manager.force_stop_all()
 
     def _finish_quit(self):
         if self._closing_for_real or self._finishing_quit:
@@ -2533,6 +2620,8 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Retry:
                 break
         self._closing_for_real = True
+        # What still runs and keeps running when the launcher closes is left running, with its record.
+        self.manager.release_detached()
         self.control_http.stop()
         self.watcher.stop()
         self.status_poller.unwatched_all()

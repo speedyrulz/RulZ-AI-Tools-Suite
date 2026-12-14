@@ -66,6 +66,8 @@ class Command(QObject):
 
     ``finished`` gives (exit code, stdout, stderr). The exit code is -1 when the
     program could not be started, crashed, or took longer than the timeout.
+    ``no_answer`` is True (when ``finished`` is emitted) only for the first and the last of these: the
+    program never ran, or it did not end in time.
     """
     finished = Signal(int, str, str)
 
@@ -73,6 +75,7 @@ class Command(QObject):
                  timeout_ms: int = 20000, parent: QObject | None = None):
         super().__init__(parent)
         self._done = False
+        self.no_answer = False
         self._stdin = stdin_text
         self._proc = QProcess(self)
         self._proc.setProcessEnvironment(process_environment())
@@ -107,11 +110,13 @@ class Command(QObject):
 
     def _on_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
+            self.no_answer = True
             self._finish(-1)
 
     def _on_timeout(self):
         if self._done:
             return
+        self.no_answer = True
         self._proc.kill()
         self._finish(-1)
 
@@ -125,6 +130,11 @@ def run_bash(script: str, distro: str = "", user: str = "", timeout_ms: int = 20
 def list_distros(parent: QObject | None = None) -> Command:
     """``wsl -l -q``: one installed distro name per line."""
     return Command(WSL_EXE, ["-l", "-q"], None, 10000, parent)
+
+
+def list_running(parent: QObject | None = None) -> Command:
+    """``wsl -l --running -q``: the distros that run now. Asking does not start WSL."""
+    return Command(WSL_EXE, ["-l", "--running", "-q"], None, 15000, parent)
 
 
 def parse_distros(text: str) -> list[str]:

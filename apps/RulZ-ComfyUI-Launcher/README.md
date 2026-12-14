@@ -54,6 +54,10 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
   for the number of minutes you set. One minute before, the log and the status bar warn you.
   It uses the normal stop (Ctrl+C first), and never stops a server that does not answer or whose
   state cannot be read. Off by default.
+- **Keep running when the launcher closes.** A configuration can leave its server running when
+  the launcher exits or crashes. The next launcher that starts with the same config file finds
+  it again: its log, status, Stop and Stop all work as before. See "Servers that keep running"
+  below. Off by default.
 - **Notifications.** Messages in the notification area when a server is ready, crashes or is
   restarted, stops, or when WSL RAM runs low. Each kind can be switched on or off in
   Preferences; they need the notification area.
@@ -127,6 +131,7 @@ GitHub Actions, where a failing test stops the release). To run the tests on the
 | Restart if it crashes | Starts the server again when it ends with an error: at most the number of restarts you set within the minutes you set. Off by default. |
 | Stop when idle for | Stops the server with a normal stop (Ctrl+C) after its queue has been empty for this many minutes (1 to 1440; ticking it starts at 30). Never stops a server that does not answer or whose state is unknown. The value the server was started with is used, so an edit applies from the next start. Off by default. |
 | Save the log of each run to a file | Writes each run's output to `logs\<configuration name>\` next to `config.json`. Off by default. |
+| Keep running when the launcher closes | The server keeps running after the launcher closes or crashes. While the launcher is closed there is no crash restart, idle stop or notification; the launcher catches up when it opens again. Applies from the next start. Off by default. |
 | Open the RulZFlow page instead of ComfyUI's | Opens `<server address>/rulzflow/` instead of ComfyUI's own page, both when the server is ready and from **Open in browser**. Takes effect at once, without a restart. If the server has no RulZFlow extension, ComfyUI's normal page opens and the status bar says why. |
 
 The **Command** box always shows what will run.
@@ -249,7 +254,8 @@ A crash restart keeps the card the server was started with.
 ## How instances are run
 
 - Each instance is one `wsl.exe` process with ComfyUI attached to it. They live and end
-  together, so instances belong to the launcher: **closing the launcher stops them.**
+  together, so instances belong to the launcher: **closing the launcher stops them**, except
+  the ones with **Keep running when the launcher closes** (see below).
   Closing the window while something runs asks whether to stop everything or keep the
   launcher running in the notification area. To always keep it there instead, tick
   **Closing the window keeps the launcher in the tray** in Preferences (or **Close to tray**
@@ -263,6 +269,38 @@ A crash restart keeps the card the server was started with.
   If it uses a configuration's port, the launcher shows "Port in use (not started here)"
   and refuses to start a second server on that port.
 
+## Servers that keep running
+
+With **Keep running when the launcher closes** ticked, a configuration's server is started
+differently:
+
+- Its `wsl.exe` runs on its own, outside the launcher's job object, so it survives the launcher
+  closing, being ended from Task Manager or crashing. Its output goes to a log file inside WSL,
+  `~/.cache/rulz-comfy-launcher/<configuration id>/comfyui.log` (the folder is readable only by
+  you). A second, short-lived `wsl.exe` that belongs to the launcher follows that file, so the log
+  view, log files and the ready message work as for any server.
+- The launcher lists such servers in `<config name>.detached.json` next to the config file. The
+  entry is written before the server starts and removed once it is known to have ended.
+- When the launcher opens again, each listed server is "Checking" until the launcher knows whether
+  it still runs: it counts as busy for starts, GPU and port checks, `rcl` and the control service
+  from the first moment. If its distro is not running (asking does not start WSL), or its process
+  is gone (the process number, its start time and WSL's boot id must all match), the entry is
+  dropped, its log says "'<name>' was not running any more when the launcher started." and one
+  tray message says the same. Otherwise it shows as **Running (detached)** again, with the last
+  lines of its log, its status, Stop, crash restart and idle stop.
+- While the launcher is closed nothing looks after the server: no crash restart, no idle stop,
+  no notifications. The log file in WSL keeps growing meanwhile; it is moved to `comfyui.log.1`
+  at each start.
+- If such a server ends while the launcher runs and its exit code cannot be known (it was
+  re-attached and Windows could not give the old `wsl.exe` back), the log says so and a tray
+  message reports it; it is not restarted, because nothing shows that it crashed.
+- Closing the window asks as before and says how many servers keep running. **Exit** leaves them
+  running; **Stop all and exit** stops them too. **Stop all**, `rcl --stop-all` and
+  `POST /stop-all` stop them as well, and so does signing out or shutting down Windows (Windows
+  would end them anyway).
+- Not tested: a distro in which no other WSL session is open. WSL may stop such a distro after a
+  while once the launcher has closed; the next launcher then reports the server as gone.
+
 ## Files
 
 | Path | Content |
@@ -272,6 +310,7 @@ A crash restart keeps the card the server was started with.
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. Also what a quiet start (`--minimized`, `--autostart`) could not show in a box. |
 | `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
 | Startup folder (`shell:startup`), `RulZ ComfyUI Launcher.lnk` | The sign-in shortcut from Preferences. A launcher with `--config` uses a name with a short code after it. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.detached.json` | The servers that keep running when the launcher closes (named after the config file). Readable only by your Windows user. An unreadable file is renamed to `config.detached.unreadable-<time>.json` and reported. |
 | `%APPDATA%\RulZ ComfyUI Launcher\logs\` | Log files of the configurations that have **Save the log of each run to a file** on, one folder for each. It sits next to the config file, so a launcher started with `--config` has its own. |
 
 ## Code layout
@@ -282,6 +321,7 @@ A crash restart keeps the card the server was started with.
 | `rulz_comfy_launcher/options.py` | The option catalog and its categories. |
 | `rulz_comfy_launcher/command.py` | Command line building, checks, the bash launch script. |
 | `rulz_comfy_launcher/instance.py` | Running instances: start, stop, restart, the start queue. |
+| `rulz_comfy_launcher/detached.py`, `detachedrun.py`, `winproc.py` | Servers that keep running when the launcher closes: the instance, the re-attach check, the record file and scripts, and the Windows process lookup. |
 | `rulz_comfy_launcher/wsl.py`, `gpus.py`, `winjob.py` | `wsl.exe` helpers, GPU monitor, Windows job object. |
 | `rulz_comfy_launcher/textstream.py` | Terminal-style handling of process output. |
 | `rulz_comfy_launcher/notify.py`, `wslmem.py`, `logfile.py` | Tray messages, the WSL RAM reader, log files. |
@@ -297,7 +337,9 @@ A crash restart keeps the card the server was started with.
 
 ## Limits
 
-- Instances do not survive the launcher: there is no "detach and re-attach later".
+- Only configurations with **Keep running when the launcher closes** survive the launcher.
+- Two config files (`--config`) that share a configuration id (a copied config file) share one run
+  folder inside WSL; do not run the same configuration from both at once.
 - All WSL distros share one set of network ports, so two instances cannot use the same
   port even in different distros.
 - The launcher warns about low WSL RAM but cannot stop WSL from running out. Two instances that

@@ -119,6 +119,7 @@ class Profile:
     restart_window_minutes: int = 10  # length of that window in minutes (1..1440)
     log_to_file: bool = False         # also write the server output to a log file
     idle_stop_minutes: int = 0        # stop the server after this many idle minutes (0 = off, 1..1440)
+    keep_running: bool = False        # the server keeps running when the launcher closes (detached.py)
 
     def to_dict(self) -> dict:
         return {
@@ -145,6 +146,7 @@ class Profile:
             "restart_window_minutes": self.restart_window_minutes,
             "log_to_file": self.log_to_file,
             "idle_stop_minutes": self.idle_stop_minutes,
+            "keep_running": self.keep_running,
         }
 
     @staticmethod
@@ -191,6 +193,7 @@ class Profile:
         p.restart_window_minutes = _clamped_int(data, "restart_window_minutes", 10, 1, 1440)
         p.log_to_file = _flag(data, "log_to_file", False)
         p.idle_stop_minutes = _clamped_int(data, "idle_stop_minutes", 0, 0, 1440)
+        p.keep_running = _flag(data, "keep_running", False)
         return p
 
     def clone(self, name: str) -> "Profile":

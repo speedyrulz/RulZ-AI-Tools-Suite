@@ -64,6 +64,11 @@ class Notifier(QObject):
         if self._settings().notify_crash:
             self._show(name, f"{name} was not restarted: {reason}", info=False)
 
+    def detached_gone(self, name: str) -> None:
+        """A server that keeps running when the launcher closes has ended, and how is not known."""
+        if self._settings().notify_crash:
+            self._show(name, f"{name} is not running any more (its exit code is not known).", info=False)
+
     def not_responding(self, name: str) -> None:
         if self._settings().notify_crash:
             self._show(name, f"{name} is not answering. It may be loading a model, or stuck.", info=False)

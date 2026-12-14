@@ -296,6 +296,9 @@ class InstanceManager(QObject):
     # A queued start nobody is watching (a batch from rcl, the control service or sign-in) that the
     # unattended check refused right before it would have started: profile id, reasons.
     queued_start_refused = Signal(str, str)
+    # Servers that keep running when the launcher closes (detached.py):
+    reattach_gone = Signal(list)           # names found not running any more when the launcher started
+    detached_gone = Signal(str)            # profile id: it ended while watched, how is not known
 
     def __init__(self, job=None, parent: QObject | None = None):
         super().__init__(parent)
@@ -314,6 +317,9 @@ class InstanceManager(QObject):
         self._queue_timer = QTimer(self)
         self._queue_timer.setSingleShot(True)
         self._queue_timer.timeout.connect(self._start_next)
+        self._records = None        # detachedrun.DetachedRecords; None: no record file (tests)
+        self._log_lines = 5000      # old log lines shown when a detached server is re-attached
+        self._reattach_checker = None
 
     # -- queries ------------------------------------------------------------
     def instance(self, profile_id: str) -> Instance | None:
@@ -346,14 +352,56 @@ class InstanceManager(QObject):
     def active_ids(self) -> list[str]:
         return [pid for pid, inst in self._instances.items() if inst.active]
 
-    def any_active(self) -> bool:
-        return bool(self._queue) or bool(self._restart) or any(i.active for i in self._instances.values())
+    def any_active(self, include_detached: bool = True) -> bool:
+        """Anything running, starting, stopping or waiting. ``include_detached`` False leaves out servers
+        that keep running when the launcher closes (an exit waits only for the others)."""
+        if include_detached:
+            return bool(self._queue) or bool(self._restart) or any(i.active for i in self._instances.values())
+        return any(i.active for i in self._instances.values() if not getattr(i, "detached", False))
+
+    def detached_ids(self) -> list[str]:
+        """Active servers that keep running when the launcher closes."""
+        return [pid for pid, inst in self._instances.items() if inst.active and getattr(inst, "detached", False)]
 
     # -- actions ------------------------------------------------------------
     def set_unattended_check(self, fn: Callable[[Profile], str | None] | None) -> None:
         """Set the check run before an automatic restart and before each queued unattended start (see
         ``start_many``): it returns a reason to refuse, or None."""
         self._unattended_check = fn
+
+    def set_detached_records(self, records) -> None:
+        """The record file of the servers that keep running when the launcher closes."""
+        self._records = records
+
+    def set_log_lines(self, lines: int) -> None:
+        self._log_lines = int(lines)
+        for inst in self._instances.values():
+            if getattr(inst, "detached", False):
+                inst.set_log_lines(self._log_lines)
+
+    def reattach(self, catalog_for: Callable[[Profile], Catalog | None], stop_timeout: int = 10) -> list[str]:
+        """Take over the servers an earlier launcher left running (from the record file). They are busy
+        ("checking") at once; whether each still runs is found out in the background. Returns their ids."""
+        if self._records is None or not self._records.servers:
+            return []
+        from .detached import ReattachChecker, reattach_instances
+
+        def make(profile_id: str):
+            return self._make_instance(profile_id, True)
+
+        made = reattach_instances(self._records, make, catalog_for, stop_timeout, self.is_busy)
+        if made:
+            checker = ReattachChecker(made, self)
+            checker.finished_group.connect(self.reattach_gone)
+            self._reattach_checker = checker
+            QTimer.singleShot(0, self, checker.start)
+        return [inst.profile_id for inst in made]
+
+    def release_detached(self) -> None:
+        """The launcher exits: stop watching the servers that keep running (their records stay)."""
+        for inst in self._instances.values():
+            if getattr(inst, "detached", False):
+                inst.release()
 
     def set_stagger_seconds(self, seconds: float) -> None:
         """The pause between queued starts (also used by automatic restarts)."""
@@ -365,14 +413,34 @@ class InstanceManager(QObject):
         return self._start_now(profile, catalog, stop_timeout)
 
     def _start_now(self, profile: Profile, catalog: Catalog, stop_timeout: int = 10) -> bool:
+        detached = bool(profile.keep_running)
         inst = self._instances.get(profile.id)
+        if inst is not None and not inst.active and bool(getattr(inst, "detached", False)) != detached:
+            # The option was switched since the last run: the other kind of instance.
+            self._drop_instance(profile.id)
+            inst = None
         if inst is None:
-            inst = Instance(profile.id, self._job, self)
-            inst.state_changed.connect(self._on_state_changed)
-            inst.output.connect(self.output)
-            inst.ready.connect(self.ready)
-            self._instances[profile.id] = inst
+            inst = self._make_instance(profile.id, detached)
         return inst.start(profile, catalog, stop_timeout)
+
+    def _make_instance(self, profile_id: str, detached: bool):
+        if detached:
+            from .detached import DetachedInstance
+            inst = DetachedInstance(profile_id, self._job, self._records, self._log_lines, self)
+            inst.gone.connect(self.detached_gone)
+        else:
+            inst = Instance(profile_id, self._job, self)
+        inst.state_changed.connect(self._on_state_changed)
+        inst.output.connect(self.output)
+        inst.ready.connect(self.ready)
+        self._instances[profile_id] = inst
+        return inst
+
+    def _drop_instance(self, profile_id: str) -> None:
+        inst = self._instances.pop(profile_id, None)
+        if inst is not None:
+            inst.state_changed.disconnect(self._on_state_changed)
+            inst.deleteLater()
 
     def start_many(self, items: list[tuple[Profile, Catalog]], stagger_seconds: float,
                    stop_timeout: int = 10, unattended: bool = False) -> None:
@@ -411,15 +479,19 @@ class InstanceManager(QObject):
         if inst:
             inst.force_stop()
 
-    def stop_all(self) -> None:
+    def stop_all(self, include_detached: bool = True) -> None:
+        """Stop everything. ``include_detached`` False leaves the servers that keep running when the
+        launcher closes alone (a normal exit)."""
         self._clear_waiting()
         for inst in list(self._instances.values()):
-            inst.stop()
+            if include_detached or not getattr(inst, "detached", False):
+                inst.stop()
 
-    def force_stop_all(self) -> None:
+    def force_stop_all(self, include_detached: bool = True) -> None:
         self._clear_waiting()
         for inst in list(self._instances.values()):
-            inst.force_stop()
+            if include_detached or not getattr(inst, "detached", False):
+                inst.force_stop()
 
     def restart(self, profile: Profile, catalog: Catalog, stop_timeout: int = 10) -> None:
         inst = self._instances.get(profile.id)
