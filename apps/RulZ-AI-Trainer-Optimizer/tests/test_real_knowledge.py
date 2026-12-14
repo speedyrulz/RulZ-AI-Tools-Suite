@@ -82,3 +82,51 @@ def test_real_knowledge(tmp_path):
                         except Exception as exc:
                             failures.append(f'{model}/{goal}/{focus}/{count}/{vram}: {exc}')
     assert not failures, '\n'.join(failures)
+
+
+def test_real_race_sides(tmp_path):
+    """Every race_sides entry in the real knowledge validates, builds race rows for its model on several datasets and
+    goals, and makes a race config the trainer reads (and, with torch, its race.validate accepts)."""
+    from rulz_optimizer import race
+    k = load(ROOT)
+    assert not validate(k, set(KEYS))
+    disputed = [(m, key) for m in k.models for key in race.raceable(k, m)]
+    assert len(disputed) >= 10
+    sys.path.insert(0, str(APP.parent / 'RulzTrainer'))
+    try:
+        from rulztrainer.config import TrainConfig
+    except ImportError:
+        TrainConfig = None
+    try:
+        from rulztrainer import race as trainer_race  # imports torch
+    except ImportError:
+        trainer_race = None
+    Image.new('RGB', (32, 32), 'red').save(tmp_path / 'image.png')
+    failures = []
+    for model, key in disputed:
+        for count in (10, 30, 120):
+            for goal in ('likeness', 'balanced', 'quick'):
+                image = ImageInfo(tmp_path / 'image.png', 1024, 1024, 1.0, 'subject')
+                scan = DatasetScan([tmp_path], [image] * count, [], count, 1.0, 1024, {}, [], [], 'subject', [])
+                try:
+                    rec = recommend(k, model, scan, Goals(goal, 'face_body', vram_gb=48))
+                    try:
+                        rows = race.race_rows(k, rec, key)
+                    except ValueError as exc:
+                        # an automagic side under isolation (H3): the trainer would train it as AdamW, so the
+                        # rows are refused; with isolation off on the page they race
+                        if 'Isolation' not in str(exc) or not rec.config().get('isolation'):
+                            raise
+                        rec.choices['isolation'].value = False
+                        rows = race.race_rows(k, rec, key)
+                    assert rows[0] == {'name': 'current'} and rows[-1] == {'name': 'twin'} and len(rows) >= 3
+                    cfg, _ = race.race_config(build_config(rec, 'test'), rows, seed=42)
+                    assert cfg['steps'] % cfg['probe_every'] == 0
+                    if TrainConfig is not None:
+                        tc = TrainConfig.from_dict(cfg)
+                        if trainer_race is not None:
+                            tc.validate()
+                            trainer_race.validate(tc)
+                except Exception as exc:
+                    failures.append(f'{model}.{key}/{count}/{goal}: {exc}')
+    assert not failures, '\n'.join(failures)

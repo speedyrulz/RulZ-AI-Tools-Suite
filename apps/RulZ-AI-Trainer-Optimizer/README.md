@@ -21,7 +21,10 @@ can ask an AI assistant on your PC for a second opinion.
    train (and, on vast.ai, about what it costs), worked out from your own earlier runs of the same model. With no
    earlier run it says so; it is never made up. It reads the training clock of runs from RulZ AI Trainer 4.10.0 or newer.
    With likeness probes on, the recommendation also sets `likeness_patience` to 5, the trainer's own early stop (it stops
-   the run after five probes without a new best); every recent RulZ AI Trainer has it.
+   the run after five probes without a new best); every recent RulZ AI Trainer has it. Under the scan, the trainer's own
+   **dataset check** shows how many photos are headshots, waist-up and full body, its warnings and the matching dataset
+   rules; you can start that check from here (see *Dataset check* below). A setting rated **Disputed** that has known
+   alternatives gets **Race these** (see *Race a disputed setting* below).
 2. **Runs**: read RulZ AI Trainer run folders, see likeness over steps, the best checkpoint by face, body and combined
    with its probe images, the samples of any step, the flaws the numbers show (including out-of-memory errors in the
    log), tick the flaws you see in the images, and get a corrected next config. **Copy to ComfyUI** puts a best
@@ -186,6 +189,44 @@ from before. This is advice you choose to follow: the recommendation never chang
 It needs a RulZ AI Trainer with run history. The blind votes need RulZ AI Trainer 4.17.0 or newer, and the likeness
 scores on one common scale need 4.75.0 or newer; with an older trainer your runs are still listed and ranked by your
 marks (and votes where there are any), without scores. With no trainer folder set, or a history that cannot be read, the section says so in one line.
+
+## Race a disputed setting
+
+Where the sources disagree about a setting (rated **Disputed**) and give a concrete value for the other side, the row
+gets **Race these**. It writes one RulZ AI Trainer race config: the recommendation as it stands (row `current`), one
+row per side you tick, and a `twin` row identical to `current`. The twin is the noise ruler: two equal runs drift apart
+by a few points, so only a gap larger than that, and at least 4 points of mean combined likeness over the second half
+of the run, counts. Every row trains all the steps (nothing is dropped early), so the dialog shows rows x steps and the
+time and cost for that. One race is one seed, which is weak evidence: tick **Also save a second-seed copy** to get the
+same race on seed 1234 (or 42), and trust a row only when it is ahead on both. The race needs likeness probes (face
+and/or body references). Save, Validate and Queue work as on the page, and RulZ AI Trainer checks the race before it is
+queued. On the Runs tab a race run gets a **Race verdict** card: each row's mean, its gap to `current`, the ruler, and
+ahead / behind / too close to call; it never names a winner when the gap is too small.
+
+Some sides cannot race in one run, and the dialog says why: a side that would change settings a race shares (race
+those as two runs), automagic or Keel while LoRA Isolation is on (the trainer trains them as AdamW then; turn Isolation
+off), and Prodigy (prodigyplus cannot race).
+
+## Dataset check
+
+The Recommend tab shows RulZ AI Trainer's own dataset check for each dataset folder: how many photos are headshots,
+waist-up and full body, its warnings (near-duplicates, faces too small or cut off, and so on) and the knowledge's
+dataset rules that apply (few close-ups, one framing only, no distant shots). It reads the check the trainer saved in
+the dataset's `.rulz_cache` folder and says when the photos changed since. **Run the trainer's dataset check** runs it
+the way the trainer's Dataset page does: on the CPU (never the GPU), which can take many minutes, writing
+`.rulz_cache` inside the dataset folder, and downloading the face and pose detector models the first time. It needs
+RulZ AI Trainer 4.18.0 or newer.
+
+## Ask AI to look at your samples
+
+On the Runs tab, under the flaws you tick, **Ask AI to look at these images** sends up to 6 probe or sample images of
+one step to the AI helper you choose and asks which flaws from the list it sees. Every time, a dialog first shows
+exactly the images that will leave this PC and which company's servers they go to; nothing happens until you press
+Send, and nothing is remembered. The images are re-saved without their metadata and at most 1024 px; no file paths,
+run names, prompts or trigger words are sent. The answer is a list of suggested flaws, each with the images and a
+reason; they are ticked only when you press **Add to my ticks**. If the AI declines to judge the images (for example
+because they show nudity) or answers in another form, the tab says so: that never means no flaws. All four helpers
+(Claude Code, Codex, Grok Build, Antigravity) read images in their read-only mode.
 
 ## Ask AI
 
