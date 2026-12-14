@@ -32,16 +32,39 @@ from .neardup import Fingerprint, NearDupIndex, fingerprint
 from .review import CAPPED_MESSAGE, NearMissStore, is_near_miss, recheck_items
 from .seen import SeenSet, load_seen
 from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, RunStorage, make_run_dir, run_dir_tag
-from .urls import in_path_scope, link_allowed, looks_like_page, normalize_page_url, page_key, path_scope, site_key
+from .signin import CONTEXT_VIEWPORT, load_session_state
+from .urls import (
+    in_path_scope, link_allowed, looks_like_login, looks_like_page, normalize_page_url, page_key, path_scope, risky_link,
+    signin_key, site_key,
+)
 
 log = logging.getLogger("crawler_app.runs")
 
 FINAL_STATUSES = {"done", "cancelled", "failed"}
 ENGINE_DOWN_MESSAGE = "The model server is not responding. Start the model, then press Resume."
 DISK_FULL_MESSAGE = "The disk the matches are saved to is full. Free some space, then press Resume."
+SIGNED_OUT_MESSAGE = "The site seems to have signed you out; sign in again."
+SIGNED_OUT_PAGES = 3  # pages in a row sent to a sign-in page before a signed-in crawl stops
 TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites matches.json
 CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
 READ_AHEAD = 4  # folder scans: files read in worker threads ahead of the one being judged
+
+def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
+    """A signed-in crawl's picture with every http(s) address that could sign out or change the account
+    (risky_link) dropped; None when none is left. data: pictures are kept."""
+    kept: list[str] = []
+    guesses = 0
+    for i, u in enumerate(cand.urls):
+        if u.startswith(("http://", "https://")) and risky_link(u):
+            continue
+        kept.append(u)
+        guesses += i < cand.guesses
+    if not kept:
+        return None
+    if len(kept) == len(cand.urls):
+        return cand
+    return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
+
 
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
@@ -168,6 +191,10 @@ class RunOptions:
     # stay empty). skip_seen_from: the name of an earlier run's folder: skip the pictures it saw (see seen.py).
     recheck_from: str | None = None
     skip_seen_from: str | None = None
+    # 1.13.0: crawl with the saved sign-in of `url`'s site (signin.py), worked out from `url` when the run starts.
+    # Only this flag is kept here (and so in matches.json and queue.json), never a site, cookie or state.
+    # Folder scans and re-checks ignore it.
+    use_signin: bool = False
 
     def __post_init__(self) -> None:
         if not self.tags:
@@ -233,6 +260,9 @@ class Run:
         self._cancelling = False
         self._saves: set[asyncio.Future] = set()  # matched files being written in worker threads
         self.control_count = 0  # bumped by every pause, resume and cancel (see the resume route)
+        # 1.13.0: a saved sign-in was loaded into this run's browser context. Then links that could sign the user
+        # out or change the account are not followed, and redirects to a sign-in page are watched for.
+        self._signed_in = False
 
     # ---- control ---------------------------------------------------------------------
 
@@ -468,9 +498,11 @@ class Run:
         # accept_downloads=False: a link that turns out to be a file download (a "download all" zip
         # behind /gallery/12/download) is refused, instead of streaming into a temp folder until
         # the run ends.
+        storage_state = await self._signin_state() if o.use_signin else None
         self._context = await self.browser.new_context(
-            user_agent=BROWSER_UA, viewport={"width": 1366, "height": 900}, accept_downloads=False
+            user_agent=BROWSER_UA, viewport=dict(CONTEXT_VIEWPORT), accept_downloads=False, storage_state=storage_state
         )
+        self._signed_in = storage_state is not None
         self._mark_running()
 
         fetch_q: asyncio.Queue[ImageCandidate | None] = asyncio.Queue(maxsize=200)
@@ -482,6 +514,22 @@ class Run:
         if self.stats["pages_crawled"] == 0 and not self.message:
             self.message = self.errors[-1] if self.errors else "No pages could be crawled."
         return "done", self.message
+
+    async def _signin_state(self) -> dict[str, Any] | None:
+        """The saved sign-in for the start address's site, as a Playwright storage state (kept only in the browser
+        context, never on the run); None, with a note, when there is none. The cookies go only where the browser's
+        own domain rules send them: page loads and image downloads (context.request) share that cookie jar."""
+        try:
+            site = signin_key(self.opts.url)
+            state = await asyncio.to_thread(load_session_state, self.s.sessions_dir, self.opts.url)
+        except ValueError:
+            state, site = None, self.opts.url[:200]
+        except OSError as e:
+            self._error(f"Could not read the saved sign-in: {e.strerror or type(e).__name__}; searching without it.")
+            return None
+        if state is None:
+            self._error(f"There is no saved sign-in for {site}; searching without one.")
+        return state
 
     async def _main_folder(self) -> tuple[str, str]:
         self._mark_running()
@@ -640,6 +688,7 @@ class Run:
         loaded = 0
         links_followed = 0  # links that passed the link patterns and were queued
         filtered_links: set[str] = set()  # links the link patterns left out
+        sent_to_login = 0  # signed in: pages in a row that were redirected to a sign-in page
 
         def in_crawl(u: str) -> bool:
             """Inside the site (and the folder, with Stay in this folder); anything before the start page
@@ -688,6 +737,19 @@ class Run:
                 next_load_at = time.monotonic() + delay
                 loaded += 1
 
+                if self._signed_in:
+                    # Before the checks below: a second redirect to the same /login, or one to a sign-in provider's
+                    # site, must count too. A redirect only from http to https or to www does not.
+                    if page_key(page.url) != page_key(url) and looks_like_login(page.url):
+                        sent_to_login += 1
+                        seen_pages.add(page_key(page.url))
+                        self._error(f"page {url[:200]} sent the crawl to a sign-in page ({page.url[:200]})")
+                        if sent_to_login >= SIGNED_OUT_PAGES:
+                            self.message = SIGNED_OUT_MESSAGE
+                            break
+                        continue
+                    sent_to_login = 0
+
                 # The checks above were for the link; a redirect can land anywhere, so check where the
                 # page really is before taking its images and links. (load_page already skipped the
                 # scrolling on a page outside the crawl.)
@@ -730,6 +792,13 @@ class Run:
                         continue
                     if self.stats["images_found"] >= o.max_images:
                         break
+                    if self._signed_in:
+                        # an <a href="/delete/5.jpg"> is fetched as a guessed original, with the cookies: never
+                        # an address that could sign out or change the account, picture or not
+                        cand = _without_risky(cand)
+                        if cand is None:
+                            self._bump("images_blocked")
+                            continue
                     if robots:
                         cand = await self._robots_filter(robots, cand, blocked_origins)
                         if cand is None:
@@ -748,7 +817,10 @@ class Run:
                             and in_path_scope(link, scope)
                             and looks_like_page(link)
                         ):
-                            if link_allowed(link, o.follow_include, o.follow_exclude):
+                            # signed in: never a link that could sign out or change the account (counted as filtered)
+                            if link_allowed(link, o.follow_include, o.follow_exclude) and not (
+                                self._signed_in and risky_link(link)
+                            ):
                                 seen_pages.add(key)
                                 queue.append((link, depth + 1))
                                 links_followed += 1

@@ -145,3 +145,21 @@ def build_refine_message(rubric: str, wrong: Sequence[tuple[str, str]]) -> str:
         false_positives="\n".join(lines["false_positive"]) or "- (none)",
         missed="\n".join(lines["missed"]) or "- (none)",
     )
+
+
+# 1.13.0: the training export (captions and subject boxes). Measured on Qwen3-VL-8B (2026-12-14): asked for a
+# box it answers in 0-1000 coordinates relative to the image, and a caption asked for together with the box
+# comes out about 30% shorter, so the two are separate calls.
+CAPTION_PROMPT = (
+    "Write one detailed caption for this image for training an image model: describe the main subject, "
+    "their appearance, clothing, pose, expression, the setting and the lighting, in plain sentences. "
+    "No lists, no preamble."
+)
+BOX_PROMPT = (
+    'Find the main subject of this image. Answer only with JSON: {"box": [x1, y1, x2, y2]}, '
+    "the box around the main subject."
+)
+BOX_SCALE = 1000.0  # the model's box coordinates run 0..BOX_SCALE across the image, whatever its pixel size
+BOX_SLACK = 50.0  # a coordinate this far outside 0..BOX_SCALE is clamped to the edge; further is not a box
+CAPTION_MAX_TOKENS = 512
+BOX_MAX_TOKENS = 80
