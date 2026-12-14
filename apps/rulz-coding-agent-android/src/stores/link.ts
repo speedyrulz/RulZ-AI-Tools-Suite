@@ -61,7 +61,12 @@ export const useLink = create<LinkStore>((set, get) => {
       set({ computers, currentId, device, loaded: true })
       // Subscribers of that set may have chosen another computer already (a tapped notification that started the app).
       const current = currentComputer()
-      if (current && link.target?.id !== current.id) link.connect(current, device)
+      // One that turned this phone away is not tried by itself (each try counts towards its wrong-code limit):
+      // it shows why, and the owner's Try again, choosing it, or pairing again tries.
+      if (current && link.target?.id !== current.id) {
+        if (current.denied) link.hold(current, device, current.denied)
+        else link.connect(current, device)
+      }
       if (computers !== saved) await savePref('computers', get().computers)
     },
 
@@ -71,8 +76,9 @@ export const useLink = create<LinkStore>((set, get) => {
       const others = get().computers.filter((c) => c.id !== existing?.id)
       const saved: Computer = withoutDenied({ ...computer, id: existing?.id ?? crypto.randomUUID(), slot: existing?.slot ?? freeSlot(others) })
       set((s) => ({ computers: [...s.computers.filter((c) => c.id !== saved.id), saved], currentId: saved.id }))
-      await persist()
+      // Connected together with choosing it, before the save: another choice made meanwhile must not be overruled.
       link.connect(saved, get().device)
+      await persist()
     },
 
     remove: async (id) => {

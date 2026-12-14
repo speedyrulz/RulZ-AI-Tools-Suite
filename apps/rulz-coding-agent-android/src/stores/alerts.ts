@@ -28,7 +28,7 @@ import { useWorkspace } from './workspace'
 // and shows them when the app runs in a desktop browser.
 
 /** The ongoing notification's text, plus the state and project the Quick Settings tile and the widget show. */
-type KeepAliveStatus = { title: string; text: string } & AgentState
+type KeepAliveStatus = { title: string; text: string; /** The computer shown: tapping the notification, tile or widget opens it. */ computerId: string } & AgentState
 
 interface KeepAlive {
   start(o: KeepAliveStatus): Promise<void>
@@ -37,9 +37,11 @@ interface KeepAlive {
   setBusy(o: { busy: boolean }): Promise<void>
   /** `computerId`: tapping the notification opens that computer. */
   notify(o: { id: number; channel: string; title: string; body: string; buttons?: WaitingButtons; computerId?: string }): Promise<void>
-  cancel(o: { id: number }): Promise<void>
+  /** `force`: removes it even while a button press on it is being sent (a forgotten computer). */
+  cancel(o: { id: number; force?: boolean }): Promise<void>
   /** How a notification button press went: native then removes the notification or shows why it failed. */
-  actionDone(o: { token: string; ok: boolean; message: string }): Promise<void>
+  /** `unknown`: the answer went out but wasn't confirmed (said as such, not as a failure). */
+  actionDone(o: { token: string; ok: boolean; message: string; unknown?: boolean }): Promise<void>
   addListener(event: 'notificationAction', listener: (press: NotificationPress) => void): Promise<PluginListenerHandle>
   notificationStatus(): Promise<{ allowed: boolean; problem?: string | null }>
   batteryStatus(): Promise<{ unrestricted: boolean }>
@@ -87,18 +89,30 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 const notifier = new Notifier()
 
 /**
- * The workspace store's value of `synced` when the computer on screen last changed. The workspace holds the
- * chosen computer's state only after a resync that ends later (the switch wipes it first), so it is not
- * compared before: a wiped store must never look like a question answered or a task gone.
+ * The workspace store's value of `synced` when the computer on screen last changed, or its connection last
+ * dropped. The workspace holds that computer's current state only after a resync that ends later (a switch
+ * wipes it first; after a drop it is old), so it is not compared, nor answered from, before: a wiped store must
+ * never look like a question answered or a task gone, and an old question must not be answered.
  */
 let syncedAtSelect = 0
 
 export const useAlerts = create<AlertsState>((set, get) => {
-  const show = async (actions: AlertAction[], computerId?: string): Promise<void> => {
+  /**
+   * Carries out the notifier's actions, one batch after the other: a later batch's question must never be
+   * removed by an earlier batch's cancel that was still on its way. `force`: also while a notification button
+   * press on it is being sent (a forgotten computer's notifications).
+   */
+  let queue: Promise<void> = Promise.resolve()
+  const show = (actions: AlertAction[], computerId?: string, force = false): Promise<void> => {
+    if (!actions.length) return queue
+    queue = queue.then(() => run(actions, computerId, force))
+    return queue
+  }
+  const run = async (actions: AlertAction[], computerId: string | undefined, force: boolean): Promise<void> => {
     for (const a of actions) {
       try {
         if (a.kind === 'cancel') {
-          if (isNative) await KeepAlive.cancel({ id: a.id })
+          if (isNative) await KeepAlive.cancel({ id: a.id, ...(force ? { force } : {}) })
           else await LocalNotifications.cancel({ notifications: [{ id: a.id }] })
           continue
         }
@@ -129,6 +143,21 @@ export const useAlerts = create<AlertsState>((set, get) => {
   const selectedReady = (): boolean => {
     const { currentId } = useLink.getState()
     return !!currentId && link.connected && link.target?.id === currentId && useWorkspace.getState().synced > syncedAtSelect
+  }
+
+  /**
+   * After the computer on screen (re)connects, the app resyncs the workspace; if that request fails, the computer
+   * would stay without notifications until the next reconnect, so it is asked again a few times.
+   */
+  let syncCheck: ReturnType<typeof setTimeout> | null = null
+  const ensureSelectedSynced = (tries = 3): void => {
+    if (syncCheck) clearTimeout(syncCheck)
+    syncCheck = setTimeout(() => {
+      syncCheck = null
+      if (!link.connected || selectedReady() || !useLink.getState().currentId) return
+      void useWorkspace.getState().resync()
+      if (tries > 1) ensureSelectedSynced(tries - 1)
+    }, 10_000)
   }
 
   /** The computer on screen, as the workspace shows it. */
@@ -181,7 +210,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
 
   const currentStatus = (): KeepAliveStatus => {
     const s = combinedStatus(statuses(), useLink.getState().currentId)
-    return s ?? { title: 'Not connected', text: 'Open the app to connect to a computer.', state: 'offline', project: '' }
+    return s ?? { title: 'Not connected', text: 'Open the app to connect to a computer.', state: 'offline', project: '', computerId: '' }
   }
 
   /** A task runs on any connected computer: the phone stays awake so its messages arrive right away. */
@@ -231,37 +260,44 @@ export const useAlerts = create<AlertsState>((set, get) => {
     notifier.pressStart(press.computerId, press.token, press.promptId)
     let ok = false
     let reason = ''
+    /** The answer went out but the app closed that connection itself before the computer confirmed it. */
+    let unknown = false
     try {
       const { computers, currentId } = useLink.getState()
       const ws = useWorkspace.getState()
+      // Only once the computer's whole state arrived on this connection: an old question must not be answered.
       const selected: PressTarget = {
-        connected: link.connected && selectedReady(),
+        connected: selectedReady(),
         computerName: computerOf(currentId ?? '')?.name ?? 'your computer',
         projectPath: ws.project?.path ?? null,
         prompt: ws.prompt
       }
-      const watched = (id: string): PressTarget | undefined => {
-        const w = watcherFor(id)
-        if (!w) return undefined
-        return { connected: w.link.connected, computerName: w.computer.name, projectPath: w.summary.project?.path ?? null, prompt: w.summary.prompt }
-      }
+      const watched = (id: string): PressTarget | undefined => watcherFor(id)?.pressTarget()
       const route = routePress(press, { computers, currentId, selected, watched })
       if (!route.check.ok) reason = route.check.message
       else if (route.to === 'selected') {
+        const target = link.target
         ok = await ws.answer(press.promptId, route.check.answer, (m) => (reason = m))
-        if (!ok && !reason) reason = 'That question was already answered.'
+        // Another computer was chosen meanwhile (the connection was closed by the app): not known whether it arrived.
+        if (!ok && (link.target !== target || useLink.getState().currentId !== currentId)) unknown = true
+        else if (!ok && !reason) reason = 'That question was already answered.'
       } else if (route.to === 'watcher') {
         const w = watcherFor(press.computerId)
-        const error = w ? await w.answer(press.promptId, route.check.answer) : `Not connected to ${computerOf(press.computerId)?.name ?? 'that computer'}.`
-        ok = error === null
-        reason = error ?? ''
+        const r = w ? await w.answer(press.promptId, route.check.answer) : ({ status: 'failed', message: `Not connected to ${computerOf(press.computerId)?.name ?? 'that computer'}.` } as const)
+        ok = r.status === 'sent'
+        unknown = r.status === 'unknown'
+        reason = r.status === 'failed' ? r.message : ''
       }
     } catch (e) {
       ok = false
       reason = message(e)
     } finally {
-      await KeepAlive.actionDone({ token: press.token, ok, message: reason }).catch(() => undefined)
-      notifier.pressEnd(press.computerId, press.token)
+      if (unknown) reason = 'The app switched computers before yours confirmed it. Open the app to check.'
+      await KeepAlive.actionDone({ token: press.token, ok, message: reason, ...(unknown ? { unknown } : {}) }).catch(() => undefined)
+      // Not known: the computer's next state decides the notification (it goes if the question did). The one on
+      // screen may have been seen already: it is looked at again now.
+      notifier.pressEnd(press.computerId, press.token, !unknown)
+      if (unknown && press.computerId === useLink.getState().currentId) observeSelected()
     }
   }
 
@@ -323,14 +359,19 @@ export const useAlerts = create<AlertsState>((set, get) => {
         if (s.state.kind !== prev.state.kind) syncBusy()
         // A forgotten computer's notifications go with it.
         if (s.computers !== prev.computers) {
-          for (const c of prev.computers) if (!s.computers.some((x) => x.id === c.id)) void show(notifier.forget(c.id, c.slot ?? 0))
+          for (const c of prev.computers) if (!s.computers.some((x) => x.id === c.id)) void show(notifier.forget(c.id, c.slot ?? 0), undefined, true)
         }
         if (s.currentId !== prev.currentId || (s.computers.length > 0) !== (prev.computers.length > 0)) void syncBackground()
         else if (s.state !== prev.state || s.computers !== prev.computers) refreshOngoing()
       })
-      // Ask once, when the app first connects to a computer.
       link.onState((s) => {
-        if (s.kind !== 'connected') return
+        // A dropped connection: what the workspace shows is old until the next resync after reconnecting.
+        if (s.kind !== 'connected') {
+          syncedAtSelect = useWorkspace.getState().synced
+          return
+        }
+        ensureSelectedSynced()
+        // Ask once, when the app first connects to a computer.
         if (active) void syncBackground()
         void loadPref<boolean>('alertsAsked', false).then(async (asked) => {
           if (asked || !wantsAlerts(get().prefs)) return

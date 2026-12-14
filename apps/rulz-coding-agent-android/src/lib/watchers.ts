@@ -13,6 +13,11 @@ import { RemoteLink, type LinkState } from './remote'
 /** What the app knows about a computer it watches. */
 export interface WatchSummary {
   link: LinkState
+  /**
+   * The computer's whole state arrived since the latest connection. Until then the rest is what was known
+   * before (shown, but no notification button is answered from it).
+   */
+  ready: boolean
   project: { path: string; name: string } | null
   running: boolean
   /** The running task. */
@@ -22,7 +27,7 @@ export interface WatchSummary {
   doing: string
 }
 
-export const EMPTY_SUMMARY: WatchSummary = { link: { kind: 'idle' }, project: null, running: false, task: null, prompt: null, doing: '' }
+export const EMPTY_SUMMARY: WatchSummary = { link: { kind: 'idle' }, ready: false, project: null, running: false, task: null, prompt: null, doing: '' }
 
 /** Watchers wait at most this long between tries (the computer on screen: 15 s), to save battery. */
 export const WATCHER_MAX_BACKOFF_MS = 60_000
@@ -36,6 +41,12 @@ export interface WatcherHooks {
   denied: (w: Watcher, reason: string) => void
 }
 
+/**
+ * How sending an answer went: `unknown` when the app itself closed the connection after the answer went out
+ * (the owner chose that computer, or forgot it): the computer may have taken it.
+ */
+export type AnswerResult = { status: 'sent' } | { status: 'failed'; message: string } | { status: 'unknown' }
+
 const samePath = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
@@ -47,6 +58,10 @@ export class Watcher {
   private changeSeq = 0
   /** projects:current requests on their way: single events wait for the full state meanwhile (a task that ended is found there). */
   private resyncing = 0
+  /** Tasks seen starting since the last full state: one can start and end before the next full state arrives. */
+  private readonly seen = new Set<string>()
+  /** The last full state reported, for an observer that came late (replay). */
+  private lastFull: Observation | null = null
   private stopped = false
 
   constructor(
@@ -58,11 +73,12 @@ export class Watcher {
   ) {
     this.link = makeLink()
     this.link.maxBackoffMs = WATCHER_MAX_BACKOFF_MS
-    this.summary = { ...EMPTY_SUMMARY, ...seed, link: { kind: 'idle' } }
+    this.summary = { ...EMPTY_SUMMARY, ...seed, link: { kind: 'idle' }, ready: false }
     this.offs.push(
       this.link.onState((s) => {
         if (this.stopped) return
-        this.update({ link: s })
+        // Every new connection waits for the computer's whole state before its prompt counts.
+        this.update(s.kind === 'connected' ? { link: s } : { link: s, ready: false })
         if (s.kind === 'connected') void this.resync()
         else if (s.kind === 'denied') this.hooks.denied(this, s.reason)
       }),
@@ -90,21 +106,38 @@ export class Watcher {
     this.link.disconnect()
   }
 
-  /** Sends the answer to a waiting prompt, like the workspace's answer. Returns why it failed, or null. */
-  async answer(promptId: string, answer: PromptAnswer): Promise<string | null> {
+  /**
+   * Reports the computer as it is now (the last full state's tasks, with what changed since), to an observer that
+   * started late. Not while reconnecting: the next full state is reported anyway.
+   */
+  replay(fn: (o: Observation) => void): void {
+    if (this.stopped || !this.lastFull || !this.summary.ready) return
+    fn({ ...this.lastFull, ...this.current() })
+  }
+
+  /** What a notification button press is checked against: only after the whole state arrived on this connection. */
+  pressTarget(): PressTarget {
+    return { connected: this.link.connected && this.summary.ready, computerName: this.computer.name, projectPath: this.summary.project?.path ?? null, prompt: this.summary.prompt }
+  }
+
+  /** Sends the answer to a waiting prompt, like the workspace's answer. */
+  async answer(promptId: string, answer: PromptAnswer): Promise<AnswerResult> {
     const { project, prompt } = this.summary
-    if (!project || !prompt || prompt.id !== promptId) return 'That question was already answered.'
+    if (!project || !prompt || prompt.id !== promptId) return { status: 'failed', message: 'That question was already answered.' }
     this.update({ prompt: null })
     this.observeEvent()
     try {
       await this.link.invoke('task:answer', project.path, promptId, answer)
-      return null
+      return { status: 'sent' }
     } catch (e) {
-      if (!this.stopped && !this.summary.prompt && this.summary.project && samePath(this.summary.project.path, project.path)) {
+      // The app closed this connection itself while the answer was out: whether it arrived isn't known. The
+      // computer's next state (on screen now, or gone) settles the notification.
+      if (this.stopped) return { status: 'unknown' }
+      if (!this.summary.prompt && this.summary.project && samePath(this.summary.project.path, project.path)) {
         this.update({ prompt })
         this.observeEvent()
       }
-      return message(e)
+      return { status: 'failed', message: message(e) }
     }
   }
 
@@ -127,20 +160,25 @@ export class Watcher {
     const task = state ? [...state.tasks].reverse().find((t) => t.outcome === 'running') : undefined
     const running = !!state?.running
     this.update({
+      ready: this.link.connected,
       project: state ? { path: state.project.path, name: state.project.name } : null,
       running,
       task: task ? { id: task.id, title: task.title } : null,
       prompt: state?.prompt ?? null,
       doing: running ? this.summary.doing : ''
     })
-    this.hooks.observed(this, {
+    const o: Observation = {
       project: this.summary.project,
       running,
       runningTaskId: task?.id ?? null,
       prompt: this.summary.prompt,
       tasks: state?.tasks ?? [],
-      timeline: state?.timeline ?? []
-    })
+      timeline: state?.timeline ?? [],
+      seenRunning: [...this.seen]
+    }
+    this.seen.clear()
+    this.lastFull = o
+    this.hooks.observed(this, o)
   }
 
   private onEvent(e: AgentEvent): void {
@@ -152,6 +190,7 @@ export class Watcher {
         this.observeEvent()
         break
       case 'task-start':
+        this.seen.add(e.task.id)
         this.update({ running: true, task: { id: e.task.id, title: e.task.title }, doing: '' })
         this.observeEvent()
         break
@@ -159,18 +198,22 @@ export class Watcher {
         this.update({ doing: e.status.phase === 'idle' ? '' : e.status.text })
         break
       case 'task-end':
-        this.update({ running: false, prompt: null, doing: '' })
+        this.update({ running: false, task: null, prompt: null, doing: '' })
         // The full state tells the notifier which task ended, with the agent's last words.
         void this.resync()
         break
     }
   }
 
+  private current(): Observation {
+    const s = this.summary
+    return { project: s.project, running: s.running, runningTaskId: s.task?.id ?? null, prompt: s.prompt }
+  }
+
   /** A single event's change: compared at once, unless a full state is on its way (it holds this change too). */
   private observeEvent(): void {
-    if (this.resyncing) return
-    const s = this.summary
-    this.hooks.observed(this, { project: s.project, running: s.running, runningTaskId: s.task?.id ?? null, prompt: s.prompt })
+    if (this.resyncing || !this.summary.ready) return
+    this.hooks.observed(this, this.current())
   }
 
   private update(patch: Partial<WatchSummary>): void {
@@ -187,8 +230,15 @@ function needsRestart(old: Computer, next: Computer): boolean {
 /** The watchers of all saved computers but the one on screen. */
 export class WatcherSet {
   readonly watchers = new Map<string, Watcher>()
+  /** What the screen showed of a computer that just left it, for its next watcher only. */
+  private readonly seeds = new Map<string, Partial<WatchSummary>>()
 
-  constructor(private readonly make: (computer: Computer) => Watcher) {}
+  constructor(private readonly make: (computer: Computer, seed?: Partial<WatchSummary>) => Watcher) {}
+
+  /** The next watcher of `id` starts out showing `summary` (until it has connected). */
+  seed(id: string, summary: Partial<WatchSummary>): void {
+    this.seeds.set(id, summary)
+  }
 
   /**
    * Every saved computer except the one on screen gets a watcher while `enabled`; with none on screen (the
@@ -203,12 +253,20 @@ export class WatcherSet {
         this.watchers.delete(id)
       }
     }
+    for (const id of [...this.seeds.keys()]) if (!computers.some((c) => c.id === id)) this.seeds.delete(id)
     for (const c of want) {
       if (this.watchers.has(c.id)) continue
-      const w = this.make(c)
+      const seed = this.seeds.get(c.id)
+      this.seeds.delete(c.id)
+      const w = this.make(c, seed)
       this.watchers.set(c.id, w)
       w.start()
     }
+  }
+
+  /** Hands every watcher's last full state to an observer that started late. */
+  replay(fn: (w: Watcher, o: Observation) => void): void {
+    for (const w of this.watchers.values()) w.replay((o) => fn(w, o))
   }
 
   stopAll(): void {
@@ -285,13 +343,16 @@ export function countLine(list: ComputerStatus[]): string {
   return `${list.length} computers: ${parts.length ? parts.join(', ') : 'nothing running'}`
 }
 
-/** The one status the ongoing notification, the tile and the widget show: the computer that needs the owner most. */
-export function combinedStatus(list: ComputerStatus[], currentId: string | null): ({ title: string; text: string } & AgentState) | null {
+/**
+ * The one status the ongoing notification, the tile and the widget show: the computer that needs the owner most.
+ * `computerId`: that computer, so tapping them opens it.
+ */
+export function combinedStatus(list: ComputerStatus[], currentId: string | null): ({ title: string; text: string; computerId: string } & AgentState) | null {
   const pick = mostNeeding(list, currentId)
   if (!pick) return null
   const line = statusLine(pick.input)
   const state = agentState(pick.input)
-  if (list.length < 2) return { ...line, ...state }
+  if (list.length < 2) return { ...line, ...state, computerId: pick.id }
   const title = line.title.includes(pick.name) ? line.title : `${pick.name}: ${line.title}`
-  return { title, text: `${line.text}\n${countLine(list)}`, ...state }
+  return { title, text: `${line.text}\n${countLine(list)}`, ...state, computerId: pick.id }
 }

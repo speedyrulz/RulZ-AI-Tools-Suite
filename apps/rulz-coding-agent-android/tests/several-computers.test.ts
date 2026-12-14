@@ -122,8 +122,10 @@ describe('comparing states, not trusting events', () => {
     const base = { project: { path: 'C:\\p', name: 'Phone Test' }, timeline: [{ id: 'x', kind: 'assistant' as const, text: 'Your page is ready.', taskId: 'A' }] }
     // Last seen (as the screen showed it, app open): task A running, question q1 waiting.
     expect(n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }, ctx(0, { quiet: true }))).toEqual([])
-    // Watched after a switch, same state: nothing again.
-    expect(n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }, ctx(0))).toEqual([])
+    // Watched after a switch, same state: the question was only seen on screen, so it is notified now, once.
+    const watched: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+    expect(shows(n.observe('a', watched, ctx(0)))).toMatchObject([{ id: WAITING_ID, channel: 'waiting' }])
+    expect(n.observe('a', watched, ctx(0))).toEqual([])
     // Reconnected later: A ended meanwhile and B runs now; the question went away.
     const later: Observation = { ...base, running: true, runningTaskId: 'B', prompt: null, tasks: [task('A', 'done'), task('B', 'running')] }
     const actions = n.observe('a', later, ctx(0))
@@ -222,9 +224,110 @@ describe('a watcher', () => {
     const result = w.answer('q1', { kind: 'question', text: 'Red' })
     expect(socket.sent.at(-1)).toMatchObject({ t: 'invoke', channel: 'task:answer', args: ['C:\\p', 'q1', { kind: 'question', text: 'Red' }] })
     socket.answer('task:answer', null)
-    await expect(result).resolves.toBeNull()
-    await expect(w.answer('q1', { kind: 'question', text: 'Red' })).resolves.toBe('That question was already answered.')
+    await expect(result).resolves.toEqual({ status: 'sent' })
+    await expect(w.answer('q1', { kind: 'question', text: 'Red' })).resolves.toEqual({ status: 'failed', message: 'That question was already answered.' })
     w.stop()
+  })
+
+  it('says "not known" rather than failed when the app closed the connection while an answer was out', async () => {
+    const w = new Watcher(pc('b', 1), 'Pixel', hooks, makeLink)
+    w.start()
+    lastSocket().welcome()
+    lastSocket().answer('projects:current', projectState([task('A', 'running')], question('q1')))
+    await vi.advanceTimersByTimeAsync(0)
+    const result = w.answer('q1', { kind: 'question', text: 'Red' })
+    // The owner chose this computer (or forgot it) before it confirmed the answer.
+    w.stop()
+    await expect(result).resolves.toEqual({ status: 'unknown' })
+  })
+
+  it('answers no notification button between connecting and the whole state arriving', async () => {
+    const n = new Notifier()
+    const notes: AlertAction[] = []
+    const w = new Watcher(pc('b', 1), 'Pixel', { ...hooks, observed: (_, o) => notes.push(...n.observe('b', o, ctx(1))) }, makeLink)
+    w.start()
+    lastSocket().welcome()
+    lastSocket().answer('projects:current', projectState([task('A', 'running')], question('q1')))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.pressTarget()).toMatchObject({ connected: true, prompt: { id: 'q1' } })
+    // The connection drops and comes back: q1 is what was known before, maybe answered on the computer meanwhile.
+    lastSocket().close()
+    expect(w.summary.ready).toBe(false)
+    await vi.advanceTimersByTimeAsync(1000)
+    lastSocket().welcome()
+    expect(w.link.connected).toBe(true)
+    expect(w.pressTarget().connected).toBe(false)
+    const press: NotificationPress = { token: 't', computerId: 'b', projectPath: 'C:\\p', promptId: 'q1', kind: 'question', decision: 'reply', text: 'Red' }
+    const route = routePress(press, { computers: [pc('a', 0), pc('b', 1)], currentId: 'a', selected: { connected: true, computerName: 'pc-a', projectPath: null, prompt: null }, watched: () => w.pressTarget() })
+    expect(route.check.ok).toBe(false)
+    // A single event before the whole state does not count either.
+    notes.length = 0
+    lastSocket().event('agent:event', { type: 'prompt', projectPath: 'C:\\p', prompt: question('q2') })
+    expect(notes).toEqual([])
+    lastSocket().answer('projects:current', projectState([task('A', 'running')], question('q2')))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(w.pressTarget()).toMatchObject({ connected: true, prompt: { id: 'q2' } })
+    expect(shows(notes)).toMatchObject([{ id: 1001 }])
+    w.stop()
+  })
+
+  it('reports a task that started and ended between two full states', async () => {
+    const n = new Notifier()
+    const notes: AlertAction[] = []
+    const w = new Watcher(pc('b', 1), 'Pixel', { ...hooks, observed: (_, o) => notes.push(...n.observe('b', o, ctx(1))) }, makeLink)
+    w.start()
+    lastSocket().welcome()
+    lastSocket().answer('projects:current', projectState([task('A', 'running')], null))
+    await vi.advanceTimersByTimeAsync(0)
+    // A ends; while its full state is on the way, B starts and ends too, and C starts.
+    lastSocket().event('agent:event', { type: 'task-end', projectPath: 'C:\\p', task: task('A', 'done') })
+    lastSocket().event('agent:event', { type: 'task-start', projectPath: 'C:\\p', task: task('B', 'running'), item: { id: 'u', kind: 'user', text: 'x', taskId: 'B' } })
+    lastSocket().event('agent:event', { type: 'task-end', projectPath: 'C:\\p', task: task('B', 'done') })
+    lastSocket().event('agent:event', { type: 'task-start', projectPath: 'C:\\p', task: task('C', 'running'), item: { id: 'v', kind: 'user', text: 'y', taskId: 'C' } })
+    // The computer read the first answer before B started; the second one has B's end.
+    const [first, second] = lastSocket().sent.filter((x) => x.t === 'invoke' && x.channel === 'projects:current').slice(-2)
+    lastSocket().reply({ t: 'result', id: first.id, ok: true, value: projectState([task('A', 'done')], null) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(shows(notes).map((a) => (a.kind === 'show' ? a.title : ''))).toEqual(['Done: Task A'])
+    lastSocket().reply({ t: 'result', id: second.id, ok: true, value: projectState([task('A', 'done'), task('B', 'done'), task('C', 'running')], null) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(shows(notes).map((a) => (a.kind === 'show' ? a.title : ''))).toEqual(['Done: Task A', 'Done: Task B'])
+    // C ends later: reported too, once.
+    lastSocket().event('agent:event', { type: 'task-end', projectPath: 'C:\\p', task: task('C', 'done') })
+    lastSocket().answer('projects:current', projectState([task('A', 'done'), task('B', 'done'), task('C', 'done')], null))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(shows(notes).map((a) => (a.kind === 'show' ? a.title : ''))).toEqual(['Done: Task A', 'Done: Task B', 'Done: Task C'])
+    w.stop()
+  })
+
+  it('hands what it saw to an observer that came late', async () => {
+    const w = new Watcher(pc('b', 1), 'Pixel', hooks, makeLink)
+    w.start()
+    lastSocket().welcome()
+    lastSocket().answer('projects:current', projectState([task('A', 'running')], question('q1')))
+    await vi.advanceTimersByTimeAsync(0)
+    const n = new Notifier()
+    const notes: AlertAction[] = []
+    w.replay((o) => notes.push(...n.observe('b', o, ctx(1))))
+    expect(shows(notes)).toMatchObject([{ id: 1001, channel: 'waiting' }])
+    w.stop()
+  })
+
+  it('holds a computer that turned the phone away without trying it, until the owner tries', async () => {
+    const l = makeLink()
+    const states: string[] = []
+    l.onState((s) => states.push(s.kind))
+    l.hold(pc('a', 0, { denied: 'wrong-code' }), 'Pixel', 'wrong-code')
+    expect(l.state).toEqual({ kind: 'denied', reason: 'wrong-code' })
+    expect(l.target?.id).toBe('a')
+    await l.check()
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(FakeSocket.all).toHaveLength(0)
+    // The banner's Try again.
+    l.retryNow()
+    expect(FakeSocket.all).toHaveLength(1)
+    expect(states).toEqual(['denied', 'connecting'])
+    l.disconnect()
   })
 
   it('backs off more slowly than the computer on screen', async () => {
@@ -353,8 +456,83 @@ describe('the computer that needs you most', () => {
     const list = [status('a'), status('b', { prompt: question('q') }), status('c', { running: true }), status('d', { link: 'connecting' })]
     expect(countLine(list)).toBe('4 computers: 1 waiting, 1 working, 1 offline')
     expect(countLine([status('a'), status('b')])).toBe('2 computers: nothing running')
-    expect(combinedStatus(list, 'a')).toMatchObject({ title: 'pc-b: Question for you · Proj', text: 'Which colour?\n4 computers: 1 waiting, 1 working, 1 offline', state: 'waiting', project: 'Proj' })
+    expect(combinedStatus(list, 'a')).toMatchObject({ title: 'pc-b: Question for you · Proj', text: 'Which colour?\n4 computers: 1 waiting, 1 working, 1 offline', state: 'waiting', project: 'Proj', computerId: 'b' })
     // One computer: as before.
-    expect(combinedStatus([status('a')], 'a')).toMatchObject({ title: 'Connected to pc-a', state: 'idle' })
+    expect(combinedStatus([status('a')], 'a')).toMatchObject({ title: 'Connected to pc-a', state: 'idle', computerId: 'a' })
+  })
+})
+
+describe('the waiting notification within one observation', () => {
+  const base = { project: { path: 'C:\\p', name: 'P' }, timeline: [] }
+
+  it('never removes a question asked right after a task ended (one computer or several)', () => {
+    for (const slot of [0, 1]) {
+      const n = new Notifier()
+      const waiting = alertIds(slot).waiting
+      n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }, ctx(slot))
+      // Seen next: A ended (its question with it) and B asks a new question.
+      const actions = n.observe('a', { ...base, running: true, runningTaskId: 'B', prompt: question('q2'), tasks: [task('A', 'done'), task('B', 'running')] }, ctx(slot))
+      const ids = actions.filter((a) => a.id === waiting).map((a) => a.kind)
+      expect(ids).toEqual(['show'])
+      expect(shows(actions).map((a) => (a.kind === 'show' ? a.channel : ''))).toEqual(['finished', 'waiting'])
+    }
+  })
+
+  it('removes a waiting notification left from before the app started, once, when there is no question', () => {
+    const n = new Notifier()
+    const idle: Observation = { ...base, running: false, runningTaskId: null, prompt: null, tasks: [] }
+    expect(n.observe('b', idle, ctx(1, { quiet: true }))).toEqual([{ kind: 'cancel', id: 1001 }])
+    expect(n.observe('b', idle, ctx(1))).toEqual([])
+    // With a question waiting it is shown instead.
+    const m = new Notifier()
+    const asking = m.observe('c', { ...idle, prompt: question('q1') }, ctx(2))
+    expect(asking.filter((a) => a.id === 2001).map((a) => a.kind)).toEqual(['show'])
+  })
+
+  it('does not post a question again over the notice of a press that failed', () => {
+    const n = new Notifier()
+    const o: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+    n.observe('b', o, ctx(1))
+    n.pressStart('b', 'tok', 'q1')
+    // The answer goes out (the question clears), fails, and the question is put back.
+    expect(n.observe('b', { ...o, prompt: null }, ctx(1))).toEqual([])
+    expect(n.observe('b', o, ctx(1))).toEqual([])
+    n.pressEnd('b', 'tok')
+    // Native shows why it failed; the same state seen again must not cover that with the question.
+    expect(n.observe('b', o, ctx(1))).toEqual([])
+    expect(n.observe('b', o, ctx(1, { quiet: false }))).toEqual([])
+  })
+
+  it('decides the waiting notification again after a press whose result is not known', () => {
+    const n = new Notifier()
+    const o: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+    n.observe('b', o, ctx(1))
+    n.pressStart('b', 'tok', 'q1')
+    // The answer went out: the watcher shows no question; the press owns the notification meanwhile.
+    expect(n.observe('b', { ...o, prompt: null }, ctx(1))).toEqual([])
+    n.pressEnd('b', 'tok', false)
+    // The computer's next state still has no question: the notification goes.
+    expect(n.observe('b', { ...o, prompt: null }, ctx(1))).toContainEqual({ kind: 'cancel', id: 1001 })
+  })
+})
+
+describe('what a computer leaving the screen showed', () => {
+  it('starts only that computer’s next watcher with it', () => {
+    const seeds: Record<string, unknown> = {}
+    const set = new WatcherSet((c, seed) => {
+      seeds[c.id] = seed
+      return { computer: c, start: () => undefined, stop: () => undefined } as unknown as Watcher
+    })
+    const computers = [pc('a', 0), pc('b', 1), pc('c', 2)]
+    set.sync(computers, 'a', true)
+    // a leaves the screen for b; c's watcher restarts (new code) before a's starts.
+    set.seed('a', { prompt: question('q1') })
+    set.sync([computers[0], computers[1], { ...computers[2], token: 'new' }], 'b', true)
+    expect(seeds.a).toEqual({ prompt: question('q1') })
+    expect(seeds.c).toBeUndefined()
+    // Used once.
+    set.sync(computers, null, false)
+    set.sync(computers, 'b', true)
+    expect(seeds.a).toBeUndefined()
   })
 })

@@ -21,6 +21,8 @@ export interface Observation {
    */
   tasks?: TaskRecord[]
   timeline?: TimelineItem[]
+  /** Tasks seen running since the last full state (a task can start and end before the full state arrives). */
+  seenRunning?: string[]
 }
 
 export interface NotifyContext {
@@ -38,25 +40,55 @@ export interface NotifyContext {
 /** What the notifier remembers of one computer. */
 export interface Tracker {
   projectPath: string | null
-  runningTaskId: string | null
-  /** The prompt last seen (notified or shown in the app). */
+  /** Tasks known to be running and not reported as ended yet. */
+  running: Set<string>
+  /** The prompt last seen (notified, or shown in the app). */
   promptId: string | null
-  /** The prompt whose waiting notification this side last showed. */
+  /** The prompt whose waiting notification was last posted (null: none since). */
+  notified: string | null
+  /** The prompt whose waiting notification this side last showed (waitingActions' bookkeeping). */
   shown: string | null
   /** Notification button presses being answered: token → prompt id. */
   pressing: Map<string, string>
   /** Counts finished notifications, for their ids. */
   finishedCount: number
+  /** Not observed yet since the app started: a waiting notification left from before may still show. */
+  fresh: boolean
+  /** A press ended without a known result: the next state decides the waiting notification again. */
+  recheck: boolean
 }
 
 const samePath = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase()
+
+/**
+ * A cancel of the waiting notification must never follow a show of it in the same batch (it would remove the
+ * question just posted): such cancels are dropped, and so is any cancel of it while a question is waiting now,
+ * and a second cancel of it.
+ */
+export function orderWaiting(actions: AlertAction[], waitingId: number, promptWaiting: boolean): AlertAction[] {
+  let shown = false
+  let cancelled = false
+  return actions.filter((a) => {
+    if (a.id !== waitingId) return true
+    if (a.kind === 'show') {
+      shown = true
+      return true
+    }
+    if (shown || promptWaiting || cancelled) return false
+    cancelled = true
+    return true
+  })
+}
 
 export class Notifier {
   private readonly trackers = new Map<string, Tracker>()
 
   tracker(computerId: string): Tracker {
     let t = this.trackers.get(computerId)
-    if (!t) this.trackers.set(computerId, (t = { projectPath: null, runningTaskId: null, promptId: null, shown: null, pressing: new Map(), finishedCount: 0 }))
+    if (!t) {
+      t = { projectPath: null, running: new Set(), promptId: null, notified: null, shown: null, pressing: new Map(), finishedCount: 0, fresh: true, recheck: false }
+      this.trackers.set(computerId, t)
+    }
     return t
   }
 
@@ -64,7 +96,6 @@ export class Notifier {
   observe(computerId: string, o: Observation, ctx: NotifyContext): AlertAction[] {
     const t = this.tracker(computerId)
     const waitingId = alertIds(ctx.slot).waiting
-    const out: AlertAction[] = []
     const visible = (actions: AlertAction[]): AlertAction[] => (ctx.quiet ? actions.filter((a) => a.kind === 'cancel') : actions)
     // One writer for the waiting notification: a press being answered owns it (see waitingActions).
     const own = (actions: AlertAction[], promptId: string | null): AlertAction[] => {
@@ -73,30 +104,52 @@ export class Notifier {
       return r.actions
     }
     const base = { prefs: ctx.prefs, projectName: o.project?.name ?? 'your project', timeline: o.timeline ?? [], slot: ctx.slot, computer: ctx.computer }
-
     const promptId = o.prompt?.id ?? null
-    if (promptId !== t.promptId) {
-      const answerFrom = ctx.buttons && o.project ? { computerId, projectPath: o.project.path } : undefined
-      const actions = alertFor({ type: 'prompt', projectPath: o.project?.path ?? '', prompt: o.prompt }, { ...base, finishedCount: t.finishedCount, answerFrom })
-      out.push(...own(visible(actions), promptId))
-      t.promptId = promptId
+    const out: AlertAction[] = []
+
+    // Ended tasks first, so a question asked after them is the last word on the waiting notification.
+    for (const id of o.seenRunning ?? []) t.running.add(id)
+    if (o.runningTaskId) t.running.add(o.runningTaskId)
+    if (o.tasks) {
+      const tasks = o.tasks
+      const sameProject = samePath(t.projectPath, o.project?.path)
+      for (const id of [...t.running]) {
+        if (id === o.runningTaskId) continue
+        const task = sameProject ? tasks.find((x) => x.id === id) : undefined
+        // Still running, or newer than this state (seen starting after it was read): the next full state tells.
+        if (sameProject && (!task || task.outcome === 'running')) continue
+        t.running.delete(id)
+        const ended = o.project ? task : undefined
+        if (!ended || !o.project) continue
+        // A question waiting now outlives the task that ended: its notification stays.
+        const endActions = alertFor({ type: 'task-end', projectPath: o.project.path, task: ended }, { ...base, finishedCount: t.finishedCount }).filter(
+          (a) => !(promptId !== null && a.kind === 'cancel' && a.id === waitingId)
+        )
+        const actions = own(visible(endActions), null)
+        t.finishedCount += actions.filter((a) => a.kind === 'show' && a.channel === 'finished').length
+        out.push(...actions)
+      }
     }
 
-    if (o.tasks) {
-      if (t.runningTaskId && t.runningTaskId !== o.runningTaskId) {
-        const ended = samePath(t.projectPath, o.project?.path) ? o.tasks.find((x) => x.id === t.runningTaskId && x.outcome !== 'running') : undefined
-        if (ended && o.project) {
-          const actions = own(visible(alertFor({ type: 'task-end', projectPath: o.project.path, task: ended }, { ...base, finishedCount: t.finishedCount })), null)
-          t.finishedCount += actions.filter((a) => a.kind === 'show' && a.channel === 'finished').length
-          out.push(...actions)
-        }
-      }
-      t.runningTaskId = o.runningTaskId
-    } else if (o.runningTaskId) {
-      t.runningTaskId = o.runningTaskId
+    // The question: when it changed, when it was only seen on screen and the screen shows another computer now
+    // (or the app went to the background), and after a press whose result isn't known.
+    const unnotified = promptId !== null && !ctx.quiet && t.notified !== promptId
+    if (promptId !== t.promptId || unnotified || t.recheck) {
+      const answerFrom = ctx.buttons && o.project ? { computerId, projectPath: o.project.path } : undefined
+      const actions = own(visible(alertFor({ type: 'prompt', projectPath: o.project?.path ?? '', prompt: o.prompt }, { ...base, finishedCount: t.finishedCount, answerFrom })), promptId)
+      out.push(...actions)
+      if (actions.some((a) => a.kind === 'show' && a.id === waitingId)) t.notified = promptId
+      // Gone only once its notification went too: a press being answered keeps it (and says how it went there).
+      if (promptId === null && t.shown === null) t.notified = null
+      t.promptId = promptId
+      t.recheck = false
+    } else if (t.fresh && promptId === null) {
+      // The app started: a waiting notification may have outlived the app's last run.
+      out.push(...own([{ kind: 'cancel', id: waitingId }], null))
     }
+    t.fresh = false
     t.projectPath = o.project?.path ?? null
-    return out
+    return orderWaiting(out, waitingId, promptId !== null)
   }
 
   /** A notification button press for `computerId` is being answered (until pressEnd). */
@@ -104,8 +157,12 @@ export class Notifier {
     this.tracker(computerId).pressing.set(token, promptId)
   }
 
-  pressEnd(computerId: string, token: string): void {
-    this.trackers.get(computerId)?.pressing.delete(token)
+  /** `settled`: the answer surely went through; otherwise the next state decides the waiting notification again. */
+  pressEnd(computerId: string, token: string, settled = true): void {
+    const t = this.trackers.get(computerId)
+    if (!t) return
+    t.pressing.delete(token)
+    if (!settled) t.recheck = true
   }
 
   /** A forgotten computer: forget what was seen and remove all its notifications. */

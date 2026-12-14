@@ -75,6 +75,18 @@ export class RemoteLink implements RulzApi {
     this.open()
   }
 
+  /**
+   * Takes a computer that turned this phone away before (saved as denied) without trying it: the state says
+   * denied until the owner tries on purpose (retryNow, connect). A try would count towards its wrong-code limit.
+   */
+  hold(computer: Computer, device: string, reason: string): void {
+    this.drop()
+    this.computer = computer
+    this.device = device
+    this.attempt = 0
+    this.setState({ kind: 'denied', reason })
+  }
+
   disconnect(): void {
     this.drop()
     this.computer = null

@@ -47,14 +47,15 @@ public class KeepAlivePlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    /** Starts the background connection: { title, text }. Only allowed while the app is on screen. */
+    /** Starts the background connection: { title, text, state, project, computerId }. Only allowed while the app is on screen. */
     @PluginMethod
     public void start(PluginCall call) {
         Intent intent = new Intent(getContext(), ConnectionService.class)
             .putExtra(ConnectionService.EXTRA_TITLE, call.getString("title", "Connected"))
             .putExtra(ConnectionService.EXTRA_TEXT, call.getString("text", ""))
             .putExtra(ConnectionService.EXTRA_STATE, call.getString("state", "idle"))
-            .putExtra(ConnectionService.EXTRA_PROJECT, call.getString("project", ""));
+            .putExtra(ConnectionService.EXTRA_PROJECT, call.getString("project", ""))
+            .putExtra(ConnectionService.EXTRA_COMPUTER, call.getString("computerId", ""));
         try {
             ContextCompat.startForegroundService(getContext(), intent);
             call.resolve();
@@ -64,10 +65,10 @@ public class KeepAlivePlugin extends Plugin {
         }
     }
 
-    /** Changes what the ongoing notification says: { title, text }. Works in the background. */
+    /** Changes what the ongoing notification says: { title, text, state, project, computerId }. Works in the background. */
     @PluginMethod
     public void update(PluginCall call) {
-        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""), call.getString("state", "idle"), call.getString("project", ""));
+        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""), call.getString("state", "idle"), call.getString("project", ""), call.getString("computerId", ""));
         JSObject result = new JSObject();
         result.put("running", running);
         call.resolve(result);
@@ -93,7 +94,7 @@ public class KeepAlivePlugin extends Plugin {
      * listening, or anything fails, the press ends at once with WaitingNotification.NOT_READY.
      */
     void sendAction(Context context, String token, JSObject press) {
-        Runnable fail = () -> WaitingNotification.done(context, token, false, WaitingNotification.NOT_READY);
+        Runnable fail = () -> WaitingNotification.done(context, token, false, WaitingNotification.NOT_READY, false);
         try {
             getBridge().execute(() -> {
                 try {
@@ -111,7 +112,7 @@ public class KeepAlivePlugin extends Plugin {
     /** { token, ok, message }: how answering a notification button press went. */
     @PluginMethod
     public void actionDone(PluginCall call) {
-        WaitingNotification.done(getContext(), call.getString("token", ""), Boolean.TRUE.equals(call.getBoolean("ok", false)), call.getString("message", ""));
+        WaitingNotification.done(getContext(), call.getString("token", ""), Boolean.TRUE.equals(call.getBoolean("ok", false)), call.getString("message", ""), Boolean.TRUE.equals(call.getBoolean("unknown", false)));
         call.resolve();
     }
 
@@ -161,7 +162,8 @@ public class KeepAlivePlugin extends Plugin {
     @PluginMethod
     public void cancel(PluginCall call) {
         int id = call.getInt("id", 0);
-        if (WaitingNotification.isWaitingId(id)) WaitingNotification.cancel(getContext(), id);
+        // force: a forgotten computer's notification goes even while a button press on it is being sent.
+        if (WaitingNotification.isWaitingId(id)) WaitingNotification.cancel(getContext(), id, Boolean.TRUE.equals(call.getBoolean("force", false)));
         else NotificationManagerCompat.from(getContext()).cancel(id);
         call.resolve();
     }

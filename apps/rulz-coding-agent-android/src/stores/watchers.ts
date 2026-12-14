@@ -23,14 +23,9 @@ export const useWatchers = create<WatchersState>(() => ({ summaries: {} }))
 let observer: ((computer: Computer, o: Observation) => void) | null = null
 let active = true
 let keepInBackground = false
-/** What the workspace showed of the computer that was just on screen: a new watcher shows it until it has connected. */
-let seed: { id: string; summary: Partial<WatchSummary> } | null = null
 
-const watchers = new WatcherSet((computer) => {
-  const s = seed?.id === computer.id ? seed.summary : undefined
-  seed = null
-  return new Watcher(computer, useLink.getState().device, hooks, undefined, s)
-})
+// A computer that just left the screen: its watcher shows what the workspace showed until it has connected (WatcherSet.seed).
+const watchers = new WatcherSet((computer, seed) => new Watcher(computer, useLink.getState().device, hooks, undefined, seed))
 
 const hooks = {
   changed: (w: Watcher): void => {
@@ -58,19 +53,20 @@ useLink.subscribe((s, prev) => {
   if (s.currentId !== prev.currentId && prev.currentId && s.computers.some((c) => c.id === prev.currentId)) {
     const ws = useWorkspace.getState()
     const task = [...ws.tasks].reverse().find((t) => t.outcome === 'running')
-    seed = {
-      id: prev.currentId,
-      summary: ws.project
+    watchers.seed(
+      prev.currentId,
+      ws.project
         ? { project: { path: ws.project.path, name: ws.project.name }, running: ws.running, task: task ? { id: task.id, title: task.title } : null, prompt: ws.prompt }
         : {}
-    }
+    )
   }
   if (s.loaded !== prev.loaded || s.computers !== prev.computers || s.currentId !== prev.currentId) sync()
 })
 
-/** Where the watchers' observations go (the notifications). */
+/** Where the watchers' observations go (the notifications). What watchers saw before it was set is handed over now. */
 export function setWatchObserver(fn: (computer: Computer, o: Observation) => void): void {
   observer = fn
+  watchers.replay((w, o) => fn(w.computer, o))
 }
 
 /** Whether the watchers keep running while the app is in the background (owner's Decision 5). */

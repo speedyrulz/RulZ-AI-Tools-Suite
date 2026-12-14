@@ -11,7 +11,7 @@ export interface Computer {
   token: string
   /**
    * The computer's own notification numbers (see `alertIds` in alerts.ts): given once, kept while it stays saved,
-   * so its notifications never depend on which computer is on screen. Missing on computers saved before 0.22.0
+   * so its notifications never depend on which computer is on screen. Missing on computers saved before 0.23.0
    * (`withSlots` gives them one; the first gets 0, which keeps the numbers earlier versions used).
    */
   slot?: number

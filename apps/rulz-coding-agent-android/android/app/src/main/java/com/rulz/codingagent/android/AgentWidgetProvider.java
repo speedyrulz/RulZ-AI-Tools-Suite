@@ -50,7 +50,7 @@ public class AgentWidgetProvider extends AppWidgetProvider {
         views.setInt(R.id.widget_dot, "setColorFilter", dot);
         views.setTextViewText(R.id.widget_project, project);
         views.setViewVisibility(R.id.widget_project, project.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
-        views.setOnClickPendingIntent(R.id.widget_root, ConnectionService.openApp(context, "project", 1));
+        views.setOnClickPendingIntent(R.id.widget_root, ConnectionService.openApp(context, "status", now == null ? "" : ConnectionService.shownComputer(), 1));
         return views;
     }
 }

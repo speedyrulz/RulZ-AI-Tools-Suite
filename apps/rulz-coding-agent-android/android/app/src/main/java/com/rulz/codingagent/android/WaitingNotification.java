@@ -198,13 +198,15 @@ final class WaitingNotification {
         NotificationManagerCompat.from(context).notify(id, n);
     }
 
-    /** Removes the notification, except while a press is being sent: it stays until actionDone (or the time runs out). */
-    static synchronized void cancel(Context context, int id) {
-        Slot s = slot(id);
-        if (s.showing == Showing.SENDING) return;
-        s.current = null;
-        s.showing = Showing.NONE;
-        s.showingToken = null;
+    /**
+     * Removes the notification, except while a press is being sent: it stays until actionDone (or the time runs
+     * out). `force` (a forgotten computer): removed anyway, and a later actionDone or time-out for it does nothing.
+     * Either way nothing is kept about it (a fresh entry is the same as NONE).
+     */
+    static synchronized void cancel(Context context, int id, boolean force) {
+        Slot s = slots.get(id);
+        if (s != null && s.showing == Showing.SENDING && !force) return;
+        slots.remove(id);
         NotificationManagerCompat.from(context).cancel(id);
     }
 
@@ -216,7 +218,7 @@ final class WaitingNotification {
         String promptId = param(data, "id");
         String kind = param(data, "k");
         String decision = param(data, "d");
-        // Buttons from before 0.22.0 don't say which notification they are on: the first computer's.
+        // Buttons from before 0.23.0 don't say which notification they are on: the first computer's.
         int id = WAITING_ID;
         try {
             String n = param(data, "n");
@@ -299,22 +301,28 @@ final class WaitingNotification {
 
     // ---------- How it went ----------
 
-    /** The web part's answer to a press (KeepAlive.actionDone). */
-    static synchronized void done(Context context, String token, boolean ok, String message) {
+    /**
+     * The web part's answer to a press (KeepAlive.actionDone). `unknown`: the answer went out but wasn't confirmed
+     * (the app switched computers meanwhile): said as such, not as a failure; the computer's next state settles it.
+     */
+    static synchronized void done(Context context, String token, boolean ok, String message, boolean unknown) {
         Press p = presses.remove(token);
         if (p == null) return;
         main.removeCallbacks(p.timer);
-        Slot s = slot(p.id);
+        // Gone (removed, or its computer forgotten while the press was sent): nothing to show the result on.
+        Slot s = slots.get(p.id);
+        if (s == null) return;
         boolean mine = token.equals(s.showingToken);
         String reason = message == null || message.trim().isEmpty() ? "Your computer didn't take the answer." : message;
+        String title = unknown ? "Answer sent, not confirmed" : "Couldn't answer from here";
         if (!p.timedOut) {
             if (s.showing != Showing.SENDING || !mine) return;
             if (ok) cancelLocked(context, s);
-            else fallback(context, s, token, reason);
+            else fallback(context, s, token, title, reason);
         } else if (s.showing == Showing.FALLBACK && mine) {
             // A late result still counts: success removes the "no answer yet" notice, a failure puts its real reason there (silently).
             if (ok) cancelLocked(context, s);
-            else fallback(context, s, token, reason);
+            else fallback(context, s, token, title, reason);
         }
     }
 
@@ -322,8 +330,8 @@ final class WaitingNotification {
         Press p = presses.get(token);
         if (p == null || p.timedOut) return;
         p.timedOut = true;
-        Slot s = slot(p.id);
-        if (s.showing == Showing.SENDING && token.equals(s.showingToken)) fallback(context, s, token, "No answer from the app yet.");
+        Slot s = slots.get(p.id);
+        if (s != null && s.showing == Showing.SENDING && token.equals(s.showingToken)) fallback(context, s, token, "No answer from the app yet.");
     }
 
     /** The app's web part is going away (KeepAlivePlugin.handleOnDestroy): a press it was answering won't be. */
@@ -369,17 +377,24 @@ final class WaitingNotification {
     }
 
     private static void fallback(Context context, Slot s, String token, String reason) {
+        fallback(context, s, token, "Couldn't answer from here", reason);
+    }
+
+    private static void fallback(Context context, Slot s, String token, String title, String reason) {
         // Caller holds the lock.
         s.current = null;
         s.showing = Showing.FALLBACK;
         s.showingToken = token;
-        notifySafely(context, s.id, buildNotice(context, s, "Couldn't answer from here", reason));
+        notifySafely(context, s.id, buildNotice(context, s, title, reason));
     }
 
     private static void cancelLocked(Context context, Slot s) {
+        // Nothing shown, nothing kept (its computer too): a fresh entry is the same as NONE.
+        slots.remove(s.id);
         s.current = null;
         s.showing = Showing.NONE;
         s.showingToken = null;
+        s.computerId = "";
         NotificationManagerCompat.from(context).cancel(s.id);
     }
 

@@ -30,6 +30,7 @@ public class ConnectionService extends Service {
     static final String EXTRA_TEXT = "text";
     static final String EXTRA_STATE = "state";
     static final String EXTRA_PROJECT = "project";
+    static final String EXTRA_COMPUTER = "computerId";
     /** A task can't keep the phone awake longer than this. */
     private static final long MAX_BUSY_MS = 3 * 60 * 60 * 1000L;
 
@@ -40,6 +41,8 @@ public class ConnectionService extends Service {
     /** working, waiting, paused, idle or offline: for the tile and the widget. */
     private static String state = "idle";
     private static String project = "";
+    /** The computer the status is about (the one that needs the owner most): tapping the notification, tile or widget opens it. */
+    private static String computerId = "";
     private PowerManager.WakeLock wakeLock;
     private boolean destroyed;
 
@@ -96,6 +99,11 @@ public class ConnectionService extends Service {
         return new String[] { state, project };
     }
 
+    /** The computer the tile and the widget show, or "" (then a tap opens the app as it is). */
+    static synchronized String shownComputer() {
+        return computerId;
+    }
+
     /** Tells the tile and the widget that the state changed (or that the connection stopped). */
     private static void refreshSurfaces(Context context) {
         try {
@@ -113,7 +121,7 @@ public class ConnectionService extends Service {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(context, "project", 0))
+            .setContentIntent(openApp(context, "status", computerId, 0))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -128,12 +136,13 @@ public class ConnectionService extends Service {
     }
 
     /** Changes what the ongoing notification says. Works while the app is in the background. */
-    static synchronized boolean update(Context context, String newTitle, String newText, String newState, String newProject) {
+    static synchronized boolean update(Context context, String newTitle, String newText, String newState, String newProject, String newComputerId) {
         // Kept even while the service isn't running: the next start shows it.
         title = newTitle;
         text = newText;
         state = newState;
         project = newProject;
+        computerId = newComputerId == null ? "" : newComputerId;
         if (running == null || running.destroyed) return false;
         try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, build(running));
@@ -152,6 +161,10 @@ public class ConnectionService extends Service {
         if (intent != null && intent.hasExtra(EXTRA_TEXT)) text = intent.getStringExtra(EXTRA_TEXT);
         if (intent != null && intent.hasExtra(EXTRA_STATE)) state = intent.getStringExtra(EXTRA_STATE);
         if (intent != null && intent.hasExtra(EXTRA_PROJECT)) project = intent.getStringExtra(EXTRA_PROJECT);
+        if (intent != null && intent.hasExtra(EXTRA_COMPUTER)) {
+            String c = intent.getStringExtra(EXTRA_COMPUTER);
+            computerId = c == null ? "" : c;
+        }
         createChannels(this);
         Notification notification = build(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

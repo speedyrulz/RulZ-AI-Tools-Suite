@@ -64,7 +64,8 @@ public class AgentTileService extends TileService {
     @Override
     public void onClick() {
         super.onClick();
-        Intent open = ConnectionService.openIntent(this, "project").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // Opens the computer the tile shows (the one that needs the owner most).
+        Intent open = ConnectionService.openIntent(this, "status", ConnectionService.agentState() == null ? "" : ConnectionService.shownComputer()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             PendingIntent pending = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             startActivityAndCollapse(pending);

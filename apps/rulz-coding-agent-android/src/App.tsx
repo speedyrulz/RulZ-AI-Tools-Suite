@@ -57,21 +57,27 @@ function showProject(): void {
  * A tapped notification: chooses its computer (if another one is on screen) and goes to its project once that
  * computer's state has loaded. The tap can come before the saved computers have loaded (the app was started by it).
  */
-function openFromNotification(computerId: string | null): void {
+function openFromNotification(computerId: string | null, retry: boolean): void {
   const links = useLink.getState()
   if (!links.loaded) {
     const off = useLink.subscribe((s) => {
       if (!s.loaded) return
       off()
-      openFromNotification(computerId)
+      openFromNotification(computerId, retry)
     })
     return
   }
   const syncedAt = useWorkspace.getState().synced
   const target = computerId && links.computers.some((c) => c.id === computerId) ? computerId : links.currentId
   if (!target) return
-  if (target !== links.currentId) links.select(target)
-  else if (useWorkspace.getState().project) {
+  if (target !== links.currentId) {
+    // Choosing a refused computer tries it: only on a tap that is about it, not on the status.
+    if (!retry && links.computers.find((c) => c.id === target)?.denied) return
+    links.select(target)
+  } else if (retry && computerId === target && link.state.kind === 'denied' && link.target?.id === target) {
+    // The tapped computer turned the phone away before: the tap is the owner's own try, like choosing it.
+    link.retryNow()
+  } else if (useWorkspace.getState().project) {
     showProject()
     return
   }
@@ -123,8 +129,9 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   })
   onPairingLink((url) => {
     // A tapped notification (rulzagent://open/project?c=<computer>): choose that computer and go to its project; a pending approval shows itself.
+    // The ongoing notification, the tile and the widget (open/status) only open it: they don't try a refused computer again.
     if (/^rulzagent:\/\/open\b/i.test(url)) {
-      openFromNotification(notificationComputer(url))
+      openFromNotification(notificationComputer(url), !/^rulzagent:\/\/open\/status\b/i.test(url))
       return
     }
     const parsed = parsePairingLink(url)
