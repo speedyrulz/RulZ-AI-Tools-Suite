@@ -305,6 +305,48 @@ def inspect_file(path, fmt: str, size: int = -1):
         return None, 'cannot read the header: %s' % (type(e).__name__ if not str(e) else '%s: %s' % (type(e).__name__, str(e)[:200]))
 
 
+# ------------------------------------------------------------------ 0.10.0: the Downloads inbox
+
+# tensor name starts that belong to a VAE or a text encoder: a file with none of them is a diffusion model only
+NOT_DIFFUSION_PREFIXES = ('first_stage_model.', 'cond_stage_model.', 'conditioner.', 'vae.', 'text_encoders.',
+                          'text_model.', 'encoder.', 'decoder.')
+
+
+def bin_is_model(path) -> bool:
+    """A .bin file whose start reads as a model: a zip holding a .pkl entry (torch.save), a pickle protocol 2-5 start
+    (the older torch.save), GGUF magic, or a safetensors header with at least one tensor. Never raises."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(8)
+        if head[:4] == b'PK\x03\x04':
+            import zipfile
+            with zipfile.ZipFile(path) as z:
+                return any(n.endswith('.pkl') for n in z.namelist())
+        if len(head) >= 2 and head[0] == 0x80 and 2 <= head[1] <= 5:
+            return True
+        if head[:4] == b'GGUF':
+            return True
+        return bool(read_safetensors(path)['tensors'])
+    except Exception:  # noqa: BLE001 - not readable as any of them: not a model
+        return False
+
+
+def diffusion_only(path, fmt: str) -> bool:
+    """The file holds a diffusion model and nothing else (no VAE, no text encoder, not a LoRA): a GGUF file, or a
+    safetensors file whose tensor names show none of NOT_DIFFUSION_PREFIXES and no LoRA marker. Never raises."""
+    if fmt == 'gguf':
+        return True
+    if fmt not in ('safetensors', 'sft'):
+        return False
+    try:
+        names = list(read_safetensors(path)['tensors'])
+    except Exception:  # noqa: BLE001
+        return False
+    if not names or any(m in n for n in names for m in LORA_MARKERS):
+        return False
+    return not any(n.startswith(NOT_DIFFUSION_PREFIXES) for n in names)
+
+
 # ------------------------------------------------------------------ classify
 
 def classify(rel_path: str, fmt: str, header):
