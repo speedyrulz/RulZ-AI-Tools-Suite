@@ -10,14 +10,16 @@ import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
+import type { AppSettings, ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
 import { discoverHandlers } from './discover/ipc'
 import { DiscoverService } from './discover/service'
 import { exportChatDocuments, exportChatTraining } from './chat/export'
+import { CheckoutLock } from './engine/checkoutLock'
 import { EngineService } from './engine/engine'
+import { EngineUpdater } from './engine/updater'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
 import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
@@ -332,7 +334,10 @@ async function main(): Promise<void> {
   })
   await instances.cleanupOrphans()
 
+  // The llama.cpp checkout: a LoRA conversion and the updater's git steps never run at the same time.
+  const checkoutLock = new CheckoutLock()
   const converter = new AdapterConverter({
+    checkoutLock,
     resolveExe: () => engine.resolveExe(),
     getModelsDir: () => settings.get().modelsDir,
     findPython,
@@ -404,6 +409,21 @@ async function main(): Promise<void> {
   // One model job at a time on the whole computer (docs/guided-writing-design.md, section 3): main's own jobs take it
   // directly, the window over gate:take (below).
   const modelGate = new ModelGate()
+  // The llama.cpp updater (Settings, Engine): builds a newer llama-server beside the one in use and switches to it.
+  const updater = new EngineUpdater({
+    engine,
+    settings,
+    gate: modelGate,
+    instances,
+    checkoutLock,
+    trash: (path) => shell.trashItem(path),
+    onStatus: (s) => broadcast('engineUpdate:changed', s),
+    onLog: (entry) => broadcast('engineUpdate:log', entry),
+    onEngineChanged: (info) => {
+      calibrationBuild = info.version
+    }
+  })
+  await updater.init().catch((err) => console.error('Could not mark interrupted llama.cpp builds:', err))
   const bench = new BenchmarkRunner({
     instances,
     getModel: (id) => catalog.get(id),
@@ -576,11 +596,13 @@ async function main(): Promise<void> {
   handle('settings:get', () => settingsForRenderer(settings.get()))
   handle('settings:update', async (patch) => {
     const before = settings.get()
-    const saved = await settings.update(settingsPatchFromRenderer(patch))
+    // An engine-folder change is refused during a switch or a clean-up, and a clean-up waits for one in flight.
+    const write = (): Promise<AppSettings> => settings.update(settingsPatchFromRenderer(patch))
+    const saved = patch?.enginePath !== undefined ? await updater.guardEnginePathWrite(write) : await write()
     const next = settingsForRenderer(saved)
     if (saved.phonePort !== before.phonePort) void phone.access.start()
     if (next.modelsDir !== before.modelsDir) void library.scan()
-    if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }) }
+    if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }).finally(() => void updater.engineChanged()) }
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
     if (!next.minimizeToTray && !next.closeToTray && tray) showMainWindow()
     // The key, CORS and model settings are read per request; the address needs a new listener, or
@@ -615,6 +637,18 @@ async function main(): Promise<void> {
   for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
 
   handle('engine:info', async (refresh) => { const info = await engine.getInfo(refresh); calibrationBuild = info.version; return info })
+  handle('engineUpdate:status', () => updater.freshStatus())
+  handle('engineUpdate:check', () => updater.checkNow())
+  // The updater checks the shapes of these requests itself (start, switch, cleanup).
+  handle('engineUpdate:start', (req) => updater.start(req))
+  handle('engineUpdate:cancel', () => void updater.cancel())
+  handle('engineUpdate:log', () => updater.logLines())
+  handle('engineUpdate:switch', async (target, unloadFirst) => {
+    const r = await updater.switchTo(target, unloadFirst)
+    return r.ok ? { ...r, settings: settingsForRenderer(r.settings) } : r
+  })
+  handle('engineUpdate:cleanupList', () => updater.cleanupList())
+  handle('engineUpdate:cleanup', (dirs) => updater.cleanup(dirs))
 
   handle('models:list', () => catalog.list())
   handle('models:rescan', async () => {
@@ -1479,6 +1513,8 @@ async function main(): Promise<void> {
     instances.killAllSync()
     // A running LoRA conversion or set generation would otherwise outlive the app and leave its partial output behind.
     converter.disposeSync()
+    // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
+    updater.disposeSync()
     setGenerator.disposeSync()
     remote.rentals.dispose()
     void mcp.dispose()
