@@ -67,7 +67,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulzTrainer',
-    webui: { port: 7870, entry: 'webui.py' },
+    webui: { port: 7870, trayName: 'RulZ AI Trainer' },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -128,7 +128,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulzMusicTrainer',
-    webui: { port: 7880, entry: 'webui.py' },
+    webui: { port: 7880, trayName: 'RulZ Music Trainer' },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -171,7 +171,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: "Fetches llama.cpp's converter for GGUF export and lets the launcher update it" }
     ],
     folderName: 'RulzLlmTrainer',
-    webui: { port: 7890, entry: 'webui.py' },
+    webui: { port: 7890, trayName: 'RulZ LLM Trainer' },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -229,7 +229,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ AI Trainer Optimizer',
-    webui: { port: 8775, settingsDir: 'RulZ-AI-Trainer-Optimizer', entry: '-m rulz_optimizer' },
+    webui: { port: 8775, settingsDir: 'RulZ-AI-Trainer-Optimizer', trayName: 'RulZ AI Trainer Optimizer' },
     notes: [
       'Setup installs NiceGUI, PyYAML and Pillow. The app does not train anything and needs no GPU.',
       'Launch puts an icon in the system tray and opens the app in your browser at http://localhost:8775. Right-click the icon to open the app again, open its log, or quit it.',
@@ -293,7 +293,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Model Library',
-    webui: { port: 8785, settingsDir: 'RulZ-Model-Library', entry: '-m rulz_model_library' },
+    webui: { port: 8785, settingsDir: 'RulZ-Model-Library', trayName: 'RulZ Model Library' },
     notes: [
       'Setup installs NiceGUI. The app needs no GPU.',
       'Launch puts an icon in the system tray and opens the app in your browser at http://localhost:8785. Right-click the icon to open the app again, open its log, or quit it.',
@@ -581,7 +581,7 @@ export const CATALOG: CatalogApp[] = [
       }
     ],
     folderName: 'RulZ Image Crawler',
-    webui: { port: 8000, entry: 'start_app.ps1' },
+    webui: { port: 8000, trayName: 'RulZ Image Crawler' },
     gpuHeavy: true,
     longJob: true,
     notes: [
@@ -754,7 +754,7 @@ export const CATALOG: CatalogApp[] = [
       { id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }
     ],
     folderName: 'RulZ Huggingface Manager',
-    webui: { port: 8765, settingsDir: 'RulZ-HF-Manager', entry: '-m rulz_hf_manager' },
+    webui: { port: 8765, settingsDir: 'RulZ-HF-Manager', trayName: 'RulZ Huggingface Manager' },
     notes: [
       'Setup installs the app’s Python packages (about 110 MB).',
       'Launch puts an icon in the system tray and opens the app in your browser. Right-click the icon to open the app again, open its log, or quit it.',

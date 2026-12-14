@@ -78,31 +78,31 @@ one you added by hand only by its own program file (an .exe) and what that start
 own programs never count.
 
 A running app has a **Stop** button, also in a tile's "..." menu, and it always asks first. A browser app (RulZ AI
-Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging Face Manager, Image Crawler) has its
-tray program and what that started in its folder ended one by one, the tray first, after the launcher asks the app if
-it is busy (without a tray: only its recognised server and what that started); for the three trainers that also ends a
-training run in progress, and the work since its last checkpoint is lost. Other programs of the folder that the tray did
-not start are left alone and named. Any other app is asked to close like its window's close button does, only through
-programs that own a window (its own "are you sure" questions may appear); if it is still open after 10 seconds in all,
-or has no window to ask, **Force stop** is offered, with a stronger warning for apps that run long jobs. Every program is
-ended by its identity (id, program file and start time, checked on the process itself, never `taskkill`), and only if
-its real file lies inside the app's real folder (links followed). A folder that another install shares, or that holds
-another install, is not guessed at: two apps in one folder cannot be stopped, and what runs under a nested install is
-never given to the outer app. A Stop goes ahead only on a question answered in the last two minutes; if what runs
-changed, or the app became busy, the launcher asks again. If the launcher cannot check afterwards whether the app
-closed, it says so, keeps the app shown as Running and offers **Check again**. A program that cannot be checked or that
-resolves outside the folder is left alone and keeps the app from counting as stopped; if the app starts again while it
-is being stopped, the launcher says "started again" and asks anew before touching the new programs. The tray is
-recognised by being a Python program that runs the app's own `rulz_tray.py` (and the server by the start file the
-catalog names), and a program counts as started by another only if it is not older than it. What the app started elsewhere (a
-browser, a model server) is not ended, and the answer says "left running" with their names.
+Trainer, Music Trainer, LLM Trainer, Trainer Optimizer, Model Library, Hugging Face Manager, Image Crawler) is stopped
+through its own tray icon: the launcher asks the tray to quit, as **Quit** on the icon does, and ends no program of it
+itself. This needs a version of the app whose tray takes that request; with an older one the launcher says to update the
+app or use Quit on its tray icon, and an app started without its tray (with its console) cannot be stopped from here.
+The launcher reads the app's status page first: if a job is running, or the app does not say, it warns that the job
+ends and the work since its last checkpoint is lost. The tray then quits (or asks you itself if a job started since);
+if it is still there after 30 seconds, the launcher says so and leaves it to its tray icon. Any other app is asked to
+close like its window's close button does (its own "are you sure" questions may appear). An app that is its own .exe
+is asked through that program; if the launcher installed it and it is still open after 10 seconds in all, or has no
+window to ask, **Force stop** is offered, with a stronger warning for apps that run long jobs, and ends only the
+programs of that same .exe, never what they started. An app started through Python or a batch file (Training
+Captioner, Image Preparer and others) is asked only through its programs that own a window, and has no Force stop: if
+it does not close, close it yourself. Every program is asked or ended by its identity (id, program file and start
+time, checked on the process itself, never `taskkill`), and only if its real file lies inside the app's real folder
+(links followed). A folder that another install shares, or that holds another install, is not guessed at: two apps in
+one folder cannot be stopped, and what runs under a nested install is never given to the outer app. A Stop goes ahead
+only on a question answered in the last two minutes; if what runs changed, the launcher asks again. If the launcher
+cannot check afterwards whether the app closed, it says so, keeps the app shown as Running and offers **Check again**.
+A program that cannot be checked or that resolves outside the folder is left alone and keeps the app from counting as
+stopped; if the app starts again while it is being stopped, the launcher says "started again" and asks anew before
+touching the new programs. Other programs of the folder are not ended, and the answer names them as "left running".
 
-A browser app that is running and answers on its port also gets **Open in browser**. The launcher takes the port from
-a standalone `--port` of the app's tray program (or, without a tray, its server), then from the app's saved port
-setting, then the default, and opens only `http://127.0.0.1:<port>/`. Two different ports on the command line count as a
-guess. A port from a command line only has to accept a connection; any other must also answer the app's status page.
-The page is checked again, and the app seen running in a look no older than 10 seconds, at the moment of opening,
-which also requires that the program listening on the port is one of the app's own.
+A browser app also gets **Open in browser** when its tray is running and its status page answers. The launcher looks
+for the tray on the port of its `--port` argument, then on the app's saved port setting, then on the default, and opens
+only `http://127.0.0.1:<port>/`. Both checks are made again at the moment of opening.
 
 The **GPU** button in the top bar shows each NVIDIA card's memory in use and load (from `nvidia-smi`, every 5 seconds
 while the panel is open) and which of the suite's GPU apps are running. Windows does not give a memory figure per app.

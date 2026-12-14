@@ -20,6 +20,14 @@ tray that started a server can quit it. When the app accepts (2xx) and its serve
 seconds (default 10), whatever the server had started that still runs is ended too (as taskkill /T would have). An app
 without the route, a refusal, or a server that is still running then: the old way, taskkill /PID <pid> /T /F.
 
+Another program (the RulZ launcher) can ask this tray to quit: right after it takes its mutex
+(Local\\RulZTray-<name>-<port>) the tray creates two auto-reset named events and keeps them for its whole life,
+Local\\RulZTrayQuit-<name>-<port> (quit without asking: the other program already asked the user) and
+Local\\RulZTrayQuitAsk-<name>-<port> (quit as the menu's Quit does: if /_rulz/status says busy, the Yes/No box first).
+<name> is --name with every run of other characters than letters, digits, "_", "." and "-" turned into "_". Setting
+one of them is the same as choosing Quit; a quit that fails keeps the icon (and the mutex), and setting the event
+again tries again. The other program only opens the events, never creates them.
+
 Generic and self-contained: standard library plus pystray and Pillow, no imports from the app. The same file is
 copied into each RulZ browser app. Windows only at run time, but importable (and its pure parts testable) anywhere:
 no Windows call happens at import time.
@@ -127,9 +135,20 @@ def parse_status(text) -> dict:
     return {"busy": data.get("busy") is True, "what": what.strip() if isinstance(what, str) else "", "urls": urls}
 
 
+def _sanitized(name: str) -> str:
+    """The app name as it appears in the names of the tray's mutex and events."""
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)
+
+
 def mutex_name(name: str, port: int) -> str:
     """The named mutex of one app on one port (one tray icon per app and port)."""
-    return "Local\\RulZTray-" + re.sub(r"[^A-Za-z0-9_.-]+", "_", name) + f"-{int(port)}"
+    return "Local\\RulZTray-" + _sanitized(name) + f"-{int(port)}"
+
+
+def quit_event_names(name: str, port: int) -> tuple[str, str]:
+    """The tray's two named events: (quit without asking, quit as the menu does: ask first when the app is busy)."""
+    tail = _sanitized(name) + f"-{int(port)}"
+    return "Local\\RulZTrayQuit-" + tail, "Local\\RulZTrayQuitAsk-" + tail
 
 
 def tooltip(name: str, port: int, ready: bool, note: str = "") -> str:
@@ -384,6 +403,35 @@ def take_mutex(name: str):
     return handle, ctypes.get_last_error() == ERROR_ALREADY_EXISTS
 
 
+def create_quit_events(names) -> list:
+    """Create the named events (auto-reset, not signalled) another program sets to make this tray quit. The handles
+    in the order of `names`, None for one that could not be created; all None where there is no Windows. Never
+    raises. The handles must stay open while we run."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateEventW.restype = ctypes.c_void_p
+        kernel32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+        return [kernel32.CreateEventW(None, False, False, n) or None for n in names]
+    except Exception:  # noqa: BLE001  (not Windows)
+        return [None for _ in names]
+
+
+def wait_for_quit_event(handles, timeout_ms: int):
+    """Wait up to `timeout_ms` for one of the event handles: the index of the one that was set (the lowest when
+    several were), None on a timeout. Raises OSError when the wait itself fails."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitForMultipleObjects.restype = ctypes.c_ulong
+    kernel32.WaitForMultipleObjects.argtypes = [ctypes.c_ulong, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int,
+                                                ctypes.c_ulong]
+    arr = (ctypes.c_void_p * len(handles))(*handles)
+    r = kernel32.WaitForMultipleObjects(len(handles), arr, False, int(timeout_ms))
+    if r == WAIT_TIMEOUT:
+        return None
+    if 0 <= r < len(handles):  # WAIT_OBJECT_0 + i
+        return int(r)
+    raise OSError(f"WaitForMultipleObjects returned {r:#x} (error {ctypes.get_last_error()})")
+
+
 def load_icon_image(icon_path: str):
     """The tray image from an .ico (its 32 px frame, else the largest up to 64 px, else the first); a plain square when
     the file cannot be read."""
@@ -423,6 +471,8 @@ class Tray:
         self.decide = threading.Lock()  # held only to test-and-set `quitting`, never across a message box
         self.logf = None  # the log, open for the server's stdout and stderr and for our own lines
         self.token = ""  # the server's RULZ_TRAY_TOKEN, set by start_server: what its /_rulz/quit asks for
+        self.quit_events: list = []  # the handles of the Quit and QuitAsk events (main() creates them), None: missing
+        self.ended = threading.Event()  # set when the icon is gone for good: the event watcher ends then
 
     # -- logging (pythonw has no stdout/stderr: everything goes to the log file)
     def log(self, text: str) -> None:
@@ -562,6 +612,31 @@ class Tray:
     def on_quit(self, *_):
         threading.Thread(target=self.quit, kwargs={"ask": True}, name="rulz-tray-quit", daemon=True).start()
 
+    # -- quit requests from another program (the launcher): the named events
+    def on_quit_event(self, ask: bool) -> None:
+        """One of the events was set: quit as the menu's Quit does, on a thread of its own. A quit already under way
+        makes this one a no-op (quit() checks)."""
+        self.log("quit requested by another program" + (" (ask when busy)" if ask else ""))
+        threading.Thread(target=self.quit, kwargs={"ask": ask}, name="rulz-tray-quit", daemon=True).start()
+
+    def watch_quit_events(self, wait=None, timeout_ms: int = 500) -> None:
+        """Wait on the Quit and QuitAsk events until the tray ends (`ended`, looked at between waits of `timeout_ms`).
+        It keeps watching after a quit that failed or that the user answered No: setting the event again retries.
+        `wait(handles, timeout_ms)` returns the index of the event that was set, or None on a timeout."""
+        wait = wait or wait_for_quit_event
+        watched = [(h, i == 1) for i, h in enumerate(self.quit_events[:2]) if h]  # (handle, ask)
+        if not watched:
+            return
+        handles = [h for h, _ in watched]
+        while not self.ended.is_set():
+            try:
+                i = wait(handles, timeout_ms)
+            except Exception as e:  # noqa: BLE001  (WAIT_FAILED: never spin on it)
+                self.log(f"waiting for the quit events failed: {e!r}; Quit from another program no longer works")
+                return
+            if i is not None and not self.ended.is_set():
+                self.on_quit_event(watched[i][1])
+
     def quit(self, ask: bool = True) -> None:
         """Quit: ask first when the app says it is busy, then end the server and the icon."""
         with self.lock:
@@ -659,6 +734,8 @@ class Tray:
         self.icon = pystray.Icon("rulz_tray_" + str(self.port), image, tooltip(self.name, self.port, False), pystray.Menu(self.menu_items))
         self.monitor_thread = threading.Thread(target=self.monitor, name="rulz-tray-monitor", daemon=True)
         self.monitor_thread.start()
+        if any(self.quit_events):  # (a Set before this point waits in the event: auto-reset events stay set)
+            threading.Thread(target=self.watch_quit_events, name="rulz-tray-events", daemon=True).start()
         if self.a.selftest_quit_after > 0:
             threading.Timer(self.a.selftest_quit_after, lambda: self.quit(ask=False)).start()
         if self.a.selftest_quit_ask > 0:
@@ -667,6 +744,7 @@ class Tray:
                     self.quit(ask=True)
             threading.Thread(target=again, name="rulz-tray-selftest", daemon=True).start()
         self.icon.run()
+        self.ended.set()
         if not self.stop_failed:
             self.stop_server()  # (a no-op unless the icon ended some other way)
         return 0
@@ -681,6 +759,11 @@ def main(argv: list[str] | None = None) -> int:
         if already:
             webbrowser.open(local_url(args.port))
             return 0
+        # Right after the mutex (never in a second copy: those events belong to the tray that runs), so another program
+        # that sees the mutex finds the events too.
+        tray.quit_events = create_quit_events(quit_event_names(args.name, args.port))
+        if not all(tray.quit_events):
+            tray.log("the quit events could not be created: only the icon's Quit can end this tray")
         if is_our_app(args.port):  # a copy runs already (console mode, an old tray)
             webbrowser.open(local_url(args.port))
             return 0

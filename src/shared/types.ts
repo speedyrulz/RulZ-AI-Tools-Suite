@@ -100,10 +100,10 @@ export interface CatalogApp {
   keywords?: string[]
   /**
    * A browser app: it runs a small web server on this PC and opens its page in the browser. `port` is the default;
-   * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`). `entry` is how its
-   * server is started without the tray (see its start file): a script it runs ("webui.py") or "-m module".
+   * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`). `trayName` is the
+   * --name its start file gives rulz_tray.py: the tray's mutex and quit events are named after it (see running.ts).
    */
-  webui?: { port: number; settingsDir?: string; entry: string }
+  webui?: { port: number; settingsDir?: string; trayName: string }
   /** Loads models on this PC's graphics card: the GPU panel lists it while it runs, and its page warns when the card is busy. */
   gpuHeavy?: boolean
   /** Works for a long time on one job (training, a render, a transfer): a forced stop can lose the current step. */
@@ -264,18 +264,25 @@ export interface InstallOptions {
 
 /** What the Stop question needs to know before it is asked. */
 export interface StopInfo {
-  /** A browser app is stopped for good; a window app is asked to close first. */
+  /** A browser app's tray is asked to quit; a window app is asked to close. */
   kind: 'browser' | 'window'
-  /** Programs the stop is about (their names). Empty: nothing runs, there is nothing to stop. */
+  /**
+   * Window apps: the programs the stop works on (their names); empty: nothing to stop. Browser apps: the programs
+   * running from its folder, only shown.
+   */
   programs: string[]
-  /** Other programs run from the app's folder that a stop leaves alone (a browser app's independent processes). */
+  /** Window apps: other programs of the app that a stop leaves alone (named when they still run). */
   others: string[]
   /** A browser app that says work is going on ("Training"); null when it is idle or does not say. */
   busy: string | null
   /** The status of a browser app could not be read: it may be busy without saying so. */
   statusUnknown: boolean
-  /** A window app that has no window to ask: a clean close is not possible, only Force stop is. */
+  /** Window apps: a program of the stop has a window to ask to close. */
   canClose: boolean
+  /** Window apps: a Force stop is possible (a launcher-installed app that is its own .exe). */
+  canForce: boolean
+  /** Browser apps: its tray can be asked to quit (`ready`), is too old for that (`old`), or was not found (`none`). */
+  tray?: 'ready' | 'old' | 'none'
 }
 
 /**
@@ -287,8 +294,10 @@ export interface StopResult {
   remaining: string[]
   /** Window apps: a forced stop may help (the clean close did not end it in time). */
   canForce: boolean
-  /** Programs of the app that a stop does not end and that are still running: outside its folder, or not part of the stop. */
+  /** Programs of the app that a stop does not end and that are still running (not part of the stop). */
   leftRunning: string[]
+  /** Browser apps: the tray has no quit events (an older version of the app). */
+  oldTray?: boolean
   /** The check afterwards could not be made: whether the programs closed is not known. Check again. */
   unknown?: boolean
   /** The app started again while it was stopped: it runs, and the new programs need a fresh question. */

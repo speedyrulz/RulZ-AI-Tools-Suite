@@ -2,7 +2,17 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CLOSE_WAIT_MS, readStatusAnswer, RUNNING_EVERY_MS, type ActItem, type ProcInfo, type StatusAnswer } from '@shared/running'
+import {
+  CLOSE_WAIT_MS,
+  readStatusAnswer,
+  RUNNING_EVERY_MS,
+  TRAY_WAIT_MS,
+  trayNames,
+  type ActItem,
+  type ProcInfo,
+  type StatusAnswer,
+  type TrayNames
+} from '@shared/running'
 import type { AppView, InstalledInfo } from '@shared/types'
 import { Store } from '../src/main/store'
 
@@ -11,36 +21,52 @@ vi.mock('electron', () => ({ shell: { openExternal: vi.fn() }, app: { getPath: (
 const { AppManager } = await import('../src/main/apps')
 type Tools = import('../src/main/apps').ProcessTools
 
-const WEB = 'rulz-trainer' // a browser app (default port 7870)
-const LIB = 'model-library' // a browser app with a saved port setting
-const WIN = 'image-grid' // a window app
+const WEB = 'rulz-trainer' // a browser app (default port 7870, tray "RulZ AI Trainer")
+const LIB = 'model-library' // a browser app with a saved port setting (default 8785)
+const WIN = 'image-grid' // a window app that is its own .exe
+const CAP = 'training-captioner' // a window app started with .venv\Scripts\pythonw.exe
+
+/**
+ * A stand-in tray on the fake PC: found by its mutex name. `events` false is an older tray (no quit events). When one of
+ * its events is set it quits (and its programs end with it), ignores it, or quits after a few looks at its mutex.
+ */
+interface FakeTray {
+  names: TrayNames
+  events: boolean
+  onSignal: 'quit' | 'ignore' | { afterLooks: number }
+  /** The programs that end with it. */
+  pids: number[]
+}
 
 let root: string
 let sent: AppView[][]
 let clock: number
 /** The programs "running" on the fake PC, whatever folder they are in. */
 let pcs: ProcInfo[]
+let fakeTrays: FakeTray[]
 let listCalls: number
-/** The `detail` flag of each listing asked for. */
-let listDetail: boolean[]
 let closes: number[]
+let kills: number[]
 let actItems: ActItem[]
 /** Called when an act round begins (to change the PC between the question and the act). */
 let onAct: (() => void) | null
 /** The act round cannot be made at all. */
 let actFails: boolean
-/** Who listens on a port (default: every program of the fake PC, so the check passes). */
-let listenersFn: (port: number) => number[] | null
-let listenerCalls: number[]
 /** The real path of a path (links followed); null: it can't be resolved. */
 let realMap: (path: string) => string | null
-let kills: number[]
-/** Ports something listens on (a TCP connect works). */
-let listening: Set<number>
 /** What GET /_rulz/status answers, by port (absent: nothing answers). */
 let statusAnswers: Map<number, StatusAnswer>
-let connectCalls: number[]
 let statusCalls: number[]
+/** Every tray probe run: the mutex names asked about. */
+let trayCalls: string[][]
+/** The probe run fails (null), or answers "error" for every tray. */
+let trayFails: boolean
+let trayErrors: boolean
+/** Every quit event set. */
+let signals: string[]
+let signalFails: boolean
+/** Called after a quit event was set (to change the PC between the signal and the wait). */
+let afterSignal: (() => void) | null
 let savedSettings: string | null
 let listGate: Promise<void> | null
 /** Only this listing (1 = the first) waits for listGate; null: every one does. */
@@ -65,26 +91,28 @@ const proc = (pid: number, ppid: number, id: string, file: string, cmd = '', win
   created
 })
 const json = (body: string, status = 200): StatusAnswer => readStatusAnswer(status, body)
+const tray = (name: string, port: number, over: Partial<FakeTray> = {}): FakeTray => ({
+  names: trayNames(name, port),
+  events: true,
+  onSignal: 'quit',
+  pids: [],
+  ...over
+})
+const looks = new Map<FakeTray, number>()
 
 function tools(): Tools {
   return {
-    list: async (dirs, detail = false) => {
+    list: async (dirs) => {
       listCalls++
       const call = listCalls
-      listDetail.push(detail)
       onList?.(call)
       // What the PC looked like when the listing began.
       const snapshot = pcs
       if (listGate && (gateCall === null || gateCall === call)) await listGate
       if (!readable) return null
-      // Like the real one, everything it returns is inside one of the folders asked for (and, with detail, what they
-      // started outside). A test adds outside programs on purpose to prove they are not touched: the fake leaks them to
-      // prove the manager filters too.
-      return snapshot.filter(
-        (p) =>
-          (detail || !p.outside) &&
-          (dirs.some((d) => p.path.toLowerCase().startsWith(d.toLowerCase())) || p.path.startsWith('C:\\Outside') || p.outside)
-      )
+      // Like the real one, everything it returns is inside one of the folders asked for (the fake also leaks programs
+      // under C:\Outside, to prove the manager filters too).
+      return snapshot.filter((p) => dirs.some((d) => p.path.toLowerCase().startsWith(d.toLowerCase())) || p.path.startsWith('C:\\Outside'))
     },
     act: async (items) => {
       onAct?.()
@@ -107,19 +135,43 @@ function tools(): Tools {
       })
     },
     realpath: (path) => realMap(path),
-    listeners: async (port) => {
-      listenerCalls.push(port)
-      return listenersFn(port)
+    trays: async (names) => {
+      trayCalls.push(names.map((n) => n.mutex))
+      if (trayFails) return null
+      return names.map((n) => {
+        if (trayErrors) return 'error' as const
+        const t = fakeTrays.find((x) => x.names.mutex === n.mutex)
+        if (!t) return 'gone' as const
+        // A tray that quits a while after it was asked: gone after that many looks.
+        if (typeof t.onSignal === 'object' && looks.has(t)) {
+          const seen = looks.get(t)! + 1
+          looks.set(t, seen)
+          if (seen >= t.onSignal.afterLooks) {
+            fakeTrays = fakeTrays.filter((x) => x !== t)
+            pcs = pcs.filter((p) => !t.pids.includes(p.pid))
+            return 'gone' as const
+          }
+        }
+        return t.events && n.quit === t.names.quit && n.quitAsk === t.names.quitAsk ? ('ready' as const) : ('old' as const)
+      })
     },
-    connects: async (port) => {
-      connectCalls.push(port)
-      return listening.has(port)
+    signal: async (mutex, event) => {
+      if (signalFails) return 'error'
+      const t = fakeTrays.find((x) => x.names.mutex === mutex)
+      if (!t) return 'gone'
+      if (!t.events || (event !== t.names.quit && event !== t.names.quitAsk)) return 'old'
+      signals.push(event)
+      afterSignal?.()
+      if (t.onSignal === 'quit') {
+        fakeTrays = fakeTrays.filter((x) => x !== t)
+        pcs = pcs.filter((p) => !t.pids.includes(p.pid))
+      } else if (typeof t.onSignal === 'object') looks.set(t, 0)
+      return 'signalled'
     },
     status: async (port) => {
       statusCalls.push(port)
       return statusAnswers.get(port) ?? null
     },
-    alive: (pid) => pcs.some((p) => p.pid === pid),
     readSettings: async () => savedSettings,
     sleep: async (ms) => {
       sleeping++
@@ -132,7 +184,7 @@ function tools(): Tools {
 }
 
 async function manager(
-  ids: string[] = [WEB, LIB, WIN],
+  ids: string[] = [WEB, LIB, WIN, CAP],
   install: (id: string, dir: string) => Partial<InstalledInfo> = () => ({})
 ): Promise<InstanceType<typeof AppManager>> {
   const store = new Store(join(root, 'data'))
@@ -140,7 +192,10 @@ async function manager(
   for (const id of ids) {
     const dir = dirOf(id)
     await mkdir(dir, { recursive: true })
-    const launchPath = join(dir, 'start.bat')
+    // The program the catalog starts: the image grid is its own .exe, the captioner pythonw.exe, the browser apps a .bat.
+    const launchPath =
+      id === WIN ? join(dir, 'RulZ Image Grid.exe') : id === CAP ? join(dir, '.venv', 'Scripts', 'pythonw.exe') : join(dir, 'start.bat')
+    await mkdir(dirname(launchPath), { recursive: true })
     await writeFile(launchPath, '')
     const info: InstalledInfo = {
       dir,
@@ -176,20 +231,23 @@ beforeEach(async () => {
   sent = []
   clock = 100_000
   pcs = []
+  fakeTrays = []
+  looks.clear()
   listCalls = 0
-  listDetail = []
   closes = []
+  kills = []
   actItems = []
   onAct = null
   actFails = false
-  listenersFn = () => pcs.map((p) => p.pid)
-  listenerCalls = []
   realMap = (p) => p
-  kills = []
-  listening = new Set()
   statusAnswers = new Map()
-  connectCalls = []
   statusCalls = []
+  trayCalls = []
+  trayFails = false
+  trayErrors = false
+  signals = []
+  signalFails = false
+  afterSignal = null
   savedSettings = null
   listGate = null
   gateCall = null
@@ -207,10 +265,15 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+/** A browser app's tray program and its server, as rulz_tray.py starts them. */
+const trayProc = (pid: number, id: string, port: number | null, created = 't0'): ProcInfo =>
+  proc(pid, 99, id, 'pythonw.exe', `pythonw.exe rulz_tray.py --name x ${port ? `--port ${port}` : ''} -- python.exe webui.py`, false, created)
+const grid = (pid = 10, window = true, created = 't0'): ProcInfo => proc(pid, 99, WIN, 'RulZ Image Grid.exe', 'grid', window, created)
+
 describe('the look at running apps', () => {
   it('finds apps started by anyone with ONE listing for all apps', async () => {
     const m = await manager()
-    pcs = [proc(1, 0, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870'), proc(5, 0, WIN, 'RulZ Image Grid.exe')]
+    pcs = [trayProc(1, WEB, 7870), grid(5)]
     await m.pollRunning()
     expect(listCalls).toBe(1)
     expect(view(m, WEB).running).toBe(true)
@@ -350,17 +413,18 @@ describe('whose programs count', () => {
     expect(view(m, WIN).running).toBe(true)
   })
 
-  it('a Stop of such an install ends its program file and in-folder children, not the other programs of the folder', async () => {
+  it('a Stop of such an install asks only its own program file to close, and never forces it', async () => {
     const m = await manager([WIN], external('app.exe'))
-    pcs = [proc(1, 0, WIN, 'other-tool.exe'), proc(3, 0, WIN, 'app.exe', 'app', true), proc(4, 3, WIN, 'helper.exe')]
+    pcs = [proc(1, 0, WIN, 'other-tool.exe'), proc(3, 0, WIN, 'app.exe', 'app', true), proc(4, 3, WIN, 'helper.exe', '', true)]
     closeWorks = false
-    await m.stopInfo(WIN)
+    const info = await m.stopInfo(WIN)
+    expect(info).toMatchObject({ kind: 'window', programs: ['app.exe'], others: ['helper.exe'], canClose: true, canForce: false })
     const first = await m.stop(WIN)
     expect(closes).toEqual([3])
-    expect(first.remaining).toEqual(['app.exe', 'helper.exe'])
-    await m.stop(WIN, true)
-    expect(kills).toEqual([3, 4])
-    expect(pcs.map((p) => p.pid)).toEqual([1])
+    expect(first).toMatchObject({ stopped: false, remaining: ['app.exe'], canForce: false, leftRunning: ['helper.exe'] })
+    await expect(m.stop(WIN, true)).rejects.toThrow(/can't be forced/)
+    expect(kills).toEqual([])
+    expect(pcs.map((p) => p.pid)).toEqual([1, 3, 4])
   })
 
   it('an outside install that starts from a batch file is refused, not guessed at', async () => {
@@ -377,7 +441,7 @@ describe('whose programs count', () => {
     await store.init()
     await store.setInstalled(WIN, {
       dir: 'C:\\Apps',
-      launchPath: 'C:\\Apps\\a.bat',
+      launchPath: 'C:\\Apps\\a.exe',
       launchArgs: [],
       version: 'v1',
       method: 'zip',
@@ -441,340 +505,428 @@ describe('whose programs count', () => {
 })
 
 describe('Open in browser', () => {
-  const tray = (id: string, port: number | null): ProcInfo =>
-    proc(1, 0, id, 'pythonw.exe', `pythonw.exe rulz_tray.py --name x ${port ? `--port ${port}` : ''} --`)
-
-  it('uses the port on the command line, and a TCP connect is enough (no HTTP request)', async () => {
+  it('shows when the tray\'s mutex opens on the port and its status page answers 200 with a JSON object', async () => {
     const m = await manager()
-    pcs = [tray(WEB, 7875)]
+    pcs = [trayProc(1, WEB, 7875)]
+    fakeTrays = [tray('RulZ AI Trainer', 7875)]
+    await m.pollRunning()
+    // The tray is there but the page does not answer (yet).
+    expect(view(m, WEB).browserUrl).toBeNull()
+    statusAnswers.set(7875, json('<html>hi</html>'))
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBeNull()
-    listening.add(7875)
+    statusAnswers.set(7875, json('{"ok": true}'))
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBe('http://127.0.0.1:7875/')
-    expect(connectCalls).toEqual([7875, 7875])
-    expect(statusCalls).toEqual([])
+    // The tray's --port first, then the default; the page is asked only where the mutex opened.
+    expect(trayCalls.at(-1)).toEqual([trayNames('RulZ AI Trainer', 7875).mutex, trayNames('RulZ AI Trainer', 7870).mutex])
+    expect(new Set(statusCalls)).toEqual(new Set([7875]))
   })
 
-  it('takes a --port from the tray or its server only, not from a training run or another program of the folder', async () => {
+  it('a page that answers is not the app\'s without its tray\'s mutex on that port', async () => {
     const m = await manager()
-    pcs = [
-      tray(WEB, null),
-      proc(2, 1, WEB, 'python.exe', 'python.exe webui.py'),
-      proc(3, 2, WEB, 'python.exe', 'python.exe -m train --port 29500'),
-      proc(4, 99, WEB, 'python.exe', 'python.exe stray.py --port 9999')
-    ]
-    listening.add(29500)
-    listening.add(9999)
+    pcs = [trayProc(1, WEB, 7870), proc(3, 1, WEB, 'python.exe', 'python.exe -m train --port 29500')]
     statusAnswers.set(7870, json('{"busy": false}'))
+    statusAnswers.set(29500, json('{"busy": false}'))
     await m.pollRunning()
-    // Neither stray port is used: the page is the default port, proved by its status page.
+    expect(view(m, WEB).browserUrl).toBeNull()
+    expect(statusCalls).toEqual([])
+    // A training run's --port is not a candidate: only rulz_tray.py command lines are read.
+    expect(trayCalls[0]).toEqual([trayNames('RulZ AI Trainer', 7870).mutex])
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
+    await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBe('http://127.0.0.1:7870/')
-    expect(connectCalls).toEqual([])
   })
 
-  it('without a port on the command line: the saved setting, then the default, each only if the status page answers 200 with JSON', async () => {
+  it('without a port on the tray\'s command line: the saved setting, then the default', async () => {
     const m = await manager()
-    pcs = [tray(LIB, null)]
+    pcs = [trayProc(1, LIB, null)]
     savedSettings = '{"port": 8800}'
-    listening.add(8800)
-    listening.add(8785)
-    await m.pollRunning()
-    // Something is listening, but it is not proven to be the app: hidden.
-    expect(view(m, LIB).browserUrl).toBeNull()
-    statusAnswers.set(8800, json('Not found', 404))
-    await m.pollRunning()
-    expect(view(m, LIB).browserUrl).toBeNull()
-    statusAnswers.set(8800, json('<html>hi</html>'))
-    await m.pollRunning()
-    expect(view(m, LIB).browserUrl).toBeNull()
     statusAnswers.set(8800, json('{"busy": false}'))
+    statusAnswers.set(8785, json('{"busy": false}'))
+    fakeTrays = [tray('RulZ Model Library', 8800)]
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8800/')
-    savedSettings = null
-    statusAnswers.set(8785, json('{"busy": false}'))
+    fakeTrays = [tray('RulZ Model Library', 8785)]
     await m.pollRunning()
     expect(view(m, LIB).browserUrl).toBe('http://127.0.0.1:8785/')
-    expect(connectCalls).toEqual([])
   })
 
-  it('a port that answers is not offered for an app that is not running', async () => {
+  it('an app that is not running is not probed at all, and all running browser apps share one probe run', async () => {
     const m = await manager()
-    listening.add(7870)
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
     statusAnswers.set(7870, json('{"busy": false}'))
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBeNull()
-    expect(connectCalls.length + statusCalls.length).toBe(0)
+    expect(trayCalls.length + statusCalls.length).toBe(0)
+    pcs = [trayProc(1, WEB, 7870), trayProc(2, LIB, 8785)]
+    await m.pollRunning()
+    expect(trayCalls.length).toBe(1)
   })
 
-  it('two different ports on the tray command line are ambiguous: a guess, so only the status page proves the app', async () => {
+  it('a listing or a tray probe that fails clears the page address (the running state stays)', async () => {
     const m = await manager()
-    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7875 -- python.exe webui.py --port 7999')]
-    listening.add(7875)
-    listening.add(7999)
-    await m.pollRunning()
-    expect(view(m, WEB).browserUrl).toBeNull()
-    expect(connectCalls).toEqual([])
+    pcs = [trayProc(1, WEB, 7870)]
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
     statusAnswers.set(7870, json('{"busy": false}'))
-    await m.pollRunning()
-    expect(view(m, WEB).browserUrl).toBe('http://127.0.0.1:7870/')
-  })
-
-  it('a listing that fails clears the page address (the running state stays)', async () => {
-    const m = await manager()
-    pcs = [tray(WEB, 7870)]
-    listening.add(7870)
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).not.toBeNull()
     readable = false
     await m.pollRunning()
     expect(view(m, WEB).browserUrl).toBeNull()
     expect(view(m, WEB).running).toBe(true)
+    readable = true
+    await m.pollRunning()
+    expect(view(m, WEB).browserUrl).not.toBeNull()
+    trayFails = true
+    await m.pollRunning()
+    expect(view(m, WEB).browserUrl).toBeNull()
+    expect(view(m, WEB).running).toBe(true)
   })
 
-  it('refuses when the listing is old and the app has gone, or its page stopped answering', async () => {
+  it('checks the mutex and the status page again on the click, and opens only the 127.0.0.1 page', async () => {
     const { shell } = await import('electron')
     vi.mocked(shell.openExternal).mockClear()
-    const m = await manager()
-    pcs = [tray(WEB, 7870)]
-    listening.add(7870)
-    await m.pollRunning()
-    // The listing is older than 10 seconds and the app has gone since: a fresh look refuses.
-    clock += 11_000
-    pcs = []
-    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
-    // Running, but the page stopped answering within the listing's age.
-    pcs = [tray(WEB, 7870)]
-    await m.pollRunning()
-    listening.delete(7870)
-    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
-    expect(vi.mocked(shell.openExternal)).not.toHaveBeenCalled()
-  })
-
-  it('an old listing is renewed before opening', async () => {
-    const m = await manager()
-    pcs = [tray(WEB, 7870)]
-    listening.add(7870)
-    await m.pollRunning()
-    const before = listCalls
-    await m.openInBrowser(WEB)
-    // Only the owner check's own listing.
-    expect(listCalls).toBe(before + 1)
-    clock += 11_000
-    await m.openInBrowser(WEB)
-    // The old look is renewed first, then the owner check.
-    expect(listCalls).toBe(before + 3)
-  })
-
-  it('opens only when the program that listens on the port is one of the app\'s own (checked on the click, not on the poll)', async () => {
-    const { shell } = await import('electron')
-    vi.mocked(shell.openExternal).mockClear()
-    const m = await manager()
-    pcs = [tray(WEB, 7870), proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870'), { pid: 900, ppid: 0, path: 'C:\\Other\\squatter.exe', cmd: '', window: false, created: 'q' }]
-    listening.add(7870)
-    await m.pollRunning()
-    expect(listenerCalls).toEqual([])
-    // Another program holds the port.
-    listenersFn = () => [900]
-    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
-    // The owner cannot be read, or nothing is found.
-    listenersFn = () => null
-    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
-    expect(vi.mocked(shell.openExternal)).not.toHaveBeenCalled()
-    // The app's server listens (a child of the tray).
-    listenersFn = () => [2]
-    await m.openInBrowser(WEB)
-    expect(listenerCalls.length).toBe(3)
-    expect(vi.mocked(shell.openExternal)).toHaveBeenCalledWith('http://127.0.0.1:7870/')
-  })
-
-  it('opens only the checked 127.0.0.1 page, and refuses when it is not there', async () => {
-    const { shell } = await import('electron')
     const m = await manager()
     await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering/)
-    pcs = [tray(WEB, 7870)]
-    listening.add(7870)
+    pcs = [trayProc(1, WEB, 7870)]
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
+    statusAnswers.set(7870, json('{"busy": false}'))
     await m.pollRunning()
+    // The page stopped answering since the look.
+    statusAnswers.set(7870, json('Not found', 404))
+    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
+    // The tray has gone since the look.
+    statusAnswers.set(7870, json('{"busy": false}'))
+    fakeTrays = []
+    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
+    expect(vi.mocked(shell.openExternal)).not.toHaveBeenCalled()
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
     await m.openInBrowser(WEB)
     expect(vi.mocked(shell.openExternal)).toHaveBeenCalledWith('http://127.0.0.1:7870/')
   })
 })
 
-describe('Stop', () => {
-  // The tray program, its server and a training run below the server, and a browser the server opened (outside).
+describe('Stop of a browser app: its tray is asked to quit', () => {
+  /** The tray program, its server and a training run below the server. */
   const browserSet = (): ProcInfo[] => [
-    proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'),
+    trayProc(1, WEB, 7870),
     proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870'),
     proc(3, 2, WEB, 'python.exe', 'python.exe -m rulztrainer.train')
   ]
-  const chrome = (pid = 60, ppid = 2): ProcInfo => ({ pid, ppid, path: 'C:\\Chrome\\chrome.exe', cmd: '', window: false, created: 'z1', outside: true })
-  const gridWin = (): ProcInfo[] => [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true), proc(11, 10, WIN, 'helper.exe')]
-  /** The Stop question, answered, then the Stop. */
-  const asked = async (m: InstanceType<typeof AppManager>, id: string, force = false) => {
+  const trainerTray = (over: Partial<FakeTray> = {}): FakeTray => tray('RulZ AI Trainer', 7870, { pids: [1, 2, 3], ...over })
+  const names = trayNames('RulZ AI Trainer', 7870)
+  const asked = async (m: InstanceType<typeof AppManager>, id = WEB) => {
+    await m.stopInfo(id)
+    return m.stop(id)
+  }
+
+  it('an idle app: QuitAsk is set (the tray checks again itself), and the launcher ends nothing', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray()]
+    statusAnswers.set(7870, json('{"busy": false}'))
+    await m.pollRunning()
+    expect(view(m, WEB).running).toBe(true)
+    const info = await m.stopInfo(WEB)
+    expect(info).toMatchObject({ kind: 'browser', tray: 'ready', busy: null, statusUnknown: false, programs: ['python.exe', 'pythonw.exe'] })
+    expect(signals).toEqual([])
+    const result = await m.stop(WEB)
+    expect(signals).toEqual([names.quitAsk])
+    expect(result).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
+    expect([...kills, ...closes]).toEqual([])
+    expect(actItems).toEqual([])
+    expect(view(m, WEB).running).toBe(false)
+  })
+
+  it('a busy app: the question warns, and Quit is set after the user said yes', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray()]
+    statusAnswers.set(7870, json('{"busy": true, "what": "Training"}'))
+    expect(await m.stopInfo(WEB)).toMatchObject({ busy: 'Training', statusUnknown: false })
+    await m.stop(WEB)
+    expect(signals).toEqual([names.quit])
+  })
+
+  it('a status that says nothing (no answer, a 404, text, an object without busy) warns too, and then sets Quit', async () => {
+    for (const a of [null, json('Not found', 404), json('<html>x</html>'), json('{"ok": true}')]) {
+      const m = await manager()
+      pcs = browserSet()
+      fakeTrays = [trainerTray()]
+      signals = []
+      if (a) statusAnswers.set(7870, a)
+      else statusAnswers.delete(7870)
+      expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
+      await m.stop(WEB)
+      expect(signals).toEqual([names.quit])
+    }
+  })
+
+  it('an app that became busy after an idle question still gets QuitAsk: its tray asks itself', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray()]
+    statusAnswers.set(7870, json('{"busy": false}'))
+    await m.stopInfo(WEB)
+    statusAnswers.set(7870, json('{"busy": true, "what": "Training"}'))
+    await m.stop(WEB)
+    expect(signals).toEqual([names.quitAsk])
+  })
+
+  it('an older tray without the events: "update it", and nothing is set', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray({ events: false })]
+    expect(await m.stopInfo(WEB)).toMatchObject({ tray: 'old' })
+    expect(await m.stop(WEB)).toMatchObject({ stopped: false, oldTray: true })
+    expect(signals).toEqual([])
+    expect(pcs.length).toBe(3)
+  })
+
+  it('no tray (started with its console): nothing can be stopped from here, and nothing is ended', async () => {
+    const m = await manager()
+    pcs = [proc(2, 99, WEB, 'python.exe', 'python.exe webui.py --port 7870')]
+    const info = await m.stopInfo(WEB)
+    expect(info).toMatchObject({ tray: 'none', programs: ['python.exe'] })
+    const r = await m.stop(WEB)
+    expect(r.stopped).toBe(false)
+    expect(r.needsConfirm).toMatchObject({ tray: 'none' })
+    expect([...signals, ...kills, ...closes]).toEqual([])
+  })
+
+  it('a tray that does not go within 30 seconds: still running (it may be asking), nothing more is done', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray({ onSignal: 'ignore' })]
+    const start = clock
+    const r = await asked(m)
+    expect(r).toEqual({ stopped: false, remaining: [], canForce: false, leftRunning: [] })
+    expect(clock - start).toBeGreaterThanOrEqual(TRAY_WAIT_MS)
+    expect(clock - start).toBeLessThanOrEqual(TRAY_WAIT_MS + 1000)
+    expect(signals.length).toBe(1)
+    expect(kills).toEqual([])
+    // Another try needs a new question (a second Set is the tray's retry).
+    expect((await m.stop(WEB)).needsConfirm).toBeDefined()
+    expect(signals.length).toBe(1)
+  })
+
+  it('a tray that quits a few seconds later: stopped once its mutex no longer opens', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray({ onSignal: { afterLooks: 4 } })]
+    const start = clock
+    expect((await asked(m)).stopped).toBe(true)
+    expect(clock - start).toBeLessThan(10_000)
+  })
+
+  it('when the mutex cannot be read afterwards the outcome is unknown, and Check again settles it', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray({ onSignal: 'ignore' })]
+    statusAnswers.set(7870, json('{"busy": false}'))
+    await m.pollRunning()
+    await m.stopInfo(WEB)
+    // The probes fail from the first look after the signal on.
+    afterSignal = () => {
+      trayFails = true
+    }
+    expect(await m.stop(WEB)).toEqual({ stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true })
+    expect(signals).toEqual([names.quitAsk])
+    expect(view(m, WEB).running).toBe(true)
+    expect(await m.stopCheck(WEB)).toMatchObject({ unknown: true })
+    trayFails = false
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: false })
+    fakeTrays = []
+    pcs = []
+    expect(await m.stopCheck(WEB)).toMatchObject({ stopped: true })
+    expect(view(m, WEB).running).toBe(false)
+    // Check again sets nothing.
+    expect(signals).toEqual([names.quitAsk])
+  })
+
+  it('a quit event that cannot be set is not known to have worked', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray()]
+    await m.stopInfo(WEB)
+    signalFails = true
+    expect(await m.stop(WEB)).toMatchObject({ stopped: false, unknown: true })
+    expect(pcs.length).toBe(3)
+  })
+
+  it('a tray that cannot be looked for is an error, not "nothing running"', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    trayErrors = true
+    await expect(m.stopInfo(WEB)).rejects.toThrow(/Couldn't check/)
+  })
+
+  it('a tray that ended between the question and the Stop: stopped, nothing set', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray()]
+    await m.stopInfo(WEB)
+    fakeTrays = []
+    pcs = []
+    expect(await m.stop(WEB)).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
+    expect(signals).toEqual([])
+  })
+
+  it('a "force" stop of a browser app is the same request: nothing is ended, and an idle app still gets QuitAsk', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray()]
+    statusAnswers.set(7870, json('{"busy": false}'))
+    await m.stopInfo(WEB)
+    expect((await m.stop(WEB, true)).stopped).toBe(true)
+    expect(signals).toEqual([names.quitAsk])
+    expect([...kills, ...closes, ...actItems.map((i) => i.pid)]).toEqual([])
+  })
+
+  it('the tray is found by its mutex alone: a copy of the app running from another folder is asked to quit too', async () => {
+    // Known and accepted: the mutex name holds the tray name and port, not the folder.
+    const m = await manager()
+    pcs = []
+    fakeTrays = [trainerTray({ pids: [] })]
+    statusAnswers.set(7870, json('{"busy": false}'))
+    expect(await m.stopInfo(WEB)).toMatchObject({ tray: 'ready', programs: [] })
+    expect((await m.stop(WEB)).stopped).toBe(true)
+    expect(signals).toEqual([names.quitAsk])
+  })
+
+  it('works on the tray\'s mutex only: no folder check, no listing needed (a failed listing still stops it)', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    fakeTrays = [trainerTray()]
+    readable = false
+    await m.stopInfo(WEB)
+    expect((await m.stop(WEB)).stopped).toBe(true)
+  })
+})
+
+describe('a browser app\'s Stop goes ahead only on a recent, matching question', () => {
+  const set = (): ProcInfo[] => [trayProc(1, WEB, 7870), proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870')]
+
+  it('without a question the Stop only asks', async () => {
+    const m = await manager()
+    pcs = set()
+    fakeTrays = [tray('RulZ AI Trainer', 7870, { pids: [1, 2] })]
+    const r = await m.stop(WEB)
+    expect(r.stopped).toBe(false)
+    expect(r.needsConfirm).toMatchObject({ kind: 'browser', tray: 'ready' })
+    expect(signals).toEqual([])
+    // The answer it gave is a question now: the next Stop goes ahead.
+    expect((await m.stop(WEB)).stopped).toBe(true)
+  })
+
+  it('a question older than two minutes is asked again', async () => {
+    const m = await manager()
+    pcs = set()
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
+    await m.stopInfo(WEB)
+    clock += 121_000
+    expect((await m.stop(WEB)).needsConfirm).toBeDefined()
+    expect(signals).toEqual([])
+  })
+
+  it('a tray on another port since the question: asked again', async () => {
+    const m = await manager()
+    pcs = set()
+    fakeTrays = [tray('RulZ AI Trainer', 7870)]
+    await m.stopInfo(WEB)
+    pcs = [trayProc(5, WEB, 7871, 't5')]
+    fakeTrays = [tray('RulZ AI Trainer', 7871)]
+    expect((await m.stop(WEB)).needsConfirm).toBeDefined()
+    expect(signals).toEqual([])
+  })
+})
+
+describe('Stop of a window app', () => {
+  const gridSet = (): ProcInfo[] => [grid(10), proc(11, 10, WIN, 'RulZ Image Grid.exe', 'grid --type=gpu'), proc(12, 10, WIN, 'helper.exe')]
+  const asked = async (m: InstanceType<typeof AppManager>, id = WIN, force = false) => {
     await m.stopInfo(id)
     return m.stop(id, force)
   }
 
-  it('asks a browser app whether it is busy, before anything is stopped', async () => {
+  it('its own .exe, closed cleanly: asked to close, not killed', async () => {
     const m = await manager()
-    pcs = browserSet()
-    statusAnswers.set(7870, json('{"busy": true, "what": "Training"}'))
-    const info = await m.stopInfo(WEB)
-    expect(info).toEqual({ kind: 'browser', programs: ['python.exe', 'pythonw.exe'], others: [], busy: 'Training', statusUnknown: false, canClose: false })
-    expect(kills).toEqual([])
-    expect(closes).toEqual([])
-  })
-
-  it('only a status object is known: a 404, text, no answer or another object is unknown (the warning shows)', async () => {
-    const m = await manager()
-    pcs = browserSet()
-    statusAnswers.set(7870, json('{"busy": false}'))
-    expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: false })
-    for (const a of [json('Not found', 404), json('<html>x</html>'), json('{"ok": true}')]) {
-      statusAnswers.set(7870, a)
-      expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
-    }
-    statusAnswers.delete(7870)
-    expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
-  })
-
-  it('a browser app: the tray and what it started are ended one by one, tray first, never with /T, and by identity', async () => {
-    const m = await manager()
-    pcs = [...browserSet(), { pid: 77, ppid: 0, path: 'C:\\Outside\\other.exe', cmd: '', window: true, created: 'o' }, proc(50, 0, LIB, 'x.exe')]
-    const result = await asked(m, WEB)
-    expect(kills).toEqual([1, 2, 3])
-    expect(closes).toEqual([])
-    expect(result).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
-    expect(pcs.map((p) => p.pid).sort()).toEqual([50, 77])
-    expect(view(m, WEB).running).toBe(false)
-    // Every act carried the identity it was listed with.
-    expect(actItems.map((i) => [i.pid, i.created, i.mode])).toEqual([[1, 't0', 'kill'], [2, 't0', 'kill'], [3, 't0', 'kill']])
-  })
-
-  it('other programs in the folder that the tray did not start are left alone, and named', async () => {
-    const m = await manager()
-    pcs = [...browserSet(), proc(9, 0, WEB, 'python.exe', 'python.exe orphan.py')]
-    const info = await m.stopInfo(WEB)
-    expect(info.others).toEqual(['python.exe'])
-    const result = await m.stop(WEB)
-    expect(kills).toEqual([1, 2, 3])
-    expect(result.stopped).toBe(true)
-    expect(result.leftRunning).toEqual(['python.exe'])
-    expect(pcs.map((p) => p.pid)).toEqual([9])
-  })
-
-  it('a tray is the exact script argument: a program that only mentions rulz_tray.py is not the tray', async () => {
-    const m = await manager()
-    pcs = [proc(1, 99, WEB, 'python.exe', 'python.exe notes.py about rulz_tray.py'), proc(2, 99, WEB, 'python.exe', 'python.exe webui.py --port 7870')]
-    // No tray: the recognised server is the root; the other program is left alone.
-    const result = await asked(m, WEB)
-    expect(kills).toEqual([2])
-    expect(result.leftRunning).toEqual(['python.exe'])
-  })
-
-  it('a browser app with no recognisable server root is not stopped on a guess', async () => {
-    const m = await manager()
-    pcs = [proc(9, 99, WEB, 'python.exe', 'python.exe something_else.py')]
-    const result = await asked(m, WEB)
-    expect(result.stopped).toBe(false)
-    expect(result.remaining).toEqual(['python.exe'])
-    expect(kills).toEqual([])
-  })
-
-  it('what the app started outside its folder is never ended, and the result names it', async () => {
-    const m = await manager()
-    pcs = [...browserSet(), chrome(), chrome(61, 60)]
-    const result = await asked(m, WEB)
-    expect(kills).toEqual([1, 2, 3])
-    expect(result.stopped).toBe(true)
-    expect(result.leftRunning).toEqual(['chrome.exe'])
-    expect(pcs.map((p) => p.pid)).toEqual([60, 61])
-  })
-
-  it('a program that does not go is reported, and a browser app offers no Force stop', async () => {
-    const m = await manager()
-    pcs = browserSet()
-    immortal.add(3)
-    const result = await asked(m, WEB)
-    expect(kills).toEqual([1, 2, 3])
-    expect(result.stopped).toBe(false)
-    expect(result.remaining).toEqual(['python.exe'])
-    expect(result.canForce).toBe(false)
-  })
-
-  it('a survivor whose parent exited is still counted as running (identity, not ownership)', async () => {
-    const m = await manager()
-    pcs = browserSet()
-    immortal.add(3)
-    // After the kills the worker's parent is gone: it would no longer be assigned to the app by ownership.
-    onList = (call) => {
-      if (call >= 3) pcs = pcs.map((p) => (p.pid === 3 ? { ...p, ppid: 4242 } : p))
-    }
-    const result = await asked(m, WEB)
-    expect(result.stopped).toBe(false)
-    expect(result.remaining).toEqual(['python.exe'])
-  })
-
-  it('a window app closed cleanly: asked to close, not killed', async () => {
-    const m = await manager()
-    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true)]
-    closeWorks = true
-    const result = await asked(m, WIN)
+    pcs = [grid(10)]
+    const result = await asked(m)
     expect(closes).toEqual([10])
     expect(kills).toEqual([])
     expect(result).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
     expect(view(m, WIN).running).toBe(false)
   })
 
-  it('a window app that ignores the close: Force stop is offered after CLOSE_WAIT_MS, then ends every program of the folder', async () => {
+  it('ignores the close: Force stop after CLOSE_WAIT_MS ends exactly the .exe\'s processes, and names the rest', async () => {
     const m = await manager()
-    pcs = gridWin()
+    pcs = gridSet()
     closeWorks = false
+    expect(await m.stopInfo(WIN)).toMatchObject({ programs: ['RulZ Image Grid.exe'], others: ['helper.exe'], canClose: true, canForce: true })
     const start = clock
-    const first = await asked(m, WIN)
+    const first = await m.stop(WIN)
     expect(closes).toEqual([10])
     expect(kills).toEqual([])
-    expect(first.stopped).toBe(false)
-    expect(first.canForce).toBe(true)
+    expect(first).toMatchObject({ stopped: false, canForce: true, remaining: ['RulZ Image Grid.exe'], leftRunning: ['helper.exe'] })
     // One deadline for the whole clean close.
     expect(clock - start).toBeGreaterThanOrEqual(CLOSE_WAIT_MS)
     expect(clock - start).toBeLessThanOrEqual(CLOSE_WAIT_MS + 1000)
-    // A Force stop is allowed because the clean close was tried in this record.
     const second = await m.stop(WIN, true)
+    // The two processes of the app's own file, never the helper of another file (not even its child).
     expect(kills).toEqual([10, 11])
-    expect(second).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
-    expect(view(m, WIN).running).toBe(false)
+    expect(second).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: ['helper.exe'] })
+    expect(pcs.map((p) => p.pid)).toEqual([12])
   })
 
-  it('the close is sent only to a verified window owner: with none, there is no clean close and Force stop is offered at once', async () => {
+  it('no window to ask: Force stop is offered at once, for a launcher-installed .exe', async () => {
     const m = await manager()
-    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', false)]
+    pcs = [grid(10, false)]
     const info = await m.stopInfo(WIN)
-    expect(info.canClose).toBe(false)
-    const first = await m.stop(WIN)
-    expect(first).toMatchObject({ stopped: false, canForce: true })
-    expect(closes).toEqual([])
-    expect(kills).toEqual([])
-    const forced = await m.stop(WIN, true)
-    expect(forced.stopped).toBe(true)
+    expect(info).toMatchObject({ canClose: false, canForce: true })
+    expect(await m.stop(WIN)).toMatchObject({ stopped: false, canForce: true })
+    expect([...closes, ...kills]).toEqual([])
+    expect((await m.stop(WIN, true)).stopped).toBe(true)
     expect(kills).toEqual([10])
   })
 
   it('a Force stop needs a clean close first, when there is a window to ask', async () => {
     const m = await manager()
-    pcs = gridWin()
+    pcs = gridSet()
     await m.stopInfo(WIN)
-    const r = await m.stop(WIN, true)
-    expect(r.needsConfirm).toBeDefined()
+    expect((await m.stop(WIN, true)).needsConfirm).toBeDefined()
     expect(kills).toEqual([])
-    expect(pcs.length).toBe(2)
+  })
+
+  it('an app started with pythonw.exe: only its window owners are asked to close, and there is no Force stop', async () => {
+    const m = await manager()
+    const win = proc(20, 99, CAP, '.venv\\Scripts\\pythonw.exe', 'pythonw.exe main.py', true)
+    const server = proc(21, 20, CAP, 'llama\\llama-server.exe', 'llama-server')
+    pcs = [win, server]
+    closeWorks = false
+    expect(await m.stopInfo(CAP)).toMatchObject({ programs: ['pythonw.exe'], others: ['llama-server.exe'], canForce: false })
+    expect(await m.stop(CAP)).toMatchObject({ stopped: false, canForce: false, leftRunning: ['llama-server.exe'] })
+    expect(closes).toEqual([20])
+    await expect(m.stop(CAP, true)).rejects.toThrow(/can't be forced/)
+    expect(kills).toEqual([])
+    closeWorks = true
+    expect(await asked(m, CAP)).toMatchObject({ stopped: true, leftRunning: ['llama-server.exe'] })
+    expect(pcs.map((p) => p.pid)).toEqual([21])
+  })
+
+  it('such an app with no window: nothing is asked or ended ("close it yourself")', async () => {
+    const m = await manager()
+    pcs = [proc(21, 99, CAP, 'llama\\llama-server.exe', 'llama-server')]
+    expect(await m.stopInfo(CAP)).toMatchObject({ programs: [], others: ['llama-server.exe'], canClose: false, canForce: false })
+    expect(await m.stop(CAP)).toMatchObject({ stopped: false, leftRunning: ['llama-server.exe'] })
+    expect([...closes, ...kills]).toEqual([])
   })
 
   it('never touches a program outside the app folder, even when the listing leaks one', async () => {
     const m = await manager()
-    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true), { pid: 66, ppid: 0, path: 'C:\\Outside\\x.exe', cmd: '', window: true, created: 'o' }]
+    pcs = [grid(10), { pid: 66, ppid: 0, path: 'C:\\Outside\\RulZ Image Grid.exe', cmd: '', window: true, created: 'o' }]
     closeWorks = false
-    await asked(m, WIN)
+    await asked(m)
     await m.stop(WIN, true)
     expect([...closes, ...kills]).not.toContain(66)
     expect(pcs.map((p) => p.pid)).toEqual([66])
@@ -782,89 +934,82 @@ describe('Stop', () => {
 
   it('a program whose id was handed out again is not ended: the act checks the identity (and it is reported)', async () => {
     const m = await manager()
-    pcs = browserSet()
-    await m.stopInfo(WEB)
-    // Between the question and the act, program 2 ends and its id goes to another program (a new start time).
+    pcs = [grid(10, false), proc(11, 10, WIN, 'RulZ Image Grid.exe')]
+    await m.stopInfo(WIN)
+    // Between the question and the act, program 11 ends and its id goes to another program (a new start time).
     onAct = () => {
-      pcs = [pcs[0], { ...pcs[1], created: 'reused' }, pcs[2]]
+      pcs = [pcs[0], { ...pcs[1], created: 'reused' }]
       onAct = null
     }
-    const result = await m.stop(WEB)
-    expect(kills).toEqual([1, 3])
-    expect(pcs.map((p) => p.pid)).toEqual([2])
-    expect(result.skipped).toEqual(['python.exe'])
+    const result = await m.stop(WIN, true)
+    expect(kills).toEqual([10])
+    expect(pcs.map((p) => p.pid)).toEqual([11])
+    expect(result.skipped).toEqual(['RulZ Image Grid.exe'])
   })
 
-  it('when the program cannot be checked at all the round fails closed: nothing ended, outcome unknown', async () => {
+  it('when the act round cannot be made at all: nothing ended, and not stopped', async () => {
     const m = await manager()
-    pcs = browserSet()
-    await m.stopInfo(WEB)
+    pcs = [grid(10, false)]
+    await m.stopInfo(WIN)
     actFails = true
-    const result = await m.stop(WEB)
+    const result = await m.stop(WIN, true)
     expect(kills).toEqual([])
     expect(result.stopped).toBe(false)
-    expect(pcs.length).toBe(3)
+    expect(pcs.length).toBe(1)
   })
 
-  it('a listing that fails after the act: the outcome is unknown, the app stays Running, and a check can settle it', async () => {
+  it('a listing that fails after the act: the outcome is unknown, the app stays Running, and Check again settles it', async () => {
     const m = await manager()
-    pcs = browserSet()
+    pcs = [grid(10)]
     await m.pollRunning()
-    expect(view(m, WEB).running).toBe(true)
-    await m.stopInfo(WEB)
+    await m.stopInfo(WIN)
     onAct = () => {
       readable = false
     }
-    const result = await m.stop(WEB)
-    expect(kills).toEqual([1, 2, 3])
+    const result = await m.stop(WIN)
+    expect(closes).toEqual([10])
     expect(result).toEqual({ stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true })
-    expect(view(m, WEB).running).toBe(true)
-    // Still can't look: still not known.
-    expect(await m.stopCheck(WEB)).toMatchObject({ unknown: true })
+    expect(view(m, WIN).running).toBe(true)
+    expect(await m.stopCheck(WIN)).toMatchObject({ unknown: true })
     readable = true
-    const checked = await m.stopCheck(WEB)
-    expect(checked).toMatchObject({ stopped: true, remaining: [] })
-    expect(view(m, WEB).running).toBe(false)
+    expect(await m.stopCheck(WIN)).toMatchObject({ stopped: true, remaining: [] })
+    expect(view(m, WIN).running).toBe(false)
   })
 
-  it('a check after an unknown outcome that finds the programs still there says so', async () => {
+  it('started again during the stop: restarted, still Running, and a fresh question is needed', async () => {
     const m = await manager()
-    pcs = browserSet()
-    immortal.add(2)
-    await m.stopInfo(WEB)
+    pcs = [grid(10)]
+    await m.pollRunning()
+    await m.stopInfo(WIN)
+    // The look after the act (the fourth listing: poll, question, stop, look) finds a new copy that was not in the plan.
+    onList = (call) => {
+      if (call === 4) pcs = [...pcs, grid(30, true, 't9')]
+    }
+    const result = await m.stop(WIN)
+    expect(closes).toEqual([10])
+    expect(result).toMatchObject({ stopped: false, restarted: true, remaining: ['RulZ Image Grid.exe'] })
+    expect(view(m, WIN).running).toBe(true)
+    onList = null
+    expect((await m.stop(WIN)).needsConfirm).toBeDefined()
+    expect(pcs.map((p) => p.pid)).toEqual([30])
+  })
+
+  it('Check again makes the same restarted check as the stop itself', async () => {
+    const m = await manager()
+    pcs = [grid(10)]
+    await m.stopInfo(WIN)
     onAct = () => {
       readable = false
     }
-    await m.stop(WEB)
+    expect(await m.stop(WIN)).toMatchObject({ unknown: true })
     readable = true
-    const checked = await m.stopCheck(WEB)
-    expect(checked.stopped).toBe(false)
-    expect(checked.remaining).toEqual(['python.exe'])
-  })
-
-  it('a program that started again during the stop: restarted, still Running, and a fresh question is needed', async () => {
-    const m = await manager()
-    pcs = browserSet()
-    await m.pollRunning()
-    await m.stopInfo(WEB)
-    // The look after the act (the fourth listing: poll, question, stop, look) finds a new tray that was not in the plan.
-    onList = (call) => {
-      if (call === 4) pcs = [...pcs, proc(30, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --', false, 't9')]
-    }
-    const result = await m.stop(WEB)
-    expect(kills).toEqual([1, 2, 3])
-    expect(result).toMatchObject({ stopped: false, restarted: true, remaining: ['pythonw.exe'] })
-    expect(view(m, WEB).running).toBe(true)
-    onList = null
-    // Acting on the new program needs a fresh question.
-    const again = await m.stop(WEB)
-    expect(again.needsConfirm).toBeDefined()
-    expect(pcs.map((p) => p.pid)).toEqual([30])
+    pcs = [...pcs, grid(30, true, 't9')]
+    expect(await m.stopCheck(WIN)).toMatchObject({ stopped: false, restarted: true, remaining: ['RulZ Image Grid.exe'] })
   })
 
   it('a second Stop of the same app waits for the first', async () => {
     const m = await manager()
-    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true)]
+    pcs = [grid(10)]
     closeWorks = false
     await m.stopInfo(WIN)
     const a = m.stop(WIN)
@@ -877,7 +1022,7 @@ describe('Stop', () => {
     expect(kills).toEqual([10])
   })
 
-  it('nothing running: stopped at once, nothing killed', async () => {
+  it('nothing running: stopped at once, nothing done', async () => {
     const m = await manager()
     expect(await m.stop(WIN)).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
     expect(kills.length + closes.length).toBe(0)
@@ -919,91 +1064,67 @@ describe('Stop', () => {
   })
 })
 
-describe('a Stop goes ahead only on a recent, matching question', () => {
-  const set = (): ProcInfo[] => [
-    proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'),
-    proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870')
-  ]
-
+describe('a window app\'s Stop goes ahead only on a recent, matching question', () => {
   it('without a question the Stop only asks', async () => {
     const m = await manager()
-    pcs = set()
-    const r = await m.stop(WEB)
-    expect(r.stopped).toBe(false)
-    expect(r.needsConfirm).toMatchObject({ kind: 'browser', programs: ['python.exe', 'pythonw.exe'] })
-    expect(kills).toEqual([])
-    // The answer it gave is a question now: the next Stop goes ahead.
-    expect((await m.stop(WEB)).stopped).toBe(true)
+    pcs = [grid(10)]
+    const r = await m.stop(WIN)
+    expect(r.needsConfirm).toMatchObject({ kind: 'window', programs: ['RulZ Image Grid.exe'] })
+    expect(closes).toEqual([])
+    expect((await m.stop(WIN)).stopped).toBe(true)
   })
 
   it('a question older than two minutes is asked again', async () => {
     const m = await manager()
-    pcs = set()
-    await m.stopInfo(WEB)
+    pcs = [grid(10)]
+    await m.stopInfo(WIN)
     clock += 121_000
-    const r = await m.stop(WEB)
-    expect(r.needsConfirm).toBeDefined()
-    expect(kills).toEqual([])
+    expect((await m.stop(WIN)).needsConfirm).toBeDefined()
+    expect(closes).toEqual([])
   })
 
-  it('new programs since the question: asked again with the new facts', async () => {
+  it('a new process of the app since the question: asked again with the new facts', async () => {
     const m = await manager()
-    pcs = set()
-    await m.stopInfo(WEB)
-    pcs = [...pcs, proc(3, 2, WEB, 'python.exe', 'python.exe -m rulztrainer.train')]
-    const r = await m.stop(WEB)
-    expect(r.needsConfirm?.programs).toEqual(['python.exe', 'pythonw.exe'])
-    expect(kills).toEqual([])
-    expect((await m.stop(WEB)).stopped).toBe(true)
-    expect(kills).toEqual([1, 2, 3])
-  })
-
-  it('busy now but not at the question: asked again, with the busy work shown', async () => {
-    const m = await manager()
-    pcs = set()
-    statusAnswers.set(7870, json('{"busy": false}'))
-    await m.stopInfo(WEB)
-    statusAnswers.set(7870, json('{"busy": true, "what": "Training"}'))
-    const r = await m.stop(WEB)
-    expect(r.needsConfirm?.busy).toBe('Training')
-    expect(kills).toEqual([])
-    expect((await m.stop(WEB)).stopped).toBe(true)
+    pcs = [grid(10)]
+    await m.stopInfo(WIN)
+    pcs = [...pcs, grid(11, true, 't1')]
+    expect((await m.stop(WIN)).needsConfirm).toBeDefined()
+    expect(closes).toEqual([])
+    expect((await m.stop(WIN)).stopped).toBe(true)
+    expect(closes).toEqual([10, 11])
   })
 })
 
 describe('installs that share or contain folders', () => {
   it('a folder nested inside another app\'s folder is reserved: its programs never go to the outer app', async () => {
-    const m = await manager([WEB, WIN], (id) => (id === WIN ? { dir: join(dirOf(WEB), 'sub', 'grid'), launchPath: join(dirOf(WEB), 'sub', 'grid', 'a.exe') } : {}))
-    const inner = (pid: number, file: string): ProcInfo => ({ pid, ppid: 0, path: join(dirOf(WEB), 'sub', 'grid', file), cmd: file, window: true, created: 't0' })
-    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'), inner(5, 'RulZ Image Grid.exe')]
+    const m = await manager([WIN, CAP], (id) => (id === CAP ? { dir: join(dirOf(WIN), 'sub', 'cap') } : {}))
+    const inner: ProcInfo = { pid: 5, ppid: 0, path: join(dirOf(WIN), 'sub', 'cap', 'pythonw.exe'), cmd: '', window: true, created: 't0' }
+    pcs = [grid(10), inner]
     await m.pollRunning()
-    expect(view(m, WEB).running).toBe(true)
     expect(view(m, WIN).running).toBe(true)
-    const info = await m.stopInfo(WEB)
-    expect(info.programs).toEqual(['pythonw.exe'])
-    await m.stop(WEB)
-    expect(kills).toEqual([1])
+    expect(view(m, CAP).running).toBe(true)
+    expect(await m.stopInfo(WIN)).toMatchObject({ programs: ['RulZ Image Grid.exe'], others: [] })
+    await m.stop(WIN)
+    expect(closes).toEqual([10])
     expect(pcs.map((p) => p.pid)).toEqual([5])
   })
 
   it('a nested install that cannot be recognised by program still holds its folder', async () => {
-    const m = await manager([WEB, WIN], (id) =>
-      id === WIN ? { dir: join(dirOf(WEB), 'sub', 'grid'), managed: false, method: 'external' as const, launchPath: join(dirOf(WEB), 'sub', 'grid', 'start.bat') } : {}
+    const m = await manager([WIN, CAP], (id) =>
+      id === CAP ? { dir: join(dirOf(WIN), 'sub', 'cap'), managed: false, method: 'external' as const, launchPath: join(dirOf(WIN), 'sub', 'cap', 'start.bat') } : {}
     )
-    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'), { pid: 8, ppid: 0, path: join(dirOf(WEB), 'sub', 'grid', 'x.exe'), cmd: '', window: false, created: 't0' }]
-    const info = await m.stopInfo(WEB)
-    expect(info.programs).toEqual(['pythonw.exe'])
-    expect(info.others).toEqual([])
+    pcs = [grid(10), { pid: 8, ppid: 0, path: join(dirOf(WIN), 'sub', 'cap', 'x.exe'), cmd: '', window: true, created: 't0' }]
+    expect(await m.stopInfo(WIN)).toMatchObject({ programs: ['RulZ Image Grid.exe'], others: [] })
   })
 
-  it('two apps in one folder: neither may be stopped (shared folder)', async () => {
-    const m = await manager([WEB, WIN], (_id, _dir) => ({ dir: dirOf(WEB) }))
-    await expect(m.stop(WEB)).rejects.toThrow(/shared folder/)
-    await expect(m.stopInfo(WIN)).rejects.toThrow(/shared folder/)
-    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --')]
+  it('two apps in one folder: neither may be stopped (shared folder), and neither shows Running', async () => {
+    const m = await manager([WIN, CAP], () => ({ dir: dirOf(WIN) }))
+    await expect(m.stop(WIN)).rejects.toThrow(/shared folder/)
+    await expect(m.stopInfo(CAP)).rejects.toThrow(/shared folder/)
+    pcs = [grid(10)]
     await m.pollRunning()
-    expect(view(m, WEB).running).toBe(false)
     expect(view(m, WIN).running).toBe(false)
+    expect(view(m, CAP).running).toBe(false)
   })
 })
 
@@ -1015,22 +1136,19 @@ describe('folder aliases', () => {
     pcs = [{ pid: 10, ppid: 99, path: join(real, 'RulZ Image Grid.exe'), cmd: '', window: true, created: 't0' }]
     await m.pollRunning()
     expect(view(m, WIN).running).toBe(true)
-    const r = await asked2(m, WIN)
-    expect(r.stopped).toBe(true)
+    await m.stopInfo(WIN)
+    expect((await m.stop(WIN)).stopped).toBe(true)
     expect(closes).toEqual([10])
   })
 
-  it('a program that looks to be inside the folder but resolves outside it is left alone and named', async () => {
-    realMap = (p) => (p.toLowerCase().endsWith('evil.exe') ? 'C:\\Elsewhere\\evil.exe' : p)
+  it('a program whose real file lies outside the folder is left alone and named', async () => {
+    realMap = (p) => (p.toLowerCase().endsWith('grid.exe') ? 'C:\\Elsewhere\\RulZ Image Grid.exe' : p)
     const m = await manager([WIN])
-    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', '', true), proc(11, 10, WIN, 'evil.exe')]
-    closeWorks = true
-    const r = await asked2(m, WIN)
-    expect(closes).toEqual([10])
-    expect(kills).not.toContain(11)
-    expect(pcs.map((p) => p.pid)).toEqual([11])
-    // It still runs, so the app is not stopped: it is named as left alone, and Force stop cannot help.
-    expect(r).toMatchObject({ stopped: false, remaining: ['evil.exe'], skipped: ['evil.exe'], canForce: false })
+    pcs = [grid(10)]
+    await m.stopInfo(WIN)
+    const r = await m.stop(WIN)
+    expect(r).toMatchObject({ stopped: false, skipped: ['RulZ Image Grid.exe'] })
+    expect(actItems).toEqual([])
   })
 
   it('a folder whose real path is a drive top or too shallow is refused, and not searched', async () => {
@@ -1051,20 +1169,12 @@ describe('folder aliases', () => {
   })
 })
 
-/** The Stop question, then the Stop (for tests outside the Stop block). */
-async function asked2(m: InstanceType<typeof AppManager>, id: string, force = false) {
-  await m.stopInfo(id)
-  return m.stop(id, force)
-}
-
 describe('a look that a Stop overtook', () => {
   it('does not bring the app back: its result is dropped and the look is made again', async () => {
     const m = await manager()
-    pcs = [
-      proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'),
-      proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870')
-    ]
-    listening.add(7870)
+    pcs = [trayProc(1, WEB, 7870), proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870')]
+    fakeTrays = [tray('RulZ AI Trainer', 7870, { pids: [1, 2] })]
+    statusAnswers.set(7870, json('{"busy": false}'))
     await m.stopInfo(WEB)
     listCalls = 0
     // The poll's listing (the first) is taken while the app runs, and is held.
@@ -1074,15 +1184,14 @@ describe('a look that a Stop overtook', () => {
     const poll = m.pollRunning()
     await Promise.resolve()
     expect(listCalls).toBe(1)
-    // The Stop runs meanwhile (listings 2 and later are not held) and ends.
-    const result = await m.stop(WEB)
-    expect(result.stopped).toBe(true)
+    // The Stop runs meanwhile and ends.
+    expect((await m.stop(WEB)).stopped).toBe(true)
     release()
     await poll
     // The held look saw the app as it was; it must not undo the stop.
     expect(view(m, WEB).running).toBe(false)
     expect(view(m, WEB).browserUrl).toBeNull()
     // And it was made again (a fresh listing after the stop).
-    expect(listCalls).toBeGreaterThan(3)
+    expect(listCalls).toBeGreaterThan(2)
   })
 })

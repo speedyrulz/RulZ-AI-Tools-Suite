@@ -66,49 +66,57 @@ import {
   browserUrl,
   busyFromStatus,
   checkConfirm,
-  chooseBrowserPort,
   CLOSE_WAIT_MS,
-  descendantsOf,
+  CONFIRM_TTL_MS,
   excludeSelf,
   foldersAround,
   insideDir,
   leftAlone,
-  portFromProcesses,
-  portFromSettings,
   newcomers,
+  portFromSettings,
   programNames,
   remainingOf,
-  sameProcess,
   RUNNING_EVERY_MS,
+  sameFile,
+  sameProcess,
   statusPageAnswers,
   stopKind,
-  stopTargets,
   targetDirs,
   targetUsable,
+  TRAY_POLL_MS,
+  TRAY_WAIT_MS,
+  trayEvent,
+  trayNames,
+  trayPortCandidates,
+  trayPresent,
+  windowPlan,
+  windowStopClass,
   type ActItem,
   type ActMode,
   type ActOutcome,
-  type BrowserPort,
   type ConfirmRecord,
   type Install,
   type ProcInfo,
   type RunTarget,
-  type StatusAnswer
+  type StatusAnswer,
+  type TrayNames,
+  type TraySignal,
+  type TrayState,
+  type WindowPlan
 } from '@shared/running'
 import {
   actOnProcesses,
   capture,
   launchDetached,
-  listenerOwners,
   listProcessesIn,
   powershell,
-  processAlive,
+  probeTrays,
   programsRunningFrom,
   psString,
   realPathOf,
   runCommand,
-  statusPage,
-  tcpConnects
+  signalTray,
+  statusPage
 } from './process'
 import { ensureRequirements, requirementLabel } from './requirements'
 import { createShortcut, foreignShortcutPaths, removeShortcut, shortcutPaths } from './shortcuts'
@@ -250,14 +258,11 @@ export function readLatestCache(cache: LatestCache | null): Map<string, LatestEn
 }
 
 /**
- * What the running-apps feature needs from the PC (looking at programs, closing them, asking a port). Tests give it
- * fakes; the launcher uses the real ones from process.ts.
+ * What the running-apps feature needs from the PC (looking at programs, closing them, asking a tray and a port). Tests
+ * give it fakes; the launcher uses the real ones from process.ts.
  */
 export interface ProcessTools {
-  /**
-   * The programs running from inside any of the folders; null when they can't be listed. With `detail` also which of
-   * them show a window, and the programs they started outside the folders (flagged `outside`).
-   */
+  /** The programs running from inside any of the folders; null when they can't be listed. With `detail` also which of them show a window. */
   list(dirs: string[], detail?: boolean): Promise<ProcInfo[] | null>
   /**
    * Ends programs or asks them to close, one round: each only if the process with that id still has the program file
@@ -267,14 +272,12 @@ export interface ProcessTools {
   act(items: ActItem[]): Promise<ActOutcome[] | null>
   /** The real path of a file or folder (links followed); null when it can't be resolved. */
   realpath(path: string): string | null
-  /** The ids of the programs listening on a port of this PC (null: not readable, or nothing listens). */
-  listeners(port: number): Promise<number[] | null>
-  /** Something listens on this PC's port (a TCP connect; no request is made). */
-  connects(port: number): Promise<boolean>
+  /** Looks for trays by their named mutex and quit events, in one run; null when it could not be told. */
+  trays(names: TrayNames[]): Promise<TrayState[] | null>
+  /** Sets one quit event of a tray whose mutex opens. */
+  signal(mutex: string, event: string): Promise<TraySignal>
   /** What GET /_rulz/status answers on this PC's port; null when nothing answers. */
   status(port: number): Promise<StatusAnswer | null>
-  /** A program with this id exists now. */
-  alive(pid: number): boolean
   /** The text of settings.json in a folder under %APPDATA% (null when it isn't there). */
   readSettings(dirName: string): Promise<string | null>
   sleep(ms: number): Promise<void>
@@ -284,10 +287,9 @@ const realTools: ProcessTools = {
   list: listProcessesIn,
   act: actOnProcesses,
   realpath: realPathOf,
-  listeners: listenerOwners,
-  connects: (port) => tcpConnects(port),
+  trays: probeTrays,
+  signal: signalTray,
   status: statusPage,
-  alive: processAlive,
   readSettings: async (dirName) => {
     const base = process.env.APPDATA
     if (!base || /[\\/]/.test(dirName)) return null
@@ -297,26 +299,28 @@ const realTools: ProcessTools = {
 }
 
 /** What the last look at the PC found of one app. */
-/** What a listing after a Stop shows: the planned programs still running, the app's programs now, and ones the plan did not hold. */
-interface Look {
-  left: ProcInfo[]
-  own: ProcInfo[]
-  raw: ProcInfo[]
-  fresh: ProcInfo[]
-}
-
 interface FoundApp {
-  /** The page of a browser app that answered on its port (always 127.0.0.1); null otherwise. */
+  /** The page of a browser app whose tray's mutex opened and whose status page answered (always 127.0.0.1); null otherwise. */
   browserUrl: string | null
-  /** The port it was asked on, and whether it came from the command line (so a connection was proof enough). */
+  /** The port its tray was found on (browser apps). */
   port: number | null
-  fromCommandLine: boolean
   /** The install folder it was found for: an app installed anew somewhere else is another install. */
   dir: string
 }
 
-/** Open in browser needs a listing no older than this. */
-const OPEN_LISTING_MAX_AGE_MS = 10_000
+/** A window app's stop whose outcome is still to be told: what it worked on, so Check again can look for exactly that. */
+interface WindowPending {
+  kind: 'window'
+  targets: ProcInfo[]
+  /** Targets whose real file lies outside the app's real folder: never acted on. */
+  refused: ProcInfo[]
+  /** A clean close was tried (a Force stop may follow). */
+  tried: boolean
+  skipped: string[]
+}
+
+/** A stop whose outcome was not known: a browser app's tray (by its port), or a window app's programs. */
+type PendingStop = { kind: 'browser'; port: number } | WindowPending
 
 export interface AppManagerOptions {
   store: Store
@@ -462,7 +466,7 @@ export class AppManager {
   /** What each app's Stop question showed (the programs, whether it was busy, when): a Stop goes ahead only on a recent one. */
   private confirms = new Map<string, ConfirmRecord>()
   /** Stops whose outcome was not known: the programs they were about, to check again. */
-  private pending = new Map<string, { scope: ProcInfo[]; others: ProcInfo[]; outside: ProcInfo[] }>()
+  private pending = new Map<string, PendingStop>()
   /** The window has told the manager whether it shows (setWatching was called): hidden then means no timers. */
   private watchSet = false
   /** Followed apps whose look-up waits for the window to show again, and the ones whose look is running now. */
@@ -2104,28 +2108,35 @@ export class AppManager {
 
   /** The apps' own programs from a listing (see assignProcesses). */
   private ownPrograms(procs: ProcInfo[], targets: RunTarget[]): Map<string, ProcInfo[]> {
-    return assignProcesses(
-      this.withoutSelf(procs).filter((p) => !p.outside),
-      targets,
-      this.installs()
+    return assignProcesses(this.withoutSelf(procs), targets, this.installs())
+  }
+
+  /**
+   * The ports a browser app's tray may hold its mutex on: every --port of a rulz_tray.py command line among its
+   * programs, its saved port setting, the default. Only a mutex that opens makes one of them the app's.
+   */
+  private async trayPorts(app: CatalogApp, procs: ProcInfo[]): Promise<number[]> {
+    const web = app.webui!
+    const saved = web.settingsDir ? portFromSettings(await this.tools.readSettings(web.settingsDir)) : null
+    return trayPortCandidates(
+      procs.map((p) => p.cmd),
+      saved,
+      web.port
     )
   }
 
   /**
-   * The port a running browser app listens on: from the command line of its tray program (or its recognised server),
-   * else its saved setting, else the default. Only the first is certain, and only when it is unambiguous.
+   * The tray of a browser app, looked for on its candidate ports in one run: the first port whose mutex opens, and
+   * whether its quit events are there (`ready`) or not (`old`). `none`: no candidate's mutex opens. `error`: it could
+   * not be told (and none was found).
    */
-  private async browserPort(app: CatalogApp, procs: ProcInfo[]): Promise<BrowserPort> {
-    const web = app.webui!
-    const fromCommandLine = portFromProcesses(procs, web.entry, this.rootsFor(app.id))
-    if (fromCommandLine) return { port: fromCommandLine, fromCommandLine: true }
-    const saved = web.settingsDir ? portFromSettings(await this.tools.readSettings(web.settingsDir)) : null
-    return { port: chooseBrowserPort(null, saved, web.port), fromCommandLine: false }
-  }
-
-  /** Does the page answer, as proof of the app's own: a port from a command line only has to accept a connection. */
-  private async pageUp(port: number, fromCommandLine: boolean): Promise<boolean> {
-    return fromCommandLine ? await this.tools.connects(port) : statusPageAnswers(await this.tools.status(port))
+  private async findTray(app: CatalogApp, procs: ProcInfo[]): Promise<{ port: number; state: 'ready' | 'old' } | 'none' | 'error'> {
+    const ports = await this.trayPorts(app, procs)
+    const states = await this.tools.trays(ports.map((p) => trayNames(app.webui!.trayName, p)))
+    if (!states) return 'error'
+    const i = states.findIndex(trayPresent)
+    if (i >= 0) return { port: ports[i], state: states[i] as 'ready' | 'old' }
+    return states.includes('error') ? 'error' : 'none'
   }
 
   /** What the last look found of an app, as long as it is for the install that is there now. */
@@ -2135,8 +2146,10 @@ export class AppManager {
   }
 
   /**
-   * One look at what runs from the apps' folders. Resolves true when a Stop ended meanwhile: what the look saw of that
-   * app is dropped, and the caller looks again.
+   * One look at what runs from the apps' folders. A running browser app also has its tray looked for (one PowerShell run
+   * for all of them) and, where the tray's mutex opens, its status page asked (GET /_rulz/status, never /): that page
+   * answering 200 with a JSON object makes Open in browser show. Resolves true when a Stop ended meanwhile: what the
+   * look saw of that app is dropped, and the caller looks again.
    */
   private async lookForRunning(): Promise<boolean> {
     const startedAt = performance.now()
@@ -2157,20 +2170,22 @@ export class AppManager {
         if (cleared) this.changed()
         return false
       }
+      const owned = this.ownPrograms(procs, targets)
+      const asks: { id: string; port: number; names: TrayNames }[] = []
+      for (const [id, list] of owned) {
+        next.set(id, { browserUrl: null, port: null, dir: this.o.store.getInstalled(id)?.dir ?? '' })
+        const app = findApp(id)
+        if (!app?.webui) continue
+        for (const port of await this.trayPorts(app, list)) asks.push({ id, port, names: trayNames(app.webui.trayName, port) })
+      }
+      const states = asks.length ? await this.tools.trays(asks.map((a) => a.names)) : []
       await Promise.all(
-        [...this.ownPrograms(procs, targets)].map(async ([id, list]) => {
-          const app = findApp(id)
-          const dir = this.o.store.getInstalled(id)?.dir ?? ''
-          const found: FoundApp = { browserUrl: null, port: null, fromCommandLine: false, dir }
-          if (app?.webui) {
-            const { port, fromCommandLine } = await this.browserPort(app, list)
-            // A port named on the app's command line is its own: a connection is enough. A saved, default or ambiguous
-            // one may be another program's: only the app's status page proves it is the app.
-            found.port = port
-            found.fromCommandLine = fromCommandLine
-            if (await this.pageUp(port, fromCommandLine)) found.browserUrl = browserUrl(port)
-          }
-          next.set(id, found)
+        [...next].map(async ([id, found]) => {
+          const i = asks.findIndex((a, k) => a.id === id && trayPresent(states?.[k]))
+          if (i < 0) return
+          const port = asks[i].port
+          found.port = port
+          if (statusPageAnswers(await this.tools.status(port))) found.browserUrl = browserUrl(port)
         })
       )
     }
@@ -2191,49 +2206,22 @@ export class AppManager {
   }
 
   /**
-   * The page of a running browser app, in the user's browser. Only this PC's address is ever opened, and only after the
-   * app is seen running (by a listing no older than 10 seconds) and its page is checked again just now.
+   * The page of a running browser app, in the user's browser. Shown when its tray's mutex opened and its status page
+   * answered at the last look; both are checked again now, and only http://127.0.0.1:<port>/ is opened.
    */
   async openInBrowser(appId: string): Promise<void> {
     const app = this.app(appId)
-    if (!this.foundNow(appId)?.browserUrl) throw new Error(`${app.name}'s page isn't answering.`)
-    if (this.pollStartedAt < 0 || performance.now() - this.pollStartedAt > OPEN_LISTING_MAX_AGE_MS) await this.pollFresh()
     const f = this.foundNow(appId)
-    if (!f?.browserUrl || f.port === null || !(await this.pageUp(f.port, f.fromCommandLine))) {
+    if (!app.webui || !f?.browserUrl || f.port === null) throw new Error(`${app.name}'s page isn't answering.`)
+    const port = f.port
+    const [state] = (await this.tools.trays([trayNames(app.webui.trayName, port)])) ?? ['error' as const]
+    if (!trayPresent(state) || !statusPageAnswers(await this.tools.status(port))) {
       throw new Error(`${app.name}'s page isn't answering any more.`)
     }
-    if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(f.browserUrl)) throw new Error(`${app.name}'s page isn't answering.`)
-    // Whatever answers must be the app's own program: the one that listens on the port is one of its recognised programs
-    // (an id from the listener table, an identity from the same listing).
-    if (!(await this.ownsListener(app, f.port))) throw new Error(`${app.name}'s page isn't answering any more.`)
-    await shell.openExternal(f.browserUrl)
+    await shell.openExternal(browserUrl(port))
   }
 
-  /** Every spelling of an install's folder (as recorded, its aliases and its real path). */
-  private rootsOf(t: RunTarget): string[] {
-    return [...new Set([...targetDirs(t), ...(t.canonical ? [t.canonical] : [])])]
-  }
-
-  private rootsFor(id: string): string[] {
-    const t = this.targetOf(id)
-    return t ? this.rootsOf(t) : []
-  }
-
-  /** Does one of the app's own programs (found by a listing made now) listen on the port? Only asked on a click. */
-  private async ownsListener(app: CatalogApp, port: number): Promise<boolean> {
-    try {
-      const owners = await this.tools.listeners(port)
-      if (!owners?.length) return false
-      const target = this.stopTarget(app)
-      const l = await this.programsOf(app, target, true)
-      const mine = [...l.own, ...descendantsOf(l.own, l.outside)]
-      return owners.some((pid) => mine.some((p) => p.pid === pid && !!p.created))
-    } catch {
-      return false
-    }
-  }
-
-  /** The installed app as a Stop sees it, or the plain reason it can't be stopped from here. */
+  /** The installed window app as a Stop sees it, or the plain reason it can't be stopped from here. */
   private stopTarget(app: CatalogApp): RunTarget {
     const t = this.targetOf(app.id)
     if (!t) throw new Error(`${app.name} isn't installed.`)
@@ -2251,75 +2239,115 @@ export class AppManager {
   }
 
   /**
-   * The programs of the app, looked at now (with `detail`: their windows, and what they started outside the folder,
-   * which is never stopped). `raw` is everything the listing found in the apps' folders: a program is "still running"
-   * when its exact identity is in it, whoever it belongs to now. Throws when the programs can't be listed.
+   * How a window app's programs are picked, and whether a Force stop is possible. An app that is its own .exe (by the
+   * catalog's launch target) is exactly the processes of its install's launch program file, compared by real path; any
+   * other app (a .bat, pythonw.exe) only by owning a window in its folder, which allows a polite close and nothing more.
+   * An install made by hand never gets a Force stop.
    */
-  private async programsOf(
-    app: CatalogApp,
-    target: RunTarget,
-    detail = true
-  ): Promise<{ own: ProcInfo[]; outside: ProcInfo[]; raw: ProcInfo[] }> {
+  private windowMode(app: CatalogApp): { match: ((p: ProcInfo) => boolean) | null; force: boolean } {
+    const info = this.o.store.getInstalled(app.id)
+    const cls = windowStopClass(app, !!info?.managed)
+    const launch = info?.launchPath ?? ''
+    if (!cls.exe || !/\.exe$/i.test(launch)) return { match: null, force: false }
+    const realExe = this.tools.realpath(launch)
+    const match = (p: ProcInfo): boolean => {
+      const rp = this.tools.realpath(p.path)
+      return !!realExe && !!rp && sameFile(rp, realExe)
+    }
+    return { match, force: cls.force }
+  }
+
+  /**
+   * The programs of the app, looked at now (with their windows): `own` as the Running dot counts them, and `raw`,
+   * everything the listing found in the apps' folders (a program is "still running" when its exact identity is in it,
+   * whoever it belongs to now). Throws when the programs can't be listed.
+   */
+  private async programsOf(app: CatalogApp, target: RunTarget): Promise<{ own: ProcInfo[]; raw: ProcInfo[] }> {
     const targets = this.runTargets()
     if (!targets.some((t) => t.id === app.id)) targets.push(target)
-    const procs = await this.tools.list(targets.flatMap(targetDirs), detail)
+    const procs = await this.tools.list(targets.flatMap(targetDirs), true)
     if (!procs) throw new Error("Couldn't read which programs are running. Try again in a moment.")
-    const mine = this.withoutSelf(procs)
-    const own = assignProcesses(
-      mine.filter((p) => !p.outside),
-      targets,
-      this.installs()
-    ).get(app.id) ?? []
-    return { own, outside: descendantsOf(own, mine.filter((p) => p.outside)), raw: procs.filter((p) => !p.outside) }
+    const own = assignProcesses(this.withoutSelf(procs), targets, this.installs()).get(app.id) ?? []
+    return { own, raw: procs }
   }
 
-  /** What the Stop question says about the app's programs, with the record of what was shown (kept for stop()). */
-  private async describe(app: CatalogApp, own: ProcInfo[]): Promise<{ info: StopInfo; scope: ProcInfo[]; others: ProcInfo[]; record: ConfirmRecord }> {
-    const kind = stopKind(app)
-    const plan = stopTargets(kind, own, false, app.webui?.entry, this.rootsFor(app.id))
-    let busy: string | null = null
-    let statusUnknown = false
-    if (kind === 'browser' && plan.scope.length) {
-      const { port } = await this.browserPort(app, own)
-      const said = busyFromStatus(await this.tools.status(port))
-      busy = said.busy
-      statusUnknown = said.unknown
+  /** A browser app's programs, only to show them and to read its tray's --port: none when they can't be listed. */
+  private async browserPrograms(app: CatalogApp): Promise<ProcInfo[]> {
+    const t = this.targetOf(app.id)
+    if (!t || !targetUsable(t)) return []
+    const targets = this.runTargets()
+    if (!targets.some((x) => x.id === app.id)) targets.push(t)
+    const procs = await this.tools.list(targets.flatMap(targetDirs)).catch(() => null)
+    return procs ? (this.ownPrograms(procs, targets).get(app.id) ?? []) : []
+  }
+
+  /** The Stop question of a browser app, and the record of what it showed (null: nothing can be stopped from here). */
+  private async describeBrowser(app: CatalogApp): Promise<{ info: StopInfo; record: ConfirmRecord | null; port: number | null }> {
+    const own = await this.browserPrograms(app)
+    const tray = await this.findTray(app, own)
+    if (tray === 'error') throw new Error(`Couldn't check whether ${app.name} runs under its tray icon. Try again in a moment.`)
+    const base: StopInfo = { kind: 'browser', programs: programNames(own), others: [], busy: null, statusUnknown: false, canClose: false, canForce: false }
+    if (tray === 'none') return { info: { ...base, tray: 'none' }, record: null, port: null }
+    if (tray.state === 'old') return { info: { ...base, tray: 'old' }, record: null, port: tray.port }
+    const said = busyFromStatus(await this.tools.status(tray.port))
+    const info: StopInfo = { ...base, tray: 'ready', busy: said.busy, statusUnknown: said.unknown }
+    const record: ConfirmRecord = {
+      at: performance.now(),
+      kind: 'browser',
+      ids: [],
+      port: tray.port,
+      warned: !!said.busy || said.unknown,
+      closeTried: false
     }
+    return { info, record, port: tray.port }
+  }
+
+  /** The Stop question of a window app, with its plan and the record of what it showed. */
+  private async describeWindow(app: CatalogApp): Promise<{ info: StopInfo; record: ConfirmRecord; plan: WindowPlan; target: RunTarget; own: ProcInfo[] }> {
+    const target = this.stopTarget(app)
+    const mode = this.windowMode(app)
+    const { own } = await this.programsOf(app, target)
+    const plan = windowPlan(own, mode.match)
     const info: StopInfo = {
-      kind,
-      programs: programNames(plan.scope),
+      kind: 'window',
+      programs: programNames(plan.targets),
       others: programNames(plan.others),
-      busy,
-      statusUnknown,
-      canClose: plan.canClose
+      busy: null,
+      statusUnknown: false,
+      canClose: plan.canClose,
+      canForce: mode.force
     }
-    return { info, scope: plan.scope, others: plan.others, record: { at: performance.now(), ids: plan.scope, busy, closeTried: false } }
+    const record: ConfirmRecord = { at: performance.now(), kind: 'window', ids: plan.targets, port: null, warned: false, closeTried: false }
+    return { info, record, plan, target, own }
   }
 
-  /** What the Stop question needs: what runs, and for a browser app whether it is busy with something. */
+  /** What the Stop question needs: what runs, and for a browser app its tray and whether it is busy. */
   async stopInfo(appId: string): Promise<StopInfo> {
     const app = this.app(appId)
-    const target = this.stopTarget(app)
-    const { own } = await this.programsOf(app, target)
-    const d = await this.describe(app, own)
+    const d = stopKind(app) === 'browser' ? await this.describeBrowser(app) : await this.describeWindow(app)
     // A Stop goes ahead only on the strength of this question, as it was answered.
-    this.confirms.set(appId, d.record)
+    if (d.record) this.confirms.set(appId, d.record)
+    else this.confirms.delete(appId)
     return d.info
   }
 
   /**
-   * Stops the app. A browser app has the programs of its stop (its tray and what that started in the folder, or its
-   * recognised server and what that started; other programs of the folder are left alone) ended one by one. A window
-   * app is asked to close, as its close button does, through the programs that own a window, and waited for up to
-   * CLOSE_WAIT_MS in all; `force` then ends what is left. Every program is acted on by identity (id, program file and
-   * start time, checked on the process itself): never taskkill /T, never a program that is not the one found, and
-   * nothing that resolves outside the app's folder. What the app started outside its folder is left running and named.
-   * It goes ahead only on the strength of a Stop question answered in the last two minutes (see checkConfirm);
+   * Stops the app, only on the strength of a Stop question answered in the last two minutes (see checkConfirm);
    * otherwise the result carries `needsConfirm` with the facts to ask again. One stop of an app at a time.
+   *
+   * A browser app's own tray is asked to quit (its Quit event after the job warning was shown, else QuitAsk, which
+   * checks again and asks itself), then waited for up to TRAY_WAIT_MS: it has stopped when its mutex no longer opens.
+   * The launcher ends nothing of a browser app.
+   *
+   * A window app is asked to close, as its close button does, through its targets (see windowMode) and waited for up to
+   * CLOSE_WAIT_MS in all. `force` (only for a launcher-installed app that is its own .exe, after a clean close was tried)
+   * ends the processes of exactly that program file. Every program is acted on by identity (id, program file and start
+   * time, checked on the process itself), and only if its real file lies inside the app's real folder. The app's other
+   * programs are never acted on; those still running are named.
    */
   async stop(appId: string, force = false): Promise<StopResult> {
     const app = this.app(appId)
-    this.stopTarget(app)
+    if (stopKind(app) === 'window') this.stopTarget(app)
     const earlier = this.stopRuns.get(appId)
     const run = (earlier ? earlier.catch(() => undefined) : Promise.resolve()).then(() => this.stopNow(app, force))
     const tail = run.catch(() => undefined).finally(() => {
@@ -2329,172 +2357,225 @@ export class AppManager {
     return run
   }
 
-  private async stopNow(app: CatalogApp, force: boolean): Promise<StopResult> {
-    const target = this.stopTarget(app)
-    const kind = stopKind(app)
-    const first = await this.programsOf(app, target)
-    const d = await this.describe(app, first.own)
+  private stopNow(app: CatalogApp, force: boolean): Promise<StopResult> {
+    return stopKind(app) === 'browser' ? this.stopBrowser(app) : this.stopWindow(app, force)
+  }
+
+  private async stopBrowser(app: CatalogApp): Promise<StopResult> {
     const none: StopResult = { stopped: true, remaining: [], canForce: false, leftRunning: [] }
-    if (!d.scope.length && !d.others.length) {
+    const rec = this.confirms.get(app.id)
+    const d = await this.describeBrowser(app)
+    if (d.info.tray === 'old') {
       this.confirms.delete(app.id)
+      return { ...none, stopped: false, oldTray: true }
+    }
+    if (!d.record || d.port === null) {
+      // The tray asked about has ended since the question: it is stopped. Without a question there is nothing to do.
+      if (rec?.kind === 'browser' && rec.port !== null && performance.now() - rec.at <= CONFIRM_TTL_MS) {
+        this.confirms.delete(app.id)
+        this.afterStop(app.id, 0)
+        return none
+      }
+      this.confirms.delete(app.id)
+      return { ...none, stopped: false, needsConfirm: d.info }
+    }
+    const verdict = checkConfirm(rec, performance.now(), { kind: 'browser', targets: [], port: d.port, force: false, canClose: false })
+    if (verdict !== 'ok' || !rec) {
+      this.confirms.set(app.id, d.record)
+      return { ...none, stopped: false, needsConfirm: d.info }
+    }
+    const names = trayNames(app.webui!.trayName, d.port)
+    // A retry after this needs a fresh question.
+    this.confirms.delete(app.id)
+    const sent = await this.tools.signal(names.mutex, trayEvent(names, rec.warned))
+    if (sent === 'old') return { ...none, stopped: false, oldTray: true }
+    if (sent === 'gone') {
       this.afterStop(app.id, 0)
       return none
     }
-    // A browser app whose server cannot be recognised: nothing is ended on a guess.
-    if (!d.scope.length) {
-      return { ...none, stopped: false, remaining: programNames(d.others) }
+    if (sent === 'error') return this.trayUnknown(app.id, d.port)
+    return this.trayOutcome(app, d.port, await this.waitForTray(names))
+  }
+
+  /** Looks at the tray's mutex every TRAY_POLL_MS until it no longer opens or TRAY_WAIT_MS have passed; the last state seen. */
+  private async waitForTray(names: TrayNames): Promise<TrayState> {
+    const deadline = performance.now() + TRAY_WAIT_MS
+    let state: TrayState = 'error'
+    for (;;) {
+      await this.tools.sleep(Math.max(0, Math.min(TRAY_POLL_MS, deadline - performance.now())))
+      state = (await this.tools.trays([names]))?.[0] ?? 'error'
+      if (state === 'gone' || performance.now() >= deadline) return state
+    }
+  }
+
+  /** The result from what the tray's mutex says now: gone (stopped), there (still running) or not known. */
+  private trayOutcome(app: CatalogApp, port: number, state: TrayState): StopResult {
+    if (state === 'gone') {
+      this.pending.delete(app.id)
+      this.afterStop(app.id, 0)
+      return { stopped: true, remaining: [], canForce: false, leftRunning: [] }
+    }
+    if (state === 'error') return this.trayUnknown(app.id, port)
+    this.pending.delete(app.id)
+    this.afterStop(app.id, null)
+    return { stopped: false, remaining: [], canForce: false, leftRunning: [] }
+  }
+
+  private trayUnknown(appId: string, port: number): StopResult {
+    this.pending.set(appId, { kind: 'browser', port })
+    this.afterStop(appId, null)
+    return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true }
+  }
+
+  private async stopWindow(app: CatalogApp, force: boolean): Promise<StopResult> {
+    const none: StopResult = { stopped: true, remaining: [], canForce: false, leftRunning: [] }
+    const mode = this.windowMode(app)
+    if (force && !mode.force) throw new Error(`${app.name} can't be forced to stop from here. Close it yourself.`)
+    const d = await this.describeWindow(app)
+    const { plan, target } = d
+    if (!plan.targets.length) {
+      this.confirms.delete(app.id)
+      if (!d.own.length) {
+        this.afterStop(app.id, 0)
+        return none
+      }
+      // Programs of the app run, but none can be asked: nothing is done.
+      return { ...none, stopped: false, leftRunning: programNames(plan.others) }
     }
     const verdict = checkConfirm(this.confirms.get(app.id), performance.now(), {
-      scope: d.scope,
-      busy: d.info.busy,
+      kind: 'window',
+      targets: plan.targets,
+      port: null,
       force,
-      kind,
-      canClose: d.info.canClose
+      canClose: plan.canClose
     })
     if (verdict !== 'ok') {
       this.confirms.set(app.id, d.record)
       return { ...none, stopped: false, needsConfirm: d.info }
     }
     const record = this.confirms.get(app.id)!
-    // No window to ask: there is no clean close; Force stop is the way, and the dialog asks for it.
-    if (kind === 'window' && !force && !d.info.canClose) {
-      return { ...none, stopped: false, remaining: programNames(d.scope), canForce: true }
-    }
+    // No window to ask: there is no clean close; Force stop is the way where it is possible.
+    if (!force && !plan.canClose) return { ...none, stopped: false, remaining: programNames(plan.targets), canForce: mode.force }
 
-    const dirs = this.rootsOf(target)
-    const plan = stopTargets(kind, first.own, force, app.webui?.entry, dirs)
     // Only programs whose real file lies inside the app's real folder are acted on; the others are left alone and named.
     const real = target.canonical!
     const inRoot = (p: ProcInfo): boolean => {
       const rp = this.tools.realpath(p.path)
       return !!rp && insideDir(rp, real)
     }
-    const refused = plan.scope.filter((p) => !inRoot(p))
-    // What is verified afterwards is everything the stop is about, the refused programs too: while one runs, it is not stopped.
-    const scope = plan.scope
-    const items = (list: ProcInfo[], mode: ActMode): ActItem[] =>
-      list.filter(inRoot).map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode }))
-
-    // The programs of the stop that a listing made after acting still shows, by exact identity (not by ownership now),
-    // and the recognised programs of the app in it that the plan did not hold (it started again).
-    const look = async (): Promise<Look | null> => {
-      try {
-        const l = await this.programsOf(app, target, false)
-        const now = stopTargets(kind, l.own, false, app.webui?.entry, dirs).scope
-        return { left: remainingOf(scope, l.raw), own: l.own, raw: l.raw, fresh: newcomers(now, scope) }
-      } catch {
-        return null
-      }
-    }
-    const actable = (l: Look): ProcInfo[] => l.left.filter(inRoot)
-    const skipped = new Set<string>()
-    const acted = async (list: ProcInfo[], mode: ActMode): Promise<void> => {
-      const outcomes = (await this.tools.act(items(list, mode))) ?? list.map((p) => ({ pid: p.pid, status: 'error' as const }))
+    const refused = plan.targets.filter((p) => !inRoot(p))
+    const items = (list: ProcInfo[], how: ActMode): ActItem[] =>
+      list.filter(inRoot).map((p) => ({ pid: p.pid, path: p.path, created: p.created, mode: how }))
+    const skipped = new Set<string>(programNames(refused))
+    const acted = async (list: ProcInfo[], how: ActMode): Promise<void> => {
+      const sent = items(list, how)
+      const outcomes = (await this.tools.act(sent)) ?? sent.map((i) => ({ pid: i.pid, status: 'error' as const }))
       for (const o of outcomes) {
         const p = list.find((x) => x.pid === o.pid)
-        if (p && leftAlone(o.status) && !(mode === 'close' && o.status === 'nowindow')) skipped.add(programNames([p])[0])
+        if (p && leftAlone(o.status) && !(how === 'close' && o.status === 'nowindow')) skipped.add(programNames([p])[0])
       }
     }
-
-    let last: Look | null = null
-    let tried = false
-    // Nothing to ask (every window owner resolves outside the folder): only Force stop can end it.
-    if (!force && kind === 'window' && !items(plan.close, 'close').length) {
-      return { ...none, stopped: false, remaining: programNames(scope), canForce: true, ...(refused.length ? { skipped: programNames(refused) } : {}) }
-    }
-    if (plan.close.length) {
+    const look = async (): Promise<{ own: ProcInfo[]; raw: ProcInfo[] } | null> => this.programsOf(app, target).catch(() => null)
+    const owners = plan.targets.filter((p) => p.window)
+    let last: { own: ProcInfo[]; raw: ProcInfo[] } | null = null
+    if (!force) {
+      // Nothing to ask (every window owner resolves outside the folder).
+      if (!items(owners, 'close').length) {
+        return { ...none, stopped: false, remaining: programNames(plan.targets), canForce: mode.force, skipped: [...skipped] }
+      }
       // One deadline for the whole clean close: the request, the waiting and the listings.
       const deadline = performance.now() + CLOSE_WAIT_MS
       record.closeTried = true
-      await acted(plan.close, 'close')
-      tried = true
+      await acted(owners, 'close')
       for (;;) {
         const wait = Math.min(1000, deadline - performance.now())
         if (wait > 0) await this.tools.sleep(wait)
         last = await look()
-        if (!last || !actable(last).length || performance.now() >= deadline) break
+        if (!last || !remainingOf(plan.targets, last.raw).some(inRoot) || performance.now() >= deadline) break
       }
     } else {
-      await acted(plan.kill, 'kill')
+      await acted(plan.targets, 'kill')
       // Programs take a moment to go: looked at up to three times.
       for (let n = 0; n < 3; n++) {
         await this.tools.sleep(n === 0 ? 300 : 1000)
         last = await look()
-        if (!last || !actable(last).length) break
+        if (!last || !remainingOf(plan.targets, last.raw).some(inRoot)) break
       }
     }
-    for (const p of refused) skipped.add(programNames([p])[0])
-    return this.finish(app, record, d.info, { scope, others: d.others, refused, outside: first.outside, skipped: [...skipped], tried }, last)
-  }
-
-  /** Makes the result of a stop from the listing made after it (null: it could not be made, so the outcome is not known). */
-  private finish(
-    app: CatalogApp,
-    record: ConfirmRecord,
-    info: StopInfo,
-    ctx: { scope: ProcInfo[]; others: ProcInfo[]; refused: ProcInfo[]; outside: ProcInfo[]; skipped: string[]; tried: boolean },
-    last: Look | null
-  ): StopResult {
-    const skipped = ctx.skipped
+    const pending: WindowPending = { kind: 'window', targets: plan.targets, refused, tried: record.closeTried, skipped: [...skipped] }
     if (!last) {
       // Not known whether they closed: the app stays shown as running, and the planned programs are kept to check again.
-      this.pending.set(app.id, { scope: ctx.scope, others: ctx.others.concat(ctx.refused), outside: ctx.outside })
+      this.pending.set(app.id, pending)
       this.afterStop(app.id, null)
-      return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true, ...(skipped.length ? { skipped } : {}) }
+      return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true, ...(skipped.size ? { skipped: [...skipped] } : {}) }
     }
+    return this.windowOutcome(app, pending, last)
+  }
+
+  /**
+   * The result of a window app's stop from a listing made after it: the same for the stop itself and for Check again.
+   * Something the app now runs that the plan did not hold, of the kind the stop works on, means it started again.
+   */
+  private windowOutcome(app: CatalogApp, p: WindowPending, last: { own: ProcInfo[]; raw: ProcInfo[] }): StopResult {
+    const mode = this.windowMode(app)
     this.pending.delete(app.id)
     this.afterStop(app.id, last.own.length)
-    const still = remainingOf(ctx.others, last.raw)
-    const leftRunning = programNames([...still, ...ctx.outside.filter((p) => this.tools.alive(p.pid))])
-    // The app started again meanwhile (something recognised that the plan did not hold): it runs, and acting on the new
-    // programs needs a fresh question.
-    if (last.fresh.length) {
+    const now = windowPlan(last.own, mode.match)
+    const fresh = newcomers(now.targets, p.targets)
+    const left = remainingOf(p.targets, last.raw)
+    const freshIds = new Set(fresh.map((x) => x.pid))
+    const leftRunning = programNames(now.others.filter((x) => !freshIds.has(x.pid)))
+    const skipped = p.skipped.length ? { skipped: p.skipped } : {}
+    if (fresh.length) {
       this.confirms.delete(app.id)
-      return { stopped: false, remaining: programNames(last.fresh), canForce: false, leftRunning, restarted: true, ...(skipped.length ? { skipped } : {}) }
+      return { stopped: false, remaining: programNames(fresh), canForce: false, leftRunning, restarted: true, ...skipped }
     }
-    const stopped = last.left.length === 0
+    const stopped = left.length === 0
     if (stopped) this.confirms.delete(app.id)
-    else {
-      // The question stays good for the programs that are left, and a Force stop may now follow a clean close.
-      this.confirms.set(app.id, { at: performance.now(), ids: last.left, busy: record.busy, closeTried: record.closeTried })
-    }
+    else this.confirms.set(app.id, { at: performance.now(), kind: 'window', ids: left, port: null, warned: false, closeTried: p.tried })
     return {
       stopped,
-      remaining: programNames(last.left),
-      // A Force stop is of use only when a program is left that may be acted on.
-      canForce: info.kind === 'window' && ctx.tried && !stopped && info.canClose && last.left.some((p) => !ctx.refused.some((r) => sameProcess(r, p))),
+      remaining: programNames(left),
+      // A Force stop is of use only when a program is left that may be acted on, after a clean close was tried.
+      canForce: mode.force && p.tried && !stopped && left.some((x) => !p.refused.some((r) => sameProcess(r, x))),
       leftRunning,
-      ...(skipped.length ? { skipped } : {})
+      ...skipped
     }
   }
 
   /**
-   * Looks again after a stop whose outcome was not known: are the programs it was about still running? Without a stop to
-   * check it reports what runs from the app's folder.
+   * Looks again after a stop whose outcome was not known (or, without one, at what runs now): for a browser app whether
+   * its tray's mutex still opens, for a window app whether the planned programs still run, with the same restarted
+   * check as the stop itself.
    */
   async stopCheck(appId: string): Promise<StopResult> {
     const app = this.app(appId)
+    const unknown: StopResult = { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true }
+    const pending = this.pending.get(appId)
+    if (stopKind(app) === 'browser') {
+      let port = pending?.kind === 'browser' ? pending.port : null
+      if (port === null) {
+        const tray = await this.findTray(app, await this.browserPrograms(app))
+        if (tray === 'error') return unknown
+        if (tray === 'none') return this.trayOutcome(app, app.webui!.port, 'gone')
+        port = tray.port
+      }
+      const [state] = (await this.tools.trays([trayNames(app.webui!.trayName, port)])) ?? ['error' as const]
+      return this.trayOutcome(app, port, state)
+    }
     const target = this.stopTarget(app)
-    let l: Awaited<ReturnType<AppManager['programsOf']>>
+    let last: { own: ProcInfo[]; raw: ProcInfo[] }
     try {
-      l = await this.programsOf(app, target, false)
+      last = await this.programsOf(app, target)
     } catch {
       // Still not possible to look: still not known.
-      return { stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true }
+      return unknown
     }
-    const pending = this.pending.get(appId)
-    const planned = pending?.scope ?? l.own
-    const left = remainingOf(planned, l.raw)
-    this.pending.delete(appId)
-    this.afterStop(appId, l.own.length)
-    if (!left.length) this.confirms.delete(appId)
-    const still = pending ? remainingOf(pending.others, l.raw) : []
-    return {
-      stopped: left.length === 0,
-      remaining: programNames(left),
-      canForce: false,
-      leftRunning: programNames([...still, ...(pending?.outside ?? []).filter((p) => this.tools.alive(p.pid))])
-    }
+    const planned: WindowPending =
+      pending?.kind === 'window'
+        ? pending
+        : { kind: 'window', targets: windowPlan(last.own, this.windowMode(app).match).targets, refused: [], tried: false, skipped: [] }
+    return this.windowOutcome(app, planned, last)
   }
 
   /** Forgets that the app runs when nothing of it is left (`left` null: not known), and tells the window. */

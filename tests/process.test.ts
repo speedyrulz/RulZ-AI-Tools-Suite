@@ -1,21 +1,24 @@
-import { spawn } from 'node:child_process'
-import { createServer } from 'node:net'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { trayNames, type TrayNames } from '@shared/running'
 import {
   actOnProcesses,
-  listenerOwners,
   listingScript,
   listProcessesIn,
   powershell,
+  powershellCode,
+  probeTrays,
   programsInside,
   programsRunningFrom,
   psString,
   quoteCmdArg,
   runCommand,
-  spawnArgs
+  signalTray,
+  spawnArgs,
+  TRAY_PROBE_SCRIPT
 } from '../src/main/process'
 
 describe('programsInside', () => {
@@ -125,7 +128,7 @@ describe.runIf(process.platform === 'win32')('Windows programs and folders with 
     expect(await powershell(`Write-Output ${psString(evil)}`)).toBe(evil)
   }, 30_000)
 
-  it('a detailed listing gives the start time and the programs started outside the folder', async () => {
+  it('a detailed listing gives the start time, and only the programs inside the folder (nothing it started elsewhere)', async () => {
     dir = await mkdtemp(join(tmpdir(), 'rulz-detail-'))
     const folder = join(dir, 'app')
     await mkdir(folder)
@@ -137,12 +140,9 @@ describe.runIf(process.platform === 'win32')('Windows programs and folders with 
     try {
       await new Promise((r) => setTimeout(r, 1500))
       const detailed = await listProcessesIn([folder], true)
-      const inside = detailed?.filter((p) => !p.outside)
-      expect(inside?.map((p) => p.pid)).toEqual([child.pid])
-      expect(inside?.[0].created).toMatch(/^\d{4}-\d\d-\d\dT/)
-      const outside = detailed?.filter((p) => p.outside)
-      expect(outside?.map((p) => p.path.toLowerCase())).toContain(join(sys, 'PING.EXE').toLowerCase())
-      expect(outside?.every((p) => p.ppid === child.pid || outside.some((o) => o.pid === p.ppid))).toBe(true)
+      expect(detailed?.map((p) => p.pid)).toEqual([child.pid])
+      expect(detailed?.[0].created).toMatch(/^\d{4}-\d\d-\d\dT/)
+      expect(detailed?.[0].window).toBe(false)
     } finally {
       if (child.exitCode === null) {
         child.kill()
@@ -214,21 +214,99 @@ describe.runIf(process.platform === 'win32')('a listing or act that errors is nu
   }, 60_000)
 })
 
-describe.runIf(process.platform === 'win32')('listenerOwners', () => {
-  it('names the program that listens on a port of this PC, and is null when nothing does', async () => {
-    const server = createServer()
-    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+/**
+ * A stand-in tray, started by the test: a PowerShell child that creates the named mutex (and, unless `old`, the two
+ * auto-reset quit events, initially not set), says "ready", then waits for either event (60 s at most) and exits,
+ * which closes the mutex. Its names are made up per run, never a real app's.
+ */
+function fakeTray(names: TrayNames, old = false): { child: ChildProcess; ready: Promise<void>; said: () => string } {
+  const script =
+    '$m = New-Object System.Threading.Mutex($false, $env:T_MUTEX); $evs = @(); ' +
+    'if ($env:T_QUIT) { $evs += New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $env:T_QUIT) }; ' +
+    'if ($env:T_ASK) { $evs += New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $env:T_ASK) }; ' +
+    "[Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); " +
+    'if ($evs.Count) { $i = [System.Threading.WaitHandle]::WaitAny([System.Threading.WaitHandle[]]$evs, 60000); [Console]::Out.WriteLine("got $i") } ' +
+    'else { Start-Sleep -Seconds 60 }'
+  const env = { ...process.env, T_MUTEX: names.mutex, T_QUIT: old ? '' : names.quit, T_ASK: old ? '' : names.quitAsk }
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  let out = ''
+  const ready = new Promise<void>((resolve, reject) => {
+    child.stdout!.on('data', (c: Buffer) => {
+      out += c.toString()
+      if (out.includes('ready')) resolve()
+    })
+    child.once('exit', () => reject(new Error(`the stand-in tray ended early: ${out}`)))
+  })
+  return { child, ready, said: () => out }
+}
+
+async function endChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const gone = new Promise((r) => child.once('exit', r))
+  child.kill()
+  await gone
+}
+
+describe.runIf(process.platform === 'win32')('the tray script (named mutex and quit events, in real PowerShell)', () => {
+  const unique = (): TrayNames => trayNames(`RulZ Launcher Test ${process.pid} ${Math.random().toString(36).slice(2)}`, 40_000 + Math.floor(Math.random() * 20_000))
+
+  it('a tray with its events: ready, then signalled (the tray quits), then gone', async () => {
+    const names = unique()
+    const tray = fakeTray(names)
     try {
-      const port = (server.address() as { port: number }).port
-      expect(await listenerOwners(port)).toContain(process.pid)
+      await tray.ready
+      expect(await probeTrays([names])).toEqual(['ready'])
+      const exited = new Promise((r) => tray.child.once('exit', r))
+      expect(await signalTray(names.mutex, names.quitAsk)).toBe('signalled')
+      await exited
+      // The child saw the QuitAsk event (index 1), the one that was set.
+      expect(tray.said()).toContain('got 1')
+      expect(await probeTrays([names])).toEqual(['gone'])
+      expect(await signalTray(names.mutex, names.quit)).toBe('gone')
     } finally {
-      await new Promise((r) => server.close(r))
+      await endChild(tray.child)
     }
-    const free = createServer()
-    await new Promise<void>((r) => free.listen(0, '127.0.0.1', r))
-    const freePort = (free.address() as { port: number }).port
-    await new Promise((r) => free.close(r))
-    expect(await listenerOwners(freePort)).toBeNull()
-    expect(await listenerOwners(0)).toBeNull()
-  }, 60_000)
+  }, 90_000)
+
+  it('the Quit event is a different one from QuitAsk', async () => {
+    const names = unique()
+    const tray = fakeTray(names)
+    try {
+      await tray.ready
+      const exited = new Promise((r) => tray.child.once('exit', r))
+      expect(await signalTray(names.mutex, names.quit)).toBe('signalled')
+      await exited
+      expect(tray.said()).toContain('got 0')
+    } finally {
+      await endChild(tray.child)
+    }
+  }, 90_000)
+
+  it('a tray without the events (an older one): present, and nothing is set', async () => {
+    const names = unique()
+    const tray = fakeTray(names, true)
+    try {
+      await tray.ready
+      expect(await probeTrays([names])).toEqual(['old'])
+      expect(await signalTray(names.mutex, names.quit)).toBe('old')
+      expect(tray.child.exitCode).toBeNull()
+    } finally {
+      await endChild(tray.child)
+    }
+  }, 90_000)
+
+  it('several trays in one run, and a run whose names cannot be read is null, never "gone"', async () => {
+    const names = unique()
+    const tray = fakeTray(names)
+    try {
+      await tray.ready
+      expect(await probeTrays([unique(), names])).toEqual(['gone', 'ready'])
+      expect((await powershellCode(TRAY_PROBE_SCRIPT, 30_000, { RULZ_TRAYS: 'not json' })).code).not.toBe(0)
+      // A name that cannot be a name is an error for that tray, not a tray that has gone.
+      expect(await probeTrays([{ mutex: '', quit: '', quitAsk: '' }])).toEqual(['error'])
+      expect(await signalTray('', '')).toBe('error')
+    } finally {
+      await endChild(tray.child)
+    }
+  }, 90_000)
 })

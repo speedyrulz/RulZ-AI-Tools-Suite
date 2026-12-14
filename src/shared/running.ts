@@ -1,7 +1,13 @@
 import type { CatalogApp, GpuInfo, GpuStatus } from './types'
 
-// The pure parts of "Running apps": reading the process list and nvidia-smi, finding an app's port, deciding which
-// processes a Stop touches, and the GPU note. The main process does the listing and the killing (process.ts, apps.ts).
+// The pure parts of "Running apps": reading the process list and nvidia-smi, the names of a browser app's tray, deciding
+// which programs a Stop of a window app works on, and the texts of the Stop question. The main process does the listing,
+// the asking and the closing (process.ts, apps.ts).
+//
+// What may be done on what: the Running dot and a polite close of a window may rest on the app's folder (harmless if a
+// guess is wrong); ending a program (Kill) only on identities the launcher holds without guessing: the program file the
+// launcher installed and starts, with its id and start time checked on the process itself. A browser app is never
+// ended by the launcher: its own tray is asked to quit.
 
 /** One program found running, with the folder it runs from (`path`) and its command line. */
 export interface ProcInfo {
@@ -14,8 +20,6 @@ export interface ProcInfo {
   window: boolean
   /** When it started (UTC, ISO text; empty when unknown): with the id and the program file it tells a program from a later one that got the same id. */
   created: string
-  /** A program from outside every app folder that an app's own program started (a browser, a model server): never stopped. */
-  outside?: boolean
 }
 
 /** What this launcher is: its own programs are never taken for an app's. */
@@ -105,16 +109,21 @@ export function parseActLines(out: string | null): ActOutcome[] {
 export const RUNNING_EVERY_MS = 10_000
 /** How often the GPU panel asks nvidia-smi while it is open. */
 export const GPU_EVERY_MS = 5000
-/** A browser app counts as open-able when its port answers within this time. */
-export const PROBE_TIMEOUT_MS = 1500
-/** How long a clean close of a window app is waited for before Force stop is offered. */
+/** How long a browser app's status page is waited for. */
+export const PROBE_TIMEOUT_MS = 2500
+/** How long a clean close of a window app is waited for, in all, before Force stop is offered. */
 export const CLOSE_WAIT_MS = 10_000
+/** How long a browser app's tray is waited for after it was asked to quit. */
+export const TRAY_WAIT_MS = 30_000
+/** How often the tray's mutex is looked at meanwhile. */
+export const TRAY_POLL_MS = 1000
 /** A card more than this part full counts as busy for the launch note. */
 export const GPU_BUSY_SHARE = 0.5
 
 /**
  * The listing of the programs found by the PowerShell call in process.ts: one JSON object per line (p = process id,
- * q = parent, x = program file, c = command line, w = 1 when it has a window). Anything unreadable is skipped.
+ * q = parent, x = program file, c = command line, w = 1 when it has a window, d = start time). Anything unreadable is
+ * skipped.
  */
 export function parseProcessLines(out: string | null): ProcInfo[] {
   const list: ProcInfo[] = []
@@ -141,32 +150,17 @@ export function parseProcessLines(out: string | null): ProcInfo[] {
 }
 
 /**
- * The all-programs table of a detailed listing: one line per program, "T", id, parent, start time and program file,
- * separated by tabs. Programs without a file (System, Idle) are skipped.
- */
-export function parseProcessTable(out: string | null): ProcInfo[] {
-  const list: ProcInfo[] = []
-  for (const raw of out?.split(/\r?\n/) ?? []) {
-    if (!raw.startsWith('T\t')) continue
-    const [, p, q, d, x] = raw.split('\t')
-    const pid = Number(p)
-    if (!Number.isInteger(pid) || !x?.trim()) continue
-    list.push({ pid, ppid: Number(q) || 0, path: x.trim(), cmd: '', window: false, created: d?.trim() ?? '' })
-  }
-  return list
-}
-
-/**
  * Is `child` really started by `parent`? Its parent id names it, and it did not start before it: a child older than the
  * program holding its parent's id means that id was handed out again (the real parent has ended). Start times are
- * fixed-format UTC strings, so they compare as text; a missing one cannot disprove the link.
+ * fixed-format UTC strings, so they compare as text; a missing one cannot disprove the link. Used only to recognise
+ * programs (the Running dot) and to leave the launcher's own programs out, never to pick a program to end.
  */
 export function startedBy(child: ProcInfo, parent: ProcInfo): boolean {
   if (child.ppid !== parent.pid) return false
   return !child.created || !parent.created || child.created >= parent.created
 }
 
-/** The programs of `rows` that `roots` started, directly or through other programs of `rows` (a program is never its own). */
+/** The programs of `rows` that `roots` started, directly or through other programs of `rows` (for the Running dot only). */
 export function descendantsOf(roots: ProcInfo[], rows: ProcInfo[]): ProcInfo[] {
   const held = new Map(roots.map((p) => [p.pid, p] as const))
   const found: ProcInfo[] = []
@@ -182,11 +176,6 @@ export function descendantsOf(roots: ProcInfo[], rows: ProcInfo[]): ProcInfo[] {
     }
   }
   return found
-}
-
-/** Does a program of `list` start `p` (its parent is there, and is its real parent)? */
-export function hasParentIn(p: ProcInfo, list: ProcInfo[]): boolean {
-  return list.some((q) => startedBy(p, q))
 }
 
 function norm(path: string): string {
@@ -267,10 +256,11 @@ export function foldersAround(t: RunTarget, installs: Install[]): { shared: bool
 }
 
 /**
- * Hands each program to the app it belongs to. A launcher-installed app owns every program under its folder; an
- * install made outside the launcher owns only its own program file and what that started from inside its folder
- * ("anything under the folder" could be half of Program Files). An app whose folder lies inside another's (a nested
- * install) gets the programs of the deepest folder only. Targets whose folder is too broad get nothing.
+ * Hands each program to the app it belongs to (for the Running dot, and for what a Stop names). A launcher-installed
+ * app owns every program under its folder; an install made outside the launcher owns only its own program file and
+ * what that started from inside its folder ("anything under the folder" could be half of Program Files). An app whose
+ * folder lies inside another's (a nested install) gets the programs of the deepest folder only. Targets whose folder is
+ * too broad get nothing.
  *
  * Every other install's folder (`installs`: all of them, also those that cannot be recognised by their programs, such
  * as one started from a .bat) is reserved: what runs under a folder nested inside an app's own never goes to that app.
@@ -310,176 +300,80 @@ export function assignProcesses(procs: ProcInfo[], targets: RunTarget[], install
 
 /** The names of the programs, sorted and without repeats ("python.exe", "pythonw.exe"). */
 export function programNames(procs: ProcInfo[]): string[] {
-  return [...new Set(procs.map((p) => p.path.slice(p.path.lastIndexOf('\\') + 1)))].sort()
+  return [...new Set(procs.map((p) => p.path.slice(Math.max(p.path.lastIndexOf('\\'), p.path.lastIndexOf('/')) + 1)))].sort()
 }
 
-// ---------- Ports ----------
+// ---------- The tray of a browser app ----------
+
+/** A tray's --name as its mutex and events carry it: exactly rulz_tray.py's re.sub(r"[^A-Za-z0-9_.-]+", "_", name). */
+export function trayToken(name: string): string {
+  return name.replace(/[^A-Za-z0-9_.-]+/g, '_')
+}
+
+/** The kernel object names of one tray (one per app name and port). */
+export interface TrayNames {
+  /** Held by the tray for its whole life: it opens while the tray runs. */
+  mutex: string
+  /** Set: the tray quits without asking (the launcher showed the busy warning). */
+  quit: string
+  /** Set: the tray checks again whether the app is busy, and asks itself if it is. */
+  quitAsk: string
+}
+
+/** The names of the tray of `name` (the catalog's webui.trayName, never one read from a command line) on `port`. */
+export function trayNames(name: string, port: number): TrayNames {
+  const tail = `${trayToken(name)}-${Math.trunc(port)}`
+  return { mutex: `Local\\RulZTray-${tail}`, quit: `Local\\RulZTrayQuit-${tail}`, quitAsk: `Local\\RulZTrayQuitAsk-${tail}` }
+}
 
 /**
- * A command line as the program itself reads it (the rules of CommandLineToArgvW): spaces separate arguments unless
- * quoted, "..." groups, and backslashes only count in front of a quote. A quoted `--port 5` is one argument, not two.
+ * What a look at a tray found. `ready`: its mutex and both quit events open; `old`: the mutex without the events (a tray
+ * from before they were added); `gone`: the mutex does not open (no such tray runs); `error`: it could not be told.
  */
-export function parseArgs(cmd: string): string[] {
-  const args: string[] = []
-  const n = cmd.length
-  let i = 0
-  while (i < n) {
-    while (i < n && /\s/.test(cmd[i])) i++
-    if (i >= n) break
-    let cur = ''
-    let quoted = false
-    while (i < n) {
-      const c = cmd[i]
-      if (c === '\\') {
-        let slashes = 0
-        while (i < n && cmd[i] === '\\') {
-          slashes++
-          i++
-        }
-        if (cmd[i] === '"') {
-          cur += '\\'.repeat(slashes >> 1)
-          if (slashes & 1) {
-            cur += '"'
-            i++
-          }
-        } else {
-          cur += '\\'.repeat(slashes)
-        }
-        continue
-      }
-      if (c === '"') {
-        quoted = !quoted
-        i++
-        continue
-      }
-      if (!quoted && /\s/.test(c)) break
-      cur += c
-      i++
-    }
-    args.push(cur)
-  }
-  return args
-}
+export type TrayState = 'ready' | 'old' | 'gone' | 'error'
 
-function baseName(arg: string): string {
-  return arg.slice(Math.max(arg.lastIndexOf('\\'), arg.lastIndexOf('/')) + 1).toLowerCase()
-}
+/** What setting a quit event did: `signalled`, or the tray had `gone`, was `old` (no event), or an `error` (not known). */
+export type TraySignal = 'signalled' | 'gone' | 'old' | 'error'
 
-/** The ports named by standalone `--port N` / `--port=N` arguments of a command line (each argument counts once). */
-export function portsOnCommandLine(cmd: string): number[] {
-  const args = parseArgs(cmd)
-  const found: number[] = []
-  const take = (text: string | undefined): void => {
-    if (text === undefined || !/^\d{1,5}$/.test(text)) return
-    const port = Number(text)
-    if (port >= 1 && port <= 65535) found.push(port)
-  }
-  for (let i = 1; i < args.length; i++) {
-    const a = args[i]
-    if (/^--?port$/i.test(a)) take(args[i + 1])
-    else {
-      const m = /^--?port=(.*)$/i.exec(a)
-      if (m) take(m[1])
+/** The output of the tray probe script: one JSON line {i, s} per tray asked about. Anything else is skipped. */
+export function parseTrayLines(out: string | null): Map<number, TrayState> {
+  const found = new Map<number, TrayState>()
+  const known: TrayState[] = ['ready', 'old', 'gone', 'error']
+  for (const raw of out?.split(/\r?\n/) ?? []) {
+    const line = raw.trim()
+    if (!line.startsWith('{')) continue
+    try {
+      const o = JSON.parse(line) as { i?: unknown; s?: unknown }
+      if (typeof o.i === 'number' && typeof o.s === 'string' && (known as string[]).includes(o.s)) found.set(o.i, o.s as TrayState)
+    } catch {
+      // not a line of ours
     }
   }
   return found
 }
 
-/** The port named on a command line, or null when it names none or names two different ones. */
-export function portFromCommandLine(cmd: string): number | null {
-  const ports = new Set(portsOnCommandLine(cmd))
-  return ports.size === 1 ? [...ports][0] : null
+/** The tray's mutex is there (with or without its events): the app runs under its tray on that port. */
+export function trayPresent(state: TrayState | undefined): boolean {
+  return state === 'ready' || state === 'old'
 }
 
 /**
- * What a command line starts, as Python or PowerShell read it: the module after `-m`, or the first script argument (the
- * first non-option argument after the interpreter, or the one after -File). Options that take a value are skipped with
- * it. Null when there is none (`-c code`, no arguments).
+ * The ports to look for a tray on, in order and without repeats: every --port on the command line of a program that
+ * runs rulz_tray.py, then the app's saved port, then the default. Read loosely on purpose: a wrong port only means a
+ * mutex that does not open, so nothing is decided by it.
  */
-export function launchTarget(cmd: string): { kind: 'module' | 'script'; value: string } | null {
-  const args = parseArgs(cmd)
-  for (let i = 1; i < args.length; i++) {
-    const a = args[i]
-    const low = a.toLowerCase()
-    if (low === '-m') return args[i + 1] ? { kind: 'module', value: args[i + 1] } : null
-    if (low === '-file' || low === '-f') return args[i + 1] ? { kind: 'script', value: args[i + 1] } : null
-    if (low === '-c' || low === '-command') return null
-    if (low === '-w' || low === '-x' || low === '-q' || low === '-executionpolicy' || low === '-windowstyle') {
-      i++
-      continue
-    }
-    // Python takes no long options before its script: `--input webui.py` names no script of its own.
-    if (a.startsWith('--')) return null
-    if (a.startsWith('-')) continue
-    return { kind: 'script', value: a }
+export function trayPortCandidates(cmds: string[], saved: number | null, fallback: number): number[] {
+  const ports: number[] = []
+  const add = (n: number): void => {
+    if (Number.isInteger(n) && n >= 1 && n <= 65535 && !ports.includes(n)) ports.push(n)
   }
-  return null
-}
-
-/** The interpreter of a command line is Python (python, pythonw, python3.12 ...). */
-function isPython(cmd: string): boolean {
-  const exe = baseName(parseArgs(cmd)[0] ?? '')
-  return /^pythonw?(\d+(\.\d+)*)?(\.exe)?$/.test(exe)
-}
-
-/**
- * Is this script argument the app's own file `name` in one of its folders? A bare name counts only when the program
- * itself runs from inside that folder (its working folder is not known); a path must be exactly `<folder>\<name>`.
- */
-function ownScript(p: ProcInfo, script: string, name: string, roots: string[]): boolean {
-  if (baseName(script) !== name.toLowerCase()) return false
-  if (!/[\\/]/.test(script)) return roots.some((r) => insideDir(p.path, r))
-  return roots.some((r) => norm(script) === norm(r) + '\\' + name.toLowerCase())
-}
-
-/**
- * The tray program of a browser app: a Python program whose script argument (the first one after the interpreter, not
- * any argument or option that holds the text) is the app's own rulz_tray.py, in the install folder `roots`.
- */
-export function isTray(p: ProcInfo, roots: string[] = []): boolean {
-  if (!isPython(p.cmd)) return false
-  const t = launchTarget(p.cmd)
-  return !!t && t.kind === 'script' && ownScript(p, t.value, 'rulz_tray.py', roots)
-}
-
-/**
- * The server of a browser app as its start file names it (`webui.entry` in the catalog): "-m module" with exactly that
- * module, or a script that is the first script argument and the app's own file in the install folder (not any other
- * argument, such as `--input webui.py`).
- */
-export function isServerEntry(p: ProcInfo, entry: string | undefined, roots: string[] = []): boolean {
-  if (!entry) return false
-  const t = launchTarget(p.cmd)
-  if (!t) return false
-  const module = /^-m\s+(\S+)$/.exec(entry)?.[1]
-  if (module) return t.kind === 'module' && t.value.toLowerCase() === module.toLowerCase()
-  return t.kind === 'script' && ownScript(p, t.value, entry, roots)
-}
-
-/**
- * What a Stop of a browser app is about. With a tray: the tray and what it started inside the folder. Without one
- * (started with --console): the recognised server (a program nothing else in the folder started that matches the app's
- * entry) and what it started. Every other program of the folder is `others`: left alone, and named in the result.
- */
-export function browserScope(procs: ProcInfo[], entry: string | undefined, dirs: string[] = []): { scope: ProcInfo[]; others: ProcInfo[] } {
-  const own = procs.filter((p) => !p.outside)
-  const trays = own.filter((p) => isTray(p, dirs))
-  const roots = trays.length ? trays : own.filter((p) => !hasParentIn(p, own) && isServerEntry(p, entry, dirs))
-  const scope = [...roots, ...descendantsOf(roots, own)]
-  const inScope = new Set(scope.map((p) => p.pid))
-  return { scope, others: own.filter((p) => !inScope.has(p.pid)) }
-}
-
-/**
- * The port named on the command line of the app's tray program or, without a tray, of its recognised server. More than
- * one different port is ambiguous: null, and the port is then only a guess like a saved or default one.
- */
-export function portFromProcesses(procs: ProcInfo[], entry?: string, dirs: string[] = []): number | null {
-  const own = procs.filter((p) => !p.outside)
-  const trays = own.filter((p) => isTray(p, dirs))
-  const askers = trays.length ? trays : own.filter((p) => !hasParentIn(p, own) && isServerEntry(p, entry, dirs))
-  const ports = new Set(askers.flatMap((p) => portsOnCommandLine(p.cmd)))
-  return ports.size === 1 ? [...ports][0] : null
+  for (const cmd of cmds) {
+    if (!/rulz_tray\.py/i.test(cmd)) continue
+    for (const m of cmd.matchAll(/(?:^|[\s"])--port(?:=|\s+)"?(\d{1,5})(?!\d)/gi)) add(Number(m[1]))
+  }
+  if (saved !== null) add(saved)
+  add(fallback)
+  return ports
 }
 
 /** A `port` in an app's settings.json (a whole number, 1 to 65535), or null. */
@@ -491,17 +385,6 @@ export function portFromSettings(json: string | null): number | null {
   } catch {
     return null
   }
-}
-
-/** The port to try, in order: the command line of the running programs, the app's saved setting, the default. */
-export function chooseBrowserPort(fromCommandLine: number | null, saved: number | null, fallback: number): number {
-  return fromCommandLine ?? saved ?? fallback
-}
-
-/** How an app's port was found: a port from a command line is certainly the app's; a saved or default one is only a guess. */
-export interface BrowserPort {
-  port: number
-  fromCommandLine: boolean
 }
 
 /** The only address ever opened: this PC. */
@@ -524,39 +407,41 @@ export function parseBusy(body: string | null): string | null {
 }
 
 /**
- * What GET /_rulz/status answered: the status code, whether the body was a status object (a JSON object with a boolean
- * `busy`), and the work it names (null: idle).
+ * What GET /_rulz/status answered: the status code, whether the body was a JSON object (what rulz_tray.py's is_our_app
+ * asks for), whether it held a boolean `busy`, and the work it names (null: idle or not said).
  */
 export interface StatusAnswer {
   status: number
-  json: boolean
+  object: boolean
+  busyKnown: boolean
   busy: string | null
 }
 
-/** Reads a status answer's body: a status object or not, and the busy text. */
+/** Reads a status answer's body. */
 export function readStatusAnswer(status: number, body: string): StatusAnswer {
-  let json = false
+  let object = false
+  let busyKnown = false
   try {
     const o = JSON.parse(body) as { busy?: unknown } | null
-    json = !!o && typeof o === 'object' && !Array.isArray(o) && typeof o.busy === 'boolean'
+    object = !!o && typeof o === 'object' && !Array.isArray(o)
+    busyKnown = object && typeof o!.busy === 'boolean'
   } catch {
-    json = false
+    object = false
   }
-  return { status, json, busy: json ? parseBusy(body) : null }
+  return { status, object, busyKnown, busy: busyKnown ? parseBusy(body) : null }
 }
 
-/** The status page is a real one: 200 and a status object. Only then is a port that was merely guessed taken for the app's. */
+/** The page is the app's own, as rulz_tray.py's is_our_app tells: 200 with a JSON object. */
 export function statusPageAnswers(answer: StatusAnswer | null): boolean {
-  return !!answer && answer.status === 200 && answer.json
+  return !!answer && answer.status === 200 && answer.object
 }
 
 /**
- * What the status answer says about work going on. Only a status object (a boolean `busy`) is known; no answer, a 404,
- * a page that is not JSON or any other object says nothing: unknown, and the Stop question warns that a running job
- * would end. (`fromCommandLine` is no longer used to excuse a missing route.)
+ * What the status answer says about work going on. Only 200 with a boolean `busy` is known; no answer, a 404, a page
+ * that is not JSON or an object without `busy` says nothing: unknown, and the Stop question warns that a job would end.
  */
 export function busyFromStatus(answer: StatusAnswer | null): { busy: string | null; unknown: boolean } {
-  if (answer && statusPageAnswers(answer)) return { busy: answer.busy, unknown: false }
+  if (answer && statusPageAnswers(answer) && answer.busyKnown) return { busy: answer.busy, unknown: false }
   return { busy: null, unknown: true }
 }
 
@@ -568,39 +453,41 @@ export function stopKind(app: CatalogApp): StopKind {
   return app.webui ? 'browser' : 'window'
 }
 
-/** Programs of the list whose parent is not in it: the ones that were started from outside the app's folder. */
-export function rootProcesses(procs: ProcInfo[]): ProcInfo[] {
-  return procs.filter((p) => !hasParentIn(p, procs))
+/** A Python interpreter's program file (python.exe, pythonw.exe, python3.12.exe ...). */
+function isPythonFile(file: string): boolean {
+  const base = file.slice(Math.max(file.lastIndexOf('\\'), file.lastIndexOf('/')) + 1).toLowerCase()
+  return /^pythonw?(\d+(\.\d+)*)?\.exe$/.test(base)
 }
 
-/** What a Stop works on and how, from the programs found running from the app's folder. */
-export interface StopPlan {
-  /** What the stop is about: all of a window app's programs; of a browser app the tray (or recognised server) and what it started. */
-  scope: ProcInfo[]
-  /** Other programs of the folder that are not part of it (a browser app's independent processes): left alone and named. */
+/**
+ * How a window app may be stopped, from the catalog's launch target and how it was installed. `exe`: the app is its own
+ * .exe (not a .bat, not a Python interpreter), so its programs are exactly the processes of that file. `force`: a Force
+ * stop (Kill) is possible, only for such an .exe in a launcher-installed folder.
+ */
+export function windowStopClass(app: CatalogApp, managed: boolean): { exe: boolean; force: boolean } {
+  const target = app.launch.target
+  const exe = /\.exe$/i.test(target) && !isPythonFile(target)
+  return { exe, force: exe && managed }
+}
+
+/** What a Stop of a window app works on, from the app's programs found running. */
+export interface WindowPlan {
+  /** The programs the stop is about: the exact launch .exe's processes, or (other apps) the ones that own a window. */
+  targets: ProcInfo[]
+  /** The app's other programs: never acted on, named when they are still running. */
   others: ProcInfo[]
-  /** Window apps: asked to close, by the programs that own a window. */
-  close: ProcInfo[]
-  /** Ended one by one (never with taskkill /T, which would follow the process tree out of the folder). */
-  kill: ProcInfo[]
-  /** A window app has a verified window owner, so a clean close is possible. */
+  /** A target owns a window, so a clean close can be asked for. */
   canClose: boolean
 }
 
 /**
- * A browser app, and a Force stop, end the programs of the scope one by one, the tray first so it cannot start the
- * server again. A window app is first asked to close through the programs that own a window; with none there is no
- * clean close, and the caller offers Force stop straight away.
+ * The targets of a window app: with `isExe` (the app is its own .exe) the processes of exactly that program file; for
+ * any other app the programs that own a window. Nothing is ever chosen by its parent or its command line.
  */
-export function stopTargets(kind: StopKind, procs: ProcInfo[], force: boolean, entry?: string, dirs: string[] = []): StopPlan {
-  const own = procs.filter((p) => !p.outside)
-  if (kind === 'browser') {
-    const { scope, others } = browserScope(own, entry, dirs)
-    const trays = scope.filter((p) => isTray(p, dirs))
-    return { scope, others, close: [], kill: [...trays, ...scope.filter((p) => !trays.includes(p))], canClose: false }
-  }
-  const owners = own.filter((p) => p.window)
-  return { scope: own, others: [], close: force ? [] : owners, kill: force ? own : [], canClose: owners.length > 0 }
+export function windowPlan(own: ProcInfo[], isExe: ((p: ProcInfo) => boolean) | null): WindowPlan {
+  const targets = isExe ? own.filter(isExe) : own.filter((p) => p.window)
+  const ids = new Set(targets.map((p) => p.pid))
+  return { targets, others: own.filter((p) => !ids.has(p.pid)), canClose: targets.some((p) => p.window) }
 }
 
 /** The very program that was listed: same id, same program file, same start time (an id is handed out again after a program ends). */
@@ -624,37 +511,49 @@ export const CONFIRM_TTL_MS = 120_000
 /** What the user was shown when the Stop question was asked (kept in the main process, per app). */
 export interface ConfirmRecord {
   at: number
-  /** The programs the stop is about, as they were then. */
+  kind: StopKind
+  /** Window apps: the programs the stop is about, as they were then. */
   ids: ProcInfo[]
-  /** The work the app said it was doing (null: idle or not said). */
-  busy: string | null
-  /** A clean close was tried under this record, so a Force stop may follow. */
+  /** Browser apps: the port of the tray that was found. */
+  port: number | null
+  /** Browser apps: the question warned that a running job ends (the app was busy, or did not say): Quit, not QuitAsk. */
+  warned: boolean
+  /** Window apps: a clean close was tried under this record, so a Force stop may follow. */
   closeTried: boolean
 }
 
-export type ConfirmCheck = 'ok' | 'none' | 'old' | 'changed' | 'busy' | 'force-first'
+export type ConfirmCheck = 'ok' | 'none' | 'old' | 'changed' | 'force-first'
 
 /**
  * May a Stop go ahead on the strength of the question that was asked? Not without a question from the last two minutes,
- * not when something new runs in its scope or the app is busy now and was not at the question, and a Force stop only
- * after a clean close was tried (or when there is no window to close).
+ * not when the tray is another one (other port) or something new is among a window app's targets, and a Force stop
+ * only after a clean close was tried (or when there is no window to close). A browser app that became busy since needs
+ * no new question: it was idle at the question, so its tray is asked with QuitAsk and asks itself.
  */
 export function checkConfirm(
   rec: ConfirmRecord | undefined,
   now: number,
-  facts: { scope: ProcInfo[]; busy: string | null; force: boolean; kind: StopKind; canClose: boolean }
+  facts: { kind: StopKind; targets: ProcInfo[]; port: number | null; force: boolean; canClose: boolean }
 ): ConfirmCheck {
   if (!rec) return 'none'
   if (now - rec.at > CONFIRM_TTL_MS || now < rec.at) return 'old'
-  if (newcomers(facts.scope, rec.ids).length) return 'changed'
-  if (facts.busy && !rec.busy) return 'busy'
-  if (facts.force && facts.kind === 'window' && facts.canClose && !rec.closeTried) return 'force-first'
+  if (rec.kind !== facts.kind) return 'changed'
+  if (facts.kind === 'browser') return rec.port === facts.port ? 'ok' : 'changed'
+  if (newcomers(facts.targets, rec.ids).length) return 'changed'
+  if (facts.force && facts.canClose && !rec.closeTried) return 'force-first'
   return 'ok'
 }
 
-/** "left running: a.exe, b.exe", for what an app started outside its folder that a stop does not end; null when there is none. */
+/** The quit event a browser app's stop sets: Quit only after the job warning was shown, QuitAsk otherwise. */
+export function trayEvent(names: TrayNames, warned: boolean): string {
+  return warned ? names.quit : names.quitAsk
+}
+
+/** "Left running: a.exe, b.exe. Close them yourself." for the app's programs a stop does not end; null when there is none. */
 export function leftRunningText(names: string[]): string | null {
-  return names.length ? `left running: ${[...new Set(names)].sort().join(', ')}` : null
+  const list = [...new Set(names)].sort()
+  if (!list.length) return null
+  return `Left running: ${list.join(', ')}. Close ${list.length > 1 ? 'them' : 'it'} yourself.`
 }
 
 /** The question's text parts, so the dialog and the tests agree on what is said. */
@@ -669,22 +568,39 @@ export interface StopWarning {
 
 export function stopWarning(app: CatalogApp, info: { kind: StopKind; busy: string | null; statusUnknown: boolean }): StopWarning {
   const long = !!(app.longJob || app.gpuHeavy)
+  const lost = app.longJob ? 'the work since its last checkpoint is lost' : 'what it has not saved is lost'
   const lead =
     info.kind === 'browser'
-      ? `${app.name} and its tray icon are closed, with every program it started from its own folder.`
+      ? `${app.name} is asked to quit through its tray icon, as Quit on the icon does.`
       : `${app.name} is asked to close, as if you closed its window. It may ask you first.`
   let work: string | null = null
-  if (info.busy) {
-    work =
-      `${info.busy} is still running. Stopping ${app.name} ends it` +
-      (app.longJob ? ', and the work since its last saved checkpoint is lost.' : ', and what it has not saved is lost.')
-  } else if (info.statusUnknown && info.kind === 'browser' && long) {
-    work = `${app.name} did not say whether it is busy. If a job is running, it ends, and the work since its last saved checkpoint is lost.`
+  if (info.kind === 'browser') {
+    if (info.busy) work = `${info.busy} is still running. Stopping ${app.name} ends the job, and ${lost}.`
+    else if (info.statusUnknown) work = `${app.name} did not say whether it is busy. If a job is running, it ends, and ${lost}.`
   }
   const force = long
     ? `A forced stop ends ${app.name} at once and can lose the current step or the job in progress.`
     : `A forced stop ends ${app.name} at once; what it has not saved is lost.`
   return { lead, work, force }
+}
+
+/** The other texts of a Stop, in one place for the dialog and the tests. */
+export function stopTexts(name: string): {
+  stillRunning: string
+  unknown: string
+  oldTray: string
+  noTray: string
+  didntClose: string
+  noWindow: string
+} {
+  return {
+    stillRunning: `${name} is still running. It may be asking you something, or it couldn't stop: see its tray icon.`,
+    unknown: `Couldn't check whether ${name} closed.`,
+    oldTray: `Update ${name} to stop it from here, or use Quit on its tray icon.`,
+    noTray: `${name} isn't running under its tray icon (it may have been started with its console), so it can't be stopped from here. Close it yourself.`,
+    didntClose: `${name} didn't close. Close it yourself.`,
+    noWindow: `${name} has no window to ask to close. Close it yourself.`
+  }
 }
 
 // ---------- GPUs ----------
