@@ -34,6 +34,10 @@ export interface EngineUpdateCheck {
   upstreamRemote: string | null
   /** cmake configure arguments the update would use (the new folder's name is filled in at the start). */
   cmakeArgs: string[] | null
+  /** The CMake generator of the build in use (Visual Studio 17 2022, Ninja…); null when not known. */
+  generator: string | null
+  /** The folder the new build would go in (beside the build folder in use); null when not known. */
+  newFolder: string | null
   /** Why no update can be made; null = it can. */
   problem: string | null
   /** True when the newest release is newer than the build in use. */
