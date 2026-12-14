@@ -47,6 +47,17 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   on 1 to 4 selected images and shows the captions side by side. Choose which one to keep for each image (or keep
   the current caption); nothing is written until you save, and the kept captions are one undo step. It works with
   the local servers or external endpoints, not on vast.ai, and not while a captioning job is running.
+- **File ▸ Export dataset…** (also **Export selected…** in the right-click menu) copies the images and their
+  captions into a **new dataset folder**, by default in RulZ Trainer's `datasets` folder so it shows up in the
+  Trainer's list (the app looks for a `RulzTrainer` folder next to it, or asks you to find it). Choose all listed
+  images or only the selected ones. Images without a caption are always left out and counted; **Leave out flagged
+  images** also skips the ones the caption check flags. Each source folder keeps its name in the new dataset, and
+  a **repeat count** above 1 exports it as `N_name` (for example `10_anna`): RulZ Trainer reads those names only
+  when its **Folder repeats** setting is on, Kohya and OneTrainer always. **Also write metadata.jsonl** adds a
+  Hugging Face image-folder file for other trainers. The captions are the ones in the list now, and your own
+  images and caption files are never changed: everything is copied into `<name>.rulz-partial`, which is renamed
+  only when all of it is copied, and removed when you cancel or a file can't be read. The copy runs in the
+  background with a progress bar and checks the free space first.
 - **Edit ▸ Remove banned words…** takes the **Banned words** out of the captions of the selected images or all
   images shown: whole words or phrases in any case, then the commas and spaces around them are tidied up
   ("a woman, blonde hair, smiling" becomes "a woman, smiling"). It lists before and after for the changed
