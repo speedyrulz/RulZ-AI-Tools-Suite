@@ -5,7 +5,9 @@ import { toast } from 'sonner'
 import { adaptersLoaded, requestAdapters } from '../lib/wbenchRunner'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import {
+  allRevealed,
   applyCompareVote,
+  columnsOf,
   newSession,
   newTurn,
   sessionTitle,
@@ -18,7 +20,7 @@ import {
   type CompareSession,
   type CompareSlot
 } from '@shared/compare'
-import type { LoadAdapter, LoadConfig, StreamEvent } from '@shared/types'
+import type { LoadAdapter, LoadConfig, LoadedInstance, StreamEvent } from '@shared/types'
 import type { BenchVote } from '@shared/writingBench'
 import { aiBusyReason } from '../lib/aiBusy'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -29,6 +31,7 @@ import {
   type CompareReplyInput,
   type CompareReplyResult,
   type CompareRunDeps,
+  type PrepareFailure,
   type PreparedSide
 } from '../lib/compareRunner'
 import { uid } from '../lib/format'
@@ -52,6 +55,8 @@ interface CompareState {
   openId: string | null
   /** A turn is being answered (what aiBusy reads). */
   running: boolean
+  /** The session that turn belongs to (null when none runs). It may differ from the open one: you can look at another session meanwhile. */
+  runningId: string | null
   /** Lines under a column while it waits ("waits for its model to load"); never saved. */
   notes: Partial<Record<CompareSlot, string>>
   /** The scoreboard view is up instead of the list / a session. */
@@ -70,7 +75,7 @@ interface CompareState {
   remove: (id: string) => Promise<void>
   /** `vote` is what the columns read ('a' = column A won); it is saved as the candidate that won. */
   vote: (turnId: string, vote: BenchVote) => void
-  /** Turns candidate `slot` of the open session into a normal chat and opens it. */
+  /** Turns candidate `slot` of the open session into a normal chat (its model loaded with exactly its adapters) and opens it. */
   continueWith: (slot: CompareSlot) => Promise<void>
 }
 
@@ -88,7 +93,8 @@ export const sessionsOf = (entries: CompareEntry[]): CompareSession[] => entries
 // One reply through chat:start
 // ---------------------------------------------------------------------------------------------
 
-const ABORT_GRACE_MS = 5000
+/** A stop is sent again this often until main says the request ended (the first one can arrive before main knows the request). */
+const ABORT_RESEND_MS = 1000
 const FLUSH_MS = 90
 const streams = new Map<string, (e: StreamEvent) => void>()
 let subscribed = false
@@ -109,9 +115,11 @@ function startCompareReply(input: CompareReplyInput): CompareReplyHandle {
   let reasoning = ''
   let ended = false
   let lastFlush = 0
+  let resend: ReturnType<typeof setInterval> | null = null
   const end = (r: Omit<CompareReplyResult, 'text' | 'reasoning'>): void => {
     if (ended) return
     ended = true
+    if (resend) clearInterval(resend)
     streams.delete(requestId)
     input.onText(text, reasoning)
     finish({ text, reasoning, ...r })
@@ -148,9 +156,11 @@ function startCompareReply(input: CompareReplyInput): CompareReplyHandle {
   return {
     done,
     abort: () => {
-      void invoke('chat:abort', requestId).catch(() => undefined)
-      // The server normally ends the stream with a 'stopped' event; if none comes, do not wait for ever.
-      setTimeout(() => end({ error: null, stopped: true, finish: null }), ABORT_GRACE_MS)
+      const send = (): void => void invoke('chat:abort', requestId).catch(() => undefined)
+      send()
+      // The reply ends only when main says so (its done or error event): the gate is not given back before, as in chat. The
+      // stop is sent again meanwhile, in case the request had not reached main's list the first time.
+      if (!resend && !ended) resend = setInterval(send, ABORT_RESEND_MS)
     }
   }
 }
@@ -163,6 +173,73 @@ async function savedLoadConfig(modelId: string): Promise<LoadConfig> {
   } catch {
     return fallback
   }
+}
+
+/** The adapters a candidate needs loaded: those it runs at a strength above 0 (one at 0 runs like one left out). */
+export const adaptersNeeded = (c: CompareCandidate): LoadAdapter[] => c.adapters.filter((a) => a.scale !== 0)
+
+/** The needed adapters the models folder no longer has (nothing is missing before the first scan). */
+function missingAdapters(c: CompareCandidate): LoadAdapter[] {
+  const m = useModels.getState()
+  return m.scanned ? adaptersNeeded(c).filter((a) => !m.adapters.some((x) => x.id === a.id)) : []
+}
+
+/**
+ * What the model of `c` is loaded with: its own adapters, and for two candidates on one model the other one's too (so the model
+ * loads once). The other's missing adapters are left out: they fail that side only, not this one.
+ */
+export function adaptersToLoad(session: Pick<CompareSession, 'a' | 'b'>, c: CompareCandidate): LoadAdapter[] {
+  const other = c === session.a ? session.b : session.a
+  if (other.modelId !== c.modelId) return adaptersNeeded(c)
+  const gone = new Set(missingAdapters(other).map((a) => a.id))
+  return mergeAdapters(adaptersNeeded(c), adaptersNeeded(other).filter((a) => !gone.has(a.id)))
+}
+
+/** While `signal` is aborted, cancels the loads of `modelId` (as Cancel loading does) until the returned function is called. */
+function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string | undefined): () => void {
+  let timer: ReturnType<typeof setInterval> | null = null
+  const cancel = (): void => {
+    for (const i of useModels.getState().instances) if (i.modelId === modelId && i.status === 'loading') void invoke('instances:unload', i.instanceId, token).catch(() => undefined)
+  }
+  const start = (): void => {
+    cancel()
+    timer = setInterval(cancel, 500)
+  }
+  if (signal.aborted) start()
+  else signal.addEventListener('abort', start, { once: true })
+  return () => {
+    signal.removeEventListener('abort', start)
+    if (timer) clearInterval(timer)
+  }
+}
+
+/**
+ * The model of `c` ready with every adapter in `wanted` loaded: loaded when it is not, reloaded with them added when it lacks
+ * some. Chat's own load path (no unload question). A failure is a sentence; null when the load was cancelled or the user was told.
+ */
+export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], token?: string, signal?: AbortSignal): Promise<LoadedInstance | PrepareFailure | null> {
+  const models = useModels.getState()
+  let inst = readyInstance(c.modelId)
+  if (!inst && !models.models.some((m) => m.id === c.modelId)) return { failed: `${c.modelName} is no longer in your models folder.` }
+  const stopWatching = signal ? cancelLoadOnAbort(signal, c.modelId, token) : () => undefined
+  try {
+    if (!inst) {
+      inst = wanted.length
+        ? ((await models.load(c.modelId, { ...(await savedLoadConfig(c.modelId)), adapters: wanted }, token)) ?? undefined)
+        : ((await models.ensure(c.modelId, 'chat', token)) ?? undefined)
+    }
+    if (!inst) return null
+    if (!adaptersLoaded(inst.adapters, wanted)) {
+      if (inst.host || inst.cloud) return { failed: `${c.modelName} is loaded on a rental or at OpenRouter without the adapters this candidate needs. Set it up there with them first.` }
+      const merged = mergeAdapters(inst.adapters.map((a) => ({ id: a.id, scale: a.scale })), wanted)
+      inst = (await models.load(c.modelId, { ...inst.config, adapters: merged }, token)) ?? undefined
+      if (!inst) return null
+    }
+  } finally {
+    stopWatching()
+  }
+  if (!adaptersLoaded(inst.adapters, wanted)) return { failed: `An adapter of ${c.label} could not be loaded (missing or moved), so its reply would not be its own.` }
+  return inst
 }
 
 /** Adapters of two lists in one, the first list's strengths winning. */
@@ -203,39 +280,16 @@ export const useCompare = create<CompareState>((set, get) => {
   }
 
   /**
-   * Makes the candidate's model ready with the adapters its requests need (and, for two candidates on one model, the other
-   * one's too, so the model is loaded once). Null (after a toast) when it cannot be used.
+   * Makes one candidate's model ready with the adapters its requests need (and, for two candidates on one model, the other
+   * one's too, so the model is loaded once). One candidate's own missing adapter fails that candidate only: the other side's
+   * load leaves that adapter out.
    */
-  const prepare = (session: CompareSession) => async (c: CompareCandidate, token: string | undefined): Promise<PreparedSide | null> => {
-    const models = useModels.getState()
-    const other = c === session.a ? session.b : session.a
-    const wanted = other.modelId === c.modelId ? mergeAdapters(c.adapters, other.adapters) : c.adapters
-    let inst = readyInstance(c.modelId)
-    if (!inst && !models.models.some((m) => m.id === c.modelId)) {
-      toast.error(`${c.modelName} is no longer in your models folder.`)
-      return null
-    }
-    if (!inst) {
-      // A model that is not loaded loads once, with the adapters it needs; chat's own load path (no unload question).
-      inst = wanted.length
-        ? ((await models.load(c.modelId, { ...(await savedLoadConfig(c.modelId)), adapters: wanted }, token)) ?? undefined)
-        : ((await models.ensure(c.modelId, 'chat', token)) ?? undefined)
-    }
-    if (!inst) return null
-    if (!adaptersLoaded(inst.adapters, wanted)) {
-      if (inst.host || inst.cloud) {
-        toast.error(`${c.label}: ${c.modelName} is loaded on a rental or at OpenRouter without the adapters this candidate needs. Set it up there with them first.`)
-        return null
-      }
-      const merged = mergeAdapters(inst.adapters.map((a) => ({ id: a.id, scale: a.scale })), wanted)
-      inst = (await models.load(c.modelId, { ...inst.config, adapters: merged }, token)) ?? undefined
-      if (!inst) return null
-    }
-    if (!adaptersLoaded(inst.adapters, wanted)) {
-      toast.error(`${c.label}: an adapter could not be loaded (missing or moved), so its reply would not be its own.`)
-      return null
-    }
-    return { adapters: requestAdapters(inst.adapters, c.adapters), instanceId: inst.instanceId }
+  const prepare = (session: CompareSession) => async (c: CompareCandidate, token: string | undefined, signal: AbortSignal): Promise<PreparedSide | PrepareFailure | null> => {
+    const gone = missingAdapters(c)
+    if (gone.length) return { failed: `${gone.length === 1 ? 'An adapter' : 'Adapters'} of ${c.label} (${gone.map((g) => g.id).join(', ')}) ${gone.length === 1 ? 'is' : 'are'} no longer in your models folder, so this side cannot answer as set up.` }
+    const r = await readyWith(c, adaptersToLoad(session, c), token, signal)
+    if (!r || 'failed' in r) return r
+    return { adapters: requestAdapters(r.adapters, c.adapters), instanceId: r.instanceId }
   }
 
   /** Answers `turnId` of the session on both sides. The flag is set before the gate is asked for, so a second start finds it. */
@@ -254,9 +308,7 @@ export const useCompare = create<CompareState>((set, get) => {
       acquire: () => acquireModelLock('compare', { local: !allCloud, signal: ctrl.signal }),
       readyInstanceId: (c) => {
         const inst = readyInstance(c.modelId)
-        const other = c === current.a ? current.b : current.a
-        const wanted = other.modelId === c.modelId ? mergeAdapters(c.adapters, other.adapters) : c.adapters
-        return inst && adaptersLoaded(inst.adapters, wanted) ? inst.instanceId : undefined
+        return inst && adaptersLoaded(inst.adapters, adaptersToLoad(current, c)) ? inst.instanceId : undefined
       },
       prepare: prepare(current),
       startReply: startCompareReply,
@@ -270,12 +322,18 @@ export const useCompare = create<CompareState>((set, get) => {
         a: current.a,
         b: current.b,
         messages: { a: sideMessages(current, 'a', turnId), b: sideMessages(current, 'b', turnId) },
-        signal: ctrl.signal
+        signal: ctrl.signal,
+        // Column order, so a blind turn's order follows the flip.
+        order: (() => {
+          const t = current.turns.find((x) => x.id === turnId)
+          const cols = t ? columnsOf(t) : { A: 'a' as const, B: 'b' as const }
+          return [cols.A, cols.B] as [CompareSlot, CompareSlot]
+        })(),
       })
     } finally {
       if (stopper === ctrl) stopper = null
     }
-    set({ running: false, notes: {} })
+    set({ running: false, runningId: null, notes: {} })
     setCompareRunning(false)
     if (result.refused) {
       // Nothing ran: the turn is taken back, so the prompt can be sent again once the model is free.
@@ -311,6 +369,7 @@ export const useCompare = create<CompareState>((set, get) => {
     entries: [],
     openId: null,
     running: false,
+    runningId: null,
     notes: {},
     board: false,
     active: false,
@@ -332,12 +391,11 @@ export const useCompare = create<CompareState>((set, get) => {
     create: async (setup, prompt) => {
       const text = prompt.trim()
       if (!text || !get().loaded || !mayStart([setup.a, setup.b])) return
-      set({ running: true })
       setCompareRunning(true)
       const now = new Date().toISOString()
       let session = newSession({ title: sessionTitle(text), blind: setup.blind, a: setup.a, b: setup.b }, now, uid())
       session = { ...session, turns: [newTurn(session, text, now, uid(), Math.random)] }
-      set((s) => ({ entries: sortEntries([{ ok: true as const, session }, ...s.entries]), openId: session.id, board: false }))
+      set((s) => ({ running: true, runningId: session.id, entries: sortEntries([{ ok: true as const, session }, ...s.entries]), openId: session.id, board: false }))
       await runTurn(session.id, session.turns[0].id)
     },
 
@@ -346,7 +404,7 @@ export const useCompare = create<CompareState>((set, get) => {
       const id = get().openId
       const session = id ? sessionOf(id) : undefined
       if (!text || !session || !mayStart([session.a, session.b])) return
-      set({ running: true })
+      set({ running: true, runningId: session.id })
       setCompareRunning(true)
       const now = new Date().toISOString()
       const turn = newTurn(session, text, now, uid(), Math.random)
@@ -357,7 +415,8 @@ export const useCompare = create<CompareState>((set, get) => {
     stop: () => stopper?.abort(),
 
     remove: async (id) => {
-      if (get().running && get().openId === id) return
+      // The session being answered stays until its turn has ended.
+      if (get().runningId === id) return
       try {
         await invoke('compare:delete', id)
         set((s) => ({ entries: s.entries.filter((e) => entryId(e) !== id), openId: s.openId === id ? null : s.openId }))
@@ -381,19 +440,25 @@ export const useCompare = create<CompareState>((set, get) => {
     continueWith: async (slot) => {
       const id = get().openId
       const session = id ? sessionOf(id) : undefined
-      if (!session) return
+      if (!session || get().running || !allRevealed(session)) return
+      const c = session[slot]
       let conv = sideToConversation(session, slot, uid(), Date.now(), uid)
-      // A chat leaves out adapters at their defaults; the compare ran this side with exactly its strengths (the rest at 0), so a loaded model's other adapters are written out at 0.
-      const loaded = readyInstance(conv.modelId)
-      if (loaded) conv = { ...conv, adapters: requestAdapters(loaded.adapters, session[slot].adapters) ?? conv.adapters }
       try {
+        // The chat must run this side exactly as the compare did. Chat leaves an adapter it does not name at the loaded default,
+        // and an unloaded model loads with its own defaults, so the model is loaded now with exactly this side's adapters, and
+        // the chat names every adapter the model has: this side's at their strengths, the rest at 0.
+        const gone = missingAdapters(c)
+        if (gone.length) return void toast.error(`${c.label}: ${gone.map((g) => g.id).join(', ')} is no longer in your models folder, so this side cannot be continued as set up.`)
+        const r = await readyWith(c, adaptersNeeded(c))
+        if (!r) return
+        if ('failed' in r) return void toast.error(r.failed)
+        conv = { ...conv, adapters: requestAdapters(r.adapters, c.adapters) ?? adaptersNeeded(c) }
         const summary = await invoke('conversations:save', conv)
         useChat.setState((s) => ({ summaries: [summary, ...s.summaries.filter((x) => x.id !== summary.id)] }))
-        // The chat loads the model when a message is sent (it follows the active model).
         useModels.getState().setActive(conv.modelId ?? useModels.getState().activeModelId ?? '')
         await useChat.getState().open(conv.id)
         set({ openId: null, active: false })
-        toast(`Continuing with ${session[slot].label} in a new chat.`)
+        toast(`Continuing with ${c.label} in a new chat.`)
       } catch (e) {
         toast.error(`Could not start the chat: ${errorMessage(e)}`)
       }

@@ -38,13 +38,22 @@ export interface PreparedSide {
   instanceId: string | undefined
 }
 
+/** A side that cannot be used: the sentence says why (it names models, so a blind turn hides it until the vote). */
+export interface PrepareFailure {
+  failed: string
+}
+
 export interface CompareRunDeps {
   /** Takes the model gate once for the whole turn. Rejects with the sentence saying who holds the model. */
   acquire: () => Promise<{ token: string | undefined; release: () => void }>
   /** The id of the ready instance of this candidate's model right now, or undefined when it has to be loaded. */
   readyInstanceId: (c: CompareCandidate) => string | undefined
-  /** Makes the candidate's model ready (loading it, and its adapters, if needed). Null when it cannot be used (the user was told). */
-  prepare: (c: CompareCandidate, token: string | undefined) => Promise<PreparedSide | null>
+  /**
+   * Makes the candidate's model ready (loading it, and its adapters, if needed). A failure of one candidate (its own missing
+   * adapter, say) is returned as `{ failed }` (or null) and never touches the other side. `signal` aborts: the load is cancelled
+   * and the promise settles soon after; the gate stays held until it has.
+   */
+  prepare: (c: CompareCandidate, token: string | undefined, signal: AbortSignal) => Promise<PreparedSide | PrepareFailure | null>
   startReply: (input: CompareReplyInput) => CompareReplyHandle
   /** Changes one side's reply (memory only; the caller saves when the turn ends). */
   patch: (slot: CompareSlot, patch: Partial<CompareReply>) => void
@@ -58,6 +67,11 @@ export interface CompareRunInput {
   b: CompareCandidate
   messages: Record<CompareSlot, CompareReplyInput['messages']>
   signal: AbortSignal
+  /**
+   * Which candidate is answered first when the two run one after the other: the COLUMN order of the turn (column A first), so
+   * in a blind session the order follows the random flip and gives nothing away. Default: a, then b.
+   */
+  order?: [CompareSlot, CompareSlot]
 }
 
 export interface CompareRunResult {
@@ -106,10 +120,13 @@ export async function runCompareTurn(deps: CompareRunDeps, input: CompareRunInpu
       const started = deps.now()
       deps.patch(slot, { status: 'running', text: '', reasoning: '', error: null, finish: null, ms: null, tokens: null, tokensPerSecond: null })
       try {
-        const prepared = await deps.prepare(c, hold.token)
+        const prepared = await deps.prepare(c, hold.token, input.signal)
         deps.note(slot, null)
         if (input.signal.aborted) return void deps.patch(slot, { status: 'stopped' })
-        if (!prepared) return void deps.patch(slot, { status: 'failed', error: `Could not load ${c.modelName} for ${c.label}.`, ms: Math.max(0, deps.now() - started) })
+        if (!prepared || 'failed' in prepared) {
+          const error = prepared ? prepared.failed : `Could not load ${c.modelName} for ${c.label}.`
+          return void deps.patch(slot, { status: 'failed', error, ms: Math.max(0, deps.now() - started) })
+        }
         const reply = deps.startReply({
           slot,
           modelId: c.modelId,
@@ -147,13 +164,16 @@ export async function runCompareTurn(deps: CompareRunDeps, input: CompareRunInpu
       await Promise.all([runSide('a'), runSide('b')])
       return { mode: 'parallel' }
     }
-    // One after the other. B says why it waits: for its model to load, or for the one server both of them use.
-    if (!instanceB) deps.note('b', `Waits for ${input.b.modelName} to load after A has answered.`)
-    else if (instanceB === instanceA) deps.note('b', 'Starts after A has answered (the same model server).')
-    else deps.note('b', 'Starts after A has answered.')
-    await runSide('a')
-    await runSide('b')
-    deps.note('b', null)
+    // One after the other, in column order. The note under the second column says why it waits, in words that name no model
+    // and no candidate (a blind turn shows it before the vote).
+    const [first, second] = input.order ?? ['a', 'b']
+    const instanceOf = (slot: CompareSlot): string | undefined => (slot === 'a' ? instanceA : instanceB)
+    if (!instanceOf(second)) deps.note(second, 'This side waits for its model to load after the first side has answered.')
+    else if (instanceOf(second) === instanceOf(first)) deps.note(second, 'This side starts after the first side has answered (the same model server).')
+    else deps.note(second, 'This side starts after the first side has answered.')
+    await runSide(first)
+    await runSide(second)
+    deps.note(second, null)
     return { mode: 'sequential' }
   } finally {
     input.signal.removeEventListener('abort', onAbort)

@@ -10,8 +10,7 @@ import type { CompareEntry } from '@shared/compare'
 function SessionList() {
   const entries = useCompare((s) => s.entries)
   const loaded = useCompare((s) => s.loaded)
-  const running = useCompare((s) => s.running)
-  const openId = useCompare((s) => s.openId)
+  const runningId = useCompare((s) => s.runningId)
   const open = useCompare((s) => s.open)
   const remove = useCompare((s) => s.remove)
   const [confirm, setConfirm] = useState<CompareEntry | null>(null)
@@ -42,7 +41,8 @@ function SessionList() {
           }
           const s = e.session
           const voted = s.turns.filter((t) => t.vote !== null).length
-          const busy = running && openId === id
+          // The session whose turn is being answered cannot be deleted, whichever one is open.
+          const busy = runningId === id
           return (
             <div key={id} className="flex items-center gap-1 rounded-lg border border-border bg-panel hover:border-border-strong hover:bg-hover">
               <button onClick={() => open(id)} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left">
@@ -57,7 +57,7 @@ function SessionList() {
                   <div className="text-faint">{voted} voted</div>
                 </div>
               </button>
-              <IconButton label={busy ? 'Stop the compare before deleting it' : 'Delete this compare'} disabled={busy} onClick={() => setConfirm(e)} className="mr-1">
+              <IconButton label={busy ? 'This compare is answering a prompt. Stop it before deleting it.' : 'Delete this compare'} disabled={busy} onClick={() => setConfirm(e)} className="mr-1">
                 <Trash2 size={15} aria-hidden />
               </IconButton>
             </div>
@@ -99,6 +99,7 @@ export function CompareView({ onBack }: { onBack: () => void }) {
   const openId = useCompare((s) => s.openId)
   const entries = useCompare((s) => s.entries)
   const running = useCompare((s) => s.running)
+  const runningId = useCompare((s) => s.runningId)
   const board = useCompare((s) => s.board)
   const open = useCompare((s) => s.open)
   const showBoard = useCompare((s) => s.showBoard)
@@ -119,7 +120,7 @@ export function CompareView({ onBack }: { onBack: () => void }) {
               <ArrowLeft size={14} aria-hidden /> All compares
             </Button>
             <h1 className="min-w-0 flex-1 truncate font-[family-name:var(--font-display)] text-base font-semibold">{opened.session.title}</h1>
-            {running && <Badge tone="accent">Running</Badge>}
+            {runningId === opened.session.id && <Badge tone="accent">Running</Badge>}
           </div>
           <SessionView session={opened.session} />
         </div>

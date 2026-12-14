@@ -36,7 +36,7 @@ interface Opts {
   ready?: Record<string, string>
   /** What a candidate's reply does: finishes on its own, or when `release(slot)` is called. */
   reply?: (input: CompareReplyInput, rig: Rig) => CompareReplyHandle
-  prepare?: (c: CompareCandidate) => Promise<{ adapters: null; instanceId: string } | null>
+  prepare?: (c: CompareCandidate, signal: AbortSignal) => Promise<{ adapters: null; instanceId: string } | { failed: string } | null>
 }
 
 const ok = (text: string, extra: Partial<CompareReplyResult> = {}): CompareReplyResult => ({ text, reasoning: '', error: null, stopped: false, finish: 'stop', stats: { tokensPerSecond: 30, predictedTokens: 12 }, ...extra })
@@ -58,10 +58,10 @@ function rig(opts: Opts = {}): Rig {
       return { token: 'tok', release: () => { r.releases++; r.log.push('release'); got() } }
     },
     readyInstanceId: (c) => opts.ready?.[c.modelId],
-    prepare: async (c, token) => {
+    prepare: async (c, token, signal) => {
       expect(token).toBe('tok')
       r.log.push(`prepare:${c.modelName}`)
-      return opts.prepare ? opts.prepare(c) : { adapters: null, instanceId: opts.ready?.[c.modelId] ?? `inst-${c.modelId}` }
+      return opts.prepare ? opts.prepare(c, signal) : { adapters: null, instanceId: opts.ready?.[c.modelId] ?? `inst-${c.modelId}` }
     },
     startReply: (input) => {
       r.requests.push(input)
@@ -224,7 +224,7 @@ describe('parallel or one after the other', () => {
     r.deps.note = (slot, text) => { if (slot === 'b') notes.push(text); note(slot, text) }
     const res = await runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: new AbortController().signal })
     expect(res.mode).toBe('sequential')
-    expect(notes[0]).toBe('Waits for b to load after A has answered.')
+    expect(notes[0]).toBe('This side waits for its model to load after the first side has answered.')
     expect(notes.at(-1)).toBeNull()
     // A's request is out and answered before B's model is prepared.
     expect(r.log.indexOf('end:a')).toBeLessThan(r.log.indexOf('prepare:b'))
@@ -239,7 +239,7 @@ describe('parallel or one after the other', () => {
     r.deps.note = (slot, text) => { if (slot === 'b') notes.push(text); note(slot, text) }
     const res = await runCompareTurn(r.deps, { a, b, messages: msgs, signal: new AbortController().signal })
     expect(res.mode).toBe('sequential')
-    expect(notes[0]).toBe('Starts after A has answered (the same model server).')
+    expect(notes[0]).toBe('This side starts after the first side has answered (the same model server).')
     expect(r.requests.map((q) => q.sampling.temperature)).toEqual([0.1, 1.4])
     expect(r.requests.map((q) => q.instanceId)).toEqual(['inst-1', 'inst-1'])
   })
@@ -269,6 +269,64 @@ describe('parallel or one after the other', () => {
     expect(aborted.sort()).toEqual(['a', 'b'])
     expect(r.replies.a).toMatchObject({ status: 'stopped', text: 'cut a' })
     expect(r.replies.b).toMatchObject({ status: 'stopped', text: 'cut b' })
+    expect(r.releases).toBe(1)
+  })
+})
+
+describe('blind turns and preparation failures', () => {
+  it('runs one after the other in COLUMN order: a flipped turn answers candidate b first, and the note names no model or label', async () => {
+    const r = rig({ ready: { 'b.gguf': 'inst-1' } })
+    const notes: string[] = []
+    const note = r.deps.note
+    r.deps.note = (slot, text) => { if (text) notes.push(`${slot}:${text}`); note(slot, text) }
+    await runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: new AbortController().signal, order: ['b', 'a'] })
+    expect(r.requests.map((q) => q.slot)).toEqual(['b', 'a'])
+    expect(notes).toHaveLength(1)
+    expect(notes[0].startsWith('a:')).toBe(true)
+    for (const n of notes) expect(n).not.toMatch(/Label|gguf|\b[ab]\b\.|A has/)
+  })
+
+  it('a side that cannot be prepared fails with its own sentence; the other side still answers', async () => {
+    const r = rig({ prepare: async (c) => (c.modelName === 'a' ? { failed: 'Adapter x is gone.' } : { adapters: null, instanceId: 'i' }) })
+    await runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: new AbortController().signal })
+    expect(r.replies.a).toMatchObject({ status: 'failed', error: 'Adapter x is gone.' })
+    expect(r.replies.b).toMatchObject({ status: 'done', text: 'reply b' })
+    expect(r.releases).toBe(1)
+  })
+
+  it('a stop while a model prepares reaches prepare as an abort signal; the gate is held until prepare settles, then released once', async () => {
+    let settle: (v: null) => void = () => undefined
+    let seen: AbortSignal | undefined
+    const r = rig({ prepare: (_c, signal) => { seen = signal; return new Promise((res) => { settle = res }) } })
+    const ctrl = new AbortController()
+    const run = runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: ctrl.signal })
+    await nextTick()
+    expect(r.gate.heldBy()).toBe('compare:test')
+    ctrl.abort()
+    expect(seen?.aborted).toBe(true)
+    // The load is not over yet: the gate is still held.
+    await nextTick()
+    expect(r.releases).toBe(0)
+    settle(null)
+    await run
+    expect(r.releases).toBe(1)
+    expect(r.requests).toHaveLength(0)
+    expect(r.replies.a.status).toBe('stopped')
+    expect(r.replies.b.status).toBe('stopped')
+  })
+
+  it('a reply that has not ended after a stop keeps the gate until it does', async () => {
+    const finishers: ((x: CompareReplyResult) => void)[] = []
+    const r = rig({ ready: { 'a.gguf': 'i1', 'b.gguf': 'i2' }, reply: () => ({ done: new Promise<CompareReplyResult>((res) => finishers.push(res)), abort: () => undefined }) })
+    const ctrl = new AbortController()
+    const run = runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: ctrl.signal })
+    await nextTick()
+    ctrl.abort()
+    await new Promise((res) => setTimeout(res, 30))
+    expect(r.releases).toBe(0)
+    expect(r.gate.heldBy()).toBe('compare:test')
+    for (const f of finishers) f(ok('cut', { stopped: true, finish: null }))
+    await run
     expect(r.releases).toBe(1)
   })
 })

@@ -25,6 +25,8 @@ let lock: GateFake = newLock()
 let onChatStart: (req: ChatRequest) => void = () => undefined
 /** Answers instances:ensure when set (a model load). */
 let onEnsure: ((args: unknown[]) => unknown) | null = null
+/** Answers instances:load when set. */
+let onLoad: ((args: unknown[]) => unknown) | null = null
 
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined })
 vi.stubGlobal('window', {
@@ -35,6 +37,7 @@ vi.stubGlobal('window', {
       const g = lock.handle(channel, args)
       if (g) return g.value
       if (channel === 'instances:ensure' && onEnsure) return onEnsure(args)
+      if (channel === 'instances:load' && onLoad) return onLoad(args)
       if (channel === 'chat:start') {
         onChatStart(args[0] as ChatRequest)
         return undefined
@@ -96,6 +99,7 @@ beforeEach(async () => {
   answering()
   savedChat = null
   onEnsure = null
+  onLoad = null
   store = await import('../src/renderer/src/stores/compare')
   models = await import('../src/renderer/src/stores/models')
   chat = await import('../src/renderer/src/stores/chat')
@@ -257,5 +261,115 @@ describe('the compare store', () => {
     await store.useCompare.getState().remove(id)
     expect(calls.find((c) => c.channel === 'compare:delete')?.args).toEqual([id])
     expect(store.useCompare.getState().entries).toEqual([])
+  })
+
+  it('one candidate\'s missing adapter fails that candidate only: the other side still answers', async () => {
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'good.gguf' }] as never })
+    const a: CompareCandidate = { ...cand('needs gone', 'm.gguf', 0.1), adapters: [{ id: 'gone.gguf', scale: 1 }] }
+    await store.useCompare.getState().create({ blind: false, a, b: cand('plain', 'm.gguf', 0.9) }, 'hi')
+    const t = sessionNow().turns[0]
+    expect(t.a.status).toBe('failed')
+    expect(t.a.error).toMatch(/gone\.gguf/)
+    expect(t.b).toMatchObject({ status: 'done', text: 'm.gguf@0.9' })
+    expect(calls.filter((c) => c.channel === 'chat:start')).toHaveLength(1)
+    // Nothing was loaded for the side that cannot answer.
+    expect(calls.some((c) => c.channel === 'instances:load')).toBe(false)
+  })
+
+  it('a stop while a model loads cancels the load, and the gate is given back once the load has ended', async () => {
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m'), { ...instance('n.gguf', 'i-loading'), status: 'loading' } as LoadedInstance] })
+    let endLoad: (v: unknown) => void = () => undefined
+    onEnsure = () => new Promise((res) => (endLoad = res))
+    const run = store.useCompare.getState().create({ blind: false, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    await waitFor(() => calls.some((c) => c.channel === 'instances:ensure'))
+    expect(lock.gate.heldBy()).toMatch(/^compare:/)
+    store.useCompare.getState().stop()
+    await waitFor(() => calls.some((c) => c.channel === 'instances:unload'))
+    expect(calls.find((c) => c.channel === 'instances:unload')?.args).toEqual(['i-loading', 'gate-token-1'])
+    endLoad(null)
+    await run
+    expect(store.useCompare.getState().running).toBe(false)
+    expect(lock.gate.heldBy()).toBeNull()
+    expect(sessionNow().turns[0].b.status).toBe('stopped')
+  })
+
+  it('a stop that main has not confirmed keeps the gate (no early release); the done event releases it', async () => {
+    const pending: ChatRequest[] = []
+    onChatStart = (req) => { pending.push(req) }
+    const run = store.useCompare.getState().create({ blind: false, a: cand('c', 'm.gguf', 0.1), b: cand('h', 'm.gguf', 1.4) }, 'hi')
+    await waitFor(() => pending.length === 1)
+    store.useCompare.getState().stop()
+    await new Promise((r) => setTimeout(r, 80))
+    expect(store.useCompare.getState().running).toBe(true)
+    expect(lock.gate.heldBy()).toMatch(/^compare:/)
+    emit({ type: 'done', requestId: pending[0].requestId, stats: { stopReason: 'stopped' } })
+    await run
+    expect(lock.gate.heldBy()).toBeNull()
+  })
+
+  it('the running session is tracked apart from the open one: it cannot be deleted, and its answer still lands in it while another view is open', async () => {
+    const pending: ChatRequest[] = []
+    onChatStart = (req) => { pending.push(req) }
+    const run = store.useCompare.getState().create({ blind: false, a: cand('c', 'm.gguf', 0.1), b: cand('h', 'm.gguf', 1.4) }, 'hi')
+    await waitFor(() => pending.length === 1)
+    const id = sessionNow().id
+    expect(store.useCompare.getState().runningId).toBe(id)
+    store.useCompare.getState().open(null)
+    expect(store.useCompare.getState().runningId).toBe(id)
+    await store.useCompare.getState().remove(id)
+    expect(calls.some((c) => c.channel === 'compare:delete')).toBe(false)
+    answering()
+    emit({ type: 'delta', requestId: pending[0].requestId, content: 'late' })
+    emit({ type: 'done', requestId: pending[0].requestId, stats: { stopReason: 'stop' } })
+    await waitFor(() => calls.filter((c) => c.channel === 'chat:start').length === 2)
+    await run
+    expect(sessionNow().turns[0].a).toMatchObject({ status: 'done', text: 'late' })
+    expect(store.useCompare.getState().runningId).toBeNull()
+    await store.useCompare.getState().remove(id)
+    expect(calls.some((c) => c.channel === 'compare:delete')).toBe(true)
+  })
+
+  it('Continue with the model unloaded loads it with exactly that side\'s adapters, and the chat carries their strengths', async () => {
+    const withAdapters: CompareCandidate = { ...cand('tuned', 'n.gguf', 0.5), adapters: [{ id: 'ad1.gguf', scale: 0.6 }] }
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'ad1.gguf' }, { id: 'ad2.gguf' }] as never, instances: [{ ...instance('n.gguf', 'i-n'), adapters: [{ id: 'ad1.gguf', scale: 1 }, { id: 'ad2.gguf', scale: 1 }] } as unknown as LoadedInstance, instance('m.gguf', 'i-m')] })
+    await store.useCompare.getState().create({ blind: false, a: withAdapters, b: cand('plain', 'm.gguf', 0.5) }, 'hi')
+    // The model is unloaded by the time Continue is pressed.
+    models.useModels.setState({ instances: [] })
+    onLoad = (args) => {
+      const cfg = args[1] as { adapters: { id: string; scale: number }[] }
+      const inst = { ...instance(args[0] as string, 'i-new'), adapters: cfg.adapters.map((a) => ({ id: a.id, scale: a.scale })), config: cfg } as unknown as LoadedInstance
+      models.useModels.setState({ instances: [inst] })
+      return inst
+    }
+    await store.useCompare.getState().continueWith('a')
+    const load = calls.find((c) => c.channel === 'instances:load')
+    expect((load?.args[1] as { adapters: unknown }).adapters).toEqual([{ id: 'ad1.gguf', scale: 0.6 }])
+    const saved = calls.find((c) => c.channel === 'conversations:save')?.args[0] as Conversation
+    expect(saved.adapters).toEqual([{ id: 'ad1.gguf', scale: 0.6 }])
+  })
+
+  it('Continue with other adapters loaded writes them out at 0', async () => {
+    const withAdapters: CompareCandidate = { ...cand('tuned', 'n.gguf', 0.5), adapters: [{ id: 'ad1.gguf', scale: 0.6 }] }
+    const loaded = { ...instance('n.gguf', 'i-n'), adapters: [{ id: 'ad1.gguf', scale: 1 }, { id: 'ad2.gguf', scale: 1 }] } as unknown as LoadedInstance
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'ad1.gguf' }, { id: 'ad2.gguf' }] as never, instances: [loaded, instance('m.gguf', 'i-m')] })
+    await store.useCompare.getState().create({ blind: false, a: withAdapters, b: cand('plain', 'm.gguf', 0.5) }, 'hi')
+    await store.useCompare.getState().continueWith('a')
+    const saved = calls.find((c) => c.channel === 'conversations:save')?.args[0] as Conversation
+    expect(saved.adapters).toEqual([{ id: 'ad1.gguf', scale: 0.6 }, { id: 'ad2.gguf', scale: 0 }])
+    expect(calls.some((c) => c.channel === 'instances:load')).toBe(false)
+  })
+
+  it('Continue is refused in a blind session until every turn is voted or skipped', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.1)
+    await store.useCompare.getState().create({ blind: true, a: cand('cold', 'm.gguf', 0.1), b: cand('hot', 'm.gguf', 1.4) }, 'one')
+    await store.useCompare.getState().send('two')
+    const [t1, t2] = sessionNow().turns
+    store.useCompare.getState().vote(t2.id, 'skip')
+    await store.useCompare.getState().continueWith('a')
+    expect(calls.some((c) => c.channel === 'conversations:save')).toBe(false)
+    store.useCompare.getState().vote(t1.id, 'a')
+    await store.useCompare.getState().continueWith('a')
+    expect(calls.some((c) => c.channel === 'conversations:save')).toBe(true)
+    vi.restoreAllMocks()
   })
 })

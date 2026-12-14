@@ -4,8 +4,10 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import {
+  allRevealed,
   applyCompareVote,
   candidateKey,
   cleanSession,
@@ -14,7 +16,9 @@ import {
   emptyReply,
   newSession,
   newTurn,
+  HIDDEN_ERROR,
   sessionTitle,
+  shownError,
   sideMessages,
   sideToConversation,
   turnRevealed,
@@ -27,6 +31,13 @@ import {
 } from '../src/shared/compare'
 import { DEFAULT_SAMPLING } from '../src/shared/defaults'
 import { applyEloVote, newEloStat, newRun, scores, type BenchCandidate } from '../src/shared/writingBench'
+
+// Saves can be held back by a test, to see a delete land while one is still writing.
+const hold: { writes: (() => Promise<void>) | null } = { writes: null }
+vi.mock('../src/main/util/jsonFile', async (orig) => {
+  const real = await orig<typeof import('../src/main/util/jsonFile')>()
+  return { ...real, writeJsonAtomic: async (...args: Parameters<typeof real.writeJsonAtomic>) => { await hold.writes?.(); return real.writeJsonAtomic(...args) } }
+})
 
 // No Recycle Bin in tests (the conversation store imports electron).
 vi.mock('electron', () => ({ shell: { trashItem: () => Promise.reject(new Error('no shell')) } }))
@@ -307,5 +318,67 @@ describe('saved sessions', () => {
     expect(sessionTitle('  Hello\n  world ')).toBe('Hello world')
     expect(sessionTitle('x'.repeat(100))).toHaveLength(60)
     expect(sessionTitle('   ')).toBe('Compare')
+  })
+})
+
+describe('blind sessions keep names out until the vote', () => {
+  const blindS = (votes: (('a' | 'b' | 'tie' | 'skip') | null)[]): CompareSession => session('bl', cand('a'), cand('b'), votes, true)
+
+  it('an error text is shown only once its turn is revealed; before that a sentence without names stands in', () => {
+    const s = blindS([null, 'skip'])
+    const reply = { error: 'Could not load a.gguf for Label a.' }
+    expect(shownError(s, s.turns[0], reply)).toBe(HIDDEN_ERROR)
+    expect(HIDDEN_ERROR).not.toMatch(/gguf|Label/)
+    expect(shownError(s, s.turns[1], reply)).toBe(reply.error)
+    expect(shownError({ blind: false }, s.turns[0], reply)).toBe(reply.error)
+    expect(shownError(s, s.turns[0], { error: null })).toBeNull()
+  })
+
+  it('every turn must be voted or skipped before the session counts as revealed', () => {
+    expect(allRevealed(blindS([]))).toBe(true)
+    expect(allRevealed(blindS(['a', null]))).toBe(false)
+    expect(allRevealed(blindS(['a', 'skip']))).toBe(true)
+    expect(allRevealed(session('pl', cand('a'), cand('b'), [null]))).toBe(true)
+  })
+})
+
+describe('candidate identity', () => {
+  it('an omitted adapter and the same adapter at strength 0 are one candidate, in any order', () => {
+    const plain = cand('x')
+    expect(candidateKey({ ...plain, adapters: [{ id: 'l.gguf', scale: 0 }] })).toBe(candidateKey(plain))
+    const one = { ...plain, adapters: [{ id: 'a', scale: 0.5 }, { id: 'b', scale: 0 }] }
+    const two = { ...plain, adapters: [{ id: 'a', scale: 0.5 }] }
+    expect(candidateKey(one)).toBe(candidateKey(two))
+    expect(candidateKey({ ...plain, adapters: [{ id: 'a', scale: 0.6 }] })).not.toBe(candidateKey(two))
+  })
+
+  it('the scoreboard counts them as one row, and a vote between them does not count', () => {
+    const a = cand('x', { adapters: [{ id: 'l.gguf', scale: 0 }] })
+    const b = cand('x')
+    const rows = compareScores([session('i1', a, b, ['a']), session('i2', b, cand('y'), ['a'], false, 10)])
+    expect(rows.filter((r) => r.label === 'x')).toHaveLength(1)
+    expect(rows.find((r) => r.label === 'x')).toMatchObject({ votes: 1, wins: 1 })
+  })
+})
+
+describe('deleting a session while a save is under way', () => {
+  it('a delete asked for during a delayed save leaves no file, and a later save writes nothing', async () => {
+    const store = new CompareStore(mkdtempSync(join(root, 'q-')))
+    const s = session('late', cand('a'), cand('b'), ['a'])
+    let open: () => void = () => undefined
+    hold.writes = () => new Promise<void>((res) => (open = res))
+    const dir = (store as unknown as { dir: string }).dir
+    const saving = store.save(s)
+    const queued = store.save({ ...s, title: 'again' })
+    await new Promise((r) => setTimeout(r, 10))
+    const deleting = store.delete('late')
+    hold.writes = null
+    open()
+    await Promise.all([saving, queued, deleting])
+    expect(existsSync(join(dir, 'late.json'))).toBe(false)
+    // An autosave that arrives after the delete: the file does not come back.
+    await store.save(s)
+    expect(existsSync(join(dir, 'late.json'))).toBe(false)
+    expect(await store.list()).toEqual([])
   })
 })

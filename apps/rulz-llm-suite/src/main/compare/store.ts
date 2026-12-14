@@ -8,6 +8,10 @@ import { writeJsonAtomic } from '../util/jsonFile'
 
 export class CompareStore {
   private readonly dir: string
+  /** Saves and deletes of one session run one after the other, in the order they were asked for. */
+  private readonly queues = new Map<string, Promise<unknown>>()
+  /** Sessions deleted during this run: a save for one that arrives later (a delayed autosave) writes nothing, so it cannot bring the file back. */
+  private readonly deleted = new Set<string>()
   constructor(userData: string) {
     this.dir = join(userData, 'compare', 'sessions')
   }
@@ -50,15 +54,32 @@ export class CompareStore {
     )
   }
 
+  private enqueue<T>(id: string, job: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(id) ?? Promise.resolve()).then(job, job)
+    const tail = run.catch(() => undefined)
+    this.queues.set(id, tail)
+    void tail.then(() => {
+      if (this.queues.get(id) === tail) this.queues.delete(id)
+    })
+    return run
+  }
+
   async save(raw: CompareSession): Promise<CompareSession> {
     const result = cleanSession(raw)
     if (!result.ok) throw new Error(result.problem)
     const session = this.normalized(result.session)
-    await writeJsonAtomic(this.path(session.id), session)
-    return session
+    const file = this.path(session.id)
+    return this.enqueue(session.id, async () => {
+      // Deleted after this save was asked for: the delete wins.
+      if (!this.deleted.has(session.id)) await writeJsonAtomic(file, session)
+      return session
+    })
   }
 
   async delete(id: string): Promise<void> {
-    await fs.rm(this.path(id), { force: true })
+    const file = this.path(id)
+    // Marked at once, so a save that is already waiting in the queue becomes a no-op; the file goes after the saves ahead of it.
+    this.deleted.add(id)
+    await this.enqueue(id, () => fs.rm(file, { force: true }))
   }
 }

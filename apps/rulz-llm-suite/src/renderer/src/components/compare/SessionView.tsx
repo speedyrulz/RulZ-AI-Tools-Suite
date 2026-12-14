@@ -1,6 +1,6 @@
 import { ArrowRight, Check, Equal, LoaderCircle, SkipForward, Square } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { columnsOf, turnRevealed, voteAsColumn, type CompareReply, type CompareSession, type CompareSlot, type CompareTurn } from '@shared/compare'
+import { allRevealed, columnsOf, shownError, turnRevealed, voteAsColumn, type CompareReply, type CompareSession, type CompareSlot, type CompareTurn } from '@shared/compare'
 import type { BenchVote } from '@shared/writingBench'
 import { cn } from '../../lib/format'
 import { useCompare } from '../../stores/compare'
@@ -11,7 +11,7 @@ const VOTE_WORDS: Record<BenchVote, string> = { a: 'You chose A.', b: 'You chose
 
 const settled = (r: CompareReply): boolean => r.status !== 'pending' && r.status !== 'running'
 
-function Column({ letter, reply, name, note, chosen, live }: { letter: 'A' | 'B'; reply: CompareReply; name: string | null; note: string | undefined; chosen: boolean; live: boolean }) {
+function Column({ letter, reply, error, name, note, chosen, live }: { letter: 'A' | 'B'; reply: CompareReply; error: string | null; name: string | null; note: string | undefined; chosen: boolean; live: boolean }) {
   const speed = reply.tokensPerSecond
   return (
     <section className={cn('flex min-h-48 min-w-0 flex-col rounded-lg border bg-panel', chosen ? 'border-ok/50' : 'border-border')} aria-label={`Reply ${letter}`}>
@@ -43,7 +43,7 @@ function Column({ letter, reply, name, note, chosen, live }: { letter: 'A' | 'B'
           </details>
         )}
         {reply.text.trim() ? <Markdown text={reply.text} live={live} /> : note && reply.status === 'pending' ? null : reply.status === 'running' ? <span className="text-faint">Waiting for the first words…</span> : reply.status === 'failed' ? null : <span className="text-faint">(empty)</span>}
-        {reply.error && <p className="mt-2 text-[12.5px] text-danger-text">{reply.error}</p>}
+        {error && <p className="mt-2 text-[12.5px] text-danger-text">{error}</p>}
         {note && !settled(reply) && <p className="mt-2 text-[12px] text-faint">{note}</p>}
       </div>
       {reply.ms !== null && settled(reply) && (
@@ -58,7 +58,8 @@ function Column({ letter, reply, name, note, chosen, live }: { letter: 'A' | 'B'
 
 function TurnView({ session, turn, last, notes }: { session: CompareSession; turn: CompareTurn; last: boolean; notes: Partial<Record<CompareSlot, string>> }) {
   const vote = useCompare((s) => s.vote)
-  const running = useCompare((s) => s.running)
+  // Only the session being answered shows live text and notes.
+  const running = useCompare((s) => s.runningId === session.id)
   const cols = columnsOf(turn)
   const revealed = turnRevealed(session, turn)
   const asked = voteAsColumn(turn)
@@ -88,8 +89,8 @@ function TurnView({ session, turn, last, notes }: { session: CompareSession; tur
         <p className="mt-0.5 text-[13px] whitespace-pre-wrap text-body">{turn.prompt}</p>
       </div>
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <Column letter="A" reply={turn[cols.A]} name={nameOf(cols.A)} note={notes[cols.A]} chosen={asked === 'a'} live={running && last} />
-        <Column letter="B" reply={turn[cols.B]} name={nameOf(cols.B)} note={notes[cols.B]} chosen={asked === 'b'} live={running && last} />
+        <Column letter="A" reply={turn[cols.A]} error={shownError(session, turn, turn[cols.A])} name={nameOf(cols.A)} note={notes[cols.A]} chosen={asked === 'a'} live={running && last} />
+        <Column letter="B" reply={turn[cols.B]} error={shownError(session, turn, turn[cols.B])} name={nameOf(cols.B)} note={notes[cols.B]} chosen={asked === 'b'} live={running && last} />
       </div>
       {canVote && (
         <div className="flex flex-wrap items-center gap-2">
@@ -115,17 +116,20 @@ function TurnView({ session, turn, last, notes }: { session: CompareSession; tur
 
 /** One compare session: the turns with both columns, the vote buttons, Continue with A / B, and the box for the next prompt. */
 export function SessionView({ session }: { session: CompareSession }) {
-  const running = useCompare((s) => s.running)
-  const notes = useCompare((s) => s.notes)
+  const runningHere = useCompare((s) => s.runningId === session.id)
+  const runningElsewhere = useCompare((s) => s.running && s.runningId !== session.id)
+  const running = runningHere || runningElsewhere
+  const storeNotes = useCompare((s) => s.notes)
+  const notes = runningHere ? storeNotes : {}
   const send = useCompare((s) => s.send)
   const stop = useCompare((s) => s.stop)
   const continueWith = useCompare((s) => s.continueWith)
   const [text, setText] = useState('')
   const end = useRef<HTMLDivElement>(null)
   const lastTurn = session.turns.at(-1)
-  const lastRevealed = !!lastTurn && turnRevealed(session, lastTurn)
-  // The blind session shows who is who only once the newest turn is voted; Continue is offered then.
-  const mayContinue = !running && (!session.blind || lastRevealed)
+  // A blind session shows who is who turn by turn; Continue (which names the candidates) waits until every turn is voted or skipped.
+  const everyRevealed = allRevealed(session)
+  const mayContinue = !running && everyRevealed
   useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [session.turns.length])
   const submit = (): void => {
     if (!text.trim() || running) return
@@ -139,15 +143,25 @@ export function SessionView({ session }: { session: CompareSession }) {
         <TurnView key={t.id} session={session} turn={t} last={i === session.turns.length - 1} notes={i === session.turns.length - 1 ? notes : {}} />
       ))}
       <div ref={end} />
-      {mayContinue && lastTurn && (
+      {lastTurn && !running && (
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" onClick={() => void continueWith('a')}>
-            Continue with {session.blind ? session.a.label : 'A'} <ArrowRight size={15} aria-hidden />
-          </Button>
-          <Button variant="outline" onClick={() => void continueWith('b')}>
-            Continue with {session.blind ? session.b.label : 'B'} <ArrowRight size={15} aria-hidden />
-          </Button>
-          <span className="text-[12px] text-faint">Turns that side as a normal chat: its model, settings and replies.</span>
+          {everyRevealed ? (
+            <>
+              <Button variant="outline" onClick={() => void continueWith('a')}>
+                Continue with {session.blind ? session.a.label : 'A'} <ArrowRight size={15} aria-hidden />
+              </Button>
+              <Button variant="outline" onClick={() => void continueWith('b')}>
+                Continue with {session.blind ? session.b.label : 'B'} <ArrowRight size={15} aria-hidden />
+              </Button>
+            </>
+          ) : (
+            <Button variant="outline" disabled>
+              Continue <ArrowRight size={15} aria-hidden />
+            </Button>
+          )}
+          <span className="text-[12px] text-faint">
+            {mayContinue ? 'Turns that side as a normal chat: its model with exactly its adapters, its settings and its replies.' : 'Vote on or skip every turn first: the buttons name the candidates, which a blind session keeps hidden until then.'}
+          </span>
         </div>
       )}
       <div className="space-y-2">
@@ -155,7 +169,7 @@ export function SessionView({ session }: { session: CompareSession }) {
           rows={3}
           value={text}
           disabled={running}
-          placeholder={running ? 'Both sides are answering…' : 'Next prompt for both candidates (Ctrl+Enter to send)'}
+          placeholder={runningHere ? 'Both sides are answering…' : runningElsewhere ? 'Another compare is answering. Wait for it, or stop it there.' : 'Next prompt for both candidates (Ctrl+Enter to send)'}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -165,7 +179,7 @@ export function SessionView({ session }: { session: CompareSession }) {
           }}
         />
         <div className="flex items-center gap-2">
-          {running ? (
+          {runningHere ? (
             <Button variant="danger" onClick={stop}>
               <Square size={14} aria-hidden /> Stop both
             </Button>

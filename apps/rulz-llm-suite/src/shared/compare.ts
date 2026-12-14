@@ -131,6 +131,18 @@ export function voteFromColumn(turn: Pick<CompareTurn, 'flip'>, vote: BenchVote)
 /** True when the candidates' names may be shown for this turn: not a blind session, or the turn is voted (a skip counts). */
 export const turnRevealed = (session: Pick<CompareSession, 'blind'>, turn: Pick<CompareTurn, 'vote'>): boolean => !session.blind || turn.vote !== null
 
+/** True when no turn of the session still hides which candidate wrote what: not blind, or every turn voted (a skip counts). */
+export const allRevealed = (session: Pick<CompareSession, 'blind' | 'turns'>): boolean => session.turns.every((t) => turnRevealed(session, t))
+
+/** What a blind turn shows in place of a failure text that may name a model or a label. */
+export const HIDDEN_ERROR = 'This side failed. The reason is shown once you have voted.'
+
+/** The error line to show under a column: the reply's own text once the turn is revealed, else a sentence without names. */
+export function shownError(session: Pick<CompareSession, 'blind'>, turn: Pick<CompareTurn, 'vote'>, reply: Pick<CompareReply, 'error'>): string | null {
+  if (!reply.error) return null
+  return turnRevealed(session, turn) ? reply.error : HIDDEN_ERROR
+}
+
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 /**
@@ -243,7 +255,8 @@ function stable(v: unknown): string {
  * strengths (in any order). The label is only a name for it.
  */
 export function candidateKey(c: CompareCandidate): string {
-  const adapters = [...c.adapters].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+  // An adapter at strength 0 runs the same as one left out (the runner sends every loaded adapter, the unlisted at 0).
+  const adapters = c.adapters.filter((a) => a.scale !== 0).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
   return stable({ model: c.modelId, sampling: c.sampling, system: c.systemPrompt, adapters })
 }
 
