@@ -149,7 +149,8 @@ def test_api_end_to_end(tmp_path, site_url, fake_service):
         host_only = site_url.removeprefix("http://").rstrip("/")  # no scheme: https first, then http fallback
         run_id = client.post(
             "/api/runs",
-            json={"url": host_only, "tag": {"id": r["id"], "rubric": r["rubric"]}, "threshold": 0.8, "page_delay_s": 0},
+            json={"url": host_only, "tag": {"id": r["id"], "rubric": r["rubric"]}, "threshold": 0.8, "page_delay_s": 0,
+                  "near_duplicates": "off"},  # the test site is the same circle in several colours and sizes
         ).json()["run_id"]
 
         events = []

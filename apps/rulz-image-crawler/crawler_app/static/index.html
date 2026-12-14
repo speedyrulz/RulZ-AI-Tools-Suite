@@ -133,6 +133,18 @@
   details { margin-top: 12px; font-size: 13px; }
   details ul { margin: 6px 0 0; padding-left: 18px; color: var(--muted); max-height: 220px; overflow: auto; }
   details li { overflow-wrap: anywhere; }
+  .desc-rows { display: flex; flex-direction: column; gap: 12px; margin-bottom: 12px; }
+  .desc-row, .rule-block { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); }
+  .desc-row .field { margin-bottom: 8px; }
+  .add-row { margin-bottom: 12px; }
+  .rule-block { margin-bottom: 12px; }
+  .rule-block h3 { font-size: 14px; font-weight: 600; margin: 0 0 10px; overflow-wrap: anywhere; }
+  .label-text { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .chips button { height: 30px; padding: 0 12px; border-radius: 999px; font-size: 13px; background: var(--chip); }
+  .chips button[aria-pressed="true"], .chips button[aria-pressed="true"]:hover:not(:disabled) {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
+  .matched { font-size: 12px; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -175,10 +187,11 @@
         </div>
         <div class="check" style="margin-top:6px"><input id="recursive" type="checkbox" checked><label for="recursive" style="margin:0;color:inherit;font-size:inherit">Include subfolders</label></div>
       </div>
-      <div class="field">
-        <label for="prompt">Describe the images to keep</label>
-        <input id="prompt" type="text" placeholder="women with red hair">
-      </div>
+    </div>
+    <div id="descRows" class="desc-rows"></div>
+    <div class="actions add-row">
+      <button id="addRowBtn" type="button">Add another description</button>
+      <span id="addRowNote" class="hint" role="status"></span>
     </div>
     <div id="savedBox" class="saved hidden">
       <div class="saved-row">
@@ -205,43 +218,26 @@
       </div>
       <div id="savedError" class="error hidden"></div>
     </div>
-    <div class="actions">
-      <button id="genBtn">Generate checklist</button>
-      <span class="hint">The model turns your description into a checklist you can edit.</span>
-    </div>
-    <div id="genError" class="error hidden"></div>
+    <div class="hint">Each description gets its own checklist: <b>Generate checklist</b> has the model write one you can edit.</div>
 
     <div id="rubricBox" class="hidden" style="margin-top:16px">
       <h2>2. Check the checklist</h2>
-      <div class="field">
-        <label for="rubric">Checklist (edit it to be stricter or looser)</label>
-        <textarea id="rubric"></textarea>
-        <div class="hint">SUBJECT: who or what · REQUIRE: what must be visible · EXCLUDE: near-misses to reject · FALSE IF: when to say no</div>
-      </div>
-      <div class="save-box">
-        <div class="inline-form">
-          <div class="field">
-            <label for="saveName">Save this description and checklist as</label>
-            <input id="saveName" type="text" maxlength="80">
-          </div>
-          <button id="saveBtn" type="button">Save checklist</button>
+      <div id="ruleBlocks"></div>
+      <div id="modeBox" class="field hidden">
+        <span class="label-text" id="modeLabel">Keep a picture when</span>
+        <div class="source" role="radiogroup" aria-labelledby="modeLabel">
+          <label><input type="radio" name="mode" value="any" checked> <span><b>any</b> description matches</span></label>
+          <label><input type="radio" name="mode" value="all"> <span><b>all</b> descriptions match</span></label>
         </div>
-        <div id="replaceForm" class="inline-form hidden">
-          <span id="replaceAsk" class="ask"></span>
-          <button id="replaceOkBtn" type="button">Replace</button>
-          <button id="replaceCancelBtn" type="button">Cancel</button>
-        </div>
-        <div id="saveNote" class="hint" role="status"></div>
-        <div id="saveError" class="error hidden"></div>
       </div>
       <div class="row4">
         <div class="field">
-          <label for="tagId">Tag name</label>
-          <input id="tagId" type="text">
-        </div>
-        <div class="field">
-          <label for="threshold">Save if confidence ≥</label>
-          <input id="threshold" type="number" min="0" max="1" step="0.05" value="0.7">
+          <label for="nearDups">Near-duplicates</label>
+          <select id="nearDups" title="Resized or re-compressed copies of a picture already checked are skipped; a larger copy is still checked and stands in for the smaller one.">
+            <option value="off">Off</option>
+            <option value="strict" selected>Strict</option>
+            <option value="loose">Loose</option>
+          </select>
         </div>
         <div class="field web-only">
           <label for="maxPages">Max pages</label>
@@ -286,7 +282,7 @@
       <div class="hint web-only" style="margin-bottom:12px">One pattern per line. * matches anything. Leave empty to follow every link on the site.</div>
       <div class="actions">
         <button id="startBtn" class="primary">Crawl &amp; Download</button>
-        <span class="hint">Roughly 1–2 seconds per new image; repeats are instant.</span>
+        <span class="hint">Roughly 1–2 seconds per new image for each description; repeats are instant.</span>
       </div>
       <div id="startError" class="error hidden"></div>
     </div>
@@ -318,6 +314,7 @@
       <h2 id="resultsTitle">4. Matches</h2>
       <button id="backToRun" class="hidden">Back to current search</button>
     </div>
+    <div id="chips" class="chips hidden" role="group" aria-label="Show matches of"></div>
     <div class="slider">
       <label for="minConf" style="margin:0">Show confidence ≥ <b id="minConfVal">0.70</b></label>
       <input id="minConf" type="range" min="0.7" max="1" step="0.01" value="0.7">
@@ -340,6 +337,57 @@
   </section>
 </main>
 
+<!-- One description (step 1) and its checklist (step 2); the page makes up to 8 of each. -->
+<template id="descRowTpl">
+  <div class="desc-row">
+    <div class="field">
+      <label class="d-label">Describe the images to keep</label>
+      <input class="d-prompt" type="text" placeholder="women with red hair" maxlength="300">
+    </div>
+    <div class="actions">
+      <button class="d-gen" type="button">Generate checklist</button>
+      <button class="d-remove" type="button">Remove</button>
+    </div>
+    <div class="d-gen-error error hidden"></div>
+  </div>
+</template>
+<template id="ruleBlockTpl">
+  <div class="rule-block hidden">
+    <h3 class="r-title"></h3>
+    <div class="field">
+      <label class="r-rubric-label">Checklist (edit it to be stricter or looser)</label>
+      <textarea class="r-rubric"></textarea>
+      <div class="hint">SUBJECT: who or what · REQUIRE: what must be visible · EXCLUDE: near-misses to reject · FALSE IF: when to say no</div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label class="r-tag-label">Tag name</label>
+        <input class="r-tag" type="text" maxlength="64" spellcheck="false">
+      </div>
+      <div class="field">
+        <label class="r-threshold-label">Save if confidence ≥</label>
+        <input class="r-threshold" type="number" min="0" max="1" step="0.05" value="0.7">
+      </div>
+    </div>
+    <div class="save-box">
+      <div class="inline-form">
+        <div class="field">
+          <label class="r-save-label">Save this description and checklist as</label>
+          <input class="r-save-name" type="text" maxlength="80">
+        </div>
+        <button class="r-save" type="button">Save checklist</button>
+      </div>
+      <div class="r-replace-form inline-form hidden">
+        <span class="r-replace-ask ask"></span>
+        <button class="r-replace-ok" type="button">Replace</button>
+        <button class="r-replace-cancel" type="button">Cancel</button>
+      </div>
+      <div class="r-save-note hint" role="status"></div>
+      <div class="r-save-error error hidden"></div>
+    </div>
+  </div>
+</template>
+
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -360,20 +408,21 @@
     ["pages_crawled", "pages crawled"], ["pages_queued", "pages queued"], ["images_found", "images found"],
     ["images_fetched", "downloaded"], ["classified", "checked by model"], ["cached", "from cache"],
     ["matches", "matches saved"], ["originals", "full-size originals"], ["too_small_mp", "below min size"],
-    ["skipped", "too small"], ["duplicates", "duplicates"],
+    ["skipped", "too small"], ["duplicates", "duplicates"], ["near_duplicates", "near-duplicates skipped"],
     ["fetch_errors", "download errors"], ["errors", "model or save errors"], ["pages_failed", "pages failed"],
     ["pages_blocked", "pages skipped (robots.txt or redirected away)"],
     ["images_blocked", "pictures skipped (robots.txt)"],
     ["links_filtered", "links skipped (your link patterns)"],
   ];
   // Shown only when non-zero.
-  const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "skipped",
+  const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "near_duplicates", "skipped",
                                   "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
 
-  let runId = null, es = null, runThreshold = 0.7, status = null, liveFolder = null, runSource = "web";
+  let runId = null, es = null, status = null, liveFolder = null, runSource = "web";
+  let runTags = [], runMode = "any";  // the current search's descriptions [{id, prompt, threshold}] and mode
   let runNote = "";  // the current search's link patterns, as a sentence
   let problems = [];  // the current search's Problems list, kept live from "problem" events
   const MAX_PROBLEMS = 100;
@@ -441,49 +490,136 @@
   pollHealth();
   setInterval(pollHealth, 5000);
 
-  // ---- step 1/2: rubric ----------------------------------------------------------------
-  let genSeq = 0;  // the newest generation; an older one that finishes late is ignored
-  function stopWaitingForGeneration() {
-    genSeq++;
-    $("genBtn").disabled = false;
-    $("genBtn").textContent = "Generate checklist";
-    $("prompt").readOnly = false;
+  // ---- step 1/2: descriptions and their checklists ---------------------------------------
+  // Each description is a row in step 1 (description, Generate checklist, Remove) with its own block in
+  // step 2 (checklist, tag name, threshold, Save checklist). Up to MAX_ROWS of them.
+  const MAX_ROWS = 8;
+  const TAG_ID_RE = /^[a-z0-9][a-z0-9_]{0,63}$/;
+  const rows = [];
+  let rowKeys = 0;
+
+  function renumberRows() {
+    rows.forEach((r, i) => {
+      const n = i + 1, more = rows.length > 1;
+      r.label.textContent = more ? `Description ${n}: describe the images to keep` : "Describe the images to keep";
+      r.title.textContent = more ? `Description ${n}: ${r.prompt.value.trim() || "(no description yet)"}` : "";
+      show(r.title, more);
+      show(r.removeBtn, more);
+    });
+    $("addRowBtn").disabled = rows.length >= MAX_ROWS;
+    show($("modeBox"), rows.length > 1);
+    show($("rubricBox"), rows.some(r => !r.block.classList.contains("hidden")));
   }
-  $("genBtn").addEventListener("click", async () => {
-    const prompt = $("prompt").value.trim();
-    setError($("genError"), "");
-    if (!prompt) { setError($("genError"), "Describe the images you want first."); return; }
-    const seq = ++genSeq;
-    $("genBtn").disabled = true;
-    $("genBtn").textContent = "Generating…";
-    $("prompt").readOnly = true;  // the checklist is for this description: it cannot change while the model writes it
+
+  function addRow() {
+    if (rows.length >= MAX_ROWS) return null;
+    const key = ++rowKeys;
+    const wrap = $("descRowTpl").content.firstElementChild.cloneNode(true);
+    const block = $("ruleBlockTpl").content.firstElementChild.cloneNode(true);
+    const q = (root, cls) => root.querySelector(`.${cls}`);
+    const r = {
+      key, seq: 0, pendingReplace: null, wrap, block,
+      label: q(wrap, "d-label"), prompt: q(wrap, "d-prompt"), genBtn: q(wrap, "d-gen"),
+      removeBtn: q(wrap, "d-remove"), genError: q(wrap, "d-gen-error"),
+      title: q(block, "r-title"), rubric: q(block, "r-rubric"), tagId: q(block, "r-tag"),
+      threshold: q(block, "r-threshold"), saveName: q(block, "r-save-name"), saveBtn: q(block, "r-save"),
+      replaceForm: q(block, "r-replace-form"), replaceAsk: q(block, "r-replace-ask"),
+      replaceOk: q(block, "r-replace-ok"), replaceCancel: q(block, "r-replace-cancel"),
+      saveNote: q(block, "r-save-note"), saveError: q(block, "r-save-error"),
+    };
+    // Labels need ids to point at.
+    for (const [input, lab, name] of [[r.prompt, r.label, "prompt"], [r.rubric, q(block, "r-rubric-label"), "rubric"],
+                                      [r.tagId, q(block, "r-tag-label"), "tagId"],
+                                      [r.threshold, q(block, "r-threshold-label"), "threshold"],
+                                      [r.saveName, q(block, "r-save-label"), "saveName"]]) {
+      input.id = `${name}-${key}`;
+      lab.setAttribute("for", input.id);
+    }
+    r.genBtn.addEventListener("click", () => generate(r));
+    r.prompt.addEventListener("keydown", (e) => { if (e.key === "Enter") r.genBtn.click(); });
+    r.prompt.addEventListener("input", renumberRows);
+    r.removeBtn.addEventListener("click", () => removeRow(r));
+    r.saveBtn.addEventListener("click", () => saveChecklist(r, false));
+    r.saveName.addEventListener("input", () => { r.pendingReplace = null; show(r.replaceForm, false); });  // the question was about the old name
+    r.saveName.addEventListener("keydown", (e) => { if (e.key === "Enter") r.saveBtn.click(); });
+    r.replaceOk.addEventListener("click", () => { if (r.pendingReplace) saveChecklist(r, true, r.pendingReplace); });
+    r.replaceCancel.addEventListener("click", () => { r.pendingReplace = null; show(r.replaceForm, false); });
+    rows.push(r);
+    $("descRows").append(wrap);
+    $("ruleBlocks").append(block);
+    $("addRowNote").textContent = "";
+    renumberRows();
+    return r;
+  }
+
+  function removeRow(r) {
+    if (rows.length <= 1) return;
+    stopWaitingForGeneration(r);
+    rows.splice(rows.indexOf(r), 1);
+    r.wrap.remove();
+    r.block.remove();
+    renumberRows();
+    rows[0].prompt.focus();
+  }
+
+  $("addRowBtn").addEventListener("click", () => {
+    const r = addRow();
+    if (r) r.prompt.focus();
+  });
+
+  // A tag name no other row uses: base, else base_2, base_3 ... (at most 64 characters).
+  function uniqueId(base, row) {
+    const taken = new Set(rows.filter(o => o !== row).map(o => o.tagId.value.trim()));
+    if (!taken.has(base)) return base;
+    for (let n = 2; ; n++) {
+      const suffix = `_${n}`;
+      const id = base.slice(0, 64 - suffix.length) + suffix;
+      if (!taken.has(id)) return id;
+    }
+  }
+
+  function stopWaitingForGeneration(r) {
+    r.seq++;  // an older generation that finishes late is ignored
+    r.genBtn.disabled = false;
+    r.genBtn.textContent = "Generate checklist";
+    r.prompt.readOnly = false;
+  }
+
+  async function generate(r) {
+    const prompt = r.prompt.value.trim();
+    setError(r.genError, "");
+    if (!prompt) { setError(r.genError, "Describe the images you want first."); return; }
+    const seq = ++r.seq;
+    r.genBtn.disabled = true;
+    r.genBtn.textContent = "Generating…";
+    r.prompt.readOnly = true;  // the checklist is for this description: it cannot change while the model writes it
     try {
-      const r = await api("/api/rubric", { method: "POST", body: JSON.stringify({ prompt }) });
-      if (seq !== genSeq) return;  // a saved checklist was used meanwhile: it wins
-      fillChecklist(r.rubric, r.id, r.suggested_threshold, prompt.slice(0, 80));
+      const res = await api("/api/rubric", { method: "POST", body: JSON.stringify({ prompt }) });
+      if (seq !== r.seq || !rows.includes(r)) return;  // a saved checklist was used meanwhile, or the row removed: it wins
+      fillChecklist(r, res.rubric, res.id, res.suggested_threshold, prompt.slice(0, 80));
     } catch (e) {
-      if (seq === genSeq) setError($("genError"), e.message);
+      if (seq === r.seq) setError(r.genError, e.message);
     } finally {
-      if (seq === genSeq) {
-        $("genBtn").disabled = false;
-        $("genBtn").textContent = "Generate checklist";
-        $("prompt").readOnly = false;
+      if (seq === r.seq) {
+        r.genBtn.disabled = false;
+        r.genBtn.textContent = "Generate checklist";
+        r.prompt.readOnly = false;
       }
     }
-  });
-  $("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter") $("genBtn").click(); });
+  }
 
-  // Step 2 with a checklist in it: just generated, or picked from the saved ones (no model call).
-  function fillChecklist(rubric, id, threshold, saveAs) {
-    $("rubric").value = rubric;
-    $("tagId").value = id;
-    $("threshold").value = threshold;
-    $("saveName").value = saveAs;
-    $("saveNote").textContent = "";
-    setError($("saveError"), "");
-    show($("replaceForm"), false);
-    show($("rubricBox"), true);
-    $("rubric").focus();
+  // A row's step 2 with a checklist in it: just generated, or picked from the saved ones (no model call).
+  function fillChecklist(r, rubric, id, threshold, saveAs) {
+    r.rubric.value = rubric;
+    r.tagId.value = uniqueId(id, r);
+    r.threshold.value = threshold;
+    r.saveName.value = saveAs;
+    r.saveNote.textContent = "";
+    setError(r.saveError, "");
+    show(r.replaceForm, false);
+    show(r.block, true);
+    renumberRows();
+    r.rubric.focus();
   }
 
   // ---- saved checklists ------------------------------------------------------------------
@@ -512,10 +648,19 @@
     const c = currentSaved();
     if (!c) return;
     closeSavedForms();
-    stopWaitingForGeneration();  // a checklist still being generated must not replace this one
-    $("prompt").value = c.prompt;
-    setError($("genError"), "");
-    fillChecklist(c.rubric, c.tag_id, c.suggested_threshold ?? 0.7, c.name);
+    // The first row with neither a description nor a checklist, else a new row.
+    let r = rows.find(o => !o.prompt.value.trim() && !o.rubric.value.trim());
+    if (!r) {
+      if (rows.length >= MAX_ROWS) {
+        setError($("savedError"), `A search can have at most ${MAX_ROWS} descriptions. Remove one first.`);
+        return;
+      }
+      r = addRow();
+    }
+    stopWaitingForGeneration(r);  // a checklist still being generated must not replace this one
+    r.prompt.value = c.prompt;
+    setError(r.genError, "");
+    fillChecklist(r, c.rubric, c.tag_id, c.suggested_threshold ?? 0.7, c.name);
   });
 
   $("renameSavedBtn").addEventListener("click", () => {
@@ -573,57 +718,103 @@
     }
   });
 
-  let pendingReplace = null;  // exactly what got "already exists": Replace sends this, not the fields as they are now
-  async function saveChecklist(overwrite, fixed) {
-    setError($("saveError"), "");
-    $("saveNote").textContent = "";
-    const name = fixed ? fixed.name : $("saveName").value.trim();
-    const prompt = fixed ? fixed.prompt : $("prompt").value.trim();
-    const tag_id = fixed ? fixed.tag_id : $("tagId").value.trim();
-    const rubric = fixed ? fixed.rubric : $("rubric").value.trim();
-    if (!name) { setError($("saveError"), "Type a name to save it under."); return; }
-    if (name.length > 80) { setError($("saveError"), "The name can be at most 80 characters."); return; }
-    if (!prompt || prompt.length > 300) { setError($("saveError"), "The description must be 1 to 300 characters."); return; }
-    if (!rubric || rubric.length > 2000) { setError($("saveError"), "The checklist must be 1 to 2000 characters."); return; }
-    $("saveBtn").disabled = true;
+  // Saves the row it sits in. `fixed`: exactly what got "already exists" (Replace sends this, not the
+  // fields as they are now).
+  async function saveChecklist(r, overwrite, fixed) {
+    setError(r.saveError, "");
+    r.saveNote.textContent = "";
+    const name = fixed ? fixed.name : r.saveName.value.trim();
+    const prompt = fixed ? fixed.prompt : r.prompt.value.trim();
+    const tag_id = fixed ? fixed.tag_id : r.tagId.value.trim();
+    const rubric = fixed ? fixed.rubric : r.rubric.value.trim();
+    if (!name) { setError(r.saveError, "Type a name to save it under."); return; }
+    if (name.length > 80) { setError(r.saveError, "The name can be at most 80 characters."); return; }
+    if (!prompt || prompt.length > 300) { setError(r.saveError, "The description must be 1 to 300 characters."); return; }
+    if (!rubric || rubric.length > 2000) { setError(r.saveError, "The checklist must be 1 to 2000 characters."); return; }
+    r.saveBtn.disabled = true;
     try {
-      const r = await api("/api/checklists", { method: "POST", body: JSON.stringify({ name, prompt, tag_id, rubric, overwrite }) });
-      show($("replaceForm"), false);
-      pendingReplace = null;
-      $("saveNote").textContent = `Saved as '${r.name}'.`;
-      await loadSaved(r.name);
+      const res = await api("/api/checklists", { method: "POST", body: JSON.stringify({ name, prompt, tag_id, rubric, overwrite }) });
+      show(r.replaceForm, false);
+      r.pendingReplace = null;
+      r.saveNote.textContent = `Saved as '${res.name}'.`;
+      await loadSaved(res.name);
     } catch (e) {
       if (e.status === 409 && !overwrite && /already exists/.test(e.message)) {
-        pendingReplace = { name, prompt, tag_id, rubric };
-        $("replaceAsk").textContent = `A saved checklist named '${name}' already exists. Replace it with this one?`;
-        show($("replaceForm"), true);
-        $("replaceCancelBtn").focus();
+        r.pendingReplace = { name, prompt, tag_id, rubric };
+        r.replaceAsk.textContent = `A saved checklist named '${name}' already exists. Replace it with this one?`;
+        show(r.replaceForm, true);
+        r.replaceCancel.focus();
       } else {
-        setError($("saveError"), e.message);
+        setError(r.saveError, e.message);
       }
     } finally {
-      $("saveBtn").disabled = false;
+      r.saveBtn.disabled = false;
     }
   }
-  $("saveBtn").addEventListener("click", () => saveChecklist(false));
-  $("saveName").addEventListener("input", () => { pendingReplace = null; show($("replaceForm"), false); });  // the question was about the old name
-  $("saveName").addEventListener("keydown", (e) => { if (e.key === "Enter") $("saveBtn").click(); });
-  $("replaceOkBtn").addEventListener("click", () => { if (pendingReplace) saveChecklist(true, pendingReplace); });
-  $("replaceCancelBtn").addEventListener("click", () => { pendingReplace = null; show($("replaceForm"), false); });
   loadSaved();
 
+  // A running search's settings back in steps 1 and 2 (the page was reloaded while it ran).
+  function restoreForm(opts) {
+    const tags = (opts.tags && opts.tags.length) ? opts.tags
+      : [{ id: opts.tag_id, rubric: opts.rubric, threshold: opts.threshold, prompt: "" }];
+    while (rows.length > 1) removeRow(rows[rows.length - 1]);
+    tags.forEach((t, i) => {
+      const r = i === 0 ? rows[0] : addRow();
+      stopWaitingForGeneration(r);
+      r.prompt.value = t.prompt || "";
+      r.rubric.value = t.rubric || "";
+      r.tagId.value = t.id || "";
+      r.threshold.value = t.threshold ?? opts.threshold ?? 0.7;
+      r.saveName.value = (t.prompt || t.id || "").slice(0, 80);
+      show(r.block, true);
+    });
+    const mode = document.querySelector(`input[name="mode"][value="${opts.mode === "all" ? "all" : "any"}"]`);
+    if (mode) mode.checked = true;
+    if (["off", "strict", "loose"].includes(opts.near_duplicates)) $("nearDups").value = opts.near_duplicates;
+    const folderRun = !!opts.folder;
+    document.querySelector(`input[name="source"][value="${folderRun ? "folder" : "web"}"]`).checked = true;
+    if (folderRun) { $("folderPath").value = opts.folder; $("recursive").checked = opts.recursive !== false; }
+    else $("url").value = opts.url || "";
+    applySourceMode();
+    renumberRows();
+  }
+
+  addRow();
+
   // ---- step 3: start a run ---------------------------------------------------------------
+  // The descriptions as the API takes them, or an error message.
+  function collectTags() {
+    const tags = [], seen = new Set();
+    for (const [i, r] of rows.entries()) {
+      const which = rows.length > 1 ? `Description ${i + 1}` : "The description";
+      const id = r.tagId.value.trim(), rubric = r.rubric.value.trim(), rawThreshold = r.threshold.value.trim();
+      const threshold = Number(rawThreshold);
+      if (!rubric) return `${which} has no checklist yet: generate one${rows.length > 1 ? " or remove it" : ""}.`;
+      if (rubric.length > 2000) return `${which}: the checklist can be at most 2000 characters.`;
+      if (!TAG_ID_RE.test(id)) return `${which}: the tag name must be lowercase letters, digits and underscores (at most 64), starting with a letter or digit.`;
+      if (seen.has(id)) return `Two descriptions have the tag name '${id}'. Give each its own.`;
+      // an empty box is Number("") = 0, which would save everything: refuse it, never send 0
+      if (rawThreshold === "" || !(threshold >= 0 && threshold <= 1)) return `${which}: the confidence must be between 0 and 1.`;
+      seen.add(id);
+      tags.push({ id, rubric, threshold, prompt: r.prompt.value.trim().slice(0, 300) });
+    }
+    return tags;
+  }
+
   $("startBtn").addEventListener("click", async () => {
     setError($("startError"), "");
     const folderMode = sourceMode() === "folder";
     const url = $("url").value.trim(), folder = $("folderPath").value.trim();
     if (!folderMode && !url) { setError($("startError"), "Enter a website address."); return; }
     if (folderMode && !folder) { setError($("startError"), "Choose a folder to scan."); return; }
+    const tags = collectTags();
+    if (typeof tags === "string") { setError($("startError"), tags); return; }
     const num = (id) => Number($(id).value);
     const body = {
       ...(folderMode ? { folder, recursive: $("recursive").checked } : { url }),
-      tag: { id: $("tagId").value.trim(), rubric: $("rubric").value.trim() },
-      threshold: num("threshold"), max_pages: num("maxPages"), max_depth: num("maxDepth"),
+      tags, mode: document.querySelector('input[name="mode"]:checked').value,
+      near_duplicates: $("nearDups").value,
+      threshold: tags[0].threshold, max_pages: num("maxPages"), max_depth: num("maxDepth"),
       max_images: num("maxImages"), page_delay_s: num("delay"), respect_robots: $("robots").checked,
       stay_in_path: $("stayInPath").checked,
       prefer_originals: $("originals").checked, min_megapixels: num("minMp"),
@@ -641,7 +832,7 @@
     $("startBtn").disabled = true;
     try {
       const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
-      startWatching(r.run_id, body.threshold, folderMode ? "folder" : "web");
+      startWatching(r.run_id, body, folderMode ? "folder" : "web");
     } catch (e) {
       setError($("startError"), e.message);
       $("startBtn").disabled = false;
@@ -659,7 +850,8 @@
     try {
       const run = await api(`/api/runs/${id}`);
       if (FINAL.has(run.status)) return false;
-      startWatching(id, run.options.threshold, run.options.folder ? "folder" : "web");
+      restoreForm(run.options);  // every description, as the search was started
+      startWatching(id, run.options, run.options.folder ? "folder" : "web");
       return true;
     } catch (e) {
       console.warn("Couldn't show the running search again:", e);
@@ -674,9 +866,10 @@
     } catch { /* the app is starting or gone; the health line says so */ }
   }
 
-  function startWatching(id, threshold, source) {
+  function startWatching(id, opts, source) {
     runId = id;
-    runThreshold = threshold;
+    runTags = tagsOf(opts);
+    runMode = opts.mode === "all" ? "all" : "any";
     runSource = source;
     liveFolder = null;
     runNote = "";
@@ -687,6 +880,9 @@
     setError($("runError"), "");
     show($("progress"), true);
     show($("newBtn"), false);
+    // A checklist still being generated would fill its row (and turn Generate back on) during the
+    // search: its answer is ignored from now on.
+    rows.forEach(stopWaitingForGeneration);
     $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = true);
     renderStats({});
     $("progress").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -696,7 +892,7 @@
     es = new EventSource(`/api/runs/${id}/events`);
     es.addEventListener("snapshot", (ev) => {
       const run = JSON.parse(ev.data).run;
-      run.matches.forEach(addMatch);
+      syncMatches(run.matches);
       renderStats(run.stats, run.current_page);
       renderErrors(run.errors);
       setFolder(run.folder);
@@ -714,6 +910,7 @@
       renderStats(d.stats, d.current_page);
     });
     es.addEventListener("match", (ev) => addMatch(JSON.parse(ev.data).match));
+    es.addEventListener("replaced", (ev) => dropMatch(JSON.parse(ev.data).sha256));
     es.addEventListener("status", (ev) => {
       const d = JSON.parse(ev.data);
       setStatus(d.status, d.message);
@@ -755,6 +952,8 @@
     try {
       const run = await api(`/api/runs/${id}`);
       if (id !== runId) return;  // another run is shown now: this answer is for the old one
+      // Saves that finished after the stream closed (a Cancel during a save) show here.
+      syncMatches(run.matches);
       renderErrors(run.errors);
       renderStats(run.stats, null);
       setFolder(run.folder);
@@ -799,15 +998,33 @@
   $("cancelBtn").addEventListener("click", () => control("cancel"));
   $("newBtn").addEventListener("click", () => {
     $("setup").querySelectorAll("input, textarea, button, select").forEach(e => e.disabled = false);
+    renumberRows();  // Add another description stays off at 8
     $("setup").scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   // ---- results -----------------------------------------------------------------------------
-  // The grid shows either the current search (live) or a past one from the history list.
-  let view = { live: true, base: null, count: 0, shown: 0 };
+  // The grid shows either the current search (live) or a past one from the history list. With several
+  // descriptions, chips choose one (chip = its tag id) or "All" (chip = null).
+  let view = { live: true, base: null, count: 0, shown: 0, tags: [], mode: "any", chip: null };
+
+  // A search's descriptions as [{id, prompt, threshold}], from run options or a past run's matches.json
+  // (one from "tag"/"threshold" for runs made before 1.11.0).
+  function tagsOf(doc) {
+    if (doc && Array.isArray(doc.tags) && doc.tags.length) {
+      return doc.tags.map(t => ({ id: t.id, prompt: t.prompt || "", threshold: t.threshold ?? doc.threshold ?? 0 }));
+    }
+    const id = doc && (doc.tag_id || (doc.tag && doc.tag.id));
+    return id ? [{ id, prompt: "", threshold: doc.threshold ?? 0 }] : [];
+  }
+  // Sentence-case label for a description: its text, else its tag name.
+  function tagLabel(t) {
+    const text = (t.prompt || t.id.replace(/_/g, " ")).trim();
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  const visible = (m) => !m.replaced_by;
 
   function addMatch(m) {
-    if (matches.has(m.sha256)) return;
+    if (!visible(m) || matches.has(m.sha256)) return;  // hidden behind a larger copy: never shown
     matches.set(m.sha256, m);
     if (!view.live) return;
     // Only the new card is checked against the slider: re-checking every card for each new match
@@ -821,6 +1038,29 @@
     renderCounts();
   }
 
+  // The cards from a snapshot of the run (on connecting, and once more when it ends): matches not shown
+  // yet get a card, and matches now hidden behind a larger copy lose theirs.
+  function syncMatches(list) {
+    const keep = new Set();
+    for (const m of list || []) {
+      if (!visible(m)) continue;
+      keep.add(m.sha256);
+      addMatch(m);
+    }
+    for (const sha of [...matches.keys()]) if (!keep.has(sha)) dropMatch(sha);
+  }
+
+  // A larger copy of the picture now stands for this match: its card goes.
+  function dropMatch(sha256) {
+    if (!matches.delete(sha256) || !view.live) return;
+    const c = [...$("grid").children].find(x => x._match && x._match.sha256 === sha256);
+    if (!c) return;
+    if (!c.classList.contains("hidden")) view.shown--;
+    c.remove();
+    view.count = matches.size;
+    renderCounts();
+  }
+
   // "Only follow links containing: a, b. Never follow links containing: c." for a search that used link patterns.
   function patternsText(options) {
     const inc = (options && options.follow_include) || [], exc = (options && options.follow_exclude) || [];
@@ -830,14 +1070,47 @@
     return parts.join(" ");
   }
 
-  function showView(v, list, threshold, title, folder, note) {
-    view = { ...v, count: list.length, shown: 0 };
+  // The slider's lowest value: the chosen description's threshold, or for All the lowest of them.
+  function sliderMin() {
+    const t = view.tags.find(x => x.id === view.chip);
+    if (t) return Number(t.threshold) || 0;
+    return view.tags.length ? Math.min(...view.tags.map(x => Number(x.threshold) || 0)) : 0;
+  }
+  function resetSlider() {
+    const min = sliderMin();
+    $("minConf").min = String(min);
+    $("minConf").value = String(min);
+    $("minConfVal").textContent = min.toFixed(2);
+  }
+
+  function renderChips() {
+    const box = $("chips");
+    const several = view.tags.length > 1;
+    show(box, several);
+    if (!several) { box.replaceChildren(); return; }
+    const chip = (label, id) => {
+      const b = el("button", { type: "button", "aria-pressed": String(view.chip === id) }, label);
+      b.addEventListener("click", () => {
+        view.chip = id;
+        renderChips();
+        resetSlider();
+        // each card's headline confidence and evidence are the chosen description's
+        $("grid").replaceChildren(...[...$("grid").children].map(c => card(c._match)));
+        renderMatches();
+      });
+      return b;
+    };
+    box.replaceChildren(chip("All", null), ...view.tags.map(t => chip(tagLabel(t), t.id)));
+  }
+
+  function showView(v, list, tags, mode, title, folder, note) {
+    const shownList = list.filter(visible);
+    view = { ...v, count: shownList.length, shown: 0, tags, mode, chip: null };
     $("patternsNote").textContent = note || "";
     $("resultsTitle").textContent = title;
-    $("grid").replaceChildren(...list.map(card));
-    $("minConf").min = String(threshold);
-    $("minConf").value = String(threshold);
-    $("minConfVal").textContent = Number(threshold).toFixed(2);
+    $("grid").replaceChildren(...shownList.map(card));
+    renderChips();
+    resetSlider();
     $("folder").textContent = folder ? `Saved to: ${folder}` : "";
     show($("backToRun"), !v.live && runId !== null);
     show($("results"), true);
@@ -845,7 +1118,7 @@
   }
 
   function showLive() {
-    showView({ live: true, base: `/api/runs/${runId}` }, [...matches.values()], runThreshold, "4. Matches",
+    showView({ live: true, base: `/api/runs/${runId}` }, [...matches.values()], runTags, runMode, "4. Matches",
              liveFolder, runNote);
   }
   $("backToRun").addEventListener("click", () => {
@@ -858,14 +1131,32 @@
     return `${m.width}×${m.height} · ${(m.width * m.height / 1e6).toFixed(1)} MP${m.original ? " · full-size original" : ""}`;
   }
 
+  // The descriptions an entry passed, as [{tag, confidence}] in the search's order.
+  function passedTags(m) {
+    const res = m.tags || {};
+    return view.tags.filter(t => res[t.id] && res[t.id].passed)
+                    .map(t => ({ tag: t, confidence: Number(res[t.id].confidence) }));
+  }
+
   function card(m) {
     const fileUrl = `${view.base}/files/${encodeURIComponent(m.file)}`;
-    const c = el("div", { class: "card", "data-conf": m.confidence });
+    const c = el("div", { class: "card" });
+    c._match = m;
     const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
     thumb.append(el("img", { src: fileUrl, alt: m.evidence || m.file, loading: "lazy" }));
     const meta = el("div", { class: "meta" });
-    meta.append(el("span", { class: "conf" }, `${Math.round(m.confidence * 100)}% confident`),
-                el("span", { class: "evidence" }, m.evidence || ""));
+    // A chip chosen: that description's confidence and evidence; else the match's own (best or weakest).
+    const own = view.chip !== null ? (m.tags || {})[view.chip] : null;
+    const head = own ? { confidence: Number(own.confidence), evidence: own.evidence } : m;
+    meta.append(el("span", { class: "conf" }, `${Math.round(head.confidence * 100)}% confident`),
+                el("span", { class: "evidence" }, head.evidence || ""));
+    if (view.tags.length > 1) {
+      const got = passedTags(m);
+      if (got.length) {
+        meta.append(el("span", { class: "matched" },
+          `Matched: ${got.map(g => `${tagLabel(g.tag)} ${Math.round(g.confidence * 100)}%`).join(" · ")}`));
+      }
+    }
     if (sizeText(m)) meta.append(el("span", { class: "dims" }, sizeText(m)));
     const links = el("div", { class: "links" });
     links.append(el("a", { href: fileUrl, download: m.file }, "Download"));
@@ -876,7 +1167,19 @@
     return c;
   }
 
-  function passes(c, min) { return Number(c.dataset.conf) >= min - 1e-9; }
+  // Is this card shown at slider value `min`? One description: its confidence. A chip: that description,
+  // only if it passed. All: in Any mode any passing description, in All mode the top-level confidence
+  // (the lowest of its descriptions).
+  function passes(c, min) {
+    const m = c._match, lo = min - 1e-9;
+    if (view.tags.length <= 1) return Number(m.confidence) >= lo;
+    if (view.chip !== null) {
+      const r = (m.tags || {})[view.chip];
+      return !!(r && r.passed && Number(r.confidence) >= lo);
+    }
+    if (view.mode === "all") return Number(m.confidence) >= lo;
+    return passedTags(m).some(g => g.confidence >= lo);
+  }
 
   // The slider moved or the view changed: re-check every card.
   function renderMatches() {
@@ -897,7 +1200,8 @@
     show($("emptyMsg"), view.count === 0);
     $("emptyMsg").textContent = !view.live || FINAL.has(status) ? "No matching images were found." : "No matches yet.";
     const zip = $("zipBtn");
-    zip.href = view.base ? `${view.base}/zip?min_confidence=${min}` : "#";
+    const tag = view.chip !== null ? `&tag=${encodeURIComponent(view.chip)}` : "";
+    zip.href = view.base ? `${view.base}/zip?min_confidence=${min}${tag}` : "#";
     show(zip, view.shown > 0);
   }
   $("minConf").addEventListener("input", () => {
@@ -913,6 +1217,14 @@
   }
   function where(it) {
     return it.source === "folder" ? `folder ${it.start_url || "?"}` : hostOf(it.start_url);
+  }
+  // Every description of a past search: "Red hair + Smiling (all must match)".
+  function whatText(it) {
+    const ids = (it.tags && it.tags.length) ? it.tags : (it.tag ? [it.tag] : []);
+    if (!ids.length) return "?";
+    const prompts = it.prompts || [];
+    const text = ids.map((id, i) => tagLabel({ id, prompt: prompts[i] || "" })).join(" + ");
+    return ids.length > 1 && it.mode === "all" ? `${text} (all must match)` : text;
   }
 
   $("browseBtn").addEventListener("click", async () => {
@@ -935,7 +1247,7 @@
       const row = el("div", { class: "hrow" });
       const when = (it.started || "").replace("T", " ").slice(0, 16);
       const info = el("div", { class: "hinfo" });
-      info.append(el("b", {}, `${it.tag || "?"}`), el("span", { class: "hint" }, ` in ${where(it)}`),
+      info.append(el("b", {}, whatText(it)), el("span", { class: "hint" }, ` in ${where(it)}`),
                   el("div", { class: "hint" }, `${when} · ${it.matches} match${it.matches === 1 ? "" : "es"}`));
       const pill = el("span", { class: `pill ${it.status}` }, HISTORY_STATUS[it.status] || it.status);
       const btn = el("button", {}, "View");
@@ -954,8 +1266,8 @@
       try {
         const doc = await api(`/api/history/${encodeURIComponent(it.id)}`);
         showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}` }, doc.matches,
-                 doc.threshold ?? 0, `Past search: ${it.tag || "?"} in ${where(it)}`, doc.folder,
-                 patternsText(doc.options));
+                 tagsOf(doc), doc.mode === "all" ? "all" : "any", `Past search: ${whatText(it)} in ${where(it)}`,
+                 doc.folder, patternsText(doc.options));
       } catch (e) {
         alert(`Couldn't open that search: ${e.message}`);
         return;
