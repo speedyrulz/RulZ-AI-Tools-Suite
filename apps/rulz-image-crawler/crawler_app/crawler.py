@@ -109,7 +109,10 @@ def redirect_target(url: str, status: int, headers: dict[str, str]) -> str | Non
     loc = headers.get("location")
     if not (300 <= status < 400) or status == 304 or not loc:
         return None
-    target = urljoin(whatwg_clean(url), whatwg_clean(loc))
+    loc = whatwg_clean(loc)
+    if not loc:  # only spaces or control characters: not a redirect to the same address over and over
+        raise ValueError("an empty Location")
+    target = urljoin(whatwg_clean(url), loc)
     p = urlsplit(target)
     p.port  # noqa: B018 - raises ValueError for a port that is not a number
     return target

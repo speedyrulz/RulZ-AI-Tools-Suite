@@ -190,11 +190,14 @@ _URL_TABS = str.maketrans("", "", "\t\r\n")
 
 def whatwg_clean(url: str) -> str:
     """An address as a browser reads it (the WHATWG URL rules Chromium and Playwright follow): tabs and line breaks
-    anywhere are dropped, leading and trailing spaces and control characters too, and a backslash counts as a slash.
-    So `https://site\\logout` is https://site/logout, not a host named "site\\logout"."""
-    return (url or "").translate(_URL_TABS).strip("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f"
-                                               "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d"
-                                               "\x1e\x1f ").replace("\\", "/")
+    anywhere are dropped, leading and trailing spaces and control characters too, and a backslash before the query or
+    fragment counts as a slash. So `https://site\\logout` is https://site/logout, not a host named "site\\logout",
+    while `?sig=a\\b` keeps its backslash."""
+    url = (url or "").translate(_URL_TABS).strip("\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f"
+                                              "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d"
+                                              "\x1e\x1f ")
+    cut = min((i for i in (url.find("?"), url.find("#")) if i >= 0), default=len(url))
+    return url[:cut].replace("\\", "/") + url[cut:]
 
 
 def risky_link(url: str) -> bool:

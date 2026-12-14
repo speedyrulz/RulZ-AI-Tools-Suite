@@ -859,6 +859,9 @@ def test_signed_in_form_post_redirected_to_another_site_lands_there_by_get(tmp_p
 # Each test drives a guarded page against _Hops and asserts on that server's own log: no risky address ever arrives.
 
 
+HELD_S = 2.0  # how long _Hops holds /held before it answers
+
+
 class _Hops(http.server.BaseHTTPRequestHandler):
     log: list[tuple[str, str, str, bytes]] = []  # (method, host, path, body) of every request that reached the server
 
@@ -890,7 +893,11 @@ class _Hops(http.server.BaseHTTPRequestHandler):
             "/bs2": (302, f"{a}\\logout?bs2"),
             "/bs3": (302, "/lo\tgout?bs3"),
             "/badport": (302, "http://127.0.0.1:notaport/x"),
+            "/emptyloc": (302, " \t "),
         }
+        if path == "/held":  # answered only after the page that asked is gone: a redirect to a sign-out
+            time.sleep(HELD_S)
+            redirects = {"/held": (302, "/logout?held")}
         if path in redirects:
             status, loc = redirects[path]
             self.send_response(status)
@@ -928,6 +935,29 @@ class _Hops(http.server.BaseHTTPRequestHandler):
             "/plain": "ok",
             "/logout": "signed out",
             "/p2": "posted",
+            "/beaconpage": (
+                "<script>const sent = navigator.sendBeacon('/held?b', 'x');"
+                "fetch('/held?k', {keepalive: true}).catch(() => {});"
+                "fetch(new Request('/held?r', {keepalive: true})).catch(() => {});"
+                "const d = Object.getOwnPropertyDescriptor(window, 'fetch');"
+                "fetch('/plain?beacon-' + sent + '-' + typeof window.fetchLater + '-'"
+                " + (d && !d.configurable && !d.writable ? 'locked' : 'open'))</script>"
+            ),
+            "/iframeform": (
+                "<iframe name=hid></iframe>"
+                "<form target=hid method=post action='/plain?into-frame'><input name=z value=1></form>"
+                "<script>document.forms[0].submit()</script>"
+            ),
+            "/namedwin": (
+                "<a id=a target=somewin href='/plain?named'>x</a>"
+                "<script>document.getElementById('a').click()</script>"
+            ),
+            "/xwspage": f"<iframe src='{b}/xws'></iframe>",
+            "/xws": (  # served by the other site (localhost): WebSockets to the first site
+                f"<script>const bad = new WebSocket('ws://127.0.0.1:{port}/logout-ws?x');"
+                f"const ok = new WebSocket('ws://127.0.0.1:{port}/echo-ws?x'); ok.onopen = () => ok.send('hi');"
+                f"ok.onmessage = (e) => fetch('{a}/plain?xws-echo-' + e.data, {{mode: 'no-cors'}})</script>"
+            ),
             "/basepage": (  # every link opens in a new window, says <base>; the link's address redirects to a sign-out
                 "<base target=_blank><a id=a href='/safe-b'>x</a>"
                 "<script>setTimeout(() => { document.getElementById('a').click(); fetch('/plain?base-done') }, 50)"
@@ -1220,11 +1250,11 @@ def test_guard_keeps_base_target_links_in_the_same_tab(tmp_path, fake_service, h
 
 
 def test_guard_blocks_every_request_of_a_popup_that_gets_through(tmp_path, fake_service, hops_port, monkeypatch):
-    """With POPUPS_OFF_JS out of the way, real popups open: not one of their requests leaves the browser, so they
+    """With SIGNED_IN_JS out of the way, real popups open: not one of their requests leaves the browser, so they
     never reach a redirect step (Codex's case: a <base target=_blank> link to /safe-b, which redirects to /logout)."""
     import crawler_app.runs as runs_mod
 
-    monkeypatch.setattr(runs_mod, "POPUPS_OFF_JS", "(() => {})();")
+    monkeypatch.setattr(runs_mod, "SIGNED_IN_JS", "(() => {})();")
     placed: list[tuple[str, str]] = []  # (address, what request.frame.page gave) for every request of the net
     real = Run._guard_net
 
@@ -1276,3 +1306,101 @@ def test_guard_checks_web_sockets(tmp_path, fake_service, hops_port):
     assert "/logout-ws" not in _paths() and "/echo-ws?foreign" not in _paths(), _Hops.log
     assert _paths().count("/echo-ws") == 1
     assert any("not opened" in e and "/logout-ws" in e for e in run.errors)
+
+
+def test_guard_sends_nothing_after_the_page_is_gone(tmp_path, fake_service, hops_port):
+    """Beacons and keepalive fetches answered (302 to /logout) only after the page closed: nothing reaches /logout."""
+    async def body(run):
+        page = await _open(run, f"http://127.0.0.1:{hops_port}/beaconpage", "beacon-")
+        await _until(lambda: "/held?k" in _paths() and "/held?r" in _paths(), timeout=10)
+        await page.close()
+        await asyncio.sleep(HELD_S + 2.5)  # the held answers go out now, to a closed page
+
+    _with_guard(tmp_path, fake_service, body)
+    assert "/plain?beacon-false-undefined-locked" in _paths(), _paths()
+    assert "/held?b" not in _paths()  # sendBeacon sent nothing
+    assert _risky_hits() == [], _Hops.log
+
+
+def test_guard_lets_a_form_post_into_a_frame_of_the_page(tmp_path, fake_service, hops_port):
+    a = f"http://127.0.0.1:{hops_port}"
+
+    async def body(run):
+        page = await _own_page(run)
+        await page.goto(f"{a}/iframeform", timeout=10_000)
+        await _until(lambda: ("POST", "127.0.0.1", "/plain?into-frame", b"z=1") in _Hops.log, timeout=10)
+        await page.wait_for_function("document.querySelector('iframe').contentWindow.location.search"
+                                     " === '?into-frame'", timeout=10_000)
+        await asyncio.sleep(0.3)
+        assert page.url == f"{a}/iframeform"  # the crawl's page stayed where it was
+        await page.goto(f"{a}/namedwin", timeout=10_000)  # a name that is no frame: same tab, not a new window
+        await page.wait_for_url(f"{a}/plain?named", timeout=10_000)
+        assert run._context.pages == [page]
+
+    _with_guard(tmp_path, fake_service, body)
+
+
+def test_guard_owns_only_the_new_page_when_the_last_close_hung(tmp_path, fake_service, hops_port, monkeypatch):
+    """Page 1's close timed out (it is still open) and it opens a popup while page 2 is being made: the popup never
+    becomes the crawler's own, page 2 is not closed, and page 1 loses its place."""
+    import crawler_app.runs as runs_mod
+
+    monkeypatch.setattr(runs_mod, "SIGNED_IN_JS", "(() => {})();")  # so that page 1 can open a real popup
+    a = f"http://127.0.0.1:{hops_port}"
+
+    async def body(run):
+        page1 = await _own_page(run)
+        await page1.goto(f"{a}/plain?p1", timeout=10_000)
+        run._expect_own_page = True  # load_page is making page 2 now
+        await page1.evaluate(f"window.open('{a}/plain?late-popup')")
+        await _until(lambda: len(run._context.pages) == 2, timeout=10)
+        page2 = await run._context.new_page()
+        await asyncio.sleep(0.2)  # every "page" event has been handled
+        await run._guard_page(page2)
+        assert run._own_pages == {page2} and not run._expect_own_page
+        await _until(lambda: run._context.pages == [page2], timeout=15)  # popup and page 1 closed, page 2 kept
+        await page2.goto(f"{a}/plain?p2", timeout=10_000)
+
+    _with_guard(tmp_path, fake_service, body)
+    assert "/plain?late-popup" not in _paths() and "/plain?p2" in _paths(), _Hops.log
+
+
+def test_guard_checks_web_sockets_of_a_cross_site_frame(tmp_path, fake_service, hops_port):
+    async def body(run):
+        await _open(run, f"http://127.0.0.1:{hops_port}/xwspage", "xws-echo-hi")
+
+    run = _with_guard(tmp_path, fake_service, body)
+    assert ("GET", "localhost", "/xws", b"") in _Hops.log
+    assert "/logout-ws?x" not in _paths() and _paths().count("/echo-ws?x") == 1, _Hops.log
+    assert any("not opened" in e and "/logout-ws?x" in e for e in run.errors)
+
+
+def test_backslashes_are_slashes_only_before_the_query_and_an_empty_location_fails(hops_port):
+    from playwright.async_api import Error as PlaywrightError
+
+    from crawler_app.crawler import guarded_get, redirect_target
+    from crawler_app.urls import whatwg_clean
+
+    assert whatwg_clean("https://h\\a\\b?sig=a\\b#c\\d") == "https://h/a/b?sig=a\\b#c\\d"
+    assert whatwg_clean("https://h/p#frag\\x?y\\z") == "https://h/p#frag\\x?y\\z"
+    assert redirect_target("https://h/a", 302, {"location": "/img.jpg?sig=a\\b"}) == "https://h/img.jpg?sig=a\\b"
+    with pytest.raises(ValueError):
+        redirect_target("https://h/a", 302, {"location": " \t\r\n "})
+
+    async def go():
+        async with async_playwright() as pw:
+            api = await pw.request.new_context()
+            try:
+                # the header arrives empty (HTTP trims it): no redirect, the answer itself, asked once
+                try:
+                    resp = await guarded_get(api, f"http://127.0.0.1:{hops_port}/emptyloc", risky_link)
+                    assert resp.status == 302
+                    await resp.dispose()
+                except PlaywrightError as e:  # or refused as unreadable: never a loop
+                    assert "cannot be read" in str(e) or "Parse Error" in str(e)
+            finally:
+                await api.dispose()
+
+    _Hops.log.clear()
+    asyncio.run(go())
+    assert _paths() == ["/emptyloc"]  # asked once, not over and over
