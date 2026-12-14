@@ -24,6 +24,7 @@ NOTE_ON_RENTED = 'Measured on rented GPUs; your own GPU may be slower or faster.
 NOTE_ON_OWN = 'Measured on your own GPU; a rented GPU may be slower or faster.'
 NOTE_ROUGH = 'Earlier runs used a different resolution or batch size, so this is rough.'
 NOTE_NO_PRICE = 'No vast.ai instance with a known price; add one to the fleet to see a cost.'
+AUTO_ARCH = 'auto'  # model_arch auto: the trainer picks the family from the model, so the config does not say it
 
 
 @dataclass
@@ -34,6 +35,7 @@ class RunSpeed:
     resolution: int | None
     batch_size: int | None
     vast: bool
+    run_id: str | None = None  # status.json run_id (the history record id), used to resolve an auto arch
 
 
 @dataclass
@@ -115,14 +117,19 @@ def _read_speed(folder: Path, status_path: Path) -> RunSpeed | None:
     if not config or config.get('race'):
         return None
     arch = str(config.get('model_arch') or '').strip()
-    if not arch:
-        return None
+    if arch.lower() == AUTO_ARCH:
+        arch = ''
+    run_id = status.get('run_id')
+    # arch '' = the trainer picked the family itself (model_arch auto or none): resolved per call from arch_of, by the
+    # run_id kept here (the cached part does not depend on the mapping)
     return RunSpeed(folder, arch, speed, _int_or_default(config, 'resolution'), _int_or_default(config, 'batch_size'),
-                    False)
+                    False, str(run_id) if isinstance(run_id, (str, int)) and str(run_id) else None)
 
 
-def run_speeds(roots: list[Path]) -> list[RunSpeed]:
-    """The measured speed of every usable earlier run under the roots; never raises on bad data."""
+def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]:
+    """The measured speed of every usable earlier run under the roots; never raises on bad data. A run whose config
+    says model_arch auto (or none) counts as arch_of[its status.json run_id] (the trainer's history knows the family
+    it resolved, see yourruns.arch_map) and is left out without one."""
     result: list[RunSpeed] = []
     try:
         folders = runs.find_runs([Path(r) for r in roots])
@@ -145,8 +152,14 @@ def run_speeds(roots: list[Path]) -> list[RunSpeed]:
                 cached = SPEED_CACHE[key]
             else:
                 cached = SPEED_CACHE[key] = _read_speed(Path(folder), status_path)
-            if cached is not None:
-                result.append(replace(cached, vast=_is_vast(Path(folder))))
+            if cached is None:
+                continue
+            arch = cached.arch
+            if not arch:
+                arch = str((arch_of or {}).get(cached.run_id) or '') if cached.run_id else ''
+                if not arch or arch.lower() == AUTO_ARCH:
+                    continue
+            result.append(replace(cached, arch=arch, vast=_is_vast(Path(folder))))
         except Exception:  # noqa: BLE001
             continue
     return result

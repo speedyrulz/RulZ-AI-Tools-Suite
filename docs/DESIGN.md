@@ -50,11 +50,13 @@ apps/RulZ-AI-Trainer-Optimizer/
     diagnose.py                  # run -> flaws -> fixes -> next config
     lineage.py                   # which run a next config came from (exports.jsonl) and the before/after comparison
     estimate.py                  # training time and vast.ai cost from the user's earlier runs
+    marks.py                     # the user's own Good / OK / Bad mark per run (marks.json)
+    yourruns.py                  # the user's runs as evidence: best run per model + subject, its recipe (override layer)
     gaps.py                      # where the knowledge of each model is thin
     bridge.py                    # talk to a RulZ AI Trainer install (validate, queue local, queue vast)
     advisor.py                   # run Claude Code / Codex / Grok Build / Antigravity read-only
     _proc.py                     # run a command with a timeout that kills the whole process tree (advisor, bridge)
-    _trainer_helper.py           # run with the trainer's own Python: validate / queue (called by bridge.py)
+    _trainer_helper.py           # run with the trainer's own Python: validate / queue / comfy-* / history (bridge.py)
     static/                      # icon.png, logo-dark.png, logo-light.png (served by the app)
     ui/ __init__.py  theme.py  common.py  recommend_page.py  runs_page.py  advisor_page.py  knowledge_page.py
         settings_page.py
@@ -249,8 +251,9 @@ def scan(folders: list[Path], trigger: str | None = None, caption_ext: str = ".t
 # recommend.py
 @dataclass class Goals: goal="balanced"; focus="face_body"; target="local"; vram_gb: float | None = None;
     trigger: str | None = None; variant: str | None = None; base_config: Path | None = None
-@dataclass class Choice: key: str; value: Any; why: str; confidence: str; sources: list[str]; origin: str
-    # origin: "base" | "rule:<id>" | "steps" | "default" | "dataset" | "base_config"
+@dataclass class Choice: key: str; value: Any; why: str; confidence: str | None; sources: list[str]; origin: str
+    # origin: "base" | "rule:<id>" | "steps" | "default" | "dataset" | "base_config" | "trainer_wizard" | "your_run"
+    # (yourruns.apply_recipe only, a RunChoice with confidence None; recommend() never makes one)
 @dataclass class Recommendation: model_id: str; goals: Goals; choices: dict[str, Choice]; steps: int;
     warnings: list[str]; notes: list[str]; evaluate: dict; facts: list[dict]; open_questions: list[str]
     def config(self) -> dict          # key -> value, only keys in trainer_keys.KEYS
@@ -338,6 +341,21 @@ def comfy_target(inst: TrainerInstall, src: Path, arch: str, filename: str) -> d
     # {ok: False, message}. arch is a sub-folder name: anything but letters, digits, - and _ is dropped
 def comfy_copy(inst: TrainerInstall, src: Path, target: str, how: str) -> dict
     # how: "new" | "replace" | "keep_both". {ok: True, result: "copied" | "same", target} or {ok: False, message}
+def history_runs(inst: TrainerInstall) -> dict   # the helper's `history` command (120 s), never raises:
+    # {ok: True, history_dir, storage_file, votes: bool (votes.py exists, trainer 4.17.0+), runs: [entry]} or
+    # {ok: False, message} ("Your runs need a newer RulZ AI Trainer." without history.py). STRICTLY read-only: only
+    # history.history_dir / list_runs / rescore and votes.load / latest_blind (no import_jobs, import_fleet_runs,
+    # save_run, set_label), plus a vast record's download-folder status.json. entry: {id, job, job_dir, arch, state,
+    # started, step, total, race (config race or probe_raw names), config (COPYABLE + trigger_word, face_model,
+    # body_score from config_all; a record without config_all gives only face_model / body_score from its subset, so
+    # no recipe), trigger (trigger_word, else the first datasets[*].trigger), datasets (folder names of
+    # datasets[*].path, else dataset_dir), best ({face, body, combined, step}: the max combined probe on the common
+    # scale = rescore with span 1.35, curve 1.5, weights 0.7 / 0.3 and probe_ema 0; null without a logged scale, for a
+    # race, or when rescore fails), votes ([{opponent, result: won|lost|tie|bad}], one per counting blind vote between
+    # this run's probe and ANOTHER run's; same-run pairs and test items skipped), alias (vast-... records only: the
+    # instance run id in the download folder's status.json)}. A broken record is skipped. Cached per trainer root on
+    # (root, version, history_dir, storage.json mtime/size, names + mtimes + sizes of *.json in history_dir); ok answers
+    # only; the first call always runs the helper
 def fleet_instances() -> list[dict]       # id, label, gpu, status, gone, enabled, dph (dollars per hour, None unknown)
 def open_webui(inst: TrainerInstall) -> str      # starts run_webui.bat / run_webui.sh if not already running;
                                                  # returns the message to show the user
@@ -388,15 +406,62 @@ def compare(parent: Run, child: Run, record=None) -> Comparison
 
 # estimate.py
 @dataclass class RunSpeed: path: Path; arch: str; seconds_per_step: float; resolution: int | None;
-    batch_size: int | None; vast: bool
+    batch_size: int | None; vast: bool; run_id: str | None = None   # status.json run_id
 @dataclass class Estimate: seconds: float | None; runs_used: int; matched: bool; cost_low: float | None;
     cost_high: float | None; text: str; notes: list[str]
-def run_speeds(roots: list[Path]) -> list[RunSpeed]   # from the training clock in each run's status.json (RulZ AI
-    # Trainer 4.10.0+, clock v1); partial, shared or unreadable clocks are skipped; cached by (path, mtime, size)
+def run_speeds(roots: list[Path], arch_of: dict | None = None) -> list[RunSpeed]   # from the training clock in each
+    # run's status.json (RulZ AI Trainer 4.10.0+, clock v1); partial, shared or unreadable clocks are skipped; cached
+    # by (path, mtime, size). model_arch auto (or none): arch_of[status.json run_id] (yourruns.arch_map), else left out;
+    # the mapping is applied after the cache
 def estimate(arch, steps, resolution, batch_size, target, speeds, instances=None, model_name=None) -> Estimate
     # median seconds per step of earlier runs of the model (the target's own kind first, same resolution and batch size
     # when any) x steps; seconds None and "No estimate yet: ..." when there is no run; vast cost = hours x the
     # cheapest / dearest enabled instance with a price. Model download and loading are not counted (a note)
+
+# marks.py   (settings.config_dir()/marks.json: {key: {mark, folder, job, started, time}})
+MARKS = ('good', 'ok', 'bad'); MARKS_NAME = "marks.json"; FOLDER_PREFIX = "folder:"
+class MarksUnreadable(OSError)                   # the file stayed locked: nothing written
+def folder_key(folder) -> str                    # "folder:" + os.path.normcase(resolved path); used by yourruns too
+def run_id_of(folder) -> str | None              # run_id in the folder's status.json (= the history record id)
+def set_mark(key, mark | None, *, folder='', job='', started=None, path=None) -> None   # key: the history run id when
+    # known, else folder_key(folder); None clears; ValueError for an empty key / unknown mark. Atomic (temp + os.replace,
+    # retried on PermissionError); a damaged file is moved aside (marks.unreadable-<time>.json) before the write
+def get_mark(key, path=None) -> str | None
+def load_marks(path=None) -> dict                # {} for a missing, damaged or unreadable file (never moves it)
+
+# yourruns.py   (advice only: recommend() is unchanged; apply_recipe is the override layer the UI calls on a click)
+COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warmup_steps', 'adam_beta2',
+            'network_type', 'lora_rank', 'lora_alpha', 'lokr_factor', 'oft_block_size', 'boft_stages', 'dora',
+            'lora_plus_ratio', 'automagic_lr_reset', 'automagic_lr_reset_to')   # copied together, never alone
+MARK_ORDER = {'good': 0, 'ok': 1, None: 2, 'bad': 3}; MIN_VOTES = 2; NEUTRAL_SHARE = 0.5; YOUR_RUN = 'your_run'
+@dataclass class YourRun: id; job; arch; state; started; mark; best (dict | None); wins; losses; ties; config;
+    subject; job_dir; scoring (face_model, body_score, 'face' | 'face+body' | '' without a best point); reason
+    # comparisons / share (None under MIN_VOTES)
+@dataclass class Evidence: model_id; subject; runs (same model AND subject, ranked); other_subject (count of runs of
+    another known subject; runs without a known subject are counted nowhere); best: YourRun | None; reason
+@dataclass class RunChoice(Choice): run_job: str = ''        # a Choice copied from a run (confidence None)
+def subject_of(trigger, dataset_names) -> str    # lower-case trigger, else first dataset name, else ''
+def evidence(history, marks, model_id, subject) -> Evidence
+    # candidates: arch == model_id, not running, not a race, with best, a mark or votes; group = same subject ('' =
+    # none). Mark: marks[id], [alias], else the folder mark given for this start time (or, without one, the folder's
+    # newest run). Votes count only against runs of the group (bad = a loss). Sort key: (MARK_ORDER, -(win share with
+    # >= 2 comparisons, ties half; else 0.5), scored first, -combined, newer first); combined only inside the primary
+    # scoring sub-group (of the best-marked run, else the most-voted, else the largest). best = the first not Bad with
+    # a Good/OK mark, a share >= 0.5 over >= 2 comparisons, or a primary-group score (so a run that lost its votes can
+    # still be best by score). reason names what decided it ("marked Good", "won 3 of 4 blind comparisons" only when
+    # the share is above a half, "highest combined likeness (78) among 3 runs of this subject")
+def setting_line(ev, key, current) -> str | None # "Your runs on this model: 3 runs; best (Good, combined 78) used 16." /
+    # "... used the same value." / "...; none stands out yet."; None when no run of the group has the key
+def recipe(ev) -> dict                           # the best run's COPYABLE keys (typed); {} without a best or when one
+                                                 # value cannot be used (all or nothing)
+def apply_recipe(rec, values, run) -> Recommendation   # a NEW one; each COPYABLE value in KEYS as a RunChoice: why
+    # "From your run <job> (<reason>).", confidence None, sources [], origin your_run; missing keys added; steps,
+    # cadence, datasets untouched; ValueError (nothing applied) for an unusable value; the GUESS warning is dropped when
+    # no GUESS choice is left
+def arch_map(history) -> dict[str, str]          # {run id (and vast alias): arch} for estimate.run_speeds
+# Confidence None: export / export_header and recommend's GUESS check are safe; advisor.py prints "your run <job>";
+# ui/common.conf_chip(None) still shows "Guess" (other callers); the Recommend table never reaches it for a your-run
+# row: common.settings_table gets the run's job as a 7th item and shows common.your_run_chip instead
 
 # gaps.py
 OLD_SOURCE_MONTHS = 6; GAP_KINDS = ("guess", "reported", "disputed", "old_source", "no_measured", "open_question")
@@ -475,6 +540,35 @@ that card, skips while the last tick runs, and stops the timer when another run 
 (the timer is its child, so it also ends with the client), or the run is seen finished (then it shows "The run has
 finished. Reload run for the full diagnosis."). A read error shows one muted line and the timer keeps going. A
 finished run gets neither the card nor a timer.
+
+Wave C UI (0.30.0). **Runs tab: Your mark.** In the run's header card (`MarkControl`, runs_page.py): "Your mark", three
+small secondary toggle buttons **Good** / **OK** / **Bad** (icons `thumb_up`, `thumbs_up_down`, `thumb_down`, the outline
+form while off; the selected one gets the class `rz-on`, `aria-pressed` and the filled icon), a ghost **Clear** while a
+mark is set, a muted error line and the hint "Marks stay on this PC. The Recommend tab uses them to pick your best run.".
+`open_run` reads the key and mark off the UI thread (`load_mark_info`: `marks.run_id_of(path)` else
+`marks.folder_key(path)`, plus `status.json`'s `started` if numeric). A click calls `marks.set_mark(key, mark,
+folder=str(run.path), job=run.job, started=...)` through `common.io`; on any exception the line "Could not save the
+mark: <message>" shows and the selection stays.
+
+**Recommend tab: Your runs** (recommend_page.py). `state.rec` is the current recommendation (Save YAML, Validate, Queue,
+the Ask AI context and the table all read it). After each Recommend click `begin_yours()` bumps a generation counter
+and sets the section to "Reading your runs in RulZ AI Trainer's history..."; `load_yours(gen)` then calls
+`bridge.history_runs(common.get_trainer())` and `marks.load_marks()` and `yourruns.evidence(...)` off the UI thread. An
+answer whose generation is no longer the newest (or after a reset: model or dataset changed) is dropped. No trainer or
+`ok: False`: the section shows that one muted line. Subject: the `trigger_word` choice, else the goals' trigger, else the
+first scanned folder's name (`yourruns.subject_of`). With evidence the whole result is drawn again (settings table rows
+get `yourruns.setting_line` under their why; rows with origin `your_run` get the **Your run** chip, icon `person`),
+and the estimate is refreshed with `arch_of=yourruns.arch_map(history)` (the first estimate never waits for the
+history; `run_speeds` is called without `arch_of` until then). The "Your runs" card (icon `history`) sits right after
+"Recommended settings": the other-subject count line, "Best: <job> (<reason>).", up to five run lines (job, mark word,
+"won 3 of 4 blind comparisons"), or "No earlier runs of this model and subject ...". **Use this run's recipe**
+(secondary, `content_paste`, shown when `yourruns.recipe(ev)` is not empty) opens a dialog (Cancel has the focus) with
+one line per key, current -> new or "(same)", the line about what stays as recommended and a ValueError message from
+`apply_recipe` if there is one (nothing changes then). **Use recipe** keeps the old recommendation in `yours["undo"]`,
+makes the new one `state.rec`, redraws the result and calls `state.changed()`; the button turns into "Using the recipe
+of <job>." with a ghost **Undo** that puts the old one back. A new Recommend click, or a model / dataset change, clears
+the undo. The YAML header (`header()` in recommend_page.py) gets "Values from your run <job>: key, ..." when any choice
+has origin `your_run`.
 
 The knowledge files keep the codes `CONF`, `MEAS`, `DOC`, `REP`, `DISP`, `GUESS`. The UI never shows the codes: a chip
 shows the word (Confirmed, Measured, Documented, Reported, Disputed, Guess) with an icon and a tooltip, and the
