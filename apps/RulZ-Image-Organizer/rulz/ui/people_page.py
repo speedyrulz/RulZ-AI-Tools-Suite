@@ -143,18 +143,25 @@ class PeopleOverview(QWidget):
     def _toggle_hidden(self):
         ids = self._ids()
         hide = self.hide_btn.text() == "Hide"
-        with self.ctx.db.transaction():  # all or nothing if the library is busy
+        with self.ctx.db.undoable(f"{'Hide' if hide else 'Unhide'} {plural(len(ids), 'person')}"), \
+                self.ctx.db.transaction():  # all or nothing if the library is busy
             for i in ids:
                 self.ctx.db.set_hidden(i, hide)
         self.grid.clear_selection()
         self.ctx.data_changed()
 
+    def _set_hidden_one(self, p):
+        with self.ctx.db.undoable(f"{'Unhide' if p.hidden else 'Hide'} {p.display_name}"):
+            self.ctx.db.set_hidden(p.id, not p.hidden)
+        self.ctx.data_changed()
+
     def _ungroup(self):
         ids = self._ids()
         if dialogs.confirm(self, "Ungroup", f"Dissolve {plural(len(ids), 'group')}? Their faces become "
-                           "unassigned and won't be grouped together automatically again. Names are removed.",
+                           "unassigned and won't be grouped together automatically again. Names are removed."
+                           + dialogs.undo_hint(self),
                            ok_text="Ungroup", danger=True):
-            with self.ctx.db.transaction():
+            with self.ctx.db.undoable(f"Ungroup {plural(len(ids), 'group')}"), self.ctx.db.transaction():
                 for i in ids:
                     self.ctx.db.ungroup_person(i)
             self.grid.clear_selection()
@@ -181,7 +188,7 @@ class PeopleOverview(QWidget):
             .setEnabled(bool(p.name))
         m.addSeparator()
         m.addAction(theme.icon("show" if p.hidden else "hide"), "Unhide" if p.hidden else "Hide",
-                    lambda: (db.set_hidden(p.id, not p.hidden), self.ctx.data_changed()))
+                    lambda: self._set_hidden_one(p))
         m.addAction(theme.icon("block"), "Ungroup…", self._ungroup)
         m.exec(pos)
 
@@ -195,6 +202,7 @@ class _PersonData:
     photos: list | None = None                  # the person's photos, newest first (the timeline groups them)
     make_tile: object = None                    # photo id -> its tile, shared by the month and year grids
     timeline_sections: list[Section] | None = None  # computed when the timeline tab is first shown
+    undo_seq: int = 0                           # the window's undo count when this was worked out
 
 
 class _CompanionCard(QFrame):
@@ -420,10 +428,12 @@ class PersonPage(QWidget):
                 photos=photos, make_tile=make_tile)
             if self._carry_sug is not None and self._carry_sug[0] == person_id:
                 data.suggestion_tiles = self._carry_sug[1]
-            elif old is not None and old.suggestion_tiles is not None and self.ctx.scanner.running:
+            elif (old is not None and old.suggestion_tiles is not None and self.ctx.scanner.running
+                  and old.undo_seq == getattr(self.ctx, "undo_seq", 0)):  # not after an undo
                 # The scan changes the data every few seconds; working out the suggestions again each time
                 # froze the window for about a second. They are worked out again when the scan has ended.
                 data.suggestion_tiles = old.suggestion_tiles
+            data.undo_seq = getattr(self.ctx, "undo_seq", 0)
             self._cache[person_id] = data
         self._carry_sug = None
         self._cache.move_to_end(person_id)
@@ -564,16 +574,22 @@ class PersonPage(QWidget):
             self.person_id = target
             self.ctx.data_changed()
 
+    def _who(self) -> str:
+        p = self._p()
+        return p.name if p and p.name else "this person"
+
     def _toggle_hidden(self):
         p = self._p()
         if p:
-            self.ctx.db.set_hidden(p.id, not p.hidden)
+            with self.ctx.db.undoable(f"{'Unhide' if p.hidden else 'Hide'} {p.display_name}"):
+                self.ctx.db.set_hidden(p.id, not p.hidden)
             self.ctx.data_changed()
 
     def _ungroup(self):
         if dialogs.confirm(self, "Ungroup", "Dissolve this group? Its faces become unassigned and the name is "
-                           "removed.", ok_text="Ungroup", danger=True):
-            self.ctx.db.ungroup_person(self.person_id)
+                           "removed." + dialogs.undo_hint(self), ok_text="Ungroup", danger=True):
+            with self.ctx.db.undoable(f"Ungroup {self._who()}"):
+                self.ctx.db.ungroup_person(self.person_id)
             self.owner.back()
             self.ctx.data_changed()
 
@@ -602,28 +618,38 @@ class PersonPage(QWidget):
         return [t.key for t in self.faces.selected_tiles()]
 
     def _not_person(self):
-        self.ctx.db.unassign_faces(self._face_ids())
+        ids = self._face_ids()
+        with self.ctx.db.undoable(f"Take {plural(len(ids), 'face')} away from {self._who()}"):
+            self.ctx.db.unassign_faces(ids)
         self.faces.clear_selection()
         self.ctx.data_changed()
 
     def _move_faces(self):
         ids = self._face_ids()
-        target = dialogs.pick_person(self, self.ctx.db, title="Move to…", exclude={self.person_id},
-                                     hint=f"Who is in the {plural(len(ids), 'selected face')}?")
+        db = self.ctx.db
+        with db.undoable(f"Move {plural(len(ids), 'face')}") as step:  # a new name makes a person first
+            target = dialogs.pick_person(self, db, title="Move to…", exclude={self.person_id},
+                                         hint=f"Who is in the {plural(len(ids), 'selected face')}?")
+            if target is not None:
+                t = db.person(target)
+                step.label = f"Move {plural(len(ids), 'face')} to {t.display_name if t else 'another person'}"
+                db.assign_faces(ids, target)
         if target is not None:
-            self.ctx.db.assign_faces(ids, target)
             self.faces.clear_selection()
             self.ctx.data_changed()
 
     def _set_cover(self):
         ids = self._face_ids()
         if len(ids) == 1:
-            self.ctx.db.set_cover(self.person_id, ids[0])
+            with self.ctx.db.undoable(f"Change the profile photo of {self._who()}"):
+                self.ctx.db.set_cover(self.person_id, ids[0])
             self.faces.clear_selection()
             self.ctx.data_changed()
 
     def _not_a_face(self):
-        self.ctx.db.ignore_faces(self._face_ids())
+        ids = self._face_ids()
+        with self.ctx.db.undoable(f"Mark {plural(len(ids), 'face')} as not a face"):
+            self.ctx.db.ignore_faces(ids)
         self.faces.clear_selection()
         self.ctx.data_changed()
 
@@ -640,12 +666,15 @@ class PersonPage(QWidget):
 
     def _accept_suggestions(self):
         ids = [t.key for t in self.suggest.selected_tiles()]
-        self.ctx.db.assign_faces(ids, self.person_id)
+        with self.ctx.db.undoable(f"Add {plural(len(ids), 'face')} to {self._who()}"):
+            self.ctx.db.assign_faces(ids, self.person_id)
         self._answered(ids)
 
     def _reject_suggestions(self):
         ids = [t.key for t in self.suggest.selected_tiles()]
-        self.ctx.db.reject_faces(ids, self.person_id)
+        with self.ctx.db.undoable(f"Say {plural(len(ids), 'face')} {'is' if len(ids) == 1 else 'are'} not "
+                                  f"{self._who()}"):
+            self.ctx.db.reject_faces(ids, self.person_id)
         self._answered(ids)
 
     def _answered(self, ids: list[int]):

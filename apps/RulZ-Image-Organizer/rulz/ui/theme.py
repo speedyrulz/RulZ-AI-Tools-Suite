@@ -45,6 +45,9 @@ GLYPH = dict(
 )
 
 
+GLYPH.update(undo=chr(0xE7A7), chevron_down=chr(0xE70D))
+
+
 @lru_cache(maxsize=1)
 def icon_font_family() -> str:
     families = set(QFontDatabase.families())

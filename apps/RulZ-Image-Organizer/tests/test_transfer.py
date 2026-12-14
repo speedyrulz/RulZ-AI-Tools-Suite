@@ -397,7 +397,9 @@ def test_a_failed_library_update_leaves_the_photo_where_it_was(db, tmp_path, mon
     assert (res.moved, res.copied, res.skipped) == (0, 0, 1)
     assert "left where it was" in res.problems[0][1]
     assert src.read_bytes() == data and os.listdir(b) == []
+    keep = os.environ["RULZ_DATA_DIR"]  # undo() would also drop the test's own library folder
     monkeypatch.undo()
+    monkeypatch.setenv("RULZ_DATA_DIR", keep)
     _tags_kept_after_scan(db, src, pid, fid, person)
 
 
@@ -416,7 +418,9 @@ def test_another_drive_original_that_cannot_be_removed_puts_the_row_back(db, tmp
     assert (res.copied, res.moved) == (1, 0) and src.exists() and (b / "x.jpg").exists()
     row = db.one("SELECT path, folder_id FROM photos WHERE id=?", (pid,))
     assert row["path"] == str(src)  # back on the original, which keeps its names
+    keep = os.environ["RULZ_DATA_DIR"]  # undo() would also drop the test's own library folder
     monkeypatch.undo()
+    monkeypatch.setenv("RULZ_DATA_DIR", keep)
     _scan(db)
     assert db.one("SELECT person_id FROM faces WHERE id=?", (fid,))[0] == person
     assert db.one("SELECT COUNT(*) FROM photos")[0] == 2  # the copy is a new photo
