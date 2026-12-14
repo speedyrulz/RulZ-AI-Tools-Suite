@@ -145,6 +145,37 @@
   .chips button[aria-pressed="true"], .chips button[aria-pressed="true"]:hover:not(:disabled) {
     background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); }
   .matched { font-size: 12px; color: var(--muted); }
+  button svg { width: 16px; height: 16px; margin-right: 6px; flex: none; }
+  button.icon-only svg { margin-right: 0; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+  .tabs button { background: transparent; border-color: transparent; border-radius: 6px 6px 0 0; height: 34px; margin-bottom: -1px; }
+  .tabs button:hover:not(:disabled) { background: var(--hover); border-color: transparent; }
+  .tabs button[aria-selected="true"], .tabs button[aria-selected="true"]:hover:not(:disabled) {
+    border-bottom: 2px solid var(--accent); color: var(--accent-text); }
+  .review-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 12px; }
+  @media (max-width: 720px) { .review-cols, .side-by-side { grid-template-columns: 1fr; } }
+  .review-cols h3, .rule-block h3 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+  .grid.small { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .mark-row { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
+  .mark-row button { height: 30px; padding: 0 6px; font-size: 13px; border-radius: 6px; flex: 1 1 0; min-width: 0; gap: 4px; white-space: nowrap; }
+  .mark-row button.mark-right[aria-pressed="true"], .mark-row button.mark-right[aria-pressed="true"]:hover:not(:disabled) {
+    border-color: var(--good); color: var(--good); background: var(--chip); }
+  .mark-row button.mark-wrong[aria-pressed="true"], .mark-row button.mark-wrong[aria-pressed="true"]:hover:not(:disabled) {
+    border-color: var(--bad); color: var(--bad); background: var(--chip); }
+  .side-by-side { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .side-by-side textarea { min-height: 150px; }
+  textarea[readonly] { background: var(--panel-2); color: var(--muted); }
+  #queuePanel { margin-top: 0; font-size: 14px; }
+  #queuePanel summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+  #queuePanel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .queue-list { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; }
+  .qrow { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border);
+          border-radius: 8px; background: var(--bg); }
+  .qinfo { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .qrow > button { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+  .pill.waiting { color: var(--muted); } .pill.skipped { color: var(--warn); }
+  .hrow .hbtns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .hrow .hbtns > button { height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -282,11 +313,28 @@
       <div class="hint web-only" style="margin-bottom:12px">One pattern per line. * matches anything. Leave empty to follow every link on the site.</div>
       <div class="actions">
         <button id="startBtn" class="primary">Crawl &amp; Download</button>
+        <button id="queueBtn" type="button">Add to queue</button>
         <span class="hint">Roughly 1–2 seconds per new image for each description; repeats are instant.</span>
       </div>
       <div id="startError" class="error hidden"></div>
+      <div id="startNote" class="hint" role="status"></div>
     </div>
   </section>
+
+  <details class="panel" id="queuePanel">
+    <summary>Search queue <span id="queueCount" class="hint"></span></summary>
+    <p class="hint">Add searches with <b>Add to queue</b> in step 2. They run one after another, never two at once,
+      and the queue waits while any other search is running. After the app restarts the queue is paused until you press Resume queue.</p>
+    <div class="actions">
+      <button id="queuePauseBtn" type="button"></button>
+      <button id="queueSkipBtn" type="button"></button>
+      <button id="queueClearBtn" type="button">Clear finished</button>
+    </div>
+    <div id="queueNote" class="hint" role="status"></div>
+    <div id="queueList" class="queue-list"></div>
+    <div id="queueEmpty" class="empty">Nothing in the queue.</div>
+    <div id="queueError" class="error hidden"></div>
+  </details>
 
   <section class="panel hidden" id="progress">
     <h2>3. Progress</h2>
@@ -314,6 +362,11 @@
       <h2 id="resultsTitle">4. Matches</h2>
       <button id="backToRun" class="hidden">Back to current search</button>
     </div>
+    <div id="resultsTabs" class="tabs hidden" role="tablist" aria-label="Results view">
+      <button id="tabMatches" type="button" role="tab" aria-selected="true" aria-controls="matchesPane">Matches</button>
+      <button id="tabReview" type="button" role="tab" aria-selected="false" aria-controls="reviewPane">Review</button>
+    </div>
+    <div id="matchesPane" role="tabpanel">
     <div id="chips" class="chips hidden" role="group" aria-label="Show matches of"></div>
     <div class="slider">
       <label for="minConf" style="margin:0">Show confidence ≥ <b id="minConfVal">0.70</b></label>
@@ -325,6 +378,48 @@
     <div id="patternsNote" class="folder hint"></div>
     <div id="grid" class="grid"></div>
     <div id="emptyMsg" class="empty">No matches yet.</div>
+    </div>
+    <div id="reviewPane" class="hidden" role="tabpanel">
+      <p class="hint">Mark what the model got right or wrong, one description at a time. <b>Right</b> means the picture really
+        matches the description, <b>Wrong</b> that it does not. Marks are saved in the search's folder.</p>
+      <div id="reviewChips" class="chips hidden" role="group" aria-label="Review the description"></div>
+      <div id="reviewNote" class="hint" role="status"></div>
+      <div class="review-cols">
+        <div>
+          <h3 id="rvMatchesTitle">Matches</h3>
+          <div id="rvMatches" class="grid small"></div>
+          <div id="rvMatchesEmpty" class="empty hidden">No matches for this description.</div>
+        </div>
+        <div>
+          <h3 id="rvNearTitle">Near-misses</h3>
+          <div id="rvNear" class="grid small"></div>
+          <div id="rvNearEmpty" class="empty hidden">No near-misses were kept for this description.</div>
+        </div>
+      </div>
+      <div class="rule-block" id="teachBox">
+        <h3 id="teachTitle">Teach it</h3>
+        <div id="teachCount" class="hint"></div>
+        <div class="side-by-side">
+          <div class="field">
+            <label for="oldRubric">Current checklist</label>
+            <textarea id="oldRubric" readonly></textarea>
+          </div>
+          <div class="field">
+            <label for="newRubric">New checklist (edit it)</label>
+            <textarea id="newRubric" spellcheck="false" placeholder="Press Suggest a tighter checklist, or write your own."></textarea>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="suggestBtn" type="button">Suggest a tighter checklist</button>
+          <button id="recheckBtn" type="button">Re-check this run</button>
+          <a id="exportBtn" class="btn hidden" href="#">Export labels</a>
+        </div>
+        <div id="suggestNote" class="hint" role="status"></div>
+        <div class="hint">Re-check judges the pictures already saved in this search again, with the new checklist of every description
+          where you wrote one. Nothing is downloaded, and the results go to a new search; this one stays as it is.</div>
+        <div id="reviewError" class="error hidden"></div>
+      </div>
+    </div>
   </section>
 
   <section class="panel" id="historyPanel">
@@ -333,6 +428,7 @@
       <button id="historyRefresh">Refresh</button>
     </div>
     <div id="historyList" class="history"></div>
+    <div id="historyError" class="error hidden"></div>
     <div id="historyEmpty" class="empty hidden">No past searches yet.</div>
   </section>
 </main>
@@ -413,10 +509,12 @@
     ["pages_blocked", "pages skipped (robots.txt or redirected away)"],
     ["images_blocked", "pictures skipped (robots.txt)"],
     ["links_filtered", "links skipped (your link patterns)"],
+    ["near_misses", "near-misses kept"], ["seen_before", "seen before, skipped"],
   ];
   // Shown only when non-zero.
   const OPTIONAL_STATS = new Set(["fetch_errors", "errors", "pages_failed", "duplicates", "near_duplicates", "skipped",
-                                  "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered"]);
+                                  "originals", "too_small_mp", "pages_blocked", "images_blocked", "links_filtered",
+                                  "near_misses", "seen_before"]);
   const FINAL = new Set(["done", "cancelled", "failed"]);
   const STATUS_TEXT = { starting: "Starting", running: "Running", paused: "Paused", done: "Done",
                         cancelled: "Cancelled", failed: "Failed" };
@@ -771,10 +869,12 @@
     const mode = document.querySelector(`input[name="mode"][value="${opts.mode === "all" ? "all" : "any"}"]`);
     if (mode) mode.checked = true;
     if (["off", "strict", "loose"].includes(opts.near_duplicates)) $("nearDups").value = opts.near_duplicates;
-    const folderRun = !!opts.folder;
-    document.querySelector(`input[name="source"][value="${folderRun ? "folder" : "web"}"]`).checked = true;
-    if (folderRun) { $("folderPath").value = opts.folder; $("recursive").checked = opts.recursive !== false; }
-    else $("url").value = opts.url || "";
+    if (!opts.recheck_from) {  // a re-check has no website or folder of its own: the form keeps what it has
+      const folderRun = !!opts.folder;
+      document.querySelector(`input[name="source"][value="${folderRun ? "folder" : "web"}"]`).checked = true;
+      if (folderRun) { $("folderPath").value = opts.folder; $("recursive").checked = opts.recursive !== false; }
+      else $("url").value = opts.url || "";
+    }
     applySourceMode();
     renumberRows();
   }
@@ -801,14 +901,17 @@
     return tags;
   }
 
-  $("startBtn").addEventListener("click", async () => {
+  // The search the form describes, as the API takes it ({body, folderMode}); null, with the reason under the
+  // buttons, when the form is not ready.
+  function buildRequest() {
     setError($("startError"), "");
+    $("startNote").textContent = "";
     const folderMode = sourceMode() === "folder";
     const url = $("url").value.trim(), folder = $("folderPath").value.trim();
-    if (!folderMode && !url) { setError($("startError"), "Enter a website address."); return; }
-    if (folderMode && !folder) { setError($("startError"), "Choose a folder to scan."); return; }
+    if (!folderMode && !url) { setError($("startError"), "Enter a website address."); return null; }
+    if (folderMode && !folder) { setError($("startError"), "Choose a folder to scan."); return null; }
     const tags = collectTags();
-    if (typeof tags === "string") { setError($("startError"), tags); return; }
+    if (typeof tags === "string") { setError($("startError"), tags); return null; }
     const num = (id) => Number($(id).value);
     const body = {
       ...(folderMode ? { folder, recursive: $("recursive").checked } : { url }),
@@ -825,10 +928,17 @@
       body.follow_exclude = lines("followExclude");
       for (const [list, box] of [[body.follow_include, "Only follow links containing"],
                                  [body.follow_exclude, "Never follow links containing"]]) {
-        if (list.length > 20) { setError($("startError"), `'${box}' can have at most 20 patterns.`); return; }
-        if (list.some(p => p.length > 200)) { setError($("startError"), `Each pattern in '${box}' can be at most 200 characters.`); return; }
+        if (list.length > 20) { setError($("startError"), `'${box}' can have at most 20 patterns.`); return null; }
+        if (list.some(p => p.length > 200)) { setError($("startError"), `Each pattern in '${box}' can be at most 200 characters.`); return null; }
       }
     }
+    return { body, folderMode };
+  }
+
+  $("startBtn").addEventListener("click", async () => {
+    const req = buildRequest();
+    if (!req) return;
+    const { body, folderMode } = req;
     $("startBtn").disabled = true;
     try {
       const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
@@ -839,9 +949,29 @@
     }
   });
 
+  $("queueBtn").addEventListener("click", async () => {
+    const req = buildRequest();
+    if (!req) return;
+    $("queueBtn").disabled = true;
+    try {
+      await api("/api/queue", { method: "POST", body: JSON.stringify(req.body) });
+      $("startNote").textContent = "Added to the queue.";
+      $("queuePanel").open = true;
+      loadQueue();
+    } catch (e) {
+      setError($("startError"), e.message);
+    } finally {
+      $("queueBtn").disabled = false;
+    }
+  });
+
   function setFolder(folder) {
     liveFolder = folder;
-    if (view.live && folder) $("folder").textContent = `Saved to: ${folder}`;
+    if (view.live && folder) {
+      $("folder").textContent = `Saved to: ${folder}`;
+      view.name = folderName(folder);
+      updateTabs();
+    }
   }
 
   // A search still running after the page was reloaded (or the tab closed and reopened): show it with
@@ -851,7 +981,8 @@
       const run = await api(`/api/runs/${id}`);
       if (FINAL.has(run.status)) return false;
       restoreForm(run.options);  // every description, as the search was started
-      startWatching(id, run.options, run.options.folder ? "folder" : "web");
+      // a re-check reads files like a folder scan does
+      startWatching(id, run.options, run.options.folder || run.options.recheck_from ? "folder" : "web");
       return true;
     } catch (e) {
       console.warn("Couldn't show the running search again:", e);
@@ -1011,10 +1142,10 @@
   // (one from "tag"/"threshold" for runs made before 1.11.0).
   function tagsOf(doc) {
     if (doc && Array.isArray(doc.tags) && doc.tags.length) {
-      return doc.tags.map(t => ({ id: t.id, prompt: t.prompt || "", threshold: t.threshold ?? doc.threshold ?? 0 }));
+      return doc.tags.map(t => ({ id: t.id, prompt: t.prompt || "", rubric: t.rubric || "", threshold: t.threshold ?? doc.threshold ?? 0 }));
     }
     const id = doc && (doc.tag_id || (doc.tag && doc.tag.id));
-    return id ? [{ id, prompt: "", threshold: doc.threshold ?? 0 }] : [];
+    return id ? [{ id, prompt: "", rubric: (doc && (doc.rubric || (doc.tag && doc.tag.rubric))) || "", threshold: doc.threshold ?? 0 }] : [];
   }
   // Sentence-case label for a description: its text, else its tag name.
   function tagLabel(t) {
@@ -1106,6 +1237,8 @@
   function showView(v, list, tags, mode, title, folder, note) {
     const shownList = list.filter(visible);
     view = { ...v, count: shownList.length, shown: 0, tags, mode, chip: null };
+    review = null;  // another search: its review is read again when the tab is opened
+    selectTab("matches", false);
     $("patternsNote").textContent = note || "";
     $("resultsTitle").textContent = title;
     $("grid").replaceChildren(...shownList.map(card));
@@ -1115,10 +1248,11 @@
     show($("backToRun"), !v.live && runId !== null);
     show($("results"), true);
     renderMatches();
+    updateTabs();
   }
 
   function showLive() {
-    showView({ live: true, base: `/api/runs/${runId}` }, [...matches.values()], runTags, runMode, "4. Matches",
+    showView({ live: true, base: `/api/runs/${runId}`, name: folderName(liveFolder) }, [...matches.values()], runTags, runMode, "4. Matches",
              liveFolder, runNote);
   }
   $("backToRun").addEventListener("click", () => {
@@ -1203,11 +1337,346 @@
     const tag = view.chip !== null ? `&tag=${encodeURIComponent(view.chip)}` : "";
     zip.href = view.base ? `${view.base}/zip?min_confidence=${min}${tag}` : "#";
     show(zip, view.shown > 0);
+    updateTabs();
   }
   $("minConf").addEventListener("input", () => {
     $("minConfVal").textContent = Number($("minConf").value).toFixed(2);
     renderMatches();
   });
+
+  // ---- review and teach (1.12.0) ---------------------------------------------------------------
+  // The Review tab of a finished search (the current one or a past one): matches and near-misses side by side,
+  // Right / Wrong marks for one description at a time (saved in the search's folder), a suggested tighter
+  // checklist, a re-check of the pictures already saved, and an export of the marks.
+  const SVG_OPEN = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">';
+  // Lucide icons (ISC licence), stroke 2, drawn in the text colour.
+  const ICONS = {
+    thumbsUp: '<path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/>',
+    thumbsDown: '<path d="M17 14V2"/><path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"/>',
+    arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    arrowDown: '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    pause: '<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+    play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+    skipForward: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
+  };
+  function icon(name) {  // fixed markup from ICONS above, never page or search text
+    const t = document.createElement("template");
+    t.innerHTML = SVG_OPEN + ICONS[name] + "</svg>";
+    return t.content.firstElementChild;
+  }
+  function iconButton(name, text, attrs = {}) {
+    const b = el("button", { type: "button", ...attrs });
+    b.append(icon(name), el("span", {}, text));
+    return b;
+  }
+
+  const NEAR_MIN = 0.2;  // a near-miss: the model's chance of "yes" was at least this
+  let tab = "matches";
+  let review = null;  // the open review: {name, near, labels, capped, capMsg, tag, newRubric, busy, shown}
+
+  function folderName(path) { return (path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop(); }
+  // The model's chance of "yes" for one description's result (its confidence is for its own answer).
+  function pYes(r) { const c = Number(r.confidence); return r.match ? c : 1 - c; }
+  const reviewBase = () => `/api/history/${encodeURIComponent(review.name)}`;
+  const reviewTag = () => view.tags.find(t => t.id === review.tag) || view.tags[0];
+
+  function reviewable() { return !!view.name && (!view.live || FINAL.has(status)); }
+  function updateTabs() {
+    const on = reviewable();
+    show($("resultsTabs"), on);
+    if (!on && tab === "review") selectTab("matches");
+  }
+  function selectTab(t, load = true) {
+    tab = t;
+    $("tabMatches").setAttribute("aria-selected", String(t === "matches"));
+    $("tabReview").setAttribute("aria-selected", String(t === "review"));
+    show($("matchesPane"), t === "matches");
+    show($("reviewPane"), t === "review");
+    if (t === "review" && load) openReview();
+  }
+  $("tabMatches").addEventListener("click", () => selectTab("matches"));
+  $("tabReview").addEventListener("click", () => selectTab("review"));
+
+  async function openReview() {
+    const name = view.name;
+    if (!name) return;
+    if (review && review.name === name) { renderReview(); return; }
+    setError($("reviewError"), "");
+    try {
+      const d = await api(`/api/history/${encodeURIComponent(name)}/review`);
+      if (name !== view.name) return;  // another search is shown now
+      review = { name, near: d.near_misses, labels: d.labels, capped: d.near_misses_capped, capMsg: d.capped_message,
+                 tag: view.tags.length ? view.tags[0].id : null, newRubric: {}, busy: false, shown: { matches: [], near: [] } };
+      renderReview();
+    } catch (e) {
+      setError($("reviewError"), `Couldn't open the review: ${e.message}`);
+    }
+  }
+
+  function renderReview() {
+    if (!review || !view.tags.length) return;
+    const tag = reviewTag();
+    review.tag = tag.id;
+    const chips = $("reviewChips");
+    show(chips, view.tags.length > 1);
+    chips.replaceChildren(...(view.tags.length > 1 ? view.tags : []).map(t => {
+      const b = el("button", { type: "button", "aria-pressed": String(t.id === tag.id) }, tagLabel(t));
+      b.addEventListener("click", () => { review.tag = t.id; renderReview(); });
+      return b;
+    }));
+    $("reviewNote").textContent = review.capped ? review.capMsg : "";
+    const base = reviewBase();
+    const matchList = [...$("grid").children].map(c => c._match)
+      .filter(m => { const r = (m.tags || {})[tag.id]; return r && r.passed; });
+    const nearList = review.near.filter(n => n.tags[tag.id] && pYes(n.tags[tag.id]) >= NEAR_MIN - 1e-9)
+      .sort((a, b) => pYes(b.tags[tag.id]) - pYes(a.tags[tag.id]));
+    review.shown = { matches: matchList, near: nearList };
+    $("rvMatchesTitle").textContent = `Matches (${matchList.length})`;
+    $("rvNearTitle").textContent = `Near-misses (${nearList.length})`;
+    show($("rvMatchesEmpty"), matchList.length === 0);
+    show($("rvNearEmpty"), nearList.length === 0);
+    $("rvMatches").replaceChildren(...matchList.map(m =>
+      reviewCard("match", m.file, `${base}/files/${encodeURIComponent(m.file)}`, m.tags[tag.id], m)));
+    $("rvNear").replaceChildren(...nearList.map(n =>
+      reviewCard("near", n.key, `${base}/near-miss/${n.sha256}`, n.tags[tag.id], n)));
+    updateTeach();
+  }
+
+  function reviewCard(kind, key, fileUrl, r, entry) {
+    const c = el("div", { class: "card" });
+    const thumb = el("a", { class: "thumb", href: fileUrl, target: "_blank", rel: "noopener" });
+    thumb.append(el("img", { src: fileUrl, alt: r.evidence || "picture", loading: "lazy" }));
+    const meta = el("div", { class: "meta" });
+    const conf = Math.round(Number(r.confidence) * 100);
+    meta.append(el("span", { class: "conf" }, kind === "match" ? `${conf}% confident` : `Said ${r.match ? "yes" : "no"}, ${conf}% sure`),
+                el("span", { class: "evidence" }, r.evidence || ""));
+    if (sizeText(entry)) meta.append(el("span", { class: "dims" }, sizeText(entry)));
+    meta.append(markRow(key));
+    c.append(thumb, meta);
+    return c;
+  }
+
+  // Right / Wrong for one picture and the chosen description. A mark toggles: the same button again clears it.
+  function markRow(key) {
+    const row = el("div", { class: "mark-row", role: "group", "aria-label": "Does this picture match the description?" });
+    const right = iconButton("thumbsUp", "Right", { class: "mark-right", "aria-pressed": "false" });
+    const wrong = iconButton("thumbsDown", "Wrong", { class: "mark-wrong", "aria-pressed": "false" });
+    const paint = () => {
+      const v = ((review.labels[review.tag]) || {})[key];
+      right.setAttribute("aria-pressed", String(v === true));
+      wrong.setAttribute("aria-pressed", String(v === false));
+    };
+    right.addEventListener("click", () => setMark(key, true, row, paint));
+    wrong.addEventListener("click", () => setMark(key, false, row, paint));
+    paint();
+    row.append(right, wrong);
+    return row;
+  }
+
+  async function setMark(key, want, row, paint) {
+    const r = review, tagId = r.tag;
+    const marks = r.labels[tagId] || (r.labels[tagId] = {});
+    const prev = marks[key];
+    const value = prev === want ? null : want;
+    const put = (v) => { if (v === undefined || v === null) delete marks[key]; else marks[key] = v; };
+    setError($("reviewError"), "");
+    put(value);
+    paint();
+    updateTeach();
+    const buttons = row.querySelectorAll("button");
+    buttons.forEach(b => b.disabled = true);  // one request per picture at a time: the last click wins on the server too
+    try {
+      await api(`/api/history/${encodeURIComponent(r.name)}/labels`,
+                { method: "POST", body: JSON.stringify({ tag_id: tagId, key, value }) });
+    } catch (e) {
+      put(prev);
+      if (review === r) { paint(); updateTeach(); }
+      setError($("reviewError"), `Couldn't save the mark: ${e.message}`);
+    } finally {
+      buttons.forEach(b => b.disabled = false);
+    }
+  }
+
+  function updateTeach() {
+    const tag = reviewTag(), marks = review.labels[tag.id] || {};
+    let fp = 0, missed = 0, marked = 0;
+    for (const m of review.shown.matches) { const v = marks[m.file]; if (v !== undefined) marked++; if (v === false) fp++; }
+    for (const n of review.shown.near) { const v = marks[n.key]; if (v !== undefined) marked++; if (v === true) missed++; }
+    const wrong = fp + missed;
+    $("teachTitle").textContent = view.tags.length > 1 ? `Teach it: ${tagLabel(tag)}` : "Teach it";
+    $("teachCount").textContent = wrong
+      ? `${wrong} marked wrong: ${fp} wrongly kept, ${missed} missed.`
+      : "Mark a match Wrong, or a near-miss Right, to get a suggestion.";
+    $("suggestBtn").disabled = wrong === 0 || review.busy;
+    $("recheckBtn").disabled = review.busy;
+    const ex = $("exportBtn");
+    show(ex, marked > 0);
+    ex.href = `${reviewBase()}/labels-export?tag=${encodeURIComponent(tag.id)}`;
+    $("oldRubric").value = tag.rubric || "";
+    $("newRubric").value = review.newRubric[tag.id] || "";
+    $("suggestNote").textContent = "";
+  }
+
+  $("newRubric").addEventListener("input", () => { if (review) review.newRubric[review.tag] = $("newRubric").value; });
+
+  $("suggestBtn").addEventListener("click", async () => {
+    const r = review, tag = reviewTag();
+    setError($("reviewError"), "");
+    r.busy = true;
+    $("suggestBtn").disabled = true;
+    $("suggestBtn").textContent = "Suggesting…";
+    try {
+      const res = await api(`/api/history/${encodeURIComponent(r.name)}/suggest`,
+                            { method: "POST", body: JSON.stringify({ tag_id: tag.id }) });
+      if (review !== r) return;
+      r.newRubric[tag.id] = res.rubric;
+      if (reviewTag().id === tag.id) {
+        $("newRubric").value = res.rubric;
+        $("suggestNote").textContent = `Based on ${res.examples} picture${res.examples === 1 ? "" : "s"} marked wrong ` +
+          `(${res.false_positives} wrongly kept, ${res.missed} missed). Edit it if you like, then re-check.`;
+      }
+    } catch (e) {
+      setError($("reviewError"), e.message);
+    } finally {
+      r.busy = false;
+      $("suggestBtn").textContent = "Suggest a tighter checklist";
+      if (review === r) { const note = $("suggestNote").textContent; updateTeach(); $("suggestNote").textContent = note; }
+    }
+  });
+
+  $("recheckBtn").addEventListener("click", async () => {
+    const r = review;
+    setError($("reviewError"), "");
+    // The new checklist of every description where one was written, else the old one.
+    const tags = view.tags.map(t => ({
+      id: t.id, rubric: (r.newRubric[t.id] || "").trim() || t.rubric, threshold: t.threshold, prompt: t.prompt || "",
+    }));
+    const bad = tags.find(t => !t.rubric || t.rubric.length > 2000);
+    if (bad) { setError($("reviewError"), `The checklist for '${bad.id}' must be 1 to 2000 characters.`); return; }
+    r.busy = true;
+    $("recheckBtn").disabled = true;
+    $("suggestBtn").disabled = true;
+    try {
+      const res = await api(`/api/history/${encodeURIComponent(r.name)}/recheck`, { method: "POST", body: JSON.stringify({ tags }) });
+      await watchRun(res.run_id);
+    } catch (e) {
+      setError($("reviewError"), e.message);
+    } finally {
+      r.busy = false;
+      if (review === r) updateTeach();
+    }
+  });
+
+  // A search that was just started by the server (a re-run, a re-check, the queue): watch it live, or if it is
+  // already over, open it from Past searches.
+  async function watchRun(id) {
+    if (await resumeWatching(id)) return;
+    try {
+      const run = await api(`/api/runs/${id}`);
+      await openByName(folderName(run.folder));
+    } catch (e) {
+      $("historyError").textContent = `Couldn't open the new search: ${e.message}`;
+      show($("historyError"), true);
+    }
+  }
+  async function openByName(name) {
+    await loadHistory();
+    const it = historyItems.find(x => x.id === name);
+    if (it) await openHistory(it);
+  }
+
+  // ---- the search queue (1.12.0) -------------------------------------------------------------------
+  // The page asks the server for the queue every 3 seconds (and after each of its own actions); the server
+  // runs the queue, so it carries on with the page closed.
+  let queue = { items: [], paused: false, readonly: false, note: "" };
+  let queueKey = "", queueSeen = false;
+  const QUEUE_STATE = { waiting: "Waiting", running: "Running", done: "Done", failed: "Failed", skipped: "Skipped" };
+
+  async function loadQueue() {
+    let q;
+    try { q = await api("/api/queue"); } catch { return; }
+    const key = JSON.stringify(q);
+    if (!queueSeen) { queueSeen = true; if (q.items.length) $("queuePanel").open = true; }
+    if (key === queueKey) return;
+    queueKey = key;
+    queue = q;
+    renderQueue();
+  }
+  async function queueAction(path, body) {
+    setError($("queueError"), "");
+    try {
+      queue = await api(`/api/queue/${path}`, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
+      queueKey = JSON.stringify(queue);
+      renderQueue();
+    } catch (e) {
+      setError($("queueError"), e.message);
+    }
+  }
+
+  function renderQueue() {
+    const items = queue.items;
+    const waiting = items.filter(i => i.state === "waiting").length;
+    const running = items.some(i => i.state === "running");
+    const finished = items.some(i => ["done", "failed", "skipped"].includes(i.state));
+    const focus = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.fk : null;
+    $("queueCount").textContent = items.length ? `(${waiting} waiting${running ? ", 1 running" : ""})` : "";
+    const pauseBtn = $("queuePauseBtn");
+    pauseBtn.replaceChildren(icon(queue.paused ? "play" : "pause"), el("span", {}, queue.paused ? "Resume queue" : "Pause queue"));
+    pauseBtn.dataset.fk = "pause";
+    $("queueSkipBtn").replaceChildren(icon("skipForward"), el("span", {}, "Skip current"));
+    $("queueSkipBtn").dataset.fk = "skip";
+    $("queueSkipBtn").disabled = !running;
+    $("queueClearBtn").disabled = !finished;
+    $("queueClearBtn").dataset.fk = "clear";
+    $("queueNote").textContent = queue.readonly
+      ? "The queue was saved by a newer version of the app, so it is shown here but can't be changed."
+      : [queue.paused && waiting ? "The queue is paused: press Resume queue to start the first waiting search." : "", queue.note]
+          .filter(Boolean).join(" ");
+    show($("queueEmpty"), items.length === 0);
+    $("queueList").replaceChildren(...items.map((it, n) => {
+      const row = el("div", { class: "qrow" });
+      const info = el("div", { class: "qinfo" });
+      info.append(el("b", {}, it.label));
+      if (it.error) info.append(el("div", { class: "hint" }, it.error));
+      row.append(el("span", { class: `pill ${it.state}` }, QUEUE_STATE[it.state] || it.state), info);
+      const add = (b, fk, fn) => { b.dataset.fk = `${fk}-${it.id}`; b.addEventListener("click", fn); row.append(b); };
+      if (it.state === "waiting") {
+        add(iconButton("arrowUp", "Up"), "up", () => queueAction("move", { id: it.id, direction: "up" }));
+        add(iconButton("arrowDown", "Down"), "down", () => queueAction("move", { id: it.id, direction: "down" }));
+        add(iconButton("x", "Remove"), "rm", () => queueAction("remove", { id: it.id }));
+      } else if (it.state === "running" && it.run_id) {
+        add(el("button", { type: "button" }, "Watch"), "watch", () => watchRun(it.run_id));
+      } else if (it.folder && (it.state === "done" || it.state === "failed")) {
+        add(el("button", { type: "button" }, "View"), "view", () => openByName(it.folder));
+      }
+      return row;
+    }));
+    if (focus) {
+      const again = [...document.querySelectorAll("#queuePanel [data-fk]")].find(b => b.dataset.fk === focus && !b.disabled);
+      if (again) again.focus();
+    }
+  }
+  $("queuePauseBtn").addEventListener("click", () => queueAction(queue.paused ? "resume" : "pause"));
+  $("queueSkipBtn").addEventListener("click", () => queueAction("skip"));
+  $("queueClearBtn").addEventListener("click", () => queueAction("clear"));
+  setInterval(loadQueue, 3000);
+  loadQueue();
+
+  async function rerunNew(it, btn) {
+    show($("historyError"), false);
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/history/${encodeURIComponent(it.id)}/rerun-new`, { method: "POST" });
+      await watchRun(r.run_id);
+    } catch (e) {
+      $("historyError").textContent = `Couldn't start it: ${e.message}`;
+      show($("historyError"), true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
 
   // ---- history -------------------------------------------------------------------------------
   const HISTORY_STATUS = { ...STATUS_TEXT, interrupted: "Interrupted" };
@@ -1216,6 +1685,7 @@
     try { return new URL(url).host; } catch { return url || "?"; }
   }
   function where(it) {
+    if (it.source === "recheck") return `re-check of ${it.start_url || "?"}`;
     return it.source === "folder" ? `folder ${it.start_url || "?"}` : hostOf(it.start_url);
   }
   // Every description of a past search: "Red hair + Smiling (all must match)".
@@ -1239,9 +1709,13 @@
     }
   });
 
+  let historyItems = [];
+  const NO_SEEN_NOTE = "This search was made before 1.12.0, so pictures are downloaded again; ones the model already checked are instant.";
+
   async function loadHistory() {
     let items = [];
     try { items = await api("/api/history"); } catch { return; }
+    historyItems = items;
     show($("historyEmpty"), items.length === 0);
     $("historyList").replaceChildren(...items.map((it) => {
       const row = el("div", { class: "hrow" });
@@ -1252,7 +1726,16 @@
       const pill = el("span", { class: `pill ${it.status}` }, HISTORY_STATUS[it.status] || it.status);
       const btn = el("button", {}, "View");
       btn.addEventListener("click", () => openHistory(it));
-      row.append(info, pill, btn);
+      const btns = el("div", { class: "hbtns" });
+      btns.append(btn);
+      if (it.source !== "recheck" && !["running", "paused", "starting"].includes(it.status)) {
+        const again = el("button", { type: "button", title: "Starts a new search like this one that skips the pictures it saw" },
+                         "Run again, new images only");
+        again.addEventListener("click", () => rerunNew(it, again));
+        btns.append(again);
+        if (!it.has_seen) info.append(el("div", { class: "hint" }, NO_SEEN_NOTE));
+      }
+      row.append(info, pill, btns);
       return row;
     }));
   }
@@ -1265,7 +1748,7 @@
     } else {
       try {
         const doc = await api(`/api/history/${encodeURIComponent(it.id)}`);
-        showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}` }, doc.matches,
+        showView({ live: false, base: `/api/history/${encodeURIComponent(it.id)}`, name: it.id }, doc.matches,
                  tagsOf(doc), doc.mode === "all" ? "all" : "any", `Past search: ${whatText(it)} in ${where(it)}`,
                  doc.folder, patternsText(doc.options));
       } catch (e) {

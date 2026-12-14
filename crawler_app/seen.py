@@ -1,0 +1,90 @@
+"""What a run has already looked at (1.12.0): <run>/seen.json.gz, gzip JSON
+
+    {"version": 1, "urls": [picture addresses], "sha256": [content hashes]}
+
+Every run writes one (also when cancelled), so "Run again, new images only" can skip, before downloading,
+a picture address an earlier run considered and, before judging, a picture whose content hash an earlier run
+fetched or read. A folder scan has no addresses worth keeping (a path says little about a file), so it
+records and skips by content hash only. Older runs have no such file: loading one gives None.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Iterable
+
+from .storage import _unlink_quietly, json_bytes
+
+SEEN_FILE = "seen.json.gz"
+VERSION = 1
+MAX_URL_LEN = 2000
+MAX_ENTRIES = 500_000  # per list: a run is bounded by its own limits, this only stops a runaway
+MAX_FILE_BYTES = 200 * 1024 * 1024  # a seen.json.gz bigger than this is not read
+
+
+class SeenSet:
+    """What one run has seen. Added to from the event loop, written from a worker thread: the lock only
+    guards the two sets."""
+
+    def __init__(self) -> None:
+        self.urls: set[str] = set()
+        self.sha256: set[str] = set()
+        self._lock = threading.Lock()
+        self._version = 0
+        self._written = 0
+
+    def add_urls(self, urls: Iterable[str]) -> None:
+        with self._lock:
+            for u in urls:
+                if u[:4].lower() == "http" and len(u) <= MAX_URL_LEN and u not in self.urls and len(self.urls) < MAX_ENTRIES:
+                    self.urls.add(u)
+                    self._version += 1
+
+    def add_sha(self, sha256: str) -> None:
+        with self._lock:
+            if sha256 not in self.sha256 and len(self.sha256) < MAX_ENTRIES:
+                self.sha256.add(sha256)
+                self._version += 1
+
+    @property
+    def dirty(self) -> bool:
+        return self._version != self._written
+
+    def write(self, folder: Path) -> None:
+        """seen.json.gz in `folder`, atomically (written beside it, then put in place)."""
+        with self._lock:
+            version = self._version
+            doc = {"version": VERSION, "urls": sorted(self.urls), "sha256": sorted(self.sha256)}
+        target = folder / SEEN_FILE
+        tmp = folder / (SEEN_FILE + ".part")
+        try:
+            tmp.write_bytes(gzip.compress(json_bytes(doc), compresslevel=6, mtime=0))
+            os.replace(tmp, target)
+        except BaseException:
+            _unlink_quietly(tmp)
+            raise
+        self._written = max(self._written, version)
+
+
+def load_seen(folder: Path) -> tuple[set[str], set[str]] | None:
+    """(addresses, hashes) a finished run saw; None when it has no seen.json.gz (a run from before 1.12.0)
+    or the file cannot be read. Blocking: call it in a worker thread."""
+    path = folder / SEEN_FILE
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return None
+        doc = json.loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
+    except (OSError, ValueError, EOFError):
+        return None
+    if not isinstance(doc, dict) or doc.get("version") != VERSION:
+        return None
+    urls = doc.get("urls")
+    shas = doc.get("sha256")
+    return (
+        {u for u in urls if isinstance(u, str)} if isinstance(urls, list) else set(),
+        {h for h in shas if isinstance(h, str)} if isinstance(shas, list) else set(),
+    )
