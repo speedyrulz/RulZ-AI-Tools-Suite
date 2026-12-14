@@ -521,6 +521,12 @@ class Run:
         scan; a file that is gone is skipped and counted as an error."""
         s = self.s
         items = await asyncio.to_thread(lambda: recheck_items(self._source_run_folder(self.opts.recheck_from)))
+        for item in items:
+            if item["path"] is None:  # points outside the search: nothing is read, it is counted as an error
+                self._bump("images_found")
+                self._bump("fetch_errors")
+                self._error(f"file {item['name']}: not inside this search's folder; skipped")
+        items = [item for item in items if item["path"] is not None]
         where = {item["path"]: (item["url"], item["page"]) for item in items}
         await self._read_ahead(
             [item["path"] for item in items],

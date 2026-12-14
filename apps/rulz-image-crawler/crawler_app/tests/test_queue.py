@@ -299,3 +299,50 @@ def test_pausing_while_the_queue_is_starting_an_item_stops_it(tmp_path):
         wait_until(lambda: _states(c) == ["waiting"], what="the item waiting again")
         c.post("/api/queue/resume")
         wait_until(lambda: _states(c) == ["done"], 60)
+
+
+def test_a_skip_between_the_start_and_the_stored_run_id_cancels_the_run(tmp_path):
+    """The item is "running" with no run id while its search starts. A Skip then has no run to cancel; the run, once
+    started, must be cancelled instead of going on under a "skipped" row (and blocking the next item)."""
+    from crawler_app.search_queue import QueueRunner
+
+    store = QueueStore(tmp_path / "queue.json")
+    store.add({"folder": "a"}, False, "a")
+    store.add({"folder": "b"}, False, "b")
+    store.paused = False
+
+    class FakeRun:
+        id = "run-a"
+        finished = False
+        status = "running"
+        message = ""
+        storage = None
+        cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+            self.finished = True
+            self.status = "cancelled"
+
+    runs: dict = {}
+    made = []
+
+    async def start(item):
+        if item["label"] == "a":
+            assert await runner.skip_current() is True  # the user presses Skip while it is being started
+        run = FakeRun()
+        run.id = f"run-{item['label']}"
+        runs[run.id] = run
+        made.append(run)
+        return run
+
+    runner = QueueRunner(store, start, lambda: runs, tick_s=0.01)
+
+    async def go():
+        await runner.tick()
+        assert made[0].cancelled is True  # not left going
+        assert store.snapshot()["items"][0]["state"] == "skipped"
+        await runner.tick()  # nothing active any more: b starts
+        assert [r.id for r in made] == ["run-a", "run-b"] and made[1].cancelled is False
+
+    asyncio.run(go())

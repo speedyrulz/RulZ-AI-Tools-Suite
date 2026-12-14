@@ -27,6 +27,10 @@ MAX_URL_LEN = 2000
 MAX_ENTRIES = 500_000  # per list: a run is bounded by its own limits, this only stops a runaway
 MAX_FILE_BYTES = 200 * 1024 * 1024  # a seen.json.gz bigger than this is not read
 MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024  # nor one that unpacks to more than this (a "gzip bomb", or damage)
+MAX_SHA_LEN = 64  # a SHA-256 in hex
+# What a write may produce (unpacked): always under the read limit, so a list this app wrote is never dropped on
+# reading. Hashes (at most MAX_ENTRIES of MAX_SHA_LEN) always fit; addresses are added while the budget lasts.
+WRITE_BUDGET_BYTES = 48 * 1024 * 1024
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +56,7 @@ class SeenSet:
 
     def add_sha(self, sha256: str) -> None:
         with self._lock:
-            if sha256 not in self.sha256 and len(self.sha256) < MAX_ENTRIES:
+            if len(sha256) <= MAX_SHA_LEN and sha256 not in self.sha256 and len(self.sha256) < MAX_ENTRIES:
                 self.sha256.add(sha256)
                 self._version += 1
 
@@ -65,7 +69,8 @@ class SeenSet:
         with self._write_lock:  # taken before the snapshot: a later write always holds the newer state
             with self._lock:
                 version = self._version
-                doc = {"version": VERSION, "urls": sorted(self.urls), "sha256": sorted(self.sha256)}
+                urls, shas = sorted(self.urls), sorted(self.sha256)
+            doc = {"version": VERSION, "urls": _fit(urls, shas), "sha256": shas}
             target = folder / SEEN_FILE
             tmp = folder / (SEEN_FILE + ".part")
             try:
@@ -75,6 +80,19 @@ class SeenSet:
                 _unlink_quietly(tmp)
                 raise
             self._written = max(self._written, version)
+
+
+def _fit(urls: list[str], shas: list[str]) -> list[str]:
+    """The addresses that fit in WRITE_BUDGET_BYTES after the hashes (which are kept whole)."""
+    used = 64 + sum(len(json_bytes(h)) + 2 for h in shas)
+    kept: list[str] = []
+    for u in urls:
+        used += len(json_bytes(u)) + 2
+        if used > WRITE_BUDGET_BYTES:
+            log.warning("seen list over its size budget: %d of %d addresses kept (all hashes kept)", len(kept), len(urls))
+            break
+        kept.append(u)
+    return kept
 
 
 def load_seen(folder: Path) -> tuple[set[str], set[str]] | None:
@@ -89,6 +107,9 @@ def load_seen(folder: Path) -> tuple[set[str], set[str]] | None:
         data = d.decompress(raw, MAX_DECOMPRESSED_BYTES + 1)
         if not d.eof and len(data) <= MAX_DECOMPRESSED_BYTES:
             return None  # cut short
+        if d.eof and d.unused_data:
+            log.warning("%s has data after its first gzip member; read as having no seen list", path)
+            return None  # an extra member (or garbage) is never unpacked, so the size check could not cover it
         if len(data) > MAX_DECOMPRESSED_BYTES or d.unconsumed_tail:
             log.warning("%s unpacks to more than %d bytes; read as having no seen list", path, MAX_DECOMPRESSED_BYTES)
             return None

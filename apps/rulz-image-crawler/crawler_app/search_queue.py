@@ -357,19 +357,22 @@ class QueueRunner:
             self.note = ""
             return
         self.note = ""
-        now = await asyncio.to_thread(store.get, claimed["id"])
-        if now is None or now["state"] != "running":  # skipped or removed while it started
+        # Stored only while the item is still running; the answer says whether it was (a Skip that came in
+        # between has nothing to cancel yet, so the run is cancelled here, never left going under a "skipped" row).
+        stored = await asyncio.to_thread(store.update, claimed["id"], "running", run_id=run.id)
+        if stored is None:
             run.cancel()
-            return
-        await asyncio.to_thread(store.update, claimed["id"], "running", run_id=run.id)
 
     async def skip_current(self) -> bool:
         """Cancels the running queue item and marks it skipped; the next one starts once nothing runs."""
         item = await asyncio.to_thread(self.store.running)
         if item is None:
             return False
-        await asyncio.to_thread(self.store.update, item["id"], state="skipped", error=None)
-        run = self._runs().get(item["run_id"]) if item["run_id"] else None
+        after = await asyncio.to_thread(self.store.update, item["id"], "running", state="skipped", error=None)
+        if after is None:
+            return False  # it ended (or was skipped) in the meantime
+        run_id = after["run_id"]  # as stored at the moment it was skipped, which may be later than `item`
+        run = self._runs().get(run_id) if run_id else None
         if run is not None:
             run.cancel()
         return True
