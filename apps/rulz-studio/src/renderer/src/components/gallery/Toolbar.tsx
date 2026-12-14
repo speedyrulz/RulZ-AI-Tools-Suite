@@ -13,6 +13,18 @@ const SORTS: { value: Sort; label: string }[] = [
   { value: 'rating', label: 'Best rated' }
 ]
 
+/** The filter changes for one kind box: only one kind filter applies, so ticking one unticks the other. */
+export function kindPatch(which: 'gridsOnly' | 'videosOnly', on: boolean): { gridsOnly?: boolean; videosOnly?: boolean } {
+  return which === 'gridsOnly' ? { gridsOnly: on, ...(on ? { videosOnly: false } : {}) } : { videosOnly: on, ...(on ? { gridsOnly: false } : {}) }
+}
+
+/** The result count with the right noun for what is filtered. */
+export function countLabel(total: number, f: { gridsOnly: boolean; videosOnly: boolean }): string {
+  if (f.gridsOnly) return `${total} ${total === 1 ? 'grid' : 'grids'}`
+  if (f.videosOnly) return `${total} ${total === 1 ? 'video' : 'videos'}`
+  return `${total} pictures`
+}
+
 export function Toolbar() {
   const filters = useGallery((s) => s.filters)
   const tags = useGallery((s) => s.tags)
@@ -49,13 +61,13 @@ export function Toolbar() {
             </option>
           ))}
         </Select>
-        <Checkbox checked={filters.gridsOnly} onChange={(gridsOnly) => setFilters({ gridsOnly })}>
+        <Checkbox checked={filters.gridsOnly} onChange={(on) => setFilters(kindPatch('gridsOnly', on))}>
           Grids only
         </Checkbox>
-        <Checkbox checked={filters.videosOnly} onChange={(videosOnly) => setFilters({ videosOnly })}>
+        <Checkbox checked={filters.videosOnly} onChange={(on) => setFilters(kindPatch('videosOnly', on))}>
           Videos only
         </Checkbox>
-        <span className="text-xs text-faint tabular-nums">{total} pictures</span>
+        <span className="text-xs text-faint tabular-nums">{countLabel(total, filters)}</span>
       </div>
       {filters.testId && (
         <div className="flex flex-wrap items-center gap-2">

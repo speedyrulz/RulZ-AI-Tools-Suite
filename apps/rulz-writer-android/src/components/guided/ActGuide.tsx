@@ -149,7 +149,7 @@ function NoteSheet({
     >
       <div className="space-y-4 px-4 pb-4">
         <Field label="Note" hint={hint}>
-          <Textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+          <Textarea rows={3} value={note} disabled={sending} onChange={(e) => setNote(e.target.value)} />
         </Field>
       </div>
     </Sheet>
@@ -176,7 +176,10 @@ function ActsProposalCard({ proposal }: { proposal: GuidedActProposal }) {
   return (
     <CardShell title="Suggested acts" note="Edit the acts, choose how the chapters are split, then accept. Nothing changes until you accept.">
       <Warnings list={proposal.warnings} />
-      <ActListEditor draft={draft} set={(fn) => edit(proposal.id, fn)} storyChapters={planDefaults(story).chapters} />
+      {/* No typing while Accept is on its way: what is typed then would be dropped with the draft. */}
+      <fieldset disabled={applying} className="m-0 min-w-0 border-0 p-0">
+        <ActListEditor draft={draft} set={(fn) => edit(proposal.id, fn)} storyChapters={planDefaults(story).chapters} />
+      </fieldset>
       {conflict && (
         <div className="rounded-xl border border-danger-border bg-danger-bg p-2.5">
           <p className="text-[13.5px] text-danger-text">{conflict.message}</p>
@@ -262,7 +265,10 @@ function ActGuideEditSheet({ guide, onClose }: { guide: GuidedActGuide; onClose:
       }
     >
       <div className="space-y-3 px-4 pb-4">
-        <ActListEditor draft={draft} set={(fn) => setDraft((d) => fn(d))} storyChapters={planDefaults(story).chapters} />
+        {/* No typing while Save is on its way: the sheet closes when it succeeds and the text would be lost. */}
+        <fieldset disabled={saving} className="m-0 min-w-0 border-0 p-0">
+          <ActListEditor draft={draft} set={(fn) => setDraft((d) => fn(d))} storyChapters={planDefaults(story).chapters} />
+        </fieldset>
         {message && <p className="text-[13.5px] text-danger">{message}</p>}
         {conflict && (
           <div className="flex flex-wrap gap-2">

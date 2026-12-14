@@ -97,7 +97,8 @@ function persistDrafts(): void {
 async function flushDrafts(): Promise<void> {
   if (draftWrite) clearTimeout(draftWrite)
   draftWrite = null
-  if (draftsCache) await savePref('drafts', draftsCache)
+  // Only an explicit false is a failure (a stand-in for savePref may answer nothing).
+  if (draftsCache && (await savePref('drafts', draftsCache)) === false) throw new Error('the phone’s app storage refused it.')
 }
 
 const computerId = (): string => currentComputer()?.id ?? ''
@@ -255,7 +256,9 @@ export function createEditor(): EditorStore {
               await storeDraft(after)
               await flushDrafts()
             } catch (e) {
-              toast.error(`Your unsaved text couldn’t be kept: ${errorMessage(e)}`)
+              // Neither the computer nor the phone holds it: the file stays open, so the text is not lost.
+              toast.error(`Your unsaved text couldn’t be kept: ${errorMessage(e)} It stays open here; try again when your computer is reachable.`)
+              return false
             }
           }
         } finally {

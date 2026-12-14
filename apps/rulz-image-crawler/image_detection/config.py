@@ -2,19 +2,46 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 
-def _env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name)
-    return int(raw) if raw not in (None, "") else default
+log = logging.getLogger("image_detection.config")
 
 
-def _env_float(name: str, default: float) -> float:
+def _env_int(name: str, default: int, minimum: int | None = 1) -> int:
+    """An integer setting. Text that is not a number falls back to the default (with a warning) instead
+    of stopping the app from starting; a value under `minimum` is raised to it (None = no minimum)."""
     raw = os.environ.get(name)
-    return float(raw) if raw not in (None, "") else default
+    if raw in (None, ""):
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        log.warning("%s=%r is not a whole number; using %s", name, raw, default)
+        return default
+    if minimum is not None and value < minimum:
+        log.warning("%s=%s is below %s; using %s", name, value, minimum, minimum)
+        return minimum
+    return value
+
+
+def _env_float(name: str, default: float, positive: bool = True) -> float:
+    """A number setting: must be finite (and above zero when `positive`), otherwise the default is used."""
+    raw = os.environ.get(name)
+    if raw in (None, ""):
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = float("nan")
+    if not math.isfinite(value) or (positive and value <= 0):
+        log.warning("%s=%r is not a usable number; using %s", name, raw, default)
+        return default
+    return value
 
 
 @dataclass
@@ -50,7 +77,7 @@ class Settings:
 
     # API limits / defaults
     max_images_per_call: int = field(default_factory=lambda: _env_int("MAX_IMAGES_PER_CALL", 64))
-    default_threshold: float = field(default_factory=lambda: _env_float("DEFAULT_THRESHOLD", 0.7))
+    default_threshold: float = field(default_factory=lambda: _env_float("DEFAULT_THRESHOLD", 0.7, positive=False))
 
     # Cache (default is inside the package folder, independent of the working directory)
     cache_path: Path = field(
@@ -61,7 +88,7 @@ class Settings:
 
     # Rows kept per cache table (results, prepared, expansions); the oldest are dropped when the cache
     # opens. 0 = no limit. About 84 MB per 100,000 images.
-    cache_max_rows: int = field(default_factory=lambda: _env_int("IMAGE_CACHE_MAX_ROWS", 300000))
+    cache_max_rows: int = field(default_factory=lambda: _env_int("IMAGE_CACHE_MAX_ROWS", 300000, 0))
 
     def __post_init__(self) -> None:
         if self.llama_urls is None:

@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   AgentStatus,
   ContextUsage,
+  PendingNote,
   PendingPrompt,
   ProjectInfo,
   ProjectState,
@@ -14,6 +15,7 @@ import type {
   TimelineItem
 } from '@shared/types'
 import { errorMessage, invoke, on } from '../lib/api'
+import { notesAfterEvent } from '../lib/composerLogic'
 import { useUi } from './ui'
 
 // The same state and event handling as the computer's workspace, fed over the connection.
@@ -28,12 +30,16 @@ interface WorkspaceState {
   running: boolean
   status: AgentStatus
   prompt: PendingPrompt | null
+  /** Notes written while the task runs, waiting for the agent's next step (RulZ Coding Agent 0.11.0 or later sends them). */
+  notes: PendingNote[]
   runCommand: string | null
   memory: string
   context: ContextUsage | null
   run: RunState | null
   /** Task whose steps and files are shown; null = the latest. */
   selectedTaskId: string | null
+  /** Counts finished resyncs: the notifications (stores/alerts.ts) trust this store only after one following a change of computer. */
+  synced: number
 
   /** Picks up the project open on the computer (after connecting). */
   resync: () => Promise<void>
@@ -43,13 +49,26 @@ interface WorkspaceState {
   close: () => Promise<void>
   send: (text: string, promptId?: string, attachments?: string[]) => Promise<boolean>
   stop: () => void
-  answer: (promptId: string, answer: PromptAnswer) => Promise<boolean>
+  /** A note for the running task: before its next step, or at once (cutting the model's reply short) with `interrupt`. Needs RulZ Coding Agent 0.11.0. */
+  addNote: (text: string, interrupt: boolean) => Promise<boolean>
+  cancelNote: (id: string) => void
+  /** Cuts the model's current reply short so the waiting notes apply now. */
+  interrupt: () => void
+  /** Delete a message (a request takes its replies with it) and run the latest request again, edited when `text` is given. Need RulZ Coding Agent 0.12.0. */
+  deleteItem: (itemId: string) => Promise<boolean>
+  redo: (taskId: string, text?: string) => Promise<boolean>
+  /** `onError` gets the reason when the computer didn't take the answer (a notification button shows it). */
+  answer: (promptId: string, answer: PromptAnswer, onError?: (message: string) => void) => Promise<boolean>
   undo: (taskId?: string) => Promise<void>
   startRun: () => Promise<void>
   stopRun: () => Promise<void>
   askHowToRun: () => Promise<void>
   fixRun: () => Promise<void>
   share: () => Promise<void>
+  check: () => Promise<void>
+  fixCheck: (taskId: string) => Promise<void>
+  /** "This changed on purpose" on a saved-checks notice: retires the checks it found broken. */
+  changedOnPurpose: (taskId: string) => Promise<void>
   setMemory: (text: string) => Promise<boolean>
   setRunCommand: (command: string | null) => Promise<void>
   selectTask: (id: string | null) => void
@@ -64,6 +83,7 @@ const CLOSED = {
   tasks: [],
   running: false,
   prompt: null,
+  notes: [],
   run: null,
   memory: '',
   context: null,
@@ -74,16 +94,23 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   // Streamed text, thoughts and command output are batched (50 ms), then applied in one update.
   const chunks = new Map<string, { text: string; reasoning: string }>()
   const outputs = new Map<string, string>()
+  /** The run's output chunks, by project path (lower case). */
+  const runOutputs = new Map<string, string>()
+  /** Bumped by every project:changed (a full, newer state): older snapshots still on their way are dropped. */
+  let changeSeq = 0
   let chunkTimer: ReturnType<typeof setTimeout> | null = null
   const flushChunks = (): void => {
     if (chunkTimer) clearTimeout(chunkTimer)
     chunkTimer = null
-    if (!chunks.size && !outputs.size) return
+    if (!chunks.size && !outputs.size && !runOutputs.size) return
     const pending = new Map(chunks)
     const output = new Map(outputs)
+    const runText = runOutputs.get(get().project?.path.toLowerCase() ?? '')
     chunks.clear()
     outputs.clear()
+    runOutputs.clear()
     set((s) => ({
+      run: runText && s.run ? { ...s.run, output: (s.run.output + runText).slice(-100_000) } : s.run,
       timeline: pending.size
         ? s.timeline.map((x) => {
             const chunk = pending.get(x.id)
@@ -107,14 +134,23 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       tasks: state.tasks,
       running: state.running,
       prompt: state.prompt,
+      notes: state.notes ?? [],
       runCommand: state.runCommand,
       memory: state.memory,
       context: state.context,
       status: same && state.running ? get().status : ({ phase: state.running ? 'working' : 'idle', text: 'Working…' } as AgentStatus),
-      selectedTaskId: same ? get().selectedTaskId : null
+      selectedTaskId: same ? get().selectedTaskId : null,
+      // Another project: its run state is asked for below, the old one's output must not stay meanwhile.
+      ...(same ? {} : { run: null })
     })
     const path = state.project.path
-    void invoke('run:state', path).then((run) => { if (isMine(path)) set({ run }) }, () => undefined)
+    void invoke('run:state', path).then((run) => { if (isMine(path)) setRun(run) }, () => undefined)
+  }
+
+  /** A run state from the computer already holds every output chunk it sent before answering: buffered chunks go on the old state first, so they are not added twice. */
+  const setRun = (run: RunState, extra: Partial<WorkspaceState> = {}): void => {
+    flushChunks()
+    set({ run, ...extra })
   }
 
   const isMine = (projectPath: string): boolean => get().project?.path.toLowerCase() === projectPath.toLowerCase()
@@ -128,6 +164,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   on('agent:event', (e: AgentEvent) => {
     if (!isMine(e.projectPath)) return
     if (e.type !== 'delta' && e.type !== 'reasoning' && e.type !== 'output') flushChunks()
+    if (e.type === 'notes' || e.type === 'task-end') set((s) => ({ notes: notesAfterEvent(s.notes, e) }))
     switch (e.type) {
       case 'task-start':
         set((s) => ({ tasks: [...s.tasks, e.task], timeline: [...s.timeline, e.item], running: true, selectedTaskId: null }))
@@ -200,12 +237,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
   on('run:event', (e: RunEvent) => {
     if (!isMine(e.projectPath)) return
-    if (e.type === 'state') set({ run: e.state })
-    else set((s) => (s.run ? { run: { ...s.run, output: (s.run.output + e.chunk).slice(-100_000) } } : {}))
+    if (e.type === 'state') {
+      flushChunks()
+      set({ run: e.state })
+    } else {
+      runOutputs.set(e.projectPath.toLowerCase(), (runOutputs.get(e.projectPath.toLowerCase()) ?? '') + e.chunk)
+      if (!chunkTimer) chunkTimer = setTimeout(flushChunks, 50)
+    }
   })
 
   // Opening, closing or undoing on the computer (or another phone) shows up here too.
   on('project:changed', (state) => {
+    changeSeq++
     if (state) apply(state, isMine(state.project.path))
     else if (get().project) closed()
   })
@@ -224,21 +267,32 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     ...CLOSED,
     runCommand: null,
     selectedTaskId: null,
+    synced: 0,
 
     resync: async () => {
+      const seq = changeSeq
       try {
         const state = await invoke('projects:current')
-        if (state) apply(state, isMine(state.project.path))
-        else if (get().project) closed()
+        // A project:changed arrived while waiting: it is newer than this answer.
+        if (seq === changeSeq) {
+          if (state) apply(state, isMine(state.project.path))
+          else if (get().project) closed()
+        }
+        set((s) => ({ synced: s.synced + 1 }))
       } catch (e) {
         toast.error(errorMessage(e))
       }
     },
 
     open: async (path) => {
+      const seq = changeSeq
       try {
-        apply(await invoke('projects:open', path), isMine(path))
-        useUi.getState().go('workspace')
+        const state = await invoke('projects:open', path)
+        // The computer announces every open with project:changed before it answers: if one (or a later
+        // switch) arrived while waiting, that is newer than this answer, so only the answer of a quiet open applies.
+        // The computer answers with its own spelling of the path (resolved), so that is what is compared.
+        if (seq === changeSeq) apply(state, isMine(state.project.path))
+        if (isMine(state.project.path)) useUi.getState().go('workspace')
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -283,7 +337,53 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     stop: () => void withProject((p) => invoke('task:stop', p)),
 
-    answer: async (promptId, answer) => {
+    addNote: async (text, interrupt) => {
+      const project = get().project
+      if (!project || !text.trim()) return false
+      try {
+        await invoke('task:note', project.path, text, interrupt)
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
+    },
+
+    cancelNote: (id) => void withProject((p) => invoke('task:cancelNote', p, id)),
+
+    interrupt: () => void withProject((p) => invoke('task:interrupt', p)),
+
+    deleteItem: async (itemId) => {
+      const project = get().project
+      if (!project) return false
+      const seq = changeSeq
+      try {
+        const state = await invoke('task:deleteItem', project.path, itemId)
+        // The computer announces the change with project:changed before it answers: that state is as new as this one or newer.
+        if (seq === changeSeq && isMine(project.path)) apply(state, true)
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
+    },
+
+    redo: async (taskId, text) => {
+      const project = get().project
+      if (!project) return false
+      const seq = changeSeq
+      try {
+        const state = await invoke('task:redo', project.path, taskId, text)
+        // The new task's events (and project:changed) can arrive before this answer: never roll them back to it.
+        if (seq === changeSeq && isMine(project.path)) apply(state, true)
+        return true
+      } catch (e) {
+        toast.error(errorMessage(e))
+        return false
+      }
+    },
+
+    answer: async (promptId, answer, onError) => {
       const { project, prompt } = get()
       if (!project || !prompt || prompt.id !== promptId) return false
       set({ prompt: null })
@@ -292,6 +392,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         return true
       } catch (e) {
         if (!get().prompt && get().project?.path === project.path) set({ prompt })
+        onError?.(errorMessage(e))
         toast.error(errorMessage(e))
         return false
       }
@@ -299,15 +400,20 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     undo: (taskId) =>
       withProject(async (p) => {
-        apply(await invoke('task:undo', p, taskId), true)
+        const seq = changeSeq
+        const state = await invoke('task:undo', p, taskId)
+        if (seq === changeSeq && isMine(p)) apply(state, true)
         toast.success('Undone. Your project is back to how it was.')
       }),
 
-    startRun: () => withProject(async (p) => { const run = await invoke('run:start', p); if (isMine(p)) set({ run }) }),
-    stopRun: () => withProject(async (p) => { const run = await invoke('run:stop', p); if (isMine(p)) set({ run }) }),
+    startRun: () => withProject(async (p) => { const run = await invoke('run:start', p); if (isMine(p)) setRun(run) }),
+    stopRun: () => withProject(async (p) => { const run = await invoke('run:stop', p); if (isMine(p)) setRun(run) }),
     askHowToRun: () => withProject((p) => invoke('run:askAgent', p)),
     fixRun: () => withProject((p) => invoke('run:fix', p)),
     share: () => withProject((p) => invoke('run:share', p)),
+    check: () => withProject((p) => invoke('run:check', p)),
+    fixCheck: (taskId) => withProject((p) => invoke('run:fixCheck', p, taskId)),
+    changedOnPurpose: (taskId) => withProject((p) => invoke('checks:changedOnPurpose', p, taskId)),
 
     setMemory: async (text) => {
       const project = get().project
@@ -325,7 +431,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     setRunCommand: (command) =>
       withProject(async (p) => {
         const run = await invoke('run:setCommand', p, command)
-        if (isMine(p)) set({ run, runCommand: command?.trim() || null })
+        if (isMine(p)) setRun(run, { runCommand: command?.trim() || null })
       }),
 
     selectTask: (selectedTaskId) => set({ selectedTaskId })

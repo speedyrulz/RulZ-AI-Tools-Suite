@@ -19,6 +19,8 @@ TIMEOUT = 15
 MIN_INTERVAL = 1.0  # seconds between two requests
 CACHE_DAYS = 30
 MAX_BODY = 1024 * 1024  # an answer larger than this is refused
+MODEL_URL = 'https://civitai.com/api/v1/models/%d'  # 0.8.0: the versions of one model
+MODEL_MAX_BODY = 8 * 1024 * 1024  # a models answer carries every version, so it may be larger
 MAX_REDIRECTS = 3
 _NSFW_NAMES = {'none': 1, 'soft': 2, 'mature': 4, 'x': 8}  # the older API's words for nsfwLevel
 
@@ -107,6 +109,8 @@ def _preview(images) -> tuple[str, int | float | bool | None]:
 def parse(data: dict, now: float | None = None) -> dict:
     model = data.get('model') if isinstance(data.get('model'), dict) else {}
     model_id, version_id = data.get('modelId'), data.get('id')
+    ids = {k: v for k, v in (('model_id', model_id), ('version_id', version_id))
+           if isinstance(v, int) and not isinstance(v, bool) and v > 0}
     url = ''
     if model_id:
         url = 'https://civitai.com/models/%s' % model_id
@@ -124,16 +128,17 @@ def parse(data: dict, now: float | None = None) -> dict:
         'preview_url': preview_url,
         'preview_nsfw': preview_nsfw,
         'checked_at': now or time.time(),
+        **ids,
     }
 
 
-def _read_capped(resp) -> bytes:
-    """The answer, at most MAX_BODY bytes: CivitaiError when there is more."""
+def _read_capped(resp, limit: int = MAX_BODY) -> bytes:
+    """The answer, at most `limit` bytes: CivitaiError when there is more."""
     try:
-        body = resp.read(MAX_BODY + 1)
+        body = resp.read(limit + 1)
     except TypeError:  # a reader that cannot be given a size
         body = resp.read()
-    if len(body) > MAX_BODY:
+    if len(body) > limit:
         raise CivitaiError('Civitai sent an answer that is too large')
     return body
 
@@ -172,6 +177,35 @@ def fetch(sha256: str) -> dict:
     if not isinstance(data, dict):
         raise CivitaiError('Civitai sent an unexpected answer')
     return parse(data)
+
+
+def fetch_model(model_id: int) -> dict:
+    """0.8.0: the models answer for one Civitai model number (every version in it). Returns the answer as parsed JSON,
+    or {'not_found': True} for a 404; raises CivitaiError. Same User-Agent, spacing, redirect rule and timeout as
+    fetch(); the body may be up to MODEL_MAX_BODY."""
+    if not isinstance(model_id, int) or isinstance(model_id, bool) or model_id <= 0:
+        raise ValueError('a Civitai model number is needed')
+    _wait_turn()
+    req = urllib.request.Request(MODEL_URL % model_id,
+                                 headers={'User-Agent': 'RulZ-Model-Library/%s' % __version__,
+                                          'Accept': 'application/json'})
+    try:
+        with _open(req) as resp:
+            body = _read_capped(resp, MODEL_MAX_BODY)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {'not_found': True}
+        raise CivitaiError('Civitai answered %s' % e.code, code=e.code,
+                           retry_after=_retry_after(e) if e.code in (429, 503) else None)
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
+        raise CivitaiError('could not reach Civitai: %s' % getattr(e, 'reason', e))
+    try:
+        data = json.loads(body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        raise CivitaiError('Civitai sent something that is not JSON')
+    if not isinstance(data, dict):
+        raise CivitaiError('Civitai sent an unexpected answer')
+    return data
 
 
 def lookup(sha256: str, index=None, force: bool = False) -> dict:

@@ -50,6 +50,14 @@ def _env_float(name: str, default: float) -> float:
 class AppSettings:
     # Where each run's matched images go: <output_dir>/<run folder>/
     output_dir: Path = field(default_factory=lambda: Path(os.environ.get("CRAWLER_OUTPUT", REPO_ROOT / "output")))
+    # The saved checklists (a description and its checklist under a name), one JSON file.
+    checklists_path: Path = field(
+        default_factory=lambda: Path(os.environ.get("CRAWLER_CHECKLISTS", REPO_ROOT / "checklists.json"))
+    )
+    # The search queue (several searches added now, run one after another), one JSON file.
+    queue_path: Path = field(default_factory=lambda: Path(os.environ.get("CRAWLER_QUEUE", REPO_ROOT / "queue.json")))
+    # How often the queue looks whether it can start its next search (seconds).
+    queue_tick_s: float = field(default_factory=lambda: _env_float("CRAWLER_QUEUE_TICK_S", 1.0))
     # Images being prepared or judged by the model at once. 0 = three per model slot (2 slots per
     # llama-server), which keeps every slot busy with the next image already decoded.
     classify_in_flight: int = field(default_factory=lambda: _env_int("CLASSIFY_IN_FLIGHT", 0, 0))
@@ -64,3 +72,11 @@ class AppSettings:
     max_scroll_steps: int = field(default_factory=lambda: _env_int("MAX_SCROLL_STEPS", 30, 0))
     min_short_edge: int = field(default_factory=lambda: _env_int("MIN_SHORT_EDGE", 96, 0))
     headless: bool = field(default_factory=lambda: os.environ.get("CRAWLER_HEADLESS", "1") != "0")
+    # 1.13.0. Saved site sign-ins (see signin.py): never inside output_dir, never served, zipped or logged.
+    sessions_dir: Path = field(
+        default_factory=lambda: Path(os.environ.get("CRAWLER_SESSIONS", REPO_ROOT / "sessions"))
+    )
+    # 1.13.0. The training export's saved options and caption prompt (see dataset_export.py).
+    export_settings_path: Path = field(
+        default_factory=lambda: Path(os.environ.get("CRAWLER_EXPORT_SETTINGS", REPO_ROOT / "export_settings.json"))
+    )

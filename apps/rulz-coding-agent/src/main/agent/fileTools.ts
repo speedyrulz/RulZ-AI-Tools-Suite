@@ -9,6 +9,8 @@ export interface ToolOutcome {
   isError: boolean
   /** Files this call created, changed or deleted. */
   changed?: ChangedFile[]
+  /** A page screenshot this call took (stored in the attachment store): the session sends it in the message after the step's results. */
+  screenshot?: { id: string; name: string }
 }
 
 /** Folders that are generated or huge: listed but never walked into. */

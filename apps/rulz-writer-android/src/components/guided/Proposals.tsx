@@ -72,6 +72,8 @@ export function ChaptersProposalCard({ proposal }: { proposal: GuidedChaptersPro
   return (
     <CardShell title={`Planned chapters (${list.length})`} note="Edit, move or remove a chapter, then add them. Nothing changes until you add them.">
       <Warnings list={proposal.warnings} />
+      {/* No typing while Accept is on its way: what is typed then would be dropped with the card. */}
+      <fieldset disabled={applying} className="m-0 min-w-0 space-y-3 border-0 p-0">
       {list.map((c, i) => (
         <div key={c.key} className="space-y-2 rounded-xl border border-border bg-panel p-2.5">
           <div className="flex items-center gap-1">
@@ -92,6 +94,7 @@ export function ChaptersProposalCard({ proposal }: { proposal: GuidedChaptersPro
           <Textarea aria-label="Synopsis" rows={3} placeholder="What happens in this chapter" value={c.summary} onChange={(e) => set((l) => patchItem(l, i, { summary: e.target.value }))} />
         </div>
       ))}
+      </fieldset>
       {list.length === 0 && <p className="text-[14px] text-muted">Every chapter was removed. Reject the plan, or try again.</p>}
       {conflict && (
         <div className="space-y-2 rounded-xl border border-danger-border bg-danger-bg p-2.5">
@@ -229,9 +232,12 @@ export function ScenesProposalCard({ proposal, info }: { proposal: GuidedScenesP
         </div>
       )}
       {written && <p className="text-[13px] text-danger">{writtenNote(info)}</p>}
-      {list.map((s, i) => (
-        <SceneCard key={s.key} scene={s} index={i} total={list.length} bible={bible} set={set} />
-      ))}
+      {/* No typing while Accept is on its way: what is typed then would be dropped with the card. */}
+      <fieldset disabled={applying} className="m-0 min-w-0 space-y-3 border-0 p-0">
+        {list.map((s, i) => (
+          <SceneCard key={s.key} scene={s} index={i} total={list.length} bible={bible} set={set} />
+        ))}
+      </fieldset>
       {list.length === 0 && <p className="text-[14px] text-muted">Every scene was removed. Reject the list, or try again.</p>}
       {conflict && (
         <div className="space-y-2 rounded-xl border border-danger-border bg-danger-bg p-2.5">

@@ -1,15 +1,25 @@
 """The main timeline: every photo, grouped by month, searchable by person, expression and direction."""
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime, timedelta
+from datetime import time as dtime
+
 from PySide6.QtCore import QStringListModel, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QCompleter, QHBoxLayout, QLineEdit, QMenu, QPushButton, QVBoxLayout, QWidget
 
 from .. import attributes
+from .. import search as search_module
 from ..search import search
 from . import theme
-from .common import SelectionBar, button, label, month_sections, open_default, plural, show_in_explorer
+from .bgquery import BackgroundQuery
+from .common import (SelectionBar, button, label, menu_action, month_sections, open_default, photo_tile, plural,
+                     show_in_explorer)
+from .onthisday import OnThisDayRow
 from .tilegrid import TileGrid
+
+OTD_HIDDEN_KEY = "otd_hidden_on"   # library setting: the date (ISO) the On this day row was closed
 
 # (chip label, search phrase from attributes.SEARCH_TERMS)
 EXPRESSION_CHIPS = [("Smiling", "smiling"), ("Neutral", "neutral"), ("Surprised", "surprised"), ("Sad", "sad"),
@@ -21,12 +31,41 @@ POSE_CHIPS = [("Standing", "standing"), ("Sitting", "sitting"), ("Lying down", "
               ("Arms raised", "arms raised")]
 
 
+class _TermCompleter(QCompleter):
+    """Completes the comma-separated term being typed ("Mom smiling, Da" offers names for "Da") and keeps the
+    terms before it when a name is chosen."""
+
+    def splitPath(self, path: str) -> list[str]:
+        return [path.rsplit(",", 1)[-1].strip()]
+
+    def pathFromIndex(self, index) -> str:
+        name = super().pathFromIndex(index)
+        box = self.widget()
+        head = box.text().rpartition(",")[0].strip() if box is not None and hasattr(box, "text") else ""
+        return f"{head}, {name}" if head else name
+
+
 class PhotosPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
         self.setObjectName("Page")
         self.dirty = True
+        # Photos and their tiles, built once per library data version: a search edit, an AI result or a chip
+        # only filters this (building 50,000 tiles took most of a second on the GUI thread, every time).
+        self._cache_version = -1
+        self._cache_photos: list = []
+        self._cache_tiles: dict = {}
+        self._cache_all = None  # the unfiltered month sections
+        # On this day is read on a pool thread; these say what it was last read for and what it found.
+        self._otd_key = None
+        self._otd_groups: list = []
+        self._otd_closed = None  # the date the user closed the row (also kept in the library settings)
+        self._otd_query = BackgroundQuery(self, lambda: self.ctx.db.path)
+        self._otd_wanted = False
+        self._midnight = QTimer(self, singleShot=True)  # the row's date changes at midnight
+        self._midnight.timeout.connect(self._new_day)
+        self._arm_midnight()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -43,6 +82,8 @@ class PhotosPage(QWidget):
         self.search.setPlaceholderText("Search people, expressions & AI tags, e.g. “Mom smiling, Dad”")
         self.search.setToolTip("Words in one group describe one face; separate groups with commas.\n"
                                "Examples:  smiling   ·   Mom facing left   ·   Mom smiling, Dad   ·   looking down\n"
+                               "Dates:  2019   ·   june 2019   ·   Mom 2010-2014   ·   on this day\n"
+                               "Also:  favourites   ·   album:Wedding   ·   Mom, album:\"Grandma's 90th\"\n"
                                "Other words search the AI results: AI tags, and what you had the AI look for "
                                "(AI ▸ Look for something).")
         self.search.setClearButtonEnabled(True)
@@ -50,7 +91,7 @@ class PhotosPage(QWidget):
         search_icon.setProperty("_rulzThemeIcon", "search|muted|16")
         self.search.setMinimumWidth(380)
         self.names = QStringListModel()
-        comp = QCompleter(self.names, self)
+        comp = _TermCompleter(self.names, self)
         comp.setCaseSensitivity(Qt.CaseInsensitive)
         comp.setFilterMode(Qt.MatchContains)
         self.search.setCompleter(comp)
@@ -61,10 +102,10 @@ class PhotosPage(QWidget):
         top.addWidget(self.filter_btn)
         self.ai_btn = button("AI", "tag", tooltip="Tag photos with a vision AI model, or have it look for something")
         self.ai_menu = QMenu(self)
-        self.ai_menu.addAction(theme.icon("search"), "Look for something…", lambda: self._ai("look"))
-        self.ai_menu.addAction(theme.icon("tag"), "Tag photos with AI…", lambda: self._ai("tag"))
+        menu_action(self.ai_menu, "search", "Look for something…", lambda: self._ai("look"))
+        menu_action(self.ai_menu, "tag", "Tag photos with AI…", lambda: self._ai("tag"))
         self.ai_menu.addSeparator()
-        self.ai_menu.addAction(theme.icon("settings"), "AI settings…", self._ai_settings)
+        menu_action(self.ai_menu, "settings", "AI settings…", self._ai_settings)
         self.ai_btn.setMenu(self.ai_menu)
         top.addWidget(self.ai_btn)
         lay.addLayout(top)
@@ -111,6 +152,14 @@ class PhotosPage(QWidget):
         self.sel_bar = SelectionBar()
         self.sel_bar.add(button("Show in folder", "open_folder")).clicked.connect(self._show_selected)
         self.sel_bar.add(button("Copy paths", "tag")).clicked.connect(self._copy_paths)
+        self.sel_bar.add(button("Copy to folder…", "open_folder",
+                                tooltip="Copy or move these photos to a folder on this PC")
+                         ).clicked.connect(lambda: self._transfer(self.grid.selected_tiles()))
+        self.fav_btn = self.sel_bar.add(button("Favourite", "heart",
+                                               tooltip="Mark these photos as favourites (or take them off again)"))
+        self.fav_btn.clicked.connect(lambda: self._favorite(self.grid.selected_tiles()))
+        self.sel_bar.add(button("Add to album…", "album", tooltip="Put these photos in an album")
+                         ).clicked.connect(lambda: self._add_to_album(self.grid.selected_tiles()))
         self.sel_bar.add(button("Look for…", "search", tooltip="Have the AI look for something in these photos")
                          ).clicked.connect(lambda: self._ai("look"))
         self.sel_bar.add(button("Tag with AI", "tag", tooltip="Have the AI tag these photos")
@@ -120,10 +169,21 @@ class PhotosPage(QWidget):
         bar_wrap.addWidget(self.sel_bar)
         lay.addLayout(bar_wrap)
 
+        self.otd = OnThisDayRow()
+        self.otd.seeAll.connect(lambda: self.ctx.show_search("on this day"))
+        self.otd.dismissed.connect(self._close_on_this_day)
+        self.otd.opened.connect(lambda ids, i: self.ctx.open_viewer(ids, i))
+        self.otd_box = QWidget()
+        otd_lay = QVBoxLayout(self.otd_box)
+        otd_lay.setContentsMargins(24, 0, 24, 8)
+        otd_lay.addWidget(self.otd)
+        self.otd_box.hide()
+        lay.addWidget(self.otd_box)
+
         self.grid = TileGrid(tile_size=190, spacing=4)
         self.grid.activated.connect(self._open)
         self.grid.contextMenuRequested.connect(self._menu)
-        self.grid.selectionChanged.connect(lambda: self.sel_bar.update_count(len(self.grid.selected)))
+        self.grid.selectionChanged.connect(self._sel_changed)
         self.sel_bar.cleared.connect(self.grid.clear_selection)
         lay.addWidget(self.grid, 1)
 
@@ -133,7 +193,8 @@ class PhotosPage(QWidget):
 
     # ---- filters -------------------------------------------------------------
     def _show_filters(self, on: bool):
-        self.filters.setVisible(on or bool(self._active_phrases()))
+        # The button and the panel agree; active filters stay on, and the button says how many ("Filters (1)").
+        self.filters.setVisible(on)
 
     def _chip_clicked(self, chip: QPushButton, group: list[QPushButton]):
         for other in group:  # one choice per row; clicking the active chip turns it off
@@ -156,8 +217,9 @@ class PhotosPage(QWidget):
         db = self.ctx.db
         names = {p.name for p in db.people(include_hidden=True) if p.name}
         names |= {s["text"] for s in db.ai_searches()}  # earlier Look for searches complete too
+        names |= {"favourites", "on this day"} | {_album_term(a.name) for a in db.albums()}
         self.names.setStringList(sorted(names, key=str.lower))
-        photos = db.photos()
+        photos, tiles = self._photos_and_tiles()
         text = self.search.text().strip()
         phrases = self._active_phrases()
         self.filter_btn.setText(f"Filters ({len(phrases)})" if phrases else "Filters")
@@ -168,11 +230,19 @@ class PhotosPage(QWidget):
         # A new search starts at the top; the same search refreshed (AI results coming in) stays where it was.
         same = (text, phrases) == getattr(self, "_shown_search", None)
         self._shown_search = (text, phrases)
-        self.grid.set_sections(month_sections(photos), keep_scroll=wanted is None or same)
+        if wanted is None:
+            if self._cache_all is None:
+                self._cache_all = month_sections(photos, tiles)
+            sections = self._cache_all
+        else:
+            sections = month_sections(photos, tiles)
+        self.grid.set_sections(sections, keep_scroll=wanted is None or same)
         self.count.setText(plural(len(photos), "photo") if photos else "")
         if not photos:
             if result.problem:
                 self.grid.set_empty("No matching photos", result.problem)
+            elif result.hint:
+                self.grid.set_empty("No matching photos", result.hint)
             elif wanted is not None:
                 self.grid.set_empty("No matching photos",
                                     "No faces match this search. Try fewer filters, or check that the people "
@@ -183,6 +253,83 @@ class PhotosPage(QWidget):
                                     "organize everyone in them automatically.")
             else:
                 self.grid.set_empty("Looking for photos…", "Photos will appear here as soon as they're found.")
+        self._otd_wanted = wanted is None and not text and bool(photos)
+        self._update_on_this_day(self._otd_wanted)
+
+    # ---- on this day ---------------------------------------------------------------
+    def _update_on_this_day(self, wanted: bool):
+        """Show the On this day row while the search is empty and earlier years have photos of today's date.
+        The photos are read on a pool thread; the row appears when they are in."""
+        if not wanted:
+            self._otd_query.cancel()
+            self._otd_key = None  # a cancelled read must be made again when the row is wanted
+            self.otd_box.hide()
+            return
+        today = search_module.current_date()
+        if self._otd_closed != today:
+            try:
+                self._otd_closed = today if self.ctx.db.get_setting(OTD_HIDDEN_KEY) == today.isoformat() else None
+            except sqlite3.OperationalError:
+                pass
+        if self._otd_closed == today:
+            self.otd_box.hide()
+            return
+        key = (today, self.ctx.data_version)
+        if key == self._otd_key:
+            self.otd_box.setVisible(bool(self._otd_groups))
+            return
+        self._otd_key = key
+        # Until the new answer is in, the row stays as it is: no flicker on each refresh during a scan.
+        self._otd_query.start(lambda db: db.on_this_day(today), lambda groups: self._on_this_day_loaded(today, groups),
+                              on_error=self._otd_failed)
+
+    def _on_this_day_loaded(self, today, groups):
+        if self.search.text().strip() or self._active_phrases() or search_module.current_date() != today:
+            self._otd_key = None
+            return  # the page moved on while the photos were being read
+        self._otd_groups = groups
+        self.otd.set_groups(groups, today)
+        self.otd_box.setVisible(bool(groups) and self._otd_closed != today)
+
+    def _otd_failed(self):
+        self._otd_key = None  # a busy library: the next refresh reads it again
+
+    def _arm_midnight(self):
+        now = datetime.now()
+        tomorrow = datetime.combine(now.date() + timedelta(days=1), dtime(0, 0, 5))
+        self._midnight.start(max(1000, int((tomorrow - now).total_seconds() * 1000)))
+
+    def _new_day(self):
+        """Just after local midnight: the row is read again for the new date (and a dismissal of yesterday ends)."""
+        self._update_on_this_day(self._otd_wanted)
+        self._arm_midnight()
+
+    def _close_on_this_day(self):
+        today = search_module.current_date()
+        self._otd_closed = today
+        self.otd_box.hide()
+        try:  # remembered until tomorrow; a busy library only loses the memory
+            self.ctx.db.set_setting(OTD_HIDDEN_KEY, today.isoformat())
+        except sqlite3.OperationalError:
+            pass
+
+    def _photos_and_tiles(self):
+        """All photos (newest first) and a tile lookup for them, rebuilt only when the library data changed."""
+        version = self.ctx.data_version
+        if version != self._cache_version:
+            self._cache_photos = self.ctx.db.photos()
+            self._cache_tiles = {}
+            self._cache_all = None
+            self._cache_version = version
+        cache = self._cache_tiles
+
+        def tile(ph):
+            t = cache.get(ph.id)
+            if t is None:
+                t = cache[ph.id] = photo_tile(ph)
+            return t
+
+        return self._cache_photos, tile
 
     def _photo_ids(self) -> list[int]:
         return [t.key for t in self.grid.flat]
@@ -198,6 +345,13 @@ class PhotosPage(QWidget):
         m.addAction(theme.icon("photos"), "Open with default app", lambda: open_default(tile.data.path))
         m.addSeparator()
         m.addAction(theme.icon("tag"), "Copy path", lambda: QGuiApplication.clipboard().setText(tile.data.path))
+        picked = self.grid.selected_tiles() if tile.key in self.grid.selected else [tile]
+        m.addAction(theme.icon("open_folder"), "Copy to folder…", lambda: self._transfer(picked))
+        m.addSeparator()
+        all_fav = all(t.fav for t in picked)
+        m.addAction(theme.icon("heart_fill" if all_fav else "heart"),
+                    "Remove from favourites" if all_fav else "Add to favourites", lambda: self._favorite(picked))
+        m.addAction(theme.icon("album"), "Add to album…", lambda: self._add_to_album(picked))
         m.addSeparator()
         m.addAction(theme.icon("search"), "Look for something in this photo…",
                     lambda: self.ctx.ai_dialog("look", current=tile.key))
@@ -214,6 +368,27 @@ class PhotosPage(QWidget):
         self.ctx.navigate(self.ctx.LIBRARY)
         self.ctx.library.show_ai_card()
 
+    def _sel_changed(self):
+        tiles = self.grid.selected_tiles() if self.grid.selected else []
+        self.sel_bar.update_count(len(self.grid.selected))
+        self.fav_btn.setText("Remove favourite" if tiles and all(t.fav for t in tiles) else "Favourite")
+
+    def _favorite(self, tiles: list):
+        ids = [t.key for t in tiles]
+        if ids:
+            self.ctx.toggle_favorites(ids)
+            self._sel_changed()  # the button now offers the opposite
+
+    def _add_to_album(self, tiles: list):
+        ids = [t.key for t in tiles]
+        if ids and self.ctx.add_to_album(ids):
+            self.grid.clear_selection()
+
+    def _transfer(self, tiles: list):
+        ids = [t.key for t in tiles]
+        if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
+            self.grid.clear_selection()
+
     def _selected_paths(self) -> list[str]:
         return [t.data.path for t in self.grid.selected_tiles()]
 
@@ -224,3 +399,8 @@ class PhotosPage(QWidget):
 
     def _copy_paths(self):
         QGuiApplication.clipboard().setText("\n".join(self._selected_paths()))
+
+
+def _album_term(name: str) -> str:
+    """The search words for an album: album:Wedding, or album:"Grandma's 90th" when the name needs quotes."""
+    return f'album:"{name}"' if any(c in name for c in " ,;&+\"") else f"album:{name}"

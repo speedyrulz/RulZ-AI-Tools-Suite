@@ -197,10 +197,11 @@ function setup(): Fake {
       if (script.includes('-m mqo')) return { code: 0, stdout: f.inspectJson, stderr: '' }
       if (script.includes('RULZ_DU=')) return { code: 0, stdout: f.duOut, stderr: '' }
       if (script.includes('RULZ_DELETED')) return { code: 0, stdout: 'RULZ_DELETED=1\n', stderr: '' }
-      if (script.includes('sha256sum')) return { code: 0, stdout: f.hashOut, stderr: '' }
+      // The move script names its part file with sha256sum: route it before the hash check.
       if (script.includes('mv -n')) {
         return { code: 0, stdout: `RULZ_SIDECAR=${MODELS}/diffusion_models/quantized/out.safetensors.recipe.json\nRULZ_MOVED=${MODELS}/diffusion_models/quantized/out.safetensors\n`, stderr: '' }
       }
+      if (script.includes('sha256sum')) return { code: 0, stdout: f.hashOut, stderr: '' }
       if (script.startsWith('cat -- ')) return { code: 0, stdout: f.reportText ?? '', stderr: '' }
       if (script.includes('RULZ_GONE') || script.includes('rm -f --')) return { code: 0, stdout: '', stderr: '' }
       return { code: 0, stdout: `${MODELS}\n`, stderr: '' }

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QMainWindow,
-                               QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
+                               QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import config, search
 from ..ai import settings as ai_settings
@@ -16,11 +18,13 @@ from ..db import Database
 from ..faces import FaceEngine
 from . import dialogs, theme
 from .ai_panel import AIJobDialog
+from .albums_page import AlbumsPage
 from .common import plural
 from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
 from .thumbs import ThumbLoader
+from .toast import Toast, past_tense
 from .viewer import ViewerPage
 from .worker import ScanController
 
@@ -31,7 +35,7 @@ AI_REFRESH_MS = 3_000      # at most this often while AI results come in
 
 
 class MainWindow(QMainWindow):
-    PHOTOS, PEOPLE, LIBRARY = range(3)
+    PHOTOS, PEOPLE, ALBUMS, LIBRARY = range(4)
 
     def __init__(self):
         super().__init__()
@@ -41,6 +45,8 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(str(icon_file)))
         self.setMinimumSize(980, 640)
         self.db = Database(timeout=UI_DB_TIMEOUT)
+        self.db.enable_undo()  # this connection only: the scanner's and the jobs' writes are never recorded
+        self.db.on_step_recorded = self._step_recorded
         self.scanner = ScanController(self)
         self.ai = AIController(self)  # before the pages: they listen to it
         self._remote_ok: set[str] = set()  # AI servers on other computers the user agreed to send photos to
@@ -48,8 +54,10 @@ class MainWindow(QMainWindow):
         self._engine: FaceEngine | None = None
         # Bumped whenever library data changes; pages use it to know when cached results are stale.
         self.data_version = 0
+        self.undo_seq = 0  # bumped by every undo that changed something
         self._closing = False
         self._scan_stats: dict | None = None  # library counts at the last refresh during a scan
+        self._note = ""  # how the last copy / move went, shown under the library counts for a while
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -62,8 +70,9 @@ class MainWindow(QMainWindow):
         self.pages.setObjectName("Content")
         self.photos = PhotosPage(self)
         self.people = PeoplePage(self)
+        self.albums = AlbumsPage(self)
         self.library = LibraryPage(self)
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):  # in the order of the sidebar buttons
             self.pages.addWidget(p)
         shell_lay.addWidget(self.pages, 1)
         self.root.addWidget(shell)
@@ -76,20 +85,30 @@ class MainWindow(QMainWindow):
         self.scanner.changed.connect(self._schedule_refresh)
         self.scanner.rewritten.connect(self._files_rewritten)
         self.scanner.progress.connect(self._progress)
+        self.scanner.transferred.connect(self._transferred)
         self.scanner.started.connect(self._scan_started)
         self.scanner.finished.connect(self._scan_finished)
+        self._note_timer = QTimer(self, singleShot=True, interval=20_000)
+        self._note_timer.timeout.connect(self._clear_note)
         self._ai_timer = QTimer(self, singleShot=True, interval=AI_REFRESH_MS)
         self._ai_timer.timeout.connect(self._ai_refresh)
         self.ai.started.connect(self._ai_started)
         self.ai.progress.connect(self._ai_progress)
         self.ai.saved.connect(self._ai_saved)
         self.ai.finished.connect(self._ai_finished)
+        self.toast = Toast(self)
+        self._toast_step: int | None = None  # the step the toast's Undo button undoes
+        self.toast.undo_clicked.connect(self._toast_undo)
 
         QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.navigate(self.PHOTOS))
         QShortcut(QKeySequence("Ctrl+2"), self, lambda: self.navigate(self.PEOPLE))
-        QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.navigate(self.LIBRARY))
+        QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.navigate(self.ALBUMS))
+        QShortcut(QKeySequence("Ctrl+4"), self, lambda: self.navigate(self.LIBRARY))
         QShortcut(QKeySequence("F5"), self, self.scanner.scan)
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, lambda: self.set_theme(not theme.is_dark()))
+        # This window only (not a dialog that is part of an edit), and not while a text field has the focus: it
+        # keeps its own Ctrl+Z for the text.
+        QShortcut(QKeySequence.Undo, self, self._undo_key)
 
         geo = config.settings().value("geometry")
         if geo is None and not os.environ.get("RULZ_DATA_DIR"):
@@ -127,7 +146,8 @@ class MainWindow(QMainWindow):
 
         self.nav = QButtonGroup(self)
         self.nav_buttons = []
-        for i, (text, glyph) in enumerate((("Photos", "photos"), ("People", "people"), ("Library", "library"))):
+        for i, (text, glyph) in enumerate((("Photos", "photos"), ("People", "people"), ("Albums", "album"),
+                                       ("Library", "library"))):
             btn = QPushButton(f"  {text}")
             btn.setObjectName("NavButton")
             btn.setFocusPolicy(Qt.TabFocus)  # a click doesn't ring it; Tab still reaches it
@@ -176,6 +196,21 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.side_status)
         lay.addWidget(self.side_progress)
         lay.addSpacing(6)
+        urow = QHBoxLayout()
+        urow.setContentsMargins(0, 0, 0, 0)
+        urow.setSpacing(2)
+        self.undo_btn = self._side_button("  Undo", lambda: self.undo())
+        theme.set_icon(self.undo_btn, "undo", "side_muted", 16)
+        self.undo_btn.setMinimumWidth(0)
+        self.undo_btn.setStyleSheet("#ThemeButton { padding-right: 2px; }")  # more room for the label
+        self.undo_menu_btn = self._side_button("", self._undo_menu)
+        theme.set_icon(self.undo_menu_btn, "chevron_down", "side_muted", 12)
+        self.undo_menu_btn.setToolTip("Undo several steps")
+        self.undo_menu_btn.setFixedWidth(34)
+        self.undo_menu_btn.setStyleSheet("#ThemeButton { padding-left: 0; padding-right: 0; }")
+        urow.addWidget(self.undo_btn, 1)
+        urow.addWidget(self.undo_menu_btn)
+        lay.addLayout(urow)
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("ThemeButton")
         self.theme_btn.setCursor(Qt.PointingHandCursor)
@@ -184,6 +219,7 @@ class MainWindow(QMainWindow):
         self.theme_btn.clicked.connect(lambda: self.set_theme(not theme.is_dark()))
         lay.addWidget(self.theme_btn)
         self._update_theme_button()
+        self._update_undo_button()
         return side
 
     @staticmethod
@@ -194,6 +230,149 @@ class MainWindow(QMainWindow):
         b.setCursor(Qt.PointingHandCursor)
         b.clicked.connect(slot)
         return b
+
+    # ---- undo ------------------------------------------------------------------
+    def toast_left(self) -> int:
+        """Where the content area starts: the toast is centered over it."""
+        return 0 if self.root.currentWidget() is self.viewer else 232
+
+    def _undo_blocked(self) -> str | None:
+        """Why Undo can't be used right now, or None."""
+        if self.db.undo_unavailable:
+            return self.db.undo_unavailable
+        t = self.scanner.thread
+        if t is not None and t.job == "regroup":
+            return "Undo is paused while faces are regrouped."
+        if t is not None and t.job == "remove":
+            return "Undo is paused while a folder is removed."
+        return None
+
+    def _update_undo_button(self):
+        blocked = self._undo_blocked()
+        try:
+            steps = [] if blocked else self.db.undo_steps(1)
+        except sqlite3.Error:
+            return
+        label = steps[0][1] if steps else ""
+        self.undo_btn.setEnabled(bool(steps))
+        self.undo_menu_btn.setEnabled(bool(steps))
+        for btn in (self.undo_btn, self.undo_menu_btn):  # disabled: 45% opacity, as the design guide says
+            fx = btn.graphicsEffect()
+            if fx is None:
+                fx = QGraphicsOpacityEffect(btn)
+                btn.setGraphicsEffect(fx)
+            fx.setOpacity(1.0 if steps else 0.45)
+        width = 232 - 24 - 34 - 2 - 40  # the sidebar, its margins, the menu arrow, the icon and padding
+        text = f"Undo: {label}" if steps else "Undo"
+        # "&" would make the next letter an Alt shortcut: "Tom & Anna" must show as it is.
+        self.undo_btn.setText("  " + QFontMetrics(self.undo_btn.font()).elidedText(text, Qt.ElideRight, width)
+                              .replace("&", "&&"))
+        self.undo_btn.setToolTip(blocked or (f"Undo “{label}” (Ctrl+Z)" if steps else "Nothing to undo"))
+
+    def _undo_menu(self):
+        if self._undo_blocked():
+            return
+        try:
+            steps = self.db.undo_steps()
+        except sqlite3.Error:
+            return
+        if not steps:
+            return
+        m = QMenu(self)
+        fm = QFontMetrics(m.font())
+        for i, (step_id, label) in enumerate(steps):
+            text = fm.elidedText(label, Qt.ElideRight, 360)
+            if i:
+                text += f"   ({i + 1} steps)"
+            a = m.addAction(text.replace("&", "&&"))
+            a.setToolTip(label)
+            # The steps this entry undoes, as the menu shows them: undone only if the history is still that.
+            a.triggered.connect(lambda _=False, s=step_id, ids=[st[0] for st in steps[:i + 1]]: self.undo(s, ids))
+        m.exec(self.undo_menu_btn.mapToGlobal(self.undo_menu_btn.rect().topRight()))
+
+    def _undo_key(self):
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return  # the text field's own undo
+        self.undo()
+
+    def _step_recorded(self, step_id: int, label: str):
+        self._update_undo_button()
+        self._toast_step = step_id
+        self.toast.show_message(past_tense(label), undo=self._undo_blocked() is None)
+
+    def _toast_undo(self):
+        """The toast's Undo: only the step it named, and only while that is still the newest."""
+        if self._toast_step is not None:
+            self.undo(self._toast_step, [self._toast_step])
+
+    def undo(self, step_id: int | None = None, expected: list[int] | None = None):
+        """Undo the latest step, or ``step_id`` and every newer one (``expected``: exactly these step ids, newest
+        first, or nothing is undone)."""
+        if self.db._undo_depth:
+            self.toast.show_message("Finish the open dialog first.")  # an edit's dialog is still open
+            return
+        blocked = self._undo_blocked()
+        if blocked:
+            self._update_undo_button()
+            self.toast.show_message(blocked)
+            return
+        try:
+            if not self.db.undo_steps(1):
+                self._update_undo_button()  # cleared on the scan thread
+                self.toast.show_message("Nothing to undo.")
+                return
+        except sqlite3.Error:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # a merge of thousands of faces takes a moment
+        try:
+            results = [self.db.undo_last()] if step_id is None else self.db.undo_to(step_id, expected)
+        finally:
+            QApplication.restoreOverrideCursor()
+        done = [r for r in results if r.status == "done"]
+        loader = ThumbLoader.instance()
+        for r in done:
+            for fid in r.faces:
+                loader.invalidate(config.face_crop_file(fid))
+        if done:
+            self.undo_seq += 1  # suggestions are worked out again, even while a scan runs
+            if self.root.currentWidget() is self.viewer:
+                self.data_changed(quiet=True)
+                self.viewer.changed = True
+                self.viewer.reload_after_undo()
+            else:
+                self.data_changed()  # a person or album page that is gone goes back to its overview
+        self._update_undo_button()
+        last = results[-1] if results else None
+        # Steps undone before the one that stopped stay undone: say which.
+        if not done:
+            undone, nothing = "", "nothing was undone"
+        elif len(done) == 1:
+            undone, nothing = f"“{done[0].label}” was undone. ", "the older steps weren't undone"
+        else:
+            undone, nothing = (f"{len(done)} steps were undone, back to “{done[-1].label}”. ",
+                               "the older steps weren't undone")
+        if last is not None and last.status == "refused":
+            self.toast.hide()
+            dialogs.info(self, "Couldn't undo", f"{undone}Couldn't undo “{last.label}”: the library changed since "
+                                                f"then ({last.reason})." + (" Older steps were cleared too."
+                                                                             if last.cleared else ""))
+        elif last is not None and last.status == "busy":
+            self.toast.hide()
+            dialogs.info(self, "Library is busy", f"{undone}RulZ is saving scan results right now, so {nothing}. "
+                                                  "Please try again in a moment.")
+        elif last is not None and last.status == "empty" and not done:
+            self.toast.show_message("Nothing to undo.")
+        elif last is not None and last.status == "changed":
+            self.toast.show_message(f"{undone}History changed; {nothing}.")
+        elif done:
+            self.toast.show_message(f"Undone: {done[0].label}" if len(done) == 1 else
+                                    f"Undone: {len(done)} steps, back to “{done[-1].label}”")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.toast.isVisible():
+            self.toast.place()
 
     def _update_logo(self):
         pm = QPixmap(theme.logo_file())
@@ -222,11 +401,14 @@ class MainWindow(QMainWindow):
         self._update_theme_button()
         self._update_nav_icons()
         self.library.update_theme()
-        for p in (self.photos, self.people, self.library):
+        # The timeline's grid paints from the palette, so retheme_widgets() above already repainted it: no
+        # rebuild (50,000 photos took about a second). The other pages build colored icons and pictures.
+        for p in (self.people, self.albums, self.library):
             p.dirty = True
         if self.root.currentWidget() is self.viewer:
+            self.photos.dirty = True
             self.viewer.retheme()
-        else:
+        elif self.pages.currentWidget() is not self.photos:
             self.pages.currentWidget().refresh()
 
     def _update_nav_icons(self):
@@ -235,23 +417,28 @@ class MainWindow(QMainWindow):
             btn.setIcon(theme.icon(btn.property("glyph"), color, 20))
 
     # ---- navigation ----------------------------------------------------------
-    def navigate(self, index: int):
+    def navigate(self, index: int, *, refresh: bool = True):
+        """Show a page. ``refresh=False`` leaves the page as it is: the caller is about to fill it itself."""
         if self.root.currentWidget() is self.viewer:
             self.viewer.close_viewer()
         self.nav_buttons[index].setChecked(True)
         self._update_nav_icons()
         page = self.pages.widget(index)
-        if index == self.PEOPLE and self.pages.currentWidget() is self.people:
+        if refresh and index == self.PEOPLE and self.pages.currentWidget() is self.people:
             self.people.back()  # clicking People again returns to the overview
+        if refresh and index == self.ALBUMS and self.pages.currentWidget() is self.albums:
+            self.albums.back()
         self.pages.setCurrentWidget(page)
-        if page.dirty or index == self.LIBRARY:
+        if refresh and (page.dirty or index == self.LIBRARY):
             page.refresh()
 
-    def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None):
+    def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None,
+                    highlight_person: int | None = None):
+        """``highlight_person``: mark that person's face in every photo (a person's timeline)."""
         if not photo_ids:
             return
         self.root.setCurrentWidget(self.viewer)
-        self.viewer.open(photo_ids, index, highlight_face)
+        self.viewer.open(photo_ids, index, highlight_face, highlight_person)
 
     def _viewer_closed(self):
         self.root.setCurrentIndex(0)
@@ -260,30 +447,117 @@ class MainWindow(QMainWindow):
             page.refresh()
 
     def open_person(self, person_id: int):
-        self.navigate(self.PEOPLE)
+        self.navigate(self.PEOPLE, refresh=False)  # the overview would be rebuilt just before the person opens
         self.people.open_person(person_id)
+
+    def open_album(self, album_id: int):
+        self.navigate(self.ALBUMS, refresh=False)
+        self.albums.open_album(album_id)
+
+    def show_search(self, text: str):
+        """Open the timeline on this search: one refresh, not one for the old search and one for the new."""
+        box = self.photos.search
+        box.blockSignals(True)
+        box.setText(text)
+        box.blockSignals(False)
+        self.photos._search_timer.stop()
+        self.photos.dirty = True
+        self.navigate(self.PHOTOS)  # refreshes the page (it is dirty) with the new text
 
     def search_photos(self, name: str | None):
         if not name:
             return
-        self.navigate(self.PHOTOS)
-        self.photos.search.setText(name)
+        self.show_search(name)
+
+    # ---- favourites and albums ---------------------------------------------------
+    def toggle_favorites(self, photo_ids: list[int], quiet: bool = False) -> bool:
+        """Favourite these photos, or un-favourite them when every one already is. ``quiet`` (the viewer):
+        the pages refresh when it closes. Returns True when they are favourites now."""
+        with self.db.undoable() as step:  # a step that changed nothing is not kept (and not announced)
+            on, n = self.db.toggle_favorites_counted(photo_ids)
+            step.label = (f"Add {plural(n, 'photo')} to favourites" if on
+                          else f"Remove {plural(n, 'photo')} from favourites")
+        self.data_changed(quiet=quiet)
+        return on
+
+    def add_to_album(self, photo_ids: list[int]) -> bool:
+        """Ask which album (or a new one), then add the photos. False if the user cancelled."""
+        ids = list(dict.fromkeys(photo_ids))
+        if not ids:
+            return False
+        with self.db.undoable() as step:  # a new album and the photos added to it are one step
+            album_id = dialogs.pick_album(self, self.db, len(ids))
+            if album_id is None:
+                return False
+            album = self.db.album(album_id)
+            if album is None:
+                dialogs.info(self, "Add to album", "That album was deleted, so nothing was added.")
+                self.data_changed()
+                return False
+            step.label = f"Add {plural(len(ids), 'photo')} to “{album.name}”"
+            added = self.db.add_to_album(album_id, ids)
+            # The photos actually added (some may be in it already). None added: if the album was made just now
+            # the step is that album alone; otherwise nothing changed and there is no step.
+            step.label = (f"Add {plural(added, 'photo')} to “{album.name}”" if added
+                          else f"Create album “{album.name}”")
+        if added == len(ids):
+            self._note = f"Added {plural(added, 'photo')} to “{album.name}”."
+        elif added:
+            self._note = f"Added {plural(added, 'photo')} to “{album.name}”; {len(ids) - added:,} already in it."
+        else:
+            self._note = f"{plural(len(ids), 'photo')} already in “{album.name}”."
+        self._note_timer.start()
+        self.data_changed(quiet=self.root.currentWidget() is self.viewer)
+        if not self.scanner.running:
+            self._refresh_status()
+        return True
 
     def face_engine(self) -> FaceEngine:
         if self._engine is None:
             self._engine = FaceEngine()
         return self._engine
 
+    # ---- copy / move to a folder -------------------------------------------------
+    def copy_photos(self, photo_ids: list[int], paths: dict[int, str] | None = None) -> bool:
+        """Ask where to copy or move these photos, then start the job. False if the user cancelled.
+        ``paths`` (id -> path shown) makes the job skip an id that names another file by the time it runs."""
+        chosen = dialogs.ask_transfer(self, self.db, len(photo_ids))
+        if chosen is None:
+            return False
+        dest, keep = chosen
+        self.scanner.transfer(photo_ids, dest, keep, paths)
+        return True
+
+    def _transferred(self, summary: str, problems: list):
+        """A copy or move ended: keep its message next to the library counts, and list what was skipped."""
+        self._note = summary
+        self._note_timer.start()
+        if self._closing:
+            return
+        if problems:
+            lines = [f"{os.path.basename(p) or p}: {why}" for p, why in problems[:10]]
+            more = len(problems) - len(lines)
+            if more > 0:
+                lines.append(f"…and {more:,} more")
+            dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
+
+    def _clear_note(self):
+        self._note = ""
+        if not self.scanner.running:
+            self._refresh_status()
+
     # ---- AI tagging and Look for -------------------------------------------------
-    def _ai_ready(self) -> ai_settings.Connection | None:
-        """The AI connection if it is set up; otherwise says what's missing and shows Library."""
-        conn = ai_settings.resolve(ai_settings.load())
+    def _ai_ready(self) -> tuple[dict, ai_settings.Connection] | None:
+        """The AI settings and the connection resolved from them if it is set up; otherwise says what's
+        missing and shows Library."""
+        s = ai_settings.load()
+        conn = ai_settings.resolve(s)
         if conn.problem:
             dialogs.info(self, "Set up AI first", conn.problem)
             self.navigate(self.LIBRARY)
             self.library.show_ai_card()
             return None
-        return conn
+        return s, conn
 
     def run_ai(self, job: Job) -> bool:
         """Start an AI job after the checks: one job at a time, set up, and OK to send photos off this PC."""
@@ -291,9 +565,10 @@ class MainWindow(QMainWindow):
             dialogs.info(self, "AI is busy", f"{self.ai.job.title()} is still running. Stop it in the sidebar, or "
                                              "wait until it's done.")
             return False
-        conn = self._ai_ready()
-        if conn is None:
+        ready = self._ai_ready()
+        if ready is None:
             return False
+        s, conn = ready
         # Asked per server, so a server address that changes (in the Training Captioner too) is asked again.
         # A connection test sends only a red square, never a photo.
         hosts = sorted({urlsplit(ep["url"]).hostname or ep["url"] for ep in conn.endpoints
@@ -305,6 +580,10 @@ class MainWindow(QMainWindow):
                                    "each time it starts.", ok_text="Send photos", danger=True):
                 return False
             self._remote_ok |= set(hosts)
+        # The job uses exactly what the check above looked at: it must not load the settings again, or a
+        # change made since (the Captioner's too) could send photos to a server the user never agreed to.
+        job.settings = s
+        job.conn = conn
         return self.ai.start(job)
 
     def ai_dialog(self, kind: str, *, current: int | None = None, selected: list[int] | None = None,
@@ -338,8 +617,7 @@ class MainWindow(QMainWindow):
             q = search.quote(job.queries[0])
             if combine_with and on_shown:
                 q = f"{combine_with}, {q}"
-            self.navigate(self.PHOTOS)
-            self.photos.search.setText(q)
+            self.show_search(q)
 
     def ai_settings_changed(self):
         self._remote_ok = set()  # another server: ask again before sending photos to it
@@ -374,7 +652,7 @@ class MainWindow(QMainWindow):
 
     def _ai_saved(self):
         self.data_version += 1
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
         if not self._ai_timer.isActive():
             self._ai_timer.start()
@@ -404,14 +682,13 @@ class MainWindow(QMainWindow):
         job = self._ai_job
         if job is None or not job.queries:
             return
-        self.navigate(self.PHOTOS)
-        self.photos.search.setText(search.quote(job.queries[0]))
+        self.show_search(search.quote(job.queries[0]))
 
     # ---- refresh -------------------------------------------------------------
     def data_changed(self, quiet: bool = False):
         """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer)."""
         self.data_version += 1
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
         if not quiet:
             self._refresh_visible()
@@ -425,6 +702,7 @@ class MainWindow(QMainWindow):
 
     def _schedule_refresh(self):
         self.data_version += 1  # the scanner changed something
+        self._update_undo_button()  # a regroup or folder removal there clears the undo history
         ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
         # The first refresh of a scan stays quick so newly found photos show up right away.
@@ -453,18 +731,24 @@ class MainWindow(QMainWindow):
         self._refresh_visible()
 
     def _refresh_visible(self):
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
         if not self.scanner.running:
-            s = self.db.stats()
-            self.side_status.setText(f"{plural(s['photos'], 'photo')} · {plural(s['people'], 'person')}")
+            self._refresh_status()
         if self.root.currentWidget() is self.viewer:
             return
         self.pages.currentWidget().refresh()
 
+    def _refresh_status(self):
+        self._update_undo_button()  # a regroup or folder removal on the scan thread clears the history
+        s = self.db.stats()
+        text = f"{plural(s['photos'], 'photo')} · {plural(s['people'], 'person')}"
+        self.side_status.setText(f"{self._note}\n{text}" if self._note else text)
+
     # ---- scan status -----------------------------------------------------------
     def _scan_started(self):
         self._scan_stats = None
+        self._update_undo_button()  # paused while a regroup or folder removal runs
         if self._closing:
             return  # a confirmed folder removal still runs; keep saying "Finishing…"
         self.side_progress.show()

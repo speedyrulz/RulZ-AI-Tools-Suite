@@ -1,5 +1,5 @@
 import { BookOpen, Plus, RefreshCw, Settings as SettingsIcon, Signpost } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { LogoMark } from '../components/Logo'
 import { Button, IconButton, Input, Sheet, Spinner, TopBar } from '../components/ui'
 import { formatNumber, relativeTime } from '../lib/format'
@@ -19,6 +19,8 @@ export function Projects() {
   const [title, setTitle] = useState('')
   const [opening, setOpening] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // A ref as well: a second Enter can arrive before the screen has re-rendered with busy set.
+  const creatingNow = useRef(false)
 
   useEffect(() => void loadList(), [loadList])
 
@@ -32,7 +34,8 @@ export function Projects() {
   }
 
   const create = async (): Promise<void> => {
-    if (!title.trim()) return
+    if (creatingNow.current || busy || !title.trim()) return
+    creatingNow.current = true
     setBusy(true)
     try {
       if (await useProject.getState().create(title)) {
@@ -41,6 +44,7 @@ export function Projects() {
         go('workspace')
       }
     } finally {
+      creatingNow.current = false
       setBusy(false)
     }
   }

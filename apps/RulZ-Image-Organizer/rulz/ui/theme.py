@@ -41,7 +41,11 @@ GLYPH = dict(
     block="", stop="", face="", star="", settings="", tag="",
     box="", sun="", moon="",
     filter="",
+    heart="", heart_fill="", album="",
 )
+
+
+GLYPH.update(undo=chr(0xE7A7), chevron_down=chr(0xE70D))
 
 
 @lru_cache(maxsize=1)
@@ -313,12 +317,12 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QScrollBar:horizontal { height: 0; }
 
 QCheckBox { spacing: 8px; }
-QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid %(border_strong)s; border-radius: 4px;
+QCheckBox::indicator { width: 18px; height: 18px; border: 1px solid %(border_strong)s; border-radius: 4px;
                        background: %(card)s; }
 QCheckBox::indicator:hover { border-color: %(muted)s; }
-QCheckBox::indicator:focus { border: 2px solid %(accent)s; width: 14px; height: 14px; }
+QCheckBox::indicator:focus { border: 2px solid %(accent)s; width: 16px; height: 16px; }
 QCheckBox::indicator:checked { background: %(accent)s; border-color: %(accent)s; image: url(%(check_img)s); }
-QCheckBox::indicator:checked:focus { border: 2px solid %(text)s; width: 14px; height: 14px; }
+QCheckBox::indicator:checked:focus { border: 2px solid %(text)s; width: 16px; height: 16px; }
 
 QDialog { background: %(bg)s; }
 QToolTip { background: %(card)s; color: %(text)s; border: 1px solid %(border)s; border-radius: 8px; padding: 4px 8px; }

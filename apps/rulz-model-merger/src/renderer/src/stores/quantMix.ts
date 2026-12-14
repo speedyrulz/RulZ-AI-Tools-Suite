@@ -68,8 +68,16 @@ interface MixStore {
   sourceError: string | null
   settingSource: boolean
   loadReports: () => Promise<void>
-  /** Opens a report (null closes it). Resolves when its detail is loaded. */
-  selectReport: (id: string | null) => Promise<void>
+  /** Mix edits that could not be saved are in the way of opening another report: the report asked for and the save error.
+   *  The page asks whether to switch anyway; null when nothing is waiting. */
+  switchBlock: { id: string | null; error: string } | null
+  /** Opens a report (null closes it). Resolves when its detail is loaded. Edits that could not be saved block the switch
+   *  (see switchBlock) unless `force` is set. */
+  selectReport: (id: string | null, force?: boolean) => Promise<void>
+  /** The user chose to switch anyway: the unsaved edits are dropped. */
+  confirmSwitch: () => Promise<void>
+  /** The user chose to stay on the open report. */
+  cancelSwitch: () => void
   importReport: () => Promise<void>
   deleteReport: (id: string) => Promise<void>
   setReportSource: (source: string) => Promise<void>
@@ -167,6 +175,7 @@ export const useMix = create<MixStore>((set, get) => ({
   building: false,
   sourceError: null,
   settingSource: false,
+  switchBlock: null,
 
   loadReports: async () => {
     const seq = ++reportsSeq
@@ -177,17 +186,24 @@ export const useMix = create<MixStore>((set, get) => ({
       set({ reports, reportsLoading: false })
       // The open report may be gone (deleted elsewhere), or changed (its source set).
       const id = get().reportId
-      if (id && !reports.some((r) => r.id === id)) await get().selectReport(null)
+      if (id && !reports.some((r) => r.id === id)) await get().selectReport(null, true)
     } catch (e) {
       if (seq !== reportsSeq) return
       set({ reportsLoading: false, reportsError: errText(e) })
     }
   },
 
-  selectReport: async (id) => {
+  selectReport: async (id, force = false) => {
     const seq = ++detailSeq
-    // Wait for a save that is out and for edits not sent yet; edits that could not be saved are dropped with the report.
+    // Wait for a save that is out and for edits not sent yet.
     await get().flushSave()
+    // Edits that could not be saved are not dropped without asking.
+    if (!force && pendingSave && get().saveState === 'error' && get().reportId) {
+      if (seq === detailSeq) detailSeq--
+      set({ switchBlock: { id, error: get().saveError ?? 'unknown error' } })
+      return
+    }
+    set({ switchBlock: null })
     pendingSave = false
     window.clearTimeout(saveTimer)
     cancelFrame(frame)
@@ -207,6 +223,14 @@ export const useMix = create<MixStore>((set, get) => ({
       set({ detailLoading: false, detailError: errText(e) })
     }
   },
+
+  confirmSwitch: async () => {
+    const block = get().switchBlock
+    set({ switchBlock: null })
+    if (block) await get().selectReport(block.id, true)
+  },
+
+  cancelSwitch: () => set({ switchBlock: null }),
 
   importReport: async () => {
     try {
@@ -228,7 +252,7 @@ export const useMix = create<MixStore>((set, get) => ({
     }
     if (get().reportId === id) {
       window.clearTimeout(saveTimer)
-      await get().selectReport(null)
+      await get().selectReport(null, true)
     }
     await get().loadReports()
   },
@@ -394,7 +418,10 @@ export const useMix = create<MixStore>((set, get) => ({
     try {
       // The main process builds from the mixes it has stored: make sure it has the latest.
       await get().flushSave()
-      if (get().saveState === 'error') return
+      if (get().saveState === 'error') {
+        toast.error(`The mixes could not be saved: ${get().saveError ?? 'unknown error'}. Nothing was built.`)
+        return
+      }
       const job = await invoke('quant:buildMix', { reportId, mixId, outputName: get().outputNameFor(mixId).trim() })
       useQuant.setState({ jobs: upsertQuantJob(useQuant.getState().jobs, job) })
     } catch (e) {
@@ -408,6 +435,10 @@ export const useMix = create<MixStore>((set, get) => ({
     const reportId = get().reportId
     if (!reportId) return
     await get().flushSave()
+    if (get().saveState === 'error') {
+      toast.error(`The mixes could not be saved: ${get().saveError ?? 'unknown error'}. Nothing was exported.`)
+      return
+    }
     const path = await call('quant:exportRecipe', reportId, mixId)
     if (path) toast.success(`Recipe saved to ${path}`)
   },
@@ -455,8 +486,27 @@ export const useMix = create<MixStore>((set, get) => ({
 
   init: () => {
     const off = window.rulz.on('quant:reportsChanged', () => void get().loadReports())
+    // Unsaved mix edits (waiting for the save delay, a failed save, or edits made while a save is out) cannot be awaited
+    // while the page unloads, and the unload is never cancelled (a reload or close must go on). They are handed to the main
+    // process with a synchronous call; it answers at once and writes after any save already sent, and waits for the write
+    // on quit. A save that is out with no newer edits behind it needs nothing: the main process finishes it.
+    const onUnload = (): void => {
+      if (!pendingSave) return
+      window.clearTimeout(saveTimer)
+      saveTimer = undefined
+      const reportId = get().reportId
+      if (!reportId) return
+      pendingSave = false
+      try {
+        window.rulz.saveMixesOnUnload(reportId, get().mixes)
+      } catch {
+        // The window is going: nothing more can be done here.
+      }
+    }
+    window.addEventListener?.('beforeunload', onUnload)
     return () => {
       off()
+      window.removeEventListener?.('beforeunload', onUnload)
       window.clearTimeout(saveTimer)
     }
   }

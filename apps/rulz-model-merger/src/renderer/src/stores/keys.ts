@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type { QuantKeyName, QuantKeysStatus } from '@shared/quant'
 import { errText, invoke } from '../lib/api'
+import { importEnvMessage, newlySetKeys } from '../lib/keys'
 
 interface KeysStore {
   status: QuantKeysStatus | null
@@ -17,7 +18,7 @@ interface KeysStore {
   addSshKeyToVast: () => Promise<void>
 }
 
-export const useKeys = create<KeysStore>((set) => ({
+export const useKeys = create<KeysStore>((set, get) => ({
   status: null,
   loading: false,
   busy: false,
@@ -50,8 +51,11 @@ export const useKeys = create<KeysStore>((set) => ({
   importEnv: async () => {
     set({ busy: true })
     try {
+      const before = get().status?.set
       const status = await invoke('keys:importEnv')
       set({ status, busy: false, error: null })
+      // Names only, never values: the keys that are set now and were not before.
+      toast.info(importEnvMessage(newlySetKeys(before, status.set)))
     } catch (e) {
       toast.error(errText(e))
       set({ busy: false })

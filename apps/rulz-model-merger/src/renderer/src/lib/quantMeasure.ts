@@ -347,3 +347,17 @@ export function measureRequestSummary(r: QuantMeasureRequest | null | undefined)
   const subject = r.source.trim() ? sourceStem(r.source) : r.remoteSource?.trim() || 'Remote model'
   return `${subject}, ${runsText(runs)}, ${r.steps} steps, ${r.benchmark ? 'with speed' : 'error only'}, ${where}`
 }
+
+export const OPTIONAL_NUMBER_HINT = 'Use a number above 0, or leave it empty.'
+
+/** The value of an optional number box: null when empty (the default), the number, or undefined when the text is not a number above 0. */
+export function parseOptionalNumber(text: string): number | null | undefined {
+  if (text.trim() === '') return null
+  const n = Number(text)
+  return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+/** Why the text of an optional number box cannot be used, or null. */
+export function optionalNumberError(text: string): string | null {
+  return parseOptionalNumber(text) === undefined ? OPTIONAL_NUMBER_HINT : null
+}

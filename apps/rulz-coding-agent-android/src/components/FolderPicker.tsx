@@ -64,7 +64,7 @@ export function FolderPicker({
       }
     >
       <div className="px-2 pb-2">
-        {error && <p className="px-2 py-2 text-sm text-danger">{error}</p>}
+        {error && <p className="px-2 py-2 text-sm text-danger-text">{error}</p>}
         {loading && !listing && (
           <p className="flex items-center gap-2 px-2 py-4 text-sm text-faint">
             <Spinner /> Loading…

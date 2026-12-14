@@ -10,6 +10,9 @@ files:
 extraResources:
   - from: node_modules/pdfjs-dist/cmaps
     to: pdfjs-cmaps
+  # The coding practice kit (kit.json and the starter folders); the app reads it from <resources>/coding-kit.
+  - from: resources/coding-kit
+    to: coding-kit
 win:
   icon: build/icon.ico
   target:

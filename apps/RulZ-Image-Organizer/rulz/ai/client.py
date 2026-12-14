@@ -262,6 +262,9 @@ NO_WORDS = {"no", "false", "nope"}
 ANSWER_LABELS = {"answer", "final", "reply", "visible", "present", "found", "result", "assistant"}
 HEDGE = re.compile(r"\b(not sure|not certain|not clear|unsure|maybe|perhaps|unclear|cannot|can'?t|can not|"
                    r"possibly|might|hard to (say|tell))\b")
+# A hedge that spoils a leading YES or NO ("Yes, maybe"); a bare "can't see" after NO is a real no.
+LEAD_HEDGE = re.compile(r"\b(maybe|perhaps|possibly|might|not sure|not certain|unsure|unclear|not clear|"
+                        r"hard to (say|tell)|(can'?t|cannot|can not) (tell|say))\b")
 
 
 def strip_thinking(text: str) -> str:
@@ -322,6 +325,8 @@ def parse_answer(text: str) -> bool:
     while words and words[0] in ANSWER_LABELS:  # "Answer: yes", "Visible: no"
         words = words[1:]
     hedged = HEDGE.search(low) is not None
+    if words and words[0] in YES_WORDS | NO_WORDS and LEAD_HEDGE.search(low):
+        raise AIError(f"The model wasn't sure: “{reply[:80]}”")
     if words and words[0] in YES_WORDS:
         return True
     if words and words[0] in NO_WORDS:

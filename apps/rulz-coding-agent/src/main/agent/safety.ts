@@ -192,7 +192,10 @@ const VALUE_PARENT = /(\$[\w:]+|\$\{[^}\n]+\}|\))([^\s'"`;|&()<>,]*[\\/]\.\.)(?=
 /** A parent folder looked up while the command runs (`Split-Path $pwd`, `(Get-Item .).Parent`): it can be outside. */
 const PARENT_LOOKUP =
   // Split-Path's switches may come after a bracketed argument (`Split-Path ($f) -Leaf`); `.Parent.Name` is only a name.
-  /\bsplit-path\b(?!(?:[^;|\n()]|\([^()\n]*\))*\s-(?:leaf|leafbase|extension|qualifier|noqualifier|isabsolute)\b(?!\s*:\s*\$false))|\.parent\b(?!\.(?:name|basename|exists)\b)|::getdirectoryname\b|::getparent\b/i
+  // The drive's root or the temp folder, looked up the same way (`(Get-Item .).PSDrive.Root`, `$pwd.Drive`,
+  // `[IO.Path]::GetPathRoot($pwd)`, `(Get-PSDrive C).Root`): only right after a variable (`$pwd`, `${pwd}`) or a bracket, so a
+  // `.root` folder or a `cache.root` file isn't one.
+  /\bsplit-path\b(?!(?:[^;|\n()]|\([^()\n]*\))*\s-(?:leaf|leafbase|extension|qualifier|noqualifier|isabsolute)\b(?!\s*:\s*\$false))|\.parent\b(?!\.(?:name|basename|exists)\b)|::getdirectoryname\b|::getparent\b|(?<=[)\]}]|\$[\w:]+)\.(?:ps)?drive\b(?!\.name\b)|(?<=[)\]}]|\$[\w:]+|\.(?:ps)?drive)\.root\b(?!\.name\b)|::get(?:pathroot|temppath)\b/i
 /** `C:Windows`: a drive letter and a name with no slash goes from that drive's current folder. */
 const DRIVE_RELATIVE = /(?:^|[\s'"(=,;])([a-z]):(?![\\/])([\w.$-][^\s'"`;|&)<>,]*)/gi
 /** A command that changes the current folder, after which a drive-relative path can lead anywhere. */
@@ -351,15 +354,28 @@ export type ActionKind =
   | { type: 'command'; risk?: RiskKind }
   /** A tool from a tool server; `destructive` when the server says it may change things or run programs. */
   | { type: 'tool'; server: string; tool: string; destructive: boolean }
+  /** Clicking and typing in the app's own page in check_page's hidden window (check_page with actions). */
+  | { type: 'page' }
 
 /**
  * The "Allow for this task" key an action falls under. A server's ordinary tools share one key, so
- * one OK covers a whole analysis; each destructive tool has its own.
+ * one OK covers a whole analysis; each destructive tool has its own. Page actions have their own key,
+ * so allowing them never allows file changes, and the other way round.
  */
 export function approvalKey(action: ActionKind): string {
-  if (action.type === 'command') return action.risk ? `risk:${action.risk}` : 'commands'
-  if (action.type === 'tool') return action.destructive ? `tool:${action.server}:${action.tool}` : `tool:${action.server}`
-  return action.type === 'delete' ? 'delete' : 'files'
+  switch (action.type) {
+    case 'command':
+      return action.risk ? `risk:${action.risk}` : 'commands'
+    case 'tool':
+      return action.destructive ? `tool:${action.server}:${action.tool}` : `tool:${action.server}`
+    case 'page':
+      return 'page'
+    case 'delete':
+      return 'delete'
+    case 'read':
+    case 'write':
+      return 'files'
+  }
 }
 
 /** Whether the owner must be asked, given the approval level and what they allowed for this task. */
@@ -377,5 +393,8 @@ export function needsApproval(level: ApprovalLevel, action: ActionKind, allowedF
       return action.risk !== undefined || level !== 'handsoff'
     case 'tool':
       return action.destructive || level !== 'handsoff'
+    case 'page':
+      // Only the owner's own page, in a sandboxed window whose requests that send data to the internet are blocked.
+      return level === 'careful'
   }
 }

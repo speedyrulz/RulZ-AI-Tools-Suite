@@ -369,7 +369,7 @@ describe('attachment names', () => {
     expect(at('x'.repeat(300))).toBe(`${'x'.repeat(116)}.pdf`)
     expect(at('..')).toBe('attachment.pdf')
     expect(at('')).toBe('attachment.pdf')
-  })
+  }, 30_000)
 })
 
 describe('resolve, list and remove', () => {

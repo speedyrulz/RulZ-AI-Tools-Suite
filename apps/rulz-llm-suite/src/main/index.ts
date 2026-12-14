@@ -10,16 +10,21 @@ import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { LoadConfig, LoadedInstance, McpServerConfig, ModelEntry, Theme } from '@shared/types'
+import type { AppSettings, ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
+import { discoverHandlers } from './discover/ipc'
+import { DiscoverService } from './discover/service'
+import { exportChatDocuments, exportChatTraining } from './chat/export'
+import { CheckoutLock } from './engine/checkoutLock'
 import { EngineService } from './engine/engine'
+import { EngineUpdater } from './engine/updater'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
-import { InstanceManager, resolveAdapters } from './engine/instances'
+import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
 import { broadcast, handle, handleFrom } from './ipc'
-import { estimateMemory, type FreeMemory } from './models/estimate'
+import { estimateMemory, freeForFit, type FreeMemory } from './models/estimate'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
 import { createModelCatalog } from './models/catalog'
@@ -42,6 +47,7 @@ import { createRemoteService } from './remote/service'
 import { BenchmarkRunner } from './bench/runner'
 import { BenchStore } from './bench/store'
 import { WritingBenchStore } from './wbench/store'
+import { CompareStore } from './compare/store'
 import { gradePractice, listPractice, preparePractice, prunePracticeFolders } from './re/practice'
 import { SetGenerator, setFolder } from './re/generate'
 import { buildOverview, MAX_OVERVIEW_SESSIONS } from './re/overview'
@@ -222,6 +228,18 @@ async function main(): Promise<void> {
     const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg))
     return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
   }
+  // VRAM-aware auto-unload (InstanceManager.makeRoom): the same calibrated estimate, with the `freed` instances' memory
+  // given back and the memory of local loads still starting (not yet in nvidia-smi's reading) taken.
+  const fitEstimate = (model: ModelEntry, cfg: LoadConfig, freed: readonly string[]) => {
+    const snap = hardware.snapshot()
+    const read = [...snap.gpus]
+      .sort((a, b) => a.index - b.index)
+      .map((g) => ({ index: g.index, name: g.name, totalBytes: g.memTotalMiB * MiB, freeBytes: Math.max(0, (g.memTotalMiB - g.memUsedMiB) * MiB) }))
+    const local = instances.list().filter((i) => isLocalInstance(i))
+    const free = freeForFit(read, snap.ramTotalBytes - snap.ramUsedBytes, cfg, local, freed)
+    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg))
+    return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
+  }
 
   // The model's default load settings, or the ones of a mode that has its own.
   const getDefaults = (id: string, mode?: AppMode): LoadConfig => settings.loadFor(id, mode)
@@ -303,6 +321,12 @@ async function main(): Promise<void> {
     unloadPreviousOnLoad: () => settings.get().unloadPreviousOnLoad,
     estimate,
     gpus: (cfg, kept) => freeMemory(cfg, kept).gpus ?? [],
+    fitEstimate,
+    // One nvidia-smi run from now on (two only when one was already running); false when it failed.
+    refreshHardware: (): Promise<boolean> => hardware.readFresh(),
+    // Held between requests although nobody holds them this moment: a practice batch run's models, and models an API
+    // client leased with X-RulZ-Mode. (pool and apiServer are made further down; this is only asked during a load.)
+    busy: (i: LoadedInstance): boolean => (pool.busy && pool.activeInstances.includes(i.instanceId)) || apiServer.leasedUntil(i.modelId) !== null,
     getAdapter: (id) => library.getAdapter(id),
     pidFile: join(userData, 'running-pids.json'),
     onChange: (list) => broadcast('instances:changed', list),
@@ -311,7 +335,10 @@ async function main(): Promise<void> {
   })
   await instances.cleanupOrphans()
 
+  // The llama.cpp checkout: a LoRA conversion and the updater's git steps never run at the same time.
+  const checkoutLock = new CheckoutLock()
   const converter = new AdapterConverter({
+    checkoutLock,
     resolveExe: () => engine.resolveExe(),
     getModelsDir: () => settings.get().modelsDir,
     findPython,
@@ -320,6 +347,21 @@ async function main(): Promise<void> {
     fetch: (...a) => fetch(...a),
     hfToken: () => remote.hfToken()
   })
+
+  // Discover: Hugging Face search, fit verdicts and downloads into the models folder (feature-plan-2026-12.md, feature 1).
+  // A finished file is renamed into the folder the library watches; the explicit scan only saves the watcher's delay.
+  const discover = new DiscoverService({
+    fetch: (...a) => fetch(...a),
+    hfToken: () => remote.hfToken(),
+    userData,
+    modelsDir: () => settings.get().modelsDir,
+    defaultLoad: () => getDefaults('discover:probe'),
+    fit: (model, cfg) => fitEstimate(model, cfg, []),
+    trash: (path) => shell.trashItem(path),
+    onDownloaded: () => void library.scan().catch(() => undefined),
+    onChange: (list) => broadcast('discover:changed', list)
+  })
+  await discover.init()
 
   const mcpConfigPath = join(userData, 'mcp.json')
   // The RE calculator (a sandboxed Python MCP server from the RE training kit) runs when Python 3 is installed.
@@ -365,9 +407,25 @@ async function main(): Promise<void> {
   benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
   void benchStore.list().then((runs) => { sampleIndex = samplesFromRuns(runs) }).catch(() => undefined)
   const writingBenchStore = new WritingBenchStore(userData)
+  const compareStore = new CompareStore(userData)
   // One model job at a time on the whole computer (docs/guided-writing-design.md, section 3): main's own jobs take it
   // directly, the window over gate:take (below).
   const modelGate = new ModelGate()
+  // The llama.cpp updater (Settings, Engine): builds a newer llama-server beside the one in use and switches to it.
+  const updater = new EngineUpdater({
+    engine,
+    settings,
+    gate: modelGate,
+    instances,
+    checkoutLock,
+    trash: (path) => shell.trashItem(path),
+    onStatus: (s) => broadcast('engineUpdate:changed', s),
+    onLog: (entry) => broadcast('engineUpdate:log', entry),
+    onEngineChanged: (info) => {
+      calibrationBuild = info.version
+    }
+  })
+  await updater.init().catch((err) => console.error('Could not mark interrupted llama.cpp builds:', err))
   const bench = new BenchmarkRunner({
     instances,
     getModel: (id) => catalog.get(id),
@@ -540,11 +598,13 @@ async function main(): Promise<void> {
   handle('settings:get', () => settingsForRenderer(settings.get()))
   handle('settings:update', async (patch) => {
     const before = settings.get()
-    const saved = await settings.update(settingsPatchFromRenderer(patch))
+    // An engine-folder change is refused during a switch or a clean-up, and a clean-up waits for one in flight.
+    const write = (): Promise<AppSettings> => settings.update(settingsPatchFromRenderer(patch))
+    const saved = patch?.enginePath !== undefined ? await updater.guardEnginePathWrite(write) : await write()
     const next = settingsForRenderer(saved)
     if (saved.phonePort !== before.phonePort) void phone.access.start()
     if (next.modelsDir !== before.modelsDir) void library.scan()
-    if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }) }
+    if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }).finally(() => void updater.engineChanged()) }
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
     if (!next.minimizeToTray && !next.closeToTray && tray) showMainWindow()
     // The key, CORS and model settings are read per request; the address needs a new listener, or
@@ -575,7 +635,22 @@ async function main(): Promise<void> {
     await shell.openPath(path)
   })
 
+  const discoverTable = discoverHandlers(discover)
+  for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
+
   handle('engine:info', async (refresh) => { const info = await engine.getInfo(refresh); calibrationBuild = info.version; return info })
+  handle('engineUpdate:status', () => updater.freshStatus())
+  handle('engineUpdate:check', () => updater.checkNow())
+  // The updater checks the shapes of these requests itself (start, switch, cleanup).
+  handle('engineUpdate:start', (req) => updater.start(req))
+  handle('engineUpdate:cancel', () => void updater.cancel())
+  handle('engineUpdate:log', () => updater.logLines())
+  handle('engineUpdate:switch', async (target, unloadFirst) => {
+    const r = await updater.switchTo(target, unloadFirst)
+    return r.ok ? { ...r, settings: settingsForRenderer(r.settings) } : r
+  })
+  handle('engineUpdate:cleanupList', () => updater.cleanupList())
+  handle('engineUpdate:cleanup', (dirs) => updater.cleanup(dirs))
 
   handle('models:list', () => catalog.list())
   handle('models:rescan', async () => {
@@ -632,23 +707,47 @@ async function main(): Promise<void> {
   handle('instances:list', () => instances.list())
   // While the gate is held, only its holder (passing its token, from the window that took it) may load, switch or unload
   // a model on this PC or a rental. A load outside any job holds the gate itself until it has ended (gateIpc.guardLoad).
-  handleFrom('instances:load', (sender, modelId, config, gateToken) =>
-    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), async () => {
-      // Checked like saved settings, so a bad value from the page can't reach the command line.
-      const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null)
-      // Loading it yourself makes it yours, even if the API server started it: no idle-unload.
-      apiServer.forget(inst.instanceId)
-      return inst
-    })
+  // VRAM-aware auto-unload from the window: 'ask' answers LoadNeedsUnload (nothing unloaded) so the window can ask, and
+  // the window loads again with the instances the user confirmed; no choice (or 'anyway') loads as it always did.
+  const autoUnloadOf = (choice: unknown): LoadOptions['autoUnload'] => {
+    const c = choice as LoadUnloadChoice | undefined
+    if (c?.mode === 'ask') return 'ask'
+    if (c?.mode === 'unload' && Array.isArray(c.instanceIds)) return { confirmed: c.instanceIds.filter((id): id is string => typeof id === 'string') }
+    return undefined
+  }
+  const askedLoad = async <T>(run: () => Promise<T>): Promise<T | LoadNeedsUnload> => {
+    try {
+      return await run()
+    } catch (err) {
+      if (err instanceof LoadNeedsUnloadError) return err.plan
+      throw err
+    }
+  }
+  // refuseReloadInUse: the load is refused (nothing unloaded) while it would replace an instance something is using.
+  const guardOpts = (guard: unknown): Pick<LoadOptions, 'refuseReloadInUse'> => ((guard as { refuseReloadInUse?: unknown } | undefined)?.refuseReloadInUse === true ? { refuseReloadInUse: true } : {})
+  handleFrom('instances:load', (sender, modelId, config, gateToken, choice, guard) =>
+    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), () =>
+      askedLoad(async () => {
+        const autoUnload = autoUnloadOf(choice)
+        // Checked like saved settings, so a bad value from the page can't reach the command line.
+        const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null, undefined, undefined, { ...(autoUnload ? { autoUnload } : {}), ...guardOpts(guard) })
+        // Loading it yourself makes it yours, even if the API server started it: no idle-unload.
+        apiServer.forget(inst.instanceId)
+        return inst
+      })
+    )
   )
   // A chat that needs its model: an instance already loading (from the picker, with other settings)
   // is waited for rather than replaced by one with the saved defaults.
-  handleFrom('instances:ensure', (sender, modelId, mode, gateToken) =>
-    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), async () => {
-      const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined)
-      apiServer.forget(instance.instanceId)
-      return instance
-    })
+  handleFrom('instances:ensure', (sender, modelId, mode, gateToken, choice, guard) =>
+    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), () =>
+      askedLoad(async () => {
+        const autoUnload = autoUnloadOf(choice)
+        const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined, { ...(autoUnload ? { autoUnload } : {}), ...guardOpts(guard) })
+        apiServer.forget(instance.instanceId)
+        return instance
+      })
+    )
   )
   // Cancel loading and Eject: an unload runs during a load the user started (gateIpc.guardUnload).
   handleFrom('instances:unload', (sender, id, gateToken) =>
@@ -686,6 +785,45 @@ async function main(): Promise<void> {
     // Its recorded RE data goes too (to the Recycle Bin, like the chat), after any round still being
     // written; a round that finishes later (a stopped reply's last event) is not recorded.
     await traces.delete(id, (dir) => shell.trashItem(dir), { forever: true }).catch(() => undefined)
+  })
+  // Chat export (feature 4): the chats are read from disk (the window saves the open one first); files never go inside the app's data folder.
+  const chatsInScope = async (scope: ChatExportScope): Promise<{ chats: Conversation[]; label: string; skipped: { id: string; reason: string }[] }> => {
+    const list = await conversations.list()
+    const picked = scope.type === 'chat' ? list.filter((s) => s.id === scope.id) : scope.type === 'folder' ? list.filter((s) => s.folder === scope.folder) : list
+    const chats: Conversation[] = []
+    const skipped: { id: string; reason: string }[] = []
+    for (const s of picked) {
+      const c = await conversations.get(s.id).catch((err: unknown) => {
+        skipped.push({ id: s.id, reason: err instanceof Error ? err.message : String(err) })
+        return null
+      })
+      if (c) chats.push(c)
+    }
+    if (!chats.length) throw new Error('There are no chats to export.')
+    return { chats, label: scope.type === 'chat' ? chats[0].title : scope.type === 'folder' ? scope.folder : 'All chats', skipped }
+  }
+  handle('chatExport:docs', async (req) => {
+    const { chats, skipped } = await chatsInScope(req.scope)
+    const r = await dialog.showOpenDialog(mainWindow!, {
+      title: req.format === 'json' ? 'Export chats as JSON' : 'Export chats as Markdown',
+      buttonLabel: 'Export here',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    const done = await exportChatDocuments(chats, r.filePaths[0], req.format === 'json' ? 'json' : 'markdown', { forbid: [userData] })
+    return { ...done, skipped }
+  })
+  handle('chatExport:training', async (req) => {
+    const { chats, label, skipped } = await chatsInScope(req.scope)
+    const r = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export training data: name a new folder',
+      buttonLabel: 'Export',
+      defaultPath: join(app.getPath('documents'), 'chat-training-data'),
+      properties: ['createDirectory']
+    })
+    if (r.canceled || !r.filePath) return null
+    const done = await exportChatTraining(chats, r.filePath, { forbid: [userData], appVersion: app.getVersion(), label, unreadable: skipped })
+    return { ...done, skipped }
   })
   handle('folders:list', () => conversations.listFolders())
   handle('folders:save', (f) => conversations.saveFolders(f))
@@ -952,6 +1090,9 @@ async function main(): Promise<void> {
   handle('wbench:delete', (id) => writingBenchStore.delete(id))
   handle('wbench:prompts', () => writingBenchStore.prompts())
   handle('wbench:savePrompts', (prompts) => writingBenchStore.savePrompts(prompts))
+  handle('compare:list', () => compareStore.list())
+  handle('compare:save', (session) => compareStore.save(session))
+  handle('compare:delete', (id) => compareStore.delete(id))
   handle('bench:start', (req) => {
     if (pool.busy) throw new Error('A batch run is in progress. Wait for it or stop it first.')
     // The benchmark unloads every model on this PC; one that is answering something would be killed mid-reply.
@@ -1275,6 +1416,7 @@ async function main(): Promise<void> {
   const rentalsRunning = (): boolean => !rentalsSettled && !sessionEnding && remote.rentals.quitSummary().running.length > 0
   let sessionEnding = false
   let poolDisposed = false
+  let discoverDisposed = false
   mainWindow = createWindow(settings.get().theme)
   mainWindow.on('minimize', () => {
     if (!settings.get().minimizeToTray) return
@@ -1355,6 +1497,17 @@ async function main(): Promise<void> {
       })
       return
     }
+    // Running downloads are paused and the list saved before the app goes (bounded, like the batch run above).
+    if (!discoverDisposed) {
+      e.preventDefault()
+      void Promise.race([discover.dispose(), new Promise((r) => setTimeout(r, 5000))])
+        .catch(() => undefined)
+        .finally(() => {
+          discoverDisposed = true
+          app.quit()
+        })
+      return
+    }
     destroyTray()
     novel.dispose()
     void phone.access.dispose()
@@ -1367,6 +1520,8 @@ async function main(): Promise<void> {
     instances.killAllSync()
     // A running LoRA conversion or set generation would otherwise outlive the app and leave its partial output behind.
     converter.disposeSync()
+    // A running llama.cpp build (cmake and MSBuild) would otherwise outlive the app.
+    updater.disposeSync()
     setGenerator.disposeSync()
     remote.rentals.dispose()
     void mcp.dispose()

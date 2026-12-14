@@ -5,9 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import socket
 import sys
 import urllib.request
+
+try:  # the route of POST /_rulz/quit reads its annotation from here
+    from starlette.requests import Request
+except ImportError:  # (NiceGUI, and with it Starlette, is not installed: the start says so)
+    Request = None  # type: ignore[assignment,misc]
 
 from . import APP_NAME, __version__, config
 from .hostcheck import LocalHostOnly, extra_hosts_from_env, is_loopback_bind
@@ -33,6 +39,93 @@ def _already_running(port: int) -> bool:
             return json.loads(r.read().decode()).get('app') == APP_NAME
     except Exception:
         return False
+
+
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def _quit_server() -> None:
+    from nicegui import app
+
+    app.shutdown()
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
+def rulz_status() -> dict:
+    """What the tray supervisor (rulz_tray.py) asks before it quits the app: {"busy", "what", "urls"}. Busy = a job this
+    process runs that ending it would cut off: an upload, a download, a sync, a copy or a delete on the Hub. A follow
+    that only watches a transfer on a vast.ai instance is not busy (the transfer keeps going on the instance). Cheap and
+    never raises: whatever cannot be read counts as not busy."""
+    try:
+        from .jobs import manager
+
+        titles = [j.title for j in list(manager.jobs) if j.active and j.limited]
+    except Exception:  # noqa: BLE001
+        titles = []
+    if not titles:
+        what = ''
+    elif len(titles) == 1:
+        what = f'A Hugging Face job ({titles[0]})'
+    else:
+        what = f'{len(titles)} Hugging Face jobs ({titles[0]} and more)'
+    return {'busy': bool(titles), 'what': what, 'urls': []}
+
+
+def strict_port_message(port: int, environ=None) -> str | None:
+    """Set RULZ_STRICT_PORT=1 (the tray launcher does) and a busy port is an error, not a move to the next free one:
+    the tray icon watches one port. The message to print, or None when the app may move on."""
+    env = os.environ if environ is None else environ
+    return f'Port {port} is in use by another program.' if env.get('RULZ_STRICT_PORT') == '1' else None
 
 
 def choose_port(port: int, port_free, already_running) -> tuple[str, int]:
@@ -73,6 +166,11 @@ def main(argv: list[str] | None = None) -> None:
         if not args.no_browser:
             open_url(url)
         return
+    if chosen != port or not _port_free(host, port):
+        message = strict_port_message(port)
+        if message:
+            print(message, file=sys.stderr, flush=True)
+            sys.exit(1)
     if chosen != port:
         print(f'Port {port} is busy, using {chosen} instead.')
         port, url = chosen, f'http://localhost:{chosen}'
@@ -91,6 +189,14 @@ def main(argv: list[str] | None = None) -> None:
     @app.get(PING_PATH)
     def ping() -> dict:
         return {'app': APP_NAME, 'version': __version__}
+
+    @app.get('/_rulz/status')
+    def status() -> dict:
+        return rulz_status()
+
+    @app.post('/_rulz/quit')
+    def quit_route(request: Request):
+        return rulz_quit_answer(request, lambda: _quit_server())
 
     print(f'\n  {APP_NAME} {__version__} on {platform_label()}')
     print(f'  Open {url} in your browser  (Ctrl+C to stop)\n')

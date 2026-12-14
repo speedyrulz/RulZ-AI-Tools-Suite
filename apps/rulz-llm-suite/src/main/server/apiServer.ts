@@ -10,7 +10,7 @@ import { API_RE_ID, RE_OUTCOMES, RE_SESSION_HEADER } from '@shared/re'
 import { SKILL_NAME, unknownSkillText, type Skill } from '@shared/skills'
 import { samplingRequestFields, type RecordedRound } from '../chat/service'
 import { BatchApiError, type ReBatchApi } from '../re/batchApi'
-import type { InstanceManager } from '../engine/instances'
+import { LoadNeedsUnloadError, type InstanceManager } from '../engine/instances'
 import {
   adapterChoiceList,
   adaptersFromRemote,
@@ -683,6 +683,19 @@ export class ApiServer {
           inst = await this.ensureLoaded(model.id, requestMode && MODE_LOAD_PATHS.has(path) && !model.cloud ? requestMode : undefined, !!model.cloud)
         } catch (err) {
           if (clientGone) return
+          if (err instanceof LoadNeedsUnloadError) {
+            const all = this.deps.getModels()
+            const ids = err.plan.unload.map((u) => {
+              const m = all.find((x) => x.id === u.modelId)
+              return m ? publicModelId(m, all) : u.modelName
+            })
+            return fail(
+              409,
+              `${err.plan.message} The API server does not unload models by itself: unload ${ids.length > 1 ? 'them' : 'it'} first (POST /v1/models/{id}/unload with ${ids.map((id) => `"${id}"`).join(', ')}), or turn on "Let the API server unload idle models to make room" in RulZ LLM Suite (Developer page, API server).`,
+              'invalid_request_error',
+              'model_wont_fit'
+            )
+          }
           return fail(503, model.cloud ? (err as Error).message : `Could not load ${model.name}: ${(err as Error).message}`, 'server_error')
         }
         // Nobody is waiting for the answer any more; don't make the model generate it.
@@ -933,8 +946,10 @@ export class ApiServer {
   private ensureLoaded(modelId: string, mode?: AppMode, cloud = false): Promise<LoadedInstance> {
     let p = this.loading.get(modelId)
     if (!p) {
-      // A load from here goes through the model gate (an OpenRouter model loads nothing on this PC).
-      const ensure = () => this.deps.instances.ensure(modelId, mode)
+      // A load from here goes through the model gate (an OpenRouter model loads nothing on this PC). A model that would
+      // only fit after unloading idle models is refused (409 model_wont_fit), unless the settings let the server unload them.
+      const autoUnload = this.deps.getSettings().autoUnloadIdle ? 'auto' : 'ask'
+      const ensure = () => this.deps.instances.ensure(modelId, mode, { autoUnload })
       p = (cloud || !this.deps.loadGate ? ensure() : this.deps.loadGate.guard(ensure))
         .then(({ instance, started }) => {
           // An OpenRouter model has nothing to unload when idle, so it is never tracked as server-loaded.

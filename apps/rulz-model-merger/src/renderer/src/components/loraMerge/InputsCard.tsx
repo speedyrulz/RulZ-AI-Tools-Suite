@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowUp, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { MAX_LORA_MERGE_INPUTS } from '@shared/loraMerge'
 import { LORA_WEIGHT_LIMIT, addRow, moveRow, removeRow, setRow, type LoraRow } from '../../lib/loraMerge'
+import { rowKey } from '../../lib/rowKeys'
 import { useLoraMerge } from '../../stores/loraMerge'
 import { Button, Card, IconButton, NumberInput } from '../ui'
 import { ModelSelect } from '../merge/controls'
@@ -92,7 +93,7 @@ export function InputsCard() {
       {!listError && !listLoading && list.length === 0 && <p className="mb-3 text-[13px] text-muted">No LoRA files were found.</p>}
       <ul className="space-y-3">
         {rows.map((r, i) => (
-          <Row key={i} row={r} index={i} count={rows.length} list={list} />
+          <Row key={rowKey(r)} row={r} index={i} count={rows.length} list={list} />
         ))}
       </ul>
       {full && <p className="mt-2 text-xs text-faint">At most {MAX_LORA_MERGE_INPUTS} LoRAs.</p>}

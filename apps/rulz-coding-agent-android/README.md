@@ -21,14 +21,24 @@ and [Phone Access](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding
    and open it (allow installing from that source). The QR code always points at the newest release; the APKs are also on the suite's
    [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page, tagged `coding-agent-android-v<version>`.
    Or build it yourself, see *Building* below.
-4. Scan the QR code from the computer's Settings with the phone's camera and tap the link, or tap **Add computer**, then
-   **No camera? Type it in instead**, and paste the pairing link or type the address, port and pairing code shown next
-   to the QR code.
+4. Tap **Add computer**, then **Scan QR code** and point the camera at the QR code in the computer's Settings (the app
+   asks for camera access the first time). You can also scan it with the phone's camera app and tap the link, or tap
+   **No camera? Type it in instead** and paste the pairing link or type the address, port and pairing code shown next
+   to the QR code. The scanner reads the code on the phone; no picture leaves it.
 
 The app remembers the computer and reconnects by itself, also after the phone sleeps or switches networks
 (more slowly while the app is in the background, to save battery). After a wrong pairing code it doesn't try again
 by itself, since every try counts towards the computer's limit; **Try again** on the banner does. The app's data
 (the computer's address and pairing code) is left out of Android backups.
+
+**Several computers** (0.23.0): pair more than one and every one stays connected, not only the one on screen. The
+Computers page shows each one's state (working, waiting for you, paused, idle with its project, offline, or why it
+turned the phone away). Notifications come from all of them, named by computer when you have more than one; their
+buttons answer on that computer, and tapping one opens that computer's project. The ongoing notification, the widget
+and the tile show the computer that needs you most. With the app closed, the other computers stay connected only
+while **Stay connected in the background** is on. A computer that turned the phone away (wrong code, locked) is only
+tried again when you open it or press **Try again**, also after the app restarts. You still work in one computer at a
+time; works with any RulZ Coding Agent version.
 
 ## What you can do
 
@@ -36,11 +46,30 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   computer's folders with **Open folder**. The computer has one open project at a time, so opening one here opens it
   there too, and the computer's window follows.
 - **Chat**: what you asked and what the agent says, live. Type the next task and press the arrow; the red square stops
-  the task. Questions from the agent and "I'm stuck" pauses show here as on the computer. The model's thoughts show
+  the task. Questions from the agent and "I'm stuck" pauses show here as on the computer, including **Get help from
+  another model** (needs RulZ Coding Agent 0.29.0; a model on a rental or at OpenRouter shows its warning and needs your
+  yes; the notification keeps only Keep going and Stop). The model's thoughts show
   live in a **Thinking…** box above its reply, which folds away into **Thought process** when the answer starts (tap it
   to open or close); turn on **Keep thinking open after the answer** in Settings to leave it open. When thinking is off
   or its budget is 0 in Model settings, the status says so instead. Thoughts need RulZ Coding Agent 0.10.0 on the
   computer, and keeping them open needs 0.11.0.
+- **Notes while a task runs** (needs RulZ Coding Agent 0.11.0): the box turns into **Note for the agent**. **Add note**
+  gives the agent your note before its next step; **Send now** also cuts its current reply short so the note applies
+  at once (commands already running go on). Notes still waiting show above the box, each with **Send now** and an X to
+  take it back. The red square still stops the task. With an older RulZ Coding Agent the box stays as it was.
+- **Message actions** (Copy needs nothing; Delete, Run again and Edit need RulZ Coding Agent 0.12.0): the ⋮ button beside
+  a message, or pressing and holding it, opens a sheet. **Copy** puts its text on the phone's clipboard. **Delete**
+  asks first; deleting a request also deletes your notes and my replies to it, and a request that changed files must be
+  undone first. On your latest request, when no task runs, **Run again** and **Edit and run again** first undo that
+  task's file changes, then run it again.
+- **Quick prompts**: a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text
+  in the box (added on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on
+  the pencil, to edit or delete it. One list of up to 30, kept on the phone for every project and computer.
+- **Queue** (needs RulZ Coding Agent 0.29.0): the list button beside the message box adds what you typed to the
+  computer's task queue instead of sending it. The **Queue** bar above the box opens the list: each request's state,
+  move up or down and remove for the ones that have not started, **Start queue** (with the warning and your yes for a
+  model on a rented computer or at OpenRouter), **Pause** (after the running task), **Stop queue**, **Clear finished**,
+  and why it paused. Each request runs as an ordinary task that waits for you on approvals and questions.
 - **Is this OK?**: approval requests come up as a sheet over whatever you're looking at. **Allow**, **Allow for this
   task** or **Don't allow**; the back button leaves the app rather than refusing by accident.
 - **Steps** and **Files**: each step with its command and output, and each changed file as a diff. When the agent keeps
@@ -48,10 +77,24 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   "N of M done" (needs RulZ Coding Agent 0.20.0). When the task used
   a draft model (MTP), **Drafts** above the steps shows how many drafted tokens the model accepted and the time that
   saved; tap it for the counts (needs RulZ Coding Agent 0.10.0).
+- **Browse** (0.21.0; the tab shows when the computer has RulZ Coding Agent 0.30.0 or later): the open project's
+  folders and files, read-only; tap a file to read it with colours (the first 5000 lines). Back closes the file or
+  goes up a folder. Only projects opened or created on the computer at least once can be browsed; never a whole
+  drive, your user folder or its Desktop, Documents, Downloads and similar folders. Sensitive files (`.env`, keys,
+  `.ssh`, `.git`, names with secret, credential, token or password) show a lock and don't open; installed folders
+  such as `node_modules` are dimmed; files over 1 MB or that aren't text say so.
 - **App**: **Run my app** on the computer and watch its output; **Fix this** when it crashes. For web apps, **Open on
   this phone** opens the address with the computer's Tailscale address (the dev server must accept outside visits:
-  `--host` for Vite).
-- **⋮ menu**: Share my app, Undo last task, History (go back to before any task), Notes, Settings.
+  `--host` for Vite). When the agent doesn't know how to start the app, **Ask the AI to work it out** or **I know the
+  command** (type a PowerShell command such as `npm start`; **Save and run** saves it and starts the app).
+- **⋮ menu**: Run my app (**Stop my app** while it runs), Share my app, **Check my app** (tries your app out and lists
+  what is broken without changing anything; **Fix these** then fixes it), Undo last task, Reverse engineering, History (go
+  back to before any task), Notes, Settings.
+- **Saved checks**: after a task that changes files, the computer runs the project's saved checks; the phone shows the
+  notice ("3 of 4 saved checks still work.") with **Fix these** and **This changed on purpose**. The Checks list itself
+  is only on the computer.
+- **Save to GitHub** is only on the computer: the phone can't start a save (the link to the repository shows in the
+  conversation afterwards).
 - **Notifications** (Settings > Notifications): when a task finishes (with the agent's last words), and when it waits
   for you: a permission request, a question or a pause. Tap one to go to the project. They come only while the app
   isn't on screen, and a waiting notification disappears once it's answered, here or on the computer. To get them
@@ -60,6 +103,36 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   while a task runs, the phone also stays awake so messages arrive right away. If they stop after the phone has been
   locked a while, use **Battery settings** to let the app run without battery limits. Settings explains why
   notifications can't show, if Android blocks them, and shows the last one sent.
+- **Answer from the notification** (0.18.0): while **Stay connected in the background** is on, the waiting
+  notification has buttons, so you can answer without opening the app. Without it, the notification only opens the
+  app when tapped.
+  - **Permission request**: it shows what the agent wants to do and the first line of the command or file on its
+    own line (cut at 200 characters). When Allow acts from the notification, the small pop-up shows that command
+    next to the buttons. **Allow** gives permission for this one action (never for the whole task; that is only in
+    the app). On Android 12 and later, Allow asks you to unlock the phone only when it's locked; when it's
+    unlocked, Allow is one tap, but a tap within one second of the notification appearing is ignored, so a tap
+    meant for something else doesn't allow by accident. Allow opens the app on the request instead of acting from
+    the notification on Android 7 to 11, when the request has a risk warning, and when the command is not one short
+    line (over 200 characters, or more than one line) of plain characters (English letters, digits and punctuation,
+    with single spaces), so Allow only acts on a command you can see in full.
+  - **Question**: **Reply** opens a text box in the notification; an empty reply sends nothing.
+  - **Pause**: **Keep going** or **Stop**.
+  - **Reply** and **Keep going** ask you to unlock the phone first, like Allow (Android 12 and later; on Android 7
+    to 11 they open the app instead). **Don't allow** and **Stop** are one tap on every Android version.
+  - On the lock screen: Don't allow and Stop work without unlocking only when your lock screen shows notification
+    content. When it is set to hide sensitive content, Android shows only the notification's title there, with no
+    command, question or buttons, so you unlock first.
+  - After a press the notification says "Sending your answer…" and goes away once your computer has it. If it can't
+    be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to
+    open the app.
+- **Share into the agent** (0.20.0): RulZ Agent is in Android's share menu for text, links and PDFs. Shared text
+  goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs are
+  attached like ones from the paperclip (up to 10, 50 MB each; PDFs need RulZ Coding Agent 0.23.0) once no task is
+  running. If no computer is connected or no project is open, a strip says what the shared item is waiting for, with
+  an X to drop it.
+- **Widget and Quick Settings tile** (0.20.0): a home-screen widget and a tile in the pull-down panel show what the
+  agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They
+  stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect".
 - **Model quick switch**: tap the model under the project name to switch models (not during a task), with a shortcut to
   Model settings.
 - **Model settings** (Settings > AI model): the same as on the computer. **How it writes** covers temperature, top P,
@@ -76,23 +149,33 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   every RE session with its grade. **Record for training** records them in RulZ LLM Suite. Needs RulZ Coding Agent
   0.18.0 and RulZ LLM Suite 0.15.0 on the computer. A **Skills** switch offers the model the RE skills from RulZ LLM
   Suite for practice tasks and batch runs (off by default, so results stay comparable); it needs RulZ Coding Agent 0.26.0.
+  The **Kit folder** on the Practice tab can be typed or browsed to, and is saved on the computer when you leave the box.
+- **Batch runs** (Practice tab; needs RulZ Coding Agent 0.22.0): **Start batch run** runs the practice tasks one after
+  another without you, grades each and keeps a score per run. Set **At most tasks**, **Tries per task**, **Minutes /
+  task** and **Only unsolved**, and give the run a label such as `base` or `lora-v2` to tell runs apart later. Tools that
+  ask for approval are approved automatically in a batch run. While it runs, the card shows the task, the progress and
+  how many were solved; **Stop after this task** lets the current task finish, **Stop now** ends it at once. The
+  **Scoreboard** lists the saved runs with their counts per outcome and each task's result.
 - **Settings**: the AI model, keeping thinking open, approval level, instructions, extra tools and, under **Show
   details**, the folder for new projects, the step limit and the command time limit (these change the computer's
   settings); notifications; this phone's look and name; switch or forget computers. The RulZ LLM Suite address and
   API key, phone access itself and recording tasks for reverse-engineering training can only be changed on the
   computer.
 - **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs (50 MB each) from the phone to the next
-  task. They are sent to the computer in pieces, with progress, cancel and **Try again**.
+  task. They are sent to the computer in pieces, with progress, cancel and **Try again**. This needs RulZ Coding Agent
+  0.23.0 on the computer; with an older one the paperclip stays hidden. The paperclip takes PDFs only: a message sent
+  from the computer with pictures shows them here as name chips (no thumbnails), and the phone cannot attach pictures.
 - **Settings per mode** (0.10.0): Model settings shows the Coding and Reverse engineering settings from RulZ LLM Suite,
   with **Settings for** to change each one's load settings, and a bar offers to reload a model that runs with others.
+  This needs RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
 - **Models on a rented computer** are marked **On a rental** and only used when you choose one. A batch run there needs
-  its switch on, for every run. Practice counts are those of the model in use.
+  its switch on, for every run. Practice counts are those of the model in use. This needs RulZ Coding Agent 0.23.0 and
+  RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.
+- **Coding practice** (Project menu): the computer's coding practice scoreboard and runs, read only; runs are started
+  and stopped on the computer. This needs RulZ Coding Agent 0.31.0 or later on the computer.
 - **OpenRouter models** (0.11.0; needs RulZ Coding Agent 0.24.0 and RulZ LLM Suite 0.36.0) are marked **OpenRouter** with
   **Free** or **Paid**. They are only used when you choose one, a batch run there needs its switch on, and a task shows
   what it cost.
-- These need RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones they stay hidden.
-- **Only on the computer**: adding a note while a task runs, and the Copy, Edit, Run again and Delete buttons on
-  messages.
 
 ## Security
 
@@ -171,9 +254,8 @@ access listens there, and add the computer as `127.0.0.1`.
 
 ## Later
 
-Not in this version: answering approvals from the notification itself, notifications after Android stops the app
-(push notifications would need a cloud service), a built-in QR scanner (the phone's camera app does it), several
-computers at once.
+Not in this version: notifications after Android stops the app
+(push notifications would need a cloud service).
 
 ## License
 

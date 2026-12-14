@@ -26,7 +26,7 @@ import {
   type GridTemplateInfo
 } from '@shared/grid'
 import type { MergeRecipe } from '@shared/merge'
-import { parseCapabilities } from '../comfy/parse'
+import { comboOptions, parseCapabilities } from '../comfy/parse'
 import type { HistoryEntry, HistoryImage } from '../comfy/client'
 import { blockNodeOptions } from '../merge/inspect'
 import { completeBlocks, validateRecipe } from '../merge/graph'
@@ -82,6 +82,9 @@ const MAX_SEED = Number.MAX_SAFE_INTEGER
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' }
 
 class ConnectionLost extends Error {}
+
+/** validateRecipe's messages about a file the server does not list (a recently added file may be missing from a cached list). */
+const MISSING_FILE_PROBLEM = /^(Model [ABC] "[\s\S]*" is not in the server's (checkpoints|diffusion models) list\.|LoRA "[\s\S]*" is not in the server's loras list\.)$/
 
 interface Ctx {
   job: GridJob
@@ -149,8 +152,9 @@ function modelFileProblems(models: unknown, values: number[]): string[] {
 function unetNamesFromObjectInfo(info: Record<string, unknown>): string[] | null {
   const required = recOf(recOf(recOf(info.UNETLoader).input).required)
   const spec = required.unet_name
-  const list = Array.isArray(spec) ? spec[0] : null
-  return Array.isArray(list) && list.every((x) => typeof x === 'string') ? (list as string[]) : null
+  // Both encodings: [["a","b"], {...}] and ["COMBO", {"options": [...]}]. Anything else is "no list".
+  const isList = Array.isArray(spec) && (Array.isArray(spec[0]) || (spec[0] === 'COMBO' && Array.isArray(recOf(spec[1]).options)))
+  return isList ? comboOptions(spec) : null
 }
 
 /** Cells that never finished become cancelled (a grid stopped by the user or by the app closing). */
@@ -165,6 +169,8 @@ export class GridService extends EventEmitter {
   /** Bumped by clearObjectInfoCache: a request that was already under way then does not refill the cache. */
   private infoGen = 0
   private seq = 0
+  /** Pending favourite writes of grids from earlier sessions, by grid id. */
+  private oldGridWrites = new Map<string, Promise<void>>()
 
   constructor(private readonly d: GridServiceDeps) {
     super()
@@ -190,10 +196,16 @@ export class GridService extends EventEmitter {
     this.infoGen++
   }
 
-  private async objectInfo(url: string, client: GridClient): Promise<Record<string, unknown>> {
+  /** True when objectInfo(url) would answer from the cache. */
+  private infoCached(url: string): boolean {
+    const hit = this.infoCache.get(url)
+    return !!hit && this.now() - hit.at < (this.d.objectInfoTtlMs ?? 60_000)
+  }
+
+  private async objectInfo(url: string, client: GridClient, fresh = false): Promise<Record<string, unknown>> {
     const ttl = this.d.objectInfoTtlMs ?? 60_000
     const hit = this.infoCache.get(url)
-    if (hit && this.now() - hit.at < ttl) return hit.data
+    if (!fresh && hit && this.now() - hit.at < ttl) return hit.data
     const gen = this.infoGen
     const data = await client.objectInfo()
     if (gen === this.infoGen) this.infoCache.set(url, { at: this.now(), data })
@@ -358,25 +370,50 @@ export class GridService extends EventEmitter {
     }
     const url = conn.url
     const client = this.d.client(url)
-    const objectInfo = await this.objectInfo(url, client)
-    if (modelFile) await this.checkModelFilesExist(req.axis.models as string[], conn.own, objectInfo)
-    const caps: ServerCapabilities = parseCapabilities(objectInfo)
-    // A Model file sweep builds no merge: the recipe is ignored.
-    const blockInputs =
-      !modelFile && req.recipe.mode === 'blocks' && req.recipe.blockNode
-        ? (blockNodeOptions(objectInfo, null).find((o) => o.node === req.recipe.blockNode)?.inputs ?? null)
-        : null
-    // Block inputs without their own value take the ratio; when every one has a value the ratio axis changes nothing.
-    if (req.axis.kind === 'ratio' && req.recipe.mode === 'blocks' && blockInputs && blockInputs.length > 0 && blockInputs.every((k) => k in (req.recipe.blocks ?? {}))) {
-      throw new Error('Every block has its own value on the Merge page, so changing the ratio changes nothing. Clear some block values or sweep a LoRA strength.')
-    }
+    const wasCached = this.infoCached(url)
     // A grid saves no model file, so the output name does not matter.
     const checked: MergeRecipe = { ...req.recipe, outputName: req.recipe.outputName?.trim() ? req.recipe.outputName : 'grid' }
-    // Grids build no save node, so a missing ModelSave / CheckpointSave node is no problem.
-    const problems = modelFile
-      ? []
-      : validateRecipe(checked, caps, blockInputs).filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
-    if (problems.length) throw new Error(problems.join(' '))
+    const check = async (objectInfo: Record<string, unknown>): Promise<{ blockInputs: string[] | null; error: string | null; onlyMissingFiles: boolean }> => {
+      if (modelFile) {
+        try {
+          await this.checkModelFilesExist(req.axis.models as string[], conn.own, objectInfo)
+        } catch (e) {
+          return { blockInputs: null, error: (e as Error).message, onlyMissingFiles: true }
+        }
+      }
+      const caps: ServerCapabilities = parseCapabilities(objectInfo)
+      // A Model file sweep builds no merge: the recipe is ignored.
+      const blockInputs =
+        !modelFile && req.recipe.mode === 'blocks' && req.recipe.blockNode
+          ? (blockNodeOptions(objectInfo, null).find((o) => o.node === req.recipe.blockNode)?.inputs ?? null)
+          : null
+      // Block inputs without their own value take the ratio; when every one has a value the ratio axis changes nothing.
+      if (req.axis.kind === 'ratio' && req.recipe.mode === 'blocks' && blockInputs && blockInputs.length > 0 && blockInputs.every((k) => k in (req.recipe.blocks ?? {}))) {
+        return {
+          blockInputs,
+          error: 'Every block has its own value on the Merge page, so changing the ratio changes nothing. Clear some block values or sweep a LoRA strength.',
+          onlyMissingFiles: false
+        }
+      }
+      // Grids build no save node, so a missing ModelSave / CheckpointSave node is no problem.
+      const problems = modelFile
+        ? []
+        : validateRecipe(checked, caps, blockInputs).filter((p) => !/^The server has no (ModelSave|CheckpointSave) node\.?$/.test(p))
+      return { blockInputs, error: problems.length ? problems.join(' ') : null, onlyMissingFiles: problems.length > 0 && problems.every((p) => MISSING_FILE_PROBLEM.test(p)) }
+    }
+    let objectInfo = await this.objectInfo(url, client)
+    let checkedInfo = await check(objectInfo)
+    // A model file added to the server less than a minute ago is missing from the cached node list: look again without
+    // the cache before reporting a missing file.
+    // An empty LoRA list skips the LoRA check, so a first LoRA added to an empty folder would never be looked for.
+    const lorasUnlisted =
+      !modelFile && (checked.loras ?? []).some((l) => !!l.name) && parseCapabilities(objectInfo).loras.length === 0
+    if (wasCached && ((checkedInfo.error !== null && checkedInfo.onlyMissingFiles) || lorasUnlisted)) {
+      objectInfo = await this.objectInfo(url, client, true)
+      checkedInfo = await check(objectInfo)
+    }
+    if (checkedInfo.error !== null) throw new Error(checkedInfo.error)
+    const blockInputs = checkedInfo.blockInputs
 
     const id = this.newId()
     if (!ID_PATTERN.test(id)) throw new Error('The grid id is not valid.')
@@ -619,6 +656,9 @@ export class GridService extends EventEmitter {
     ctx.promptId = promptId
     if (ctx.cancelled) return
     const outcome = await this.waitForPrompt(ctx, promptId)
+    // The cancel's own interrupt ends the prompt with an "Interrupted" error: let the cancel finish first, and when it
+    // worked the cell is cancelled (cancelUnfinished), not an error.
+    if (!outcome.ok && ctx.cancelRequested && ctx.cancelling) await ctx.cancelling.catch(() => undefined)
     if (ctx.cancelled) return
     if (!outcome.ok) {
       fail(outcome.message)
@@ -627,33 +667,44 @@ export class GridService extends EventEmitter {
     // ComfyUI sends execution_success before it writes the history entry, so the entry may appear a moment later.
     const outputs = new Set(ctx.info.imageOutputs)
     let found: { nodeId: string; image: HistoryImage } | undefined
+    let historyFailures = 0
+    let lastHistoryError = ''
     for (let attempt = 0; attempt < 8; attempt++) {
       if (attempt > 0) {
         await sleep(this.d.historyRetryMs ?? 250)
         if (ctx.cancelled) return
       }
+      // Like waitForPrompt: one failed look is not a lost connection, three in a row are.
       try {
         const history = await ctx.client.history(promptId)
+        historyFailures = 0
         found = history?.images.find((i) => outputs.has(i.nodeId))
       } catch (e) {
-        throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+        if (++historyFailures >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+        lastHistoryError = (e as Error).message
+        continue
       }
       if (found) break
     }
     if (!found) {
-      fail('ComfyUI finished without returning an image.')
+      // The last looks failed: say so, rather than claiming ComfyUI returned no image.
+      fail(historyFailures > 0 ? `ComfyUI's history could not be read: ${lastHistoryError}` : 'ComfyUI finished without returning an image.')
       return
     }
-    let bytes: Buffer
-    try {
-      bytes = await ctx.client.viewImage(found.image)
-    } catch (e) {
-      const status = (e as { status?: unknown }).status
-      if (typeof status === 'number') {
-        fail(`The image could not be fetched: ${(e as Error).message}`)
-        return
+    let bytes: Buffer | undefined
+    for (let tries = 1; bytes === undefined; tries++) {
+      try {
+        bytes = await ctx.client.viewImage(found.image)
+      } catch (e) {
+        const status = (e as { status?: unknown }).status
+        if (typeof status === 'number') {
+          fail(`The image could not be fetched: ${(e as Error).message}`)
+          return
+        }
+        if (tries >= 3) throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
+        await sleep(this.d.historyRetryMs ?? 250)
+        if (ctx.cancelled) return
       }
-      throw new ConnectionLost(`Lost the connection to ComfyUI: ${(e as Error).message}`)
     }
     const ext = /\.(png|jpe?g|webp)$/i.exec(found.image.filename)?.[1].toLowerCase() ?? 'png'
     const file = `c${cell.col}-r${cell.row}.${ext}`
@@ -804,11 +855,18 @@ export class GridService extends EventEmitter {
     } catch {
       names = []
     }
-    for (const name of names) {
-      if (byId.has(name) || !ID_PATTERN.test(name)) continue
-      const job = await this.readRecord(name)
-      if (job) byId.set(job.id, job)
+    const todo = names.filter((name) => !byId.has(name) && ID_PATTERN.test(name))
+    const read: Array<GridJob | null> = new Array(todo.length).fill(null)
+    // Bounded concurrency: hundreds of grids are read in a fraction of the time one after the other takes.
+    let nextIndex = 0
+    const worker = async (): Promise<void> => {
+      while (nextIndex < todo.length) {
+        const i = nextIndex++
+        read[i] = await this.readRecord(todo[i])
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(16, todo.length) }, worker))
+    for (const job of read) if (job) byId.set(job.id, job)
     return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
   }
 
@@ -903,30 +961,46 @@ export class GridService extends EventEmitter {
 
   /** Saves the starred cells in grid.json and tells listeners (the 'job' event). Rejects for a running or unknown grid. */
   async setFavourites(id: string, cells: GridCellRef[]): Promise<GridJob> {
-    const dir = await this.knownFolder(id)
     const ctx = this.jobs.find((c) => c.job.id === id)
     if (ctx) {
+      await this.knownFolder(id)
       if (ctx.job.status === 'running') throw new Error('This grid is still running. Wait for it to finish first.')
       ctx.job.favourites = this.cleanFavourites(ctx.job, cells)
       await this.persist(ctx)
       this.emitJob(ctx)
       return structuredClone(ctx.job)
     }
-    // A grid from an earlier session: rewrite its grid.json, keeping the rest of the record as it is.
-    const file = join(dir, 'grid.json')
-    let raw: Record<string, unknown>
-    try {
-      raw = recOf(JSON.parse(await readFile(file, 'utf8')))
-    } catch {
-      throw new Error('That grid is not known.')
-    }
-    const job = await this.readRecord(id)
-    if (!job) throw new Error('That grid is not known.')
-    job.favourites = this.cleanFavourites(job, cells)
-    const record = { ...raw, job }
-    const tmp = `${file}.tmp`
-    await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-    await rename(tmp, file)
+    // A grid from an earlier session: rewrite its grid.json, keeping the rest of the record as it is. Calls for the same
+    // grid run one after the other (like persist() does for this session's grids), so two of them never write at once.
+    // The call takes its place in that queue before anything is awaited, so the queue keeps the order of the calls.
+    const previous = this.oldGridWrites.get(id) ?? Promise.resolve()
+    const run = previous.then(async () => {
+      const dir = await this.knownFolder(id)
+      const file = join(dir, 'grid.json')
+      let raw: Record<string, unknown>
+      try {
+        raw = recOf(JSON.parse(await readFile(file, 'utf8')))
+      } catch {
+        throw new Error('That grid is not known.')
+      }
+      const job = await this.readRecord(id)
+      if (!job) throw new Error('That grid is not known.')
+      job.favourites = this.cleanFavourites(job, cells)
+      const record = { ...raw, job }
+      const tmp = `${file}.${++this.seq}.tmp`
+      await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+      await rename(tmp, file)
+      return job
+    })
+    const settled = run.then(
+      () => undefined,
+      () => undefined
+    )
+    this.oldGridWrites.set(id, settled)
+    void settled.then(() => {
+      if (this.oldGridWrites.get(id) === settled) this.oldGridWrites.delete(id)
+    })
+    const job = await run
     const out = structuredClone(job)
     this.emit('job', out)
     return structuredClone(out)

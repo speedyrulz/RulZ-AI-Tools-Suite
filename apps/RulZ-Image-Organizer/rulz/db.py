@@ -5,16 +5,20 @@ read while the background scanner writes.
 """
 from __future__ import annotations
 
+import calendar
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from . import attributes, config
+from .undo import UndoMixin
 
 if TYPE_CHECKING:
     from .faces import DetectedFace, FaceAttrs
@@ -25,8 +29,10 @@ CREATE TABLE IF NOT EXISTS folders(
     path TEXT UNIQUE NOT NULL,
     added_at REAL
 );
+-- AUTOINCREMENT on photos, people, faces and albums (1.10.0): a deleted row's id is never handed to a new row,
+-- so an undo can't mistake a new row for the one it logged. Older libraries are rebuilt once (upgrade_ids).
 CREATE TABLE IF NOT EXISTS photos(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
     path TEXT UNIQUE NOT NULL,
     size INTEGER,
@@ -36,17 +42,18 @@ CREATE TABLE IF NOT EXISTS photos(
     height INTEGER,
     taken_at REAL,
     faces_done INTEGER NOT NULL DEFAULT 0,
-    error TEXT
+    error TEXT,
+    favorite INTEGER NOT NULL DEFAULT 0      -- 1: the user marked it as a favourite
 );
 CREATE TABLE IF NOT EXISTS people(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT,
     cover_face_id INTEGER,
     hidden INTEGER NOT NULL DEFAULT 0,
     created_at REAL
 );
 CREATE TABLE IF NOT EXISTS faces(
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
     x REAL, y REAL, w REAL, h REAL,          -- normalized to the oriented image
     score REAL,
@@ -99,14 +106,65 @@ CREATE TABLE IF NOT EXISTS ai_answers(
 );
 -- Deleting a photo deletes its answers: without this index each delete scanned every answer.
 CREATE INDEX IF NOT EXISTS ix_ai_answers_photo ON ai_answers(photo_id);
+-- "People together": the other faces in a photo, read from the index alone (no face rows).
+CREATE INDEX IF NOT EXISTS ix_faces_photo_ignored_person ON faces(photo_id, ignored, person_id);
+-- Albums. Deleting an album, or a photo, only removes the link: never a photo file.
+CREATE TABLE IF NOT EXISTS albums(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    cover_photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+    created_at REAL
+);
+CREATE TABLE IF NOT EXISTS album_photos(
+    album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    added_at REAL,
+    PRIMARY KEY(album_id, photo_id)
+);
+CREATE INDEX IF NOT EXISTS ix_album_photos_photo ON album_photos(photo_id);
+-- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
+CREATE TABLE IF NOT EXISTS undo_steps(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,    -- never reused: a step's set-aside crop files are named by it
+    label TEXT,
+    at REAL,
+    app_version TEXT
+);
+CREATE TABLE IF NOT EXISTS undo_changes(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,    -- the order the changes were made in
+    step_id INTEGER NOT NULL,
+    tbl TEXT NOT NULL,
+    op TEXT NOT NULL,                        -- 'I' insert, 'U' update, 'D' delete
+    k1, k2,                                  -- the row's key: id, or the two columns of a link table
+    fp,                                      -- a face added or removed: its photo's fingerprint then
+    pdone                                    -- ... and its photo's faces_done then (0: being read again)
+);
+CREATE INDEX IF NOT EXISTS ix_undo_changes_step ON undo_changes(step_id);
+CREATE TABLE IF NOT EXISTS undo_values(
+    change_id INTEGER NOT NULL,
+    col TEXT NOT NULL,
+    old, new,                                -- insert: new only; delete: old only (the whole row)
+    PRIMARY KEY(change_id, col)
+) WITHOUT ROWID;
 """
 
-# Columns added after the first release: (name, definition). Existing faces get attrs_done=0.
-MIGRATIONS = [
-    ("expression", "TEXT"), ("expr_conf", "REAL"), ("yaw", "REAL"), ("pitch", "REAL"), ("roll", "REAL"),
-    ("attrs_done", "INTEGER NOT NULL DEFAULT 0"),
-    ("pose", "TEXT"), ("arms_up", "INTEGER"), ("body_done", "INTEGER NOT NULL DEFAULT 0"),
+# Columns added after the first release: (table, column, definition). They are added to a library made by an
+# older version when it is opened. Existing faces get attrs_done=0 and body_done=0, so they are analyzed once.
+# A new release adds its own columns here, and (if they need an index) their CREATE INDEX to AFTER_MIGRATIONS.
+COLUMN_MIGRATIONS = [
+    ("faces", "expression", "TEXT"), ("faces", "expr_conf", "REAL"), ("faces", "yaw", "REAL"),
+    ("faces", "pitch", "REAL"), ("faces", "roll", "REAL"),
+    ("faces", "attrs_done", "INTEGER NOT NULL DEFAULT 0"),
+    ("faces", "pose", "TEXT"), ("faces", "arms_up", "INTEGER"),
+    ("faces", "body_done", "INTEGER NOT NULL DEFAULT 0"),
+    ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
+    ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without these
+    ("undo_changes", "pdone", ""),
 ]
+
+# Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).
+AFTER_MIGRATIONS = """
+CREATE INDEX IF NOT EXISTS ix_photos_favorite ON photos(favorite) WHERE favorite=1;
+"""
 
 
 @dataclass
@@ -117,6 +175,7 @@ class Photo:
     width: int
     height: int
     size: int
+    favorite: bool = False
 
 
 @dataclass
@@ -157,8 +216,49 @@ class Person:
         return self.name or "Unnamed"
 
 
-class PersonGone(Exception):
+class RebuildRefused(Exception):
+    """The id tables could not be rebuilt safely (upgrade_ids); nothing was changed."""
+
+
+class Gone(Exception):
+    """Something an edit refers to was changed or removed since the screen was drawn."""
+
+
+class PersonGone(Gone):
     """The person an edit refers to was merged, ungrouped or regrouped away since the screen was drawn."""
+
+
+class AlbumGone(Gone):
+    """The album an edit refers to was deleted since the screen was drawn."""
+
+
+class AlbumNameTaken(Exception):
+    """Another album already has this name (names are unique, ignoring upper and lower case)."""
+
+
+@dataclass
+class Album:
+    id: int
+    name: str
+    cover_photo_id: int | None   # the cover shown: the chosen photo, else the newest photo in the album
+    cover_path: str | None       # that photo's file, for when its thumbnail doesn't exist yet
+    photo_count: int
+
+
+@dataclass
+class Companion:
+    """Someone who often appears in photos with another person."""
+    person_id: int
+    name: str
+    cover_face_id: int | None
+    shared: int                  # photos with both of them
+
+def on_this_day_days(today: date) -> tuple[int, ...]:
+    """The days of today's month that "on this day" looks at: today's, and on Feb 28 of a year without a Feb 29
+    also the 29th, so a Feb 29 photo shows up in the years that skip it."""
+    if today.month == 2 and today.day == 28 and not calendar.isleap(today.year):
+        return 28, 29
+    return (today.day,)
 
 
 def to_blob(vec: np.ndarray) -> bytes:
@@ -169,26 +269,171 @@ def from_blob(blob: bytes) -> np.ndarray:
     return np.frombuffer(blob, dtype=np.float32)
 
 
-class Database:
+class Database(UndoMixin):
     def __init__(self, path: Path | str | None = None, timeout: float = 30):
         # The UI passes a short timeout: a click should fail with a message, not freeze the window.
         self.path = str(path or config.db_path())
         self.conn = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
+        self._tx_hooks: list = []  # (on commit, on rollback) of the open transaction, see after_commit()
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
-        have = {r[1] for r in self.conn.execute("PRAGMA table_info(faces)")}
-        for name, definition in MIGRATIONS:
-            if name not in have:
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add the columns a library made by an older version lacks (COLUMN_MIGRATIONS), then the indexes on them."""
+        have: dict[str, set[str]] = {}
+        for table, name, definition in COLUMN_MIGRATIONS:
+            if table not in have:
+                have[table] = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if name in have[table]:
+                continue
+            try:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+            except sqlite3.OperationalError as e:
+                # The UI and the scanner open the library at the same moment on startup: the other
+                # one may have just added it.
+                if "duplicate column" not in str(e).lower():
+                    raise
+        self.conn.executescript(AFTER_MIGRATIONS)
+
+    # ---- 1.10.0: ids are never handed out again ---------------------------------------------------------------
+    def upgrade_ids(self, backup: Path | str | bool = True) -> str:
+        """Rebuild photos, people, faces and albums as AUTOINCREMENT tables, once, for a library made before
+        1.10.0: without it SQLite hands the id of the highest deleted row to the next new row, and an undo could
+        match a logged change against that unrelated new row. Run by the app before its window opens; never by
+        the scanner or the jobs. ``backup``: True saves copies of the library first (backup_before_rebuild:
+        library-before-1.10.0.db, never overwritten, and a fresh library-before-1.10.0-2.db when that one is
+        from an earlier try); a path saves one there; False: the caller already saved them (the app does, before
+        the library is opened at all). On success the undo history is cleared (its steps were logged under ids
+        that could be handed out again). Returns "current" (nothing to do), "done", "busy" (another program kept
+        the library locked), "refused: why" (it can't be rebuilt safely, a lasting reason, kept for the Undo
+        button: REFUSED_KEY) or "failed: why" (an error that a later start may not meet). A rebuild that doesn't
+        finish changes nothing, and undo stays off."""
+        if self.ids_never_reused():
+            return "current"
+        try:
+            # Off before BEGIN (inside a transaction it does nothing): dropping the old tables must not cascade.
+            self.conn.execute("PRAGMA foreign_keys=OFF")
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
                 try:
-                    self.conn.execute(f"ALTER TABLE faces ADD COLUMN {name} {definition}")
-                except sqlite3.OperationalError as e:
-                    # The UI and the scanner open the library at the same moment on startup: the other
-                    # one may have just added it.
-                    if "duplicate column" not in str(e).lower():
-                        raise
+                    if not self.ids_never_reused():  # not done by another window while this one waited
+                        self._check_id_columns()
+                        if backup is True:
+                            backup_before_rebuild(self.path)
+                        elif backup:
+                            backup_library(self.path, Path(backup))
+                        self._rebuild_id_tables()
+                        # Steps logged before (by a test build) name ids that could have been handed out again.
+                        self.x("DELETE FROM undo_values")
+                        self.x("DELETE FROM undo_changes")
+                        self.x("DELETE FROM undo_steps")
+                        self.x("DELETE FROM settings WHERE key=?", (REFUSED_KEY,))
+                    self.conn.execute("COMMIT")
+                except BaseException:
+                    if self.conn.in_transaction:
+                        self.conn.execute("ROLLBACK")
+                    raise
+            finally:
+                self.conn.execute("PRAGMA foreign_keys=ON")
+        except RebuildRefused as e:
+            try:  # for the Undo button of this and later starts: no restart will help
+                self.set_setting(REFUSED_KEY, str(e))
+            except sqlite3.Error:
+                pass
+            return f"refused: {e}"
+        except LibraryBusy:
+            return "busy"
+        except sqlite3.OperationalError as e:
+            if "locked" in str(e) or "busy" in str(e):
+                return "busy"
+            return f"failed: {e}"
+        except (sqlite3.Error, OSError) as e:
+            return f"failed: {e}"
+        import shutil
+
+        shutil.rmtree(config.data_dir() / "undo", ignore_errors=True)  # the cleared steps' set-aside crops
+        try:
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the rebuild doubled the write-ahead log
+        except sqlite3.Error:
+            pass
+        return "done"
+
+    @staticmethod
+    def _schema_table(table: str) -> str:
+        m = re.search(rf"CREATE TABLE IF NOT EXISTS {table}\((.*?)\n\);", SCHEMA, re.S)
+        if m is None:
+            raise RebuildRefused(f"no definition for {table}")
+        return m.group(1)
+
+    def _check_id_columns(self) -> None:
+        """Before anything is copied: each id table has exactly the columns this version's SCHEMA gives it, with
+        the same declared types, and no generated or hidden ones."""
+        mem = sqlite3.connect(":memory:")
+        try:
+            for table in ("photos", "people", "faces", "albums"):
+                mem.execute(f'CREATE TABLE "{table}"({self._schema_table(table)}\n)')
+                want = sorted(_column_kind(r) for r in mem.execute(f'PRAGMA table_xinfo("{table}")'))
+                have = sorted(_column_kind(r) for r in self.q(f'PRAGMA main.table_xinfo("{table}")'))
+                if want != have:
+                    raise RebuildRefused(f"the {table} table has other columns than this version knows")
+        finally:
+            mem.close()
+
+    def _rebuild_id_tables(self) -> None:
+        """SQLite's 12-step table rebuild for each id table, inside the caller's transaction (foreign keys off):
+        new table from SCHEMA, rows copied by column name (older libraries have migrated columns in another
+        order), old table dropped, new one renamed, its indexes and triggers made again. Checked before the
+        commit: same row counts, no new foreign key problems. Raises RebuildRefused."""
+        problems_before = {tuple(r) for r in self.q("PRAGMA foreign_key_check")}
+        # A table that is AUTOINCREMENT already (an earlier, partial upgrade) loses its sqlite_sequence row when
+        # it is dropped: its next id must still come after every id it ever handed out.
+        old_seq = dict(self.q("SELECT name, seq FROM sqlite_sequence")) if self.one(
+            "SELECT 1 FROM main.sqlite_master WHERE name='sqlite_sequence'") else {}
+        for table in ("photos", "people", "faces", "albums"):
+            new = f"_rulz_new_{table}"
+            extras = [r[0] for r in self.q("SELECT sql FROM main.sqlite_master WHERE tbl_name=? AND "
+                                           "type IN ('index', 'trigger') AND sql IS NOT NULL", (table,))]
+            self.x(f'DROP TABLE IF EXISTS "{new}"')
+            self.x(f'CREATE TABLE "{new}"({self._schema_table(table)}\n)')
+            old_cols = [r[1] for r in self.q(f'PRAGMA main.table_xinfo("{table}")')]
+            new_cols = [r[1] for r in self.q(f'PRAGMA main.table_xinfo("{new}")')]
+            if sorted(old_cols) != sorted(new_cols):
+                raise RebuildRefused(f"the {table} table has other columns than this version knows")
+            cols = ", ".join(f'"{c}"' for c in new_cols)
+            n = self.x(f'INSERT INTO "{new}"({cols}) SELECT {cols} FROM "{table}" ORDER BY id').rowcount
+            if n != self.one(f'SELECT COUNT(*) FROM "{table}"')[0]:
+                raise RebuildRefused(f"not every row of {table} was copied")
+            self.x(f'DROP TABLE "{table}"')
+            self.x(f'ALTER TABLE "{new}" RENAME TO "{table}"')
+            for sql in extras:
+                self.x(sql)
+            if self.one(f'SELECT COUNT(*) FROM "{table}"')[0] != n:
+                raise RebuildRefused(f"the rows of {table} changed while it was rebuilt")
+        # The next id: above every row, above every id something still refers to (a dangling reference must
+        # never come to mean a new row), and above every crop or thumbnail file a deleted row left behind (a new
+        # row must not show an old row's picture).
+        for table, folder in (("photos", "thumbs"), ("faces", "faces"), ("people", None), ("albums", None)):
+            top = max(self.one(f'SELECT COALESCE(MAX(id), 0) FROM "{table}"')[0], _highest_file_id(folder),
+                      old_seq.get(table) or 0)
+            for ref_tbl, ref_col in _ID_REFERENCES[table]:
+                try:
+                    top = max(top, self.one(f'SELECT COALESCE(MAX("{ref_col}"), 0) FROM "{ref_tbl}"')[0] or 0)
+                except sqlite3.OperationalError:
+                    pass  # a table this library doesn't have
+
+            row = self.one("SELECT seq FROM sqlite_sequence WHERE name=?", (table,))
+            if row is None:
+                self.x("INSERT INTO sqlite_sequence(name, seq) VALUES(?, ?)", (table, top))
+            elif row[0] < top:
+                self.x("UPDATE sqlite_sequence SET seq=? WHERE name=?", (top, table))
+        if not {tuple(r) for r in self.q("PRAGMA foreign_key_check")} <= problems_before:
+            raise RebuildRefused("the rebuilt tables don't fit together")
+        if not self.ids_never_reused():
+            raise RebuildRefused("the rebuilt tables still reuse ids")
 
     def close(self):
         self.conn.close()
@@ -204,7 +449,15 @@ class Database:
         return self.conn.execute(sql, params)
 
     def transaction(self):
-        return _Tx(self.conn)
+        return _Tx(self.conn, self)
+
+    def after_commit(self, on_commit, on_rollback=None) -> None:
+        """Run ``on_commit`` once the open transaction (``transaction()``) is saved, or ``on_rollback`` if it
+        is rolled back. Outside a transaction ``on_commit`` runs now."""
+        if not self.conn.in_transaction:
+            on_commit()
+            return
+        self._tx_hooks.append((on_commit, on_rollback))
 
     # ---- settings ------------------------------------------------------------
     def get_setting(self, key: str, default=None):
@@ -283,7 +536,7 @@ class Database:
 
     def photos(self, person_ids: list[int] | None = None) -> list[Photo]:
         """All photos newest first; optionally only photos containing *all* given people."""
-        sql = "SELECT id, path, taken_at, width, height, size FROM photos"
+        sql = f"SELECT {_PHOTO_COLS} FROM photos"
         params: list = []
         if person_ids:
             # IN-subqueries walk only that person's faces (ix_faces_person_photo). A correlated EXISTS let
@@ -292,12 +545,11 @@ class Database:
                 "id IN (SELECT photo_id FROM faces WHERE person_id=? AND ignored=0)" for _ in person_ids)
             params += list(person_ids)
         sql += " ORDER BY taken_at DESC, id DESC"
-        return [Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0)
-                for r in self.q(sql, params)]
+        return [_photo(r) for r in self.q(sql, params)]
 
     def photo(self, photo_id: int) -> Photo | None:
-        r = self.one("SELECT id, path, taken_at, width, height, size FROM photos WHERE id=?", (photo_id,))
-        return Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0) if r else None
+        r = self.one(f"SELECT {_PHOTO_COLS} FROM photos WHERE id=?", (photo_id,))
+        return _photo(r) if r else None
 
     def stats(self) -> dict:
         r = self.one("""SELECT
@@ -342,14 +594,24 @@ class Database:
                       a.expression, a.expr_conf, a.yaw, a.pitch, a.roll, a.pose, int(a.arms_up)))
         return cur.lastrowid
 
-    def delete_faces(self, face_ids: list[int]) -> None:
-        """Delete faces and their crop files."""
+    def delete_faces(self, face_ids: list[int], keep_for_undo: bool = True) -> None:
+        """Delete faces and their crop files. The crops are unlinked only once the delete is saved (a rollback
+        leaves every face with its crop). Inside an undo step each crop is first copied aside for an undo
+        (CropKeepFailed, and nothing deleted, if a copy fails); ``keep_for_undo=False``: not (a face made in the
+        same step and taken back at once). A library that still hands out the ids of deleted faces (not updated
+        for 1.10.0) unlinks them at once, while the write lock is held: after the commit a new face could already
+        have taken the id, and its crop would be deleted."""
         with self.transaction():
             for chunk in _chunks(face_ids, 500):
                 self.x(f"DELETE FROM faces WHERE id IN ({','.join('?' * len(chunk))})", chunk)
-            # Unlinked while the write lock is held, so no new face can reuse an id (and its file) meanwhile.
+            reused = not self.ids_never_reused()
             for fid in face_ids:
-                _unlink(config.face_crop_path(fid))
+                if keep_for_undo and self.keep_crop_for_undo(fid):
+                    continue
+                if reused:
+                    _unlink(config.face_crop_path(fid))
+                else:
+                    self.after_commit(lambda p=config.face_crop_path(fid): _unlink(p))
 
     def clear_photo_faces(self, photo_id: int) -> None:
         """Delete every face of a photo, crop files included."""
@@ -564,6 +826,27 @@ class Database:
         return self._ai_todo("LEFT JOIN ai_answers x ON x.photo_id=p.id AND x.search_id=?", [search_id],
                              photo_ids, force)
 
+    def _ai_todo_count(self, join: str, params: list, photo_ids: list[int] | None, force: bool) -> int:
+        """How many photos _ai_todo would list, counted by SQLite without loading the rows."""
+        sql = f"SELECT COUNT(*) FROM photos p {join} WHERE p.error IS NULL"
+        if not force:
+            sql += " AND (x.photo_id IS NULL OR x.fp IS NOT p.fp)"
+        if photo_ids is None:
+            return self.q(sql, params)[0][0]
+        total = 0
+        for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+            total += self.q(sql + f" AND p.id IN ({','.join('?' * len(chunk))})", params + chunk)[0][0]
+        return total
+
+    def ai_todo_tags_count(self, photo_ids: list[int] | None, force: bool = False) -> int:
+        """len(ai_todo_tags(...)) without loading the rows."""
+        return self._ai_todo_count("LEFT JOIN ai_tags x ON x.photo_id=p.id", [], photo_ids, force)
+
+    def ai_todo_search_count(self, search_id: int, photo_ids: list[int] | None, force: bool = False) -> int:
+        """len(ai_todo_search(...)) without loading the rows."""
+        return self._ai_todo_count("LEFT JOIN ai_answers x ON x.photo_id=p.id AND x.search_id=?", [search_id],
+                                   photo_ids, force)
+
     def ai_save_tags(self, results: list[tuple[int, str, list[str], str]]) -> None:
         """Save (photo id, fingerprint it was tagged from, tags, model). Photos deleted meanwhile are skipped."""
         now = time.time()
@@ -638,10 +921,211 @@ class Database:
             self.x("DELETE FROM ai_answers")
             self.x("DELETE FROM ai_searches")
 
+    # ---- dates ---------------------------------------------------------------
+    # A photo's taken_at is unix seconds; every date search reads it as local time. Photos without a date
+    # (taken_at 0 or NULL) match no date.
+    @staticmethod
+    def _taken(fmt: str) -> str:
+        return f"CAST(strftime('{fmt}', taken_at, 'unixepoch', 'localtime') AS INTEGER)"
+
+    def photos_taken(self, years: tuple[int, int] | None = None, month: int | None = None,
+                     days: tuple[int, ...] | None = None, before_year: int | None = None) -> set[int]:
+        """Ids of the photos taken in ``years`` (first, last, inclusive), in ``month`` (1-12), on one of ``days``
+        of the month, and in a year before ``before_year``. Every given condition must hold."""
+        sql = "SELECT id FROM photos WHERE taken_at IS NOT NULL AND taken_at != 0"
+        params: list = []
+        if years is not None:
+            sql += f" AND {self._taken('%Y')} BETWEEN ? AND ?"
+            params += [min(years), max(years)]
+        if month is not None:
+            sql += f" AND {self._taken('%m')}=?"
+            params.append(month)
+        if days:
+            sql += f" AND {self._taken('%d')} IN ({','.join('?' * len(days))})"
+            params += list(days)
+        if before_year is not None:
+            sql += f" AND {self._taken('%Y')} < ?"
+            params.append(before_year)
+        return {r[0] for r in self.q(sql, params)}
+
+    def on_this_day(self, today: date) -> list[tuple[int, list[tuple[int, str]]]]:
+        """Photos taken on today's month and day in an earlier year: [(year, [(photo id, path)])], the latest year
+        first and each year's photos newest first. A Feb 29 photo counts for Feb 28 in a year without a Feb 29."""
+        days = on_this_day_days(today)
+        rows = self.q(f"SELECT id, path, {self._taken('%Y')} AS y FROM photos WHERE taken_at IS NOT NULL AND taken_at != 0 AND "
+                      f"{self._taken('%m')}=? AND {self._taken('%d')} IN ({','.join('?' * len(days))}) AND "
+                      f"{self._taken('%Y')} < ? ORDER BY taken_at DESC, id DESC",
+                      [today.month, *days, today.year])
+        out: dict[int, list[tuple[int, str]]] = {}
+        for r in rows:
+            out.setdefault(r["y"], []).append((r["id"], r["path"]))
+        return sorted(out.items(), reverse=True)
+
+    # ---- people together -----------------------------------------------------
+    def companions(self, person_id: int, limit: int = 12) -> list[Companion]:
+        """The named, not hidden people who share the most photos with this person (highest first). One query:
+        the person's photos from ix_faces_person_ignored_photo, the other faces in them from
+        ix_faces_photo_ignored_person. Ignored faces count for no one."""
+        rows = self.q("""
+            SELECT p.id, p.name, p.cover_face_id, COUNT(DISTINCT f2.photo_id) AS shared
+            FROM faces f1
+            JOIN faces f2 ON f2.photo_id=f1.photo_id AND f2.ignored=0 AND f2.person_id IS NOT NULL
+                          AND f2.person_id<>f1.person_id
+            JOIN people p ON p.id=f2.person_id
+            WHERE f1.person_id=? AND f1.ignored=0 AND p.name IS NOT NULL AND p.hidden=0
+            GROUP BY p.id
+            ORDER BY shared DESC, p.name COLLATE NOCASE, p.id
+            LIMIT ?""", (person_id, limit))
+        return [Companion(r["id"], r["name"], r["cover_face_id"], r["shared"]) for r in rows]
+
+    # ---- favourites ----------------------------------------------------------
+    def set_favorite(self, photo_ids: list[int], on: bool = True) -> int:
+        """Mark photos as favourites (or not). All of them or none, if the library is busy. Returns how many
+        changed."""
+        n = 0
+        with self.transaction():
+            for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+                n += self.x(f"UPDATE photos SET favorite=? WHERE id IN ({','.join('?' * len(chunk))}) "
+                            "AND favorite IS NOT ?", [int(on), *chunk, int(on)]).rowcount
+        return n
+
+    def toggle_favorites(self, photo_ids: list[int]) -> bool:
+        """Favourite these photos, or, when every one already is a favourite, un-favourite them. Returns True when
+        they are favourites afterwards."""
+        return self.toggle_favorites_counted(photo_ids)[0]
+
+    def toggle_favorites_counted(self, photo_ids: list[int]) -> tuple[bool, int]:
+        """toggle_favorites(), and how many photos changed."""
+        ids = list(dict.fromkeys(photo_ids))
+        with self.transaction():
+            total = have = 0
+            for chunk in _chunks(ids, 500):
+                r = self.one("SELECT COUNT(*), COALESCE(SUM(favorite), 0) FROM photos WHERE id IN "
+                             f"({','.join('?' * len(chunk))})", chunk)
+                total += r[0]
+                have += r[1]
+            on = have < total or total == 0
+            n = self.set_favorite(ids, on)
+        return on, n
+
+    def favorite_ids(self) -> set[int]:
+        return {r[0] for r in self.q("SELECT id FROM photos WHERE favorite=1")}
+
+    # ---- albums --------------------------------------------------------------
+    _ALBUM_SQL = """
+        SELECT t.id, t.name, t.cover, t.n, cp.path AS cover_path FROM (
+            SELECT a.id, a.name, a.created_at,
+                   COALESCE(CASE WHEN EXISTS(SELECT 1 FROM album_photos x WHERE x.album_id=a.id
+                                             AND x.photo_id=a.cover_photo_id) THEN a.cover_photo_id END,
+                            (SELECT ap.photo_id FROM album_photos ap JOIN photos p ON p.id=ap.photo_id
+                             WHERE ap.album_id=a.id ORDER BY p.taken_at DESC, p.id DESC LIMIT 1)) AS cover,
+                   (SELECT COUNT(*) FROM album_photos ap WHERE ap.album_id=a.id) AS n
+            FROM albums a) t
+        LEFT JOIN photos cp ON cp.id=t.cover """
+
+    @staticmethod
+    def _album(r) -> Album:
+        return Album(r["id"], r["name"], r["cover"], r["cover_path"], r["n"])
+
+    @staticmethod
+    def album_name(name: str) -> str:
+        """How an album name is kept: spaces trimmed and collapsed."""
+        return " ".join((name or "").split())
+
+    def albums(self) -> list[Album]:
+        return [self._album(r) for r in self.q(self._ALBUM_SQL + "ORDER BY t.name COLLATE NOCASE, t.id")]
+
+    def album(self, album_id: int) -> Album | None:
+        r = self.one(self._ALBUM_SQL + "WHERE t.id=?", (album_id,))
+        return self._album(r) if r else None
+
+    def album_by_name(self, name: str) -> Album | None:
+        """The album with this name, ignoring upper and lower case (any language, not just ASCII)."""
+        want = self.album_name(name).casefold()
+        if not want:
+            return None
+        return next((a for a in self.albums() if a.name.casefold() == want), None)
+
+    def create_album(self, name: str) -> int:
+        name = self.album_name(name)
+        if not name:
+            raise ValueError("An album needs a name.")
+        try:
+            return self.x("INSERT INTO albums(name, created_at) VALUES(?,?)", (name, time.time())).lastrowid
+        except sqlite3.IntegrityError as e:
+            if "UNIQUE" in str(e):
+                raise AlbumNameTaken(name) from e
+            raise
+
+    def rename_album(self, album_id: int, name: str) -> None:
+        name = self.album_name(name)
+        if not name:
+            raise ValueError("An album needs a name.")
+        with self.transaction():
+            if self.one("SELECT 1 FROM albums WHERE id=?", (album_id,)) is None:
+                raise AlbumGone(album_id)
+            try:
+                self.x("UPDATE albums SET name=? WHERE id=?", (name, album_id))
+            except sqlite3.IntegrityError as e:
+                if "UNIQUE" in str(e):
+                    raise AlbumNameTaken(name) from e
+                raise
+
+    def delete_album(self, album_id: int) -> None:
+        """Delete an album. Its photos stay in the library and on disk: only the links go."""
+        self.x("DELETE FROM albums WHERE id=?", (album_id,))
+
+    def album_photos(self, album_id: int) -> list[Photo]:
+        """The photos in an album, newest first."""
+        return [_photo(r) for r in self.q(
+            "SELECT p.id, p.path, p.taken_at, p.width, p.height, p.size, p.favorite FROM album_photos ap "
+            "JOIN photos p ON p.id=ap.photo_id WHERE ap.album_id=? ORDER BY p.taken_at DESC, p.id DESC",
+            (album_id,))]
+
+    def album_photo_ids(self, album_id: int) -> set[int]:
+        return {r[0] for r in self.q("SELECT photo_id FROM album_photos WHERE album_id=?", (album_id,))}
+
+    def add_to_album(self, album_id: int, photo_ids: list[int]) -> int:
+        """Put photos in an album; one that is already in it stays as it is. Returns how many were added."""
+        added = 0
+        with self.transaction():
+            if self.one("SELECT 1 FROM albums WHERE id=?", (album_id,)) is None:
+                raise AlbumGone(album_id)
+            now = time.time()
+            for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+                added += self.x("INSERT OR IGNORE INTO album_photos(album_id, photo_id, added_at) "
+                                f"SELECT ?, id, ? FROM photos WHERE id IN ({','.join('?' * len(chunk))})",
+                                [album_id, now, *chunk]).rowcount
+        return added
+
+    def remove_from_album(self, album_id: int, photo_ids: list[int]) -> None:
+        """Take photos out of an album (they stay in the library). A removed cover photo stops being the cover."""
+        with self.transaction():
+            for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+                marks = ",".join("?" * len(chunk))
+                self.x(f"DELETE FROM album_photos WHERE album_id=? AND photo_id IN ({marks})", [album_id, *chunk])
+                self.x(f"UPDATE albums SET cover_photo_id=NULL WHERE id=? AND cover_photo_id IN ({marks})",
+                       [album_id, *chunk])
+
+    def set_album_cover(self, album_id: int, photo_id: int) -> None:
+        """Use a photo of the album as its cover (a photo that is not in the album is ignored)."""
+        self.x("UPDATE albums SET cover_photo_id=? WHERE id=? AND EXISTS("
+               "SELECT 1 FROM album_photos WHERE album_id=? AND photo_id=?)",
+               (photo_id, album_id, album_id, photo_id))
+
+
+_PHOTO_COLS = "id, path, taken_at, width, height, size, favorite"
+
+
+def _photo(r) -> Photo:
+    return Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0,
+                 bool(r["favorite"]))
+
 
 class _Tx:
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, db: "Database | None" = None):
         self.conn = conn
+        self.db = db
         self.nested = False
 
     def __enter__(self):
@@ -649,11 +1133,16 @@ class _Tx:
             self.nested = True
         else:
             self.conn.execute("BEGIN IMMEDIATE")
+            if self.db is not None:
+                self.db._tx_hooks = []
         return self
 
     def __exit__(self, exc_type, exc, tb):
         if self.nested:
             return False
+        hooks = self.db._tx_hooks if self.db is not None else []
+        if self.db is not None:
+            self.db._tx_hooks = []
         if exc_type is None:
             try:
                 self.conn.execute("COMMIT")
@@ -661,15 +1150,151 @@ class _Tx:
                 # Never leave the transaction open: every later write would join it and never be saved.
                 if self.conn.in_transaction:
                     self.conn.execute("ROLLBACK")
+                _run_hooks(hooks, 1)
                 raise
-        elif self.conn.in_transaction:
-            self.conn.execute("ROLLBACK")
+            _run_hooks(hooks, 0)
+        else:
+            if self.conn.in_transaction:
+                self.conn.execute("ROLLBACK")
+            _run_hooks(hooks, 1)
         return False
+
+
+def _run_hooks(hooks: list, which: int) -> None:
+    for pair in hooks:
+        fn = pair[which]
+        if fn is not None:
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - file tidying must never turn a saved edit into an error
+                pass
 
 
 def _chunks(seq, n):
     for i in range(0, len(seq), n):
         yield seq[i:i + n]
+
+
+# What refers to the rows of each id table (upgrade_ids seeds the next id above all of them).
+_ID_REFERENCES = {
+    "photos": (("faces", "photo_id"), ("album_photos", "photo_id"), ("albums", "cover_photo_id"),
+               ("ai_tags", "photo_id"), ("ai_answers", "photo_id")),
+    "people": (("faces", "person_id"), ("rejections", "person_id")),
+    "faces": (("rejections", "face_id"), ("people", "cover_face_id")),
+    "albums": (("album_photos", "album_id"),),
+}
+
+
+REFUSED_KEY = "undo_upgrade_refused"  # settings: why the id rebuild was refused for good (for the Undo button)
+
+
+def backup_path(library: Path | str) -> Path:
+    return Path(library).with_name("library-before-1.10.0.db")
+
+
+def fresh_backup_path(library: Path | str) -> Path:
+    return Path(library).with_name("library-before-1.10.0-2.db")
+
+
+def backup_before_rebuild(library: Path | str) -> None:
+    """The copies kept before the id rebuild runs: library-before-1.10.0.db, the oldest, never overwritten;
+    when it is from an earlier try that didn't finish, also a fresh library-before-1.10.0-2.db (overwritten by
+    a later try: the first copy stays the oldest). Read through its own connection: in WAL mode it sees the
+    library as it is before the rebuild, even while the caller holds the write lock."""
+    if not backup_library(library, backup_path(library)):
+        backup_library(library, fresh_backup_path(library), overwrite=True)
+
+
+class LibraryBusy(Exception):
+    """Another program kept the library locked for longer than RulZ waits at startup."""
+
+
+BUSY_WAIT = 30.0  # seconds the startup check and copy wait for a library another program has locked
+
+
+def library_needs_id_upgrade(library: Path | str) -> bool:
+    """Read with a plain connection (nothing is created or migrated): a library made before 1.10.0, whose id
+    tables still hand out the ids of deleted rows. False for a new or missing library. LibraryBusy if another
+    program keeps it locked for longer than BUSY_WAIT."""
+    if not Path(library).exists():
+        return False
+    try:
+        return _needs_id_upgrade(library)
+    except sqlite3.OperationalError as e:
+        if "locked" in str(e) or "busy" in str(e):
+            raise LibraryBusy(str(e)) from e
+        raise
+
+
+def _needs_id_upgrade(library) -> bool:
+    c = sqlite3.connect(str(library), timeout=BUSY_WAIT)
+    try:
+        rows = dict(c.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN "
+                              "('photos', 'people', 'faces', 'albums')"))
+    finally:
+        c.close()
+    return any(not re.search(r"\bAUTOINCREMENT\b", sql or "", re.I) for sql in rows.values())
+
+
+def backup_library(library: Path | str, dest: Path | str, overwrite: bool = False) -> bool:
+    """A consistent copy of the library with SQLite's backup API (a file copy could miss what is still in the
+    write-ahead log), through a plain connection. Written to a temporary file first; temporary files a crashed
+    earlier try left behind are removed. A copy that is already there is not overwritten (returns False)
+    unless ``overwrite``. LibraryBusy if another program keeps the library locked for longer than BUSY_WAIT."""
+    dest = Path(dest)
+    for pattern in (f"{dest.name}.*.part", f"{dest.name}.*.part-journal"):
+        for stale in dest.parent.glob(pattern):
+            _unlink(stale)
+    if dest.exists() and not overwrite:
+        return False
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+    try:
+        src = sqlite3.connect(str(library), timeout=BUSY_WAIT)
+        try:
+            out = sqlite3.connect(str(tmp))
+            try:
+                src.backup(out)
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e) or "busy" in str(e):
+                    raise LibraryBusy(str(e)) from e
+                raise
+            finally:
+                out.close()
+        finally:
+            src.close()
+        os.replace(tmp, dest)
+    finally:
+        _unlink(tmp)
+        _unlink(tmp.with_name(tmp.name + "-journal"))
+    return True
+
+
+def _column_kind(row) -> tuple:
+    """(name, declared type, hidden) of a PRAGMA table_xinfo row."""
+    return row[1], (row[2] or "").upper(), row[6]
+
+
+def _highest_file_id(folder: str | None) -> int:
+    """The highest id among the crop or thumbnail files (``faces``, ``thumbs``) in the library's folder."""
+    if folder is None:
+        return 0
+    top = 0
+    root = config.data_dir() / folder
+    try:
+        subs = list(os.scandir(root))
+    except OSError:
+        return 0
+    for sub in subs:
+        if not sub.is_dir():
+            continue
+        try:
+            for f in os.scandir(sub.path):
+                stem = f.name.split(".", 1)[0]
+                if stem.isdigit():
+                    top = max(top, int(stem))
+        except OSError:
+            pass
+    return top
 
 
 def _unlink(path: Path) -> None:

@@ -1,4 +1,4 @@
-import { Copy, Square } from 'lucide-react'
+import { Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import type { LoraMergeJob } from '@shared/loraMerge'
@@ -6,7 +6,7 @@ import { cn } from '../../lib/format'
 import { LORA_JOB_STATUS, energyText, formatRankRange, formatSize, jobFraction, loraJobIsActive, recipeSummary, verifyLine } from '../../lib/loraMerge'
 import { formatElapsed, jobElapsed } from '../../lib/merge'
 import { useLoraMerge } from '../../stores/loraMerge'
-import { Button, Card, IconButton, StatusChip } from '../ui'
+import { CancelButton, Card, IconButton, StatusChip } from '../ui'
 
 /** Current time, ticking every second while `active`. */
 function useNow(active: boolean): number {
@@ -44,10 +44,7 @@ function JobRow({ job, now }: { job: LoraMergeJob; now: number }) {
           <span className="text-xs text-faint tabular-nums">{formatElapsed(jobElapsed(job, now))}</span>
         </div>
         {job.status === 'running' && (
-          <Button size="sm" variant="danger" onClick={() => void cancel(job.id)}>
-            <Square size={12} />
-            Cancel
-          </Button>
+          <CancelButton onCancel={() => cancel(job.id)} />
         )}
       </div>
       <p className="mt-1 truncate text-xs text-muted" title={summary}>

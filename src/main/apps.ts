@@ -6,7 +6,8 @@ import { shell } from 'electron'
 import { CATALOG, findApp, launchEnv, SUITE_REPO } from '@shared/catalog'
 import { requirementRefLabel } from '@shared/requirements'
 import { isNewApp } from '@shared/seen'
-import { cleanMore, cleanNotes, cleanNotesFor, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
+import { cleanMore, cleanNotes, cleanNotesFor, firstNoteLine, moreFromTags, notesForInstalled, pickReleaseNotes } from '@shared/releaseNotes'
+import { chooseVersions, filesOnlyInInstalled, heldAfterInstall, installedRelease, sourceTagFor, sourceTagPrefix, VERSIONS_LISTED } from '@shared/versions'
 import type { LogLine } from '@shared/ipc'
 import type {
   AppView,
@@ -18,7 +19,9 @@ import type {
   LatestInfo,
   ReadmeDoc,
   RequirementId,
-  ShortcutOptions
+  ShortcutOptions,
+  VersionList,
+  VersionOffer
 } from '@shared/types'
 import {
   exists,
@@ -26,14 +29,18 @@ import {
   findFile,
   flattenSingleFolder,
   installFolder,
+  listFiles,
   overlay,
+  removeListedFiles,
   renameRetrying,
   stagingDir,
   swapInto
 } from './archive'
 import { CatalogCache } from './catalogCache'
 import { download, publishedSha256 } from './download'
+import { gitRollback, gitUpdate, type GitTools } from './gitVersions'
 import {
+  appReleases,
   branchSha,
   commitsSince,
   compareVersions,
@@ -45,6 +52,7 @@ import {
   isNewer,
   latestRelease,
   loadEtags,
+  matchingTags,
   recentReleases,
   releaseVersion,
   sourceArchiveUrl,
@@ -82,6 +90,38 @@ const CANCEL_WAIT_MS = 15_000
  * the app's window has come up, would open it twice. Later starts go through (some apps bring their window forward).
  */
 export const LAUNCH_REPEAT_MS = 3000
+/**
+ * A starter that ends with code 0 within this time of its start has handed the app over (tray apps do). Long, because
+ * a first run may install dependencies in the console before it hands over. An ordinary app that simply exits 0 late
+ * costs one look at the programs running from its folder, which finds none and clears the badge at once.
+ */
+export const HANDOFF_WITHIN_MS = 15 * 60_000
+/** How often an app that was handed over is looked for, until nothing runs from its folder. */
+export const FOLLOW_EVERY_MS = 5000
+
+/** How long the releases behind "Other versions" are kept; opening the list again within this shows the same rows. */
+const VERSIONS_TTL_MS = 5 * 60_000
+
+/** What "Other versions" needs from GitHub for one app. */
+interface VersionData {
+  /** The tags were only looked at up to a budget: older releases may exist that are not in `releases`. */
+  truncated: boolean
+  releases: Release[]
+  /** Source apps: tag name -> commit of each source tag; null for the other apps. */
+  sourceTags: Map<string, string> | null
+}
+
+/** The release the user chose to install in place of the latest one (see installVersion). */
+interface PickedVersion {
+  release: Release
+  /** "v4.110.0" */
+  version: string
+  /** Source apps: the tag on the app's branch that holds this release's files, and the commit it names. */
+  srcTag: string | null
+  srcSha: string | null
+  /** The install is held afterwards. */
+  hold: boolean
+}
 
 /** The last GitHub answers per app, with when each was fetched. Older launchers wrote `at` + bare entries. */
 interface LatestCache {
@@ -278,6 +318,15 @@ export class AppManager {
   private jobs = new Map<string, { state: JobState; abort: AbortController; done: Promise<void> }>()
   private logs = new Map<string, string[]>()
   private running = new Map<string, ChildProcess>()
+  /**
+   * Apps whose starter ended with code 0 soon after the start (a hand-off to a tray program) and that still run from
+   * their folder. Counted as running like `running`, but there is no ChildProcess to give.
+   */
+  private followed = new Set<string>()
+  /** The 5 s look-up of each followed app: its pending timer, or null while a look is in progress. One per app. */
+  private followLoops = new Map<string, ReturnType<typeof setTimeout> | null>()
+  /** Counts the hand-offs of each followed app: a look whose answer predates the latest one proves nothing about it. */
+  private followGen = new Map<string, number>()
   /** When each app was last started (`performance.now()`), to drop a repeat right after it. */
   private startedAt = new Map<string, number>()
   /** The screenshots shipped with the launcher, by app. */
@@ -361,6 +410,10 @@ export class AppManager {
   private view(app: CatalogApp): AppView {
     const installed = this.o.store.getInstalled(app.id)
     const latest = this.latest.get(app.id)
+    // The check itself still runs for a held app, so its page can say what is available; the lists only count updates
+    // that are offered, so `updateAvailable` stays false while the app is held.
+    const held = !!installed?.managed && installed.held === true
+    const newer = this.updateAvailable(app, installed, latest?.info ?? null)
     return {
       app,
       icon: this.iconUrl(app.id),
@@ -371,11 +424,64 @@ export class AppManager {
       // Notes picked for another installed version (it changed since the last check) are left out until the next check.
       latest: latest?.info ? notesForInstalled(latest.info, installed?.version ?? null) : null,
       latestError: latest?.error ?? null,
-      updateAvailable: this.updateAvailable(app, installed, latest?.info ?? null),
-      running: this.running.has(app.id),
+      updateAvailable: newer && !held,
+      held,
+      newerAvailable: newer,
+      running: this.isRunning(app.id),
       job: this.jobs.get(app.id)?.state ?? null,
       isNew: isNewApp(!!installed, app.id, this.o.store.getSettings().seenApps),
       lastUsed: this.o.usage?.lastUsed(app.id) ?? null
+    }
+  }
+
+  /** Started by the launcher and not closed, or handed over to a program that still runs from the app's folder. */
+  private isRunning(id: string): boolean {
+    return this.running.has(id) || this.followed.has(id)
+  }
+
+  /**
+   * Keeps an app counted as running after its starter handed over and exited. Looks at the programs running from its
+   * folder every FOLLOW_EVERY_MS (one look at a time, started when the last one ends), until none runs, the app is
+   * uninstalled or the launcher quits.
+   */
+  private follow(appId: string, dir: string): void {
+    this.followed.add(appId)
+    this.followGen.set(appId, (this.followGen.get(appId) ?? 0) + 1)
+    // A second start while followed adds nothing but the new generation: the loop of the first one goes on.
+    if (this.followLoops.has(appId) || this.closing) return
+    this.followLoops.set(appId, null)
+    const look = async (): Promise<void> => {
+      let running = false
+      const gen = this.followGen.get(appId)
+      try {
+        running = (await programsRunningFrom(this.o.store.getInstalled(appId)?.dir ?? dir)).length > 0
+      } catch {
+        // A list that can't be read counts as nothing running, as programsRunningFrom itself does.
+      }
+      // Stopped meanwhile (uninstalled, quitting): nothing more to do, and nothing to send.
+      if (!this.followLoops.has(appId)) return
+      // An empty list from a look that began before the latest hand-off says nothing about the new copy: look again.
+      const stale = !running && gen !== this.followGen.get(appId)
+      if ((!running && !stale) || this.closing || !this.o.store.getInstalled(appId)) {
+        this.stopFollowing(appId)
+        this.changed()
+        return
+      }
+      const timer = setTimeout(() => void look(), FOLLOW_EVERY_MS)
+      timer.unref?.()
+      this.followLoops.set(appId, timer)
+    }
+    void look()
+  }
+
+  /** Stops following one app, or all of them. Nothing is sent: the caller does that when the views change. */
+  private stopFollowing(appId?: string): void {
+    for (const id of appId ? [appId] : [...this.followLoops.keys()]) {
+      const timer = this.followLoops.get(id)
+      if (timer) clearTimeout(timer)
+      this.followLoops.delete(id)
+      this.followGen.delete(id)
+      this.followed.delete(id)
     }
   }
 
@@ -827,6 +933,7 @@ export class AppManager {
   async cancelAll(): Promise<void> {
     // The window stays usable while this waits; an install started now would be cut off by the quit.
     this.closing = true
+    this.stopFollowing()
     const running = [...this.jobs.values()]
     for (const job of running) job.abort.abort()
     await Promise.race([
@@ -883,9 +990,13 @@ export class AppManager {
       this.latest.set(app.id, entry)
     }
     if (!entry.release) throw new Error(entry.error ?? 'No release found.')
-    const asset = findAsset(entry.release, pattern)
-    if (!asset) throw new Error(`The ${entry.release.name} release has no Windows download.`)
-    return { release: entry.release, asset }
+    return this.assetOf(entry.release, pattern)
+  }
+
+  private assetOf(release: Release, pattern: string): { release: Release; asset: Release['assets'][number] } {
+    const asset = findAsset(release, pattern)
+    if (!asset) throw new Error(`The ${release.name} release has no Windows download.`)
+    return { release, asset }
   }
 
   // ---------- Install / update ----------
@@ -943,6 +1054,10 @@ export class AppManager {
     try {
       const info = this.o.store.getInstalled(appId)
       if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't update it.`)
+      // Also stops Reinstall (a release app's repair is an update) from quietly undoing a chosen older version.
+      if (info.held) {
+        throw new Error(`${app.name} is held at ${info.versionLabel ?? info.version ?? 'its version'}. Release the hold first to update or reinstall it.`)
+      }
       await this.assertNotRunning(app, info, 'update')
       this.unchanged(app, info)
       // A portable app's update replaces the whole folder, and a setup program's update runs the old uninstaller,
@@ -954,11 +1069,11 @@ export class AppManager {
     }
   }
 
-  private startUpdate(app: CatalogApp, info: InstalledInfo): void {
-    const appId = app.id
+  /** What an update (or an install of another version) puts back: the shortcuts and optional parts the install has. */
+  private updateOptions(info: InstalledInfo): InstallOptions {
     // An install whose setup never finished still owes the shortcuts and optional parts it was started with.
     const p = info.pending
-    const opts: InstallOptions = {
+    return {
       dir: info.dir,
       desktopShortcut: p?.desktop ?? !!info.shortcuts.desktop,
       startMenuShortcut: p?.startMenu ?? !!info.shortcuts.startMenu,
@@ -966,8 +1081,124 @@ export class AppManager {
       launchAfter: false,
       installPrerequisites: true
     }
+  }
+
+  private startUpdate(app: CatalogApp, info: InstalledInfo): void {
+    const appId = app.id
+    const opts = this.updateOptions(info)
     this.forgetRelease(appId)
     this.startJob(appId, 'update', (ctx) => this.runInstall(ctx, app, opts, info))
+  }
+
+  // ---------- Other versions, Hold ----------
+
+  /** The releases and source tags behind an app's "Other versions" list, kept for a few minutes. */
+  private versionLists = new Map<string, { at: number; data: Promise<VersionData> }>()
+
+  private versionData(app: CatalogApp): Promise<VersionData> {
+    const hit = this.versionLists.get(app.id)
+    if (hit && Date.now() - hit.at < VERSIONS_TTL_MS) return hit.data
+    const data = this.fetchVersionData(app)
+    this.versionLists.set(app.id, { at: Date.now(), data })
+    // A failure is not kept: opening the list again asks again.
+    data.catch(() => {
+      if (this.versionLists.get(app.id)?.data === data) this.versionLists.delete(app.id)
+    })
+    return data
+  }
+
+  private async fetchVersionData(app: CatalogApp): Promise<VersionData> {
+    if (!app.repo) throw new Error("This app isn't published on GitHub yet.")
+    const spec = app.install
+    // A release whose files are still uploading (or failed to) isn't offered, as for the latest version.
+    const accept = spec.kind === 'source' ? () => true : (r: Release): boolean => !!findAsset(r, spec.asset)
+    // One request for all of them: the source tags of every release of the app.
+    const sourceTags = spec.kind === 'source' ? await matchingTags(app.repo, sourceTagPrefix(app.tagPrefix) ?? 'none') : null
+    // A source release without a source tag can't be installed, so it doesn't count towards the ten the tag lookup is after.
+    const usable = (r: Release): boolean => !sourceTags || sourceTags.has(sourceTagFor(app.tagPrefix, r.tag) ?? '')
+    const { releases, truncated } = await appReleases(app.repo, app.tagPrefix, accept, 40, usable)
+    return { releases, sourceTags, truncated }
+  }
+
+  private offers(app: CatalogApp, info: InstalledInfo, data: VersionData, limit?: number): VersionOffer[] {
+    return chooseVersions({
+      releases: data.releases.map((r) => ({ tag: r.tag, date: r.date, notes: r.notes })),
+      prefix: app.tagPrefix,
+      installed: installedRelease(app.install.kind === 'source', info),
+      sourceTags: data.sourceTags,
+      compare: compareVersions,
+      line: firstNoteLine,
+      limit
+    })
+  }
+
+  /** The "Other versions" list: up to 10 releases, newest first, fetched when the user opens it. */
+  async versions(appId: string): Promise<VersionList> {
+    const app = this.app(appId)
+    const info = this.o.store.getInstalled(appId)
+    if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't change its version.`)
+    try {
+      const data = await this.versionData(app)
+      const rows = this.offers(app, info, data)
+      // Short of ten rows with older releases not looked up: say so, instead of looking complete.
+      return { rows, truncated: data.truncated && rows.length < VERSIONS_LISTED }
+    } catch (e) {
+      throw new Error(errorText(e))
+    }
+  }
+
+  /**
+   * Installs one release of the app, older or newer than the installed one, through the same job as an update. Any
+   * release but the newest turns Hold on, so the next check doesn't offer to undo the choice.
+   */
+  async installVersion(appId: string, tag: string): Promise<void> {
+    const app = this.app(appId)
+    const release = this.reserve(appId)
+    try {
+      const info = this.o.store.getInstalled(appId)
+      if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't change its version.`)
+      const data = await this.versionData(app)
+      const offer = this.offers(app, info, data, Number.MAX_SAFE_INTEGER).find((o) => o.tag === tag)
+      const rel = data.releases.find((r) => r.tag === tag)
+      if (!offer || !rel) throw new Error('That version is not in the list any more. Open Other versions again.')
+      if (offer.installed) throw new Error(`${app.name} ${offer.version} is already installed.`)
+      const srcTag = sourceTagFor(app.tagPrefix, tag)
+      const picked: PickedVersion = {
+        release: rel,
+        version: offer.version,
+        srcTag: app.install.kind === 'source' ? srcTag : null,
+        srcSha: srcTag ? (data.sourceTags?.get(srcTag) ?? null) : null,
+        hold: heldAfterInstall(info.held, offer.newest)
+      }
+      if (app.install.kind === 'source' && (!picked.srcTag || !picked.srcSha)) {
+        throw new Error(`${offer.version} can't be installed: it has no source tag.`)
+      }
+      await this.assertNotRunning(app, info, 'install another version')
+      this.unchanged(app, info)
+      if (app.install.kind !== 'source') this.assertNothingInside(app, info.dir, 'installing another version replaces that folder and')
+      const opts = this.updateOptions(info)
+      this.startJob(appId, 'install-version', (ctx) => this.runInstall(ctx, app, opts, info, picked))
+    } finally {
+      release()
+    }
+  }
+
+  /** Holds the app at its version, or releases the hold. Not while a job runs: it would write the record back as it was. */
+  async setHold(appId: string, held: boolean): Promise<void> {
+    const app = this.app(appId)
+    const info = this.o.store.getInstalled(appId)
+    if (!info?.managed) throw new Error(`${app.name} wasn't installed by the launcher, so it can't hold it.`)
+    if (this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
+    const release = this.reserve(appId)
+    try {
+      const now = this.o.store.getInstalled(appId)
+      if (!now?.managed || (now.held === true) === held) return
+      const { held: _was, ...rest } = now
+      await this.o.store.setInstalled(appId, held ? { ...rest, held: true } : rest)
+    } finally {
+      release()
+    }
+    this.changed()
   }
 
   /** The next install or update looks up the newest release again (the version shown stays until then). */
@@ -1001,7 +1232,7 @@ export class AppManager {
           launchAfter: false,
           installPrerequisites: false
         }
-        await this.finishInstall(ctx, app, opts, info, launchPath, info.version, info.method)
+        await this.finishInstall(ctx, app, opts, info, launchPath, info.version, info.method, { versionLabel: info.versionLabel })
       })
     } finally {
       release()
@@ -1013,7 +1244,7 @@ export class AppManager {
    * them when it closes on launch). Setup would fail half-way: `python -m venv` can't replace a running python.exe.
    */
   private async assertNotRunning(app: CatalogApp, info: InstalledInfo, then: string): Promise<void> {
-    if (this.running.has(app.id)) throw new Error(`Close ${app.name} first, then ${then}.`)
+    if (this.isRunning(app.id)) throw new Error(`Close ${app.name} first, then ${then}.`)
     if (!existsSync(info.dir)) return
     const programs = await programsRunningFrom(info.dir)
     if (programs.length) {
@@ -1039,7 +1270,14 @@ export class AppManager {
     }
   }
 
-  private async runInstall(ctx: JobContext, app: CatalogApp, opts: InstallOptions, prev: InstalledInfo | null): Promise<void> {
+  /** `picked`: install that release (Other versions) instead of the latest one. */
+  private async runInstall(
+    ctx: JobContext,
+    app: CatalogApp,
+    opts: InstallOptions,
+    prev: InstalledInfo | null,
+    picked: PickedVersion | null = null
+  ): Promise<void> {
     const dir = opts.dir
     if (opts.installPrerequisites) await this.ensurePrerequisites(ctx, app)
     const spec = app.install
@@ -1048,8 +1286,8 @@ export class AppManager {
     let launchPath: string
 
     if (spec.kind === 'zip') {
-      ctx.set({ phase: 'resolving', label: 'Finding the latest release…' })
-      const { release, asset } = await this.requireRelease(app, spec.asset)
+      ctx.set({ phase: 'resolving', label: picked ? `Installing ${picked.version}…` : 'Finding the latest release…' })
+      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : await this.requireRelease(app, spec.asset)
       version = releaseVersion(release.tag, app.tagPrefix)
       const sha256 = await this.releaseSha256(ctx, release, asset)
       const zip = await this.fetchFile(ctx, asset.url, asset.name, asset.size, `Downloading ${version}`, sha256)
@@ -1068,13 +1306,15 @@ export class AppManager {
       launchPath = join(dir, rel)
       method = 'zip'
     } else if (spec.kind === 'installer') {
-      ctx.set({ phase: 'resolving', label: 'Finding the latest release…' })
-      const { release, asset } = await this.requireRelease(app, spec.asset)
+      ctx.set({ phase: 'resolving', label: picked ? `Installing ${picked.version}…` : 'Finding the latest release…' })
+      const { release, asset } = picked ? this.assetOf(picked.release, spec.asset) : await this.requireRelease(app, spec.asset)
       version = releaseVersion(release.tag, app.tagPrefix)
       const sha256 = await this.releaseSha256(ctx, release, asset)
       const setup = await this.fetchFile(ctx, asset.url, asset.name, asset.size, `Downloading ${version}`, sha256)
       ctx.set({ phase: 'installing', label: 'Running the setup program…', progress: null })
       ctx.log(`> ${basename(setup)} /S /currentuser /D="${dir}"`)
+      // The same setup run as for an update. Running an older release's setup over a newer install (a rollback) has not
+      // been tried: electron-builder's NSIS setup may or may not accept a downgrade, and the exit code says if not.
       const code = await runSetupProgram([setup, '/S', '/currentuser', `/D="${dir}"`], ctx)
       if (code !== 0) throw new Error(`The setup program exited with code ${code}.`)
       launchPath = join(dir, app.launch.target)
@@ -1085,7 +1325,7 @@ export class AppManager {
       await rm(setup, { force: true })
       method = 'installer'
     } else {
-      const fetched = await this.fetchSource(ctx, app, dir, prev)
+      const fetched = picked ? await this.fetchSourceVersion(ctx, app, dir, prev, picked) : await this.fetchSource(ctx, app, dir, prev)
       version = fetched.version
       method = fetched.method
       // Saved before setup, so a failed setup can be repaired instead of leaving an unknown folder behind.
@@ -1101,13 +1341,15 @@ export class AppManager {
         components: prev?.components ?? [],
         needsSetup: true,
         // What the rest of this install would add, for Repair to finish if the setup stops here.
-        pending: { desktop: opts.desktopShortcut, startMenu: opts.startMenuShortcut, components: opts.components }
+        pending: { desktop: opts.desktopShortcut, startMenu: opts.startMenuShortcut, components: opts.components },
+        ...(picked ? { versionLabel: picked.version } : {}),
+        ...((picked ? picked.hold : prev?.held) ? { held: true } : {})
       }
       await this.o.store.setInstalled(app.id, partial)
       await this.runSetupSteps(ctx, app, partial)
       launchPath = await this.resolveLaunch(app, dir)
     }
-    await this.finishInstall(ctx, app, opts, prev, launchPath, version, method)
+    await this.finishInstall(ctx, app, opts, prev, launchPath, version, method, picked ? { versionLabel: picked.version, hold: picked.hold } : undefined)
   }
 
   /** What follows once the files are in place: optional parts, shortcuts, the install record, then launching it. */
@@ -1118,7 +1360,9 @@ export class AppManager {
     prev: InstalledInfo | null,
     launchPath: string,
     version: string | null,
-    method: InstalledInfo['method']
+    method: InstalledInfo['method'],
+    /** `versionLabel`: how to show a commit's version (a rollback is "v4.110.0"). `hold`: the install is held; unset keeps what `prev` had. */
+    extra?: { versionLabel?: string; hold?: boolean }
   ): Promise<void> {
     const dir = opts.dir
     const components = [...(prev?.components ?? [])]
@@ -1138,7 +1382,9 @@ export class AppManager {
       installedAt: prev?.installedAt ?? new Date().toISOString(),
       shortcuts: prev?.shortcuts ?? { desktop: null, startMenu: null },
       components,
-      needsSetup: false
+      needsSetup: false,
+      ...(extra?.versionLabel ? { versionLabel: extra.versionLabel } : {}),
+      ...((extra?.hold ?? prev?.held) ? { held: true } : {})
     }
     ctx.set({ phase: 'shortcuts', label: 'Creating shortcuts…', progress: null })
     // A shortcut that can't be made isn't worth undoing the install for.
@@ -1177,20 +1423,7 @@ export class AppManager {
       const url = `https://github.com/${app.repo}.git`
       if (prev) {
         ctx.set({ phase: 'downloading', label: 'Pulling the latest changes…', progress: null })
-        // Also moves clones of the app's old repository over: its branch here continues that history commit for
-        // commit, so they fast-forward. Afterwards a plain `git pull` in the folder works too.
-        const steps = [
-          ['git', 'remote', 'set-url', 'origin', url],
-          ['git', 'remote', 'set-branches', 'origin', app.branch],
-          ['git', 'fetch', '--progress', 'origin'],
-          ['git', 'merge', '--ff-only', `origin/${app.branch}`],
-          ['git', 'branch', `--set-upstream-to=origin/${app.branch}`]
-        ]
-        for (const step of steps) {
-          ctx.log(`> ${step.join(' ')}`)
-          const code = await runCommand(step, { cwd: dir, signal: ctx.signal, onLine: ctx.log })
-          if (code !== 0) throw new Error(`${step.slice(0, 2).join(' ')} failed (local changes in the folder?). See the log for details.`)
-        }
+        await gitUpdate(this.gitTools(ctx, dir), dir, url, app.branch, sourceTagPrefix(app.tagPrefix) ?? `${app.id}-src-v`)
       } else {
         ctx.set({ phase: 'downloading', label: 'Cloning the repository…', progress: null })
         await mkdir(dir, { recursive: true })
@@ -1215,6 +1448,12 @@ export class AppManager {
       null,
       `Downloading ${app.branch} @ ${commit.sha.slice(0, 7)}`
     )
+    await this.unpackSource(ctx, dir, zip, prev)
+    return { version: commit.sha, method: 'archive' }
+  }
+
+  /** Puts a downloaded source archive in the install folder: over the old files for an update, as the folder for a new install. */
+  private async unpackSource(ctx: JobContext, dir: string, zip: string, prev: InstalledInfo | null, installedZip?: string): Promise<void> {
     const staged = stagingDir(dir)
     await rm(staged, { recursive: true, force: true })
     ctx.set({ phase: 'extracting', label: 'Extracting…', progress: 0 })
@@ -1222,18 +1461,93 @@ export class AppManager {
     await flattenSingleFolder(staged)
     // As for a zip: a Cancel during extraction stops before the installed files are touched.
     await dropStagedIfCancelled(ctx.signal, staged)
-    ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
-    if (prev) {
-      // Keep what the app made in its folder (venv, models, outputs); replace the source files.
-      await overlay(staged, dir)
-      await rm(staged, { recursive: true, force: true })
-    } else {
-      await mkdir(dirname(dir), { recursive: true })
-      await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
-      await renameRetrying(staged, dir)
+    // A rollback: the files the installed version has and the chosen one lacks (added since) are found before anything is
+    // changed. The installed archive stays unpacked until they are removed: a file is deleted only if it still equals its copy there.
+    const old = `${staged}-installed`
+    let stale: string[] = []
+    try {
+      if (installedZip) {
+        await rm(old, { recursive: true, force: true })
+        try {
+          await extractZip(installedZip, old)
+          await flattenSingleFolder(old)
+          stale = filesOnlyInInstalled(await listFiles(old), await listFiles(staged))
+        } catch (e) {
+          await rm(staged, { recursive: true, force: true }).catch(() => undefined)
+          throw e
+        }
+        await dropStagedIfCancelled(ctx.signal, staged)
+      }
+      ctx.set({ phase: 'installing', label: 'Copying files…', progress: null })
+      if (prev) {
+        // Keep what the app made in its folder (venv, models, outputs); replace the source files. Local edits to the app's
+        // own files are overwritten, as in any update.
+        await overlay(staged, dir)
+        await rm(staged, { recursive: true, force: true })
+        if (stale.length) {
+          ctx.log(`Removing the files that the installed version added (${stale.length} listed); any that changed since or sit behind a link are kept.`)
+          await removeListedFiles(dir, stale, { reference: old, log: ctx.log })
+        }
+      } else {
+        await mkdir(dirname(dir), { recursive: true })
+        await rm(dir, { recursive: true, force: true }) // empty (checked before the install started)
+        await renameRetrying(staged, dir)
+      }
+    } finally {
+      await rm(old, { recursive: true, force: true }).catch(() => undefined)
     }
     await rm(zip, { force: true })
-    return { version: commit.sha, method: 'archive' }
+  }
+
+  /** The commands of a git install, run in its folder with their output in the job's log. */
+  private gitTools(ctx: JobContext, dir: string): GitTools {
+    return {
+      run: (step) => {
+        ctx.log(`> ${step.join(' ')}`)
+        return runCommand(step, { cwd: dir, signal: ctx.signal, onLine: ctx.log })
+      },
+      capture: (args) => capture('git', ['-C', dir, ...args], 30_000),
+      log: ctx.log
+    }
+  }
+
+  /**
+   * Puts an installed source app at one release (Other versions). That release's files are on the app's branch under its
+   * source tag (sourceTagFor), not under the release tag: with git the folder moves to the tag, without it the tag's
+   * archive goes over the files as an update's does. Setup runs again afterwards (runInstall), so the venv follows.
+   */
+  private async fetchSourceVersion(
+    ctx: JobContext,
+    app: CatalogApp,
+    dir: string,
+    prev: InstalledInfo | null,
+    picked: PickedVersion
+  ): Promise<{ version: string; method: 'git' | 'archive' }> {
+    if (!app.repo || !picked.srcTag || !picked.srcSha || !prev) throw new Error(`${picked.version} can't be installed: it has no source tag.`)
+    if ((await capture('git', ['--version'])) && existsSync(join(dir, '.git'))) {
+      ctx.set({ phase: 'downloading', label: `Installing ${picked.version}…`, progress: null })
+      await gitRollback(this.gitTools(ctx, dir), dir, `https://github.com/${app.repo}.git`, picked.srcTag, app.branch)
+      const sha = await capture('git', ['-C', dir, 'rev-parse', 'HEAD'])
+      return { version: sha ?? picked.srcSha, method: 'git' }
+    }
+    // Without git the folder holds the installed commit's files. Files added after the chosen release would stay behind,
+    // so the installed commit's archive is fetched too, to know which files to remove. Both are downloaded before
+    // anything is changed; without the installed commit the job stops here.
+    const installedSha = /^[0-9a-f]{40}$/i.test(prev.version ?? '') ? prev.version! : null
+    if (!installedSha) {
+      throw new Error(`The installed ${app.name} has no commit recorded, so the launcher can't tell which files to remove. Install git, or use Repair or Update first.`)
+    }
+    let installedZip: string
+    try {
+      installedZip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, installedSha), `${app.id}-${installedSha.slice(0, 7)}.zip`, null, 'Downloading the installed version')
+    } catch (e) {
+      if (ctx.signal.aborted) throw e
+      throw new Error(`Couldn't download the installed version (${errorText(e)}), so nothing was changed.`)
+    }
+    const zip = await this.fetchFile(ctx, sourceArchiveUrl(app.repo, picked.srcTag), `${app.id}-${picked.srcTag}.zip`, null, `Downloading ${picked.version}`)
+    await this.unpackSource(ctx, dir, zip, prev, installedZip)
+    await rm(installedZip, { force: true })
+    return { version: picked.srcSha, method: 'archive' }
   }
 
   private async runSetupSteps(ctx: JobContext, app: CatalogApp, info: InstalledInfo): Promise<void> {
@@ -1373,7 +1687,11 @@ export class AppManager {
     const forget = (): void => {
       if (this.running.get(appId) === child) this.running.delete(appId)
     }
-    child.once('exit', () => {
+    child.once('exit', (code) => {
+      // A starter that hands the app over (a tray program) ends with 0 within moments: the app counts as running
+      // until nothing runs from its folder. Marked before the old entry goes, so the badge doesn't flicker.
+      const handedOver = code === 0 && performance.now() - now < HANDOFF_WITHIN_MS && !this.closing
+      if (handedOver) this.follow(appId, info.dir)
       forget()
       this.changed()
     })
@@ -1471,6 +1789,7 @@ export class AppManager {
       await removeShortcut(info.shortcuts.desktop)
       await removeShortcut(info.shortcuts.startMenu)
       await this.o.store.setInstalled(appId, null)
+      this.stopFollowing(appId)
       // Removing a found install only forgets it; don't find it again on the next refresh.
       if (!info.managed) await this.o.store.setDetectHidden(appId, true)
     })

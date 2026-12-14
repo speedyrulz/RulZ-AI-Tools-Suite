@@ -36,9 +36,7 @@ You need Python 3.10 to 3.12 and an NVIDIA GPU. Setup downloads about 4 GB. The 
 model into the Hugging Face cache (Settings can point it at another folder): ACE-Step 1.5 about 11 GB, Stable Audio 3
 Small about 3.5 GB, Medium about 10.5 GB (each with its T5Gemma text encoder).
 
-The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both can run at once). Closing the console
-window stops the WebUI; a training run keeps going in its own process, and the WebUI picks it up again when you
-start it.
+The WebUI opens at `http://localhost:7880` (RulZ AI Trainer uses 7870, so both can run at once). It runs with a system tray icon and no console window: right-click the icon for Open in browser, Open log and Quit. Quit asks first while a job is running (a Compare export and a Fleet download to this computer count too), because it ends that job. To run it in a console window as before, start it with `run_webui.bat --console` or turn on **Show console window** for it in the launcher. The log is in `logs\webui.log`.
 
 ## A first LoRA
 
@@ -468,7 +466,7 @@ python -m rulzmusic.train my-run.yaml --encode-only
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences). The
 `*-finetune-example.yaml` files are the same runs as full fine-tunes (see Full fine-tune above).
 
-Since 0.14.0 an ACE-Step 1.5 config without `timestep_mode` trains with the model's own reference timesteps, as the
+Since 0.16.0 an ACE-Step 1.5 config without `timestep_mode` trains with the model's own reference timesteps, as the
 WebUI and the example config always did (before, such a config fell back to logit-normal). A run resumed from an older
 checkpoint continues with reference timesteps; set `timestep_mode: logit_normal` under `train:` to keep the old
 behaviour.

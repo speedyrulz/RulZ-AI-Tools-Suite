@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Images, Loader2, Plus, RefreshCw, Square, Trash2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Images, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { MEASURE_MAX_PROMPTS } from '@shared/quant'
 import { cn } from '../../lib/format'
@@ -20,13 +20,13 @@ import { useQuant } from '../../stores/quant'
 import { useResults } from '../../stores/results'
 import { useVerify } from '../../stores/quantVerify'
 import { useApp } from '../../stores/app'
-import { Button, Card, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
+import { Button, CancelButton, Card, DebouncedInput, Dialog, Field, NumberInput, StatusChip, Switch } from '../ui'
 import { CheckIssues, DeviceCardView, ExtraFiles, PROMPT_AREA, WorkflowCardView } from './MeasureCards'
 import { QuantLog, useNow } from './RunCard'
 import { VerifySummaryTable } from './VerifySummary'
 
 const SELECT_CLASS =
-  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent focus:outline-none disabled:cursor-not-allowed disabled:opacity-45'
+  'h-9 w-full rounded-lg border border-border bg-panel px-3 text-[13px] focus:border-accent disabled:cursor-not-allowed disabled:opacity-45'
 
 /** The quantized file to check, with what the app knows about it (its original and its format). */
 export function VerifyTargetCard() {
@@ -251,10 +251,7 @@ function VerifyCurrent({ now }: { now: number }) {
             <span className="text-xs text-faint tabular-nums">{formatElapsed(elapsed)}</span>
           </div>
           {active && (
-            <Button size="sm" variant="danger" onClick={() => void cancel(job.id)}>
-              <Square size={12} />
-              Cancel
-            </Button>
+            <CancelButton onCancel={() => cancel(job.id)} />
           )}
         </div>
         <p className="mt-1 truncate text-xs text-muted" title={summary}>
@@ -289,7 +286,6 @@ function VerifyCurrent({ now }: { now: number }) {
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
-                variant="primary"
                 onClick={() => {
                   useResults.getState().showVerification(job.id)
                   useApp.getState().setPage('results')

@@ -25,6 +25,7 @@ import {
 } from '../../lib/create'
 import { cn, splitFile } from '../../lib/format'
 import { STATE_LABELS, jobFraction, stateTone } from '../../lib/jobs'
+import { onEscape } from '../create/LoraStack'
 import { useBatchPreview } from '../create/PreviewPane'
 import {
   DEFAULT_VIDEO_SIZES,
@@ -318,7 +319,7 @@ export function VideoLoraStack() {
     >
       <div className="space-y-3">
         {adding && (
-          <div className="space-y-2 rounded-lg border border-border bg-sunken p-2">
+          <div className="space-y-2 rounded-lg border border-border bg-sunken p-2" onKeyDown={onEscape(() => setAdding(false))}>
             <div className="relative">
               <Search size={14} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-faint" />
               <Input aria-label="Search LoRAs" placeholder="Search LoRAs" className="pl-9" value={search} autoFocus onChange={(e) => setSearch(e.target.value)} />

@@ -5,15 +5,19 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from nicegui import run, ui
+from nicegui import background_tasks, run, ui
 
-from .common import fmt_size, notify_error, notify_ok
+from .common import fmt_date, fmt_size, notify_error, notify_ok
 from .theme import PageLook
 
 
 HOLDING_DAYS_MAX = 3650
 AUTO_RESCAN_MIN = 5  # minutes; 0 = off
 AUTO_RESCAN_MAX = 1440
+VERIFY_DAYS_MAX = 365  # disk health re-check: 0 = never
+VERIFY_BUDGET_MIN = 10  # GB read per run
+VERIFY_BUDGET_MAX = 100000
+VERIFY_BUDGET_DEFAULT = 200
 
 
 class SettingsTab:
@@ -39,6 +43,9 @@ class SettingsTab:
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
         self._civitai_previews_switch: Any = None
+        self._civitai_updates_switch: Any = None
+        self._updates_button: Any = None
+        self._updates_status: Any = None
         self._remove_previews_button: Any = None
         self._root_wanted: dict[str, bool] = {}  # folder id -> the switch position to save (latest click)
         self._root_saving: set[str] = set()  # folder ids with a save running
@@ -53,8 +60,32 @@ class SettingsTab:
         self._auto_state_row: Any = None  # "Not saved", Save and Undo for that number
         self._auto_shown: int | None = None  # the saved number the field was last brought in line with
         self._rescan_buttons: dict[str, Any] = {}  # folder id -> its Rescan button
+        self._wf_box: Any = None  # workflow folders (0.7.0): the list
+        self._wf_side_select: Any = None
+        self._wf_path_input: Any = None
+        self._wf_label_input: Any = None
+        self._wf_add_button: Any = None
+        self._wf_find_button: Any = None
+        self._wf_rescan_buttons: dict[str, Any] = {}  # workflow folder id -> its Rescan button
+        self._wf_wanted: dict[str, bool] = {}  # workflow folder id -> the switch position to save (latest click)
+        self._wf_saving: set[str] = set()
+        self._verify_days_input: Any = None  # disk health re-check: "Re-check every N days (0 = never)"
+        self._verify_budget_input: Any = None  # ... and "Read at most N GB in a run"
+        self._verify_state_row: Any = None  # "Not saved", Save and Undo for the two numbers
+        self._verify_now_button: Any = None
+        self._verify_status_label: Any = None
         self._civitai_button: Any = None
         self._civitai_status: Any = None
+        self._inbox_input: Any = None  # Downloads inbox (0.10.0): the folder
+        self._inbox_downloads_button: Any = None
+        self._inbox_save_button: Any = None
+        self._inbox_off_button: Any = None
+        self._inbox_target_select: Any = None
+        self._inbox_why: Any = None
+        self._inbox_shown = ''  # the saved folder the field was last brought in line with
+        self._syncing_inbox = False
+        self._target_wanted: str | None = None  # the latest "Put models into" selection not saved yet
+        self._target_saving = False  # a save is running: later selections wait for it
         self._syncing_theme = False
         self._notes_box: Any = None  # info lines from the Library (a folder id that settings.json holds twice)
         self._notes_sig: tuple = ()
@@ -114,6 +145,36 @@ class SettingsTab:
                     self._add_button = ui.button('Add folder', icon='add', on_click=self._add_folder) \
                         .props('unelevated dense no-caps color=primary')
 
+            # Workflow folders (0.7.0)
+            if callable(getattr(self.library, 'workflow_folders', None)):
+                with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                    with ui.row().classes('w-full items-center justify-between flex-wrap gap-2'):
+                        with ui.row().classes('items-center gap-2'):
+                            ui.icon('account_tree').classes('rz-sec-icon')
+                            with ui.column().classes('gap-0'):
+                                ui.label('Workflow folders').classes('rz-title')
+                                ui.label('ComfyUI workflow files in these folders are read to show which workflows use '
+                                         'each model. They are only read, never changed, and nothing is sent anywhere.') \
+                                    .classes('text-xs rulz-muted')
+                        self._wf_find_button = ui.button('Find workflow folders', icon='radar',
+                                                         on_click=self._find_workflow_folders, color=None) \
+                            .props('outline dense no-caps')
+                    self._wf_box = ui.column().classes('w-full gap-2')
+                    ui.separator()
+                    ui.label('Add a folder').classes('text-sm font-semibold')
+                    with ui.row().classes('w-full items-end flex-wrap gap-2'):
+                        self._wf_side_select = ui.select(
+                            options={'win': 'Windows', 'wsl': 'WSL'}, value='win', label='Side',
+                        ).props('dense outlined options-dense').classes('w-32')
+                        self._wf_path_input = ui.input(
+                            label='Folder path',
+                            placeholder=r'C:\workflows or /home/user/ComfyUI/user/default/workflows',
+                        ).props('dense outlined stack-label').classes('flex-1 min-w-[260px] rulz-mono')
+                        self._wf_label_input = ui.input(label='Label (optional)', placeholder='My workflows') \
+                            .props('dense outlined stack-label').classes('w-48')
+                        self._wf_add_button = ui.button('Add a folder', icon='add', on_click=self._add_workflow_folder,
+                                                        color=None).props('outline dense no-caps')
+
             # WSL distro
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('items-center gap-2'):
@@ -170,6 +231,22 @@ class SettingsTab:
                     'Remove downloaded previews', icon='delete_outline', on_click=self._ask_remove_previews,
                     color=None,
                 ).props('outline dense no-caps size=sm')
+                self._civitai_updates_switch = ui.switch(
+                    'Check Civitai for newer versions',
+                    value=bool(getattr(settings, 'civitai_updates', False)),
+                    on_change=lambda e: None if self._syncing_values else
+                    self._save_bool('civitai_updates', bool(e.value), self._civitai_updates_switch),
+                )
+                ui.label('Sends the Civitai model number of files already found on Civitai to civitai.com, at most '
+                         'once a day per model.').classes('text-xs rulz-muted')
+                with ui.row().classes('items-center gap-2'):
+                    self._updates_button = ui.button(
+                        'Check for updates now', icon='system_update_alt', on_click=self._check_updates_now,
+                        color=None,
+                    ).props('outline dense no-caps size=sm')
+                self._updates_status = ui.label('').classes('text-xs rulz-muted')
+                self._updates_status.set_visibility(False)
+                ui.timer(1.0, self._poll_updates)
 
                 self._auto_rescan_input = ui.number(
                     label='Rescan automatically every N minutes (0 = never)',
@@ -203,6 +280,10 @@ class SettingsTab:
                 self._civitai_status.set_visibility(False)
                 ui.timer(1.0, self._poll_civitai)
 
+            # Downloads inbox (0.10.0)
+            if callable(getattr(self.library, 'inbox_settings', None)):
+                self._build_inbox_card()
+
             # Deleted files
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('items-center gap-2'):
@@ -231,6 +312,49 @@ class SettingsTab:
                     ui.button('Undo', on_click=lambda _=None: self._undo_holding_days(), color=None) \
                         .props('flat dense no-caps size=sm')
                 self._holding_state_row.set_visibility(False)
+
+            # Disk health re-check
+            with ui.card().classes('w-full rulz-card p-4 gap-3'):
+                with ui.row().classes('items-center gap-2'):
+                    ui.icon('health_and_safety').classes('rz-sec-icon')
+                    with ui.column().classes('gap-0'):
+                        ui.label('Disk health re-check').classes('rz-title')
+                        ui.label('Reads files again from the disk (not from the cache) and compares them with their '
+                                 'stored hash, to find files whose contents changed while their size and date did '
+                                 'not. A re-check never changes, moves or deletes a file.') \
+                            .classes('text-xs rulz-muted')
+                days0, gb0 = self._saved_verify()
+                self._verify_days_input = ui.number(
+                    label='Re-check every N days (0 = never)', value=days0,
+                    min=0, max=VERIFY_DAYS_MAX, step=1, precision=0,
+                ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
+                self._verify_budget_input = ui.number(
+                    label='Read at most N GB in one run', value=gb0,
+                    min=VERIFY_BUDGET_MIN, max=VERIFY_BUDGET_MAX, step=10, precision=0,
+                ).props('dense outlined stack-label').classes('w-full max-w-[420px]')
+                ui.label(f'0 days turns the schedule off, otherwise 1 to {VERIFY_DAYS_MAX}. The oldest-checked files '
+                         f'go first, smallest first; the rest wait for the next run. The budget is '
+                         f'{VERIFY_BUDGET_MIN} to {VERIFY_BUDGET_MAX:,} GB.').classes('text-xs rulz-muted')
+                for inp in (self._verify_days_input, self._verify_budget_input):
+                    inp.on_value_change(lambda _=None: self._show_verify_state())
+                    inp.on('keydown.enter', lambda _=None: self._save_verify())
+                with ui.row().classes('items-center gap-2') as self._verify_state_row:
+                    ui.label('Not saved').classes('text-sm font-semibold rz-warn')
+                    ui.label('These numbers are not in use yet. Press Enter or Save.').classes('text-xs rulz-muted')
+                    ui.button('Save', on_click=lambda _=None: self._save_verify(), color=None) \
+                        .props('unelevated dense no-caps size=sm color=primary')
+                    ui.button('Undo', on_click=lambda _=None: self._undo_verify(), color=None) \
+                        .props('flat dense no-caps size=sm')
+                self._verify_state_row.set_visibility(False)
+                with ui.row().classes('items-center gap-2'):
+                    self._verify_now_button = ui.button('Re-check now', icon='health_and_safety',
+                                                        on_click=lambda _=None: self._verify_now(), color=None) \
+                        .props('outline dense no-caps color=primary')
+                    if not callable(getattr(self.library, 'start_verify', None)):
+                        self._verify_now_button.disable()
+                self._verify_status_label = ui.label('').classes('text-xs rulz-muted')
+                self._verify_status_label.set_visibility(False)
+                ui.timer(1.0, self._poll_verify)
 
             # Index
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
@@ -261,7 +385,11 @@ class SettingsTab:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
                             self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
                             self._civitai_previews_switch, self._remove_previews_button, self._civitai_button,
-                            self._holding_days_input, self._auto_rescan_input, self._theme_toggle):
+                            self._civitai_updates_switch, self._updates_button,
+                            self._holding_days_input, self._auto_rescan_input, self._theme_toggle,
+                            self._verify_days_input, self._verify_budget_input, self._verify_now_button,
+                            self._inbox_input, self._inbox_downloads_button, self._inbox_save_button,
+                            self._inbox_off_button, self._inbox_target_select):
                 if control is not None:
                     control.disable()
         self._show_notes()
@@ -445,7 +573,9 @@ class SettingsTab:
         self._show_notes()
         self._show_index_state()
         self._sync_values()
+        self._sync_inbox()
         self._refresh_distro_options()
+        self._refresh_workflow_folders()
         if self._roots_box is None:
             return
         roots = self.library.roots() or []
@@ -498,6 +628,168 @@ class SettingsTab:
                                 remove.disable()
         self._update_rescan_buttons()
 
+    # ---- Workflow folders (0.7.0)
+
+    def _workflow_folders(self) -> list[Any]:
+        get = getattr(self.library, 'workflow_folders', None)
+        try:
+            return list(get() or []) if callable(get) else []
+        except Exception:
+            return []
+
+    def _refresh_workflow_folders(self) -> None:
+        if self._wf_box is None:
+            return
+        folders = self._workflow_folders()
+        locked = self._settings_problem()
+        self._wf_box.clear()
+        self._wf_rescan_buttons = {}
+        with self._wf_box:
+            if not folders:
+                ui.label('No workflow folders are listed while the settings file cannot be read.' if locked else
+                         'No workflow folders yet. Click Find workflow folders or add one below.') \
+                    .classes('text-sm rulz-muted py-2')
+                return
+            for f in folders:
+                with ui.card().classes('w-full rulz-card rz-subcard p-3'):
+                    with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                        with ui.row().classes('items-center gap-3 min-w-0 flex-1'):
+                            switch = ui.switch(
+                                value=bool(f.enabled),
+                                on_change=lambda e, fid=f.id: self._toggle_workflow_folder(fid, bool(e.value)),
+                            ).props('dense')
+                            if locked:
+                                switch.disable()
+                            with ui.column().classes('gap-0 min-w-0 flex-1'):
+                                with ui.row().classes('items-center gap-2 flex-wrap'):
+                                    ui.label(f.label).classes('text-sm font-medium')
+                                    ui.label('WSL' if f.side == 'wsl' else 'Windows').classes('rz-badge rz-muted')
+                                    if not f.detected:
+                                        ui.label('Added').classes('rz-badge rz-accent')
+                                ui.label(f.path).classes('text-xs rulz-mono rulz-muted break-all')
+                        with ui.row().classes('items-center gap-1 no-wrap'):
+                            rescan = ui.button('Rescan', icon='refresh', color=None,
+                                               on_click=lambda _=None, fid=f.id: self._rescan_workflow_folder(fid)) \
+                                .props('outline dense no-caps size=sm')
+                            rescan.tooltip('Read only this folder. Off while the folder is turned off, or a scan or '
+                                           'file action is running.')
+                            self._wf_rescan_buttons[f.id] = rescan
+                            remove = ui.button('Remove', icon='delete_outline', color=None,
+                                               on_click=lambda _=None, fid=f.id: self._remove_workflow_folder(fid)) \
+                                .props('flat dense no-caps size=sm').classes('rz-icon-btn')
+                            remove.tooltip('Forget this folder. The workflow files are not touched.')
+                            if locked:
+                                remove.disable()
+        self._update_workflow_rescan_buttons()
+
+    def _update_workflow_rescan_buttons(self) -> None:
+        if not self._wf_rescan_buttons:
+            return
+        off = self._settings_problem() or self._scan_or_action_running()
+        enabled = {f.id: bool(f.enabled) for f in self._workflow_folders()}
+        for fid, btn in self._wf_rescan_buttons.items():
+            if off or not enabled.get(fid, False):
+                btn.disable()
+            else:
+                btn.enable()
+
+    def _rescan_workflow_folder(self, folder_id: str) -> None:
+        try:
+            self.library.rescan_workflow_folder(folder_id)
+            notify_ok('Reading the workflow folder.')
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not start the scan: {exc}')
+        self._update_rescan_buttons()
+
+    def _read_workflows(self, ids: list[str]) -> None:
+        """Start reading these workflow folders (a new or turned-on folder). A refusal only means "later"."""
+        if not ids:
+            return
+        try:
+            self.library.rescan(workflow_ids=ids)
+        except Exception:
+            notify_ok('Saved. Use Rescan on the folder when the running scan or action has finished.')
+        self._update_rescan_buttons()
+
+    async def _toggle_workflow_folder(self, folder_id: str, enabled: bool) -> None:
+        # saved off the event loop, one save per folder at a time (see _toggle_root)
+        self._wf_wanted[folder_id] = enabled
+        if folder_id in self._wf_saving:
+            return
+        self._wf_saving.add(folder_id)
+        try:
+            while True:
+                value = self._wf_wanted[folder_id]
+                try:
+                    await run.io_bound(self.library.set_workflow_folder_enabled, folder_id, value)
+                except Exception as exc:
+                    notify_error(f'Could not save: {exc}')
+                    self._refresh_workflow_folders()
+                    return
+                if self._wf_wanted[folder_id] == value:
+                    break
+        finally:
+            self._wf_saving.discard(folder_id)
+            wanted = self._wf_wanted.pop(folder_id, None)
+        if wanted:
+            self._read_workflows([folder_id])
+        self._update_workflow_rescan_buttons()
+
+    async def _add_workflow_folder(self) -> None:
+        side = self._wf_side_select.value if self._wf_side_select is not None else 'win'
+        path = (self._wf_path_input.value or '').strip() if self._wf_path_input is not None else ''
+        label = (self._wf_label_input.value or '').strip() if self._wf_label_input is not None else ''
+        if not path:
+            notify_error('Enter a folder path to add.')
+            return
+        if self._wf_add_button is not None:
+            self._wf_add_button.disable()
+        try:
+            added = await run.io_bound(self.library.add_workflow_folder, side, path, label)
+            if self._wf_path_input is not None:
+                self._wf_path_input.value = ''
+            if self._wf_label_input is not None:
+                self._wf_label_input.value = ''
+            notify_ok(f'Added workflow folder: {added.label}')
+            self._refresh_workflow_folders()
+            self._read_workflows([added.id])
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not add the folder: {exc}')
+        finally:
+            if self._wf_add_button is not None:
+                self._wf_add_button.enable()
+
+    async def _remove_workflow_folder(self, folder_id: str) -> None:
+        try:
+            await run.io_bound(self.library.remove_workflow_folder, folder_id)
+            notify_ok('Workflow folder removed from the list. The files were not touched.')
+            self._refresh_workflow_folders()
+        except Exception as exc:
+            notify_error(f'Could not remove the folder: {exc}')
+
+    async def _find_workflow_folders(self) -> None:
+        if self._wf_find_button is not None:
+            self._wf_find_button.disable()
+        try:
+            found = await run.io_bound(self.library.detect_workflow_folders) or []
+            before = {f.id for f in self._workflow_folders()}
+            added = await run.io_bound(self.library.add_detected_workflow_folders, found) if found else 0
+            if not added:
+                notify_ok('No new workflow folders found.')
+                return
+            notify_ok(f'Added {added} workflow folder(s).')
+            self._refresh_workflow_folders()
+            self._read_workflows([f.id for f in self._workflow_folders() if f.id not in before])
+        except Exception as exc:
+            notify_error(f'Workflow folder detection failed: {exc}')
+        finally:
+            if self._wf_find_button is not None:
+                self._wf_find_button.enable()
+
     # ---- Rescan one folder
 
     def _scan_or_action_running(self) -> bool:
@@ -513,7 +805,7 @@ class SettingsTab:
     def _update_rescan_buttons(self) -> None:
         """Each folder's Rescan button: on only for a folder that is turned on, with the settings readable and no scan
         or file action running."""
-        if not self._rescan_buttons:
+        if not self._rescan_buttons and not self._wf_rescan_buttons:
             return
         off = self._settings_problem() or self._scan_or_action_running()
         enabled = {r.id: bool(r.enabled) for r in (self.library.roots() or [])}
@@ -522,6 +814,7 @@ class SettingsTab:
                 btn.disable()
             else:
                 btn.enable()
+        self._update_workflow_rescan_buttons()
 
     def set_busy(self, busy: bool) -> None:
         """The page's poll says a scan or file action started or ended: the Rescan buttons follow."""
@@ -725,6 +1018,123 @@ class SettingsTab:
             self._holding_days_input.set_value(self._saved_holding_days())
         self._show_holding_state()
 
+    # ---- Disk health re-check (0.6.0)
+
+    def _saved_verify(self) -> tuple[int, int]:
+        s = self.library.settings()
+        try:
+            days = int(getattr(s, 'verify_days', 0))
+        except (TypeError, ValueError):
+            days = 0
+        try:
+            gb = int(getattr(s, 'verify_budget_gb', VERIFY_BUDGET_DEFAULT))
+        except (TypeError, ValueError):
+            gb = VERIFY_BUDGET_DEFAULT
+        return days, gb
+
+    def _show_verify_state(self) -> None:
+        """Show "Not saved" (with Save and Undo) while a field is not the saved number."""
+        if self._verify_state_row is None or self._verify_days_input is None or self._verify_budget_input is None:
+            return
+        days, gb = self._saved_verify()
+        try:
+            differs = (self._verify_days_input.value is None or float(self._verify_days_input.value) != days
+                       or self._verify_budget_input.value is None or float(self._verify_budget_input.value) != gb)
+        except (TypeError, ValueError):
+            differs = True
+        self._verify_state_row.set_visibility(bool(differs))
+
+    def _undo_verify(self) -> None:
+        days, gb = self._saved_verify()
+        if self._verify_days_input is not None:
+            self._verify_days_input.set_value(days)
+        if self._verify_budget_input is not None:
+            self._verify_budget_input.set_value(gb)
+        self._show_verify_state()
+
+    async def _save_verify(self) -> None:
+        """Save both numbers (days: 0 or 1 to 365, budget: 10 to 100,000 GB, whole numbers); anything else is refused
+        and the fields go back."""
+        d_in, b_in = self._verify_days_input, self._verify_budget_input
+        if d_in is None or b_in is None:
+            return
+        saved_days, saved_gb = self._saved_verify()
+        try:
+            days, gb = int(d_in.value), int(b_in.value)
+            valid = (float(d_in.value) == days and float(b_in.value) == gb and 0 <= days <= VERIFY_DAYS_MAX
+                     and VERIFY_BUDGET_MIN <= gb <= VERIFY_BUDGET_MAX)
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            notify_error(f'Enter 0 (never) or a whole number of days from 1 to {VERIFY_DAYS_MAX}, and a budget of '
+                         f'{VERIFY_BUDGET_MIN} to {VERIFY_BUDGET_MAX:,} GB.')
+            self._undo_verify()
+            return
+        changes: dict[str, Any] = {}
+        if days != saved_days:
+            changes['verify_days'] = days
+        if gb != saved_gb:
+            changes['verify_budget_gb'] = gb
+        if changes:
+            await self._save_fields(changes, revert=self._undo_verify)
+        self._show_verify_state()
+
+    def _verify_status(self) -> dict[str, Any] | None:
+        get = getattr(self.library, 'verify_status', None)
+        try:
+            return (get() or {}) if callable(get) else None
+        except Exception:
+            return None
+
+    def _poll_verify(self) -> None:
+        """The status line under the re-check controls: the run in progress, else the last run and the next due date."""
+        label = self._verify_status_label
+        if label is None:
+            return
+        st = self._verify_status()
+        if st is None:
+            label.set_visibility(False)
+            return
+        warn = False
+        if st.get('running'):
+            text = (f"Re-checking: {int(st.get('done') or 0):,} of {int(st.get('total') or 0):,} files, "
+                    f"{fmt_size(st.get('bytes_done'))} of {fmt_size(st.get('bytes_total'))} read.")
+        else:
+            last = st.get('last')
+            if isinstance(last, dict):
+                text = (f"Last run: {fmt_date(last.get('started'))}, {int(last.get('files') or 0):,} files checked, "
+                        f"{fmt_size(last.get('bytes') or 0)} read, {int(last.get('changed') or 0):,} changed.")
+                if last.get('errors'):
+                    text += f" {int(last['errors']):,} could not be read."
+                warn = bool(last.get('changed'))
+                if warn:
+                    text += ' See the Problems tab.'
+            else:
+                text = 'Never run.'
+            nd = st.get('next_due')
+            text += f' Next due: {fmt_date(nd)}.' if nd else ' Scheduled re-checks are off.'
+        label.set_text(text)
+        label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
+        label.set_visibility(True)
+
+    async def _verify_now(self) -> None:
+        start = getattr(self.library, 'start_verify', None)
+        if not callable(start):
+            return
+        try:
+            n = await run.io_bound(start)
+        except ValueError as exc:
+            notify_error(str(exc))
+            return
+        except Exception as exc:
+            notify_error(f'Could not start the re-check: {exc}')
+            return
+        if n:
+            notify_ok(f'Re-check started: {int(n):,} file{"" if n == 1 else "s"}.')
+        else:
+            notify_ok('No file is due: only files with a current hash can be re-checked. Hash all first.')
+        self._poll_verify()
+
     # ---- Rescan automatically every N minutes
 
     def _saved_auto_rescan(self) -> int:
@@ -772,6 +1182,162 @@ class SettingsTab:
         self._auto_shown = self._saved_auto_rescan()
         self._show_auto_state()
 
+    # ---- Downloads inbox (0.10.0)
+
+    def _build_inbox_card(self) -> None:
+        info = self._inbox_info()
+        with ui.card().classes('w-full rulz-card p-4 gap-3 inbox-card'):
+            with ui.row().classes('items-center gap-2'):
+                ui.icon('download').classes('rz-sec-icon')
+                with ui.column().classes('gap-0'):
+                    ui.label('Downloads inbox').classes('rz-title')
+                    ui.label('Finished model downloads in this folder show on the Inbox tab, with a suggested '
+                             'ComfyUI folder for each. Files are only moved when you confirm; a download that is '
+                             'still being written is ignored until it has been unchanged for 60 seconds.') \
+                        .classes('text-xs rulz-muted')
+            self._inbox_shown = str(info.get('path') or '')
+            self._inbox_input = ui.input(label='Downloads folder', value=self._inbox_shown,
+                                         placeholder=r'C:\Users\you\Downloads') \
+                .props('dense outlined stack-label').classes('w-full rulz-mono inbox-folder-input')
+            self._inbox_input.on('keydown.enter', lambda _=None: self._save_inbox())
+            with ui.row().classes('items-center gap-2 flex-wrap'):
+                self._inbox_save_button = ui.button('Save folder', icon='check', on_click=self._save_inbox,
+                                                    color=None).props('outline dense no-caps color=primary')
+                self._inbox_downloads_button = ui.button('Use my Downloads folder', icon='download',
+                                                         on_click=self._use_downloads_folder, color=None) \
+                    .props('outline dense no-caps')
+                self._inbox_off_button = ui.button('Turn off', icon='power_settings_new', on_click=self._turn_off_inbox,
+                                                   color=None).props('outline dense no-caps')
+            self._inbox_target_select = ui.select(options=self._inbox_target_options(info),
+                                                  value=str(info.get('target_root') or ''), label='Put models into') \
+                .props('dense outlined stack-label options-dense').classes('w-full max-w-[420px] inbox-target')
+            self._inbox_target_select.on_value_change(lambda e: self._on_inbox_target(str(e.value or '')))
+            self._inbox_why = ui.label('').classes('text-xs rz-warn inbox-target-why')
+            self._inbox_why.set_visibility(False)
+        self._show_inbox_state(info)
+
+    def _inbox_info(self) -> dict[str, Any]:
+        try:
+            return dict(self.library.inbox_settings() or {})
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _inbox_target_options(info: dict[str, Any]) -> dict[str, str]:
+        options = {'': 'Automatic (the only ComfyUI folder)'}
+        for c in info.get('target_choices') or []:
+            options[str(c.get('id'))] = str(c.get('label') or c.get('id'))
+        saved = str(info.get('target_root') or '')
+        if saved and saved not in options:  # turned off or removed: shown as such (a select refuses unknown values)
+            options[saved] = 'No longer available: choose another'
+        return options
+
+    def _show_inbox_state(self, info: dict[str, Any]) -> None:
+        if self._inbox_off_button is not None and not self._settings_problem():
+            if info.get('on'):
+                self._inbox_off_button.enable()
+            else:
+                self._inbox_off_button.disable()
+        why = self._inbox_why
+        if why is not None:
+            text = str(info.get('target_why') or '') if not info.get('target_root_effective') else ''
+            why.set_text(text)
+            why.set_visibility(bool(text))
+
+    def _sync_inbox(self) -> None:
+        """Show what the Library has now. A folder being typed is left alone; showing writes nothing."""
+        if self._inbox_input is None:
+            return
+        info = self._inbox_info()
+        saved = str(info.get('path') or '')
+        self._syncing_inbox = True
+        try:
+            if (self._inbox_input.value or '') == self._inbox_shown and self._inbox_input.value != saved:
+                self._inbox_input.set_value(saved)
+            self._inbox_shown = saved
+            sel = self._inbox_target_select
+            if sel is not None and not self._target_saving and self._target_wanted is None:
+                options = self._inbox_target_options(info)
+                if sel.options != options:
+                    sel.set_options(options)
+                want = str(info.get('target_root') or '')
+                if want not in options:
+                    want = ''
+                if sel.value != want:
+                    sel.set_value(want)
+        finally:
+            self._syncing_inbox = False
+        self._show_inbox_state(info)
+
+    async def _use_downloads_folder(self) -> None:
+        try:
+            folder = await run.io_bound(self.library.downloads_folder)
+        except Exception as exc:
+            notify_error(f'Could not find the Downloads folder: {exc}')
+            return
+        if not folder:
+            notify_error('This PC has no Downloads folder that could be found: type the folder instead.')
+            return
+        if self._inbox_input is not None:
+            self._inbox_input.set_value(str(folder))  # filled in only: Save folder turns the inbox on
+
+    async def _save_inbox(self) -> None:
+        path = (self._inbox_input.value or '').strip() if self._inbox_input is not None else ''
+        if not path:
+            notify_error('Enter the Downloads folder, or press Use my Downloads folder.')
+            return
+        await self._set_inbox(path, 'The Downloads inbox is on.')
+
+    async def _turn_off_inbox(self) -> None:
+        if await self._set_inbox('', 'The Downloads inbox is off.') and self._inbox_input is not None:
+            self._inbox_input.set_value('')
+
+    async def _set_inbox(self, path: str, done: str) -> bool:
+        try:
+            await run.io_bound(self.library.set_inbox, path)  # checks the folder on disk
+        except ValueError as exc:
+            notify_error(str(exc))
+            return False
+        except Exception as exc:
+            notify_error(f'Could not save: {exc}')
+            return False
+        notify_ok(done)
+        self._sync_inbox()
+        if self.on_roots_changed:
+            self.on_roots_changed()
+        return True
+
+    def _on_inbox_target(self, root_id: str) -> None:
+        if self._syncing_inbox:  # a value the page is only showing is not a choice (an async handler runs later)
+            return
+        self._target_wanted = root_id  # the latest selection wins
+        if not self._target_saving:
+            self._target_saving = True  # set now, so a second selection before the task starts does not start another
+            background_tasks.create(self._target_loop(), name='inbox-target')
+
+    async def _save_inbox_target(self, root_id: str) -> None:
+        self._target_wanted = root_id
+        if not self._target_saving:  # else the running loop saves it
+            self._target_saving = True
+            await self._target_loop()
+
+    async def _target_loop(self) -> None:
+        """One save at a time: when the selection changed while one ran, save the newest, then stop."""
+        try:
+            while self._target_wanted is not None:
+                wanted, self._target_wanted = self._target_wanted, None
+                try:
+                    await run.io_bound(self.library.set_inbox_target, wanted)
+                except ValueError as exc:
+                    notify_error(str(exc))
+                except Exception as exc:
+                    notify_error(f'Could not save: {exc}')
+        finally:
+            self._target_saving = False
+        self._sync_inbox()  # shows what is saved (a refused choice goes back)
+        if self.on_roots_changed:
+            self.on_roots_changed()
+
     def _sync_values(self) -> None:
         """Show what the Library has now (another browser tab may have saved something since this one was built).
         Showing writes nothing. A number being typed is left alone."""
@@ -779,7 +1345,8 @@ class SettingsTab:
         self._syncing_values = True
         try:
             for switch, field in ((self._hash_auto_switch, 'hash_auto'), (self._civitai_auto_switch, 'civitai_auto'),
-                                  (self._civitai_previews_switch, 'civitai_previews')):
+                                  (self._civitai_previews_switch, 'civitai_previews'),
+                                  (self._civitai_updates_switch, 'civitai_updates')):
                 if switch is not None and bool(switch.value) != bool(getattr(settings, field, False)):
                     switch.set_value(bool(getattr(settings, field, False)))
             inp = self._holding_days_input
@@ -802,10 +1369,24 @@ class SettingsTab:
                 if untouched and auto.value != saved_auto:
                     auto.set_value(saved_auto)
                 self._auto_shown = saved_auto
+            days, gb = self._saved_verify()
+            for inp, saved, attr in ((self._verify_days_input, days, '_verify_days_shown'),
+                                     (self._verify_budget_input, gb, '_verify_budget_shown')):
+                if inp is None:
+                    continue
+                shown = getattr(self, attr, None)
+                try:
+                    untouched = inp.value is not None and (shown is None or float(inp.value) == float(shown))
+                except (TypeError, ValueError):
+                    untouched = False
+                if untouched and inp.value != saved:
+                    inp.set_value(saved)
+                setattr(self, attr, saved)
         finally:
             self._syncing_values = False
         self._show_holding_state()
         self._show_auto_state()
+        self._show_verify_state()
 
     def _holding_days_invalid(self) -> bool:
         get = getattr(self.library, 'settings_status', None)
@@ -825,7 +1406,8 @@ class SettingsTab:
             if revert is not None:
                 revert()
             return False
-        if 'holding_days' in fields or 'auto_rescan_minutes' in fields:
+        if 'holding_days' in fields or 'auto_rescan_minutes' in fields or 'verify_days' in fields \
+                or 'verify_budget_gb' in fields:
             notify_ok('Saved.')
         self._sync_values()  # the controls show what is saved now
         self._show_notes()  # a save rewrites the whole file: a note about a repeated folder id goes at once
@@ -855,6 +1437,45 @@ class SettingsTab:
         label.set_text(text)
         label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
         label.set_visibility(bool(text))
+
+    def _poll_updates(self) -> None:
+        """The progress of the update check while it runs, else when and how the last one ended."""
+        label = self._updates_status
+        status_fn = getattr(self.library, 'updates_status', None)
+        if label is None or status_fn is None:
+            return
+        try:
+            st = status_fn() or {}
+        except Exception:
+            return
+        last = st.get('last_run') if isinstance(st.get('last_run'), dict) else None
+        stopped = str(st.get('stopped') or '')
+        if st.get('running'):
+            text = 'Checked %d of %d models' % (int(st.get('done') or 0), int(st.get('total') or 0))
+            if st.get('errors'):
+                text += ', %d failed' % int(st['errors'])
+            warn = False
+        elif last:
+            stopped = str(last.get('stopped') or '')
+            text = 'Last check: %s, %d model%s checked' % (fmt_date(last.get('at')), int(last.get('checked') or 0),
+                                                          '' if int(last.get('checked') or 0) == 1 else 's')
+            if last.get('errors'):
+                text += ', %d failed' % int(last['errors'])
+            if stopped:
+                text += '. ' + stopped
+            warn = bool(stopped)
+        else:
+            text, warn = '', False
+        label.set_text(text)
+        label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
+        label.set_visibility(bool(text))
+
+    def _check_updates_now(self) -> None:
+        try:
+            self.library.check_updates()
+            notify_ok('Started the check for newer versions in the background.')
+        except Exception as exc:
+            notify_error(f'Could not start the check: {exc}')
 
     async def _ask_remove_previews(self) -> None:
         """Say how many pictures and how much space, and ask before deleting. Only the pictures downloaded from Civitai

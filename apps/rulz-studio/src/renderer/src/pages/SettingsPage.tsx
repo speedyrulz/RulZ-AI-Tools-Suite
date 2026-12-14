@@ -1,6 +1,7 @@
 import { ExternalLink, FolderOpen, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import type { PromptHelperStatus } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
+import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Card, Field, Input, NumberInput, PageTitle, Segmented, Select, StatusChip, Switch } from '../components/ui'
 import { api } from '../lib/api'
 import { modelOptions } from '../lib/promptHelper'
@@ -19,6 +20,9 @@ function ServersCard() {
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [adding, setAdding] = useState(false)
+  const [saving, setSaving] = useState(false)
+  // set at once, so a second click in the same tick (before the re-render) is ignored
+  const addInFlight = useRef(false)
   const canAdd = name.trim() !== '' && /^https?:\/\/\S+$/i.test(url.trim())
 
   return (
@@ -70,12 +74,20 @@ function ServersCard() {
             <Input aria-label="Server address" placeholder="http://127.0.0.1:8188" value={url} onChange={(e) => setUrl(e.target.value)} />
           </Field>
           <Button
-            disabled={!canAdd}
+            disabled={!canAdd || saving}
             onClick={async () => {
-              if (await add(name.trim(), url.trim().replace(/\/+$/, ''))) {
-                setName('')
-                setUrl('')
-                setAdding(false)
+              if (addInFlight.current) return
+              addInFlight.current = true
+              setSaving(true)
+              try {
+                if (await add(name.trim(), url.trim().replace(/\/+$/, ''))) {
+                  setName('')
+                  setUrl('')
+                  setAdding(false)
+                }
+              } finally {
+                addInFlight.current = false
+                setSaving(false)
               }
             }}
           >
@@ -272,6 +284,7 @@ export function SettingsPage() {
       <LibraryCard />
       <MemoryCard />
       <PromptHelperCard />
+      <PhoneAccessSection />
       <DefaultsCard />
       <p className="text-xs text-faint tabular-nums">RulZ Studio {version}</p>
     </div>

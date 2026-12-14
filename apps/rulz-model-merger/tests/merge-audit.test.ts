@@ -326,6 +326,15 @@ describe('B13: clearObjectInfoCache', () => {
     await runner.start(recipe)
     expect(client.objectInfoCalls).toBe(before + 1)
   })
+  it('Grok review: an empty LoRA list is asked again when the recipe names a LoRA', async () => {
+    const client = makeClient()
+    const { runner } = makeRunner(client)
+    await runner.start(recipe)
+    client.handlers!.onError!({ promptId: 'p1', message: 'x', nodeId: null })
+    const before = client.objectInfoCalls
+    await runner.start({ ...recipe, loras: [{ name: 'first.safetensors', strength: 1, clipStrength: 1 }] }).catch(() => undefined)
+    expect(client.objectInfoCalls).toBe(before + 1)
+  })
   it('GridService has the method', () => {
     const s = new GridService({} as never)
     expect(() => s.clearObjectInfoCache()).not.toThrow()

@@ -91,6 +91,24 @@ def test_action_buttons_are_off_with_a_reason_and_on_when_allowed() -> None:
     asyncio.run(_run())
 
 
+def test_a_download_that_may_be_unfinished_offers_only_delete() -> None:
+    """0.10.0 (Grok review): move_allowed False turns Rename and Move off; Delete stays."""
+    async def _run() -> None:
+        lib = FakeLibrary()
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            page = h['page']
+            lib._records[1]['actions_allowed'] = True
+            lib._records[1]['move_allowed'] = False
+            page.library_tab.select_file(WIN_KEY)
+            page.library_tab.refresh_detail()
+            assert not buttons(page, 'Rename')[0].enabled and not buttons(page, 'Move')[0].enabled
+            assert buttons(page, 'Delete')[0].enabled
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
 def test_delete_dialog_shows_the_plan_and_starts_the_action() -> None:
     async def _run() -> None:
         lib = FakeLibrary()

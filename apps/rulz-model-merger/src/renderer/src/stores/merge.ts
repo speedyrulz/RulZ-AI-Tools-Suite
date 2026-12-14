@@ -2,7 +2,10 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import { DEFAULT_RECIPE, type LoraEntry, type MergeCheck, type MergeJob, type MergeRecipe } from '@shared/merge'
 import { call, errText, invoke } from '../lib/api'
+import { mergeMovedIn } from '../lib/capabilities'
+import { carryRowKeys } from '../lib/rowKeys'
 import { loraNames, suggestOutputName, upsertJob } from '../lib/merge'
+import { refreshModelLists } from './app'
 
 interface MergeStore {
   recipe: MergeRecipe
@@ -24,7 +27,8 @@ interface MergeStore {
   resetBlocks: () => void
   runCheck: () => void
   start: () => Promise<void>
-  cancel: (id: string) => Promise<void>
+  /** Resolves true when the main process answered (the job is cancelling), false when it refused. */
+  cancel: (id: string) => Promise<boolean>
   moveToModels: (id: string) => Promise<void>
   init: () => () => void
 }
@@ -78,8 +82,12 @@ export const useMerge = create<MergeStore>((set, get) => ({
   },
 
   patchLoras: (fn) => {
-    const loras = fn(get().recipe.loras)
-    if (loras !== get().recipe.loras) get().setRecipe({ loras })
+    const before = get().recipe.loras
+    const loras = fn(before)
+    if (loras !== before) {
+      carryRowKeys(before, loras)
+      get().setRecipe({ loras })
+    }
   },
 
   setBlock: (inputs, value) => {
@@ -146,15 +154,24 @@ export const useMerge = create<MergeStore>((set, get) => ({
   cancel: async (id) => {
     const job = await call('merge:cancel', id)
     if (job) set({ jobs: upsertJob(get().jobs, job) })
+    return !!job
   },
 
   moveToModels: async (id) => {
     const job = await call('merge:moveToModels', id)
-    if (job) set({ jobs: upsertJob(get().jobs, job) })
+    if (!job) return
+    const prev = get().jobs.find((j) => j.id === job.id)
+    set({ jobs: upsertJob(get().jobs, job) })
+    if (mergeMovedIn(prev, job)) refreshModelLists()
   },
 
   init: () => {
-    const off = window.rulz.on('merge:job', (job) => set({ jobs: upsertJob(get().jobs, job) }))
+    const off = window.rulz.on('merge:job', (job) => {
+      const prev = get().jobs.find((j) => j.id === job.id)
+      set({ jobs: upsertJob(get().jobs, job) })
+      // The moved file is a new model in the pickers.
+      if (mergeMovedIn(prev, job)) refreshModelLists()
+    })
     void (async () => {
       const jobs = await call('merge:jobs')
       if (!jobs) return

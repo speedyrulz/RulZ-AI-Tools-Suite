@@ -17,7 +17,7 @@ import type {
 } from '@shared/loraMerge'
 import type { OwnServerSettings } from '@shared/types'
 import { sanitizeOutputName } from '../merge/graph'
-import { moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
+import { MoveUnfinishedError, moveNoOverwrite, resolveModelsDir, sourcePath, toUncPath } from '../merge/wslFiles'
 import { readSafetensorsHeader, type SafetensorsHeader } from '../models/safetensors'
 import type { WslRunner } from '../server/wsl'
 import { listLoras, resolveStagingDir } from './files'
@@ -34,6 +34,8 @@ export interface WorkerHandle {
 export interface LoraMergeServiceDeps {
   wsl: WslRunner
   settings: () => OwnServerSettings
+  /** How long app quit waits for a LoRA merge that is being moved into loras/ (default 60 s). */
+  disposeWaitMs?: number
   appVersion: string
   /** Path of the bundled worker file (used by the default runWorker). */
   workerPath?: string
@@ -102,6 +104,8 @@ export class LoraMergeService extends EventEmitter {
   private readonly list_: LoraMergeJob[] = []
   private active: Active | null = null
   private busy = false
+  /** Set when the app quits: a start still on its way does not begin a merge. */
+  private disposed = false
 
   constructor(private readonly d: LoraMergeServiceDeps) {
     super()
@@ -177,6 +181,7 @@ export class LoraMergeService extends EventEmitter {
   }
 
   async start(recipeIn: LoraMergeRecipe): Promise<LoraMergeJob> {
+    if (this.disposed) throw new Error('The app is closing.')
     if (this.busy) throw new Error('A LoRA merge is already running.')
     this.busy = true
     try {
@@ -204,6 +209,7 @@ export class LoraMergeService extends EventEmitter {
       )
       if (check.problems.length) throw new Error(check.problems.join(' '))
       const staging = await resolveStagingDir(this.d.wsl, distro, s.baseDir)
+      if (this.disposed) throw new Error('The app is closing.')
       const id = (this.d.newId ?? (() => `lora-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`))()
       const jobDir = `${staging}/${id}`
       const outPath = `${jobDir}/${stem}.safetensors`
@@ -271,6 +277,8 @@ export class LoraMergeService extends EventEmitter {
   ): Promise<void> {
     const { job } = a
     const makeDir = this.d.makeDir ?? (async (p: string) => void (await mkdir(p, { recursive: true })))
+    // Set when the move into loras/ failed: the finished merge then stays in the staging folder.
+    let keepStaged = false
     try {
       // The staging folder exists already (resolveStagingDir made `lora-merge`); the job folder is made here.
       await makeDir(a.jobDirUnc)
@@ -313,7 +321,15 @@ export class LoraMergeService extends EventEmitter {
       const sidecarUnc = a.files[1]
       await (this.d.writeText ?? ((p, t) => writeFile(p, t, 'utf8')))(sidecarUnc, JSON.stringify(record, null, 2) + '\n')
       const lorasDir = `${ctx.modelsAbs.replace(/\/+$/, '')}/loras`
-      const moved = await moveNoOverwrite(this.d.wsl, ctx.distro, ctx.outPath, `${lorasDir}/merged`)
+      let moved: Awaited<ReturnType<typeof moveNoOverwrite>>
+      try {
+        moved = await moveNoOverwrite(this.d.wsl, ctx.distro, ctx.outPath, `${lorasDir}/merged`)
+      } catch (e) {
+        // Any failed move (a full disk, a name taken meanwhile) keeps the finished merge in the staging folder.
+        keepStaged = true
+        if (e instanceof MoveUnfinishedError) throw e
+        throw new Error(`${(e as Error).message} The merged LoRA was kept at ${ctx.outPath}.`)
+      }
       const removeDir = this.d.removeDir ?? rmdir
       // Empty now (both files moved); rmdir only, so a folder that still holds anything is left alone.
       await ENOENT_OK(() => removeDir(a.jobDirUnc))
@@ -334,6 +350,14 @@ export class LoraMergeService extends EventEmitter {
       this.emitJob(job)
     } catch (e) {
       if (a.cancelled) return
+      if (keepStaged) {
+        // The finished file (and its sidecar) stay in the staging folder: never delete them after a failed move.
+        a.job.status = 'error'
+        a.job.error = (e as Error).message
+        a.job.finishedAt = this.now()
+        this.emitJob(a.job)
+        return
+      }
       await this.fail(a, (e as Error).message || 'The merge failed.')
     }
   }
@@ -375,5 +399,37 @@ export class LoraMergeService extends EventEmitter {
     this.emitJob(a.job)
     await a.finished
     return { ...a.job }
+  }
+
+  /**
+   * For app quit: no new merge starts; a running merge is cancelled and its partial output removed. A merge being saved
+   * (the move) is not touched: it finishes or fails on its own path, and this waits for it.
+   */
+  async dispose(): Promise<void> {
+    this.disposed = true
+    const a = this.active
+    if (!a) return
+    const stop = async (): Promise<void> => {
+      if (a.job.status !== 'saving') {
+        try {
+          await this.cancel(a.job.id)
+          return
+        } catch {
+          // It entered the saving stage meanwhile: wait for it below.
+        }
+      }
+      await a.finished.catch(() => undefined)
+    }
+    // A LoRA file moves in seconds; never hold the quit for long, also when stopping the worker or removing the
+    // partial file hangs (the move script stops cleanly when WSL is closed).
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      stop().catch(() => undefined),
+      new Promise<void>((r) => {
+        timer = setTimeout(r, this.d.disposeWaitMs ?? 60_000)
+        timer.unref?.()
+      })
+    ])
+    clearTimeout(timer)
   }
 }

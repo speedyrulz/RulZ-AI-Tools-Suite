@@ -1,4 +1,4 @@
-import { FolderOpen, FolderPlus, Moon, Settings, Sun, X } from 'lucide-react'
+import { FolderOpen, FolderPlus, Moon, Settings, Sun, Trophy, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ProjectInfo } from '@shared/types'
 import { LogoWordmark } from '../components/Logo'
@@ -22,6 +22,7 @@ export function ThemeToggle() {
 export function Home() {
   const settings = useApp((s) => s.settings)!
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
+  const setCodingOpen = useApp((s) => s.setCodingOpen)
   const open = useWorkspace((s) => s.open)
   const create = useWorkspace((s) => s.create)
   const [recent, setRecent] = useState<ProjectInfo[]>([])
@@ -44,6 +45,9 @@ export function Home() {
   return (
     <div className="flex h-full flex-col">
       <header className="flex h-14 shrink-0 items-center justify-end gap-1 border-b border-border bg-panel px-4">
+        <IconButton label="Coding practice" onClick={() => setCodingOpen(true)}>
+          <Trophy size={17} />
+        </IconButton>
         <ThemeToggle />
         <IconButton label="Settings" onClick={() => setSettingsOpen(true)}>
           <Settings size={17} />
@@ -116,7 +120,7 @@ export function Home() {
                     <IconButton
                       size="sm"
                       label="Remove from this list (the folder is kept)"
-                      className="opacity-0 group-hover:opacity-100"
+                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                       onClick={async () => setRecent(await invoke('projects:forget', p.path))}
                     >
                       <X size={14} />

@@ -1,5 +1,8 @@
 @echo off
 REM RulZ AI Trainer Optimizer - Windows launcher (double-click me)
+REM   start-windows.bat [server options] [--console]
+REM   By default the app runs with a system tray icon and no console window (rulz_tray.py). --console (or the
+REM   environment variable RULZ_CONSOLE=1) runs it in this console window as before: close the window to stop it.
 setlocal
 cd /d "%~dp0"
 
@@ -29,6 +32,67 @@ if errorlevel 1 (
     "%VENV%\Scripts\python.exe" -m pip install -r requirements.txt || (echo Dependency install failed. & pause & exit /b 1)
 )
 
-"%VENV%\Scripts\python.exe" -m rulz_optimizer %*
+rem Read the arguments: --console is ours, everything else goes to the server. The port is the one the server will
+rem listen on (--port or --port=N from the arguments, else the saved setting, else the default), because the tray
+rem icon has to watch that port. (The for /f command starts with the redirection so that cmd keeps its first quote.)
+set CONSOLE=0
+set "PORT="
+set "ARGS="
+:args
+if "%~1"=="" goto args_done
+if /i "%~1"=="--console" goto arg_console
+set "ARG=%~1"
+if /i "%ARG:~0,7%"=="--port=" set "PORT=%ARG:~7%"
+if /i "%~1"=="--port" (
+    set "PORT=%~2"
+    set ARGS=%ARGS% %1 %2
+    shift
+    shift
+    goto args
+)
+set ARGS=%ARGS% %1
+shift
+goto args
+:arg_console
+set CONSOLE=1
+shift
+goto args
+:args_done
+set "SAVED="
+if not defined PORT for /f "delims=" %%p in ('2^>nul "%VENV%\Scripts\python.exe" -c "from rulz_optimizer import settings; print(settings.get().port or 8775)"') do set "SAVED=%%p"
+if defined SAVED (
+    set "PORT=%SAVED%"
+    set ARGS=%ARGS% --port %SAVED%
+)
+if not defined PORT set "PORT=8775"
+
+rem Tray mode needs pythonw.exe, rulz_tray.py and pystray + Pillow in the venv (an install from before pystray was
+rem added keeps the console until the next dependency install).
+set TRAY=1
+if "%CONSOLE%"=="1" set TRAY=0
+if "%RULZ_CONSOLE%"=="1" set TRAY=0
+if not exist "%VENV%\Scripts\pythonw.exe" set TRAY=0
+if not exist "rulz_tray.py" set TRAY=0
+if "%TRAY%"=="1" (
+    "%VENV%\Scripts\python.exe" -c "import pystray, PIL" >nul 2>nul
+    if errorlevel 1 (
+        rem only the tray packages are missing - the dependency check leaves them out so that a failed install,
+        rem for example offline, never stops the app. Try once, and keep the console when it fails.
+        echo Installing the tray icon packages ...
+        "%VENV%\Scripts\python.exe" -m pip install pystray Pillow >nul 2>nul
+        "%VENV%\Scripts\python.exe" -c "import pystray, PIL" >nul 2>nul
+        if errorlevel 1 set TRAY=0
+    )
+)
+
+if "%TRAY%"=="1" (
+    if not exist "logs" mkdir "logs"
+    rem the tray icon watches one port: a busy port is an error in the log, not a move to another port
+    set "RULZ_STRICT_PORT=1"
+    start "" "%VENV%\Scripts\pythonw.exe" rulz_tray.py --name "RulZ AI Trainer Optimizer" --icon "assets\icon.ico" --port %PORT% --log "logs\optimizer.log" -- "%VENV%\Scripts\python.exe" -m rulz_optimizer%ARGS%
+    exit /b 0
+)
+
+"%VENV%\Scripts\python.exe" -m rulz_optimizer%ARGS%
 if errorlevel 1 pause
 endlocal

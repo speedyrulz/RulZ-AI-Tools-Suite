@@ -8,6 +8,10 @@ files:
   - package.json
   - '!**/*.map'
 extraResources:
+  - from: cli/rulz-llm.mjs
+    to: cli/rulz-llm.mjs
+  - from: cli/rulz-llm.cmd
+    to: cli/rulz-llm.cmd
   - from: build/icon.ico
     to: icon.ico
   - from: resources/calc_mcp.py

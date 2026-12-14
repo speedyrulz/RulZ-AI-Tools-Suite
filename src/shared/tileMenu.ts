@@ -1,4 +1,5 @@
 import type { AppView, JobState } from './types'
+import { updateOffered } from './versions'
 
 // What the "..." menu on a tile offers. The same actions as the app's page and the card's buttons, so a tile never
 // needs more than a click and one menu; which ones depend on the app's state.
@@ -16,7 +17,7 @@ export function tileMenu(view: AppView, job: JobState | null, installable: boole
   const items: TileMenuItem[] = ['open']
   if (view.missing && !installed.managed) items.push('locate')
   else if (installed.needsSetup) items.push('finish')
-  else if (view.updateAvailable) items.push('update')
+  else if (updateOffered(view)) items.push('update')
   items.push('folder', 'separator', 'remove')
   return items
 }

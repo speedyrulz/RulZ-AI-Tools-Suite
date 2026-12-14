@@ -2,6 +2,7 @@ package com.rulz.codingagent.android;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -24,24 +25,37 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "KeepAlive")
 public class KeepAlivePlugin extends Plugin {
 
+    /** The live instance, while the app's web part (and so its connection to the computer) exists. */
+    private static volatile KeepAlivePlugin live;
+
+    static KeepAlivePlugin live() {
+        return live;
+    }
+
     @Override
     public void load() {
+        live = this;
         ConnectionService.createChannels(getContext());
     }
 
     @Override
     protected void handleOnDestroy() {
+        if (live == this) live = null;
+        WaitingNotification.appClosed(getContext());
         ConnectionService.setBusy(false);
         getContext().stopService(new Intent(getContext(), ConnectionService.class));
         super.handleOnDestroy();
     }
 
-    /** Starts the background connection: { title, text }. Only allowed while the app is on screen. */
+    /** Starts the background connection: { title, text, state, project, computerId }. Only allowed while the app is on screen. */
     @PluginMethod
     public void start(PluginCall call) {
         Intent intent = new Intent(getContext(), ConnectionService.class)
             .putExtra(ConnectionService.EXTRA_TITLE, call.getString("title", "Connected"))
-            .putExtra(ConnectionService.EXTRA_TEXT, call.getString("text", ""));
+            .putExtra(ConnectionService.EXTRA_TEXT, call.getString("text", ""))
+            .putExtra(ConnectionService.EXTRA_STATE, call.getString("state", "idle"))
+            .putExtra(ConnectionService.EXTRA_PROJECT, call.getString("project", ""))
+            .putExtra(ConnectionService.EXTRA_COMPUTER, call.getString("computerId", ""));
         try {
             ContextCompat.startForegroundService(getContext(), intent);
             call.resolve();
@@ -51,10 +65,10 @@ public class KeepAlivePlugin extends Plugin {
         }
     }
 
-    /** Changes what the ongoing notification says: { title, text }. Works in the background. */
+    /** Changes what the ongoing notification says: { title, text, state, project, computerId }. Works in the background. */
     @PluginMethod
     public void update(PluginCall call) {
-        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""));
+        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""), call.getString("state", "idle"), call.getString("project", ""), call.getString("computerId", ""));
         JSObject result = new JSObject();
         result.put("running", running);
         call.resolve(result);
@@ -73,7 +87,40 @@ public class KeepAlivePlugin extends Plugin {
         call.resolve();
     }
 
-    /** Shows a notification now: { id, channel: 'waiting' | 'finished', title, body }. */
+    /**
+     * Hands a notification button press to the web part, which answers it and calls actionDone. Capacitor
+     * changes a plugin's listeners on its plugin thread (addListener / removeListener calls run there), so the
+     * listeners are read and notified there too, never from the receiver's main thread. If the web part isn't
+     * listening, or anything fails, the press ends at once with WaitingNotification.NOT_READY.
+     */
+    void sendAction(Context context, String token, JSObject press) {
+        Runnable fail = () -> WaitingNotification.done(context, token, false, WaitingNotification.NOT_READY, false);
+        try {
+            getBridge().execute(() -> {
+                try {
+                    if (!hasListeners(WaitingNotification.EVENT)) fail.run();
+                    else notifyListeners(WaitingNotification.EVENT, press);
+                } catch (RuntimeException e) {
+                    fail.run();
+                }
+            });
+        } catch (RuntimeException e) {
+            fail.run();
+        }
+    }
+
+    /** { token, ok, message }: how answering a notification button press went. */
+    @PluginMethod
+    public void actionDone(PluginCall call) {
+        WaitingNotification.done(getContext(), call.getString("token", ""), Boolean.TRUE.equals(call.getBoolean("ok", false)), call.getString("message", ""), Boolean.TRUE.equals(call.getBoolean("unknown", false)));
+        call.resolve();
+    }
+
+    /**
+     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons?, computerId? }. `buttons`
+     * (a computer's waiting notification only, see WaitingNotification.isWaitingId) adds answer buttons, while the
+     * background connection runs. `computerId`: tapping the notification opens the app on that computer.
+     */
     @PluginMethod
     public void notify(PluginCall call) {
         String problem = notificationProblem(call.getString("channel", ConnectionService.CHANNEL_FINISHED));
@@ -85,18 +132,26 @@ public class KeepAlivePlugin extends Plugin {
         String channel = call.getString("channel", ConnectionService.CHANNEL_FINISHED);
         boolean waiting = ConnectionService.CHANNEL_WAITING.equals(channel);
         String body = call.getString("body", "");
+        // The computer the notification is about: tapping it opens that one.
+        String computerId = call.getString("computerId", "");
         NotificationCompat.Builder b = new NotificationCompat.Builder(getContext(), channel)
             .setSmallIcon(R.drawable.ic_stat_rulz)
             .setColor(0xFFED000D)
             .setContentTitle(call.getString("title", ""))
             .setContentText(body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(ConnectionService.openApp(getContext(), "project", id))
+            .setContentIntent(ConnectionService.openApp(getContext(), "project", computerId, id))
             .setAutoCancel(true)
             .setPriority(waiting ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(waiting ? NotificationCompat.CATEGORY_REMINDER : NotificationCompat.CATEGORY_STATUS);
         try {
-            NotificationManagerCompat.from(getContext()).notify(id, b.build());
+            if (waiting && WaitingNotification.isWaitingId(id)) {
+                WaitingNotification.Buttons buttons = WaitingNotification.Buttons.from(id, call.getObject("buttons"), call.getString("title", ""), body);
+                if (buttons != null && ConnectionService.isRunning()) WaitingNotification.show(getContext(), buttons);
+                else WaitingNotification.showPlain(getContext(), id, computerId, b.build());
+            } else {
+                NotificationManagerCompat.from(getContext()).notify(id, b.build());
+            }
             call.resolve();
         } catch (SecurityException e) {
             call.reject("Android didn't allow the notification: " + e.getMessage());
@@ -106,7 +161,10 @@ public class KeepAlivePlugin extends Plugin {
     /** { id } */
     @PluginMethod
     public void cancel(PluginCall call) {
-        NotificationManagerCompat.from(getContext()).cancel(call.getInt("id", 0));
+        int id = call.getInt("id", 0);
+        // force: a forgotten computer's notification goes even while a button press on it is being sent.
+        if (WaitingNotification.isWaitingId(id)) WaitingNotification.cancel(getContext(), id, Boolean.TRUE.equals(call.getBoolean("force", false)));
+        else NotificationManagerCompat.from(getContext()).cancel(id);
         call.resolve();
     }
 

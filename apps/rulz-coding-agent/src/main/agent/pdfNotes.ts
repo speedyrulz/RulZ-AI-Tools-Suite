@@ -16,13 +16,22 @@ export function quotedName(name: string): string {
 const pages = (n: number): string => `${n} page${n === 1 ? '' : 's'}`
 
 /** Only entries that look like attachments (the timeline is saved data, so a damaged one never reaches the model). */
-const valid = (a: PdfAttachment): boolean => !!a && typeof a.name === 'string' && PDF_ID.test(String(a.id)) && Number.isInteger(a.pages) && a.pages > 0
+const valid = (a: PdfAttachment): boolean => !!a && !a.kind && typeof a.name === 'string' && PDF_ID.test(String(a.id)) && Number.isInteger(a.pages) && a.pages > 0
+const validImage = (a: PdfAttachment): boolean => !!a && a.kind === 'image' && typeof a.name === 'string' && PDF_ID.test(String(a.id)) && Number.isInteger(a.width) && Number.isInteger(a.height)
 
-/** The block put in front of the model's copy of a message that has PDFs. */
+/** The block put in front of the model's copy of a message that has PDFs (pictures are in the list too and are named by imageBlock). */
 export function attachmentBlock(list: PdfAttachment[]): string {
   return list
     .filter(valid)
     .map((a) => `[Attached PDF: ${quotedName(a.name)} (${pages(a.pages)}) -> read_pdf path attachment:${a.id}]`)
+    .join('\n')
+}
+
+/** The same for pictures: the model sees them in the message itself, so this only names them. */
+export function imageBlock(list: PdfAttachment[]): string {
+  return list
+    .filter(validImage)
+    .map((a) => `[Attached image: ${quotedName(a.name)} (${a.width} x ${a.height} pixels), shown below]`)
     .join('\n')
 }
 

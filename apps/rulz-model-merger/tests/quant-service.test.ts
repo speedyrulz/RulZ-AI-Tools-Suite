@@ -232,7 +232,7 @@ describe('QuantService quick quantize', () => {
     expect(side.mqoRecipe.layers).toEqual({ l0: 'nvfp4', l1: 'nvfp4' })
     expect(f.moveCalled[0]).toContain(`SRC='${RUNDIR}/out.safetensors'`)
     expect(f.moveCalled[0]).toContain(`DIR='${MODELS}/diffusion_models/quantized'`)
-    expect(f.scripts.some((s) => s.includes('rm -f --'))).toBe(false)
+    expect(f.scripts.some((s) => s.includes("rm -f -- '"))).toBe(false)
 
     expect(f.written.some((w) => w.path === `UNC:${RUNDIR}/run.log`)).toBe(true)
     expect(f.svc.log('q-test-1')).toContain('[mqo] quantized 2/2 layers')
@@ -324,7 +324,7 @@ describe('QuantService quick quantize', () => {
     expect(lastJob(f).status).toBe('error')
     expect(lastJob(f).error).toContain('The move failed.')
     expect(lastJob(f).error).toContain(RUNDIR)
-    const clean = f.scripts.find((s) => s.includes('rm -f --'))!
+    const clean = f.scripts.find((s) => s.includes("rm -f -- '"))!
     expect(clean).toContain(`rm -f -- 'out.safetensors.partial'\n`)
     expect(clean).not.toContain("'out.safetensors'\n")
   })

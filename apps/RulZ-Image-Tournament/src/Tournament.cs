@@ -34,6 +34,22 @@ namespace RulZ.ImageTournament
         public int Round { get; private set; }
         public int MatchesPlayed { get; private set; }
 
+        // Tells this tournament apart from any other, so picks.txt lines (see PickJournal) written for another one
+        // are never applied to it. New for each tournament started; saved as "id=" (older versions skip that line,
+        // and a file saved without it gets a new one when loaded). Settable for tests.
+        internal int Id { get; set; }
+        static readonly Random IdSource = new Random();
+
+        public Tournament()
+        {
+            Id = NewId();
+        }
+
+        static int NewId()
+        {
+            lock (IdSource) return IdSource.Next(1, int.MaxValue);
+        }
+
         public bool HasMatch { get { return _round.Count - _pos >= 2; } }
         public string Left { get { return HasMatch ? _round[_pos] : null; } }
         public string Right { get { return HasMatch ? _round[_pos + 1] : null; } }
@@ -47,6 +63,7 @@ namespace RulZ.ImageTournament
 
         public void Start(IEnumerable<string> images)
         {
+            Id = NewId();
             _round = images.ToList();
             _winners = new List<string>();
             _pos = 0;
@@ -183,6 +200,7 @@ namespace RulZ.ImageTournament
                 _alive = new Dictionary<string, int>(_alive, _alive.Comparer),
                 Round = Round,
                 MatchesPlayed = MatchesPlayed,
+                Id = Id,
             };
         }
 
@@ -241,6 +259,7 @@ namespace RulZ.ImageTournament
             w.WriteLine("round=" + Round);
             w.WriteLine("played=" + MatchesPlayed);
             w.WriteLine("pos=" + _pos);
+            w.WriteLine("id=" + Id);
             w.WriteLine("[round]");
             foreach (var p in _round) w.WriteLine(p);
             w.WriteLine("[winners]");
@@ -253,8 +272,11 @@ namespace RulZ.ImageTournament
             var t = new Tournament();
             List<string> section = null;
             string line;
+            bool hasId = false;
+            uint hash = 2166136261; // FNV-1a over the file's lines, for a file saved without an id (see below)
             while ((line = r.ReadLine()) != null)
             {
+                foreach (char c in line + "\n") hash = unchecked((hash ^ c) * 16777619);
                 if (line.Length == 0) continue;
                 if (line == "[round]") { section = t._round; continue; }
                 if (line == "[winners]") { section = t._winners; continue; }
@@ -268,8 +290,13 @@ namespace RulZ.ImageTournament
                     case "round": t.Round = value; break;
                     case "played": t.MatchesPlayed = value; break;
                     case "pos": t._pos = value; break;
+                    case "id": if (value > 0) { t.Id = value; hasId = true; } break;
                 }
             }
+            // Saved by an older version, without an id: one taken from the file itself, so loading the same file
+            // again gives the same id (a pick journaled after resuming it still matches if the app ends before
+            // the file is saved with its id).
+            if (!hasId) t.Id = (int)(hash & 0x7FFFFFFF) | 1;
             // The app only ever writes an even position (it steps two images per match), a round of at
             // least 1, and each image once; anything else is a damaged or hand-edited file.
             if (t._pos < 0 || t._pos > t._round.Count || t._pos % 2 != 0 || t.Round < 1 || t.MatchesPlayed < 0) return null;

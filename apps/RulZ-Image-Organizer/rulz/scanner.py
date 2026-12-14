@@ -323,6 +323,17 @@ def _take_moved(missing_by_fp: dict[str, list], fp: str, path: str, new_names: d
 
 
 _local = threading.local()
+_UNREACHABLE = "unreachable"  # _prepare's answer for a file that can't be opened right now
+
+
+def _unreachable(path: str) -> bool:
+    """True when the file can't be opened at all (drive gone, network down, locked), as opposed to a file
+    that opens but isn't a picture."""
+    try:
+        with open(path, "rb"):
+            return False
+    except OSError:
+        return True
 
 
 def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
@@ -334,6 +345,9 @@ def _prepare(row, engine_factory: Callable[[], FaceEngine]) -> tuple:
         li = imaging.load(row["path"], config.DETECT_MAX_SIDE)
         imaging.save_thumbnail(li.image, config.thumb_path(row["id"]))
     except Exception as e:  # unreadable / corrupt / unsupported
+        # Only away for now (the open itself failed, or still fails): stays pending, so the next scan tries again.
+        if isinstance(e, (FileNotFoundError, PermissionError)) or _unreachable(row["path"]):
+            return row, None, None, [], [], _UNREACHABLE
         return row, None, None, [], [], f"{type(e).__name__}: {e}"
     engine = getattr(_local, "engine", None)
     if engine is None:  # model loading errors are real failures: let them end the scan
@@ -372,7 +386,7 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
         new_faces.clear()
         changed()
 
-    done = 0
+    done = skipped = 0
     # Detection runs on these threads too. OpenCV DNN already spreads each call over several cores and
     # every thread loads its own models (~90 MB before buffers), so a handful of threads is enough.
     workers = max(2, min(4, (os.cpu_count() or 4) // 2))
@@ -395,7 +409,9 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
                 raise Cancelled
             row, full_size, taken_at, found, crops, err = window.popleft().result()
             fill()
-            if full_size is None or (err and not found):
+            if err == _UNREACHABLE:
+                skipped += 1  # nothing is written: the photo stays pending for the next scan
+            elif full_size is None or (err and not found):
                 # Unreadable, or the detector failed: the faces it had (and the user's work on them) stay.
                 db.x("UPDATE photos SET faces_done=1, error=? WHERE id=?", (err, row["id"]))
                 if full_size is not None:
@@ -407,8 +423,10 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
                     db.x("UPDATE photos SET width=?, height=?, taken_at=?, faces_done=1, error=? WHERE id=?",
                          (w, h, taken_at or row["mtime"], err, row["id"]))
                 new_photos.append(row["id"])
-            done += 1
-            progress(done, total, f"Analyzing photos… {done:,} of {total:,}")
+            if err != _UNREACHABLE:
+                done += 1
+            seen = done + skipped
+            progress(seen, total, f"Analyzing photos… {seen:,} of {total:,}")
             now = time.monotonic()
             if now - last_group > group_every:  # group periodically so People fills in during long scans
                 clustering.cluster(db)
@@ -451,8 +469,10 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
                     f"({pending})", (row["id"],))
         try:
             bgr = imaging.load(row["path"], config.DETECT_MAX_SIDE).bgr()
-        except Exception:
+        except Exception as e:
             bgr = None
+            if isinstance(e, (FileNotFoundError, PermissionError)) or _unreachable(row["path"]):
+                todo = []  # away for now: leave the flags so a later scan fills them in
         need_pose = [f for f in todo if want_body and not f["body_done"] and not f["ignored"]]
         poses = engine.poses(bgr, [(f["x"], f["y"], f["w"], f["h"]) for f in need_pose]) if bgr is not None \
             else [None] * len(need_pose)
@@ -500,4 +520,7 @@ def full_scan(db: Database, engine: FaceEngine | Callable[[], FaceEngine], progr
     msg = f"{s['photos']:,} photos · {s['people']:,} people"
     if n:
         msg = f"Analyzed {n:,} photos. " + msg
+    if s["pending"]:  # files that couldn't be opened this time (a drive or share away): tried again next scan
+        msg += (f" · {s['pending']:,} photo{'s' if s['pending'] != 1 else ''} couldn't be opened and will be "
+                "tried again on the next scan")
     return msg

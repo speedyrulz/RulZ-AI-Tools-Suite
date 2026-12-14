@@ -5,7 +5,7 @@ import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .. import clustering, scanner
+from .. import clustering, scanner, transfer
 from ..db import Database
 from ..faces import FaceEngine
 
@@ -15,11 +15,12 @@ class _Thread(QThread):
     changed = Signal()
     rewritten = Signal(list, list)  # photo ids, face ids whose thumbnail / crop file was (re)written
     done = Signal(str)
+    transferred = Signal(str, list)  # transfer: summary, [(path, problem)]
 
     def __init__(self, job: str, arg):
         super().__init__()
         self.job = job
-        self.arg = arg  # regroup: match threshold (or None); remove: folder id
+        self.arg = arg  # regroup: match threshold (or None); remove: folder id; transfer: (ids, dest, keep)
         self.stop_requested = False
 
     def run(self):
@@ -28,15 +29,38 @@ class _Thread(QThread):
             db = Database()
             if self.job == "regroup":
                 self.progress.emit(0, 0, "Regrouping faces…")
+                # Steps made before the regroup can't be undone safely after it, nor while it runs (the window
+                # blocks Undo meanwhile); an edit made during it is cleared at the end.
+                _clear_undo(db)
                 r = clustering.regroup(db, self.arg)
+                _clear_undo(db)
                 self.changed.emit()
                 self.done.emit(f"Grouping updated · {r['new_people']} groups found")
                 return
             if self.job == "remove":
                 self.progress.emit(0, 0, "Removing the folder from your library…")
+                _clear_undo(db)  # nor around a folder removal
                 self.rewritten.emit(*db.remove_folder(self.arg))  # their ids may come back for new photos
+                _clear_undo(db)
                 self.changed.emit()
                 self.done.emit("Folder removed")
+                return
+            if self.job == "transfer":
+                ids, dest, keep, paths = self.arg
+                try:
+                    res = transfer.transfer_photos(db, ids, dest, keep, self.progress.emit,
+                                                   lambda: self.stop_requested, paths)
+                except Exception as e:
+                    traceback.print_exc()
+                    self.done.emit(f"Could not finish: {e}")
+                    self.transferred.emit(f"Could not finish: {e}", [])
+                    return
+                if res.deleted_photos or res.deleted_faces:
+                    self.rewritten.emit(res.deleted_photos, res.deleted_faces)
+                self.changed.emit()
+                msg = res.summary()
+                self.done.emit(msg)
+                self.transferred.emit(msg, res.problems)
                 return
             # A factory: the models only load if old faces still need expressions or poses.
             msg = scanner.full_scan(db, FaceEngine, self.progress.emit, self.changed.emit,
@@ -47,10 +71,21 @@ class _Thread(QThread):
             self.done.emit("Scan paused")
         except Exception as e:  # keep the app alive whatever happens
             traceback.print_exc()
-            self.done.emit(f"Scan failed: {e}")
+            if self.job == "transfer":  # e.g. the library couldn't be opened: nothing was copied or moved
+                self.done.emit(f"Could not copy the photos: {e}")
+                self.transferred.emit(f"Could not copy the photos: {e}", [])
+            else:
+                self.done.emit(f"Scan failed: {e}")
         finally:
             if db is not None:
                 db.close()
+
+
+def _clear_undo(db: Database) -> None:
+    try:
+        db.clear_undo_history()
+    except Exception:  # noqa: BLE001 - a busy library: an undo of an older step is still checked row by row
+        traceback.print_exc()
 
 
 class ScanController(QObject):
@@ -59,6 +94,7 @@ class ScanController(QObject):
     rewritten = Signal(list, list)
     started = Signal()
     finished = Signal(str)
+    transferred = Signal(str, list)  # a copy / move ended: summary, [(path, problem)]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -93,9 +129,33 @@ class ScanController(QObject):
         self._enqueue("remove", folder_id)
         self._enqueue("scan", None)
 
+    def transfer(self, photo_ids: list[int], dest: str, keep: bool, paths: dict[int, str] | None = None):
+        """Copy (``keep``) or move photos to ``dest`` on the background thread. Like a folder removal: a running
+        scan stops first, and scanning carries on afterwards when it was interrupted or the new files can be in
+        the library (the destination is in a library folder, or photos were moved). ``paths`` (id -> path the
+        user saw) lets the job skip an id that names another file by then."""
+        scan_after = not keep or any(q[0] == "scan" for q in self.queued) or (
+            self.thread is not None and self.thread.job == "scan")
+        if not scan_after:
+            try:
+                db = Database(timeout=2)
+                try:
+                    scan_after = transfer.inside_library(db, dest)
+                finally:
+                    db.close()
+            except Exception:
+                scan_after = True  # can't tell right now: a scan afterwards does no harm
+        self.queued = [q for q in self.queued if q[0] != "scan"]
+        if self.thread is not None and self.thread.job == "scan":
+            self.thread.stop_requested = True
+        self._enqueue("transfer", (list(photo_ids), dest, keep, dict(paths or {})))
+        if scan_after:
+            self._enqueue("scan", None)
+
     def stop(self):
-        # Pause / close drop queued scans, but a removal the user confirmed still happens.
-        self.queued = [q for q in self.queued if q[0] == "remove"]
+        # Pause / close drop queued scans, but a removal or a copy the user confirmed still happens (a running
+        # copy finishes its current file and stops there).
+        self.queued = [q for q in self.queued if q[0] in ("remove", "transfer")]
         if self.thread:
             self.thread.stop_requested = True
 
@@ -113,6 +173,7 @@ class ScanController(QObject):
         t.progress.connect(self.progress)
         t.changed.connect(self.changed)
         t.rewritten.connect(self.rewritten)
+        t.transferred.connect(self.transferred)
         t.done.connect(self._on_done)
         t.finished.connect(self._on_finished)
         self.thread = t

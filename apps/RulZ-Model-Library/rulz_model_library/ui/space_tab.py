@@ -1,0 +1,201 @@
+"""Space tab: where the disk space goes. Totals, sizes by source, kind and base model, the biggest files, the space
+duplicates waste and what Empty all would free. Nothing on this tab changes a file."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from nicegui import background_tasks, run, ui
+
+from .common import fmt_size, kind_label, notify_error
+
+COUNT = 'text-xs rulz-muted tabular-nums text-right'
+
+
+def share(part: int | float | None, whole: int | float | None) -> float:
+    """part as a fraction of whole, 0.0 to 1.0 (0 when whole is 0)."""
+    try:
+        return min(max(float(part or 0) / float(whole), 0.0), 1.0) if whole else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def percent_text(frac: float) -> str:
+    """'12%', '0.4%' for a tiny share, '0%' for none."""
+    if frac <= 0:
+        return '0%'
+    pct = frac * 100
+    return f'{pct:.0f}%' if pct >= 1 else '<1%'
+
+
+def base_label(base: str | None) -> str:
+    return base if base else 'Unknown'
+
+
+class SpaceTab:
+    """The Space overview. `on_inspect(key)` opens a file in the Library detail panel; `on_goto(tab)` switches tab."""
+
+    def __init__(self, library: Any, on_inspect: Callable[[str], None] | None = None,
+                 on_goto: Callable[[str], None] | None = None) -> None:
+        self.library = library
+        self.on_inspect = on_inspect
+        self.on_goto = on_goto
+        self.data: dict[str, Any] | None = None
+        self._summary: Any = None
+        self._box: Any = None
+        self._token = 0
+        self._drawn_version: Any = None  # the Library's view version the drawn data was read at
+
+    def build(self) -> None:
+        with ui.column().classes('w-full gap-3'):
+            with ui.row().classes('w-full items-start gap-2 rz-banner info no-wrap'):
+                ui.icon('info')
+                ui.label('Each real file is counted once. A link to another listed file adds nothing, and hard '
+                         'links count as copies. Only the folders that are turned on are counted. Nothing on this '
+                         'tab changes a file.').classes('text-sm')
+            self._summary = ui.label('').classes('text-xs rulz-muted')
+            self._box = ui.column().classes('w-full gap-3')
+            with self._box:
+                ui.label('Loading...').classes('text-sm rulz-muted')
+
+    def _version(self) -> Any:
+        get = getattr(self.library, 'view_version', None)
+        try:
+            return get() if callable(get) else None
+        except Exception:
+            return None
+
+    def refresh(self, force: bool = False) -> None:
+        """Read the numbers off the UI loop (space() lists the holding folders, which can run the WSL agent), then
+        redraw. Without force it only reads again when the Library's view version changed since the last draw."""
+        if self._box is None or not callable(getattr(self.library, 'space', None)):
+            return
+        version = self._version()
+        if not force and self.data is not None and version is not None and version == self._drawn_version:
+            return
+        background_tasks.create(self.refresh_async(version), name='space-refresh')
+
+    async def refresh_async(self, version: Any = None) -> None:
+        self._token += 1
+        token = self._token
+        try:
+            data = await run.io_bound(self.library.space)
+        except ValueError as exc:
+            notify_error(str(exc))
+            return
+        except Exception as exc:
+            notify_error(f'Could not work out the space: {exc}')
+            return
+        if token != self._token:
+            return  # a newer read is on its way
+        self.data = data
+        self._drawn_version = version
+        self.render()
+
+    def _goto(self, tab: str) -> None:
+        if self.on_goto is not None:
+            self.on_goto(tab)
+
+    def render(self) -> None:
+        if self._box is None or self.data is None:
+            return
+        d = self.data
+        total = d.get('total') or {'files': 0, 'bytes': 0}
+        if self._summary is not None:
+            n = int(total.get('files') or 0)
+            self._summary.set_text(f"{n:,} file{'' if n == 1 else 's'} · {fmt_size(total.get('bytes') or 0)} in total")
+        self._box.clear()
+        with self._box:
+            if not int(total.get('files') or 0):
+                with ui.card().classes('w-full rulz-card p-6 items-center gap-2'):
+                    ui.icon('pie_chart', size='lg').classes('rulz-muted')
+                    ui.label('No files are listed yet.').classes('rz-title')
+                    ui.label('Rescan to list your model files. The space they take shows here.') \
+                        .classes('text-xs rulz-muted')
+                self._holding_card(d.get('holding') or {})
+                return
+            whole = int(total.get('bytes') or 0)
+            self._list_card('By source', 'folder', d.get('by_source') or [], whole,
+                            lambda e: e.get('label') or '', lambda e: 'WSL' if e.get('side') == 'wsl' else 'Windows')
+            self._list_card('By kind', 'category', d.get('by_kind') or [], whole, lambda e: kind_label(e.get('kind') or ''))
+            self._list_card('By base model', 'hub', d.get('by_base') or [], whole,
+                            lambda e: base_label(e.get('base_model')))
+            self._biggest_card(d.get('biggest') or [])
+            self._duplicates_card(d.get('duplicates') or {})
+            self._holding_card(d.get('holding') or {})
+
+    @staticmethod
+    def _title(icon: str, text: str) -> None:
+        with ui.row().classes('items-center gap-2'):
+            ui.icon(icon).classes('rz-sec-icon')
+            ui.label(text).classes('rz-title')
+
+    def _list_card(self, title: str, icon: str, items: list[dict[str, Any]], whole: int,
+                   name_of: Callable[[dict[str, Any]], str], badge_of: Callable[[dict[str, Any]], str] | None = None) -> None:
+        with ui.card().classes('w-full rulz-card p-4 gap-2'):
+            self._title(icon, title)
+            for e in items:
+                frac = share(e.get('bytes'), whole)
+                with ui.row().classes('w-full items-center gap-3 no-wrap'):
+                    with ui.row().classes('items-center gap-2 w-[240px] min-w-0 no-wrap'):
+                        ui.label(name_of(e)).classes('text-sm font-medium truncate')
+                        if badge_of is not None:
+                            ui.label(badge_of(e)).classes('rz-badge rz-muted')
+                    ui.linear_progress(value=frac, show_value=False).props('rounded size=8px').classes('flex-1')
+                    n = int(e.get('files') or 0)
+                    ui.label(f"{n:,} file{'' if n == 1 else 's'}").classes(COUNT + ' w-[90px]')
+                    ui.label(fmt_size(e.get('bytes') or 0)).classes(COUNT + ' w-[84px]')
+                    ui.label(percent_text(frac)).classes(COUNT + ' w-[44px]')
+
+    def _biggest_card(self, items: list[dict[str, Any]]) -> None:
+        with ui.card().classes('w-full rulz-card p-4 gap-2'):
+            self._title('sort', f'The {len(items)} biggest file{"" if len(items) == 1 else "s"}')
+            ui.label('Click a file to open it in the Library.').classes('text-xs rulz-muted')
+            for e in items:
+                key = e.get('key') or ''
+                with ui.row().classes('w-full items-center justify-between gap-2 no-wrap rz-file-row py-1'):
+                    with ui.column().classes('gap-0 min-w-0 flex-1'):
+                        with ui.row().classes('items-center gap-2 no-wrap'):
+                            link = ui.label(e.get('name') or '').classes('text-sm font-medium rz-link cursor-pointer truncate')
+                            link.on('click', lambda _=None, k=key: self.on_inspect(k) if self.on_inspect else None)
+                            ui.label(kind_label(e.get('kind') or '')).classes('rz-badge rz-muted')
+                        ui.label(e.get('path') or '').classes('text-xs rulz-mono rulz-muted truncate')
+                    ui.label(fmt_size(e.get('size') or 0)).classes(COUNT + ' w-[84px]')
+
+    def _duplicates_card(self, dup: dict[str, Any]) -> None:
+        with ui.card().classes('w-full rulz-card p-4 gap-2'):
+            self._title('content_copy', 'Duplicates')
+            groups = int(dup.get('groups') or 0)
+            if not groups:
+                ui.label('No duplicate files found. Hash all compares files by SHA-256 across all folders.') \
+                    .classes('text-xs rulz-muted')
+                return
+            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                ui.label(f"{groups:,} duplicate group{'' if groups == 1 else 's'} waste "
+                         f"{fmt_size(dup.get('bytes') or 0)}").classes('text-sm')
+                ui.button('Open the Duplicates tab', icon='content_copy', on_click=lambda _=None: self._goto('duplicates'),
+                          color=None).props('flat dense no-caps size=sm')
+            for g in dup.get('top') or []:
+                with ui.row().classes('w-full items-center justify-between gap-2 no-wrap rz-file-row py-1'):
+                    ui.label(g.get('name') or '').classes('text-sm truncate min-w-0 flex-1')
+                    ui.label(f"{int(g.get('count') or 0):,} copies").classes(COUNT + ' w-[90px]')
+                    ui.label(f"{fmt_size(g.get('wasted') or 0)} extra").classes(COUNT + ' w-[110px]')
+
+    def _holding_card(self, holding: dict[str, Any]) -> None:
+        with ui.card().classes('w-full rulz-card p-4 gap-2'):
+            self._title('inventory', 'Holding')
+            entries = int(holding.get('entries') or 0)
+            with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
+                if entries:
+                    ui.label(f"{entries:,} held entr{'y' if entries == 1 else 'ies'}: Empty all would free "
+                             f"{fmt_size(holding.get('bytes') or 0)}").classes('text-sm')
+                else:
+                    ui.label('Nothing in the holding folder would be freed.').classes('text-sm rulz-muted')
+                unchecked = int(holding.get('not_checked') or 0)
+                if unchecked:  # 0.9.0 round 4: left out of Empty all, never emptied automatically
+                    ui.label(f"{unchecked:,} not checked ({fmt_size(holding.get('not_checked_bytes') or 0)}): their "
+                             'kept copy was never confirmed, so Empty all leaves them out') \
+                        .classes('text-sm rz-warn not-checked')
+                ui.button('Open the Holding tab', icon='inventory', on_click=lambda _=None: self._goto('holding'),
+                          color=None).props('flat dense no-caps size=sm')

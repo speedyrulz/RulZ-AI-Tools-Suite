@@ -1,4 +1,5 @@
 """Image list model, lazy thumbnail loading and caption .txt persistence."""
+import copy
 import functools
 import os
 import re
@@ -11,13 +12,14 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, QTimer, Signal)
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-from . import check
-from .config import IMAGE_EXTS
+from . import check, folder_settings, placeholders, terms, video
+from .config import MEDIA_EXTS
 
 PathRole = Qt.UserRole + 1
 StatusRole = Qt.UserRole + 2
 HasFileRole = Qt.UserRole + 3
 ReviewRole = Qt.UserRole + 4  # what the caption check found, in a word or two each; "" when nothing
+IsVideoRole = Qt.UserRole + 5  # True for a video clip (the grid draws a "clip" mark on it)
 THUMB_GEN = 256
 RECHECK_MS = 500   # the caption check runs at most this often while captions change (a job, typing)
 LOOK_SLICE = 0.04  # seconds of looking at new captions per pass of the check, then
@@ -127,7 +129,7 @@ def caption_path(img_path):
 
 
 def caption_clashes(paths):
-    """Groups of images that share one caption file, e.g. photo.png and photo.jpg -> photo.txt."""
+    """Groups of files (images and clips) that share one caption file, e.g. photo.png and photo.jpg -> photo.txt."""
     groups = {}
     for p in paths:
         groups.setdefault(os.path.normcase(caption_path(p)), []).append(p)
@@ -221,12 +223,16 @@ def _stamp(img_path):
         return None
 
 
-def _is_image(name):
-    return os.path.splitext(name)[1].lower() in IMAGE_EXTS
+def _is_media(name):
+    """An image or a video clip (2.0.0): what the list holds."""
+    return os.path.splitext(name)[1].lower() in MEDIA_EXTS
+
+
+_is_image = _is_media  # the old name
 
 
 def collect_images(paths, recursive=False, unreadable=None, listing=None):
-    """Image files in `paths` (files, or folders and optionally their subfolders). Folders that can't
+    """Image and video clip files in `paths` (files, or folders and optionally their subfolders). Folders that can't
     be listed are skipped and appended to `unreadable` when given. When `listing` is a dict, it gets
     {normcase(folder): normcase'd names of everything in it} for every folder listed, which
     load_entries() uses to skip opening caption files that don't exist."""
@@ -235,7 +241,7 @@ def collect_images(paths, recursive=False, unreadable=None, listing=None):
     for p in paths:
         if os.path.isdir(p):
             folders.append(p)
-        elif _is_image(p) and os.path.isfile(p):
+        elif _is_media(p) and os.path.isfile(p):
             out.append(p)
     while folders:
         d = folders.pop()
@@ -247,7 +253,7 @@ def collect_images(paths, recursive=False, unreadable=None, listing=None):
                     names.add(os.path.normcase(e.name))
                     try:
                         if e.is_file():
-                            if _is_image(e.name):
+                            if _is_media(e.name):
                                 out.append(e.path)
                         elif recursive and e.is_dir(follow_symlinks=False):
                             folders.append(e.path)
@@ -322,6 +328,12 @@ class _ThumbJob(QRunnable):
         self.signals.done.emit(self.path, img)
 
     def _load(self):
+        if video.is_video(self.path):
+            # the clip's middle frame; a null image (no ffmpeg, an unreadable clip) shows a plain placeholder
+            try:
+                return QImage.fromData(video.middle_frame(self.path, THUMB_GEN))
+            except Exception:  # noqa: BLE001
+                return QImage()
         r = QImageReader(self.path)
         r.setAutoTransform(True)
         sz = r.size()
@@ -345,8 +357,10 @@ class ImageModel(QAbstractListModel):
         self.history = History()
         self._recording = True   # off while undo / redo write captions themselves
         self.review = 0          # images the "Needs review" filter shows
-        self._review_opts = ((), frozenset(), "", "")  # flagged words, checks off, caption suffix, prefix
+        # flagged words, checks off, caption suffix, prefix, trigger word, required words, banned words
+        self._review_opts = ((), frozenset(), "", "", "", (), (), {})
         self._find_word = check.word_finder(())
+        self._find_banned = check.word_finder(())
         self._opts_version = 0
         self._look_from = 0      # where the check's last pass ran out of time
         self._review_timer = QTimer(self, singleShot=True)
@@ -387,6 +401,8 @@ class ImageModel(QAbstractListModel):
             return it["status"]
         if role == HasFileRole:
             return it["has_file"]
+        if role == IsVideoRole:
+            return video.is_video(it["path"])
         if role == Qt.DecorationRole:
             p = it["path"]
             pm = self.cache.get(p)
@@ -655,14 +671,20 @@ class ImageModel(QAbstractListModel):
             self._stale()  # a failed image is one to review
 
     # -- caption check
-    def set_review_options(self, words=(), skip=(), suffix="", prefix=""):
+    def set_review_options(self, words=(), skip=(), suffix="", prefix="", trigger="", required=(), banned=(),
+                           folders=None):
         """What the caption check looks for: words to flag, the checks switched off (check.CODES) and
-        the fixed texts the app adds to the end and the start of generated captions. Every caption is
-        looked at again, in slices (seconds at 20,000 long captions)."""
-        opts = (tuple(words), frozenset(skip), suffix, prefix)
+        the fixed texts the app adds to the end and the start of generated captions. `required` and
+        `banned` are lists of words; the suffix, prefix and required words may hold placeholders, filled
+        for each image with the `trigger` word. Every caption is looked at again, in slices (seconds at
+        20,000 long captions). `folders` is the folder_settings table: an image in a folder with its own
+        prefix, suffix or trigger word is checked against those (the required words get its trigger word)."""
+        opts = (tuple(words), frozenset(skip), suffix, prefix, trigger, tuple(required), tuple(banned),
+                copy.deepcopy(folders) if folders else {})
         if opts != self._review_opts:
             self._review_opts = opts
             self._find_word = check.word_finder(opts[0])
+            self._find_banned = check.word_finder(opts[6])
             self._opts_version += 1
             self.recheck(full=False)
 
@@ -676,7 +698,9 @@ class ImageModel(QAbstractListModel):
         stops there and returns False when captions are left. Every pass looks at one caption at
         least, and goes on from where the last one stopped, so a long list can't hold it up for good."""
         version, find = self._opts_version, self._find_word
-        suffix, prefix = self._review_opts[2:4]
+        suffix, prefix, trigger, required = self._review_opts[2:6]
+        folders, seen = self._review_opts[7], {}
+        find_banned = self._find_banned
         n = len(self.items)
         start = self._look_from if self._look_from < n else 0
         looked = 0
@@ -687,7 +711,16 @@ class ImageModel(QAbstractListModel):
                 if deadline is not None and looked and time.perf_counter() > deadline:
                     self._look_from = (start + k) % n
                     return False
-                it["own"] = (it["caption"], version, check.inspect(it["caption"], find, suffix, prefix))
+                path = it["path"]  # the prefix, suffix and required words can differ per image
+                trig, pre, suf = trigger, prefix, suffix
+                if folders:  # its folder's own prefix, suffix and trigger word
+                    ov = folder_settings.for_image(path, folders, seen)
+                    if ov:
+                        trig, pre, suf = ov.get("trigger", trig), ov.get("prefix", pre), ov.get("suffix", suf)
+                it["own"] = (it["caption"], version, check.inspect(
+                    it["caption"], find, placeholders.fill(suf, path, trig),
+                    placeholders.fill(pre, path, trig),
+                    [placeholders.fill(w, path, trig) for w in required], find_banned))
                 looked += 1
         self._look_from = 0
         return True
@@ -758,6 +791,7 @@ class FilterProxy(QSortFilterProxyModel):
     def __init__(self):
         super().__init__()
         self.mode, self.text = "all", ""
+        self.term, self.term_mode, self._term_match = "", terms.TAGS, None  # a tag or word the caption must have
         # images whose caption box is open: kept in the grid even when the filter would drop them now
         # (a recheck after another caption changed), because Qt throws a hidden row's editor away
         # unsaved. They go when the box closes.
@@ -781,10 +815,18 @@ class FilterProxy(QSortFilterProxyModel):
             self.text = text.lower()
         self.invalidateFilter()
 
+    def set_term(self, term, mode=terms.TAGS):
+        """Show only the images whose caption has this tag (or word); "" shows all again."""
+        self.term, self.term_mode = term, mode
+        self._term_match = terms.make_matcher(term, mode) if term.strip() else None  # built once, not per row
+        self.invalidateFilter()
+
     def filterAcceptsRow(self, row, parent):
         it = self.sourceModel().items[row]
         if self.held and it["path"] in self.held:
             return True
+        if self._term_match is not None and not self._term_match(it["caption"]):
+            return False
         has = bool(it["caption"].strip())
         if self.mode == "missing" and has:
             return False

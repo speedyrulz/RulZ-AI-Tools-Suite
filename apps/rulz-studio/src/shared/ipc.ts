@@ -1,6 +1,7 @@
 // The renderer's API: exposed by the preload as `window.studio`. Every call is an ipcRenderer.invoke on the
 // channel `studio:<group>.<name>` (e.g. 'studio:queue.submit') with the arguments in order; events are sent on
 // `studio:event.<name>`. The orchestrator owns this file.
+import type { PhonePairing, PhoneStatus } from './phone'
 import type {
   BatchRequest,
   CheckpointGroup,
@@ -136,6 +137,19 @@ export interface StudioApi {
     version(): Promise<string>
     openExternal(url: string): Promise<void>
   }
+  /** Phone access (RulZ Studio for Android over Tailscale). Window only: none of these is open to the phone. */
+  phone: {
+    status(): Promise<PhoneStatus>
+    /** Turning it on makes the first pairing code and starts listening on the Tailscale address. */
+    setEnabled(enabled: boolean): Promise<PhoneStatus>
+    /** The link, QR code and parts to type by hand; the only call that carries the pairing code. */
+    pairing(): Promise<PhonePairing>
+    /** A new pairing code: phones paired with the old one are disconnected. */
+    newCode(): Promise<PhonePairing>
+    disconnect(clientId: string): Promise<void>
+    /** 1024..65535; listening moves to the new port at once. */
+    setPort(port: number): Promise<PhoneStatus>
+  }
   on: {
     jobs(cb: (jobs: Job[]) => void): () => void // full list, throttled to at most 5 per second
     preview(cb: (frame: PreviewFrame) => void): () => void
@@ -143,6 +157,8 @@ export interface StudioApi {
     libraryAdded(cb: (items: LibraryItem[]) => void): () => void
     /** Full list after any change (a cell finished, a grid saved, a test removed). */
     tests(cb: (tests: TestStatus[]) => void): () => void
+    /** Phone access changed (on/off, Tailscale, a phone connected or left). */
+    phoneStatus(cb: (status: PhoneStatus) => void): () => void
   }
 }
 

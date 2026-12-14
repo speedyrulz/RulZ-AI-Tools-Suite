@@ -17,6 +17,12 @@ export class SseParser {
     }
     return out
   }
+
+  /** At the end of the stream: a last line that came without its trailing newline. */
+  flush(): string[] {
+    // A newline completes that line; push() then handles it like any other.
+    return this.buf ? this.push('\n') : []
+  }
 }
 
 function safeJson(text: string): unknown {
@@ -69,6 +75,8 @@ export interface ChunkInfo {
   progress?: { processed: number; total: number }
   error?: string
   errorCode?: string
+  /** An Anthropic-style stream's `message_stop`: the reply is complete (such streams send no [DONE]). */
+  ended?: boolean
 }
 
 /**
@@ -100,6 +108,7 @@ export function interpretChunk(json: unknown): ChunkInfo {
     if (typeof j.error !== 'string' && typeof j.error.code === 'string') out.errorCode = j.error.code
     return out
   }
+  if (j.type === 'message_stop') return { ended: true }
   if (j.type === 'content_block_delta') {
     if (j.delta?.type === 'thinking_delta' && j.delta.thinking) out.reasoning = j.delta.thinking
     if (j.delta?.type === 'text_delta' && j.delta.text) out.content = j.delta.text

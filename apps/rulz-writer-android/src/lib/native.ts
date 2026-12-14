@@ -8,21 +8,36 @@ import { Preferences } from '@capacitor/preferences'
 export const isNative = Capacitor.isNativePlatform()
 
 export async function loadPref<T>(key: string, fallback: T): Promise<T> {
+  let raw: string | null | undefined
   try {
-    const raw = isNative ? (await Preferences.get({ key })).value : localStorage.getItem(key)
-    return raw ? (JSON.parse(raw) as T) : fallback
+    raw = isNative ? (await Preferences.get({ key })).value : localStorage.getItem(key)
   } catch {
+    return fallback
+  }
+  if (!raw) return fallback
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    // Keep what was there: the next save would overwrite it, and it may still be worth repairing by hand.
+    try {
+      if (isNative) await Preferences.set({ key: `${key}.corrupt`, value: raw })
+      else localStorage.setItem(`${key}.corrupt`, raw)
+    } catch {
+      // Best effort.
+    }
     return fallback
   }
 }
 
-export async function savePref(key: string, value: unknown): Promise<void> {
-  const raw = JSON.stringify(value)
+/** Saves a value. Resolves false when it could not be kept (the value then lasts only until the app closes). */
+export async function savePref(key: string, value: unknown): Promise<boolean> {
   try {
+    const raw = JSON.stringify(value)
     if (isNative) await Preferences.set({ key, value: raw })
     else localStorage.setItem(key, raw)
+    return true
   } catch {
-    // Nothing else to try; the value lasts until the app closes.
+    return false
   }
 }
 

@@ -24,7 +24,10 @@ EXPANSION_VERSION = "v2"
 SCORING_VERSION = "p1"
 # Part of the raw-bytes -> prepared-hash key: bump when prepare_image's output for the same input changes.
 # "r3" = 16-bit grayscale is scaled to 8 bits instead of clipped to white, and MIN_SHORT_EDGE joined the key.
-PREPARE_VERSION = "r3"
+# "r4" = palette and 1-bit images are resized smoothly (were nearest-neighbour). Other images prepare to the
+# same bytes as under r3 (checked on Pillow 12.2 and 13.0), so they only get decoded once more and keep
+# their cached verdicts; palette and 1-bit images are judged again.
+PREPARE_VERSION = "r4"
 
 T = TypeVar("T")
 
@@ -219,6 +222,69 @@ class DetectionService:
         if answered_by is not None:  # stored under the model that wrote it (see _run_chunk)
             self.cache.put_expansion(key, answered_by, tag_id, rubric)
         return {"id": tag_id, "rubric": rubric}
+
+    async def refine_rubric(
+        self, rubric: str, wrong: Sequence[tuple[str, str]], tag_text: str = ""
+    ) -> str:
+        """A tighter checklist: one text call to the same model as expand_tag. `wrong`: (kind, evidence)
+        pairs for pictures a person marked wrong, kind "false_positive" or "missed". Not cached."""
+        if not rubric.strip():
+            raise ValueError("the checklist is empty")
+        if not wrong:
+            raise ValueError("nothing is marked wrong")
+
+        async def call(c: LlamaClient) -> str:
+            return await c.refine_rubric(rubric, wrong)
+
+        try:
+            new = await self.pool.call(call)
+        except ModelServerDown:
+            self._forget_model_id()
+            raise
+        return enforce_adult_subject(tag_text, new) if tag_text else new
+
+    async def _prepared_for_model(self, image: ImageInput | PreparedImage) -> PreparedImage:
+        """The picture as the model sees it (EXIF-rotated, at most max_edge, JPEG or PNG). No minimum size
+        here: the caller (the training export) has its own."""
+        if isinstance(image, PreparedImage):
+            return image
+        data = await self._raw(image)
+        return await asyncio.to_thread(prepare_image, data, self.s.max_edge, 1, self.s.jpeg_quality)
+
+    async def caption(self, image: ImageInput | PreparedImage, prompt: str) -> str:
+        """A caption for one picture (the training export): one model call through the same slot gate as
+        classify, temperature 0, never cached. Returns "" when the model refuses or answers nothing (the
+        caller counts that picture as refused); a failed call raises ModelError, an unreadable picture
+        ImageError, an unreachable server ModelServerDown."""
+        if not prompt.strip():
+            raise ValueError("the caption prompt is empty")
+        prepared = await self._prepared_for_model(image)
+
+        async def call(c: LlamaClient) -> str:
+            return await c.caption(prepared, prompt.strip())
+
+        try:
+            return await self.pool.call(call)
+        except ModelServerDown:
+            self._forget_model_id()
+            raise
+
+    async def subject_box(
+        self, image: ImageInput | PreparedImage
+    ) -> tuple[float, float, float, float] | None:
+        """The box around the main subject as 0..1 fractions of the picture (x1, y1, x2, y2), relative to the
+        EXIF-rotated picture (as prepare_image rotates it); None when the model's answer has no valid box.
+        Same gate, errors and temperature as caption."""
+        prepared = await self._prepared_for_model(image)
+
+        async def call(c: LlamaClient) -> tuple[float, float, float, float] | None:
+            return await c.subject_box(prepared)
+
+        try:
+            return await self.pool.call(call)
+        except ModelServerDown:
+            self._forget_model_id()
+            raise
 
     async def health(self) -> dict[str, Any]:
         ups = await asyncio.gather(*(c.is_up() for c in self.llamas))

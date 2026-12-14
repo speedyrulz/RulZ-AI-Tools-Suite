@@ -13,7 +13,7 @@ name: Apps
 on:
   push:
     branches: [main]
-    paths: ['apps/**', '.github/workflows/apps.yml']
+    paths: ['apps/**', '.github/workflows/apps.yml', '.github/scripts/**']
     tags:
       - 'rulz-trainer-v*'
       - 'music-trainer-v*'
@@ -36,11 +36,22 @@ on:
       - 'rulz-studio-v*'
       - 'coding-agent-android-v*'
       - 'writer-android-v*'
+      - 'studio-android-v*'
+      - 'workflow-to-bucket-v*'
+      - 'comfyui-android-remote-v*'
   pull_request:
-    paths: ['apps/**', '.github/workflows/apps.yml']
+    paths: ['apps/**', '.github/workflows/apps.yml', '.github/scripts/**']
 
 permissions:
   contents: write
+  actions: read   # trainer-already-tested reads the earlier main run's jobs
+
+# A new push to a pull request cancels that pull request's older run. Every other run (a push to main, a tag) gets a
+# group of its own (the run id), so it is never cancelled and never queued behind another one: a shared group would
+# keep only one pending run and silently drop the others.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('apps-pr-{0}', github.event.pull_request.number) || format('apps-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
@@ -49,10 +60,36 @@ jobs:
       apps: ${{ steps.pick.outputs.apps }}
       tag: ${{ steps.pick.outputs.tag }}
       version: ${{ steps.pick.outputs.version }}
+      trainer_shards: ${{ steps.shards.outputs.list }}
+      trainer_shard_count: ${{ steps.shards.outputs.count }}
+      music_shards: ${{ steps.shards.outputs.music_list }}
+      music_shard_count: ${{ steps.shards.outputs.music_count }}
+      llm_shards: ${{ steps.shards.outputs.llm_list }}
+      llm_shard_count: ${{ steps.shards.outputs.llm_count }}
+      llm_suite_shards: ${{ steps.shards.outputs.llm_suite_list }}
+      llm_suite_shard_count: ${{ steps.shards.outputs.llm_suite_count }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # How many parallel jobs run each app's tests. The only place the numbers are written: the trainer-tests,
+      # music-tests, llm-tests and llm-suite-tests matrices, .github/scripts/trainer_shard.py and .github/scripts/trainer_already_tested.py
+      # all take them from here.
+      - id: shards
+        shell: bash
+        run: |
+          n=4
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+          # Music Trainer (about 11 minutes in one process) and LLM Trainer (about 9): three shards each.
+          n=3
+          echo "music_count=$n" >> "$GITHUB_OUTPUT"
+          echo "music_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+          echo "llm_count=$n" >> "$GITHUB_OUTPUT"
+          echo "llm_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
+          # LLM Suite (3,928 vitest tests, about 7 minutes in one process): three shards, dealt out by vitest itself.
+          echo "llm_suite_count=$n" >> "$GITHUB_OUTPUT"
+          echo "llm_suite_list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
       - id: pick
         shell: bash
         env:
@@ -74,6 +111,9 @@ jobs:
             [rulz-studio]=rulz-studio
             [coding-agent-android]=rulz-coding-agent-android
             [writer-android]=rulz-writer-android
+            [studio-android]=rulz-studio-android
+            [workflow-to-bucket]=RulZ-Workflow-to-Bucket-Helper
+            [comfyui-android-remote]=rulz-comfyui-android-remote
           )
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             tag="${GITHUB_REF#refs/tags/}"
@@ -88,14 +128,19 @@ jobs:
           changed=$(git diff --name-only "$base" HEAD)
           picked=()
           for id in "${!DIRS[@]}"; do
-            if grep -q "^\.github/workflows/apps\.yml$" <<< "$changed" || grep -q "^apps/${DIRS[$id]}/" <<< "$changed"; then
+            # The Trainer's CI helpers (.github/scripts/trainer_*.py) decide which tests run: a change to them runs the
+            # Trainer's tests too. trainer_shard.py also deals out the Music Trainer's and LLM Trainer's test files, so a
+            # change to it runs those two as well (trainer_already_tested.py only concerns the Trainer).
+            if grep -q "^\.github/workflows/apps\.yml$" <<< "$changed" || grep -q "^apps/${DIRS[$id]}/" <<< "$changed" \
+               || { [[ "$id" == rulz-trainer ]] && grep -q "^\.github/scripts/trainer_" <<< "$changed"; } \
+               || { [[ "$id" == music-trainer || "$id" == llm-trainer ]] && grep -q "^\.github/scripts/trainer_shard\.py$" <<< "$changed"; }; then
               picked+=("\"$id\"")
             fi
           done
           echo "apps=[$(IFS=,; echo "${picked[*]}")]" >> "$GITHUB_OUTPUT"
           echo "Building: ${picked[*]:-nothing}"
 
-  # RulZ AI Trainer's tests run on Windows in the build job, where the Hugging Face zip unpacking's Linux route (the
+  # RulZ AI Trainer's tests run on Windows in the trainer-tests jobs, where the Hugging Face zip unpacking's Linux route (the
   # system unzip through a pseudo-terminal, which a vast.ai instance takes) cannot run. This runs those tests on
   # Linux with unzip; RULZ_REQUIRE_REAL_UNZIP makes them fail instead of skipping that route. Nothing needs this job,
   # so a release does not wait for it.
@@ -141,9 +186,249 @@ jobs:
           python -m pip install --quiet -r requirements.txt pytest
           python -m pytest -q -p no:cacheprovider tests
 
-  build:
+  # RulZ Workflow to Bucket Helper runs inside WSL, so its tests run on Linux. They use fakes and fixtures: no
+  # network, Hugging Face token or ComfyUI. Nothing needs this job, so a release does not wait for it, but a pull
+  # request shows it as a check.
+  workflow-to-bucket-linux:
     needs: plan
-    if: needs.plan.outputs.apps != '[]'
+    if: contains(fromJSON(needs.plan.outputs.apps), 'workflow-to-bucket')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/RulZ-Workflow-to-Bucket-Helper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the Workflow to Bucket Helper tests on Linux
+        run: |
+          python -m pip install --quiet -r requirements.txt -r requirements-dev.txt
+          python -m pytest -q -p no:cacheprovider
+          bash -n run.sh
+
+  # A release tag points at the merge commit that main already tested: the push to main started its own run of this
+  # workflow for the same commit a few seconds before the tag push. On a tag run for RulZ AI Trainer this looks that
+  # run up and, when all its trainer-tests shards passed, tells the shards below to skip. It never fails or blocks the
+  # run: no earlier run, a failed or missing shard (an older main run has none), or any error in the lookup all mean
+  # passed=false, and the shards run as usual. While the main run is still going it waits for it (up to 90 minutes).
+  trainer-already-tested:
+    needs: plan
+    if: startsWith(github.ref, 'refs/tags/') && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer')
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    outputs:
+      passed: ${{ steps.lookup.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARDS: ${{ needs.plan.outputs.trainer_shard_count }}
+        run: |
+          result=$(python .github/scripts/trainer_already_tested.py --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --shards "$SHARDS") || result='passed=false'
+          echo "$result" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx 'passed=true' <<< "$result"; then
+            run_url=$(sed -n 's/^run_url=//p' <<< "$result")
+            echo "Skipping the Trainer tests: $GITHUB_SHA already passed all $SHARDS shards in run $(sed -n 's/^run_id=//p' <<< "$result") ($run_url)." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # RulZ AI Trainer's tests (about 9,400, 50 minutes in one process) split over parallel Windows jobs. The helper deals
+  # the test files out round-robin by name, so the slow alphabetical clusters (test_app_*, test_race_*, test_vast_*,
+  # test_wizard_*) spread out. A pull request shows one check per shard (trainer-tests (1) ...). The build job below
+  # does not publish a Trainer release unless every shard passed, or the tag-run lookup above found the same commit
+  # already passed them on main. They run on the CPU without model weights.
+  # !cancelled() instead of success(): trainer-already-tested is skipped on every run except a tag run, and a skipped
+  # need would otherwise skip this job too.
+  trainer-tests:
+    needs: [plan, trainer-already-tested]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer') && needs.trainer-already-tested.outputs.passed != 'true' }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.trainer_shards) }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/RulzTrainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/RulzTrainer/tests/requirements-ci.txt
+      - name: Install the test requirements
+        run: |
+          python -m pip install --quiet -r tests/requirements-ci.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Some hosted runners crash inside PyTorch's CPU kernels with "Windows fatal exception: code 0xc000001d"
+      # (illegal instruction; seen in test_adafactor_backward.py and test_anima_model.py::test_bf16_forward, and the
+      # same code passed on the next run). With four shards a run meets four machines, so log which CPU each one got
+      # and the instruction set PyTorch picked: a crash can then be matched to a CPU model.
+      - name: Show the runner's CPU
+        run: |
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          python -c "import torch; print('torch', torch.__version__, 'CPU capability:', torch.backends.cpu.get_cpu_capability())"
+      # CUDA_VISIBLE_DEVICES '' is ignored by torch on Windows; -1 really hides the GPUs. --durations=25 puts the
+      # slowest tests in every log, so a slow shard can be rebalanced from the log alone.
+      # ONEDNN_MAX_CPU_ISA: an Intel Xeon Platinum 8573C runner (PR 558, twice, shard 4) crashed with 0xc000001d in
+      # test_anima_model.py::test_bf16_forward, inside a bf16 Linear: that CPU has AMX, which oneDNN uses for bf16 matrix
+      # work, and the hosted Windows VM does not let a process run it. AVX512_CORE_BF16 is the level just below AMX: the
+      # same results through the AVX-512 bf16 kernels. AMD EPYC runners are not affected either way.
+      - name: Run this shard's tests
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
+        run: |
+          $files = @(python ../../.github/scripts/trainer_shard.py --shard ${{ matrix.shard }} --of ${{ needs.plan.outputs.trainer_shard_count }})
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q --durations=25 @files
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # RulZ Music Trainer's tests (2,503 in 86 files, about 8 minutes in one process) split over three parallel Windows
+  # jobs with the same helper as the Trainer. Same install and CPU-only setup as before, moved here from the build job;
+  # the pip install is repeated in every shard (about 2 minutes), which is the price of running them side by side. A pull
+  # request shows one check per shard (music-tests (1) ...). The build job does not build or release the Music Trainer
+  # unless every shard passed. Always runs for it, also on a release tag.
+  music-tests:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'music-trainer') }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.music_shards) }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/rulz-music-trainer
+    steps:
+      - uses: actions/checkout@v4
+      # The install lists are in this file, so the pip cache is keyed on it: it only saves downloads.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/workflows/apps.yml
+      - name: Install the test requirements
+        run: |
+          python -m pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --quiet pytest "transformers>=5.3,<5.20" diffusers einops vector_quantize_pytorch safetensors soundfile av pyyaml numpy huggingface_hub nicegui psutil librosa beat_this mutagen pyloudnorm scipy packaging matplotlib Send2Trash
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Same CPU log as the Trainer's shards: a 0xc000001d crash can then be matched to a CPU model.
+      - name: Show the runner's CPU
+        run: |
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          python -c "import torch; print('torch', torch.__version__, 'CPU capability:', torch.backends.cpu.get_cpu_capability())"
+      # CUDA_VISIBLE_DEVICES '' is ignored by torch on Windows; -1 really hides the GPUs. ONEDNN_MAX_CPU_ISA keeps
+      # oneDNN off AMX, which the hosted Windows VM does not let a process run (see the trainer-tests job).
+      - name: Run this shard's tests
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
+        run: |
+          $files = @(python ../../.github/scripts/trainer_shard.py --dir . --shard ${{ matrix.shard }} --of ${{ needs.plan.outputs.music_shard_count }})
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q --durations=15 @files
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # RulZ LLM Trainer's tests (868, about 7 minutes in one process) split over three parallel Windows jobs, set up like
+  # music-tests above. Each shard downloads the Qwen3 tokenizer files the tests need (about 30 seconds). The build job
+  # does not build or release the LLM Trainer unless every shard passed.
+  llm-tests:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-trainer') }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.llm_shards) }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/rulz-llm-trainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/workflows/apps.yml
+      - name: Install the test requirements
+        run: |
+          python -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --quiet pytest "transformers==5.25.1" "peft==0.22.0" safetensors accelerate pyyaml numpy "huggingface_hub>=2.5" psutil gguf nicegui flash-linear-attention==0.6.0 sentencepiece protobuf
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install --quiet --no-deps liger-kernel==0.8.5
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Show the runner's CPU
+        run: |
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          python -c "import torch; print('torch', torch.__version__, 'CPU capability:', torch.backends.cpu.get_cpu_capability())"
+      - name: Run this shard's tests
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
+        run: |
+          $tok = Join-Path $env:RUNNER_TEMP 'qwen3-tok'
+          python -c "from huggingface_hub import snapshot_download; import sys; snapshot_download('Qwen/Qwen3-0.6B', allow_patterns=['tokenizer*', 'vocab.json', 'merges.txt', 'config.json'], local_dir=sys.argv[1])" $tok
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:RULZ_QWEN3_TOKENIZER = $tok
+          $files = @(python ../../.github/scripts/trainer_shard.py --dir . --shard ${{ matrix.shard }} --of ${{ needs.plan.outputs.llm_shard_count }})
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q --durations=15 @files
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # RulZ LLM Suite's tests (3,928 in 159 files, about 7 minutes in one process) split over three parallel Windows jobs with
+  # vitest's own --shard, which deals out the test files of every project in vitest.config.ts (unit and recorder-enabled).
+  # The tests mock Electron, so its binary is not downloaded. Every shard installs the packages (about 20 seconds). The
+  # build job below still typechecks and builds the installer, but does not build or release the LLM Suite unless every
+  # shard passed.
+  llm-suite-tests:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'llm-suite') }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.llm_suite_shards) }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/rulz-llm-suite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/rulz-llm-suite/package-lock.json
+      - name: Install the packages
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # One --shard per vitest project, not one over both: vitest 4 deals files out by a hash of the file path alone,
+      # and the S4 suites are in both projects (unit and recorder-enabled), so their two entries tie. A tie on a shard
+      # boundary, sorted in a different order on two runners, could run one project's copy twice and the other's not at
+      # all with every shard green. Within one project every path is unique. These are the two projects a plain
+      # `vitest run` runs (vitest.config.ts): a new project there must be added here too.
+      - name: Run this shard's tests
+        run: |
+          npm test -- --project unit --shard=${{ matrix.shard }}/${{ needs.plan.outputs.llm_suite_shard_count }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test -- --project recorder-enabled --shard=${{ matrix.shard }}/${{ needs.plan.outputs.llm_suite_shard_count }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  build:
+    needs: [plan, trainer-already-tested, trainer-tests, music-tests, llm-tests, llm-suite-tests]
+    # !cancelled(), not success(): trainer-tests, music-tests, llm-tests and llm-suite-tests are skipped for every app but their own, and
+    # a skipped need would skip this job. Each app's own gate is the first step below, so a failed shard stops only
+    # that app's build.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.apps != '[]' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -157,6 +442,44 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       TAG_VERSION: ${{ needs.plan.outputs.version }}
     steps:
+      # No Trainer release (and no Trainer build) unless every test shard passed. Skipped is only fine when the tag-run
+      # lookup said the same commit already passed them on main; a skip for any other reason stops here.
+      - if: env.APP == 'rulz-trainer'
+        name: Check the Trainer tests passed
+        env:
+          TESTS: ${{ needs.trainer-tests.result }}
+          ALREADY: ${{ needs.trainer-already-tested.outputs.passed }}
+        run: |
+          if ($env:TESTS -eq 'success') { 'All Trainer test shards passed.'; exit 0 }
+          if ($env:TESTS -eq 'skipped' -and $env:ALREADY -eq 'true') { 'The Trainer tests were skipped: this commit already passed them on main.'; exit 0 }
+          throw "The Trainer tests did not pass (trainer-tests: '$env:TESTS', already tested on main: '$env:ALREADY'). Not building or releasing the Trainer."
+
+      # The same for the Music Trainer and the LLM Trainer, whose tests run in music-tests and llm-tests. Only 'success'
+      # passes: a skipped job here means the plan did not list the app, which cannot happen for a build of it, so
+      # anything else stops the build.
+      - if: env.APP == 'music-trainer'
+        name: Check the Music Trainer tests passed
+        env:
+          TESTS: ${{ needs.music-tests.result }}
+        run: |
+          if ($env:TESTS -eq 'success') { 'All Music Trainer test shards passed.'; exit 0 }
+          throw "The Music Trainer tests did not pass (music-tests: '$env:TESTS'). Not building or releasing the Music Trainer."
+      - if: env.APP == 'llm-trainer'
+        name: Check the LLM Trainer tests passed
+        env:
+          TESTS: ${{ needs.llm-tests.result }}
+        run: |
+          if ($env:TESTS -eq 'success') { 'All LLM Trainer test shards passed.'; exit 0 }
+          throw "The LLM Trainer tests did not pass (llm-tests: '$env:TESTS'). Not building or releasing the LLM Trainer."
+      # The LLM Suite's vitest tests run in llm-suite-tests; the Electron step below skips them for it.
+      - if: env.APP == 'llm-suite'
+        name: Check the LLM Suite tests passed
+        env:
+          TESTS: ${{ needs.llm-suite-tests.result }}
+        run: |
+          if ($env:TESTS -eq 'success') { 'All LLM Suite test shards passed.'; exit 0 }
+          throw "The LLM Suite tests did not pass (llm-suite-tests: '$env:TESTS'). Not building or releasing the LLM Suite."
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -185,6 +508,9 @@ jobs:
             'rulz-studio'        = @{ dir = 'rulz-studio'; name = 'RulZ Studio'; kind = 'electron' }
             'coding-agent-android' = @{ dir = 'rulz-coding-agent-android'; name = 'RulZ Coding Agent for Android'; kind = 'android' }
             'writer-android'     = @{ dir = 'rulz-writer-android'; name = 'RulZ Writer for Android'; kind = 'android' }
+            'studio-android'     = @{ dir = 'rulz-studio-android'; name = 'RulZ Studio for Android'; kind = 'android' }
+            'workflow-to-bucket' = @{ dir = 'RulZ-Workflow-to-Bucket-Helper'; name = 'RulZ Workflow to Bucket Helper'; kind = 'source' }
+            'comfyui-android-remote' = @{ dir = 'rulz-comfyui-android-remote'; name = 'RulZ ComfyUI Android Remote'; kind = 'gradle-android' }
           }
           $a = $apps[$env:APP]
           if (-not $a) { throw "Unknown app '$env:APP'" }
@@ -207,12 +533,14 @@ jobs:
             'model-library'    { (Select-String -Path "$env:DIR/rulz_model_library/__init__.py" -Pattern "__version__\s*=\s*'([^']+)'").Matches[0].Groups[1].Value }
             'pose-match'       { (Select-String -Path "$env:DIR/posematch/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'trainer-optimizer' { (Select-String -Path "$env:DIR/rulz_optimizer/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
+            'workflow-to-bucket' { (Select-String -Path "$env:DIR/wf2bucket/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
+            'comfyui-android-remote' { (Select-String -Path "$env:DIR/app/build.gradle.kts" -Pattern 'versionName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
             'comfyui-launcher' { (Select-String -Path "$env:DIR/rulz_comfy_launcher/__init__.py" -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value }
-            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'model-merger', 'rulz-studio' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
+            { $_ -in 'llm-suite', 'coding-agent', 'coding-agent-android', 'writer-android', 'studio-android', 'model-merger', 'rulz-studio' } { (Get-Content "$env:DIR/package.json" -Raw | ConvertFrom-Json).version }
             default { '' }   # source apps are released from the branch; the tag is the version
           }
           # The phone shows versionName; package.json and build.gradle must agree.
-          if ($env:APP -in 'coding-agent-android', 'writer-android') {
+          if ($env:APP -in 'coding-agent-android', 'writer-android', 'studio-android') {
             $gradle = (Select-String -Path "$env:DIR/android/app/build.gradle" -Pattern 'versionName\s+"([^"]+)"').Matches[0].Groups[1].Value
             if ($gradle -ne $v) { throw "package.json says $v but android/app/build.gradle's versionName is $gradle." }
           }
@@ -230,13 +558,21 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: ${{ env.DIR }}/package-lock.json
+      # Every command's exit code is checked: a failed typecheck, test or build fails the job. The LLM Suite's tests
+      # already ran in the llm-suite-tests shards (gate step at the top), so only the other Electron apps run them here.
       - if: env.KIND == 'electron'
         working-directory: ${{ env.DIR }}
         run: |
           npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run typecheck
-          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:APP -ne 'llm-suite') {
+            npm test
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           npm run build:win -- --publish never
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - if: env.KIND == 'electron'
@@ -254,12 +590,12 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: ${{ env.DIR }}/package-lock.json
-      - if: env.KIND == 'android'
+      - if: env.KIND == 'android' || env.KIND == 'gradle-android'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
-      - if: env.KIND == 'android'
+      - if: env.KIND == 'android' || env.KIND == 'gradle-android'
         name: Put the signing key in place
         env:
           KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
@@ -283,9 +619,19 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run android:apk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $apk = if ($env:APP -eq 'writer-android') { 'RulZ-Writer' } else { 'RulZ-Agent' }
+          $apk = switch ($env:APP) { 'writer-android' { 'RulZ-Writer' } 'studio-android' { 'RulZ-Studio' } default { 'RulZ-Agent' } }
           New-Item -ItemType Directory -Force ../../out | Out-Null
           Copy-Item android/app/build/outputs/apk/debug/app-debug.apk "../../out/$apk-$env:VERSION.apk"
+
+      # A native Kotlin app (RulZ ComfyUI Android Remote): its JVM and Android unit tests, then the R8-shrunk release
+      # build, which its build.gradle.kts signs with the debug key put in place above.
+      - if: env.KIND == 'gradle-android'
+        working-directory: ${{ env.DIR }}
+        run: |
+          ./gradlew.bat --no-daemon --no-configuration-cache test :app:assembleRelease
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force ../../out | Out-Null
+          Copy-Item app/build/outputs/apk/release/app-release.apk "../../out/RulZ-ComfyUI-Remote-$env:VERSION.apk"
 
       # ---------- PyInstaller apps (portable zip) ----------
       - if: env.KIND == 'python' || env.KIND == 'source'
@@ -295,19 +641,9 @@ jobs:
       - if: env.KIND == 'source'
         name: Check the Python sources compile
         run: python -m compileall -q $env:DIR
-      # RulZ AI Trainer's tests run on the CPU without model weights; a failure stops the release below.
-      - if: env.APP == 'rulz-trainer'
-        name: Run the RulZ AI Trainer tests
-        working-directory: ${{ env.DIR }}
-        env:
-          CUDA_VISIBLE_DEVICES: ''
-        run: |
-          python -m pip install --quiet -r tests/requirements-ci.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pytest -q tests
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # RulZ AI Trainer's Python tests run in the trainer-tests jobs; this job only goes on when they passed (first step).
       # The new UI's front end (web/): its typecheck and unit tests. Its built files are committed, and
-      # tests/test_web_build.py above fails when they were not rebuilt after a change to web/.
+      # tests/test_web_build.py (in the trainer-tests jobs) fails when they were not rebuilt after a change to web/.
       - if: env.APP == 'rulz-trainer'
         uses: actions/setup-node@v4
         with:
@@ -324,37 +660,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm test
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # The Music Trainer's and LLM Trainer's Python tests run in the music-tests and llm-tests jobs; this job only goes
+      # on when they passed (gate steps at the top).
       # HF Manager's tests need no network, token or vast.ai instance.
-      - if: env.APP == 'music-trainer'
-        name: Run the RulZ Music Trainer tests on CPU
-        working-directory: ${{ env.DIR }}
-        env:
-          CUDA_VISIBLE_DEVICES: ''
-        run: |
-          python -m pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pip install --quiet pytest "transformers>=5.3,<5.20" diffusers einops vector_quantize_pytorch safetensors soundfile av pyyaml numpy huggingface_hub nicegui psutil librosa beat_this mutagen pyloudnorm scipy packaging matplotlib Send2Trash
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pytest -q tests
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - if: env.APP == 'llm-trainer'
-        name: Run the RulZ LLM Trainer tests on CPU
-        working-directory: ${{ env.DIR }}
-        env:
-          CUDA_VISIBLE_DEVICES: '-1'
-        run: |
-          python -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pip install --quiet pytest "transformers==5.25.1" "peft==0.22.0" safetensors accelerate pyyaml numpy "huggingface_hub>=2.5" psutil gguf nicegui flash-linear-attention==0.6.0 sentencepiece protobuf
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pip install --quiet --no-deps liger-kernel==0.8.5
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $tok = Join-Path $env:RUNNER_TEMP 'qwen3-tok'
-          python -c "from huggingface_hub import snapshot_download; import sys; snapshot_download('Qwen/Qwen3-0.6B', allow_patterns=['tokenizer*', 'vocab.json', 'merges.txt', 'config.json'], local_dir=sys.argv[1])" $tok
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:RULZ_QWEN3_TOKENIZER = $tok
-          python -m pytest -q tests
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - if: env.APP == 'hf-manager'
         name: Run the HF Manager tests
         working-directory: ${{ env.DIR }}

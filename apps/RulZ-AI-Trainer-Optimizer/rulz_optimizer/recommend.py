@@ -40,6 +40,7 @@ class Recommendation:
     evaluate: dict
     facts: list[dict]
     open_questions: list[str]
+    scan: Any = None  # the DatasetScan it was made from (race.py recomputes it with a side chosen)
 
     def config(self) -> dict:
         return {key: coerce(key, c.value) for key, c in self.choices.items() if key in KEYS}
@@ -103,7 +104,11 @@ def _matches(conditions, scan, goals):
     return True
 
 
-def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goals) -> Recommendation:
+def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goals,
+              pins: dict[str, Setting] | None = None) -> Recommendation:
+    """pins (race.py: a disputed setting's race side chosen): settings applied after the base, the variant and the
+    adjust rules, that the closing rules below may not drop or reset (an automagic side keeps the rate its source
+    used). The rules still act on everything else, as they would had the file recommended the pinned values."""
     model = k.models[model_id]
     choices, notes, warnings = {}, [], list(scan.warnings) if scan else []
     def put(key, value, why, confidence='GUESS', sources=None, origin='default'):
@@ -204,6 +209,10 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
             deferred.append((rule, {k: v for k, v in rule.set.items() if k in cadence_keys}))
             if rule.note:
                 notes.append(rule.note)
+    pinned = {}
+    if pins:
+        apply(pins, 'race_side')
+        pinned = {key: choices[key] for key in pins}
     spec = model.steps
     crop = choices.get('crop_augment').value if 'crop_augment' in choices else 'none'
     factor = 1 if model_id == 'ideogram4' else {'face': 1.6, 'face+bust': 2.2}.get(crop, 1)
@@ -227,6 +236,10 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
             for key in ('sample_every', 'probe_every'):
                 if key not in settings and key != reference and (key != 'probe_every' or folders):
                     put(key, choices[reference].value, choices[reference].why, origin='rule:' + rule.id)
+    probe_every = choices['probe_every'].value if 'probe_every' in choices else 0
+    if isinstance(probe_every, (int, float)) and not isinstance(probe_every, bool) and probe_every > 0 \
+            and 'likeness_patience' not in choices:
+        wizard('likeness_patience', 5, "Stops the run after five probes without a new best, so it does not erode past its peak (the trainer's own wizard sets 5).")
     if 'keep_checkpoints' not in choices:
         wizard('keep_checkpoints', 0 if steps // max(1, choices['save_every'].value) <= 10 else 8,
                'Keep all checkpoints when there are at most ten; otherwise keep the newest eight.')
@@ -267,9 +280,11 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
     if 'resolution_shift' in choices and choices['resolution_shift'].value and 'timestep_sampling' in choices \
             and str(choices['timestep_sampling'].value) == 'reference':
         wizard('resolution_shift', False, 'The reference noise levels already carry the model shift; this setting has no effect with them.')
+    choices.update(pinned)
     unknown = sorted(key for key in choices if key not in KEYS)
     if unknown:
         warnings.append('Not exported, RulZ AI Trainer has no such setting: ' + ', '.join(unknown) + '.')
     if any(c.confidence == 'GUESS' for c in choices.values()):
         warnings.append('Some settings are reasoned defaults without direct evidence.')
-    return Recommendation(model_id, goals, choices, steps, warnings, notes, model.evaluate, model.facts, model.open_questions)
+    return Recommendation(model_id, goals, choices, steps, warnings, notes, model.evaluate, model.facts, model.open_questions,
+                          scan)

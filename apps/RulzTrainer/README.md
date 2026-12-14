@@ -74,6 +74,13 @@ A simple diffusion-model LoRA trainer with a WebUI. Supported models:
 **Windows:** double-click `install.bat`. It creates `venv\`, installs CUDA PyTorch (cu130 by default; pass another
 index URL as the first argument, e.g. `install.bat https://download.pytorch.org/whl/cu128`) and the requirements.
 Then double-click `run_webui.bat` to start the UI and open it in your browser (optional first argument: port).
+Since 4.110.0 the WebUI runs with an icon in the system tray (notification area) instead of a console window on the
+taskbar. Right-click the icon for **Open in browser**, **Open log** (`logs\webui.log`) and **Quit**. Quit asks first
+while a training run, a LoRA test, a send to a vast.ai instance or a render on this PC that this WebUI started is
+still running, then stops the WebUI and everything it started. A run picked up from an earlier WebUI is not stopped by
+Quit. Starting it again while it runs opens the browser instead of a second copy. To run it in a console as before,
+add `--console` (`run_webui.bat 7870 --console`), set `RULZ_CONSOLE=1`, or turn on **Show console window** on its
+page in the RulZ AI Tools Suite launcher. An install from before 4.110.0 keeps the console until it is updated.
 
 **Linux:** `./install.sh` does the same (`venv/`, cu128 PyTorch wheels by default, pass another index URL as the
 first argument, or `system` to keep an already installed torch), then `./run_webui.sh [port] [host]`.
@@ -406,10 +413,11 @@ turn on *Tailscale remote access* on RulZ AI Trainer's page and press *Launch*.
 
 It runs `tailscale serve`, so the WebUI stays bound to `127.0.0.1`. Tailscale publishes it over HTTPS at
 `https://<machine>.<tailnet>.ts.net:7870`, and only devices logged in to your tailnet can open it. The URL is printed
-on start. It uses its own HTTPS port, so an existing `tailscale serve` on the default port (ComfyUI, for example) is
-not touched. When the WebUI stops (Ctrl+C, closing its console window, logging off), the address switches to a short
-"RulZ AI Trainer is not running" notice instead of a 502 error, and the next start brings the WebUI back on it.
-Only a hard kill (Task Manager, a crash) leaves the 502. `tailscale serve --https=7870 off` removes the address for good.
+on start (in the log), and the tray icon's menu has **Open Tailscale address**. It uses its own HTTPS port, so an existing `tailscale serve` on the default port (ComfyUI, for example) is
+not touched. When the WebUI stops (**Quit** in the tray menu, Ctrl+C, closing its console window, logging off), the
+address switches to a short "RulZ AI Trainer is not running" notice instead of a 502 error, and the next start brings
+the WebUI back on it. Only a hard kill (Task Manager, a crash) leaves the 502; so does a Quit whose WebUI did not stop
+within 25 seconds, because the tray then ends it the hard way. `tailscale serve --https=7870 off` removes the address for good.
 
 Requirements: Tailscale installed and logged in on this machine, and HTTPS certificates turned on for the tailnet
 (admin console > DNS > HTTPS Certificates). Browsers that connect remotely get no native *Browse* dialogs, because
@@ -2150,6 +2158,11 @@ learns on photos it never trained on, it has learned of the subject and not of t
 learned share per region for the training pictures and the held-out ones, and the subject's gap between them. Two
 limits: with two or three held-out photos the score rests on very few pictures, and a held-out photo that nearly
 matches a training photo (the near-duplicate check names such pairs before training) is not unseen.
+
+**Monitor → Details** shows the held-out photos as thumbnails under the held-out charts, each with its file name and
+its own score: how much of that photo's starting error (subject: face, hair and skin) is gone at its last sweep, or
+"not swept yet". Click one to see it large. A run on a rented machine finds its photos here by file name in the run's
+dataset folders; a photo not on this PC shows a placeholder with its name and score.
 
 Like the training maps, a sweep changes nothing about training (no gradients, eval mode and back, the RNG restored, the
 weight average used), and a failed sweep turns the sweeps off for the rest of the run (in a race: of that configuration).

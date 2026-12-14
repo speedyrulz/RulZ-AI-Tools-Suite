@@ -17,7 +17,7 @@ import {
   Wand2,
   X
 } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { splitFile, cn, formatDateTime, formatSeconds, secondsBetween } from '../../lib/format'
 import { TAB_LABELS, canReseed, visibleTabs } from '../../lib/edit'
@@ -55,12 +55,14 @@ export function RatingStars({ value, onChange }: { value: number; onChange: (n: 
 
 function TagEditor({ item }: { item: LibraryItem }) {
   const suggestions = useGallery((s) => s.tags)
-  const setTags = useGallery((s) => s.setTags)
+  // one tag at a time, on the newest tags: two quick adds both stay
+  const addTag = useGallery((s) => s.addTag)
+  const removeTag = useGallery((s) => s.removeTag)
   const [text, setText] = useState('')
   const add = (): void => {
     const t = text.trim()
     setText('')
-    if (t && !item.tags.includes(t)) void setTags(item.id, [...item.tags, t])
+    if (t) void addTag(item.id, t)
   }
   return (
     <div className="space-y-2">
@@ -68,7 +70,7 @@ function TagEditor({ item }: { item: LibraryItem }) {
         {item.tags.map((t) => (
           <Badge key={t}>
             {t}
-            <button aria-label={`Remove tag ${t}`} onClick={() => void setTags(item.id, item.tags.filter((x) => x !== t))}>
+            <button aria-label={`Remove tag ${t}`} onClick={() => void removeTag(item.id, t)}>
               <X size={12} />
             </button>
           </Badge>
@@ -185,6 +187,24 @@ export function GridInfo({ item }: { item: LibraryItem }) {
   )
 }
 
+/** Runs a request once at a time: a second call while one is running does nothing. `onOk` runs when it returned true. */
+export async function runOnce(
+  inFlight: { current: boolean },
+  setBusy: (busy: boolean) => void,
+  fn: () => Promise<boolean>,
+  onOk?: () => void
+): Promise<void> {
+  if (inFlight.current) return
+  inFlight.current = true
+  setBusy(true)
+  try {
+    if ((await fn()) && onOk) onOk()
+  } finally {
+    inFlight.current = false
+    setBusy(false)
+  }
+}
+
 function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) {
   const targets = useApp((s) => s.targets)
   const openWithItem = useTests((s) => s.openWithItem)
@@ -200,7 +220,12 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   const reseed = canReseed(recipes.find((r) => r.id === item.settings.recipeId))
   const [editOpen, setEditOpen] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
   const trash = useGallery((s) => s.trash)
+  // One batch per click: both buttons are off while a request runs, so a double-click cannot queue two.
+  // A clip's "same with a new seed" moves to the Video page: the picture closes, or it would open again on the next visit.
+  const run = (fn: () => Promise<boolean>, closeAfter: boolean): Promise<void> => runOnce(inFlight, setBusy, fn, closeAfter ? onClose : undefined)
 
   const gated = (ok: boolean, label: string, button: React.ReactNode): React.ReactNode =>
     isVideo ? (
@@ -228,13 +253,13 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
           Use these settings
         </Button>
         {!isGrid && reseed && (
-          <Button onClick={() => void sameNew(item)}>
+          <Button disabled={busy} onClick={() => void run(() => sameNew(item), isVideo)}>
             <Dices size={16} />
             Same with a new seed
           </Button>
         )}
         {!isGrid && !isVideo && reseed && (
-          <Button onClick={() => void variations(item)}>
+          <Button disabled={busy} onClick={() => void run(() => variations(item), false)}>
             <Layers size={16} />
             Variations
           </Button>
@@ -328,8 +353,16 @@ function Actions({ item, onClose }: { item: LibraryItem; onClose: () => void }) 
   )
 }
 
+/** Whether Previous and Next can do anything: the picture must be in the loaded list, and not at that end of it. */
+export function stepAvailable(items: ReadonlyArray<{ id: string }>, detailId: string | null): { prev: boolean; next: boolean } {
+  const i = items.findIndex((x) => x.id === detailId)
+  return { prev: i > 0, next: i >= 0 && i < items.length - 1 }
+}
+
 export function DetailDialog() {
   const detailId = useGallery((s) => s.detailId)
+  const items = useGallery((s) => s.items)
+  const can = stepAvailable(items, detailId)
   const item = useGallery((s) => s.detail)
   const close = useGallery((s) => s.closeDetail)
   const step = useGallery((s) => s.step)
@@ -345,11 +378,11 @@ export function DetailDialog() {
       title={item ? item.recipeLabel : 'Picture'}
       footer={
         <>
-          <Button onClick={() => step(-1)}>
+          <Button disabled={!can.prev} onClick={() => step(-1)}>
             <ChevronLeft size={16} />
             Previous
           </Button>
-          <Button onClick={() => step(1)}>
+          <Button disabled={!can.next} onClick={() => step(1)}>
             Next
             <ChevronRight size={16} />
           </Button>

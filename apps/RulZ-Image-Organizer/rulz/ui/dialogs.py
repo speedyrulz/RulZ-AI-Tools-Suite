@@ -1,12 +1,15 @@
 """Dialogs: text input, confirmation, person picker, and the rename/merge flows."""
 from __future__ import annotations
 
+import os
+import sqlite3
+
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
 
-from ..db import Database, Person
+from ..db import AlbumNameTaken, Database, Person
 from . import theme
 from .common import button, circle_pixmap, face_image, plural
 
@@ -66,6 +69,17 @@ def confirm(parent, title: str, text: str, ok_text: str = "OK", danger: bool = F
     return dlg.exec() == QDialog.Accepted
 
 
+def undo_hint(parent, otherwise: str = "") -> str:
+    """" You can undo this with Ctrl+Z." when the window's Undo will be able to undo the edit (undo on for this
+    library and not paused by a regroup or a folder removal, which clear the history); ``otherwise`` if not."""
+    try:
+        blocked = getattr(parent.window(), "_undo_blocked", None)
+        ok = blocked is not None and blocked() is None
+    except Exception:  # noqa: BLE001 - no window (a test's stand-in): no promise
+        ok = False
+    return " You can undo this with Ctrl+Z." if ok else otherwise
+
+
 def info(parent, title: str, text: str) -> None:
     dlg = _Base(parent, title)
     lb = QLabel(text)
@@ -78,6 +92,76 @@ def info(parent, title: str, text: str) -> None:
     row.addWidget(ok)
     dlg.lay.addLayout(row)
     dlg.exec()
+
+
+class TransferDialog(_Base):
+    """Choose a folder for Copy to folder, and copy or move. ``result_value`` is (folder, keep_originals)."""
+
+    HINT_COPY = "The photos stay where they are; copies are added to the folder."
+    HINT_MOVE = ("The photos are moved. Photos moved into a library folder keep their names and tags; photos "
+                 "moved anywhere else leave RulZ.")
+
+    def __init__(self, parent, db: Database, count: int):
+        super().__init__(parent, "Copy to folder", 480)
+        self.db = db
+        self.count = count
+        self.result_value = None
+        start = db.get_setting("transfer_dir", "") or ""
+        self.path = QLineEdit(start if start and os.path.isdir(start) else "")
+        self.path.setReadOnly(True)
+        self.path.setProperty("plain", True)
+        self.path.setPlaceholderText("Choose a folder…")
+        self.browse_btn = button("Browse…", "open_folder")
+        self.browse_btn.clicked.connect(self._browse)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.path, 1)
+        row.addWidget(self.browse_btn)
+        self.lay.addLayout(row)
+        self.keep = QCheckBox("Keep the originals where they are")
+        self.keep.setChecked(db.get_setting("transfer_keep", "1") != "0")
+        self.keep.toggled.connect(self._update)
+        self.lay.addWidget(self.keep)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setProperty("muted", True)
+        self.lay.addWidget(self.hint)
+        self.ok = self.add_buttons("Copy")
+        self.ok.clicked.disconnect()
+        self.ok.clicked.connect(self._accept)
+        self._update()
+
+    def _browse(self):
+        start = self.path.text() or os.path.expanduser("~")
+        folder = QFileDialog.getExistingDirectory(self, "Choose a folder for the photos", start)
+        if folder:
+            self.path.setText(os.path.normpath(folder))
+            self._update()
+
+    def _update(self):
+        n = self.count
+        verb = "Copy" if self.keep.isChecked() else "Move"
+        self.ok.setText(f"{verb} {n:,} photo{'s' if n != 1 else ''}")
+        self.hint.setText(self.HINT_COPY if self.keep.isChecked() else self.HINT_MOVE)
+        self.ok.setEnabled(bool(self.path.text().strip()))
+
+    def _accept(self):
+        dest, keep = self.path.text().strip(), self.keep.isChecked()
+        if not dest:
+            return
+        try:  # remembered for next time; a busy library only loses the memory
+            self.db.set_setting("transfer_dir", dest)
+            self.db.set_setting("transfer_keep", "1" if keep else "0")
+        except sqlite3.OperationalError:
+            pass
+        self.result_value = (dest, keep)
+        self.accept()
+
+
+def ask_transfer(parent, db: Database, count: int) -> tuple[str, bool] | None:
+    """Ask where to copy or move ``count`` photos: (folder, keep the originals) or None."""
+    dlg = TransferDialog(parent, db, count)
+    return dlg.result_value if dlg.exec() == QDialog.Accepted else None
 
 
 class PersonPicker(_Base):
@@ -210,17 +294,20 @@ def rename_person(parent, db: Database, person_id: int) -> int | None:
     if name is None:
         return None
     if not name:
-        db.rename_person(person_id, None)
+        with db.undoable(f"Remove the name “{p.name}”" if p.name else None):
+            db.rename_person(person_id, None)
         return person_id
     other = db.person_by_name(name)
     if other and other.id != person_id:
         if confirm(parent, "Same person?",
                    f"You already have someone named “{other.name}”. Are these the same person?\n\n"
-                   f"Their photos will be combined.", ok_text="Yes, merge"):
-            db.merge_people([person_id], other.id)
+                   f"Their photos will be combined." + undo_hint(parent), ok_text="Yes, merge"):
+            with db.undoable(f"Merge “{p.display_name}” into “{other.name}”"):
+                db.merge_people([person_id], other.id)
             return other.id
         return None
-    db.rename_person(person_id, name)
+    with db.undoable(f"Rename “{p.name}” to “{name}”" if p.name else f"Name “{name}”"):
+        db.rename_person(person_id, name)
     return person_id
 
 
@@ -252,9 +339,11 @@ def merge_people(parent, db: Database, person_ids: list[int]) -> int | None:
         target = db.person(lst.currentItem().data(Qt.UserRole))
     elif not confirm(parent, "Merge people",
                      f"Combine these {len(people)} groups into one person"
-                     + (f" named “{names[0]}”" if names else "") + "?", ok_text="Merge"):
+                     + (f" named “{names[0]}”" if names else "") + "?" + undo_hint(parent),
+                     ok_text="Merge"):
         return None
-    db.merge_people([p.id for p in people if p.id != target.id], target.id)
+    with db.undoable(f"Merge {len(people)} people" + (f" into “{target.name}”" if target.name else "")):
+        db.merge_people([p.id for p in people if p.id != target.id], target.id)
     return target.id
 
 
@@ -266,12 +355,130 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
     if target is None:
         return None
     t = db.person(target)
-    if p and p.name and t and not t.name:
-        # Keep the name when merging a named person into an unnamed group.
-        db.merge_people([target], person_id)
-        return person_id
-    db.merge_people([person_id], target)
+    a, b = (p.display_name if p else "this person"), (t.display_name if t else "this person")
+    keep = (p.name if p and p.name else None) or (t.name if t else None)  # the name the merged person keeps
+    if not confirm(parent, "Merge people",
+                   f"Merge “{a}” and “{b}”? The two become one person"
+                   + (f" named “{keep}”." if keep else ".")
+                   + undo_hint(parent, " This can't be undone." if db.undo_unavailable else ""),
+                   ok_text="Merge", danger=True):
+        return None
+    with db.undoable(f"Merge “{a}” and “{b}”"):
+        if p and p.name and t and not t.name:
+            # Keep the name when merging a named person into an unnamed group.
+            db.merge_people([target], person_id)
+            return person_id
+        db.merge_people([person_id], target)
     return target
+
+
+class AlbumPicker(_Base):
+    """Pick an album, or type a name to make a new one. ``result_value`` is ('album', id) or ('new', name)."""
+
+    NEW = -1
+
+    def __init__(self, parent, db: Database, count: int, title: str = "Add to album"):
+        super().__init__(parent, title, 440)
+        self.db = db
+        self.result_value = None
+        lb = QLabel(f"Add {plural(count, 'photo')} to an album, or type a name to make a new album. "
+                    "A photo that is already in the album stays as it is.")
+        lb.setWordWrap(True)
+        lb.setProperty("muted", True)
+        self.lay.addWidget(lb)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter albums, or type a new name…")
+        self.search.setProperty("plain", True)
+        self.lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setMinimumHeight(280)
+        self.lay.addWidget(self.list)
+        self.albums = db.albums()
+        self.search.textChanged.connect(self._fill)
+        self.search.returnPressed.connect(self._enter)
+        self.list.itemActivated.connect(self._choose)
+        self.list.itemClicked.connect(self._choose)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = button("Cancel")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        self.lay.addLayout(row)
+        self._fill("")
+        self.search.setFocus()
+
+    def _fill(self, text: str):
+        self.list.clear()
+        name = self.db.album_name(text)
+        q = name.casefold()
+        if q and not any(a.name.casefold() == q for a in self.albums):
+            it = QListWidgetItem(theme.icon("add", theme.C["accent"], 22), f"New album “{name}”")
+            it.setData(Qt.UserRole, self.NEW)
+            self.list.addItem(it)
+        for a in self.albums:
+            if q and q not in a.name.casefold():
+                continue
+            it = QListWidgetItem(theme.icon("album", theme.C["text"], 22),
+                                 f"{a.name}   ·   {plural(a.photo_count, 'photo')}")
+            it.setData(Qt.UserRole, a.id)
+            self.list.addItem(it)
+        if not self.list.count():
+            it = QListWidgetItem("No albums yet. Type a name above to make one.")
+            it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+            self.list.addItem(it)
+        for i in range(self.list.count()):
+            if self.list.item(i).flags() & Qt.ItemIsEnabled:
+                self.list.setCurrentRow(i)
+                break
+
+    def _enter(self):
+        it = self.list.currentItem()
+        if it is not None:
+            self._choose(it)
+
+    def _choose(self, item: QListWidgetItem):
+        if not item.flags() & Qt.ItemIsEnabled:
+            return
+        album_id = item.data(Qt.UserRole)
+        if album_id == self.NEW:
+            self.result_value = ("new", self.db.album_name(self.search.text()))
+        else:
+            self.result_value = ("album", album_id)
+        self.accept()
+
+
+def pick_album(parent, db: Database, count: int) -> int | None:
+    """Show the album picker and return an album id (making the album if a new name was typed)."""
+    dlg = AlbumPicker(parent, db, count)
+    if dlg.exec() != QDialog.Accepted or not dlg.result_value:
+        return None
+    kind, value = dlg.result_value
+    if kind == "album":
+        return value
+    try:
+        return db.create_album(value)
+    except AlbumNameTaken:  # made by someone else while the dialog was open
+        existing = db.album_by_name(value)
+        return existing.id if existing else None
+
+
+def ask_album_name(parent, db: Database, title: str, ok_text: str, text: str = "",
+                   album_id: int | None = None) -> str | None:
+    """Ask for an album name until it is a free one. Returns the name, or None if cancelled."""
+    while True:
+        name = ask_text(parent, title, "Pick a name for the album.", text, ok_text=ok_text, placeholder="Album name")
+        if name is None:
+            return None
+        name = db.album_name(name)
+        if not name:
+            info(parent, title, "Type a name for the album.")
+            continue
+        other = db.album_by_name(name)
+        if other is not None and other.id != album_id:
+            info(parent, title, f"You already have an album called “{other.name}”. Pick another name.")
+            text = name
+            continue
+        return name
 
 
 # ---- first run: choose Dark or Light -------------------------------------------------

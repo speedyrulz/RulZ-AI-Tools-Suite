@@ -36,7 +36,9 @@ export const useApp = create<AppState>()((set, get) => ({
     // Show it at once; the save follows.
     const current = get().settings
     if (current) set({ settings: { ...current, theme } })
-    await get().patchSettings({ theme })
+    const saved = await get().patchSettings({ theme })
+    // The save failed: show what is really stored.
+    if (!saved && current && get().settings?.theme === theme) set({ settings: { ...get().settings!, theme: current.theme } })
   },
   patchSettings: async (patch) => {
     const next = await guard(() => api().settings.set(patch))

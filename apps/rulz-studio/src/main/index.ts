@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, nativeTheme, protocol, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, nativeTheme, Notification, protocol, screen, shell, Tray } from 'electron'
 import type { InputStore, Scheduler, Library } from './contracts'
 import { createInputStore, inputRefFromMediaUrl } from './inputs'
 import { createLibrary } from './library'
@@ -20,6 +20,9 @@ import { createPromptHelper } from './promptHelper'
 import { createServerRegistry, detectWsl } from './servers'
 import { loadSettings } from './settings'
 import { makeThumbnail } from './thumbnails'
+import { PhoneAccess } from './phone/access'
+import { createStudioPhoneHost, type StudioPhoneHost } from './phone/host'
+import { onSessionEnd, phoneWindowHandlers, shouldHideOnClose } from './phone/window'
 import { indexHtmlPath, isAllowedExternal, isTrustedSender, isTrustedUrl, mediaCorsOrigin, type SenderEventLike, type TrustedPage } from './trust'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -38,6 +41,57 @@ let library: Library | undefined
 let quitting = false
 let serverUrls: () => string[] = () => []
 let inputStore: { whenCopied(): Promise<void> } | undefined
+let phoneHost: StudioPhoneHost | undefined
+let phoneAccess: PhoneAccess | undefined
+/** Whether phone access is on (closing the window then hides it to the tray), and the one-time tray note. */
+let phoneSettings: { phoneEnabled(): boolean; noteShown(): boolean; setNoteShown(): void } | undefined
+let tray: Tray | null = null
+/** Windows is logging off or shutting down: the window must really close. */
+let sessionEnding = false
+
+function appIcon(): string {
+  return app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.png')
+}
+
+function showMainWindow(): void {
+  if (!mainWindow) return
+  mainWindow.show()
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.focus()
+}
+
+/** The tray icon only exists while the window is hidden to it. */
+function ensureTray(): void {
+  if (tray) return
+  tray = new Tray(appIcon())
+  tray.setToolTip('RulZ Studio')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open RulZ Studio', click: showMainWindow },
+      { type: 'separator' },
+      { label: 'Quit', click: () => app.quit() }
+    ])
+  )
+  tray.on('click', showMainWindow)
+}
+
+function destroyTray(): void {
+  tray?.destroy()
+  tray = null
+}
+
+/** Said once ever, the first time closing the window hides it. */
+function trayNote(): void {
+  if (!phoneSettings || phoneSettings.noteShown()) return
+  phoneSettings.setNoteShown()
+  const content = 'RulZ Studio keeps running in the tray so your phone can reach it. Quit it from the tray icon.'
+  try {
+    if (process.platform === 'win32' && tray) tray.displayBalloon({ title: 'RulZ Studio', content, iconType: 'info' })
+    else if (Notification.isSupported()) new Notification({ title: 'RulZ Studio', body: content }).show()
+  } catch {
+    /* a note is not worth failing over */
+  }
+}
 
 const trustedPage = (): TrustedPage => ({
   devUrl: isDev ? process.env.ELECTRON_RENDERER_URL : undefined,
@@ -95,7 +149,7 @@ function createWindow(theme: 'dark' | 'light'): void {
     title: 'RulZ Studio',
     backgroundColor: theme === 'dark' ? '#050505' : '#ffffff',
     autoHideMenuBar: true,
-    icon: app.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(app.getAppPath(), 'build', 'icon.png'),
+    icon: appIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -117,6 +171,29 @@ function createWindow(theme: 'dark' | 'light'): void {
     }
   }
   win.on('close', saveBounds)
+  // Phone access on: closing hides the window to the tray, so renders go on and phones stay connected.
+  win.on('close', (e) => {
+    if (!shouldHideOnClose({ quitting, sessionEnding, phoneEnabled: phoneSettings?.phoneEnabled() ?? false })) return
+    // no tray icon (its file is missing): close as usual rather than hide the window where nobody can reach it
+    try {
+      ensureTray()
+    } catch (err) {
+      console.error('RulZ Studio: no tray icon, so the window closes:', err)
+      return
+    }
+    e.preventDefault()
+    win.hide()
+    trayNote()
+  })
+  win.on('show', destroyTray)
+  // Windows logoff or shutdown: never held up by the tray, and the queue is saved even when the window is hidden.
+  win.on('session-end', () => {
+    onSessionEnd({
+      markEnding: () => (sessionEnding = true),
+      stopScheduler: () => void scheduler?.stop().catch(() => undefined),
+      quit: () => app.quit()
+    })
+  })
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null
   })
@@ -137,8 +214,12 @@ function createWindow(theme: 'dark' | 'light'): void {
       e.preventDefault()
     }
   })
-  if (isDev) void win.loadURL(process.env.ELECTRON_RENDERER_URL!)
-  else void win.loadFile(join(__dirname, '../renderer/index.html'))
+  // the page reads ?theme= for its first paint (index.html starts dark), so a light theme does not flash dark
+  if (isDev) {
+    const u = new URL(process.env.ELECTRON_RENDERER_URL!)
+    u.searchParams.set('theme', theme)
+    void win.loadURL(u.toString())
+  } else void win.loadFile(join(__dirname, '../renderer/index.html'), { query: { theme } })
 }
 
 // ---- studio-media:// -----------------------------------------------------------------------------------------------------
@@ -249,12 +330,17 @@ async function main(): Promise<void> {
     fileSize: createFileSize(),
     onJobs: (jobs) => {
       send('jobs', jobs)
+      phoneHost?.jobsChanged(jobs)
       tests?.refresh()
     },
     onPreview: (frame) => send('preview', frame),
-    onServers: (status) => send('servers', status),
+    onServers: (status) => {
+      send('servers', status)
+      phoneHost?.serversChanged(status)
+    },
     onLibraryAdded: (items) => {
       send('libraryAdded', items)
+      phoneHost?.libraryAdded(items)
       tests?.libraryChanged(items.map((i) => i.testId).filter((t): t is string => !!t))
     }
   })
@@ -274,7 +360,10 @@ async function main(): Promise<void> {
     library: lib,
     loras: (serverId) => models.loras(serverId),
     onTests: (list) => send('tests', list),
-    onLibraryAdded: (items) => send('libraryAdded', items)
+    onLibraryAdded: (items) => {
+      send('libraryAdded', items)
+      phoneHost?.libraryAdded(items)
+    }
   })
   const testService = tests
   // a picture trashed in the Gallery, or a rebuild, changes what the tests see in the library
@@ -328,13 +417,47 @@ async function main(): Promise<void> {
     // The scheduler reads servers() on every poll; this just makes it look now.
     serversChanged: () => void sched.refresh().catch(() => undefined)
   })
-  registerIpc(ipcMain, handlers, (e) =>
+  // Phone access: the phone gets only PHONE_INVOKE channels, answered by these same handlers (src/main/phone/host.ts).
+  phoneSettings = {
+    phoneEnabled: () => settings.phone().phoneEnabled,
+    noteShown: () => settings.phone().trayNoteShown,
+    setNoteShown: () => {
+      try {
+        settings.setPhone({ trayNoteShown: true })
+      } catch {
+        /* read-only profile: the note may show again */
+      }
+    }
+  }
+  let access: PhoneAccess | undefined
+  const host = createStudioPhoneHost({
+    handlers,
+    library: ipcLibrary,
+    scheduler: sched,
+    servers,
+    settings,
+    inputs,
+    makeThumbnail,
+    videoThumb: async (file, size) => {
+      if (process.platform !== 'win32' && process.platform !== 'darwin') return null
+      const img = await nativeImage.createThumbnailFromPath(file, { width: size, height: size })
+      return img.isEmpty() ? null : new Uint8Array(img.toJPEG(85))
+    },
+    dataDir: userData,
+    version: app.getVersion(),
+    hasClients: () => (access?.clientCount() ?? 0) > 0
+  })
+  phoneHost = host
+  access = new PhoneAccess({ settings, host, emit: (status) => send('phoneStatus', status) })
+  phoneAccess = access
+  registerIpc(ipcMain, { ...handlers, ...phoneWindowHandlers(access) }, (e) =>
     !!mainWindow && isTrustedSender(e as SenderEventLike, mainWindow.webContents.mainFrame, trustedPage())
   )
   registerMediaScheme(lib, inputs)
 
   createWindow(settings.get().theme)
   await sched.start()
+  void access.start().catch((e) => console.error('RulZ Studio: phone access could not start:', e instanceof Error ? e.message : e))
   // WSL detection takes a few seconds at worst: it runs after the window is up, and the servers pick it up when done.
   if (!noServers) {
     void detectWsl().then((info) => {
@@ -346,9 +469,8 @@ async function main(): Promise<void> {
 }
 
 app.on('second-instance', () => {
-  if (!mainWindow) return
-  if (mainWindow.isMinimized()) mainWindow.restore()
-  mainWindow.focus()
+  // the window may be hidden in the tray: show() brings it back
+  showMainWindow()
 })
 
 // Quit waits for the scheduler: it writes jobs.json once and lets a picture that is being filed finish (at most
@@ -359,7 +481,13 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
-  const stopped = (scheduler ? scheduler.stop() : Promise.resolve()).then(() =>
+  destroyTray()
+  // Phones are disconnected first, so nothing they send lands after the scheduler stopped.
+  const phoneStopped = Promise.race([
+    Promise.all([phoneAccess?.dispose(), phoneHost?.dispose()]).catch(() => undefined),
+    new Promise<void>((r) => setTimeout(r, 3000))
+  ])
+  const stopped = phoneStopped.then(() => (scheduler ? scheduler.stop() : Promise.resolve())).then(() =>
     // an unfinished copy of stored edit pictures is resumed at the next start
     inputStore ? Promise.race([inputStore.whenCopied(), new Promise<void>((r) => setTimeout(r, 5000))]) : undefined
   )

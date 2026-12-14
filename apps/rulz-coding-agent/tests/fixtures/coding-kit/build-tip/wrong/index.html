@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<input id="bill"> <input id="tip-percent"> <input id="people">
+<button id="calc">Calculate</button>
+<div id="out"></div>
+<script>
+document.getElementById('calc').onclick = () => {
+  const bill = Number(document.getElementById('bill').value)
+  const pct = Number(document.getElementById('tip-percent').value)
+  const people = Number(document.getElementById('people').value)
+  const tip = bill * pct / 100
+  const total = bill + tip
+  document.getElementById('out').innerText = 'Tip: $' + tip.toFixed(2) + '\nTotal: $' + total.toFixed(2) + '\nPer person: $' + (total / people).toFixed(2)
+}
+</script>
+</body>
+</html>

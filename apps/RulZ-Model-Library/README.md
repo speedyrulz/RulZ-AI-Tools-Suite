@@ -27,7 +27,9 @@ through the suite's launcher. Guide: [the wiki](https://github.com/speedyrulz/Ru
 ### With the RulZ AI Tools Suite launcher
 
 Open *RulZ Model Library* in the launcher and click **Install**. It sets up a Python environment (`.venv`) and installs
-NiceGUI. Then click **Launch**: a console window opens and the app opens in your browser. Closing the console stops it.
+NiceGUI. Then click **Launch**: the app starts with an icon in the notification area (system tray) and opens in your
+browser. Right-click the icon and choose **Quit** to stop it. In the launcher, **Show console window** runs it in a console
+window instead.
 
 ### Windows
 
@@ -36,6 +38,11 @@ Double-click **`start-windows.bat`**.
 The first run creates a virtual environment (`.venv`) and installs the dependencies. After that the app opens in your
 browser at <http://localhost:8785>. You need Python 3.11 or newer (<https://www.python.org/downloads/>, tick "Add
 python.exe to PATH" during install).
+
+On Windows the app runs with an icon in the notification area (system tray) and no console window. Right-click the icon for
+**Open in browser**, **Open log** and **Quit**; Quit asks first while a file action (move, copy, rename, delete) is running; a scan or hashing is simply redone next time. The log is
+`logs\model-library.log`. To run it in a console window as before (closing the window stops it), start it with
+`start-windows.bat --console` (or set `RULZ_CONSOLE=1`).
 
 ### WSL / Ubuntu
 
@@ -59,12 +66,15 @@ sudo apt update && sudo apt install -y python3 python3-venv
 --port 8785       use another port
 --host 0.0.0.0    listen on the network (not recommended)
 --no-browser      do not open a browser window
+--console         (start-windows.bat only) run in a console window instead of the tray icon
 --version         print the version and exit
 ```
 
 Starting the app a second time opens the already-running copy in your browser and does nothing else: it does not scan,
 hash or remove anything. If the first copy is still starting, the second one waits up to 10 seconds for it. If another
-program is using the port, the app picks the next free port and prints it in the console.
+program is using the port: with the tray icon the app does not start and says so ("Port N is in use by another program."
+in an error box and in `logs\model-library.log`), so free the port or start it on another one; in a console window
+(`--console`) it picks the next free port and prints it in the console.
 
 ## What it scans
 
@@ -86,7 +96,37 @@ files under 1 MB are skipped).
   RulZ run*), totals (files, total size, hashed count), and a detail panel showing the full path, SHA-256, every header
   metadata key, Civitai match, Hugging Face cache info, and linked RulZ AI Trainer run (job, date, trigger word).
   **Export CSV** downloads the rows the filters show (name, kind, base model, size, modified date, source, side, path,
-  SHA-256, hash state, Civitai model and version, linked run, favourite, tags and note).
+  SHA-256, hash state, Civitai model and version, linked run, favourite, tags, note, `used_by`, the number of
+  workflows that use the file (empty when no workflow folder is read), and `update_version`, the name of the newer
+  Civitai version (empty when there is none or **Check Civitai for newer versions** is off).
+- **Used by (workflows):** the app reads your ComfyUI workflow files (see *Workflow folders* under Settings) and the
+  detail panel of a model says which workflows use it, for example *Used by 3 workflows* with their names, or *Not used
+  by any workflow in your workflow folders*. Nothing shows while no workflow folder is turned on. A workflow is matched
+  to a file by the model name inside it (the usual node settings, the model list ComfyUI keeps in a node, and the
+  nodes inside subgraphs): a file counts when its path ends with the model folder and the name the workflow gives
+  (`loras/flux/x.safetensors` for `flux/x.safetensors`; `\` in a name is read as `/`; case is ignored for Windows files
+  and respected for WSL files). A file that only has the same bare name somewhere else is marked **possible**.
+  **Never used** (a chip, shown only once a workflow folder has been read completely, even when it holds no workflow) lists files that no workflow names. **It
+  only knows the workflow folders listed in Settings.** It cannot know about models named only in prompt text, models
+  that a custom node loads by another file name, workflows kept somewhere else or on another PC, or workflows you have
+  not saved, so check before you delete. Rename, Move and Delete name up to 10 of the workflows that use the file in
+  their warning.
+- **Check a workflow:** the **Check a workflow** button on the Library tab takes a workflow file (`.json`) or a picture
+  made by ComfyUI (`.png`, up to 32 MB) and lists every model it names, with **Have** (which of your files, on which
+  side, and *possible match* where only the bare name fits), **Missing**, or *Not in the same place as ComfyUI* when the
+  file is only on the other side (Windows or WSL) than the ComfyUI install. For a missing model it links to the address
+  stored in the workflow when that is an `https` address on `huggingface.co`, `civitai.com` or `github.com`, and
+  otherwise to a Civitai and a Hugging Face search for the file name. The links only open in a new tab when you click
+  them: the app sends no request itself. The file is read in memory and never saved, and nothing is changed.
+- **Update available:** with **Check Civitai for newer versions** on in **Settings** (off by default), the app asks
+  Civitai which versions exist of the models your matched files belong to, at most once a day per model, after a
+  Civitai lookup run and once a day while it is open (not in the first two minutes after the start). A file whose
+  version has a newer public version gets an **Update available** chip in the Library (with its count) and, in the
+  detail panel, the name and date of the newest version, **+N more** when several are newer, **Different base model**
+  when the newer version is for another base model, and **Open the new version** (opens civitai.com in a new tab).
+  **Check for updates now** in **Settings** starts a check at once, and a line shows how far it is and how the last
+  one ended. Nothing is downloaded and no file is changed: you download the new version yourself. A file whose version
+  Civitai no longer lists gets no flag. The check never runs at the same time as a Civitai lookup run.
 - **Trigger words:** for a file found on Civitai the detail panel shows its type and its trigger words, each with a
   copy button, plus **Copy all**. The trigger word of a linked RulZ run has a copy button too.
 - **Preview pictures:** the detail panel shows a picture of the model: a picture next to it with the same name
@@ -107,13 +147,55 @@ files under 1 MB are skipped).
   amber icon. The detail panel lists what was found. Prefer a `.safetensors` version of the model where one exists.
   A warning is no proof either way: only use files from sources you trust.
 - **Duplicates:** identical files grouped by SHA-256, biggest wasted space first, with each copy's source and path.
-- **Problems:** damaged headers (`Damaged?`), same-name files with different contents (`Copies differ`), and Hugging
-  Face cache hash mismatches (`Hash mismatch`).
+  **Keep one copy of each** (0.9.0) picks the copy that stays by a rule (the copy in a folder you choose, the oldest,
+  the newest, or the shortest path) and moves the other copies to Holding in one batch (see *Batch move to Holding*).
+- **Runs:** the RulZ Trainer runs that saved several model files (0.9.0), newest first, each with its files in step
+  order: step or epoch, size, date, the picture next to the file and the run's sample pictures. Tick the epochs to
+  keep (at least one stays ticked) and use **Move the others to Holding**. The tab only shows runs the app could link
+  to the Trainer's run history, and only reads the pictures it lists.
+- **Problems:** damaged headers (`Damaged?`), files whose contents changed on the disk (`Changed on disk`, see
+  *Disk health re-check*), same-name files with different contents (`Copies differ`), and Hugging Face cache hash
+  mismatches (`Hash mismatch`).
+- **Space:** where the disk space goes: the total, then sizes (files, bytes and a bar for the share of the total) by
+  source, by kind and by base model (files with no base model are under *Unknown*), the 20 biggest files (click one to
+  open it in the Library), the space duplicates waste with the 10 worst groups and a link to **Duplicates**, and what
+  **Empty all** would free with a link to **Holding**. Each real file is counted once: a link (symlink or junction) to
+  another listed file adds nothing, and two links to one file are one file. **Hard links count as copies** (they are
+  separate files to the app), so they add to the total and show up as duplicates. Only the folders that are turned on
+  are counted. The tab only looks: nothing on it changes a file.
+- **Disk health re-check:** finds files whose bytes changed on the disk while their size and modified date did not
+  (a sign of a failing disk or memory errors). A file that has a current hash is read again **from the disk, not from
+  the operating system's cache** (on Windows with unbuffered reads, in WSL with `posix_fadvise` when the agent hashes)
+  and compared with its stored hash. Files are taken oldest check first, smallest first, until the run's budget
+  (**Read at most N GB**, 200 by default) is used up, and the next run carries on with the rest. The read is a second
+  kind of job in the hash worker: it runs only while no hash job is queued, shares **Pause** and cancel with hashing,
+  and the top bar says *Re-checking*. A file that changed while it was read, or could not be read, is an error result,
+  never "changed". **A re-check never changes a file**, and it never changes a stored hash: the only thing it writes is
+  its own result in the index. A file found changed gets the flag **Changed on disk** (Problems, and the Library flag
+  filter), and the detail panel shows both hashes and when it was last re-checked. In **Problems**, **Hash again**
+  re-checks just that file (to rule out a one-off read error), and **Accept the new contents** (after a confirm) makes
+  the found hash the file's hash and copies its notes, tags and favourite to the new hash when that has none; the old
+  hash keeps its own, because another copy may still have the old, good contents. The app does not repair or delete the
+  file: if **Duplicates** shows another copy with the old hash, that copy may be the good one. In **Settings**, *Disk
+  health re-check* has **Re-check every N days** (0 = never, the default; otherwise 1 to 365), the budget (10 to
+  100,000 GB), **Re-check now** and a line with the last run (date, files checked, GB read, changes found) and the
+  next due date. A scheduled run starts only when an automatic rescan could (nothing else running, not in the first
+  minute after start).
 - **Holding:** files you deleted, and the originals of files moved to another drive, with their original path, size,
   and the date they will be removed for good. **Restore** puts them back; **Empty** and **Empty all** remove them for
   good. A line says how much space **Empty all** would free, and a search box filters the list by name or original
   path. **History** lists the last 500 file actions from `actions.log` (rename, move, delete, restore, empty,
   auto-empty), newest first, with their result.
+- **Workflow folders** (Settings): the folders whose ComfyUI workflow files the app reads, kept apart from the model
+  folders (they are never scanned for models). At the first start that has none, and with **Find workflow folders**,
+  the app adds the `user/<name>/workflows` and `user/<name>/subgraphs` folders of the ComfyUI installs it already
+  detected (nothing else is searched for). **Add a folder** takes a Windows or WSL path. Each folder has an on/off
+  switch, **Rescan** and **Remove**; removing or turning off only forgets the folder and what the app read from it. The
+  `.json` files (up to 10,000 per folder, links are not followed) are read again only when their size or modified time
+  changed. Workflows are read at every scan of all folders (start, **Rescan all**, the automatic rescan) and by the
+  folder's own **Rescan**. Workflow files are only read, never changed. Reading UI-format, API-format and picture
+  workflows is built in; a file that cannot be read (damaged, not a workflow, over 32 MB) is listed as read with no
+  model names.
 - **Settings:** each folder has its own **Rescan** button. **Rescan automatically every N minutes** (0 = never, the
   default; otherwise 5 to 1440) rescans all folders in the background; it waits while a scan, a file action or
   hashing is running, and never runs in the first minute after start. Also: manage scanned folders, choose the WSL distro, configure automatic hashing and Civitai lookups, set how
@@ -132,6 +214,35 @@ files under 1 MB are skipped).
 **Hash all** and the automatic hashing after a scan only cover folders that are turned on in **Settings**. If Civitai
 asks the app to slow down, the lookup waits (as long as Civitai asks, at most 5 minutes; otherwise 30, 60 and 120
 seconds) and tries the same file again. After three waits for one file the run stops and says so.
+
+## Batch move to Holding
+
+**Keep one copy of each** (Duplicates tab) and **Move the others to Holding** (Runs tab) share one dialog. It lists
+the files that will move (name, path, size, and the kept copy for duplicates), the files left as they are with the
+reason, warnings (links that point at a file, workflows that use it) and the space it frees. A file that is a hard
+link of its kept copy frees no space, so it is unticked; tick it to move it anyway. **Move to Holding** starts the
+batch: you see how many files are done, can **Cancel** (it stops after the file in progress), and at the end the dialog
+lists what was moved and what was not. Every file goes to Holding as its own entry and can be restored one at a time
+from the **Holding** tab; its History tab marks them as part of a batch. If the files changed since the list was made,
+the dialog says so and shows the new list. Nothing is removed for good by a batch.
+
+## Downloads inbox
+
+Turn it on in **Settings > Downloads inbox** by choosing the folder your browser saves models to (**Use my Downloads
+folder** fills it in). The **Inbox** tab then lists the finished downloads in that folder: each one is hashed, looked
+up on Civitai when the automatic lookup is on, and given a suggested ComfyUI folder. A download that is still being
+written is ignored until it has been unchanged for 60 seconds. For each file you see the size, the kind or Civitai
+name, the destination (a ComfyUI source and an editable subfolder), the side files that move with it, and why it is not
+ticked when it is not. A file you already have shows where, with **Move to Holding** for the copy in Downloads; a
+file that may not be finished shows **Maybe unfinished** and is left unticked. A file without a suggestion needs a
+folder before it can be ticked. **Check now** looks at the folder at once; **Waiting for downloads to finish** lists
+what is not ready yet and why. **Put models into** (Settings) picks the ComfyUI source when there is more than one.
+
+**Move ticked** shows one plan (from, to, size, side files, refusals, warnings) and moves the files only after you
+confirm. You see how many are done, can **Cancel** (it stops after the file in progress), and at the end the dialog
+lists what was moved and what was not. A move to another drive copies, verifies, and puts the original in Holding, so
+the space in Downloads comes back when Holding is emptied. If the files changed since the plan, the dialog shows the new
+plan and asks again. Nothing moves on its own.
 
 ## File actions
 
@@ -196,9 +307,15 @@ The app shows a message at the top of the page in these cases.
 
 - **Your files:** the app changes model files only through the actions above, after you confirm a plan. It never
   deletes anything because of a hash mismatch or a damaged header: those are only reported.
+- **Workflows:** the app only reads workflow files and pictures; it never writes, moves or renames one, and the
+  workflow feature sends no request. The links in **Check a workflow** are opened by your browser when you click them.
 - **Civitai lookups:** only the file's SHA-256 hash is sent to `civitai.com`, and only when you click **Look up on
   Civitai** or turn on automatic lookup in **Settings**. No file names, paths, or contents are ever uploaded. With
-  **Download Civitai preview pictures** on, the app also fetches the picture address Civitai gave for a match.
+  **Download Civitai preview pictures** on, the app also fetches the picture address Civitai gave for a match. With
+  **Check Civitai for newer versions** on, the Civitai model number of files already matched is also sent (never
+  names, paths or contents), at most once a day per model.
+- **Downloads inbox:** the folder is only read on this PC. Nothing leaves it except the existing Civitai lookup (a
+  file's SHA-256 hash), and only when automatic lookup is on. Files move only after you confirm a plan.
 - **Localhost only:** the server binds to `127.0.0.1` by default and checks the HTTP `Host` header to block DNS
   rebinding, and refuses requests whose `Origin` names another site. To allow another hostname, set
   `RULZ_ML_ALLOWED_HOSTS=name1,name2` (`*` disables the check).
@@ -214,7 +331,7 @@ The index, settings, and logs are stored locally:
 
 What you can find there:
 
-- `settings.json`: your settings and folder list.
+- `settings.json`: your settings, folder list and workflow folder list.
 - `settings.json.bak`: a copy of the last good settings, used by **Use the backup** above.
 - `index.sqlite`: the index of your model files and their hashes.
 - `app.log` and `actions.log`: what the app did, and every rename, move, delete, restore and empty. When

@@ -2,12 +2,14 @@ import os
 import shutil
 import sys
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QRadioButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from .check import CHECKS
-from .config import detect_gpus
+from . import placeholders, video
+from .config import VIDEO_SYSTEM, VIDEO_USER, detect_gpus
 from .ignore_ui import IgnoredList
 
 
@@ -148,6 +150,41 @@ class SettingsDialog(QDialog):
         f.addRow("Thinking limit", self.budget)
         tabs.addTab(w, "Generation")
 
+        # ---- video clips (2.0.0)
+        w = QWidget()
+        v = QVBoxLayout(w)
+        intro = QLabel("A clip (.mp4 .mov .webm .mkv .avi .m4v) is captioned from a few evenly spaced still frames "
+                       "that ffmpeg pulls out of it and the app sends together in ONE request, in time order. The "
+                       "model must read several images at once. A clip uses the system prompt and user message "
+                       "below instead of the main prompt and any folder's own prompts; the prefix, suffix and "
+                       "trigger word still apply. " + placeholders.HINT + ". Needs ffmpeg and ffprobe on PATH "
+                       "(winget install Gyan.FFmpeg).")
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        f4 = QFormLayout()
+        self.vframes = QSpinBox(); self.vframes.setRange(video.MIN_FRAMES, video.MAX_FRAMES)
+        self.vframes.setValue(video.clamp_frames(s.get("video_frames", 4)))
+        self.vframes.setToolTip("How many frames of each clip the model sees (1 to 8). More frames cost more "
+                                "context.")
+        f4.addRow("Frames per clip", self.vframes)
+        self.vside = QSpinBox(); self.vside.setRange(256, 4096); self.vside.setSingleStep(128)
+        self.vside.setValue(int(s.get("video_max_side", 768)))
+        self.vside.setToolTip("Longest side of each frame in px. The smaller of this and 'Resize longest image "
+                              "side to' is used: several frames at a large size can overflow the context.")
+        f4.addRow("Frame size (longest side, px)", self.vside)
+        v.addLayout(f4)
+        v.addWidget(QLabel("Video system prompt"))
+        self.vsystem = QPlainTextEdit(s.get("video_system", VIDEO_SYSTEM)); self.vsystem.setFixedHeight(80)
+        v.addWidget(self.vsystem)
+        v.addWidget(QLabel("Video user message"))
+        self.vuser = QPlainTextEdit(s.get("video_user", VIDEO_USER)); self.vuser.setFixedHeight(80)
+        v.addWidget(self.vuser)
+        again = QPushButton("Use the default video prompt")
+        again.clicked.connect(lambda: (self.vsystem.setPlainText(VIDEO_SYSTEM), self.vuser.setPlainText(VIDEO_USER)))
+        v.addWidget(again, 0, Qt.AlignLeft)
+        v.addStretch(1)
+        tabs.addTab(w, "Video clips")
+
         # ---- caption check
         w = QWidget()
         v = QVBoxLayout(w)
@@ -169,6 +206,18 @@ class SettingsDialog(QDialog):
                                    "your trainer adds it itself (RulZ Trainer does),\nor features a "
                                    "character LoRA's captions should leave out.")
         f3.addRow("Flagged words", self.flag_words)
+        self.required_words = QLineEdit(s["required_words"])
+        self.required_words.setPlaceholderText("comma separated, e.g. {trigger}")
+        self.required_words.setToolTip("A caption is flagged when it lacks any of these (whole words or phrases, "
+                                       "any case; the prefix counts).\nPlaceholders are allowed: {trigger} "
+                                       "is filled with the Trigger word for each image.")
+        f3.addRow("Required words", self.required_words)
+        self.banned_words = QLineEdit(s["banned_words"])
+        self.banned_words.setPlaceholderText("comma separated, e.g. blonde hair, watermark")
+        self.banned_words.setToolTip("Captions that contain any of these (whole words or phrases, any case) "
+                                     "are flagged.\nEdit \u25b8 Remove banned words\u2026 removes them after a "
+                                     "preview.")
+        f3.addRow("Banned words", self.banned_words)
         v.addSpacing(8)
         v.addLayout(f3)
         v.addStretch(1)
@@ -203,8 +252,11 @@ class SettingsDialog(QDialog):
             tensor_split=self.tsplit.text().strip(), slots_per_server=self.slots.value(),
             temperature=self.temp.value(), max_tokens=self.maxtok.value(),
             max_image_side=self.side.value(), single_line=self.single.isChecked(),
+            video_frames=self.vframes.value(), video_max_side=self.vside.value(),
+            video_system=self.vsystem.toPlainText().strip(), video_user=self.vuser.toPlainText().strip(),
             disable_thinking=self.nothink.isChecked(), thinking_budget=self.budget.value(),
             flag_words=self.flag_words.text().strip(),
+            required_words=self.required_words.text().strip(), banned_words=self.banned_words.text().strip(),
             review_skip=",".join(code for code, c in self.review_checks if not c.isChecked()),
         )
         return s

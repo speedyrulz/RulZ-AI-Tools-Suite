@@ -29,35 +29,81 @@ namespace RulZ.ImageTournament
         const int ConnectTimeoutMs = 70000;
         const int AnswerTimeoutMs = 60000;
         const int ASFW_ANY = -1;
+        const int PollMs = 250;
 
-        readonly Mutex _mutex;
+        enum LockState { Have, Denied, Missing }
+
+        readonly string _mutexName;
         readonly string _pipeName;
+        Mutex _mutex;
+        // The lock exists but this copy may not even wait on it (a copy started by another account holds it, or
+        // one from before 1.4.2 running as administrator, whose lock left this user out). It counts as taken:
+        // TryBecomeFirst keeps trying to create or open it instead of running a second window.
+        bool _unreachable;
 
         public bool IsFirst { get; private set; }
 
-        public SingleInstance(string dataFolder)
+        public SingleInstance(string dataFolder) : this(@"Local\" + PipeNameFor(dataFolder), PipeNameFor(dataFolder))
+        {
+        }
+
+        // The tests pass their own names.
+        internal SingleInstance(string mutexName, string pipeName)
+        {
+            _mutexName = mutexName;
+            _pipeName = pipeName;
+            LockState state = GetLock();
+            // Not there and not creatable: the copy holding it may have just ended. Once more; if it is still
+            // neither, this copy can't create named objects at all and runs unlocked, as it always did.
+            if (state == LockState.Missing) state = GetLock();
+            _unreachable = state == LockState.Denied;
+        }
+
+        static string PipeNameFor(string dataFolder)
         {
             string user = WindowsIdentity.GetCurrent().User.Value;
             int session = Process.GetCurrentProcess().SessionId;
-            string key;
             using (var sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(user + "|" + session + "|" + dataFolder.ToUpperInvariant()));
-                key = BitConverter.ToString(hash, 0, 12).Replace("-", "");
+                return "RulZ.ImageTournament." + BitConverter.ToString(hash, 0, 12).Replace("-", "");
             }
-            _pipeName = "RulZ.ImageTournament." + key;
+        }
+
+        // For the tests: the lock's handle, or null.
+        internal Mutex Lock { get { return _mutex; } }
+
+        // Creates the lock (taking it), or opens it if another copy has it. The lock grants this user waiting on
+        // it and releasing it by name: a copy running as administrator otherwise creates it with a default
+        // security that leaves the normal user out, so a normal launch couldn't wait for it and, when the
+        // hand-off over the pipe failed, opened a second window writing the same tournament.txt.
+        LockState GetLock()
+        {
             try
             {
+                var security = new MutexSecurity();
+                security.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User,
+                    MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
                 bool createdNew;
-                _mutex = new Mutex(true, @"Local\" + _pipeName, out createdNew);
+                _mutex = new Mutex(true, _mutexName, out createdNew, security);
                 IsFirst = createdNew;
+                return LockState.Have;
             }
-            catch (UnauthorizedAccessException)
+            catch (UnauthorizedAccessException) { }
+            // It exists and its security doesn't give this user everything: open it with what it does give.
+            // Waiting only needs Synchronize; without Modify, Dispose can't release it, which ending the process does.
+            foreach (var rights in new[] { MutexRights.Synchronize | MutexRights.Modify, MutexRights.Synchronize })
             {
-                // A copy running as administrator holds it and a normal launch may not open it. Then this copy
-                // tries to hand over its paths, and if that's refused too, it simply runs as well.
-                _mutex = null;
+                try
+                {
+                    _mutex = Mutex.OpenExisting(_mutexName, rights);
+                    IsFirst = false;
+                    return LockState.Have;
+                }
+                catch (WaitHandleCannotBeOpenedException) { return LockState.Missing; }
+                catch (UnauthorizedAccessException) { }
             }
+            return LockState.Denied;
         }
 
         // Sends the paths (made absolute here, since the running copy has its own current folder) to the
@@ -165,12 +211,24 @@ namespace RulZ.ImageTournament
         // Called when the running copy didn't take this launch's paths. If it ends within waitMs (it was closing,
         // or crashed: Windows frees its lock when the process ends), this copy takes the lock and runs. If it is
         // still running (its window busy, or still closing), this copy must not open a second window writing the
-        // same tournament.txt: false. A copy that couldn't open the lock (one running as administrator holds it)
-        // runs as before.
+        // same tournament.txt: false. When the lock can't even be opened (see _unreachable), this copy tries every
+        // PollMs to create or open it until waitMs runs out (waitMs 0: once). Only a copy that can't create named
+        // objects at all runs unlocked, as before.
         public bool TryBecomeFirst(int waitMs)
         {
-            if (_mutex == null || IsFirst) return true;
-            try { IsFirst = _mutex.WaitOne(waitMs); }
+            if (IsFirst) return true;
+            if (_mutex == null && !_unreachable) return true;
+            var clock = Stopwatch.StartNew();
+            while (_mutex == null)
+            {
+                if (GetLock() == LockState.Have) break;
+                int left = waitMs - (int)clock.ElapsedMilliseconds;
+                if (left <= 0) return false;
+                Thread.Sleep(Math.Min(PollMs, left));
+            }
+            if (IsFirst) return true; // created it: the holder has ended
+            int rest = Math.Max(0, waitMs - (int)clock.ElapsedMilliseconds);
+            try { IsFirst = _mutex.WaitOne(rest); }
             catch (AbandonedMutexException) { IsFirst = true; } // the running copy ended without releasing it
             return IsFirst;
         }
@@ -178,7 +236,11 @@ namespace RulZ.ImageTournament
         public void Dispose()
         {
             if (_mutex == null) return;
-            if (IsFirst) _mutex.ReleaseMutex();
+            // Opened without the right to release it (Synchronize only): Windows releases it when this process ends.
+            if (IsFirst)
+                try { _mutex.ReleaseMutex(); }
+                catch (ApplicationException) { }
+                catch (UnauthorizedAccessException) { }
             _mutex.Dispose();
         }
 
@@ -189,7 +251,8 @@ namespace RulZ.ImageTournament
     // Hands the paths of later launches to the window. Receive runs on the listening thread, once per launch,
     // and returns whether the launch may be told its paths were taken.
     // Before the window is shown (the first-run question is open, or it is still being built) the paths are
-    // queued and taken at once; SetReady passes them all to the window in one go.
+    // queued and taken at once (and kept in launches.txt until the window has saved them); SetReady passes them
+    // all to the window in one go.
     // After that each launch is posted to the UI thread and held until the window has added the paths or
     // HoldMs has passed. A small claim decides which side wins when both happen at about the same time: the UI
     // side claims it before adding, the listening side abandons it when the hold runs out. So either the
@@ -209,6 +272,7 @@ namespace RulZ.ImageTournament
         }
 
         readonly int _holdMs;
+        readonly string _journal; // launches.txt (see QueuedLaunches), or null for none
         readonly object _lock = new object();
         readonly List<string> _queued = new List<string>();
         bool _anyQueued; // a launch with no paths still brings the window forward
@@ -216,14 +280,38 @@ namespace RulZ.ImageTournament
         Func<Action, bool> _post;
         Func<string[], bool> _add;
 
-        public LaunchInbox(int holdMs)
+        public LaunchInbox(int holdMs) : this(holdMs, null)
+        {
+        }
+
+        public LaunchInbox(int holdMs, string journal)
         {
             _holdMs = holdMs;
+            _journal = journal;
+        }
+
+        // Paths a copy that ended before its window was shown left in launches.txt: queued like the launches of
+        // this copy, before Listen. Null (no file) queues nothing; a file with no usable path still reaches the
+        // window, so the window deletes it.
+        public void Preload(string[] paths)
+        {
+            if (paths == null) return;
+            lock (_lock)
+            {
+                _queued.AddRange(paths);
+                _anyQueued = true;
+            }
         }
 
         // post runs an action on the UI thread later (false if it can't: the window is gone); add hands paths
         // to the window on that thread and returns false if the window can't take them (it is closing).
         public void SetReady(Func<Action, bool> post, Func<string[], bool> add)
+        {
+            SetReady(post, add, add);
+        }
+
+        // addQueued takes the launches queued before now (they are also in launches.txt), add the later ones.
+        public void SetReady(Func<Action, bool> post, Func<string[], bool> add, Func<string[], bool> addQueued)
         {
             string[] queued;
             bool any;
@@ -238,7 +326,7 @@ namespace RulZ.ImageTournament
                 _anyQueued = false;
             }
             // These launches were already told their paths were taken, so nothing waits for the result.
-            if (any) post(() => add(queued));
+            if (any) post(() => addQueued(queued));
         }
 
         public bool Receive(string[] paths)
@@ -251,6 +339,11 @@ namespace RulZ.ImageTournament
                 {
                     _queued.AddRange(paths);
                     _anyQueued = true;
+                    // On disk before the launch is told they were taken (it then ends), so a crash or kill before
+                    // the window is shown doesn't lose them. Under the lock, so SetReady (which then waits for
+                    // this one small write) can't hand these paths to the window, which may save and delete
+                    // the file, before they are written. A failed write is still answered: best effort.
+                    if (_journal != null) QueuedLaunches.Append(_journal, paths);
                     return true;
                 }
                 post = _post;

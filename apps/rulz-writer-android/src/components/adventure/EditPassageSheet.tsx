@@ -1,8 +1,9 @@
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
+import { toast } from 'sonner'
 import type { AdventureEdit, AdventureNode } from '@shared/adventure'
 import { Button, Field, IconButton, Input, Sheet, Textarea } from '../ui'
-import { choicesForEdit, parseStatValue, type ChoiceRow, type StatRow } from './editHelpers'
+import { choicesForEdit, createSaveGuard, parseStatValue, type ChoiceRow, type StatRow } from './editHelpers'
 
 let nextKey = 0
 const newKey = (): string => String(++nextKey)
@@ -27,6 +28,12 @@ export function EditPassageSheet({
     key: newKey(), name, value: String(value)
   })))
 
+  const guard = useRef(createSaveGuard())
+  const [saving, setSaving] = useState(false)
+  const [conflict, setConflict] = useState(false)
+  const copyText = (): void => {
+    void navigator.clipboard.writeText(text).then(() => toast.success('Copied your passage text'), () => toast.error('Could not copy'))
+  }
   const moveChoice = (index: number, offset: number): void => {
     setChoices((rows) => {
       const next = [...rows]
@@ -52,12 +59,24 @@ export function EditPassageSheet({
     if (text !== node.text) edit.text = text
     if (JSON.stringify(nextChoices) !== JSON.stringify(node.choices)) edit.choices = nextChoices
     if (JSON.stringify(state) !== JSON.stringify(node.state)) edit.state = state
-    void onSave(edit).then((result) => result !== 'error' && onClose())
+    if (guard.current.busy) return
+    setSaving(true)
+    void guard.current.run(() => onSave(edit)).then((result) => {
+      setSaving(false)
+      if (result === 'conflict') setConflict(true)
+      else if (result === 'ok') onClose()
+    }, () => setSaving(false))
   }
 
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} title="Edit passage">
-      <div className="space-y-4 px-4 pb-4">
+      <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 border-0 px-4 pb-4">
+        {conflict && (
+          <div className="space-y-2 rounded-lg bg-accent-soft p-3 text-text" role="alert">
+            <p>This passage was changed on another screen. Your edits are still here but cannot be saved over it. Copy your passage text, close this, and open Edit again to see the latest version.</p>
+            <Button onClick={copyText}>Copy my passage text</Button>
+          </div>
+        )}
         <Field label="Passage">
           <Textarea aria-label="Passage" rows={8} value={text} onChange={(e) => setText(e.target.value)} />
         </Field>
@@ -132,8 +151,8 @@ export function EditPassageSheet({
             </Button>
           </div>
         </Field>
-        <Button variant="primary" className="w-full" onClick={save}>Save</Button>
-      </div>
+        <Button variant="primary" className="w-full" disabled={conflict} onClick={save}>{saving ? 'Saving…' : 'Save'}</Button>
+      </fieldset>
     </Sheet>
   )
 }

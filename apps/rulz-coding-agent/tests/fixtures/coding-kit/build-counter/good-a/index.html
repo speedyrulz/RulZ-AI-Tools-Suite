@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<p id="out">Count: 0</p>
+<button id="inc">+</button>
+<button id="dec">-</button>
+<button id="reset">Reset</button>
+<script>
+let n = 0
+const out = document.getElementById('out')
+const show = () => { out.textContent = 'Count: ' + n }
+document.getElementById('inc').onclick = () => { n++; show() }
+document.getElementById('dec').onclick = () => { n--; show() }
+document.getElementById('reset').onclick = () => { n = 0; show() }
+</script>
+</body>
+</html>

@@ -92,6 +92,8 @@ function defaultsOf(recipe: RecipeSummary | undefined): { width: number; height:
 }
 
 let checkTicket = 0
+/** What a check is about: the mode (its recipe) and the adapter file. An answer is good while this is unchanged. */
+const choiceKey = (s: { mode: string; adapter: string }): string => JSON.stringify([s.mode, s.adapter])
 
 export const useVideo =create<VideoState>()((set, get) => ({
   mode: 'text',
@@ -171,10 +173,12 @@ export const useVideo =create<VideoState>()((set, get) => ({
     const variant = findVariant(recipe, recipe.variants[0].id)
     const models = { ...variant.models, ...(get().adapter ? { adapter: get().adapter } : {}) }
     const ticket = ++checkTicket
+    const key = choiceKey(get())
     const checks = await guard(() => api().recipes.check(recipe.id, variant.id, models))
-    // a newer check (another recipe, adapter file or card) started while this one ran: its answer is stale
-    if (!checks || ticket !== checkTicket) return null
-    set({ checks })
+    // The mode or adapter changed while it ran: the answer is about something else.
+    if (!checks || choiceKey(get()) !== key) return null
+    // A newer check (same choice) may be running: only the newest sets `checks`, this answer is still right.
+    if (ticket === checkTicket) set({ checks })
     return checks
   },
 
@@ -216,17 +220,27 @@ export const useVideo =create<VideoState>()((set, get) => ({
     if (s.submitting || s.blocker()) return false
     set({ submitting: true })
     try {
-      const checks = (await get().runCheck()) ?? get().checks
+      const key = choiceKey(get())
+      const result = await get().runCheck()
+      // null with a changed choice: the check was about something else. Say so instead of submitting unchecked.
+      if (!result && choiceKey(get()) !== key) {
+        notifyError(new Error('The model choice changed while it was being checked. Press Generate again.'))
+        return false
+      }
+      const checks = result ?? get().checks
+      // The state may have moved while the check ran: read it fresh from here on.
+      if (get().blocker()) return false
       const online = selectOnlineIds(useServers.getState())
       const gpu = effectiveGpu(get().gpu, online)
       if (!canGenerate(checks, gpu)) {
         notifyError(new Error('No server can run this video right now. See the list under the button.'))
         return false
       }
-      const seed = s.seedMode === 'fixed' ? s.seed : s.seedMode === 'last' ? (s.lastSeed ?? randomSeed()) : randomSeed()
+      const f = get()
+      const seed = f.seedMode === 'fixed' ? f.seed : f.seedMode === 'last' ? (f.lastSeed ?? randomSeed()) : randomSeed()
       const settings = get().buildSettings(seed)
       if (!settings) return false
-      const req: BatchRequest = { settings, count: 1, seedMode: 'fixed', gpu, ...(s.reference?.itemId && s.mode === 'reference' ? { sourceItemId: s.reference.itemId } : {}) }
+      const req: BatchRequest = { settings, count: 1, seedMode: 'fixed', gpu, ...(f.reference?.itemId && f.mode === 'reference' ? { sourceItemId: f.reference.itemId } : {}) }
       const res = await api().queue.submit(req)
       set({ batchId: res.batchId, lastSeed: seed, note: null })
       return true
@@ -243,15 +257,25 @@ export const useVideo =create<VideoState>()((set, get) => ({
     if (s.submitting || s.blocker() || prompts.length === 0) return false
     set({ submitting: true })
     try {
-      const checks = (await get().runCheck()) ?? get().checks
+      const key = choiceKey(get())
+      const result = await get().runCheck()
+      // null with a changed choice: the check was about something else. Say so instead of submitting unchecked.
+      if (!result && choiceKey(get()) !== key) {
+        notifyError(new Error('The model choice changed while it was being checked. Press Generate again.'))
+        return false
+      }
+      const checks = result ?? get().checks
+      // The state may have moved while the check ran: read it fresh from here on.
+      if (get().blocker()) return false
       const online = selectOnlineIds(useServers.getState())
       const gpu = effectiveGpu(get().gpu, online)
       if (!canGenerate(checks, gpu)) {
         notifyError(new Error('No server can run this video right now. See the list under the button.'))
         return false
       }
-      const first = s.seedMode === 'fixed' ? s.seed : s.seedMode === 'last' ? (s.lastSeed ?? randomSeed()) : randomSeed()
-      const seeds = variationSeeds(s.seedMode === 'random' ? 'random' : 'fixed', first, prompts.length, MAX_SEED)
+      const f = get()
+      const first = f.seedMode === 'fixed' ? f.seed : f.seedMode === 'last' ? (f.lastSeed ?? randomSeed()) : randomSeed()
+      const seeds = variationSeeds(f.seedMode === 'random' ? 'random' : 'fixed', first, prompts.length, MAX_SEED)
       const jobs: { settings: JobSettings }[] = []
       for (let i = 0; i < prompts.length; i++) {
         const settings = get().buildSettings(seeds[i])
@@ -260,7 +284,7 @@ export const useVideo =create<VideoState>()((set, get) => ({
         jobs.push({ settings })
       }
       // like generate(): a clip made from a gallery picture keeps the link to it
-      const res = await api().queue.submitList({ jobs, gpu, ...(s.reference?.itemId && s.mode === 'reference' ? { sourceItemId: s.reference.itemId } : {}) })
+      const res = await api().queue.submitList({ jobs, gpu, ...(f.reference?.itemId && f.mode === 'reference' ? { sourceItemId: f.reference.itemId } : {}) })
       set({ batchId: res.batchId, lastSeed: first, note: null })
       notifyInfo(`Queued ${prompts.length} ${prompts.length === 1 ? 'clip' : 'clips'}, one for each prompt. They are in the Queue.`)
       return true

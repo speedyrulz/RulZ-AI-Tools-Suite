@@ -1,5 +1,5 @@
 import { CloudOff, FileWarning, History } from 'lucide-react'
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { isDirty } from '../lib/autosave'
 import { wordDiff } from '../lib/wordDiff'
 import type { EditorStore } from '../stores/editor'
@@ -89,7 +89,9 @@ export function ConflictSheet({ store }: { store: EditorStore }) {
   const conflict = buffer?.conflict ?? null
   const keep = store((s) => s.keepMine)
   const useDisk = store((s) => s.useDisk)
-  const diff = conflict && buffer ? wordDiff(conflict.diskText, buffer.text) : []
+  const diskText = conflict?.diskText
+  const mine = buffer?.text
+  const diff = useMemo(() => (diskText !== undefined && mine !== undefined ? wordDiff(diskText, mine) : []), [diskText, mine])
   return (
     <Sheet
       open={!!conflict}

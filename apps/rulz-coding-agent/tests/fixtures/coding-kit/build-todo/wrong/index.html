@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<input id="todo-input">
+<button id="add-btn">Add</button>
+<ul id="list"></ul>
+<p id="count">Items: 0</p>
+<script>
+let total = 0
+const list = document.getElementById('list')
+document.getElementById('add-btn').onclick = () => {
+  const input = document.getElementById('todo-input')
+  if (!input.value.trim()) return
+  const li = document.createElement('li')
+  li.textContent = input.value + ' '
+  const b = document.createElement('button')
+  b.textContent = 'Remove'
+  b.onclick = () => li.remove()
+  li.append(b)
+  list.append(li)
+  total++
+  document.getElementById('count').textContent = 'Items: ' + total
+  input.value = ''
+}
+</script>
+</body>
+</html>

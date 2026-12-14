@@ -59,7 +59,11 @@ folder, with text encoder and VAE).
   and has the same layers as A.
 - **Move into models** (own server) moves the file and its recipe into `models/diffusion_models/merged/` or
   `models/checkpoints/merged/`, so ComfyUI lists it. An existing file is never overwritten; the new one gets `-2`,
-  `-3`... instead.
+  `-3`... instead. When the models folder is on another drive (for example `/mnt/d`), the file is first copied to a
+  hidden `.<name>.rulz-part` file there, checked, and only then given its name, so a stopped move never leaves a
+  half-written model that ComfyUI would list; the original is deleted only after that. A move may take up to an hour.
+- **Refresh models** on the Merge page reloads the server's model lists. They also reload by themselves after a merge,
+  LoRA merge or quantize run puts a file into the models folder, and are retried a few times when loading fails.
 - **Cancel** removes only this merge from the queue or stops it while it runs, also on a server you share.
 
 ![The Merge page with a weighted merge and its checks (made-up files)](docs/screenshots/04-merge-dark.png)
@@ -106,7 +110,8 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 - **Saving.** The result and its `.recipe.json` (inputs, weights, mode, rank, app version, the inputs' header hashes)
   are written in a staging folder under the own server's base folder, then moved into `models/loras/merged/`. An
   existing file is never overwritten; the new one gets `-2`, `-3`... instead. **Cancel** stops the merge and removes
-  only its own partial file.
+  only its own partial file. If the move into `loras/merged/` fails, the merged LoRA stays in the staging folder and
+  the error says where. Quitting the app during a LoRA merge stops it and removes its partial file.
 - **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers): exact merge 11 s, shrink to rank 32 about 25 s.
 - LoRA files reached through a symbolic link with an absolute target cannot be read from Windows over
   `\\wsl.localhost\`; use a hard link or a copy in the models folder.
@@ -275,7 +280,9 @@ setting up the machine and downloading.
   would skip the destroy. If the engine hangs, its own watchdog process destroys the machine at the time cap.
 - **Destroyed or not:** after every run the app asks vast.ai whether the machine is gone. It says "destroyed" only with
   proof (the engine's own record, or vast.ai no longer listing the machine). Otherwise the run, its History entry and
-  a notice say **Not confirmed destroyed**, with a link to the vast.ai console and **Check again**. At every app start,
+  a notice say **Not confirmed destroyed**, with a link to the vast.ai console and **Check again**. A check that could
+  not finish (the engine stopped, or vast.ai did not answer for one of the run's records) also counts as not confirmed.
+  At every app start,
   rentals of earlier sessions that were not confirmed gone are checked again.
 - **Keys** are stored encrypted with Windows' own data protection, reach WSL only as environment variables, and are
   hidden in every log, error, report and History entry. The app never shows a stored key again.

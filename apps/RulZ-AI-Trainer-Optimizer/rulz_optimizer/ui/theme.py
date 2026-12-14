@@ -209,6 +209,7 @@ body {
 
 /* text helpers */
 .rulz-muted { color: var(--rz-muted); }
+.rulz-faint { color: var(--rz-faint); }
 .rz-warn { color: var(--rz-warn-text); }
 .rz-ok { color: var(--rz-ok-text); }
 .rz-err { color: var(--rz-err-text); }
@@ -265,6 +266,7 @@ body {
 .q-btn.rz-primary:focus-visible { outline-color: var(--rz-accent-fg); outline-offset: -3px; }
 .q-btn.rz-secondary { background: var(--rz-surface-2); color: var(--rz-text); border: 1px solid var(--rz-border); }
 .q-btn.rz-secondary:hover { background: var(--rz-hover); border-color: var(--rz-border-strong); }
+.q-btn.rz-secondary.rz-on { background: var(--rz-bg); color: var(--rz-heading); border-color: var(--rz-heading); font-weight: 600; }
 .q-btn.rz-ghost { background: transparent; color: var(--rz-muted); }
 .q-btn.rz-ghost:hover { background: var(--rz-hover); color: var(--rz-text); }
 .q-btn.rz-primary.disabled, .q-btn.rz-primary:disabled { box-shadow: none; }

@@ -613,7 +613,8 @@ export function parseOpenRentals(stdout: string): string[] {
  * (`vast._find_by_label`) and which of them are not gone (`reaper._gone`), and the instance id in remote_run.json
  * when its label matches (`reaper._gone` on that id). Never writes mqo's marker: "destroyed" there makes mqo's reaper
  * exit. It writes an app-owned confirmation per run. `always` asks the API even when the marker says destroyed.
- * Prints RULZ_RENTAL|<json> lines only. The key comes from the environment.
+ * Prints RULZ_RENTAL|<json> lines, then RULZ_RENTAL_END when every argument was handled (see rentalCheckComplete). A
+ * row whose check raised carries `error` and no listed/alive data. The key comes from the environment.
  */
 export function buildRentalCheckScript(s: OwnServerSettings, installDir: string, q: { dirs: string[]; labels: string[]; always: boolean }): string {
   const argv = [...q.dirs.map((d) => `dir=${d}`), ...q.labels.map((l) => `label=${l}`), ...(q.always ? ['always'] : [])].map(shellQuote).join(' ')
@@ -630,6 +631,7 @@ export function buildRentalCheckScript(s: OwnServerSettings, installDir: string,
     '    from mqo.remote import reaper, vast',
     'except Exception as exc:',
     '    emit({"error": "mqo or requests could not be loaded (" + type(exc).__name__ + ")"})',
+    '    print("RULZ_RENTAL_END", flush=True)',
     '    sys.exit(0)',
     'key = os.environ.get("VAST_API_KEY", "")',
     'args = sys.argv[1:]',
@@ -669,10 +671,18 @@ export function buildRentalCheckScript(s: OwnServerSettings, installDir: string,
     '            f.write("confirmed")',
     '    except OSError:',
     '        pass',
+    'def failed(out, exc):',
+    '    # A partial answer is not evidence: the row is marked failed and never counts as gone.',
+    '    out["listed"] = None',
+    '    out["alive"] = None',
+    '    out["error"] = "check failed (" + type(exc).__name__ + ")"',
     'for a in args:',
     '    if a.startswith("label="):',
     '        out = {"label": a[6:], "listed": None, "alive": None, "instance": None, "instanceGone": None}',
-    '        ask(a[6:], out)',
+    '        try:',
+    '            ask(a[6:], out)',
+    '        except Exception as exc:',
+    '            failed(out, exc)',
     '        emit(out)',
     '        continue',
     '    if not a.startswith("dir="):',
@@ -690,39 +700,47 @@ export function buildRentalCheckScript(s: OwnServerSettings, installDir: string,
     '                # Empty lookup is unknown: the user must check the vast.ai console.',
     '                remember(d, out, ".rulz-rental-pending-confirmed")',
     '        except OSError:',
+    '            out["listed"] = None',
+    '            out["alive"] = None',
     '            out["error"] = "pending label could not be read"',
+    '        except Exception as exc:',
+    '            failed(out, exc)',
     '        emit(out)',
     '    for marker in sorted(glob.glob(os.path.join(glob.escape(d), ".mqo-*.state"))):',
     '        run_id = os.path.basename(marker)[len(".mqo-"):-len(".state")]',
-    '        valid_run = re.fullmatch(r"[A-Za-z0-9._-]+", run_id) is not None',
+    '        out = {"dir": d, "run": run_id, "state": "", "label": None, "listed": None, "alive": None, "instance": None, "instanceGone": None, "cost": None}',
     '        try:',
-    '            with open(marker, encoding="utf-8") as f:',
-    '                state = f.read().strip()',
-    '        except OSError:',
-    '            state = ""',
-    '        out = {"dir": d, "run": run_id, "state": state[:32], "label": None, "listed": None, "alive": None, "instance": None, "instanceGone": None, "cost": None}',
-    '        try:',
-    '            with open(os.path.join(d, "job.json"), encoding="utf-8-sig") as f:',
-    '                out["label"] = vast._label(json.load(f), run_id)',
-    '        except Exception:',
-    '            pass',
-    '        try:',
-    '            with open(os.path.join(d, "remote_run.json"), encoding="utf-8") as f:',
-    '                rr = json.load(f)',
-    '            if isinstance(out["label"], str) and out["label"] and rr.get("label") == out["label"]:',
-    '                out["instance"] = rr.get("instance_id")',
-    '                out["cost"] = rr.get("cost_usd")',
-    '        except Exception:',
-    '            pass',
-    '        if always or state != "destroyed":',
-    '            if out["label"]:',
-    '                ask(out["label"], out)',
-    '            note_instance(out)',
-    '        if valid_run:',
-    '            remember(d, out, ".rulz-rental-confirmed-" + run_id)',
+    '            valid_run = re.fullmatch(r"[A-Za-z0-9._-]+", run_id) is not None',
+    '            try:',
+    '                with open(marker, encoding="utf-8") as f:',
+    '                    state = f.read().strip()',
+    '            except OSError:',
+    '                state = ""',
+    '            out["state"] = state[:32]',
+    '            try:',
+    '                with open(os.path.join(d, "job.json"), encoding="utf-8-sig") as f:',
+    '                    out["label"] = vast._label(json.load(f), run_id)',
+    '            except Exception:',
+    '                pass',
+    '            try:',
+    '                with open(os.path.join(d, "remote_run.json"), encoding="utf-8") as f:',
+    '                    rr = json.load(f)',
+    '                if isinstance(out["label"], str) and out["label"] and rr.get("label") == out["label"]:',
+    '                    out["instance"] = rr.get("instance_id")',
+    '                    out["cost"] = rr.get("cost_usd")',
+    '            except Exception:',
+    '                pass',
+    '            if always or state != "destroyed":',
+    '                if out["label"]:',
+    '                    ask(out["label"], out)',
+    '                note_instance(out)',
+    '            if valid_run:',
+    '                remember(d, out, ".rulz-rental-confirmed-" + run_id)',
+    '        except Exception as exc:',
+    '            failed(out, exc)',
     '        emit(out)',
+    'print("RULZ_RENTAL_END", flush=True)',
     'RULZ_PY',
-    'true',
     ''
   ].join('\n')
 }
@@ -741,6 +759,14 @@ export interface RentalCheckRow {
   instanceGone: boolean | null
   cost: number | null
   error: string | null
+}
+
+/**
+ * Whether the rental check ran to its end: its last act is a `RULZ_RENTAL_END` line. Without it (a crash or a timeout
+ * mid-loop) the rows are partial and must not be trusted. Looks at the raw stdout.
+ */
+export function rentalCheckComplete(stdout: string): boolean {
+  return /^RULZ_RENTAL_END\r?$/m.test(stdout)
 }
 
 const ids = (v: unknown): number[] | null => (Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)) : null)
@@ -797,6 +823,11 @@ export function rentalVerdict(rows: RentalCheckRow[], createAttempted: boolean):
     if (r.listed && r.listed.length > 0 && r.alive && r.alive.length > 0) rowAlive.push(...r.alive)
     if (rowAlive.length) {
       alive.push(...rowAlive)
+      continue
+    }
+    // A row whose check failed is never evidence, and it blocks "destroyed" for the whole answer.
+    if (r.error !== null) {
+      required++
       continue
     }
     // A gone instance id is proof only when the label lookup itself worked (listed not null).

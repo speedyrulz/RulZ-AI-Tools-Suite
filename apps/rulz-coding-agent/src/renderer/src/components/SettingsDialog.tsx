@@ -2,7 +2,8 @@ import { ChevronDown, Eye, EyeOff, FolderOpen, RefreshCw, Smartphone } from 'luc
 import { useEffect, useRef, useState } from 'react'
 import { MAX_INSTRUCTION_CHARS } from '@shared/defaults'
 import type { RemotePairing, RemoteStatus, Theme, ToolServersInfo } from '@shared/types'
-import { invoke, on } from '../lib/api'
+import { toast } from 'sonner'
+import { errorMessage, invoke, on } from '../lib/api'
 import { cn, relativeTime } from '../lib/format'
 import { activeModelId, useApp } from '../stores/app'
 import { ApprovalChooser, ModelSelect } from './common'
@@ -96,6 +97,8 @@ function PhoneAccess() {
     setBusy(true)
     try {
       setStatus(await invoke('remote:setEnabled', enabled))
+    } catch (e) {
+      toast.error(errorMessage(e))
     } finally {
       setBusy(false)
     }
@@ -135,7 +138,7 @@ function PhoneAccess() {
                 {showCode ? <EyeOff size={14} /> : <Eye size={14} />}
               </button>
             </p>
-            <Button size="sm" onClick={() => void newCode()} title="Phones using the old code are disconnected">
+            <Button size="sm" onClick={() => newCode().catch((e) => toast.error(errorMessage(e)))} title="Phones using the old code are disconnected">
               <RefreshCw size={12} /> Make a new code
             </Button>
           </div>
@@ -312,7 +315,7 @@ export function SettingsDialog() {
                 <NumberInput value={settings.maxSteps} min={5} max={500} onChange={(v) => v !== null && v >= 5 && v <= 500 && void update({ maxSteps: Math.round(v) })} />
               </Field>
               <Field label="Time limit for one command (minutes)" inline>
-                <NumberInput value={settings.commandTimeoutMin} min={1} max={120} onChange={(v) => v && void update({ commandTimeoutMin: v })} />
+                <NumberInput value={settings.commandTimeoutMin} min={1} max={120} onChange={(v) => v !== null && v >= 1 && v <= 120 && void update({ commandTimeoutMin: Math.round(v) })} />
               </Field>
             </div>
           )}

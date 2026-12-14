@@ -20,12 +20,77 @@ Windows desktop app for captioning image datasets with a local vision LLM.
   file name (hover for the whole reason). Show only those with the **Needs review** filter. It finds captions
   cut off by the token limit or mid-sentence, refusals, chat text ("Sure, here is…"), "This image shows…",
   markdown or leftover model tokens, repeated phrases, captions much shorter or longer than the rest,
-  duplicates, and words you flag yourself. Switch each check on or off in **Settings ▸ Caption check**.
+  duplicates, and words you flag yourself. Two more checks look for words you name in **Settings ▸ Caption
+  check**: **Required words** (a caption is flagged as "missing word" when it lacks one, for example your
+  trigger word; the prefix counts) and **Banned words** (flagged as "banned word"). Switch each check on or off
+  in **Settings ▸ Caption check**.
+- **Placeholders** in prompts: `{folder}` (the image's folder name), `{filename}` (its file name without the
+  extension) and `{trigger}` (the **Trigger word** field in the prompt dock's OUTPUT section) work in the system
+  prompt, the user message, the **Caption prefix**, the **Caption suffix** and the required words, and each image
+  gets its own text. Underscores in a folder or file name become spaces (`red_dress` gives "red dress"). Any
+  other `{text}`, such as a JSON example, stays as written. **Preview** shows the filled text for the first
+  selected image (or the first one in the grid).
+- **Captions ▸ Re-caption flagged…** captions again only the images the caption check flags (the ones **Needs
+  review** shows, not counting those you marked as checked) among the images the grid shows. A small dialog asks
+  for the prompt (the current one, or a saved one) and **Max new tokens** for this run only; neither is saved.
+  It runs like **Caption Selected**, replaces those captions and is one undo step.
+- **Captions ▸ Folder settings…** gives a folder of the list its own **system prompt**, **user message**, **caption
+  prefix**, **caption suffix** and **trigger word**, for a list that mixes folders (two people, or a person and a
+  style). Pick a folder, tick **Override** for each field it should change; a field left unticked uses the main
+  setting. The nearest folder with settings wins: a folder's settings also cover its subfolders, unless a
+  subfolder has its own. The settings are kept in the app's own settings, nothing is written into your dataset
+  folders. They apply when captioning on this PC, in **Caption on vast.ai** (the run keeps a copy, so a result
+  read after a restart uses the same values), in **Preview** (which says when a folder's settings apply) and in
+  the caption check (the prefix, suffix and trigger word, and so the `{trigger}` in required words, are the
+  image's folder's).
+- **Video clips (2.0.0)**: clips (`.mp4 .mov .webm .mkv .avi .m4v`, the six RulZ Trainer reads) are listed, previewed
+  and captioned like images; the caption of `clip.mp4` is `clip.txt` next to it. The model reads pictures, so the
+  app pulls **Frames per clip** (default 4, 1 to 8) evenly spaced still frames out of each clip with ffmpeg and sends
+  them together in **one** request, in time order: the model must read several images at once (if the server refuses
+  them the message says so; try Frames per clip = 1). The frames are sent at the smaller of **Frame size** (default
+  768 px, **Settings ▸ Video clips**) and **Resize longest image side to**, so several frames do not overflow the
+  context. **Settings ▸ Video clips** also holds the clips' own **system prompt** and **user message**; a clip uses
+  those instead of the main prompt and any folder's own prompts (the folder's prefix, suffix and trigger word still
+  apply, and the `{folder}` `{filename}` `{trigger}` placeholders work). The grid shows the clip's middle frame with a
+  **clip** mark; the large preview (Space) shows the frames the model will get, no playback. **Export dataset**
+  copies clips and their captions too (big files in pieces, so Cancel works at once). It needs **ffmpeg and
+  ffprobe on PATH** (`winget install Gyan.FFmpeg`, then restart the app); without them clips are still listed, with a
+  plain placeholder, and captioning one fails with that hint while the images carry on. **Compare prompts** and
+  **Caption on vast.ai** work on images only: they leave clips out and say how many.
+- **Captions ▸ Compare prompts…** (also in the right-click menu) runs 2 or 3 prompts, or one prompt 2 or 3 times,
+  on 1 to 4 selected images and shows the captions side by side. Choose which one to keep for each image (or keep
+  the current caption); nothing is written until you save, and the kept captions are one undo step. It works with
+  the local servers or external endpoints, not on vast.ai, and not while a captioning job is running.
+- **File ▸ Export dataset…** (also **Export selected…** in the right-click menu) copies the images and their
+  captions into a **new dataset folder**, by default in RulZ Trainer's `datasets` folder so it shows up in the
+  Trainer's list (the app looks for a `RulzTrainer` folder next to it, or asks you to find it). Choose all listed
+  images or only the selected ones. Images without a caption are always left out and counted; **Leave out flagged
+  images** also skips the ones the caption check flags. Each source folder keeps its name in the new dataset, and
+  a **repeat count** above 1 exports it as `N_name` (for example `10_anna`): RulZ Trainer reads those names only
+  when its **Folder repeats** setting is on, Kohya and OneTrainer always. **Also write metadata.jsonl** adds a
+  Hugging Face image-folder file for other trainers. The captions are the ones in the list now, and your own
+  images and caption files are never changed: everything is copied into `<name>.rulz-partial`, which is renamed
+  only when all of it is copied, and removed when you cancel or a file can't be read. The copy runs in the
+  background with a progress bar and checks the free space first.
+- **Edit ▸ Remove banned words…** takes the **Banned words** out of the captions of the selected images or all
+  images shown: whole words or phrases in any case, then the commas and spaces around them are tidied up
+  ("a woman, blonde hair, smiling" becomes "a woman, smiling"). It lists before and after for the changed
+  captions first, skips a caption that would end up empty, and is one undo step.
 - **Edit ▸ Find and Replace** (Ctrl+H) and **Edit ▸ Add Text to Captions** change many captions at once, on the
   selected images or on all images the grid shows: plain text or a regular expression, match case, whole
   words, and a live count of what would change before you apply it.
 - **Undo and redo** (Ctrl+Z / Ctrl+Y) for caption changes: typing, bulk edits, clearing captions and captions
   written by a captioning run, one step per edit or per run (the last 30 steps).
+- **Large preview**: press **Space** on the grid, double-click a thumbnail, or use **View ▸ Preview** (or
+  **Preview** in the right-click menu) to see the image at full size next to its caption. Edit the caption there;
+  only text you typed is saved. **Page Down / Page Up** go to the next / previous image (so do **Left / Right**
+  when the caption box is not selected), **Ctrl+Enter** saves and goes to the next one, **Tab** switches between
+  the image and the caption box, **Esc** closes. It steps through the images in the order and filter the grid
+  shows, and the caption check's findings for the image are listed under the caption.
+- **View ▸ Tags and words** opens a panel that counts the tags (comma-separated) or the words in all captions.
+  Click a row to show only the images with it in the grid, **Clear** shows all again. **Rename…** and
+  **Delete…** change that tag or word in every caption that has it: each lists before and after first, and is
+  one undo step.
 
 ## Run
 
@@ -61,6 +126,10 @@ PATH. If that first run was interrupted, delete `.venv` and run it again: the pa
 model from Hugging Face, uploads your images, captions them there and brings the captions back: they are written
 next to the images exactly as in a local run (the same prefix, suffix, caption check, "kept your edit" rules, and
 the whole run is one undo step). At the end the instance is destroyed or stopped, as you chose before renting.
+
+Placeholders (`{folder}`, `{filename}`, `{trigger}`) work here too: each image is sent its own filled prompt, and the
+prefix and suffix are filled for each image when its caption is written (also when the captions are downloaded
+after a restart).
 
 **Tested live with the 16 GB model only.** A full run (one RTX A4000, 10 images) rented, installed llama.cpp `b12407`
 (the Linux CUDA 12.8 release packages, no checksum pinned), downloaded the model, captioned every image, wrote the

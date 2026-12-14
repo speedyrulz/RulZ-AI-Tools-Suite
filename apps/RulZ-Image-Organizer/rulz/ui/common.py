@@ -6,11 +6,14 @@ import subprocess
 from datetime import datetime
 
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
+                           QShortcut)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+                               QWidget)
 
 from .. import config
 from ..db import Photo
+from ..imaging import local_datetime
 from . import theme
 from .tilegrid import Section, Tile
 
@@ -27,6 +30,14 @@ def button(text: str = "", icon: str | None = None, *, primary=False, flat=False
     if tooltip:
         b.setToolTip(tooltip)
     return b
+
+
+def menu_action(menu, icon_name: str, text: str, slot=None, token: str = "text", size: int = 20):
+    """A menu entry whose icon follows the theme: a plain theme.icon() keeps its colour after a Dark/Light switch."""
+    a = menu.addAction(theme.icon(icon_name, theme.C[token], size), text, slot) if slot is not None \
+        else menu.addAction(theme.icon(icon_name, theme.C[token], size), text)
+    a.setProperty("_rulzThemeIcon", f"{icon_name}|{token}|{size}")  # theme.retheme_widgets() reads this
+    return a
 
 
 def label(text: str = "", name: str | None = None, wrap=False) -> QLabel:
@@ -54,6 +65,10 @@ class SelectionBar(QFrame):
         self.close_btn.setToolTip("Clear selection (Esc)")
         self.close_btn.setCursor(Qt.PointingHandCursor)
         self.close_btn.clicked.connect(self.cleared.emit)
+        # Esc works wherever the focus is while the bar is shown (after a click on one of its buttons the
+        # focus is on that button, not the grid). A shortcut of a hidden widget never fires.
+        self._esc = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self._esc.activated.connect(self.cleared.emit)
         self.text = QLabel()
         lay.addWidget(self.close_btn)
         lay.addWidget(self.text)
@@ -139,28 +154,39 @@ def face_image(face_id: int | None) -> str:
 
 
 def photo_tile(ph: Photo) -> Tile:
-    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph)
+    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
 
 
-def month_sections(photos: list[Photo]) -> list[Section]:
+def month_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
+    """Photos (newest first) grouped by the month they were taken: "June 2019"."""
+    return _dated_sections(photos, make_tile, "%B %Y", lambda dt: (dt.year, dt.month))
+
+
+def year_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
+    """Photos (newest first) grouped by the year they were taken: "2019"."""
+    return _dated_sections(photos, make_tile, "%Y", lambda dt: dt.year)
+
+
+def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Section]:
     sections: list[Section] = []
     current = None
-    labels: dict[tuple[int, int], str] = {}  # strftime is slow; format each month once
+    labels: dict = {}  # strftime is slow; format each group once
     for ph in photos:
         try:
-            dt = datetime.fromtimestamp(ph.taken_at) if ph.taken_at else None
+            dt = local_datetime(ph.taken_at) if ph.taken_at else None
         except (OSError, OverflowError, ValueError):
             dt = None
         if dt is None:
             key = "Unknown date"
         else:
-            key = labels.get((dt.year, dt.month))
+            g = group(dt)
+            key = labels.get(g)
             if key is None:
-                key = labels[(dt.year, dt.month)] = dt.strftime("%B %Y")
+                key = labels[g] = dt.strftime(fmt)
         if key != current:
             sections.append(Section(key))
             current = key
-        sections[-1].tiles.append(photo_tile(ph))
+        sections[-1].tiles.append(make_tile(ph))
     for s in sections:
         s.subtitle = f"{len(s.tiles):,} photo{'s' if len(s.tiles) != 1 else ''}"
     return sections
@@ -184,6 +210,22 @@ def open_default(path: str) -> None:
         os.startfile(path)
     except OSError:
         pass
+
+
+def h_scroll(content: QWidget, height: int) -> QScrollArea:
+    """A strip that scrolls sideways (the theme hides horizontal scroll bars; this one keeps a thin one)."""
+    area = QScrollArea()
+    area.setWidget(content)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setFixedHeight(height)
+    area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    theme.set_style(area, "QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget "
+                          "{ background: transparent; } QScrollBar:horizontal { height: 8px; margin: 0 2px; } "
+                          "QScrollBar::handle:horizontal { background: %(border_strong)s; border-radius: 4px; "
+                          "min-width: 40px; } QScrollBar::handle:horizontal:hover { background: %(muted)s; }")
+    return area
 
 
 def hline() -> QFrame:
