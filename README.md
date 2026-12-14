@@ -15,13 +15,19 @@ can ask an AI assistant on your PC for a second opinion.
 
 1. **Recommend**: pick a model, point at your dataset folder(s), set what you want, and get a settings table. Every row
    has the value, why, a confidence chip (a word such as Confirmed or Guess, never a code) and the sources. The dataset
-   folders are scanned recursively; hidden folders are skipped.
+   folders are scanned recursively; hidden folders are skipped. After a scan, **caption checks** warn about captions
+   that lack the trigger word, are very short or very long, or describe fixed traits such as hair or eye colour, with a
+   *Show files* list of the file names. Under *Queue locally* and *Queue on vast.ai* a line says how long the run will
+   train (and, on vast.ai, about what it costs), worked out from your own earlier runs of the same model. With no
+   earlier run it says so; it is never made up. It reads the training clock of runs from RulZ AI Trainer 4.10.0 or newer.
 2. **Runs**: read RulZ AI Trainer run folders, see likeness over steps, the best checkpoint by face, body and combined
    with its probe images, the samples of any step, the flaws the numbers show (including out-of-memory errors in the
-   log), tick the flaws you see in the images, and get a corrected next config.
+   log), tick the flaws you see in the images, and get a corrected next config. **Copy to ComfyUI** puts a best
+   checkpoint into your ComfyUI loras folder under a clear name (needs RulZ AI Trainer 4.14.0 or newer).
 3. **Ask AI**: send the knowledge for your model, the dataset summary, the recommendation and/or the run analysis to
    Claude Code, Codex, Grok Build or Antigravity (your choice) and read the answer.
-4. **Knowledge**: browse the knowledge base per model, read-only.
+4. **Knowledge**: browse the knowledge base per model, read-only, and see where it is thin (what is still a guess,
+   only reported, disputed or old) so a test run can aim at it.
 5. **Settings**: the RulZ AI Trainer folder, the default AI helper, export folder, extra run folders. The look (dark
    or light) is the sun / moon button at the top right.
 
@@ -72,6 +78,12 @@ does not touch anything else of the trainer's by hand: validating and queueing r
 trainer's own Python (`TrainConfig`, `TrainQueue`, `rulz_fleet.py`), so the queue and fleet formats stay the trainer's.
 The same panel appears for the corrected config on the Runs tab.
 
+Under **Queue locally** and **Queue on vast.ai** the panel shows the time estimate: the median seconds per step of your
+earlier runs of the same model (runs of the same resolution and batch size when there are any) times the number of steps.
+For vast.ai it adds a cost range from the hourly prices of the instances the fleet knows. Hover the line for what it
+leaves out (model download and loading are not counted, and a rented GPU may be slower or faster than your own). Runs
+made with RulZ AI Trainer older than 4.10.0 have no training clock and are not counted.
+
 If you give a **base config** (an earlier `config.yaml`), its model and hardware settings (model paths, quantisation,
 block swap, attention, devices) are kept and the recommendation overlays the training settings only.
 
@@ -83,7 +95,12 @@ The Runs tab searches the trainer's `output` folder, pulled vast.ai runs (`~/.ru
 `~/.rulz_vast/fleet/runs`) and any folder you add. Pick a run to see:
 
 - a line chart of face, body and combined likeness against step,
-- the best checkpoint for each, with the probe images saved near that step (click one to enlarge),
+- the best checkpoint for each, with the probe images saved near that step (click one to enlarge). Next to each best
+  checkpoint file, **Copy to ComfyUI** copies it into the ComfyUI loras folder as `<job>_step<step>_<face|body|combined>
+  .safetensors`, in a sub-folder named for the model. It asks before replacing a different file of the same name (*Keep
+  both*, *Replace* or *Cancel*) and does nothing when the same file is already there. The folder is the one set in RulZ AI
+  Trainer, else the one the RulZ ComfyUI Launcher knows. The copy runs the trainer's own code, so it needs RulZ AI Trainer
+  4.14.0 or newer,
 - the run's **samples**: pick a step, newest first; the best checkpoint's step is marked,
 - what the numbers show (for example peaked early, lost framing, collapsed learning rate),
 - a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...),
@@ -135,6 +152,11 @@ evidence for each fact, and carries no names or dataset details. Each setting ha
 Each chip also has an icon and a tooltip, so no rating depends on colour alone. Settings that come from the trainer's own
 setup wizard name it as their source. The Knowledge tab also lists the dataset rules (advice on the dataset itself) and
 any problems found in the knowledge files when they were loaded.
+
+The Knowledge tab's **Where the knowledge is thin** section shows, for the model you picked, how many settings are still
+a Guess, only Reported or Disputed, how many sources are more than six months old and how many questions are open, with
+a plain line for each, plus one table of all models (Guess, Reported, Disputed, Measured, newest source) with the
+thinnest first. Aim a test run at the gaps that teach most.
 
 The knowledge changes with the models. The Knowledge tab shows exactly what the recommendation used.
 
