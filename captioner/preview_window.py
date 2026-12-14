@@ -18,7 +18,7 @@ HINT = ("Page Down / Page Up: next / previous image.  Left / Right: the same, wh
 
 
 class _FrameSignals(QObject):
-    done = Signal(str, object, str)  # clip path, [QImage] (or None), error text
+    done = Signal(str, object, str, int)  # clip path, [QImage] (or None), error text, request number
 
 
 def frame_grid(n, area):
@@ -113,6 +113,7 @@ class PreviewWindow(QDialog):
         super().__init__(parent)
         self.model, self.proxy, self.on_error = model, proxy, on_error
         self.settings = settings  # a callable giving the settings (frames per clip, frame size), or None
+        self._clip_gen = 0  # number of the latest frame request: an older answer is ignored
         self._clip_cancel = threading.Event()  # stops the frames of the clip being cut when another is shown
         self._frame_sig = _FrameSignals()
         self._frame_sig.done.connect(self._frames_ready)
@@ -254,6 +255,7 @@ class PreviewWindow(QDialog):
 
     def _stop_clip(self):
         """Stop cutting the frames of the clip shown before."""
+        self._clip_gen += 1  # whatever is still on its way is stale
         self._clip_cancel.set()
         video.kill_all("preview")
 
@@ -272,6 +274,8 @@ class PreviewWindow(QDialog):
         self.view.set_message("Cutting frames…")
         cancel = self._clip_cancel = threading.Event()
         sig = self._frame_sig
+        self._clip_gen += 1
+        gen = self._clip_gen
 
         def work():
             try:
@@ -282,15 +286,15 @@ class PreviewWindow(QDialog):
             except Exception as e:  # noqa: BLE001
                 result = (None, str(e))
             try:
-                sig.done.emit(path, result[0], result[1])
+                sig.done.emit(path, result[0], result[1], gen)
             except RuntimeError:  # the window is gone
                 pass
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _frames_ready(self, path, imgs, error):
-        if path != self.path or not video.is_video(path):
-            return  # another file is shown now
+    def _frames_ready(self, path, imgs, error, gen=None):
+        if path != self.path or not video.is_video(path) or (gen is not None and gen != self._clip_gen):
+            return  # another file is shown now, or this answer is from an earlier visit to the same one
         if imgs:
             self.view.set_frames(imgs)
         else:

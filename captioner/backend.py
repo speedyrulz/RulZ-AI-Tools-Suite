@@ -609,6 +609,8 @@ class CaptionEngine(QObject):
             nxt = self._take(pool, max_side, s)  # encode the next image while this one is in flight
             try:
                 b64 = fut.result()
+                if isinstance(b64, list) and self._cancel.is_set():
+                    raise video.Cancelled()  # Stop came while the last frame was being cut: nothing is sent
                 self.started.emit(path)
                 with self._lock:
                     self._in_flight += 1
