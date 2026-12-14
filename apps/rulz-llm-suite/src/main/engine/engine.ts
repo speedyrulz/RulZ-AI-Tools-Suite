@@ -17,7 +17,8 @@ export function candidateDirs(configured: string): string[] {
 }
 
 export function parseVersion(output: string): string | undefined {
-  return output.match(/version:\s*([^\r\n]+)/i)?.[1]?.trim()
+  // Anchored to a line start, so a backend line that mentions "version:" cannot stand in for llama-server's own.
+  return output.match(/^[ \t]*version:\s*([^\r\n]+)/im)?.[1]?.trim()
 }
 
 export function parseDevices(output: string): EngineDevice[] {
@@ -31,7 +32,8 @@ export function parseDevices(output: string): EngineDevice[] {
 
 /** Finds and validates the user's llama-server build. */
 export class EngineService {
-  private cached: EngineInfo | null = null
+  /** The last working probe and the configured path it was for. */
+  private cached: { path: string; info: EngineInfo } | null = null
   /** The probe running now and the configured path it is for. */
   private pending: { path: string; info: Promise<EngineInfo> } | null = null
 
@@ -46,13 +48,14 @@ export class EngineService {
    * share it; only a working engine is cached, so a fixed build is picked up on the next call.
    */
   getInfo(refresh = false): Promise<EngineInfo> {
-    if (this.cached && !refresh) return Promise.resolve(this.cached)
     const path = this.getConfiguredPath()
+    // Only for the folder configured now: a changed setting must never get the old folder's answer.
+    if (this.cached && !refresh && this.cached.path === path) return Promise.resolve(this.cached.info)
     if (this.pending?.path === path) return this.pending.info
     const info = this.probe(path).then((result) => {
       // A probe for a folder that has since been changed must not replace the newer result.
       if (this.pending?.info === info) this.pending = null
-      if (path === this.getConfiguredPath()) this.cached = result.ok ? result : null
+      if (path === this.getConfiguredPath()) this.cached = result.ok ? { path, info: result } : null
       return result
     })
     this.pending = { path, info }

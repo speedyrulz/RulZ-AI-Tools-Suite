@@ -41,6 +41,10 @@ export interface EngineUpdateCheck {
 }
 
 export interface EngineUpdateStatus {
+  /** Grows with each snapshot; the window ignores one older than what it has. */
+  seq: number
+  /** Grows with each accepted update; a new one means a new log. */
+  runId: number
   /** An update is running. */
   running: boolean
   /** A switch is running. */

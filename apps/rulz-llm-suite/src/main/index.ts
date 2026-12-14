@@ -584,7 +584,7 @@ async function main(): Promise<void> {
     const next = settingsForRenderer(saved)
     if (saved.phonePort !== before.phonePort) void phone.access.start()
     if (next.modelsDir !== before.modelsDir) void library.scan()
-    if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }) }
+    if (next.enginePath !== before.enginePath) { calibrationBuild = undefined; void engine.getInfo(true).then((info) => { calibrationBuild = info.version }).finally(() => void updater.engineChanged()) }
     if (next.theme !== before.theme) mainWindow?.setBackgroundColor(windowBackground(next.theme))
     if (!next.minimizeToTray && !next.closeToTray && tray) showMainWindow()
     // The key, CORS and model settings are read per request; the address needs a new listener, or
@@ -618,11 +618,12 @@ async function main(): Promise<void> {
   handle('engine:info', async (refresh) => { const info = await engine.getInfo(refresh); calibrationBuild = info.version; return info })
   handle('engineUpdate:status', () => updater.freshStatus())
   handle('engineUpdate:check', () => updater.checkNow())
-  handle('engineUpdate:start', (req) => updater.start({ build: Number(req?.build), addUpstream: req?.addUpstream === true }))
+  // The updater checks the shapes of these requests itself (start, switch, cleanup).
+  handle('engineUpdate:start', (req) => updater.start(req))
   handle('engineUpdate:cancel', () => void updater.cancel())
   handle('engineUpdate:log', () => updater.logLines())
   handle('engineUpdate:switch', async (target, unloadFirst) => {
-    const r = await updater.switchTo(target, unloadFirst === true)
+    const r = await updater.switchTo(target, unloadFirst)
     return r.ok ? { ...r, settings: settingsForRenderer(r.settings) } : r
   })
   handle('engineUpdate:cleanupList', () => updater.cleanupList())

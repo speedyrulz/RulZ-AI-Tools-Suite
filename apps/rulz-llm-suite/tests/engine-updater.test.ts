@@ -9,10 +9,14 @@ import type { EngineBuildRecord } from '@shared/engineUpdate'
 import type { AppSettings, EngineInfo } from '@shared/types'
 import { CheckoutLock } from '../src/main/engine/checkoutLock'
 import { EngineService } from '../src/main/engine/engine'
+import { parseVersion } from '../src/main/engine/engine'
 import {
+  buildConfigOf,
   cmakeArgsFromCache,
   EngineUpdater,
   isUpstreamUrl,
+  parseRemotes,
+  spawnProc,
   nextBuildFolder,
   parseBuild,
   pickNewestBuildRelease,
@@ -113,25 +117,30 @@ interface GitWorld {
   stderrNoise?: string
   /** What rev-list --count prints instead of the number. */
   countText?: string
+  /** Untracked, non-ignored files (ls-files --others --exclude-standard). */
+  untracked?: string
+  /** git merge --ff-only refuses (an untracked file in the way). */
+  mergeFails?: boolean
 }
 
 const ORIGIN = 'origin\thttps://github.com/speedyrulz/llama.cpp (fetch)\norigin\thttps://github.com/speedyrulz/llama.cpp (push)\n'
 const WITH_UPSTREAM = ORIGIN + 'upstream\tgit@github.com:ggml-org/llama.cpp.git (fetch)\nupstream\tgit@github.com:ggml-org/llama.cpp.git (push)\n'
 
 /** The whole fake world of one update: the checkout, git, cmake, the new exe and GitHub. */
-function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string; cmakeGate?: Promise<ProcResult>; settings?: Partial<AppSettings> } = {}) {
+function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string; versionCode?: number; cmakeGate?: Promise<ProcResult>; settings?: Partial<AppSettings>; releases?: unknown[][]; exeRel?: string[] } = {}) {
   const git: GitWorld = { head: 12990, remotes: WITH_UPSTREAM, dirty: '', shallow: 'false', branch: 'master', headInTag: 0, tagInHead: 1, ...opts }
-  const disk = fakeFs([join(CO, '.git'), join(CO, 'CMakeLists.txt'), join(OLD_BUILD, 'CMakeCache.txt'), OLD_EXE, 'C:/Program Files/CMake/bin/cmake.exe'], {
+  const oldExe = opts.exeRel ? join(OLD_BUILD, ...opts.exeRel, 'llama-server.exe') : OLD_EXE
+  const disk = fakeFs([join(CO, '.git'), join(CO, 'CMakeLists.txt'), join(OLD_BUILD, 'CMakeCache.txt'), oldExe, 'C:/Program Files/CMake/bin/cmake.exe'], {
     [join(OLD_BUILD, 'CMakeCache.txt')]: CACHE
   })
-  const calls: { cmd: string; args: string[]; env?: NodeJS.ProcessEnv }[] = []
+  const calls: { cmd: string; args: string[]; env?: NodeJS.ProcessEnv; timeoutMs?: number }[] = []
   const settings = fakeSettings(opts.settings)
   /** Settings as they were when cmake configure started. */
   let atConfigure: AppSettings | null = null
   let pid = 1000
   const ok = (output = ''): ProcResult => ({ code: 0, output, stdout: output })
   const spawn: SpawnProc = (cmd, args, o) => {
-    calls.push({ cmd, args, env: o.env })
+    calls.push({ cmd, args, env: o.env, timeoutMs: o.timeoutMs })
     const run = async (): Promise<ProcResult> => {
       if (cmd === 'git') {
         const a = args.join(' ')
@@ -149,11 +158,13 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
           return ok()
         }
         if (a.startsWith('merge-base --is-ancestor HEAD')) return { code: git.headInTag, output: '', stdout: '' }
-        if (a.startsWith('merge-base --is-ancestor b')) return { code: git.tagInHead, output: '', stdout: '' }
+        if (a.startsWith('merge-base --is-ancestor refs/tags/')) return { code: git.tagInHead, output: '', stdout: '' }
         if (args[0] === 'merge') {
-          git.head = Number(args[2].slice(1))
+          if (git.mergeFails) return { code: 128, output: 'error: The following untracked working tree files would be overwritten by merge:\n\tfoo.txt', stdout: '' }
+          git.head = Number(args[2].replace('refs/tags/b', ''))
           return ok('Fast-forward')
         }
+        if (a === 'ls-files --others --exclude-standard') return ok(git.untracked ?? '')
         if (a === 'rev-parse --short=9 HEAD') return ok('abc123def')
         return { code: 1, output: `unexpected git ${a}`, stdout: '' }
       }
@@ -164,7 +175,7 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
       }
       if (args[0] === '--build') {
         const r = opts.cmakeGate ? await opts.cmakeGate : ok('Build succeeded.')
-        if (r.code === 0) disk.add(join(args[1], 'bin', 'Release', 'llama-server.exe'))
+        if (r.code === 0) disk.add(join(args[1], 'bin', args[args.indexOf('--config') + 1], 'llama-server.exe'))
         return r
       }
       return { code: 1, output: 'unexpected cmake', stdout: '' }
@@ -175,12 +186,13 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
     })
     return { pid: ++pid, done }
   }
-  const info: EngineInfo = { ok: true, exePath: OLD_EXE, version: '1.0.0-dev (build 12681, commit d141011c2)', devices: [{ id: 'CUDA0', name: 'a' }, { id: 'CUDA1', name: 'b' }] as EngineInfo['devices'], searched: [] }
-  const engine = { getInfo: vi.fn(async () => info), setSwitching: vi.fn() }
-  const killTree = vi.fn()
+  const info: EngineInfo = { ok: true, exePath: oldExe, version: '1.0.0-dev (build 12681, commit d141011c2)', devices: [{ id: 'CUDA0', name: 'a' }, { id: 'CUDA1', name: 'b' }] as EngineInfo['devices'], searched: [] }
+  const engine = { getInfo: vi.fn(async (_refresh?: boolean): Promise<EngineInfo> => info), setSwitching: vi.fn() }
+  const killTree = vi.fn(async (_pid: number | undefined) => undefined)
   const trash = vi.fn(async (_p: string) => undefined)
   const lock = new CheckoutLock()
-  const releases = [{ tag_name: 'v1.1.1' }, { tag_name: 'b13171' }, { tag_name: 'b13999', draft: true }, { tag_name: 'b13170' }, { tag_name: 'nightly' }]
+  const pages = opts.releases ?? [[{ tag_name: 'v1.1.1' }, { tag_name: 'b13171' }, { tag_name: 'b13999', draft: true }, { tag_name: 'b13170' }, { tag_name: 'nightly' }]]
+  const fetched: { url: string; signal: unknown }[] = []
   const deps: UpdaterDeps = {
     engine,
     settings,
@@ -191,9 +203,14 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
     onStatus: () => undefined,
     onLog: () => undefined,
     spawn,
-    runExe: async (_exe, args) => (args[0] === '--version' ? { code: 0, output: versionText(opts.smokeBuild ?? git.head) } : { code: 0, output: opts.devices ?? DEVICES }),
+    runExe: async (_exe, args) => (args[0] === '--version' ? { code: opts.versionCode ?? 0, output: versionText(opts.smokeBuild ?? git.head) } : { code: 0, output: opts.devices ?? DEVICES }),
     killTree,
-    fetch: (async () => ({ ok: true, status: 200, json: async () => releases })) as unknown as typeof fetch,
+    sleep: async () => undefined,
+    fetch: (async (url: string, init: { signal?: unknown }) => {
+      fetched.push({ url, signal: init?.signal })
+      const page = Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? 1)
+      return { ok: true, status: 200, json: async () => pages[page - 1] ?? [] }
+    }) as unknown as typeof fetch,
     fs: disk.fs,
     env: () => ({ PATH: 'x' })
   }
@@ -201,7 +218,7 @@ function world(opts: Partial<GitWorld> & { smokeBuild?: number; devices?: string
   const gitCalls = (): string[] => calls.filter((c) => c.cmd === 'git').map((c) => c.args.join(' '))
   const cmakeCalls = () => calls.filter((c) => c.cmd !== 'git')
   const finished = () => vi.waitFor(() => expect(updater.status().running).toBe(false))
-  return { git, disk, calls, gitCalls, cmakeCalls, settings, engine, killTree, trash, lock, updater, deps, finished, atConfigure: () => atConfigure }
+  return { git, disk, calls, gitCalls, cmakeCalls, settings, engine, killTree, trash, lock, updater, deps, finished, fetched, atConfigure: () => atConfigure }
 }
 
 describe('pure helpers', () => {
@@ -308,8 +325,8 @@ describe('update', () => {
     await w.finished()
     const s = w.updater.status()
     expect(s.outcome?.ok).toBe(true)
-    expect(w.gitCalls()).toContain('fetch --no-tags upstream refs/tags/b13171:refs/tags/b13171')
-    expect(w.gitCalls()).toContain('merge --ff-only b13171')
+    expect(w.gitCalls()).toContain('fetch --no-tags -- upstream refs/tags/b13171:refs/tags/b13171')
+    expect(w.gitCalls()).toContain('merge --ff-only refs/tags/b13171')
     expect(w.gitCalls().some((c) => /rebase|reset|push|--force/.test(c))).toBe(false)
     const [configure, build] = w.cmakeCalls()
     expect(configure.cmd).toBe('C:/Program Files/CMake/bin/cmake.exe')
@@ -384,7 +401,7 @@ describe('update', () => {
     await w.updater.start({ build: 13171, addUpstream: true })
     await w.finished()
     expect(w.gitCalls()).toContain('remote add upstream https://github.com/ggml-org/llama.cpp.git')
-    expect(w.gitCalls()).toContain('fetch --no-tags upstream refs/tags/b13171:refs/tags/b13171')
+    expect(w.gitCalls()).toContain('fetch --no-tags -- upstream refs/tags/b13171:refs/tags/b13171')
     expect(w.updater.status().outcome?.ok).toBe(true)
   })
 
@@ -435,10 +452,25 @@ describe('update', () => {
     expect(s.builds).toEqual([])
   })
 
+  it('retries the trash after cancel while files are still locked', async () => {
+    const gate = deferred<ProcResult>()
+    const w = world({ cmakeGate: gate.promise })
+    w.trash.mockRejectedValueOnce(new Error('in use')).mockRejectedValueOnce(new Error('in use'))
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(w.updater.status().step).toMatch(/Building/))
+    w.disk.add(join(CO, 'build-cuda-b13171'))
+    w.updater.cancel()
+    gate.resolve({ code: 1, output: '', stdout: '' })
+    await w.finished()
+    expect(w.trash).toHaveBeenCalledTimes(3)
+    expect(w.updater.status().builds).toEqual([])
+    expect(w.updater.status().outcome?.warnings).toEqual([])
+  })
+
   it('a failed trash after cancel is not fatal and leaves a cancelled record for Clean up', async () => {
     const gate = deferred<ProcResult>()
     const w = world({ cmakeGate: gate.promise })
-    w.trash.mockRejectedValueOnce(new Error('in use'))
+    w.trash.mockRejectedValue(new Error('in use'))
     await w.updater.start({ build: 13171, addUpstream: false })
     await vi.waitFor(() => expect(w.updater.status().step).toMatch(/Building/))
     w.disk.add(join(CO, 'build-cuda-b13171'))
@@ -446,6 +478,7 @@ describe('update', () => {
     gate.resolve({ code: 1, output: '', stdout: '' })
     await w.finished()
     const s = w.updater.status()
+    expect(w.trash).toHaveBeenCalledTimes(3)
     expect(s.outcome?.warnings.join(' ')).toMatch(/could not be moved to the Recycle Bin/)
     expect(s.builds).toMatchObject([{ state: 'cancelled' }])
   })
@@ -508,7 +541,7 @@ function readyRecord(dir: string, exeDir: string): EngineBuildRecord {
 }
 
 /** A switch world with a fake engine that answers from the configured folder, or the old exe (auto-detect). */
-function switchWorld(opts: { fallbackOnly?: boolean; newBroken?: boolean; enginePath?: string } = {}) {
+function switchWorld(opts: { fallbackOnly?: boolean; newBroken?: boolean; enginePath?: string; targetBroken?: number } = {}) {
   const NEW_DIR = join(CO, 'build-cuda-b13171')
   const NEW_EXE_DIR = join(NEW_DIR, 'bin', 'Release')
   const disk = fakeFs([OLD_EXE, NEW_DIR, join(NEW_EXE_DIR, 'llama-server.exe'), join(CO, '.git'), join(CO, 'CMakeLists.txt')])
@@ -525,6 +558,14 @@ function switchWorld(opts: { fallbackOnly?: boolean; newBroken?: boolean; engine
   let loaded = ['Qwen 3']
   const instances = { localActivity: () => loaded, unloadAllLocal: vi.fn(async () => void (loaded = [])) }
   const gate = new ModelGate()
+  const ran: string[] = []
+  const runExe = vi.fn(async (exe: string, args: string[]) => {
+    ran.push(`${exe} ${args[0]}`)
+    // The engine block must already be on while the target is tested.
+    expect(engine.setSwitching).toHaveBeenLastCalledWith(true)
+    if (opts.targetBroken && key(exe).includes('b13171')) return { code: opts.targetBroken, output: 'crash' }
+    return args[0] === '--version' ? { code: 0, output: versionText(key(exe).includes('b13171') ? 13171 : 12681) } : { code: 0, output: DEVICES }
+  })
   const updater = new EngineUpdater({
     engine,
     settings,
@@ -534,9 +575,10 @@ function switchWorld(opts: { fallbackOnly?: boolean; newBroken?: boolean; engine
     trash: async () => undefined,
     onStatus: () => undefined,
     onLog: () => undefined,
+    runExe,
     fs: disk.fs
   })
-  return { NEW_DIR, NEW_EXE_DIR, disk, settings, engine, instances, gate, updater, unloadAll: () => (loaded = []) }
+  return { ran, runExe, NEW_DIR, NEW_EXE_DIR, disk, settings, engine, instances, gate, updater, unloadAll: () => (loaded = []) }
 }
 
 describe('switch', () => {
@@ -655,6 +697,7 @@ describe('resolveExe during a switch', () => {
       trash: async () => undefined,
       onStatus: () => undefined,
       onLog: () => undefined,
+      runExe: async (exe, args) => (args[0] === '--version' ? { code: 0, output: versionText(exe.includes('new') ? 13171 : 12681) } : { code: 0, output: DEVICES }),
       fs: { exists: (p) => existsSync(p), readText: async () => '', dirSize: async () => 0 }
     })
     const switching = updater.switchTo({ kind: 'build', dir: dirname(newDir) + '\\build-x' }, false)
@@ -700,5 +743,313 @@ describe('settings', () => {
     const s = parseSettings({ engineBuilds: [good, { dir: 'x' }, 'junk'], previousEngineDir: 5 })
     expect(s.engineBuilds).toEqual([good])
     expect(s.previousEngineDir).toBe('')
+  })
+})
+
+// ---------- review fixes ----------
+
+describe('review fixes: helpers', () => {
+  it('reads the build configuration from the folder the exe sits in', () => {
+    expect(buildConfigOf(join('bin', 'Release'))).toEqual({ config: 'Release', exeRel: join('bin', 'Release') })
+    expect(buildConfigOf(join('bin', 'RelWithDebInfo'))).toEqual({ config: 'RelWithDebInfo', exeRel: join('bin', 'RelWithDebInfo') })
+    expect(buildConfigOf('bin')).toEqual({ config: 'Release', exeRel: join('bin', 'Release') })
+  })
+
+  it('anchors the version line, so a backend line that mentions "version:" does not shadow it', () => {
+    const out = 'ggml_vulkan: driver version: 1.3.280\nload_backend: loaded CUDA backend\nversion: 12681 (d141011c2)\nbuilt with MSVC'
+    expect(parseVersion(out)).toBe('12681 (d141011c2)')
+    expect(parseVersion('  version: 1.0.0-dev (build 1, commit a)')).toBe('1.0.0-dev (build 1, commit a)')
+  })
+
+  it('copies the companion options whatever their type and skips empty values', () => {
+    const cache = [
+      'CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022',
+      'CMAKE_TOOLCHAIN_FILE:FILEPATH=C:/vcpkg/scripts/buildsystems/vcpkg.cmake',
+      'BUILD_SHARED_LIBS:BOOL=ON',
+      'OPENSSL_ROOT_DIR:PATH=C:/OpenSSL-Win64',
+      'CUDAToolkit_ROOT:PATH=',
+      'CURL_DIR:INTERNAL=C:/curl/lib/cmake',
+      'CMAKE_CUDA_ARCHITECTURES:STRING=',
+      'GGML_CUDA_FA_QUANTS:STRING=',
+      'GGML_CUDA:BOOL=ON',
+      'OTHER_THING:PATH=C:/x'
+    ].join('\n')
+    const r = cmakeArgsFromCache(cache, CO, 'x')
+    if ('error' in r) throw new Error(r.error)
+    expect(r.args).toContain('-DCMAKE_TOOLCHAIN_FILE:FILEPATH=C:/vcpkg/scripts/buildsystems/vcpkg.cmake')
+    expect(r.args).toContain('-DBUILD_SHARED_LIBS:BOOL=ON')
+    expect(r.args).toContain('-DOPENSSL_ROOT_DIR:PATH=C:/OpenSSL-Win64')
+    expect(r.args).toContain('-DCURL_DIR=C:/curl/lib/cmake')
+    const joined = r.args.join(' ')
+    for (const skipped of ['CUDAToolkit_ROOT', 'CMAKE_CUDA_ARCHITECTURES', 'GGML_CUDA_FA_QUANTS', 'OTHER_THING']) expect(joined).not.toContain(skipped)
+  })
+
+  it('reads remote URLs with spaces and accepts the old ggerganov name', () => {
+    const remotes = parseRemotes('origin\tC:/my repos/llama.cpp (fetch)\norigin\tC:/my repos/llama.cpp (push)\nup\thttps://github.com/ggerganov/llama.cpp.git (fetch)\n')
+    expect(remotes.get('origin')).toBe('C:/my repos/llama.cpp')
+    expect(isUpstreamUrl(remotes.get('up')!)).toBe(true)
+  })
+
+  it('a timed-out process is answered only after it has closed', async () => {
+    const started = Date.now()
+    const h = spawnProc(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd: tmpdir(), timeoutMs: 300 })
+    const r = await h.done
+    expect(r.code).toBeNull()
+    expect(r.output).toMatch(/timed out/)
+    expect(Date.now() - started).toBeLessThan(30_000)
+    let alive = true
+    try {
+      process.kill(h.pid!, 0)
+    } catch {
+      alive = false
+    }
+    expect(alive).toBe(false)
+  }, 40_000)
+})
+
+describe('review fixes: update', () => {
+  it('builds with the configuration of the build in use and expects the exe there', async () => {
+    const w = world({ exeRel: ['bin', 'RelWithDebInfo'] })
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    const s = w.updater.status()
+    expect(s.outcome?.ok, s.outcome?.message).toBe(true)
+    const build = w.cmakeCalls()[1]
+    expect(build.args.slice(0, 4)).toEqual(['--build', join(CO, 'build-cuda-b13171'), '--config', 'RelWithDebInfo'])
+    expect(s.builds[0].exeDir).toBe(join(CO, 'build-cuda-b13171', 'bin', 'RelWithDebInfo'))
+  })
+
+  it('fails the smoke test on a non-zero exit code', async () => {
+    const w = world({ versionCode: 3 })
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    expect(w.updater.status().outcome?.message).toMatch(/--version ended with exit code 3/)
+  })
+
+  it('looks at several pages of releases, with a timeout on each request', async () => {
+    const filler = Array.from({ length: 100 }, (_, i) => ({ tag_name: `v1.${i}.0` }))
+    const w = world({ releases: [filler, [{ tag_name: 'b13171' }, { tag_name: 'b13170' }]] })
+    const s = await w.updater.checkNow()
+    expect(s.check?.newest).toEqual({ tag: 'b13171', build: 13171 })
+    expect(w.fetched).toHaveLength(2)
+    expect(w.fetched[0].url).toMatch(/per_page=100&page=1$/)
+    expect(w.fetched[0].signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('never puts a timeout on the merge, and separates the remote from options in the fetch', async () => {
+    const w = world()
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    const merge = w.calls.find((c) => c.cmd === 'git' && c.args[0] === 'merge')!
+    expect(merge.timeoutMs).toBeUndefined()
+    expect(w.gitCalls()).toContain('merge-base --is-ancestor HEAD refs/tags/b13171')
+  })
+
+  it('lists untracked files as a warning, and a merge they block fails saying what did and did not change', async () => {
+    const w = world({ untracked: 'notes.txt\nscratch/a.py\n', mergeFails: true, remotes: ORIGIN })
+    await w.updater.start({ build: 13171, addUpstream: true })
+    await w.finished()
+    const s = w.updater.status()
+    expect(s.outcome?.warnings.join(' ')).toMatch(/untracked files \(notes\.txt, scratch\/a\.py\)/)
+    expect(s.outcome?.message).toMatch(/refused to fast-forward/)
+    expect(s.outcome?.message).toMatch(/Your branch and files were not changed; only the "upstream" remote was added and the tag b13171 was fetched\./)
+    expect(w.updater.logLines().join('\n')).toMatch(/untracked files/)
+    expect(w.cmakeCalls()).toHaveLength(0)
+  })
+
+  it('cancel waits for the kill of the cmake tree before the folder is trashed', async () => {
+    const gate = deferred<ProcResult>()
+    const killed = deferred<undefined>()
+    const w = world({ cmakeGate: gate.promise })
+    w.killTree.mockImplementation(() => killed.promise)
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(w.updater.status().step).toMatch(/Building/))
+    w.disk.add(join(CO, 'build-cuda-b13171'))
+    w.updater.cancel()
+    gate.resolve({ code: 1, output: '', stdout: '' })
+    await vi.waitFor(() => expect(w.updater.status().step).toMatch(/Removing/))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(w.trash).not.toHaveBeenCalled()
+    killed.resolve(undefined)
+    await w.finished()
+    expect(w.trash).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects malformed start requests', async () => {
+    const w = world()
+    for (const bad of [null, 'x', { build: '13171', addUpstream: false }, { build: 13171 }, { build: -1, addUpstream: false }]) {
+      await expect(w.updater.start(bad)).rejects.toThrow(/not valid/)
+    }
+    expect(w.updater.status().running).toBe(false)
+  })
+
+  it('a throwing status listener leaves nothing marked as running, and a refused start keeps the log', async () => {
+    const w = world({ dirty: ' M x' })
+    ;(w.deps as { onStatus: UpdaterDeps['onStatus'] }).onStatus = () => {
+      throw new Error('listener broke')
+    }
+    await expect(w.updater.start({ build: 13171, addUpstream: false })).rejects.toThrow(/uncommitted/)
+    expect(w.updater.status().running).toBe(false)
+    expect(w.updater.status().runId).toBe(0)
+  })
+
+  it('numbers status snapshots and counts only accepted updates as new runs', async () => {
+    const w = world()
+    const a = w.updater.status().seq
+    expect(w.updater.status().seq).toBeGreaterThan(a)
+    await w.updater.start({ build: 13171, addUpstream: false })
+    expect(w.updater.status().runId).toBe(1)
+    await w.finished()
+  })
+
+  it('updates the installed build after the engine changed', async () => {
+    const w = world()
+    await w.updater.checkNow()
+    w.engine.getInfo.mockResolvedValue({ ok: true, exePath: join(CO, 'build-cuda-b13171', 'bin', 'Release', 'llama-server.exe'), version: '1.0.0-dev (build 13171, commit abc)', devices: [], searched: [] })
+    await w.updater.engineChanged()
+    const s = w.updater.status()
+    expect(s.check?.installed.build).toBe(13171)
+    expect(s.check?.updateAvailable).toBe(false)
+    expect(s.currentExeDir).toBe(join(CO, 'build-cuda-b13171', 'bin', 'Release'))
+  })
+})
+
+describe('review fixes: switch', () => {
+  it('tests the target before writing anything, and writes nothing when it fails', async () => {
+    const w = switchWorld({ targetBroken: 1 })
+    w.unloadAll()
+    const r = await w.updater.switchTo({ kind: 'build', dir: w.NEW_DIR }, false)
+    expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/--version ended with exit code 1.*keeps the engine it had/) })
+    expect(w.settings.update).not.toHaveBeenCalled()
+    expect(w.engine.setSwitching).toHaveBeenLastCalledWith(false)
+  })
+
+  it('says plainly when putting the old setting back failed', async () => {
+    const w = switchWorld({ newBroken: true, enginePath: OLD_EXE_DIR })
+    w.unloadAll()
+    const real = w.settings.update.getMockImplementation()!
+    w.settings.update.mockImplementationOnce(real).mockImplementationOnce(async () => {
+      throw new Error('disk full')
+    })
+    const r = await w.updater.switchTo({ kind: 'build', dir: w.NEW_DIR }, false)
+    expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/setting may still point at the new build/) })
+    expect((r as { error: string }).error).not.toMatch(/keeps the engine it had/)
+  })
+
+  it('blocks resolveExe before unloading, so no load can pick the old exe meanwhile', async () => {
+    const w = switchWorld()
+    let blockedDuringUnload = false
+    w.instances.unloadAllLocal.mockImplementationOnce(async () => {
+      blockedDuringUnload = w.engine.setSwitching.mock.calls.at(-1)?.[0] === true
+      w.unloadAll()
+    })
+    const r = await w.updater.switchTo({ kind: 'build', dir: w.NEW_DIR }, true)
+    expect(r.ok).toBe(true)
+    expect(blockedDuringUnload).toBe(true)
+    expect(w.engine.setSwitching).toHaveBeenLastCalledWith(false)
+  })
+
+  it('rejects malformed targets', async () => {
+    const w = switchWorld()
+    w.unloadAll()
+    for (const bad of [null, 'build', { kind: 'build' }, { kind: 'build', dir: 5 }, { kind: 'other' }]) {
+      expect(await w.updater.switchTo(bad, false)).toEqual({ ok: false, error: 'That switch request is not valid.' })
+    }
+    expect(w.gate.heldBy()).toBeNull()
+  })
+
+  it('a throwing status listener cannot leak the gate or the switching flag', async () => {
+    const w = switchWorld()
+    w.unloadAll()
+    const u = new EngineUpdater({
+      ...(w.updater as unknown as { deps: UpdaterDeps }).deps,
+      onStatus: () => {
+        throw new Error('listener broke')
+      }
+    })
+    const r = await u.switchTo({ kind: 'build', dir: w.NEW_DIR }, false)
+    expect(r.ok).toBe(true)
+    expect(w.gate.heldBy()).toBeNull()
+    expect(u.isSwitching()).toBe(false)
+  })
+})
+
+describe('review fixes: clean up', () => {
+  function cleanWorld() {
+    const w = switchWorld({ enginePath: '' })
+    w.unloadAll()
+    const rec = (n: number): EngineBuildRecord => ({ ...readyRecord(join(CO, `build-cuda-b${n}`), join(CO, `build-cuda-b${n}`, 'bin', 'Release')), build: n })
+    return { w, rec }
+  }
+
+  it('holds the updater busy while sizing, so a switch or update cannot start', async () => {
+    const { w, rec } = cleanWorld()
+    await w.settings.update({ engineBuilds: [...w.settings.get().engineBuilds, rec(10000)] })
+    w.disk.add(join(CO, 'build-cuda-b10000'))
+    const sized = deferred<number>()
+    ;(w.disk.fs as { dirSize: (p: string) => Promise<number> }).dirSize = () => sized.promise
+    const cleaning = w.updater.cleanup([join(CO, 'build-cuda-b10000')])
+    await vi.waitFor(() => expect(w.updater.isBusy()).toBe(true))
+    expect(await w.updater.switchTo({ kind: 'build', dir: w.NEW_DIR }, false)).toMatchObject({ ok: false, error: expect.stringMatching(/Clean up is running/) })
+    await expect(w.updater.start({ build: 13171, addUpstream: false })).rejects.toThrow(/Clean up is running/)
+    await expect(w.updater.cleanupList()).rejects.toThrow(/running/)
+    sized.resolve(1)
+    expect((await cleaning).removed).toEqual([join(CO, 'build-cuda-b10000')])
+    expect(w.updater.isBusy()).toBe(false)
+  })
+
+  it("protects the engine setting's folder even when the engine probe failed", async () => {
+    const { w } = cleanWorld()
+    await w.settings.update({ enginePath: w.NEW_EXE_DIR })
+    w.engine.getInfo.mockResolvedValue({ ok: false, exePath: null, devices: [], searched: [], error: 'x' })
+    expect((await w.updater.cleanupList()).map((i) => i.dir)).not.toContain(w.NEW_DIR)
+  })
+
+  it('dedupes the folders and checks each again right before it goes', async () => {
+    const { w, rec } = cleanWorld()
+    await w.settings.update({ engineBuilds: [...w.settings.get().engineBuilds, rec(10000), rec(11000)] })
+    w.disk.add(join(CO, 'build-cuda-b10000'))
+    w.disk.add(join(CO, 'build-cuda-b11000'))
+    const trashed: string[] = []
+    ;(w.updater as unknown as { deps: UpdaterDeps }).deps.trash = async (p) => {
+      trashed.push(p)
+      // Meanwhile the setting comes to point at b11000 (the setting is protected even without a switch).
+      await w.settings.update({ enginePath: join(CO, 'build-cuda-b11000', 'bin', 'Release') })
+    }
+    const d10 = join(CO, 'build-cuda-b10000')
+    const r = await w.updater.cleanup([d10, d10.toUpperCase(), join(CO, 'build-cuda-b11000')])
+    expect(trashed).toEqual([d10])
+    expect(r.removed).toEqual([d10])
+    expect(r.failed).toEqual([{ dir: join(CO, 'build-cuda-b11000'), error: expect.stringMatching(/in use or protected now/) }])
+  })
+
+  it('rejects malformed clean-up requests', async () => {
+    const { w } = cleanWorld()
+    await expect(w.updater.cleanup('C:\\ll\\build-cuda-b1')).rejects.toThrow(/not valid/)
+    await expect(w.updater.cleanup([1])).rejects.toThrow(/not valid/)
+  })
+})
+
+describe('EngineService cache', () => {
+  it('returns the cached probe only for the folder configured now', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rulz-engine-cache-'))
+    try {
+      const a = join(root, 'a')
+      const b = join(root, 'b')
+      for (const d of [a, b]) {
+        mkdirSync(d, { recursive: true })
+        writeFileSync(join(d, 'llama-server.exe'), '')
+      }
+      let configured = a
+      const engine = new EngineService(
+        () => configured,
+        async (exe, args) => (args[0] === '--version' ? { code: 0, output: versionText(exe.includes(`${root}\\b`) ? 2 : 1) } : { code: 0, output: '' })
+      )
+      expect((await engine.getInfo()).exePath).toBe(join(a, 'llama-server.exe'))
+      configured = b
+      expect((await engine.getInfo()).exePath).toBe(join(b, 'llama-server.exe'))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

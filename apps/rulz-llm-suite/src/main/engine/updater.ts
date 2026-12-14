@@ -3,7 +3,7 @@
 // the app to it on request; the previous build is kept, so Switch back is one click. The build in use is never
 // touched, and the engine setting only changes once the new build has started and reported itself.
 // Everything that runs a program, reads the disk or the network is injected, so the tests fake git, cmake and the exe.
-import { spawn as nodeSpawn } from 'node:child_process'
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import { existsSync, promises as fsp } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type {
@@ -19,10 +19,13 @@ import type { AppSettings, EngineInfo } from '@shared/types'
 import type { ModelGateLike } from '../modelGate'
 import type { CheckoutLock } from './checkoutLock'
 import { parseDevices, parseVersion } from './engine'
-import { killTree as nodeKillTree, runCapture, type CaptureResult } from './process'
+import { runCapture, type CaptureResult } from './process'
 
 const EXE_NAME = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server'
-const RELEASES_URL = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30'
+const RELEASES_URL = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=100'
+/** Pages of releases looked at (the b<N> releases are among the newest, but other series can push them back). */
+const RELEASE_PAGES = 3
+const GITHUB_TIMEOUT_MS = 20_000
 const UPSTREAM_URL = 'https://github.com/ggml-org/llama.cpp.git'
 const GITHUB_HEADERS = { Accept: 'application/vnd.github+json', 'User-Agent': 'rulz-llm-suite', 'X-GitHub-Api-Version': '2022-11-28' }
 /** Log lines kept for the window (the build prints thousands). */
@@ -30,6 +33,9 @@ const LOG_MAX = 3000
 /** Output kept per process for error messages. */
 const OUTPUT_MAX = 64 * 1024
 const MIN = 60_000
+/** Tries (and the wait between them) to move a cancelled build folder to the Recycle Bin. */
+const TRASH_TRIES = 3
+const TRASH_WAIT_MS = 2000
 
 // ---------- Pure helpers ----------
 
@@ -83,12 +89,17 @@ export function parseCMakeCache(text: string): CacheEntry[] {
 }
 
 const COPIED_TYPES = new Set(['BOOL', 'STRING', 'UNINITIALIZED'])
+/** Options outside GGML_/LLAMA_ that the build in use may depend on; copied whatever their type. */
+const COMPANIONS = new Set(['CMAKE_TOOLCHAIN_FILE', 'CMAKE_PREFIX_PATH', 'BUILD_SHARED_LIBS', 'CMAKE_CUDA_COMPILER', 'CUDAToolkit_ROOT', 'OPENSSL_ROOT_DIR', 'CURL_DIR'])
+/** Types passed without a type on the command line (cmake would otherwise store an INTERNAL or STATIC entry). */
+const UNTYPED = new Set(['UNINITIALIZED', 'INTERNAL', 'STATIC'])
 /** Entries that would pin the old build's number or commit into the new one. */
 const VERSION_LIKE = /(^|_)(BUILD_NUMBER|BUILD_COMMIT|COMMIT|VERSION)(_|$)/
 
 /**
  * The cmake configure arguments for a new build folder, from the build in use's CMakeCache.txt: GGML_* and LLAMA_*
- * entries of type BOOL, STRING or UNINITIALIZED, CMAKE_CUDA_ARCHITECTURES, and the generator, platform and toolset.
+ * entries of type BOOL, STRING or UNINITIALIZED, CMAKE_CUDA_ARCHITECTURES, the companion options above (any type), and
+ * the generator, platform and toolset. Empty values are skipped.
  * Each value is one argument (no shell), so "q4_0-q4_0;q8_0-q8_0" stays whole. Only Visual Studio generators: cmake is
  * started directly, without the Developer Command Prompt that Ninja or NMake would need.
  */
@@ -106,26 +117,35 @@ export function cmakeArgsFromCache(text: string, sourceDir: string, buildDir: st
   const toolset = get('CMAKE_GENERATOR_TOOLSET')
   if (toolset) args.push('-T', toolset)
   for (const e of entries) {
-    const wanted = (/^(GGML|LLAMA)_/.test(e.name) && !VERSION_LIKE.test(e.name)) || e.name === 'CMAKE_CUDA_ARCHITECTURES'
-    if (!wanted || !COPIED_TYPES.has(e.type)) continue
-    args.push(e.type === 'UNINITIALIZED' ? `-D${e.name}=${e.value}` : `-D${e.name}:${e.type}=${e.value}`)
+    if (e.value === '') continue
+    const companion = COMPANIONS.has(e.name)
+    const wanted = companion || (((/^(GGML|LLAMA)_/.test(e.name) && !VERSION_LIKE.test(e.name)) || e.name === 'CMAKE_CUDA_ARCHITECTURES') && COPIED_TYPES.has(e.type))
+    if (!wanted) continue
+    args.push(UNTYPED.has(e.type) ? `-D${e.name}=${e.value}` : `-D${e.name}:${e.type}=${e.value}`)
   }
   return { args, cmake: get('CMAKE_COMMAND') || null }
 }
 
-/** True for github.com/ggml-org/llama.cpp in its https and ssh forms, with or without .git. */
+/** True for github.com/ggml-org/llama.cpp (or its old name ggerganov/llama.cpp) in https and ssh forms, with or without .git. */
 export function isUpstreamUrl(url: string): boolean {
-  return /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)ggml-org\/llama\.cpp(?:\.git)?\/?$/i.test(url.trim())
+  return /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)(?:ggml-org|ggerganov)\/llama\.cpp(?:\.git)?\/?$/i.test(url.trim())
 }
 
-/** Remote name → fetch URL, from `git remote -v`. */
+/** Remote name → fetch URL, from `git remote -v` ("name<TAB>url (fetch)"; the URL may contain spaces). */
 export function parseRemotes(output: string): Map<string, string> {
   const out = new Map<string, string>()
   for (const line of output.split(/\r?\n/)) {
-    const m = /^(\S+)\s+(\S+)\s+\(fetch\)\s*$/.exec(line.trim())
-    if (m) out.set(m[1], m[2])
+    const m = /^([^\t]+)\t(.+?)\s+\(fetch\)\s*$/.exec(line)
+    if (m) out.set(m[1].trim(), m[2].trim())
   }
   return out
+}
+
+/** The build configuration the exe sits in (bin\<Config>), and where the exe goes in a new build folder. */
+export function buildConfigOf(exeRel: string): { config: string; exeRel: string } {
+  const m = /^bin[\\/]([A-Za-z][\w]*)$/.exec(exeRel)
+  const config = m ? m[1] : 'Release'
+  return { config, exeRel: join('bin', config) }
 }
 
 /** The folder with CMakeCache.txt above the exe (the build folder) and the one with .git and CMakeLists.txt above that. */
@@ -178,7 +198,31 @@ export type SpawnProc = (
   opts: { cwd: string; env?: NodeJS.ProcessEnv; onLine?: (line: string) => void; timeoutMs?: number }
 ) => ProcHandle
 
-/** Starts a program directly (argument array, no shell) and streams its output by lines. */
+/** Kills a process tree and resolves once taskkill has finished (Windows), so the next step never races the kill. */
+export function killTreeAsync(pid: number | undefined | null): Promise<void> {
+  if (!pid) return Promise.resolve()
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+    return Promise.resolve()
+  }
+  return new Promise((res) => {
+    const p = nodeSpawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    p.on('error', () => res())
+    p.on('exit', () => res())
+  })
+}
+
+/** How long a killed process may take to report that it closed before the step goes on regardless. */
+const CLOSE_AFTER_KILL_MS = 60_000
+
+/**
+ * Starts a program directly (argument array, no shell) and streams its output by lines. On a timeout the tree is
+ * killed and the result only comes once the process has closed, so the caller never moves on while it still runs.
+ */
 export const spawnProc: SpawnProc = (command, args, opts) => {
   let output = ''
   let stdout = ''
@@ -206,14 +250,18 @@ export const spawnProc: SpawnProc = (command, args, opts) => {
       if (partial.trim()) opts.onLine?.(partial)
       res({ code, output: output + extra, stdout })
     }
+    let timedOut = false
     const timer = opts.timeoutMs
       ? setTimeout(() => {
-          nodeKillTree(child.pid)
-          finish(null, '\n[timed out]')
+          timedOut = true
+          void killTreeAsync(child.pid).then(() => {
+            // 'close' normally follows the kill; this only stops a process that never reports from blocking forever.
+            setTimeout(() => finish(null, '\n[timed out; the process did not report that it closed]'), CLOSE_AFTER_KILL_MS).unref?.()
+          })
         }, opts.timeoutMs)
       : null
     child.on('error', (err) => finish(null, `\n${err.message}`))
-    child.on('close', (code) => finish(code))
+    child.on('close', (code) => finish(timedOut ? null : code, timedOut ? '\n[timed out]' : ''))
   })
   return { pid: child.pid, done }
 }
@@ -260,7 +308,12 @@ export interface UpdaterDeps {
   spawn?: SpawnProc
   /** Runs the new llama-server briefly (--version, --list-devices). */
   runExe?: (exe: string, args: string[], cwd: string) => Promise<CaptureResult>
-  killTree?: (pid: number | undefined, sync?: boolean) => void
+  /** Kills a process tree; the promise ends when the kill has finished. */
+  killTree?: (pid: number | undefined) => Promise<void>
+  /** Kills a process tree at app quit, synchronously. */
+  killTreeSync?: (pid: number | undefined) => void
+  /** Waits between tries to move a folder to the Recycle Bin; injectable for tests. */
+  sleep?: (ms: number) => Promise<void>
   fetch?: typeof fetch
   fs?: UpdaterFs
   env?: () => NodeJS.ProcessEnv
@@ -281,10 +334,18 @@ interface Inspection {
 export class EngineUpdater {
   private running = false
   private switching = false
+  /** A clean-up is listing or trashing folders. */
+  private cleaning = false
+  /** Counts status snapshots, so the window can drop one older than what it already has. */
+  private seq = 0
+  /** Counts accepted updates; a new one means a new log. */
+  private runId = 0
   private step = ''
   private cancelable = false
   /** The cmake process of the running update. */
   private proc: { pid: number | undefined; cancelled: boolean } | null = null
+  /** The kill of the cmake tree that Cancel started; awaited before the folder is trashed. */
+  private killing: Promise<void> | null = null
   private cancelled = false
   private outcome: EngineUpdateStatus['outcome'] = null
   private check: EngineUpdateCheck | null = null
@@ -293,13 +354,15 @@ export class EngineUpdater {
   private readonly fs: UpdaterFs
   private readonly spawn: SpawnProc
   private readonly runExe: (exe: string, args: string[], cwd: string) => Promise<CaptureResult>
-  private readonly killTree: (pid: number | undefined, sync?: boolean) => void
+  private readonly killTree: (pid: number | undefined) => Promise<void>
+  private readonly sleep: (ms: number) => Promise<void>
 
   constructor(private readonly deps: UpdaterDeps) {
     this.fs = deps.fs ?? { exists: existsSync, readText: (p) => fsp.readFile(p, 'utf8'), dirSize: dirSizeOf }
     this.spawn = deps.spawn ?? spawnProc
     this.runExe = deps.runExe ?? ((exe, args, cwd) => runCapture(exe, args, cwd, 30_000))
-    this.killTree = deps.killTree ?? nodeKillTree
+    this.killTree = deps.killTree ?? killTreeAsync
+    this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
   }
 
   /** At app start: a build left in `building` (the app closed or crashed meanwhile) becomes failed. */
@@ -312,7 +375,7 @@ export class EngineUpdater {
   }
 
   isBusy(): boolean {
-    return this.running || this.switching
+    return this.running || this.switching || this.cleaning
   }
 
   isSwitching(): boolean {
@@ -322,6 +385,8 @@ export class EngineUpdater {
   status(): EngineUpdateStatus {
     const s = this.deps.settings.get()
     return {
+      seq: ++this.seq,
+      runId: this.runId,
       running: this.running,
       switching: this.switching,
       step: this.step,
@@ -345,7 +410,28 @@ export class EngineUpdater {
   }
 
   private emit(): void {
-    this.deps.onStatus(this.status())
+    try {
+      this.deps.onStatus(this.status())
+    } catch {
+      // A listener's failure must not leave the gate, a switch or an update marked as held.
+    }
+  }
+
+  /**
+   * The engine setting changed outside the updater (Settings): the folder in use and the installed build are read again.
+   */
+  async engineChanged(): Promise<void> {
+    const info = await this.readEngine().catch(() => null)
+    if (info) this.noteInstalled(info)
+    this.emit()
+  }
+
+  /** Keeps the last check's installed build in step with the engine in use. */
+  private noteInstalled(info: EngineInfo): void {
+    if (!this.check) return
+    const installed = { ...parseBuild(info.version), exePath: info.exePath }
+    const newest = this.check.newest
+    this.check = { ...this.check, installed, updateAvailable: !!newest && (installed.build === null || newest.build > installed.build) }
   }
 
   private addLog(line: string): void {
@@ -372,13 +458,15 @@ export class EngineUpdater {
   }
 
   /** Runs git in the checkout; `logged` steps show their command and output in the log. */
-  private async git(cwd: string, args: string[], opts: { logged?: boolean; timeoutMs?: number } = {}): Promise<ProcResult> {
+  /** Runs git in the checkout; `logged` steps show their command and output in the log. `timeoutMs: null` = never killed. */
+  private async git(cwd: string, args: string[], opts: { logged?: boolean; timeoutMs?: number | null } = {}): Promise<ProcResult> {
     if (opts.logged) this.addLog(`> git ${args.join(' ')}`)
-    const h = this.spawn('git', args, { cwd, env: this.env(), timeoutMs: opts.timeoutMs ?? 2 * MIN, onLine: opts.logged ? (l) => this.addLog(l) : undefined })
+    const timeoutMs = opts.timeoutMs === null ? undefined : (opts.timeoutMs ?? 2 * MIN)
+    const h = this.spawn('git', args, { cwd, env: this.env(), timeoutMs, onLine: opts.logged ? (l) => this.addLog(l) : undefined })
     return h.done
   }
 
-  private async gitOk(cwd: string, args: string[], what: string, opts: { logged?: boolean; timeoutMs?: number } = {}): Promise<string> {
+  private async gitOk(cwd: string, args: string[], what: string, opts: { logged?: boolean; timeoutMs?: number | null } = {}): Promise<string> {
     const r = await this.git(cwd, args, opts)
     if (r.code !== 0) throw new Error(`${what} failed (git ${args[0]}): ${r.output.trim().slice(-600) || `exit code ${r.code}`}`)
     return r.stdout.trim()
@@ -392,19 +480,32 @@ export class EngineUpdater {
     return n
   }
 
+  /** The highest b<N> release over the first RELEASE_PAGES pages. A failure on page 1 is an error; on later pages, the pages read count. */
   private async newestRelease(): Promise<{ tag: string; build: number }> {
     const f = this.deps.fetch ?? fetch
-    let res: Response
-    try {
-      res = await f(RELEASES_URL, { headers: GITHUB_HEADERS })
-    } catch (err) {
-      throw new Error(`Could not reach GitHub to look up the newest llama.cpp release: ${(err as Error).message}`)
+    let best: { tag: string; build: number } | null = null
+    for (let page = 1; page <= RELEASE_PAGES; page++) {
+      let list: unknown
+      try {
+        let res: Response
+        try {
+          res = await f(`${RELEASES_URL}&page=${page}`, { headers: GITHUB_HEADERS, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) })
+        } catch (err) {
+          throw new Error(`Could not reach GitHub to look up the newest llama.cpp release: ${(err as Error).message}`)
+        }
+        if (res.status === 403 || res.status === 429) throw new Error('GitHub refused the lookup of the llama.cpp releases (rate limit). Try again in a few minutes.')
+        if (!res.ok) throw new Error(`GitHub answered ${res.status} for the llama.cpp releases.`)
+        list = await res.json()
+      } catch (err) {
+        if (page === 1) throw err
+        break
+      }
+      const pick = pickNewestBuildRelease(list)
+      if (pick && (!best || pick.build > best.build)) best = pick
+      if (!Array.isArray(list) || list.length < 100) break
     }
-    if (res.status === 403 || res.status === 429) throw new Error('GitHub refused the lookup of the llama.cpp releases (rate limit). Try again in a few minutes.')
-    if (!res.ok) throw new Error(`GitHub answered ${res.status} for the llama.cpp releases.`)
-    const pick = pickNewestBuildRelease(await res.json())
-    if (!pick) throw new Error('None of the newest llama.cpp releases is a b<number> build release.')
-    return pick
+    if (!best) throw new Error('None of the newest llama.cpp releases is a b<number> build release.')
+    return best
   }
 
   /** Read-only: what the update would do. */
@@ -473,17 +574,21 @@ export class EngineUpdater {
    * Starts an update. Everything that can refuse before a change is checked here and thrown as a sentence; the rest
    * runs in the background and ends in `outcome`.
    */
-  async start(req: EngineUpdateStartRequest): Promise<EngineUpdateStatus> {
+  async start(raw: unknown): Promise<EngineUpdateStatus> {
+    const r = raw as Partial<EngineUpdateStartRequest> | null
+    if (!r || typeof r !== 'object' || !Number.isSafeInteger(r.build) || (r.build as number) <= 0 || typeof r.addUpstream !== 'boolean') {
+      throw new Error('That update request is not valid.')
+    }
+    const req: EngineUpdateStartRequest = { build: r.build as number, addUpstream: r.addUpstream }
     if (this.running) throw new Error('An update is already running.')
     if (this.switching) throw new Error('The engine is being switched. Try again when it has finished.')
+    if (this.cleaning) throw new Error('Clean up is running. Try again when it has finished.')
     this.running = true
-    this.cancelled = false
-    this.outcome = null
-    this.log = []
-    this.step = 'Checking'
-    this.emit()
     let plan: Plan
     try {
+      this.cancelled = false
+      this.step = 'Checking'
+      this.emit()
       plan = await this.prepare(req)
     } catch (err) {
       this.running = false
@@ -491,6 +596,11 @@ export class EngineUpdater {
       this.emit()
       throw err instanceof Error ? new Error(err.message) : err
     }
+    // Accepted: a new log (the window clears its copy when it sees the new runId).
+    this.runId++
+    this.outcome = null
+    this.log = []
+    this.emit()
     void this.run(plan)
     return this.status()
   }
@@ -519,11 +629,13 @@ export class EngineUpdater {
     const cm = cmakeArgsFromCache(cacheText, co.dir, '')
     if ('error' in cm) throw new Refusal(cm.error)
     const cmake = cm.cmake && this.fs.exists(cm.cmake) ? cm.cmake : 'cmake'
+    const { config, exeRel } = buildConfigOf(relative(co.buildDir, dirname(check.installed.exePath!)))
     return {
       target: check.newest.build,
       tag: check.newest.tag,
       checkout: co.dir,
-      exeRel: relative(co.buildDir, dirname(check.installed.exePath!)),
+      exeRel,
+      config,
       cacheText,
       remote,
       cmake,
@@ -540,22 +652,40 @@ export class EngineUpdater {
       if (typeof unlock === 'string') throw new Refusal(unlock)
       let buildNo = plan.target
       let commit = ''
+      const tagRef = `refs/tags/${plan.tag}`
+      const changed: string[] = []
+      let merged = false
+      const unchanged = (): string =>
+        merged
+          ? `The checkout was fast-forwarded to ${plan.tag}; nothing was built.`
+          : `Your branch and files were not changed${changed.length ? `; only ${changed.join(' and ')}` : ''}.`
       try {
+        // Untracked files are not refused, but one in the way of the fast-forward makes git stop; say which there are.
+        const untracked = await this.git(plan.checkout, ['ls-files', '--others', '--exclude-standard'])
+        const files = untracked.code === 0 ? untracked.stdout.split(/\r?\n/).filter((l) => l.trim()) : []
+        if (files.length) {
+          const shown = files.slice(0, 20).join(', ') + (files.length > 20 ? ` and ${files.length - 20} more` : '')
+          warnings.push(`The llama.cpp checkout has untracked files (${shown}). If one is in the way, git stops the update.`)
+          this.addLog(`! ${warnings[warnings.length - 1]}`)
+        }
         let remote = plan.remote
         if (!remote) {
           this.setStep('Adding the upstream remote')
           await this.gitOk(plan.checkout, ['remote', 'add', 'upstream', UPSTREAM_URL], 'Adding the upstream remote', { logged: true })
           remote = 'upstream'
+          changed.push('the "upstream" remote was added')
         }
         this.setStep(`Fetching ${plan.tag}`)
-        await this.gitOk(plan.checkout, ['fetch', '--no-tags', remote, `refs/tags/${plan.tag}:refs/tags/${plan.tag}`], `Fetching ${plan.tag}`, { logged: true, timeoutMs: 20 * MIN })
+        // A fetch that times out is killed; spawnProc only answers once the killed tree has closed, so the lock is released after.
+        await this.gitOk(plan.checkout, ['fetch', '--no-tags', '--', remote, `${tagRef}:${tagRef}`], `Fetching ${plan.tag}`, { logged: true, timeoutMs: 20 * MIN })
+        changed.push(`the tag ${plan.tag} was fetched`)
         this.setStep(`Moving the checkout to ${plan.tag}`)
-        const headIn = await this.git(plan.checkout, ['merge-base', '--is-ancestor', 'HEAD', plan.tag], { logged: true })
+        const headIn = await this.git(plan.checkout, ['merge-base', '--is-ancestor', 'HEAD', tagRef], { logged: true })
         if (headIn.code !== 0 && headIn.code !== 1) throw new Error(`git could not compare HEAD with ${plan.tag}: ${headIn.output.trim().slice(-300)}`)
         if (headIn.code === 1) {
-          const tagIn = await this.git(plan.checkout, ['merge-base', '--is-ancestor', plan.tag, 'HEAD'], { logged: true })
+          const tagIn = await this.git(plan.checkout, ['merge-base', '--is-ancestor', tagRef, 'HEAD'], { logged: true })
           if (tagIn.code === 1) {
-            throw new Refusal(`Your llama.cpp branch has its own commits that ${plan.tag} does not have, so it cannot be fast-forwarded. Your branch and files were not changed.`)
+            throw new Refusal(`Your llama.cpp branch has its own commits that ${plan.tag} does not have, so it cannot be fast-forwarded. ${unchanged()}`)
           }
           if (tagIn.code !== 0) throw new Error(`git could not compare ${plan.tag} with HEAD: ${tagIn.output.trim().slice(-300)}`)
           buildNo = await this.commitCount(plan.checkout)
@@ -564,7 +694,12 @@ export class EngineUpdater {
           )
           this.addLog(`! ${warnings[warnings.length - 1]}`)
         } else {
-          await this.gitOk(plan.checkout, ['merge', '--ff-only', plan.tag], `Fast-forwarding to ${plan.tag}`, { logged: true, timeoutMs: 10 * MIN })
+          // Never killed: a merge cut short leaves index.lock and a half-updated tree behind.
+          const mergedRun = await this.git(plan.checkout, ['merge', '--ff-only', tagRef], { logged: true, timeoutMs: null })
+          if (mergedRun.code !== 0) {
+            throw new Refusal(`git refused to fast-forward to ${plan.tag} (an untracked file in the way, or another git process): ${mergedRun.output.trim().slice(-400)} ${unchanged()}`)
+          }
+          merged = true
           const count = await this.commitCount(plan.checkout)
           if (count !== plan.target) {
             warnings.push(`After the fast-forward the checkout counts ${count} commits, not ${plan.target}, so the new build reports build ${count}, not the release number.`)
@@ -573,6 +708,9 @@ export class EngineUpdater {
           }
         }
         commit = await this.gitOk(plan.checkout, ['rev-parse', '--short=9', 'HEAD'], 'Reading the commit')
+      } catch (err) {
+        if (err instanceof Refusal) throw err
+        throw new Refusal(`${(err as Error).message} ${unchanged()}`)
       } finally {
         unlock()
       }
@@ -592,7 +730,7 @@ export class EngineUpdater {
       if (configured === 'cancelled') return await this.endCancelled(record, warnings)
       if (configured.code !== 0) throw new Error(`cmake could not configure the build (${configured.code === null ? 'stopped' : `exit code ${configured.code}`}). See the log.`)
       this.setStep('Building llama-server (cmake --build)')
-      const buildArgs = ['--build', dir, '--config', 'Release', '--target', 'llama-server', '-j']
+      const buildArgs = ['--build', dir, '--config', plan.config, '--target', 'llama-server', '-j']
       this.addLog(`> ${plan.cmake} ${buildArgs.map(quoteForLog).join(' ')}`)
       const built = await this.runCmake(plan.cmake, buildArgs, plan.checkout, env, 4 * 60 * MIN)
       if (built === 'cancelled') return await this.endCancelled(record, warnings)
@@ -633,18 +771,27 @@ export class EngineUpdater {
     return this.cancelled ? 'cancelled' : r
   }
 
-  /** Kills the cmake tree (it has closed by now) and sends the half-built folder to the Recycle Bin. */
+  /** Waits for the kill of the cmake tree, then sends the half-built folder to the Recycle Bin (a few tries: files can stay locked a moment). */
   private async endCancelled(record: EngineBuildRecord, warnings: string[]): Promise<void> {
     this.cancelable = false
     this.setStep('Removing the half-built folder')
+    await this.killing?.catch(() => undefined)
+    this.killing = null
     let trashed = true
     if (this.fs.exists(record.dir)) {
-      try {
-        await this.deps.trash(record.dir)
-      } catch (err) {
-        trashed = false
-        warnings.push(`The half-built folder ${record.dir} could not be moved to the Recycle Bin (${(err as Error).message}). Clean up offers it later.`)
+      let lastError = ''
+      trashed = false
+      for (let attempt = 1; attempt <= TRASH_TRIES; attempt++) {
+        try {
+          await this.deps.trash(record.dir)
+          trashed = true
+          break
+        } catch (err) {
+          lastError = (err as Error).message
+          if (attempt < TRASH_TRIES) await this.sleep(TRASH_WAIT_MS)
+        }
       }
+      if (!trashed) warnings.push(`The half-built folder ${record.dir} could not be moved to the Recycle Bin (${lastError}). Clean up offers it later.`)
     }
     if (trashed) await this.removeRecord(record.dir)
     else await this.saveRecord({ ...record, state: 'cancelled', note: 'Cancelled.' })
@@ -658,10 +805,12 @@ export class EngineUpdater {
     if (!this.fs.exists(exe)) return `The build finished but ${exe} is not there.`
     const ver = await this.runExe(exe, ['--version'], exeDir)
     this.addLog(ver.output.trim())
+    if (ver.code !== 0) return `The new llama-server --version ended with ${ver.code === null ? 'no exit code (it did not finish)' : `exit code ${ver.code}`}.`
     const got = parseBuild(parseVersion(ver.output)).build
     if (got !== build) return `The new llama-server reports ${got === null ? 'no build number' : `build ${got}`}, not build ${build}.`
     const dev = await this.runExe(exe, ['--list-devices'], exeDir)
     this.addLog(dev.output.trim())
+    if (dev.code !== 0) return `The new llama-server --list-devices ended with ${dev.code === null ? 'no exit code (it did not finish)' : `exit code ${dev.code}`}.`
     const n = parseDevices(dev.output).length
     if (n < oldDevices) return `The new llama-server sees ${n} GPU device${n === 1 ? '' : 's'}; the build in use sees ${oldDevices}.`
     return null
@@ -673,7 +822,7 @@ export class EngineUpdater {
     this.cancelled = true
     if (this.proc) {
       this.proc.cancelled = true
-      this.killTree(this.proc.pid)
+      this.killing = this.killTree(this.proc.pid)
     }
     this.addLog('!! Cancelling…')
     return true
@@ -682,7 +831,7 @@ export class EngineUpdater {
   /** At app quit: the cmake tree must not outlive the app. The record stays `building` and is marked failed at the next start. */
   disposeSync(): void {
     this.cancelled = true
-    if (this.proc) this.killTree(this.proc.pid, true)
+    if (this.proc) (this.deps.killTreeSync ?? killTreeSyncDefault)(this.proc.pid)
   }
 
   private async saveRecord(record: EngineBuildRecord): Promise<void> {
@@ -699,19 +848,25 @@ export class EngineUpdater {
 
   /**
    * Switches the engine to a ready build or back to the previous one. Holds the model gate for the whole switch, and
-   * refuses while a model on this PC is loaded or loading unless `unloadFirst`. The setting only stays changed when the
-   * new exe answers from the expected folder; otherwise the old value comes back.
+   * refuses while a model on this PC is loaded or loading unless `unloadFirst`. The target exe is tested before the
+   * setting changes, and the setting only stays changed when the engine answers from the expected folder.
    */
-  async switchTo(target: EngineSwitchTarget, unloadFirst: boolean): Promise<EngineSwitchResult> {
+  async switchTo(rawTarget: unknown, rawUnloadFirst: unknown): Promise<EngineSwitchResult> {
     const fail = (error: string): EngineSwitchResult => ({ ok: false, error })
+    const target = validTarget(rawTarget)
+    if (!target) return fail('That switch request is not valid.')
+    const unloadFirst = rawUnloadFirst === true
     if (this.running) return fail('An update is running. Switch when it has finished.')
     if (this.switching) return fail('A switch is already running.')
+    if (this.cleaning) return fail('Clean up is running. Switch when it has finished.')
     const s = this.deps.settings.get()
     let exeDir: string
+    let wantBuild: number | null = null
     if (target.kind === 'build') {
-      const rec = s.engineBuilds.find((b) => typeof target.dir === 'string' && samePath(b.dir, target.dir))
+      const rec = s.engineBuilds.find((b) => samePath(b.dir, target.dir))
       if (!rec || rec.state !== 'ready') return fail('That build is not a finished, tested build.')
       exeDir = rec.exeDir
+      wantBuild = rec.build
     } else {
       if (!s.previousEngineDir) return fail('There is no previous build to switch back to.')
       exeDir = s.previousEngineDir
@@ -721,8 +876,10 @@ export class EngineUpdater {
     const release = this.deps.gate.take('engine:switch')
     if (typeof release === 'string') return fail(release)
     this.switching = true
-    this.emit()
     try {
+      // Before the first wait: no load may resolve the old exe while models are unloaded or the build is tested.
+      this.deps.engine.setSwitching(true)
+      this.emit()
       let busy = this.deps.instances.localActivity()
       if (busy.length) {
         if (!unloadFirst) return { ok: false, needsUnload: busy }
@@ -730,24 +887,37 @@ export class EngineUpdater {
         busy = this.deps.instances.localActivity()
         if (busy.length) return fail(`Still loaded or loading on this PC: ${busy.join(', ')}. Nothing was switched.`)
       }
-      this.deps.engine.setSwitching(true)
       const before = await this.readEngine()
       const prevSetting = this.deps.settings.get().enginePath
       const prevPrevious = this.deps.settings.get().previousEngineDir
       const prevDir = before.ok && before.exePath ? dirname(before.exePath) : ''
       if (prevDir && samePath(prevDir, exeDir)) return fail('That build is already in use.')
+      // The target itself first: nothing is written unless it starts and reports itself.
+      this.addLog(`== Testing ${expected} before switching`)
+      const why = await this.exeWorks(exeDir, wantBuild)
+      if (why) return fail(`The build in ${exeDir} was not switched to: ${why} The app keeps the engine it had.`)
       // One write: the folder that was actually in use (not the possibly empty setting) becomes the previous one.
       const settings = await this.deps.settings.update({ enginePath: exeDir, previousEngineDir: prevDir || prevPrevious })
       const info = await this.readEngine(true).catch((err: Error): EngineInfo => ({ ok: false, exePath: null, devices: [], searched: [], error: err.message }))
       if (!info.ok || !info.exePath || !samePath(info.exePath, expected)) {
-        // A missing or broken exe would let auto-detect report the old build as fine; either way the old setting comes back.
-        const why = !info.ok ? (info.error ?? 'it did not start') : `the engine answered from ${info.exePath} instead`
-        await this.deps.settings.update({ enginePath: prevSetting, previousEngineDir: prevPrevious }).catch(() => undefined)
+        // Auto-detect would otherwise report the old build as fine; either way the old setting comes back.
+        const problem = !info.ok ? (info.error ?? 'it did not start') : `the engine answered from ${info.exePath} instead`
+        let restored = true
+        await this.deps.settings.update({ enginePath: prevSetting, previousEngineDir: prevPrevious }).catch(() => (restored = false))
         const back = await this.readEngine(true).catch(() => null)
-        if (back) this.deps.onEngineChanged?.(back)
-        return fail(`The build in ${exeDir} could not be used: ${why}. The app keeps the engine it had.`)
+        if (back) {
+          this.deps.onEngineChanged?.(back)
+          this.noteInstalled(back)
+        }
+        if (!restored) {
+          return fail(
+            `The build in ${exeDir} could not be used: ${problem}. Putting the old engine folder back in the settings failed too, so the setting may still point at the new build. Set the llama.cpp folder above to ${prevSetting || (prevDir ? prevDir : 'empty (auto-detect)')} and press Test.`
+          )
+        }
+        return fail(`The build in ${exeDir} could not be used: ${problem}. The app keeps the engine it had.`)
       }
       this.deps.onEngineChanged?.(info)
+      this.noteInstalled(info)
       return { ok: true, info, settings }
     } catch (err) {
       return fail((err as Error).message)
@@ -759,62 +929,137 @@ export class EngineUpdater {
     }
   }
 
+  /** null when the exe in `exeDir` runs --version and --list-devices with exit code 0 (and reports `build` when given). */
+  private async exeWorks(exeDir: string, build: number | null): Promise<string | null> {
+    const exe = join(exeDir, EXE_NAME)
+    const ver = await this.runExe(exe, ['--version'], exeDir)
+    if (ver.code !== 0) return `llama-server --version ended with ${ver.code === null ? 'no exit code' : `exit code ${ver.code}`}.`
+    const got = parseBuild(parseVersion(ver.output)).build
+    if (!parseVersion(ver.output)) return 'llama-server --version printed no version.'
+    if (build !== null && got !== build) return `it reports ${got === null ? 'no build number' : `build ${got}`}, not build ${build}.`
+    const dev = await this.runExe(exe, ['--list-devices'], exeDir)
+    if (dev.code !== 0) return `llama-server --list-devices ended with ${dev.code === null ? 'no exit code' : `exit code ${dev.code}`}.`
+    return null
+  }
+
   // ---------- Clean up ----------
 
-  /** Updater-made folders that are neither in use nor the previous build; the original build is never a record. */
-  async cleanupList(): Promise<EngineCleanupItem[]> {
-    await this.readEngine()
+  /** The folders that must never be trashed: the engine setting's, the one in use and the previous one. */
+  private protectedDirs(): string[] {
     const s = this.deps.settings.get()
-    const keep = [this.currentExeDir, s.previousEngineDir].filter((d): d is string => !!d)
+    const out = [this.currentExeDir, s.previousEngineDir, s.enginePath.trim()].filter((d): d is string => !!d)
+    // A setting naming the exe itself protects its folder.
+    return out.map((d) => (/\.exe$/i.test(d) ? dirname(d) : d))
+  }
+
+  /** Whether a record may be trashed now (checked when listing and again right before each trash). */
+  private eligible(b: EngineBuildRecord): boolean {
+    if (b.state === 'building') return false
+    if (this.protectedDirs().some((k) => isInside(k, b.dir))) return false
+    // Only folders the updater makes: build-* directly inside a llama.cpp checkout.
+    const parent = dirname(b.dir)
+    return /^build-/i.test(basename(b.dir)) && this.fs.exists(join(parent, 'CMakeLists.txt')) && this.fs.exists(join(parent, '.git'))
+  }
+
+  private async listCleanable(): Promise<EngineCleanupItem[]> {
+    await this.readEngine()
     const items: EngineCleanupItem[] = []
-    for (const b of s.engineBuilds) {
-      if (b.state === 'building') continue
-      if (keep.some((k) => isInside(k, b.dir))) continue
-      // Only folders the updater makes: build-* directly inside a llama.cpp checkout.
-      const parent = dirname(b.dir)
-      if (!/^build-/i.test(basename(b.dir)) || !this.fs.exists(join(parent, 'CMakeLists.txt')) || !this.fs.exists(join(parent, '.git'))) continue
+    for (const b of this.deps.settings.get().engineBuilds) {
+      if (!this.eligible(b)) continue
       const exists = this.fs.exists(b.dir)
       items.push({ dir: b.dir, build: b.build, state: b.state, exists, bytes: exists ? await this.fs.dirSize(b.dir) : 0 })
     }
     return items
   }
 
-  /** Sends the named folders to the Recycle Bin (only ones cleanupList offers) and drops their records. */
-  async cleanup(dirs: string[]): Promise<{ removed: string[]; failed: { dir: string; error: string }[] }> {
-    if (this.isBusy()) throw new Error('An update or a switch is running. Clean up when it has finished.')
-    const offered = await this.cleanupList()
+  /** Updater-made folders that are not protected; the original build is never a record. */
+  async cleanupList(): Promise<EngineCleanupItem[]> {
+    if (this.isBusy()) throw new Error('An update, a switch or a clean-up is running. Try again when it has finished.')
+    this.cleaning = true
+    try {
+      return await this.listCleanable()
+    } finally {
+      this.cleaning = false
+    }
+  }
+
+  /**
+   * Sends the named folders to the Recycle Bin (only ones the list offers) and drops their records. Holds the updater
+   * busy for the whole run, so no switch or update starts meanwhile, and checks each folder again right before it goes.
+   */
+  async cleanup(rawDirs: unknown): Promise<{ removed: string[]; failed: { dir: string; error: string }[] }> {
+    if (!Array.isArray(rawDirs) || rawDirs.some((d) => typeof d !== 'string')) throw new Error('That clean-up request is not valid.')
+    if (this.isBusy()) throw new Error('An update, a switch or a clean-up is running. Clean up when it has finished.')
+    this.cleaning = true
     const removed: string[] = []
     const failed: { dir: string; error: string }[] = []
-    for (const d of Array.isArray(dirs) ? dirs : []) {
-      const item = typeof d === 'string' ? offered.find((o) => samePath(o.dir, d)) : undefined
-      if (!item) {
-        failed.push({ dir: String(d), error: 'Not a folder Clean up offers.' })
-        continue
+    try {
+      this.emit()
+      const dirs: string[] = []
+      for (const d of rawDirs as string[]) if (!dirs.some((x) => samePath(x, d))) dirs.push(d)
+      const offered = await this.listCleanable()
+      for (const d of dirs) {
+        const item = offered.find((o) => samePath(o.dir, d))
+        if (!item) {
+          failed.push({ dir: d, error: 'Not a folder Clean up offers.' })
+          continue
+        }
+        try {
+          await this.readEngine()
+          const rec = this.deps.settings.get().engineBuilds.find((b) => samePath(b.dir, item.dir))
+          if (!rec || !this.eligible(rec)) {
+            failed.push({ dir: item.dir, error: 'It is in use or protected now, so it was kept.' })
+            continue
+          }
+          if (this.fs.exists(item.dir)) await this.deps.trash(item.dir)
+          await this.removeRecord(item.dir)
+          removed.push(item.dir)
+        } catch (err) {
+          failed.push({ dir: item.dir, error: (err as Error).message })
+        }
       }
-      try {
-        if (item.exists) await this.deps.trash(item.dir)
-        await this.removeRecord(item.dir)
-        removed.push(item.dir)
-      } catch (err) {
-        failed.push({ dir: item.dir, error: (err as Error).message })
-      }
+    } finally {
+      this.cleaning = false
+      this.emit()
     }
-    this.emit()
     return { removed, failed }
   }
+}
+
+/** A switch target from the window: { kind: 'build', dir: string } or { kind: 'previous' }; anything else is null. */
+function validTarget(raw: unknown): EngineSwitchTarget | null {
+  if (!raw || typeof raw !== 'object') return null
+  const t = raw as { kind?: unknown; dir?: unknown }
+  if (t.kind === 'build' && typeof t.dir === 'string' && t.dir.trim()) return { kind: 'build', dir: t.dir }
+  if (t.kind === 'previous') return { kind: 'previous' }
+  return null
 }
 
 interface Plan {
   target: number
   tag: string
   checkout: string
-  /** Where llama-server.exe sits inside a build folder (bin\Release). */
+  /** Where llama-server.exe sits inside a build folder (bin\<config>). */
   exeRel: string
+  /** The build configuration of the build in use (the <Config> of bin\<Config>), passed to cmake --build. */
+  config: string
   cacheText: string
   /** The remote to fetch from; null = add `upstream` first. */
   remote: string | null
   cmake: string
   oldDevices: number
+}
+
+function killTreeSyncDefault(pid: number | undefined): void {
+  if (!pid) return
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+  else {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
 }
 
 function quoteForLog(a: string): string {

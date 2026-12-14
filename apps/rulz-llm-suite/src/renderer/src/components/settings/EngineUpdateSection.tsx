@@ -23,6 +23,7 @@ export function EngineUpdateSection() {
   const log = useEngineUpdate((s) => s.log)
   const checking = useEngineUpdate((s) => s.checking)
   const unloadPrompt = useEngineUpdate((s) => s.unloadPrompt)
+  const sizing = useEngineUpdate((s) => s.sizing)
   const { init, check, start, cancel, switchTo, dismissUnload, cleanupList, cleanup } = useEngineUpdate.getState()
   const [askUpstream, setAskUpstream] = useState(false)
   const [confirm, setConfirm] = useState<{ addUpstream: boolean } | null>(null)
@@ -44,7 +45,7 @@ export function EngineUpdateSection() {
   const c = status.check
   const busy = status.running || status.switching
   const newest = c?.newest
-  const canUpdate = !!c && !c.problem && !!newest && c.updateAvailable && !busy
+  const canUpdate = !!c && !c.problem && !!newest && c.updateAvailable && !busy && !checking
   const ready = status.builds.filter((b) => b.state === 'ready' && !sameDir(b.exeDir, status.currentExeDir))
   const canSwitchBack = !!status.previousEngineDir && !sameDir(status.previousEngineDir, status.currentExeDir) && !busy
 
@@ -56,6 +57,7 @@ export function EngineUpdateSection() {
 
   const openCleanup = async (): Promise<void> => {
     const items = await cleanupList()
+    if (!items) return
     setCleanItems(items)
     setCleanPicked(items.map((i) => i.dir))
   }
@@ -65,7 +67,7 @@ export function EngineUpdateSection() {
       <div className="flex items-center justify-between gap-3">
         <div className="text-[13px] font-medium">llama.cpp updates</div>
         <div className="flex gap-2">
-          <Button size="sm" onClick={() => void check()} disabled={checking || status.running}>
+          <Button size="sm" onClick={() => void check()} disabled={checking || busy}>
             <RefreshCw size={14} className={checking ? 'animate-spin' : undefined} /> Check
           </Button>
           <Button size="sm" variant="primary" onClick={onUpdate} disabled={!canUpdate}>
@@ -140,7 +142,7 @@ export function EngineUpdateSection() {
           </Button>
         )}
         {status.builds.length > 0 && (
-          <Button size="sm" variant="ghost" onClick={() => void openCleanup()} disabled={busy}>
+          <Button size="sm" variant="ghost" onClick={() => void openCleanup()} disabled={busy || sizing}>
             <Trash2 size={14} /> Clean up old builds
           </Button>
         )}
@@ -232,7 +234,7 @@ export function EngineUpdateSection() {
             <Button autoFocus variant="ghost" onClick={() => setCleanItems(null)}>
               Close
             </Button>
-            <Button variant="danger" disabled={!cleanPicked.length} onClick={() => setConfirmClean(true)}>
+            <Button variant="danger" disabled={!cleanPicked.length || sizing} onClick={() => setConfirmClean(true)}>
               <Trash2 size={14} /> Move to Recycle Bin
             </Button>
           </>

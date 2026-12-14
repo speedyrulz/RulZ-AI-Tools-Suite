@@ -9,10 +9,21 @@ import { useApp } from './app'
 
 const LOG_MAX = 3000
 
+/**
+ * Takes a status unless it is older than the one shown (an invoke's answer can arrive after a newer event). A new
+ * runId means a new update was accepted: its log starts empty.
+ */
+function nextStatus(s: { status: EngineUpdateStatus | null; log: string[] }, status: EngineUpdateStatus): Partial<{ status: EngineUpdateStatus; log: string[] }> {
+  if (s.status && status.seq <= s.status.seq) return {}
+  return s.status && status.runId !== s.status.runId ? { status, log: [] } : { status }
+}
+
 interface EngineUpdateState {
   status: EngineUpdateStatus | null
   log: string[]
   checking: boolean
+  /** Clean up is listing (and sizing) the folders. */
+  sizing: boolean
   /** Models to unload before a switch can go ahead (the window asks "Unload all and switch"). */
   unloadPrompt: { target: EngineSwitchTarget; names: string[] } | null
   init: () => Promise<void>
@@ -22,7 +33,8 @@ interface EngineUpdateState {
   cancel: () => Promise<void>
   switchTo: (target: EngineSwitchTarget, unloadFirst?: boolean) => Promise<void>
   dismissUnload: () => void
-  cleanupList: () => Promise<EngineCleanupItem[]>
+  /** null when it is already running or failed (after a toast). */
+  cleanupList: () => Promise<EngineCleanupItem[] | null>
   cleanup: (dirs: string[]) => Promise<void>
 }
 
@@ -30,10 +42,11 @@ export const useEngineUpdate = create<EngineUpdateState>((set, get) => ({
   status: null,
   log: [],
   checking: false,
+  sizing: false,
   unloadPrompt: null,
 
   init: once(async () => {
-    on('engineUpdate:changed', (status) => set({ status }))
+    on('engineUpdate:changed', (status) => set((s) => nextStatus(s, status)))
     on('engineUpdate:log', (line) =>
       set((s) => {
         const log = [...s.log, line]
@@ -42,17 +55,18 @@ export const useEngineUpdate = create<EngineUpdateState>((set, get) => ({
     )
     try {
       const [status, log] = await Promise.all([invoke('engineUpdate:status'), invoke('engineUpdate:log')])
-      set({ status, log })
+      set((s) => ({ ...nextStatus(s, status), log }))
     } catch (e) {
       toast.error(`Could not read the llama.cpp updater's state: ${errorMessage(e)}`)
     }
   }),
 
   check: async () => {
-    if (get().checking) return
+    if (get().checking || get().status?.switching || get().status?.running) return
     set({ checking: true })
     try {
-      set({ status: await invoke('engineUpdate:check') })
+      const status = await invoke('engineUpdate:check')
+      set((s) => nextStatus(s, status))
     } catch (e) {
       toast.error(`Could not check for a llama.cpp update: ${errorMessage(e)}`)
     } finally {
@@ -61,14 +75,17 @@ export const useEngineUpdate = create<EngineUpdateState>((set, get) => ({
   },
 
   start: async (build, addUpstream) => {
+    if (get().checking) return false
     try {
-      set({ log: [] })
-      set({ status: await invoke('engineUpdate:start', { build, addUpstream }) })
+      // The log is cleared when the accepted update's status (a new runId) arrives, not before: a refusal keeps it.
+      const status = await invoke('engineUpdate:start', { build, addUpstream })
+      set((s) => nextStatus(s, status))
       return true
     } catch (e) {
       toast.error(errorMessage(e))
       // The refusal may come from a fresh check (a newer release, a problem); show it.
-      set({ status: await invoke('engineUpdate:status').catch(() => get().status) })
+      const status = await invoke('engineUpdate:status').catch(() => null)
+      if (status) set((s) => nextStatus(s, status))
       return false
     }
   },
@@ -93,21 +110,27 @@ export const useEngineUpdate = create<EngineUpdateState>((set, get) => ({
     } catch (e) {
       toast.error(errorMessage(e))
     }
-    set({ status: await invoke('engineUpdate:status').catch(() => get().status) })
+    const status = await invoke('engineUpdate:status').catch(() => null)
+    if (status) set((s) => nextStatus(s, status))
   },
 
   dismissUnload: () => set({ unloadPrompt: null }),
 
   cleanupList: async () => {
+    if (get().sizing) return null
+    set({ sizing: true })
     try {
       return await invoke('engineUpdate:cleanupList')
     } catch (e) {
       toast.error(errorMessage(e))
-      return []
+      return null
+    } finally {
+      set({ sizing: false })
     }
   },
 
   cleanup: async (dirs) => {
+    if (get().sizing) return
     try {
       const r = await invoke('engineUpdate:cleanup', dirs)
       if (r.removed.length) toast.success(`Moved ${r.removed.length} build folder${r.removed.length === 1 ? '' : 's'} to the Recycle Bin.`)
