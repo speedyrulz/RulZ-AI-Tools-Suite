@@ -226,6 +226,24 @@ lists what was moved and what was not. Every file goes to Holding as its own ent
 from the **Holding** tab; its History tab marks them as part of a batch. If the files changed since the list was made,
 the dialog says so and shows the new list. Nothing is removed for good by a batch.
 
+## Downloads inbox
+
+Turn it on in **Settings > Downloads inbox** by choosing the folder your browser saves models to (**Use my Downloads
+folder** fills it in). The **Inbox** tab then lists the finished downloads in that folder: each one is hashed, looked
+up on Civitai when the automatic lookup is on, and given a suggested ComfyUI folder. A download that is still being
+written is ignored until it has been unchanged for 60 seconds. For each file you see the size, the kind or Civitai
+name, the destination (a ComfyUI source and an editable subfolder), the side files that move with it, and why it is not
+ticked when it is not. A file you already have shows where, with **Move to Holding** for the copy in Downloads; a
+file that may not be finished shows **Maybe unfinished** and is left unticked. A file without a suggestion needs a
+folder before it can be ticked. **Check now** looks at the folder at once; **Waiting for downloads to finish** lists
+what is not ready yet and why. **Put models into** (Settings) picks the ComfyUI source when there is more than one.
+
+**Move ticked** shows one plan (from, to, size, side files, refusals, warnings) and moves the files only after you
+confirm. You see how many are done, can **Cancel** (it stops after the file in progress), and at the end the dialog
+lists what was moved and what was not. A move to another drive copies, verifies, and puts the original in Holding, so
+the space in Downloads comes back when Holding is emptied. If the files changed since the plan, the dialog shows the new
+plan and asks again. Nothing moves on its own.
+
 ## File actions
 
 Select a file in **Library** and use **Rename**, **Move** or **Delete**; the **Duplicates** tab also has **Delete this
@@ -296,6 +314,8 @@ The app shows a message at the top of the page in these cases.
   **Download Civitai preview pictures** on, the app also fetches the picture address Civitai gave for a match. With
   **Check Civitai for newer versions** on, the Civitai model number of files already matched is also sent (never
   names, paths or contents), at most once a day per model.
+- **Downloads inbox:** the folder is only read on this PC. Nothing leaves it except the existing Civitai lookup (a
+  file's SHA-256 hash), and only when automatic lookup is on. Files move only after you confirm a plan.
 - **Localhost only:** the server binds to `127.0.0.1` by default and checks the HTTP `Host` header to block DNS
   rebinding, and refuses requests whose `Origin` names another site. To allow another hostname, set
   `RULZ_ML_ALLOWED_HOSTS=name1,name2` (`*` disables the check).
