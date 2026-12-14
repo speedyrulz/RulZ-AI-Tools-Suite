@@ -199,7 +199,9 @@ def test_quit_route_stops_gracefully(idle, monkeypatch):
 
     webui_app.register_pages()
     stopped = threading.Event()
-    monkeypatch.setattr(webui_app, "_quit_server", stopped.set)
+    # NiceGUI's own shutdown, not this module's _quit_server: another test may have reloaded the module, and the
+    # route registered first (from the module copy before the reload) is the one that answers
+    monkeypatch.setattr(app, "shutdown", stopped.set)
     _check_quit_route(_quit_client(app), monkeypatch, stopped)
 
 
