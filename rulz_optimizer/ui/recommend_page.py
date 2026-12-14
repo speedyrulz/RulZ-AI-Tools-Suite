@@ -964,9 +964,22 @@ def build(state: AppState) -> None:
         hand it to the trainer. Returns (the text to show, ok); never raises. still(): false once the page changed (it
         is asked after the write and before each trainer call: then nothing more is done). vast_folders: the datasets
         to copy for the vast.ai queue (default: the page's). validate_vast: validate the file before the vast.ai queue."""
+        class _PageChanged(Exception):
+            pass
+
+        def guarded(p: Path, overwrite: bool) -> Path:
+            # asked again right before the file is written (after any Replace dialog): a page that changed meanwhile
+            # writes nothing
+            if still is not None and not still():
+                raise _PageChanged()
+            return write(p, overwrite)
+
         try:
             path = await common.io(export_path, job)
-            path = await common.write_config(write, path, written)
+            try:
+                path = await common.write_config(guarded, path, written)
+            except _PageChanged:
+                return PAGE_CHANGED_LINE, None
             if path is None:
                 return "Not saved: the existing file was kept.", None
             if still is not None and not still():
@@ -1006,6 +1019,9 @@ def build(state: AppState) -> None:
         problem = common.job_name_problem(job)
         if problem:
             ui.notify(problem, type="warning")
+            return
+        if export_lock["n"]:  # a click already on its way while another export runs: one at a time
+            ui.notify("An export is still running.", type="warning")
             return
         hold_buttons()
         try:
