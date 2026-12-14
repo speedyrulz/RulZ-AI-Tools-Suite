@@ -14,7 +14,9 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
+from .batch_dialog import BatchDialog
 from .common import fmt_size, notify_error
+from .keep_one_dialog import KeepOneDialog
 
 DEBOUNCE_SECONDS = 0.35
 BUSY_TEXT = 'Another file action or a scan is running: wait for it to finish.'
@@ -24,6 +26,7 @@ OP_LABELS: dict[str, str] = {
     'move': 'Moving',
     'delete': 'Deleting',
     'restore': 'Restoring',
+    'batch': 'Moving to Holding',
     'empty': 'Emptying the holding folder',
     'auto-empty': 'Removing expired held files',
 }
@@ -65,7 +68,20 @@ def sort_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(files, key=lambda f: 0 if f.get('model') else 1)
 
 
-def plan_empty(library: Any, entry_ids: list[str], names: dict[str, str] | None = None) -> dict[str, Any]:
+def _takes(fn: Any, name: str) -> bool:
+    """fn accepts the keyword `name` (a Library of this version; older stand-ins in tests do not)."""
+    import inspect
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+PENDING_LEFT_OUT = 'never confirmed'  # in the Library's refusal of a pending entry for Empty all (0.9.0)
+
+
+def plan_empty(library: Any, entry_ids: list[str], names: dict[str, str] | None = None,
+               all_: bool = False) -> dict[str, Any]:
     """Plan emptying many held entries at once: the usable ones go into the plan, the refused ones are listed.
 
     `entry_ids`, `fingerprint` (one per usable entry, same order), `files` and `warnings` cover only the usable
@@ -73,7 +89,8 @@ def plan_empty(library: Any, entry_ids: list[str], names: dict[str, str] | None 
     one entry is usable. With none usable it is a refusal: for a single entry that entry's own reason.
 
     A library with `plan_empty_entries` plans them all in one call (each holding folder listed once, the same answer
-    per entry); otherwise `plan_action` runs per entry."""
+    per entry); otherwise `plan_action` runs per entry. all_ (Empty all, 0.9.0): entries whose kept copy was never
+    confirmed after a Keep one copy move are left out, and a warning says how many and why."""
     names = names or {}
     merged: dict[str, Any] = {'ok': False, 'refusal': '', 'files': [], 'target': '', 'cross': False,
                               'needs_hash': False, 'warnings': [], 'fingerprint': [], 'entry_ids': [],
@@ -83,7 +100,8 @@ def plan_empty(library: Any, entry_ids: list[str], names: dict[str, str] | None 
     plan_many = getattr(library, 'plan_empty_entries', None)
     if callable(plan_many):
         try:
-            answers = list(plan_many(entry_ids))
+            answers = list(plan_many(entry_ids, empty_all=True) if all_ and _takes(plan_many, 'empty_all')
+                           else plan_many(entry_ids))
             if len(answers) != len(entry_ids):
                 raise ValueError('The plan did not answer for every entry.')
         except Exception as exc:  # counts as a refusal of every entry
@@ -107,6 +125,12 @@ def plan_empty(library: Any, entry_ids: list[str], names: dict[str, str] | None 
             reason = one.get('refusal') or 'Cannot empty this entry.'
             fallback = str(eid).rsplit('|', 1)[-1]
             merged['skipped'].append({'entry': eid, 'name': names.get(eid) or fallback, 'reason': reason})
+    pending = sum(1 for s in merged['skipped'] if PENDING_LEFT_OUT in str(s.get('reason') or ''))
+    if all_ and pending:
+        merged['warnings'].insert(0, ('%d held entr%s left out: %s kept copy was never confirmed after the move. '
+                                      'Check it, then empty %s on %s own.')
+                                  % (pending, 'y is' if pending == 1 else 'ies are', 'its' if pending == 1 else 'their',
+                                     'it' if pending == 1 else 'them', 'its' if pending == 1 else 'their'))
     n = len(merged['entry_ids'])
     if n:
         merged['ok'] = True
@@ -336,14 +360,22 @@ class ActionDialogs:
         self.last_key = ''  # key of the file the latest rename/move/delete was started on
         self.last_root_id = ''  # root of the entry the latest restore was started on
         self.dialogs: list[PlanDialog] = []
+        self.refusal = ''  # why the latest dialog could not open
 
-    def _guard(self) -> bool:
+    def _guard(self, opener: Any = None) -> bool:
+        """May a dialog open now? opener: the dialog that opens this one and closes once it is open (Keep one copy
+        of each opens the batch dialog). The reason of a refusal is in self.refusal."""
+        self.refusal = ''
         if self.busy:
+            self.refusal = BUSY_TEXT
             notify_error(BUSY_TEXT)
             return False
         # one dialog at a time: a double click on a button opens the dialog once
         self.dialogs = [d for d in self.dialogs if d.is_open]
-        return not self.dialogs
+        if any(d is not opener for d in self.dialogs):
+            self.refusal = 'Another dialog is open: close it first.'
+            return False
+        return True
 
     def _forget(self, pd: PlanDialog) -> None:
         if pd in self.dialogs:
@@ -455,6 +487,36 @@ class ActionDialogs:
                         on_done=self._started)
         return self._open(pd)
 
+    def open_batch(self, keys: list[str], keep: dict[str, str] | None = None, title: str = 'Move to Holding',
+                   intro: list[str] | None = None, opener: Any = None) -> BatchDialog | None:
+        """The shared batch dialog (Keep one copy of each, the Runs view): plan, Move to Holding, progress, result.
+        opener: the dialog that asked for it (it stays open until this one is open)."""
+        if not self._guard(opener):
+            return None
+        if not keys:
+            self.refusal = 'Choose at least one file.'
+            notify_error('Choose at least one file.')
+            return None
+        bd = BatchDialog(self.library, keys, keep, title=title, intro=intro, on_done=self._started)
+        bd.on_closed = self._forget
+        self.dialogs.append(bd)  # type: ignore[arg-type]
+        return bd.build()
+
+    def open_keep_one(self) -> KeepOneDialog | None:
+        """Keep one copy of each duplicate group: rule, groups with a tick each, then the shared batch dialog."""
+        if not self._guard():
+            return None
+        def open_after(keys: list[str], keep: dict[str, str]) -> BatchDialog | str:
+            bd = self.open_batch(keys, keep, title='Keep one copy of each', opener=kd,
+                                 intro=['The kept copy of each group stays where it is. The other copies go to '
+                                        'Holding.'])
+            return bd if bd is not None else (self.refusal or 'The list of files to move could not be opened.')
+
+        kd = KeepOneDialog(self.library, open_after)
+        kd.on_closed = self._forget
+        self.dialogs.append(kd)  # type: ignore[arg-type]
+        return kd.build()
+
     def open_restore(self, entry: dict[str, Any]) -> PlanDialog | None:
         if not self._guard():
             return None
@@ -482,8 +544,9 @@ class ActionDialogs:
 
         return self._open(pd, inputs)
 
-    def open_empty(self, entries: list[dict[str, Any]]) -> PlanDialog | None:
-        """Remove held entries for good: lists every file with the total size; cannot be undone."""
+    def open_empty(self, entries: list[dict[str, Any]], all_: bool = False) -> PlanDialog | None:
+        """Remove held entries for good: lists every file with the total size; cannot be undone. all_ (Empty all):
+        entries whose kept copy was never confirmed are left out."""
         if not self._guard():
             return None
         if not entries:
@@ -498,12 +561,15 @@ class ActionDialogs:
             names[e['entry']] = str((files[0].get('name') if files else '') or e.get('id') or '')
 
         def planner(entry_ids: list[str]) -> dict:
-            return plan_empty(library, entry_ids, names)
+            return plan_empty(library, entry_ids, names, all_=all_)
 
         async def confirm(inputs: dict, plan: dict) -> None:
             # only the entries that were usable when planned, with their own fingerprints: the Library refuses
             # the whole call at the first unusable entry
-            await run.io_bound(library.empty, list(plan['entry_ids']), plan.get('fingerprint'))
+            if all_ and _takes(library.empty, 'empty_all'):
+                await run.io_bound(library.empty, list(plan['entry_ids']), plan.get('fingerprint'), True)
+            else:
+                await run.io_bound(library.empty, list(plan['entry_ids']), plan.get('fingerprint'))
 
         n = len(ids)
         pd = PlanDialog('Remove for good' if n == 1 else f'Remove {n} held entries for good', 'Remove for good',

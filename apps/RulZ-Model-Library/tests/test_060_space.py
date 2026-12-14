@@ -124,16 +124,23 @@ def test_holding_is_exactly_what_empty_all_would_remove():
     held = [{'size': 100, 'emptiable': True}, {'size': 50, 'emptiable': False},
             {'size': 7, 'state': 'damaged'}, {'size': 9, 'state': 'orphan'}, {'size': 3, 'state': 'finished'},
             {'size': 11}]
-    assert space.space([], held)['holding'] == {'bytes': 114, 'entries': 3}
-    assert space.space([], None)['holding'] == {'bytes': 0, 'entries': 0}
+    assert space.space([], held)['holding'] == {'bytes': 114, 'entries': 3, 'not_checked': 0, 'not_checked_bytes': 0}
+    assert space.space([], None)['holding'] == {'bytes': 0, 'entries': 0, 'not_checked': 0, 'not_checked_bytes': 0}
     assert space.space([])['total'] == {'files': 0, 'bytes': 0}
 
 
 def test_the_holding_number_is_the_holding_tabs_number():
     from rulz_model_library.ui import holding_tab
     held = [{'size': 100, 'emptiable': True}, {'size': 50, 'emptiable': False}, {'size': 7, 'state': 'damaged'},
-            {'size': 3, 'state': 'finished'}]
-    assert space.holding_total(held)['bytes'] == holding_tab.empty_all_size(held)
+            {'size': 3, 'state': 'finished'}, {'size': 40, 'emptiable': True, 'check_pending': True}]
+    assert space.holding_total(held)['bytes'] == holding_tab.empty_all_size(held) == 103
+
+
+def test_space_leaves_not_checked_entries_out_of_empty_all_and_names_them():
+    """0.9.0 round 4: an entry whose kept copy was never confirmed is not Empty-all recoverable space."""
+    held = [{'size': 100, 'emptiable': True, 'check_pending': False},
+            {'size': 40, 'emptiable': True, 'check_pending': True}, {'size': 5, 'state': 'held', 'check_pending': True}]
+    assert space.holding_total(held) == {'bytes': 100, 'entries': 1, 'not_checked': 2, 'not_checked_bytes': 45}
 
 
 # ---------------------------------------------------------------- Library.space()
@@ -145,7 +152,7 @@ def test_library_space_matches_totals_and_writes_nothing(libs, tmp_path, make_st
     out = lib.space()
     assert out['total']['files'] == lib.totals()['files'] == 2
     assert out['total']['bytes'] == lib.totals()['bytes']
-    assert out['holding'] == {'bytes': 12, 'entries': 1}
+    assert out['holding'] == {'bytes': 12, 'entries': 1, 'not_checked': 0, 'not_checked_bytes': 0}
     assert [s['label'] for s in out['by_source']] == ['Models A']
     assert lib._index.revision == before  # no index write
 
@@ -165,7 +172,7 @@ def test_a_failing_holding_listing_does_not_break_space(libs, tmp_path, make_st)
 
     lib.held = boom
     out = lib.space()
-    assert out['holding'] == {'bytes': 0, 'entries': 0} and out['total']['files'] == 2
+    assert out['holding'] == {'bytes': 0, 'entries': 0, 'not_checked': 0, 'not_checked_bytes': 0} and out['total']['files'] == 2
 
 
 def test_a_symlink_to_an_indexed_file_adds_nothing_in_a_real_library(libs, tmp_path, make_st):
