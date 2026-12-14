@@ -86,7 +86,8 @@ def _posix_norm(p: str) -> str:
 def physical(side: str, path: str, distros=(), windows_host: bool | None = None) -> tuple:
     """(kind, path) that is the same for one physical file however it is spelled, from Windows or from WSL:
     - \\\\wsl.localhost\\<distro>\\x and \\\\wsl$\\<distro>\\x (also behind \\\\?\\UNC\\) become ('wsl', '/x') for the
-      configured or active distro, and ('wsl:<distro lowercased>', '/x') for any other one (the distro compared
+      distro the WSL rows belong to (distros: the active one), and ('wsl:<distro lowercased>', '/x') for any other
+      one (the distro compared
       without case, the case of x kept); /mnt/<d>/... seen from any distro is the Windows drive;
     - WSL /mnt/<d>/x becomes ('win', '<d>:\\x');
     - Windows paths: \\\\?\\ and \\\\.\\ prefixes taken off, / and repeated separators as one \\, trailing dots and
@@ -128,8 +129,9 @@ def physical_set(row: dict, distros=(), windows_host: bool | None = None) -> set
 
 
 def _distros(lib) -> tuple:
-    """The distro this process uses and the one in the settings (both count: more aliases are caught)."""
-    return tuple(d for d in {lib._active or '', getattr(lib._settings, 'wsl_distro', '') or ''} if d)
+    """The distro the WSL rows belong to: the one this process uses. The configured one may differ until a restart
+    (then its paths are another distro's files): it is tagged like any other distro."""
+    return (lib._active,) if lib._active else ()
 
 
 # ------------------------------------------------------------------ flags and keeper rules
@@ -479,19 +481,26 @@ def _put_back(lib, info: dict, res: dict, bid: str) -> tuple:
     return ok, message
 
 
-def _where(lib, info: dict, since: float) -> tuple:
-    """After a hold that did not answer cleanly: ('held', {'id', 'holding'}) when a Holding entry made by this batch
-    holds the file, ('here', None) when the file is still in its place, ('unknown', None) otherwise."""
-    side, path = info['side'], info['row']['path']
+def _where(lib, info: dict) -> tuple:
+    """After a hold that did not answer cleanly, find the entry by the hold's own token (its nonce, in the journal):
+    ('held', {'id', 'holding'}) when that entry finished (state held, no problem) and holds the model file;
+    ('unknown', None) when that entry exists in any other state (nothing is put back from it); ('here', None) when
+    there is no such entry and the file is still in its place; ('unknown', None) otherwise."""
+    side, path, nonce = info['side'], info['row']['path'], info.get('hold_nonce') or ''
     holding = info.get('holding_planned') or ''
+    req = {'op': 'held-list', 'holdings': [holding]} if holding else \
+        {'op': 'held-list', 'roots': lib._all_roots(side), 'all_roots': lib._all_roots(side)}
     try:
-        if holding:
-            for x in lib._op(side, {'op': 'held-list', 'holdings': [holding]})['entries']:
-                if (x.get('held_at') or 0) >= since - 2 and any(
-                        f.get('model') and f.get('orig_path') == path for f in x.get('files') or []):
-                    return 'held', {'id': x['id'], 'holding': x['holding']}
+        mine = [x for x in lib._op(side, req)['entries'] if nonce and x.get('nonce') == nonce]
     except Exception:
         log.exception('looking up the holding entry of %s failed', path)
+        mine = []
+    for x in mine:
+        model = [f for f in x.get('files') or [] if f.get('model')]
+        if x.get('state') == 'held' and not x.get('problem') and len(model) == 1 and model[0].get('present') \
+                and model[0].get('orig_path') == path:
+            return 'held', {'id': x['id'], 'holding': x['holding']}
+        return 'unknown', None
     try:
         present, _size, _mtime = _disk_state(lib, info['row'])
     except Exception:
@@ -586,30 +595,44 @@ def run_batch(lib, bid: str, entries: list) -> None:
                 break
 
             def still_allowed(key=item['key']) -> None:
+                if lib._shutdown.is_set():  # closing began during the hash or pickle wait: this file does not start
+                    raise OpFailed('cancelled', 'Stopped: the app is closing.')
                 row = lib._index.get(key)
                 why_now = lib._refusal(row) if row is not None else 'That file is not in the library any more.'
                 if why_now:
                     raise OpFailed('changed', why_now)
 
-            started = time.time()
+            info['hold_nonce'] = os.urandom(16).hex()  # in the entry's journal: finds it if the hold gives no answer
             one_ok, one_msg, one_code, _result = lib._run_one(info, batch=bid, before=still_allowed)
             held = info.get('held_answer')  # set by _do_hold right after the move, before anything else
             if held is None and not one_ok:
                 with _pinned(lib, distro):
-                    where, found = _where(lib, info, started)
+                    where, found = _where(lib, info)
                 if where == 'here':
                     ok, code, message = False, one_code or 'os', '%s was not moved: %s' % (item['path'], one_msg)
                     break
                 if where == 'unknown':
                     ok, code = False, one_code or 'os'
-                    message = ('%s may have been moved to the holding folder (%s), but it could not be found there '
-                               'or in its place: check the Holding tab, then rescan.' % (item['path'], one_msg))
+                    message = ('%s may have been moved to the holding folder (%s), but this could not be confirmed: '
+                               'check the Holding tab, then rescan.' % (item['path'], one_msg))
                     break
                 held = found
             # the file is in Holding now
             if item['keeper_key']:
-                with _pinned(lib, distro):
-                    state, after = _check_after_move(lib, e, info, held, bid)
+                cid = os.urandom(6).hex()  # a durable mark: an unfinished check shows at the next start and holds
+                lib._log_action({'event': 'start', 'action': cid, 'op': 'batch-check', 'kind': 'batch-check',
+                                 'side': info['side'], 'paths': [item['path']], 'sizes': [item['size']],
+                                 'target': '', 'partials': [], 'entries': [], 'batch': bid, 'held': dict(held or {}),
+                                 'keeper': e['keeper']['path']})  # back the auto-empty of that entry
+                lib._current_check = cid
+                try:
+                    with _pinned(lib, distro):
+                        state, after = _check_after_move(lib, e, info, held, bid)
+                finally:
+                    lib._current_check = None
+                lib._log_action({'event': 'end', 'action': cid, 'op': 'batch-check', 'ok': state == 'kept',
+                                 'code': '' if state == 'kept' else 'changed', 'message': after,
+                                 'result': {'state': state}})
                 if state != 'kept':
                     ok, code, message = False, 'changed', after
                     if state == 'stuck':

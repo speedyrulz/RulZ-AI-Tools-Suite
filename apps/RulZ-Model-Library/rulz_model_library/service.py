@@ -72,7 +72,10 @@ UPDATES_QUIET = 120.0  # 0.8.0: the daily Civitai update check never starts in t
 PREVIEW_SAMPLES = previews.MAX_RUN_SAMPLES  # the linked run's pictures shown under the main one
 RUNS_CACHE_SECONDS = 30.0  # the Trainer's run records are read again after this long (a preview asks for them)
 PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let go of its file
-BATCH_CLOSE_WAIT = 120.0  # 0.9.0: close() waits this long for a batch to finish its current file
+# 0.9.0: close() waits this long for a batch to finish its current file: every step it may still take, each at its
+# own time limit (hash release, two pickle waits, up to six WSL agent runs: keeper stat, hold, held-list, stat,
+# keeper stat, restore), plus a margin. It does not close the index while the batch is still running after that.
+BATCH_CLOSE_WAIT = HASH_RELEASE_TIMEOUT + 2 * PICKLE_WAIT + 6 * fileops.WSL_IDLE_TIMEOUT + 60.0
 WORKFLOW_PLAN_NAMES = 10  # a rename, move or delete plan names at most this many workflows that use the file
 PICKLE_KEEP = 200  # at most this many references of each kind are kept in the index per file
 PREVIEW_CACHE_SECONDS = 3.0  # one open file asks for its picture list ~13 times: they share one listing this long
@@ -247,6 +250,7 @@ class Library:
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
         self._current_aid: str | None = None  # id of the file action the worker is running (action_history: "running")
         self._current_batch: str | None = None  # 0.9.0: id of the batch the worker is running (its own "running" row)
+        self._current_check: str | None = None  # 0.9.0: id of a batch's after-move check while it runs
         self._op_pin = threading.local()  # 0.9.0: batch.py's distro for its after-move steps while the app closes
         # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
         self._notes = notes.NotesStore(self._dir)
@@ -2977,6 +2981,8 @@ class Library:
     def _do_hold(self, info: dict) -> tuple:
         row = info['row']
         req = self._ready_holding(info['side'], self._bound(info), info.get('holding_planned'))
+        if info.get('hold_nonce'):  # 0.9.0 batch: its token in the journal (finds this entry if no answer comes)
+            req['nonce'] = info['hold_nonce']
         res = self._op(info['side'], req)
         info['held_answer'] = {'id': res.get('id'), 'holding': res.get('holding')}  # moved: the batch needs this
         self._index.delete_key(row['key'])
@@ -3370,6 +3376,7 @@ class Library:
         try:
             now = time.time()
             cutoff = now - days * DAY
+            unchecked = self._unchecked_entries()  # 0.9.0: a batch's unfinished after-move check holds them back
             for side in ('win', 'wsl'):
                 if side == 'wsl' and not self._active:
                     continue
@@ -3382,6 +3389,9 @@ class Library:
                 for e in entries:
                     t = e.get('held_at')
                     if e.get('state') != 'held' or e.get('problem') or not isinstance(t, (int, float)) or t > now:
+                        continue
+                    if (side, e.get('holding'), e.get('id')) in unchecked:
+                        log.warning('auto-empty: %s is left alone, a batch did not finish checking it', e.get('id'))
                         continue
                     if t < cutoff:
                         groups.setdefault(e['holding'], []).append(e['id'])
@@ -3502,13 +3512,34 @@ class Library:
         except OSError:
             return
         for rec in open_.values():
+            if rec.get('op') == 'batch-check':
+                held = rec.get('held') if isinstance(rec.get('held'), dict) else {}
+                log.warning('a batch moved %s to Holding (entry %s in %s) but did not finish checking that the kept '
+                            'copy is still there: check it, then Restore or Empty that entry (it is not removed '
+                            'automatically)', rec.get('paths'), held.get('id'), held.get('holding'))
+                continue
             log.warning('a file action did not finish (%s %s); partial copies it may have left: %s',
                         rec.get('op'), rec.get('paths'), rec.get('partials') or 'none')
+
+    def _unchecked_entries(self) -> set:
+        """0.9.0: (side, holding, id) of each Holding entry a batch moved a file into and did not finish checking
+        (a 'batch-check' start line with no end line in actions.log): the auto-empty leaves them alone."""
+        try:
+            open_ = self._open_actions(self._dir / ACTIONS_LOG)
+        except OSError:
+            return set()
+        out = set()
+        for _raw, rec in open_.values():
+            held = rec.get('held')
+            if rec.get('op') == 'batch-check' and isinstance(held, dict):
+                out.add((rec.get('side'), held.get('holding'), held.get('id')))
+        return out
 
     # ---- history of file actions (F10, read-only)
 
     HISTORY_LABELS = {'rename': 'Rename', 'move': 'Move', 'delete': 'Delete', 'restore': 'Restore', 'empty': 'Empty',
-                      'auto-empty': 'Removed automatically', 'batch': 'Delete (batch)'}
+                      'auto-empty': 'Removed automatically', 'batch': 'Delete (batch)',
+                      'batch-check': 'Check after move (batch)'}
 
     def action_history(self, limit: int = HISTORY_MAX) -> list[dict]:
         """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
@@ -3550,8 +3581,10 @@ class Library:
                                 actions[aid]['end'] = rec
                         elif ev == 'auto-empty':
                             rows.append(self._history_auto_row(rec))
-        running = {self._current_aid, self._current_batch} - {None}
+        running = {self._current_aid, self._current_batch, self._current_check} - {None}
         for aid, a in actions.items():
+            if a['start'].get('op') == 'batch-check' and a['end'] is not None and a['end'].get('ok'):
+                continue  # 0.9.0: a batch's after-move check is a row only when it failed or never finished
             try:
                 rows.append(self._history_row(a['start'], a['end'], aid in running))
             except (TypeError, AttributeError, ValueError):
@@ -3588,6 +3621,11 @@ class Library:
                             names += [n for n in r.get('removed') or [] if isinstance(n, str)]
                         holding = holding or (r['holding'] if isinstance(r.get('holding'), str) else '')
                 first, count, frm = (names[0] if names else ''), len(names), holding
+        elif op == 'batch-check':  # 0.9.0: to = the Holding entry folder the file is in
+            held = start.get('held') if isinstance(start.get('held'), dict) else {}
+            h, i = held.get('holding'), held.get('id')
+            sep = '/' if start.get('side') == 'wsl' else '\\'
+            frm, to = first, (h.rstrip('/\\') + sep + i if isinstance(h, str) and isinstance(i, str) else '')
         else:  # rename, move, delete
             frm, to = first, target
         if end is not None:
@@ -3597,6 +3635,10 @@ class Library:
             ended = end.get('time')
         else:
             result, reason, ended = ('running' if running else 'unfinished'), '', None
+            if op == 'batch-check' and not running:
+                reason = ('The check that the kept copy is still there did not finish. The file is in Holding '
+                          '(%s); it is not removed automatically: check the kept copy, then Restore or Empty that '
+                          'entry.' % (to or 'entry unknown'))
         return {'time': start['time'], 'ended': ended, 'op': op, 'label': cls.HISTORY_LABELS.get(op, op.capitalize()),
                 'name': cls._history_base(first), 'from': frm, 'to': to, 'files': count, 'result': result,
                 'reason': reason, 'auto': False,
@@ -3698,6 +3740,7 @@ class Library:
             log.exception('could not open the folder of %s', path)
 
     def close(self) -> None:
+        keep_index_open = False  # 0.9.0: never closed under a batch worker that is still running
         with self._pv_save_lock:
             self._pv_gen += 1  # a picture download still running is dropped, not saved after the close
             self._closed = True
@@ -3708,7 +3751,12 @@ class Library:
         act = self._act_thread
         if act is not None and act is not threading.current_thread():
             # a batch finishes its current file, with its keeper check and put-back (batch.py), before the index closes
-            act.join(BATCH_CLOSE_WAIT if self._act.get('op') == 'batch' else 10)
+            is_batch = self._act.get('op') == 'batch'
+            act.join(BATCH_CLOSE_WAIT if is_batch else 10)
+            if is_batch and act.is_alive():
+                keep_index_open = True
+                log.error('the batch did not finish its current file in %.0f s: the index is left open; its '
+                          'unfinished check is in actions.log and is shown at the next start', BATCH_CLOSE_WAIT)
         self._hash.close()
         with self._lock:  # _closed is set: no new pickle thread starts after this list is taken
             pickle_ts = [t for t in self._pickle_threads if t is not threading.current_thread()]
@@ -3729,6 +3777,8 @@ class Library:
             wf_t.join(5)  # the workflow folder detection writes settings and meta
         if self._startup_thread is not threading.current_thread():
             self._startup_thread.join(5)
+        if keep_index_open:
+            return
         self._index.close()
         if self._scratch_dir:  # the empty stand-in index of a settings-problem run
             shutil.rmtree(self._scratch_dir, ignore_errors=True)
