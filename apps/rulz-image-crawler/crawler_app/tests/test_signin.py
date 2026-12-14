@@ -56,6 +56,7 @@ class _Site(http.server.BaseHTTPRequestHandler):
     hits: list[str] = []
     images = {"red1.jpg": _jpeg("red"), "red2.jpg": _jpeg((230, 0, 0)), "red3.jpg": _jpeg((210, 10, 10))}
     posts: list[tuple[str, bytes, str]] = []  # (path, body, content type) of every POST
+    landings: list[tuple[str, str]] = []  # (Host, Sec-Fetch-Mode) of every GET of /xlanding
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlsplit(self.path).path
@@ -64,6 +65,9 @@ class _Site(http.server.BaseHTTPRequestHandler):
         type(self).posts.append((path, body, self.headers.get("Content-Type") or ""))
         if path == "/form":  # 307: the same method and body go on to /form2
             return self._send(307, headers=[("Location", "/form2")])
+        if path == "/xform":  # 302 to another site's page
+            port = self.server.server_address[1]
+            return self._send(302, headers=[("Location", f"http://127.0.0.1:{port}/xlanding")])
         return self._html("posted")
 
     def log_message(self, *args) -> None:
@@ -94,6 +98,9 @@ class _Site(http.server.BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         if path == "/do-login":  # the user's sign-in: sets the session cookie (host-only)
             return self._html("Signed in.", headers=[("Set-Cookie", f"sid={SECRET}; Path=/; HttpOnly")])
+        if path == "/xlanding":  # on the other site (127.0.0.1): no cookie needed
+            type(self).landings.append((self.headers.get("Host") or "", self.headers.get("Sec-Fetch-Mode") or ""))
+            return self._html("landed")
         if path == "/data":  # on the other site (127.0.0.1): no cookie needed
             return self._html("cross-site data")
         if path == "/real-small2.jpg":
@@ -135,6 +142,9 @@ class _Site(http.server.BaseHTTPRequestHandler):
                 '<img src="/xpic">'  # 302 to another site: a picture (no-cors) may follow it
                 '<a href="/nav1">chain</a><a href="/formpage">form</a>'
             )
+        if path == "/xformpage":  # a form sent by POST as a page load, redirected to another site
+            return self._html('<form method="post" action="/xform"><input name="x" value="9"></form>'
+                              "<script>document.forms[0].submit()</script>")
         if path == "/formpage":  # a form sent by POST as a page load, answered 307 to /form2
             return self._html('<form method="post" action="/form"><input name="f" value="1"></form>'
                               "<script>document.forms[0].submit()</script>")
@@ -828,3 +838,19 @@ def test_signed_in_redirects_keep_methods_and_ask_once(tmp_path, fake_service, s
     # (c) a page-load redirect chain (302 then 301) lands on the right address: its picture is listed as found there
     (match,) = run.matches
     assert match["file"].startswith("red1") and match["page"] == f"http://localhost:{site_port}/landing"
+
+
+def test_signed_in_form_post_redirected_to_another_site_lands_there_by_get(tmp_path, fake_service, site_port):
+    url = f"http://localhost:{site_port}/xformpage"
+    _save_signin(tmp_path / "sessions", url)
+    _Site.hits.clear()
+    _Site.posts.clear()
+    _Site.landings.clear()
+    run = asyncio.run(_crawl(tmp_path, fake_service, url, use_signin=True, max_depth=0))
+    assert run.status == "done", run.message
+    # the form was sent once; the other site's page was only ever asked for with GET
+    assert [p for p in _Site.posts if p[0] == "/xform"] == [("/xform", b"x=9", "application/x-www-form-urlencoded")]
+    assert not [p for p in _Site.posts if p[0] == "/xlanding"]
+    # the browser itself went there (a navigation to 127.0.0.1, after the guard's own check of that address),
+    # instead of showing that page under the first site's address
+    assert (f"127.0.0.1:{site_port}", "navigate") in _Site.landings, _Site.landings
