@@ -223,6 +223,26 @@ class DetectionService:
             self.cache.put_expansion(key, answered_by, tag_id, rubric)
         return {"id": tag_id, "rubric": rubric}
 
+    async def refine_rubric(
+        self, rubric: str, wrong: Sequence[tuple[str, str]], tag_text: str = ""
+    ) -> str:
+        """A tighter checklist: one text call to the same model as expand_tag. `wrong`: (kind, evidence)
+        pairs for pictures a person marked wrong, kind "false_positive" or "missed". Not cached."""
+        if not rubric.strip():
+            raise ValueError("the checklist is empty")
+        if not wrong:
+            raise ValueError("nothing is marked wrong")
+
+        async def call(c: LlamaClient) -> str:
+            return await c.refine_rubric(rubric, wrong)
+
+        try:
+            new = await self.pool.call(call)
+        except ModelServerDown:
+            self._forget_model_id()
+            raise
+        return enforce_adult_subject(tag_text, new) if tag_text else new
+
     async def health(self) -> dict[str, Any]:
         ups = await asyncio.gather(*(c.is_up() for c in self.llamas))
         up = any(ups)

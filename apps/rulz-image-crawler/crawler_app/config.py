@@ -54,6 +54,10 @@ class AppSettings:
     checklists_path: Path = field(
         default_factory=lambda: Path(os.environ.get("CRAWLER_CHECKLISTS", REPO_ROOT / "checklists.json"))
     )
+    # The search queue (several searches added now, run one after another), one JSON file.
+    queue_path: Path = field(default_factory=lambda: Path(os.environ.get("CRAWLER_QUEUE", REPO_ROOT / "queue.json")))
+    # How often the queue looks whether it can start its next search (seconds).
+    queue_tick_s: float = field(default_factory=lambda: _env_float("CRAWLER_QUEUE_TICK_S", 1.0))
     # Images being prepared or judged by the model at once. 0 = three per model slot (2 slots per
     # llama-server), which keeps every slot busy with the next image already decoded.
     classify_in_flight: int = field(default_factory=lambda: _env_int("CLASSIFY_IN_FLIGHT", 0, 0))

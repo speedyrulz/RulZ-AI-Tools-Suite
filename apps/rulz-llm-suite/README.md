@@ -28,6 +28,14 @@ Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/
   on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU or split across GPUs, flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
   extra arguments; per-model saved defaults; memory estimate with a fits/partial/likely-OOM verdict; load progress;
   live server log; several models loaded at once.
+  - **Make room by unloading idle models** (0.64.0): with **Unload the previous model** off, **Load** and **Reload**
+    check whether the model fits in GPU memory, GPU by GPU (with benchmark measurements where there are some). If it
+    won't, and unloading idle models on this PC would make room, the app asks "Unload X and Y to load Z?" (least recently
+    used first): **Unload and load**, **Load anyway** (as before) or **Cancel**. Models in use by a chat, a batch run, an
+    API request or lease, or a phone job are never offered, and the choice is checked again just before anything is
+    unloaded. Free memory is read again after the unload; if the model still won't fit, it is not loaded. CPU-only loads
+    and rentals are never asked about; when nvidia-smi can't be read, the load goes as before. Opening a chat or a
+    writing job with a model that is not loaded yet loads it as before, without asking.
   - **Inkling 2 Mini (loop model) GPU split** (0.39.0): llama.cpp divides this model's cache slots, not its weights, over the GPUs, so a plain `--tensor-split 55,45` puts every layer on the first GPU. LLM Suite converts your split (or, with two or more GPUs and an automatic split, the free memory of each GPU) so the weights land as the percentages say, and shows the value it passes under **GPUs**. Inkling models also need a large prompt scratch buffer that grows with context length and micro-batch size; the memory estimate counts it and, when it does not fit, says which micro-batch (512 down to 32) would. Your settings are never changed for you.
   - **Settings per mode** (0.33.0): each model can have its own load settings, sampling and system prompt for Chat,
     Coding (0.35.0, used by RulZ Coding Agent), Reverse engineering, Adventure and Writing (**My Models**, pick a model, **Settings for**). Anything a mode leaves
@@ -360,6 +368,10 @@ Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/
     always off for API runs, so a base-model run and an adapter run on one model see the same tasks. The routes are
     refused for a request with an `Origin` header or a foreign `Host`, so a web page cannot start them, and a POST is
     refused with a 403 when the server listens on the network (LAN bind) without an API key. Bodies must be JSON.
+- **API: a model that won't fit** (0.64.0) — a request for a model that only fits after unloading idle models gets
+  **409** with error code `model_wont_fit`, naming those models (unload one with `POST /v1/models/{id}/unload`). This
+  includes a model on automatic GPU layers that used to load partly on the CPU. Turn on **Let the API server unload idle
+  models to make room** (Developer tab) to have the server unload them itself.
 - **Command-line tool `rulz-llm`** (0.62.0) — drive the running app from a terminal, a script or a scheduled task:
   `rulz-llm list`, `status`, `load <model> [--mode chat|coding|re] [--ctx N] [--gpu-layers N]`, `unload <model>|--all`
   and `chat <model>` (a piped prompt gets one streamed reply; without a pipe it is an interactive chat with `/clear` and

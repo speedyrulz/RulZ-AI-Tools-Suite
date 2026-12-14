@@ -10,7 +10,7 @@ import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { ChatExportScope, Conversation, LoadConfig, LoadedInstance, McpServerConfig, ModelEntry, Theme } from '@shared/types'
+import type { ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
@@ -18,9 +18,9 @@ import { exportChatDocuments, exportChatTraining } from './chat/export'
 import { EngineService } from './engine/engine'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
-import { InstanceManager, resolveAdapters } from './engine/instances'
+import { InstanceManager, LoadNeedsUnloadError, resolveAdapters, type LoadOptions } from './engine/instances'
 import { broadcast, handle, handleFrom } from './ipc'
-import { estimateMemory, type FreeMemory } from './models/estimate'
+import { estimateMemory, freeForFit, type FreeMemory } from './models/estimate'
 import { calibrate, samplesFromRuns, type VramSample } from '@shared/calibration'
 import { AdapterConverter } from './models/convert'
 import { createModelCatalog } from './models/catalog'
@@ -223,6 +223,18 @@ async function main(): Promise<void> {
     const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg))
     return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
   }
+  // VRAM-aware auto-unload (InstanceManager.makeRoom): the same calibrated estimate, with the `freed` instances' memory
+  // given back and the memory of local loads still starting (not yet in nvidia-smi's reading) taken.
+  const fitEstimate = (model: ModelEntry, cfg: LoadConfig, freed: readonly string[]) => {
+    const snap = hardware.snapshot()
+    const read = [...snap.gpus]
+      .sort((a, b) => a.index - b.index)
+      .map((g) => ({ index: g.index, name: g.name, totalBytes: g.memTotalMiB * MiB, freeBytes: Math.max(0, (g.memTotalMiB - g.memUsedMiB) * MiB) }))
+    const local = instances.list().filter((i) => isLocalInstance(i))
+    const free = freeForFit(read, snap.ramTotalBytes - snap.ramUsedBytes, cfg, local, freed)
+    const raw = estimateMemory({ ...model, draft: draftFor(model, cfg) }, cfg, free, adapterBytes(cfg))
+    return calibrate(raw, cfg, model, sampleIndex.get(model.id) ?? [], free.gpus ?? [], calibrationBuild)
+  }
 
   // The model's default load settings, or the ones of a mode that has its own.
   const getDefaults = (id: string, mode?: AppMode): LoadConfig => settings.loadFor(id, mode)
@@ -304,6 +316,12 @@ async function main(): Promise<void> {
     unloadPreviousOnLoad: () => settings.get().unloadPreviousOnLoad,
     estimate,
     gpus: (cfg, kept) => freeMemory(cfg, kept).gpus ?? [],
+    fitEstimate,
+    // One nvidia-smi run from now on (two only when one was already running); false when it failed.
+    refreshHardware: (): Promise<boolean> => hardware.readFresh(),
+    // Held between requests although nobody holds them this moment: a practice batch run's models, and models an API
+    // client leased with X-RulZ-Mode. (pool and apiServer are made further down; this is only asked during a load.)
+    busy: (i: LoadedInstance): boolean => (pool.busy && pool.activeInstances.includes(i.instanceId)) || apiServer.leasedUntil(i.modelId) !== null,
     getAdapter: (id) => library.getAdapter(id),
     pidFile: join(userData, 'running-pids.json'),
     onChange: (list) => broadcast('instances:changed', list),
@@ -633,23 +651,45 @@ async function main(): Promise<void> {
   handle('instances:list', () => instances.list())
   // While the gate is held, only its holder (passing its token, from the window that took it) may load, switch or unload
   // a model on this PC or a rental. A load outside any job holds the gate itself until it has ended (gateIpc.guardLoad).
-  handleFrom('instances:load', (sender, modelId, config, gateToken) =>
-    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), async () => {
-      // Checked like saved settings, so a bad value from the page can't reach the command line.
-      const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null)
-      // Loading it yourself makes it yours, even if the API server started it: no idle-unload.
-      apiServer.forget(inst.instanceId)
-      return inst
-    })
+  // VRAM-aware auto-unload from the window: 'ask' answers LoadNeedsUnload (nothing unloaded) so the window can ask, and
+  // the window loads again with the instances the user confirmed; no choice (or 'anyway') loads as it always did.
+  const autoUnloadOf = (choice: unknown): LoadOptions['autoUnload'] => {
+    const c = choice as LoadUnloadChoice | undefined
+    if (c?.mode === 'ask') return 'ask'
+    if (c?.mode === 'unload' && Array.isArray(c.instanceIds)) return { confirmed: c.instanceIds.filter((id): id is string => typeof id === 'string') }
+    return undefined
+  }
+  const askedLoad = async <T>(run: () => Promise<T>): Promise<T | LoadNeedsUnload> => {
+    try {
+      return await run()
+    } catch (err) {
+      if (err instanceof LoadNeedsUnloadError) return err.plan
+      throw err
+    }
+  }
+  handleFrom('instances:load', (sender, modelId, config, gateToken, choice) =>
+    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), () =>
+      askedLoad(async () => {
+        const autoUnload = autoUnloadOf(choice)
+        // Checked like saved settings, so a bad value from the page can't reach the command line.
+        const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null, undefined, undefined, autoUnload ? { autoUnload } : undefined)
+        // Loading it yourself makes it yours, even if the API server started it: no idle-unload.
+        apiServer.forget(inst.instanceId)
+        return inst
+      })
+    )
   )
   // A chat that needs its model: an instance already loading (from the picker, with other settings)
   // is waited for rather than replaced by one with the saved defaults.
-  handleFrom('instances:ensure', (sender, modelId, mode, gateToken) =>
-    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), async () => {
-      const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined)
-      apiServer.forget(instance.instanceId)
-      return instance
-    })
+  handleFrom('instances:ensure', (sender, modelId, mode, gateToken, choice) =>
+    gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), () =>
+      askedLoad(async () => {
+        const autoUnload = autoUnloadOf(choice)
+        const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined, autoUnload ? { autoUnload } : undefined)
+        apiServer.forget(instance.instanceId)
+        return instance
+      })
+    )
   )
   // Cancel loading and Eject: an unload runs during a load the user started (gateIpc.guardUnload).
   handleFrom('instances:unload', (sender, id, gateToken) =>

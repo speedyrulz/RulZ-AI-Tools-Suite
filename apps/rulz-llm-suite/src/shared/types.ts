@@ -451,6 +451,11 @@ export interface ApiServerSettings {
    * "claude-sonnet-…"), answer with the loaded model or the default model instead of a 404.
    */
   unknownModelFallback: boolean
+  /**
+   * When a request's model would not fit in GPU memory and unloading idle models would make it fit, unload them and
+   * load (true); otherwise the request is refused with 409 model_wont_fit. Absent = off.
+   */
+  autoUnloadIdle?: boolean
 }
 
 export interface ApiServerStatus {
@@ -805,6 +810,40 @@ export interface InstanceErrorEvent {
   error: string
   logTail: string[]
 }
+
+/** One idle model a load on this PC would unload to make room (VRAM-aware auto-unload). */
+export interface UnloadPlanItem {
+  instanceId: string
+  modelId: string
+  modelName: string
+  /** Estimated GPU memory it gives back (its own estimate, summed over its GPUs). */
+  freesBytes: number
+  /** The GPUs it runs on. */
+  gpus: number[]
+  /** When it was last used (ready or released by a request). */
+  lastUsedAt: number
+}
+
+/**
+ * The answer to a load from the window that would not fit in GPU memory while unloading some idle models would make it
+ * fit: nothing was unloaded or loaded; the window asks and loads again with the chosen LoadUnloadChoice.
+ */
+export interface LoadNeedsUnload {
+  needsUnload: true
+  modelId: string
+  modelName: string
+  unload: UnloadPlanItem[]
+  /** Asked again: the models confirmed before were no longer idle, loaded or enough. */
+  changed?: boolean
+  /** The question in one sentence (the API server's refusal says the same). */
+  message: string
+}
+
+/**
+ * How a load from the window treats a model that would not fit: 'ask' answers LoadNeedsUnload instead of loading,
+ * 'unload' unloads exactly these idle instances first (checked again in the load's turn), 'anyway' loads as before.
+ */
+export type LoadUnloadChoice = { mode: 'ask' } | { mode: 'unload'; instanceIds: string[] } | { mode: 'anyway' }
 
 export interface GpuStat {
   index: number
