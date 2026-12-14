@@ -89,3 +89,67 @@ def test_route_serves_it(idle, monkeypatch):
     monkeypatch.setattr(webui.JOB, "proc", _Proc(True))
     r = TestClient(webui.app).get("/_rulz/status")
     assert r.status_code == 200 and r.json()["busy"] is True
+
+QUIT_MODULE = webui
+
+
+# ---------------------------------------------------------------- POST /_rulz/quit: the tray's graceful Quit
+
+QUIT_TOKEN = "t0ken-for-tests"
+QUIT_OK = {"host": "127.0.0.1:7870", "x-rulz-tray-token": QUIT_TOKEN}
+QUIT_ENV = {"RULZ_TRAY_TOKEN": QUIT_TOKEN}
+
+
+@pytest.mark.parametrize("client_host,headers,env,ok", [
+    ("127.0.0.1", QUIT_OK, QUIT_ENV, True),
+    ("::1", {**QUIT_OK, "host": "[::1]:7870"}, QUIT_ENV, True),
+    ("127.0.0.1", {**QUIT_OK, "host": "localhost"}, QUIT_ENV, True),
+    ("127.0.0.1", QUIT_OK, {}, False),  # no token in the environment (a console start, a vast.ai instance): never
+    ("127.0.0.1", QUIT_OK, {"RULZ_TRAY_TOKEN": ""}, False),
+    ("127.0.0.1", {**QUIT_OK, "x-rulz-tray-token": "wrong"}, QUIT_ENV, False),
+    ("127.0.0.1", {"host": "127.0.0.1:7870"}, QUIT_ENV, False),  # no token sent
+    ("192.168.1.5", QUIT_OK, QUIT_ENV, False),  # another computer
+    ("127.0.0.1", {**QUIT_OK, "tailscale-user-login": "me@example.com"}, QUIT_ENV, False),  # tailscale serve
+    ("127.0.0.1", {**QUIT_OK, "x-forwarded-for": "10.0.0.2"}, QUIT_ENV, False),  # a reverse proxy
+    ("127.0.0.1", {**QUIT_OK, "host": "pc.tailnet.ts.net"}, QUIT_ENV, False),
+    ("127.0.0.1", {**QUIT_OK, "host": "127.0.0.1.example.com:80"}, QUIT_ENV, False),
+])
+def test_quit_allowed(client_host, headers, env, ok):
+    assert QUIT_MODULE.rulz_quit_allowed(client_host, headers, env) is ok
+
+
+def _quit_client(app):
+    from fastapi.testclient import TestClient
+
+    return TestClient(app, base_url="http://127.0.0.1:7870", client=("127.0.0.1", 50123))
+
+
+def _check_quit_route(client, monkeypatch, stopped):
+    """403 without the tray's token, 202 with it, and the graceful stop a moment after the answer."""
+    monkeypatch.delenv("RULZ_TRAY_TOKEN", raising=False)
+    assert client.post("/_rulz/quit", headers={"X-RulZ-Tray-Token": QUIT_TOKEN}).status_code == 403
+    monkeypatch.setenv("RULZ_TRAY_TOKEN", QUIT_TOKEN)
+    assert client.post("/_rulz/quit", headers={"X-RulZ-Tray-Token": "wrong"}).status_code == 403
+    assert client.post("/_rulz/quit", headers={"X-RulZ-Tray-Token": QUIT_TOKEN,
+                                                "X-Forwarded-For": "10.0.0.2"}).status_code == 403
+    assert not stopped.wait(0.5)
+    r = client.post("/_rulz/quit", headers={"X-RulZ-Tray-Token": QUIT_TOKEN})
+    assert r.status_code == 202 and r.json() == {"quitting": True}
+    assert stopped.wait(3)
+
+
+def test_quit_route_stops_gracefully(idle, monkeypatch):
+    import threading
+
+    stopped = threading.Event()
+    monkeypatch.setattr(webui, "_quit_server", stopped.set)
+    _check_quit_route(_quit_client(webui.app), monkeypatch, stopped)
+
+
+def test_quit_server_is_nicegui_graceful_shutdown(monkeypatch):
+    from nicegui import app as nicegui_app
+
+    calls = []
+    monkeypatch.setattr(nicegui_app, "shutdown", lambda: calls.append(1))
+    QUIT_MODULE._quit_server()
+    assert calls == [1]
