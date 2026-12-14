@@ -1859,7 +1859,9 @@ def keeper_look(path: str) -> dict:
 
 
 def _ident_ok(x) -> bool:
-    return isinstance(x, dict) and all(_is_int(x.get(k)) for k in HELD_KEYS)
+    """A complete identity: size, mtime_ns and ino as ints, and ino not 0 (round 5: 0 is what Windows' lstat
+    fallback and some network or FUSE mounts give, so it names no file; the same rule as batch._same_inode)."""
+    return isinstance(x, dict) and all(_is_int(x.get(k)) for k in HELD_KEYS) and x['ino'] != 0
 
 
 NOT_CONFIRMED = 'Kept copy not confirmed:'
@@ -1869,12 +1871,20 @@ def _judge_keeper(look: dict, req: dict, out: dict) -> bool:
     """True only when the look shows the planned keeper: there, a plain file, the planned size and mtime and the
     planned identity (size, mtime_ns, inode). A keeper that is gone, not plain or another file: False with a reason
     (the caller puts the file back). A plan or a look without a complete record to compare: False with
-    out['unverifiable'] (nothing says the keeper changed; the entry just stays Not checked)."""
-    if look.get('exists') is not True:
+    out['unverifiable'] (nothing says the keeper changed; the entry just stays Not checked). A look that is not a
+    complete answer (round 5: `exists` or, for a keeper that is there, `plain` missing or not true/false) is
+    unverifiable too, never "gone" or "changed"."""
+    if not isinstance(look, dict) or not isinstance(look.get('exists'), bool):
+        out.update(exists=None, unverifiable=True, reason='%s the look at it gave no clear answer.' % NOT_CONFIRMED)
+        return False
+    if look['exists'] is False:
         out['reason'] = 'The kept copy is not there.'
         return False
     out['exists'] = True
-    if look.get('plain') is not True:
+    if not isinstance(look.get('plain'), bool):
+        out.update(unverifiable=True, reason='%s the look at it gave no clear answer.' % NOT_CONFIRMED)
+        return False
+    if look['plain'] is False:
         out['reason'] = 'The kept copy is not a plain file.'
         return False
     size, mtime, got = look.get('size'), look.get('mtime'), look.get('ident')

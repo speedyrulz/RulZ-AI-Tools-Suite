@@ -91,6 +91,10 @@ class CrossLib:
     def _all_roots(self, side):
         return [str(self.root)]
 
+    def _win_holding_problem(self, holding, create):  # round 5: asked for a WSL entry's holding folder
+        self.calls.append(('win', 'holding-check', {'holding': holding}))
+        return ''
+
     def _op(self, side, req):
         self.calls.append((side, req['op'], dict(req)))
         return fsops.run_op(dict(req, side='win'))
@@ -106,8 +110,9 @@ def test_a_cross_side_keeper_is_looked_at_on_its_own_side_then_confirmed(tmp_pat
     info = {'side': entry_side, 'hold_nonce': p['req']['nonce'], 'row': {'path': 'x'}}
     assert batch._check_after_move(lib, e, info, p['entry'], 'bid') == ('kept', '')
     assert not still_pending(p)
-    assert [(s, op) for s, op, _ in lib.calls] == [(keeper_side, 'keeper-look'), (entry_side, 'confirm-held')]
-    conf = lib.calls[1][2]
+    calls = [(s, op) for s, op, _ in lib.calls if op != 'holding-check']
+    assert calls == [(keeper_side, 'keeper-look'), (entry_side, 'confirm-held')]
+    conf = [c for _, op, c in lib.calls if op == 'confirm-held'][0]
     assert 'keeper_seen' not in conf and 'keeper' not in conf
     assert conf['keeper_look']['ident'] == p['req']['keeper_ident']
 
@@ -168,10 +173,13 @@ def test_confirm_held_never_clears_without_a_complete_plan(tmp_path, change):
 
 def test_a_batch_without_the_keepers_identity_leaves_the_file_held_and_not_checked(libs, tmp_path, copies,
                                                                                     monkeypatch):
+    """(Round 5: a plan without the keeper's identity now refuses the pair; the identity lost at the look is the
+    run-time case.)"""
     lib = ready(libs, tmp_path)
     a, b = k(copies['models']), k(copies['more'])
-    monkeypatch.setattr(batch, '_keeper_ident', lambda side, path, idents: None)
     fp = fp_of(lib, [b], {b: a})
+    real_look = fsops.keeper_look
+    monkeypatch.setattr(fsops, 'keeper_look', lambda path: dict(real_look(path), ident=None))
     lib.delete_many([b], keep={b: a}, fingerprint=fp)
     last = wait_action(lib)['last']
     assert not last['ok'] and last['code'] == 'unchecked' and 'Not checked' in last['message']

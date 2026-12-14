@@ -252,12 +252,25 @@ def test_a_hard_link_frees_no_space_and_is_left_out_unless_included(libs, tmp_pa
 
 # ---------------------------------------------------------------- run time: the keeper re-check and the put-back
 
-def test_a_keeper_changed_on_disk_stops_the_batch(libs, tmp_path, copies):
+def test_a_keeper_changed_on_disk_stops_the_batch(libs, tmp_path, copies, monkeypatch):
     lib = ready(libs, tmp_path)
     a, b, c = k(copies['models']), k(copies['more']), k(copies['third'])
     fp = lib.plan_batch([b, c], keep={b: a, c: a})['fingerprint']
-    with open(copies['models'], 'ab') as f:  # the keeper changes after the dialog
+    with open(copies['models'], 'ab') as f:  # the keeper changes after the dialog: the plan changed (round 5)
         f.write(b'!')
+    with pytest.raises(PlanChanged):
+        lib.delete_many([b, c], keep={b: a, c: a}, fingerprint=fp)
+    os.truncate(copies['models'], os.path.getsize(copies['models']) - 1)
+    os.utime(copies['models'], (1000.0, 1000.0))
+    fp = lib.plan_batch([b, c], keep={b: a, c: a})['fingerprint']
+    real = batch.recheck_source
+
+    def change_then_check(lib_, e):  # the keeper changes while the batch runs, right before its re-check
+        with open(copies['models'], 'ab') as f:
+            f.write(b'!')
+        return real(lib_, e)
+
+    monkeypatch.setattr(batch, 'recheck_source', change_then_check)
     lib.delete_many([b, c], keep={b: a, c: a}, fingerprint=fp)
     last = wait_action(lib)['last']
     assert not last['ok'] and last['done_names'] == [] and 'kept copy changed on disk' in last['message']
@@ -541,7 +554,8 @@ def test_a_hold_that_moved_but_gave_no_answer_is_found_in_holding(libs, tmp_path
     assert last['done_names'] == ['x.safetensors'] and not copies['more'].exists() and len(lib.held()) == 1
 
 
-def test_an_error_in_the_after_move_check_puts_the_file_back(libs, tmp_path, copies, monkeypatch):
+def test_an_error_in_the_after_move_check_leaves_the_file_held_and_not_checked(libs, tmp_path, copies, monkeypatch):
+    """Round 5: an error is not knowing, not "the keeper is gone": nothing is put back, the entry stays pending."""
     lib = ready(libs, tmp_path)
     a, b = k(copies['models']), k(copies['more'])
     real_op = lib._op
@@ -555,8 +569,10 @@ def test_an_error_in_the_after_move_check_puts_the_file_back(libs, tmp_path, cop
     monkeypatch.setattr(lib, '_op', op)
     lib.delete_many([b], keep={b: a}, fingerprint=fp)
     last = wait_action(lib)['last']
-    assert not last['ok'] and 'could not be looked at after the other was moved' in last['message']
-    assert 'It was put back' in last['message'] and copies['more'].exists() and lib.held() == []
+    assert not last['ok'] and last['code'] == 'unchecked' and 'could not be looked at (boom (test))' in last['message']
+    assert 'It was put back' not in last['message'] and not copies['more'].exists()
+    (entry,) = lib.held()
+    assert entry['check_pending'] and [r['name'] for r in last['not_checked']] == ['x.safetensors']
 
 
 def test_the_source_is_checked_again_before_its_turn(libs, tmp_path, copies, monkeypatch):
