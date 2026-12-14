@@ -33,8 +33,8 @@ Five releases, smallest and safest first. Each is its own branch, PR, merge, ver
 
 Why this order:
 - A uses requests the computer already serves, so it ships value fast with no risk to the computer app.
-- B is the most useful feature, but needs a short test first (see B.0) because it depends on how Android hands
-  notification buttons to the app.
+- B is the most useful feature, but depends on how Android hands notification buttons to the app, so the owner
+  tests it on the phone before merge (B.0, a separate test step, was dropped; see Release B).
 - C is three independent native pieces that share only `AndroidManifest.xml` and `MainActivity.java`.
 - D is the only release that changes the computer app and the protocol between the two.
 - E reworks the connection and state code that everything else uses, so it goes last and adapts the earlier
@@ -112,28 +112,38 @@ What it does:
 - The answer goes through the same `task:answer` request as the in-app sheet; the notification then disappears on
   the phone and the computer, as it does today when answered anywhere.
 - If the prompt was already answered elsewhere, or the connection is down, pressing a button does nothing harmful:
-  the notification updates to say so.
+  the notification is replaced by one that says why ("Couldn't answer from here", with the reason); tapping it opens
+  the app.
 
 **Where the connection lives:** `ConnectionService.java` only keeps the app alive (ongoing notification, wake
 lock); it holds no socket. The connection to the computer is in the app's web part (`src/lib/remote.ts`, inside
 the WebView). So a button press must reach that web part, and it can only answer while the WebView is alive.
 
-**B.0 Test first (half a day, before any building):**
-- How `@capacitor/local-notifications` 8.3.1 handles action buttons on Android: does a button open the app instead
-  of acting in the background, and does a reply text box work? (Not settled from its docs; to check on the phone.)
-- What happens when a button is pressed while the background service is alive but Android has dropped the
-  WebView: the answer must not be lost silently. Expected fallback: the press opens the app on that prompt.
-- Expected outcome, to be confirmed: the waiting notifications move to native Java, posted by
-  `KeepAlivePlugin.java` / `ConnectionService.java`, with Android's own reply box; a button press is handed to
-  the web part, which sends the answer.
+**B.0 dropped** as a separate step on 2026-12-13: the app already posts its notifications natively
+(`KeepAlivePlugin`), so the question of how the local-notifications plugin handles buttons doesn't apply. The
+remaining unknowns are checked in the phone test, with the failure reason shown in the notification.
+
+How a press reaches the web part: `NotificationActionReceiver` (not exported) hands it to the live
+`KeepAlivePlugin` (`notificationAction` event); the web part checks it, answers through `useWorkspace.answer`, and
+reports back with `KeepAlive.actionDone`. Meanwhile the notification says "Sending your answer…". If the WebView is
+gone, no answer comes within 8 seconds, or the answer fails, the notification is replaced by "Couldn't answer from
+here" with the reason (a receiver can't open the app on Android 12 and later, so this replaced notification is the
+fallback; tapping it opens the app).
 
 Safety:
-- **Allow** needs the phone unlocked. Android can require that on a notification button only from **Android 12**
-  (API 31, to be confirmed in B.0). The app supports Android 7.0 (`minSdkVersion = 24`), so on Android 7 to 11
-  **Allow** opens the app on the approval sheet instead of acting from the notification. Don't allow, Reply,
-  Keep going and Stop work from the notification on every version. Decision 1 below.
-- The notification shows exactly what is being approved (the command or file), cut to fit, so you're not
-  approving blind. If it's too long to show, the notification has only **Open** for that prompt, no Allow.
+- **Allow** acts from the notification only on **Android 12** and later (API 31), where Android asks to unlock the
+  phone first when it's locked (`setAuthenticationRequired`); when it's unlocked, Allow is one tap. The app supports
+  Android 7.0 (`minSdkVersion = 24`), so on Android 7 to 11 **Allow** opens the app on the approval sheet instead.
+  Don't allow, Reply, Keep going and Stop work from the notification on every version. Decision 1 below.
+- **Double-tap guard:** an Allow press less than one second after the notification appeared is ignored (the
+  notification stays as it was), so a tap meant for something else under the finger doesn't allow.
+- The notification shows exactly what is being approved: the command or file on its own line, as it is (not cut,
+  no markdown removed), so you're not approving blind. **Allow opens the app** instead when the request has a risk
+  warning, or when the command is more than one line or longer than 200 characters (`MAX_ALLOW_DETAIL` in
+  `src/lib/notificationAnswer.ts`), or has characters that hide or reorder text.
+- The notification is private with a title-only public version ("Permission needed · project"): a lock screen set
+  to hide sensitive content shows only that title, no command, question or buttons. A lock screen set to show all
+  content shows everything (Android's choice); Allow still asks to unlock there.
 - Buttons are only offered while **Stay connected in the background** is on; otherwise the notification stays
   tap-to-open, as now.
 - An answer carries the prompt's id. The computer already ignores an answer whose id isn't the prompt waiting now
@@ -143,12 +153,14 @@ Safety:
 Files: `android/.../KeepAlivePlugin.java`, `android/.../ConnectionService.java`, maybe a new
 `NotificationActionReceiver.java`, `AndroidManifest.xml`, `src/stores/alerts.ts`, `src/lib/native.ts`, tests.
 
-**Team:** the advisor (Fable) reads this plan and the B.0 result before building, as a level 3 security-sensitive
+**Team:** the advisor (Fable) reads this plan before building, as a level 3 security-sensitive
 change. Opus builds. Reviews: Codex and Antigravity, plus a background Grok review.
 
 **Phone checklist:** with the phone locked: Allow asks to unlock, Don't allow works without unlocking; reply to
 a question from the notification; answer the same prompt on the computer first and check the notification goes
-away; turn the background connection off and check the buttons go away.
+away; turn the background connection off and check the buttons go away. Also: press a button after the phone was
+locked 10 minutes or more; with the lock screen set to hide sensitive content, do the buttons still show?; a
+200-character command shows in full in the pop-up (if not, lower the limit).
 
 ---
 
@@ -289,8 +301,8 @@ Committed with release A (Android 0.15.0). Each later release updates the status
 
 | Release | Status |
 | --- | --- |
-| A. Android 0.15.0 | Built 2026-12-13 |
-| B. Android 0.16.0 | Not started |
+| A. Android 0.15.0 | Shipped 2026-12-13 (PR #554) |
+| B. Android 0.16.0 | Built 2026-12-13, waiting for the owner's phone test |
 | C. Android 0.17.0 | Not started |
 | D. Coding Agent 0.28.0 + Android 0.18.0 | Not started |
 | E. Android 0.19.0 | Not started |

@@ -1,0 +1,133 @@
+import type { ApprovalRequest, PendingPrompt, PromptAnswer } from '@shared/types'
+import type { AlertAction } from './alerts'
+
+// Answering a "waiting for you" notification from its buttons (Allow, Don't allow, Reply, Keep going, Stop).
+// Android hands the press to the app's web part (KeepAlivePlugin's "notificationAction" event); this decides
+// whether it may be sent and what answer it is. Kept free of the phone's plugins so it can be tested.
+
+/** Allow works from the notification only for a command or file name of at most this many characters, on one line. Longer ones open the app. */
+export const MAX_ALLOW_DETAIL = 200
+
+/** Control characters, and the ones that reorder text on screen, could make a command look like something else. */
+const HIDDEN = new RegExp(
+  '[\\x00-\\x1f\\x7f' +
+    String.fromCharCode(0x200e, 0x200f) +
+    String.fromCharCode(0x202a) + '-' + String.fromCharCode(0x202e) +
+    String.fromCharCode(0x2066) + '-' + String.fromCharCode(0x2069) +
+    ']'
+)
+
+/** The command or file name the notification shows for an approval, as the Allow check tested it. */
+export function detailLine(prompt: ApprovalRequest): string {
+  return prompt.detail.trim().split(/\r?\n/)[0] ?? ''
+}
+
+/** Allow may act from the notification: no risk warning, and the whole command or file name fits on one short line that shows in full. */
+export function allowFromNotification(prompt: ApprovalRequest): boolean {
+  const detail = prompt.detail.trim()
+  return !prompt.risk?.trim() && detail.length <= MAX_ALLOW_DETAIL && !HIDDEN.test(detail)
+}
+
+/** What the notification's buttons answer: sent to KeepAlivePlugin.notify, which puts it in each button. */
+export interface WaitingButtons {
+  computerId: string
+  projectPath: string
+  promptId: string
+  kind: PendingPrompt['kind']
+  /** Approval only: Allow acts from the notification (on Android 12 and later); otherwise it opens the app. */
+  allowHere: boolean
+}
+
+export function waitingButtons(prompt: PendingPrompt, where: { computerId: string; projectPath: string }): WaitingButtons {
+  return {
+    computerId: where.computerId,
+    projectPath: where.projectPath,
+    promptId: prompt.id,
+    kind: prompt.kind,
+    allowHere: prompt.kind === 'approval' && allowFromNotification(prompt)
+  }
+}
+
+/** A button press, as KeepAlivePlugin hands it over. */
+export interface NotificationPress {
+  token: string
+  computerId: string
+  projectPath: string
+  promptId: string
+  kind: string
+  /** allow | deny | reply | continue | stop */
+  decision: string
+  /** Reply only: what the owner typed. */
+  text?: string
+}
+
+export interface PressContext {
+  connected: boolean
+  /** The computer the app is connected to (or trying to). */
+  computerId: string | null
+  computerName: string
+  /** The project open on the computer. */
+  projectPath: string | null
+  /** The prompt waiting now. */
+  prompt: PendingPrompt | null
+}
+
+export type PressCheck = { ok: true; answer: PromptAnswer } | { ok: false; message: string }
+
+const samePath = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase()
+
+/** Whether a press may be answered now, and with what. The reason it can't is shown in the notification. */
+export function checkPress(press: NotificationPress, ctx: PressContext): PressCheck {
+  const no = (message: string): PressCheck => ({ ok: false, message })
+  if (!ctx.computerId || ctx.computerId !== press.computerId) return no('The app is connected to another computer now.')
+  if (!ctx.connected) return no(`Not connected to ${ctx.computerName}.`)
+  if (!ctx.projectPath || !samePath(ctx.projectPath, press.projectPath)) return no('Another project is open on the computer now.')
+  const prompt = ctx.prompt
+  if (!prompt || prompt.id !== press.promptId) return no('That question was already answered.')
+  if (prompt.kind !== press.kind) return no('That question was already answered.')
+  switch (prompt.kind) {
+    case 'approval':
+      if (press.decision === 'deny') return { ok: true, answer: { kind: 'approval', decision: 'deny' } }
+      if (press.decision === 'allow') {
+        if (!allowFromNotification(prompt)) return no('Open the app to allow this one.')
+        return { ok: true, answer: { kind: 'approval', decision: 'allow' } }
+      }
+      break
+    case 'question':
+      if (press.decision === 'reply') {
+        const text = (press.text ?? '').trim()
+        if (!text) return no('The answer was empty.')
+        return { ok: true, answer: { kind: 'question', text } }
+      }
+      break
+    case 'stuck':
+      if (press.decision === 'continue' || press.decision === 'stop') return { ok: true, answer: { kind: 'stuck', decision: press.decision } }
+      break
+  }
+  return no('That button doesn’t fit this question. Open the app to answer it.')
+}
+
+/**
+ * One writer for the waiting notification. While a press is being answered, KeepAlivePlugin owns the
+ * notification until the app reports back, so the app's own changes to it are dropped: showing that same
+ * prompt again (the app puts it back when sending fails) and removing it (the prompt clears as the answer
+ * goes out, or the task ends). A new prompt still shows, and takes the notification back.
+ * `promptId`: the prompt a waiting "show" is for; `shown`: the prompt last shown; `pressing`: prompts being answered.
+ * Returns the actions to carry out and the prompt shown after them.
+ */
+export function waitingActions(
+  actions: AlertAction[],
+  s: { promptId: string | null; shown: string | null; pressing: ReadonlySet<string> },
+  waitingId: number
+): { actions: AlertAction[]; shown: string | null } {
+  let shown = s.shown
+  const kept = actions.filter((a) => {
+    if (a.id !== waitingId) return true
+    if (a.kind === 'cancel') return !(shown !== null && s.pressing.has(shown))
+    return !(s.promptId !== null && s.pressing.has(s.promptId))
+  })
+  for (const a of kept) {
+    if (a.id === waitingId) shown = a.kind === 'show' ? s.promptId : null
+  }
+  return { actions: kept, shown }
+}

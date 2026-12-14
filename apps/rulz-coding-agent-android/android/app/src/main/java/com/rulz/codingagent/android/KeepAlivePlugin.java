@@ -24,13 +24,23 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 @CapacitorPlugin(name = "KeepAlive")
 public class KeepAlivePlugin extends Plugin {
 
+    /** The live instance, while the app's web part (and so its connection to the computer) exists. */
+    private static volatile KeepAlivePlugin live;
+
+    static KeepAlivePlugin live() {
+        return live;
+    }
+
     @Override
     public void load() {
+        live = this;
         ConnectionService.createChannels(getContext());
     }
 
     @Override
     protected void handleOnDestroy() {
+        if (live == this) live = null;
+        WaitingNotification.appClosed(getContext());
         ConnectionService.setBusy(false);
         getContext().stopService(new Intent(getContext(), ConnectionService.class));
         super.handleOnDestroy();
@@ -73,7 +83,27 @@ public class KeepAlivePlugin extends Plugin {
         call.resolve();
     }
 
-    /** Shows a notification now: { id, channel: 'waiting' | 'finished', title, body }. */
+    /** Whether the web part listens for notification button presses. */
+    boolean listening() {
+        return hasListeners(WaitingNotification.EVENT);
+    }
+
+    /** Hands a notification button press to the web part, which answers it and calls actionDone. */
+    void sendAction(JSObject press) {
+        notifyListeners(WaitingNotification.EVENT, press);
+    }
+
+    /** { token, ok, message }: how answering a notification button press went. */
+    @PluginMethod
+    public void actionDone(PluginCall call) {
+        WaitingNotification.done(getContext(), call.getString("token", ""), Boolean.TRUE.equals(call.getBoolean("ok", false)), call.getString("message", ""));
+        call.resolve();
+    }
+
+    /**
+     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons? }. `buttons` (the
+     * waiting notification only) adds answer buttons, while the background connection runs.
+     */
     @PluginMethod
     public void notify(PluginCall call) {
         String problem = notificationProblem(call.getString("channel", ConnectionService.CHANNEL_FINISHED));
@@ -96,7 +126,13 @@ public class KeepAlivePlugin extends Plugin {
             .setPriority(waiting ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(waiting ? NotificationCompat.CATEGORY_REMINDER : NotificationCompat.CATEGORY_STATUS);
         try {
-            NotificationManagerCompat.from(getContext()).notify(id, b.build());
+            if (waiting && id == WaitingNotification.WAITING_ID) {
+                WaitingNotification.Buttons buttons = WaitingNotification.Buttons.from(call.getObject("buttons"), call.getString("title", ""), body);
+                if (buttons != null && ConnectionService.isRunning()) WaitingNotification.show(getContext(), buttons);
+                else WaitingNotification.showPlain(getContext(), b.build());
+            } else {
+                NotificationManagerCompat.from(getContext()).notify(id, b.build());
+            }
             call.resolve();
         } catch (SecurityException e) {
             call.reject("Android didn't allow the notification: " + e.getMessage());
@@ -106,7 +142,9 @@ public class KeepAlivePlugin extends Plugin {
     /** { id } */
     @PluginMethod
     public void cancel(PluginCall call) {
-        NotificationManagerCompat.from(getContext()).cancel(call.getInt("id", 0));
+        int id = call.getInt("id", 0);
+        if (id == WaitingNotification.WAITING_ID) WaitingNotification.cancel(getContext());
+        else NotificationManagerCompat.from(getContext()).cancel(id);
         call.resolve();
     }
 

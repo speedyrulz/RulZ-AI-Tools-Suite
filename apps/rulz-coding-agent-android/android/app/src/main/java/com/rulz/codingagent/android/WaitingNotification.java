@@ -1,0 +1,395 @@
+package com.rulz.codingagent.android;
+
+import android.app.Notification;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.app.RemoteInput;
+import com.getcapacitor.JSObject;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.UUID;
+
+/**
+ * The "waiting for you" notification (a permission request, a question, a pause) and answering it from its
+ * buttons. Every change to that notification goes through here, so exactly one side writes it: the app's
+ * web part (notify/cancel from alerts.ts), or, while a button press is being answered, this class until the
+ * web part reports back with actionDone (or the time runs out).
+ *
+ * A press is handed to the web part, which holds the connection to the computer: KeepAlivePlugin's
+ * "notificationAction" event. If the web part is gone, the notification says so instead.
+ */
+final class WaitingNotification {
+
+    /** Same as WAITING_ID in src/lib/alerts.ts. */
+    static final int WAITING_ID = 1;
+    /** An Allow press this soon after the notification appeared is ignored: a tap meant for something else. */
+    static final long ALLOW_GUARD_MS = 1000;
+    /** How long the web part gets to answer before the notification says it didn't. */
+    static final long ANSWER_TIMEOUT_MS = 8000;
+    static final String KEY_REPLY = "reply";
+    static final String EVENT = "notificationAction";
+
+    private static final String KIND_APPROVAL = "approval";
+    private static final String KIND_QUESTION = "question";
+    private static final String KIND_STUCK = "stuck";
+
+    // Request codes of the buttons' PendingIntents (each also carries its prompt and decision in its data URI).
+    private static final int RC_ALLOW = 101;
+    private static final int RC_DENY = 102;
+    private static final int RC_REPLY = 103;
+    private static final int RC_CONTINUE = 104;
+    private static final int RC_STOP = 105;
+    private static final int RC_OPEN_APPROVAL = 106;
+    private static final int MAX_KEPT = 16;
+
+    /** What the notification shows now. */
+    private enum Showing { NONE, APP, BUTTONS, SENDING, FALLBACK }
+
+    /** A waiting notification with buttons, as the web part asked for it. */
+    static final class Buttons {
+        final String computerId;
+        final String projectPath;
+        final String promptId;
+        final String kind;
+        /** Approval: Allow acts from the notification (no risk warning, a short one-line command; checked in src/lib/notificationAnswer.ts). */
+        final boolean allowHere;
+        final String title;
+        final String body;
+
+        private Buttons(String computerId, String projectPath, String promptId, String kind, boolean allowHere, String title, String body) {
+            this.computerId = computerId;
+            this.projectPath = projectPath;
+            this.promptId = promptId;
+            this.kind = kind;
+            this.allowHere = allowHere;
+            this.title = title;
+            this.body = body;
+        }
+
+        /** From KeepAlive.notify's `buttons`, or null if anything is missing. */
+        static Buttons from(JSObject o, String title, String body) {
+            if (o == null) return null;
+            String computerId = o.getString("computerId", "");
+            String projectPath = o.getString("projectPath", "");
+            String promptId = o.getString("promptId", "");
+            String kind = o.getString("kind", "");
+            if (computerId.isEmpty() || projectPath.isEmpty() || promptId.isEmpty()) return null;
+            if (!KIND_APPROVAL.equals(kind) && !KIND_QUESTION.equals(kind) && !KIND_STUCK.equals(kind)) return null;
+            boolean allowHere = Boolean.TRUE.equals(o.getBoolean("allowHere", false));
+            return new Buttons(computerId, projectPath, promptId, kind, allowHere, title, body);
+        }
+    }
+
+    private static final class Press {
+        final String promptId;
+        boolean timedOut;
+        Runnable timer;
+
+        Press(String promptId) {
+            this.promptId = promptId;
+        }
+    }
+
+    private static final Handler main = new Handler(Looper.getMainLooper());
+    private static Showing showing = Showing.NONE;
+    /** BUTTONS: the prompt shown. */
+    private static Buttons current;
+    /** SENDING, FALLBACK: the press it is about. */
+    private static String showingToken;
+    /** When each prompt's notification was posted by the web part (SystemClock.elapsedRealtime). */
+    private static final LinkedHashMap<String, Long> postedAt = new LinkedHashMap<>();
+    private static final LinkedHashMap<String, Press> presses = new LinkedHashMap<>();
+
+    private WaitingNotification() {}
+
+    // ---------- Writes from the web part (KeepAlivePlugin.notify / cancel) ----------
+
+    /** Shows a prompt with its buttons. */
+    static synchronized void show(Context context, Buttons b) {
+        postedAt.remove(b.promptId);
+        postedAt.put(b.promptId, SystemClock.elapsedRealtime());
+        trim(postedAt);
+        current = b;
+        showing = Showing.BUTTONS;
+        showingToken = null;
+        NotificationManagerCompat.from(context).notify(WAITING_ID, buildButtons(context, b, false));
+    }
+
+    /** Shows a waiting notification without buttons (tap to open, as before 0.16.0). */
+    static synchronized void showPlain(Context context, Notification n) {
+        current = null;
+        showing = Showing.APP;
+        showingToken = null;
+        NotificationManagerCompat.from(context).notify(WAITING_ID, n);
+    }
+
+    static synchronized void cancel(Context context) {
+        current = null;
+        showing = Showing.NONE;
+        showingToken = null;
+        NotificationManagerCompat.from(context).cancel(WAITING_ID);
+    }
+
+    // ---------- A button press (NotificationActionReceiver) ----------
+
+    static void press(Context context, Uri data, String text) {
+        String computerId = param(data, "c");
+        String projectPath = param(data, "p");
+        String promptId = param(data, "id");
+        String kind = param(data, "k");
+        String decision = param(data, "d");
+        KeepAlivePlugin plugin = KeepAlivePlugin.live();
+        JSObject event;
+        synchronized (WaitingNotification.class) {
+            // A fresh process (Android closed the app) knows nothing of the notification: say so first.
+            if (plugin == null) {
+                fallback(context, null, "The app was closed by Android.");
+                return;
+            }
+            if (!ConnectionService.isRunning()) {
+                fallback(context, null, "Stay connected in the background is off.");
+                return;
+            }
+            if (!plugin.listening()) {
+                fallback(context, null, "The app isn't ready to answer yet.");
+                return;
+            }
+            if (showing != Showing.BUTTONS || current == null || !current.promptId.equals(promptId)) {
+                // Never shown by this process: the notification outlived an app Android closed and reopened. Say so.
+                if (!postedAt.containsKey(promptId)) fallback(context, null, "Open the app to answer this one.");
+                // Otherwise a second press while the first is answered, or a prompt already replaced: nothing to do.
+                return;
+            }
+            if ("allow".equals(decision)) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !current.allowHere) {
+                    fallback(context, null, "Open the app to allow this one.");
+                    return;
+                }
+                Long at = postedAt.get(promptId);
+                if (at != null && SystemClock.elapsedRealtime() - at < ALLOW_GUARD_MS) {
+                    reshow(context);
+                    return;
+                }
+            }
+            if ("reply".equals(decision) && (text == null || text.trim().isEmpty())) {
+                // Nothing to send; showing it again also ends Android's "sending" spinner on the reply box.
+                reshow(context);
+                return;
+            }
+            String token = UUID.randomUUID().toString();
+            Press p = new Press(promptId);
+            p.timer = () -> timedOut(context, token);
+            presses.put(token, p);
+            trimPresses();
+            showing = Showing.SENDING;
+            showingToken = token;
+            notifySafely(context, buildNotice(context, "Sending your answer\u2026", "RulZ Agent is sending it to your computer."));
+            main.postDelayed(p.timer, ANSWER_TIMEOUT_MS);
+            event = new JSObject();
+            event.put("token", token);
+            event.put("computerId", computerId);
+            event.put("projectPath", projectPath);
+            event.put("promptId", promptId);
+            event.put("kind", kind);
+            event.put("decision", decision);
+            event.put("text", text == null ? "" : text);
+        }
+        plugin.sendAction(event);
+    }
+
+    // ---------- How it went ----------
+
+    /** The web part's answer to a press (KeepAlive.actionDone). */
+    static synchronized void done(Context context, String token, boolean ok, String message) {
+        Press p = presses.remove(token);
+        if (p == null) return;
+        main.removeCallbacks(p.timer);
+        boolean mine = token.equals(showingToken);
+        if (!p.timedOut) {
+            if (showing != Showing.SENDING || !mine) return;
+            if (ok) {
+                cancelLocked(context);
+            } else {
+                fallback(context, token, message == null || message.trim().isEmpty() ? "Your computer didn't take the answer." : message);
+            }
+        } else if (ok && showing == Showing.FALLBACK && mine) {
+            // A late success still removes the "no answer yet" notice.
+            cancelLocked(context);
+        }
+    }
+
+    private static synchronized void timedOut(Context context, String token) {
+        Press p = presses.get(token);
+        if (p == null || p.timedOut) return;
+        p.timedOut = true;
+        if (showing == Showing.SENDING && token.equals(showingToken)) fallback(context, token, "No answer from the app yet.");
+    }
+
+    /** The app's web part is going away (KeepAlivePlugin.handleOnDestroy): a press it was answering won't be. */
+    static synchronized void appClosed(Context context) {
+        for (Press p : presses.values()) {
+            main.removeCallbacks(p.timer);
+            p.timedOut = true;
+        }
+        if (showing == Showing.SENDING) fallback(context, showingToken, "The app was closed by Android.");
+    }
+
+    // ---------- Building ----------
+
+    private static void reshow(Context context) {
+        // Caller holds the lock; showing stays BUTTONS, and the post time is kept (it guards Allow).
+        if (current != null) notifySafely(context, buildButtons(context, current, true));
+    }
+
+    private static void fallback(Context context, String token, String reason) {
+        // Caller holds the lock.
+        current = null;
+        showing = Showing.FALLBACK;
+        showingToken = token;
+        notifySafely(context, buildNotice(context, "Couldn't answer from here", reason));
+    }
+
+    private static void cancelLocked(Context context) {
+        current = null;
+        showing = Showing.NONE;
+        showingToken = null;
+        NotificationManagerCompat.from(context).cancel(WAITING_ID);
+    }
+
+    private static void notifySafely(Context context, Notification n) {
+        try {
+            NotificationManagerCompat.from(context).notify(WAITING_ID, n);
+        } catch (SecurityException e) {
+            // No permission to show notifications any more; nothing else can tell the owner.
+        }
+    }
+
+    private static NotificationCompat.Builder base(Context context, String title, String text) {
+        return new NotificationCompat.Builder(context, ConnectionService.CHANNEL_WAITING)
+            .setSmallIcon(R.drawable.ic_stat_rulz)
+            .setColor(0xFFED000D)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(ConnectionService.openApp(context, "project", WAITING_ID))
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE);
+    }
+
+    /** What the lock screen shows: the title only, no command, question or buttons. */
+    private static Notification publicVersion(Context context, String title) {
+        return new NotificationCompat.Builder(context, ConnectionService.CHANNEL_WAITING)
+            .setSmallIcon(R.drawable.ic_stat_rulz)
+            .setColor(0xFFED000D)
+            .setContentTitle(title)
+            .build();
+    }
+
+    private static Notification buildButtons(Context context, Buttons b, boolean quiet) {
+        NotificationCompat.Builder n = base(context, b.title, b.body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPublicVersion(publicVersion(context, b.title));
+        if (quiet) n.setOnlyAlertOnce(true).setSilent(true);
+        switch (b.kind) {
+            case KIND_APPROVAL:
+                n.addAction(allowAction(context, b));
+                n.addAction(action(context, b, "deny", "Don't allow", RC_DENY));
+                break;
+            case KIND_QUESTION:
+                RemoteInput input = new RemoteInput.Builder(KEY_REPLY).setLabel("Your answer").build();
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
+                n.addAction(new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Reply", answerIntent(context, b, "reply", RC_REPLY, flags))
+                    .addRemoteInput(input)
+                    .setAllowGeneratedReplies(false)
+                    .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                    .build());
+                break;
+            case KIND_STUCK:
+                n.addAction(action(context, b, "continue", "Keep going", RC_CONTINUE));
+                n.addAction(action(context, b, "stop", "Stop", RC_STOP));
+                break;
+            default:
+                break;
+        }
+        return n.build();
+    }
+
+    /** Allow acts from the notification, after unlocking, only on Android 12+ and for a short, plain command; otherwise it opens the app's approval sheet. */
+    private static NotificationCompat.Action allowAction(Context context, Buttons b) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && b.allowHere) {
+            PendingIntent pi = answerIntent(context, b, "allow", RC_ALLOW, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            return new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Allow", pi)
+                .setAuthenticationRequired(true)
+                .build();
+        }
+        return new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, "Allow", ConnectionService.openApp(context, "approval", RC_OPEN_APPROVAL)).build();
+    }
+
+    private static NotificationCompat.Action action(Context context, Buttons b, String decision, String label, int requestCode) {
+        PendingIntent pi = answerIntent(context, b, decision, requestCode, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new NotificationCompat.Action.Builder(R.drawable.ic_stat_rulz, label, pi).build();
+    }
+
+    /**
+     * Intents that differ only in their extras are the same PendingIntent to Android, so each button's
+     * computer, project, prompt and decision go in its data URI.
+     */
+    private static PendingIntent answerIntent(Context context, Buttons b, String decision, int requestCode, int flags) {
+        Uri data = new Uri.Builder()
+            .scheme("rulzagent-action")
+            .authority("answer")
+            .appendQueryParameter("c", b.computerId)
+            .appendQueryParameter("p", b.projectPath)
+            .appendQueryParameter("id", b.promptId)
+            .appendQueryParameter("k", b.kind)
+            .appendQueryParameter("d", decision)
+            .build();
+        Intent intent = new Intent(context, NotificationActionReceiver.class)
+            .setAction(NotificationActionReceiver.ACTION)
+            .setData(data);
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags);
+    }
+
+    private static NotificationCompat.Builder noticeBuilder(Context context, String title, String text) {
+        return base(context, title, text)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPublicVersion(publicVersion(context, title));
+    }
+
+    private static Notification buildNotice(Context context, String title, String text) {
+        return noticeBuilder(context, title, text).build();
+    }
+
+    private static String param(Uri data, String key) {
+        String v = data == null ? null : data.getQueryParameter(key);
+        return v == null ? "" : v;
+    }
+
+    private static void trim(LinkedHashMap<String, Long> map) {
+        Iterator<String> it = map.keySet().iterator();
+        while (map.size() > MAX_KEPT && it.hasNext()) {
+            it.next();
+            it.remove();
+        }
+    }
+
+    private static void trimPresses() {
+        Iterator<Press> it = presses.values().iterator();
+        while (presses.size() > MAX_KEPT && it.hasNext()) {
+            main.removeCallbacks(it.next().timer);
+            it.remove();
+        }
+    }
+}

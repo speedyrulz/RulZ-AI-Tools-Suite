@@ -55,7 +55,8 @@ interface WorkspaceState {
   /** Delete a message (a request takes its replies with it) and run the latest request again, edited when `text` is given. Need RulZ Coding Agent 0.12.0. */
   deleteItem: (itemId: string) => Promise<boolean>
   redo: (taskId: string, text?: string) => Promise<boolean>
-  answer: (promptId: string, answer: PromptAnswer) => Promise<boolean>
+  /** `onError` gets the reason when the computer didn't take the answer (a notification button shows it). */
+  answer: (promptId: string, answer: PromptAnswer, onError?: (message: string) => void) => Promise<boolean>
   undo: (taskId?: string) => Promise<void>
   startRun: () => Promise<void>
   stopRun: () => Promise<void>
@@ -373,7 +374,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       }
     },
 
-    answer: async (promptId, answer) => {
+    answer: async (promptId, answer, onError) => {
       const { project, prompt } = get()
       if (!project || !prompt || prompt.id !== promptId) return false
       set({ prompt: null })
@@ -382,6 +383,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         return true
       } catch (e) {
         if (!get().prompt && get().project?.path === project.path) set({ prompt })
+        onError?.(errorMessage(e))
         toast.error(errorMessage(e))
         return false
       }

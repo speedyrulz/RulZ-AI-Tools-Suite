@@ -74,6 +74,25 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   while a task runs, the phone also stays awake so messages arrive right away. If they stop after the phone has been
   locked a while, use **Battery settings** to let the app run without battery limits. Settings explains why
   notifications can't show, if Android blocks them, and shows the last one sent.
+- **Answer from the notification** (0.16.0): while **Stay connected in the background** is on, the waiting
+  notification has buttons, so you can answer without opening the app. Without it, the notification only opens the
+  app when tapped.
+  - **Permission request**: it shows what the agent wants to do and the command or file on its own line.
+    **Allow** gives permission for this one action (never for the whole task; that is only in the app). On
+    Android 12 and later, Allow asks you to unlock the phone only when it's locked; when it's unlocked, Allow is one
+    tap, but a tap within one second of the notification appearing is ignored, so a tap meant for something else
+    doesn't allow by accident. Allow opens the app on the request instead of acting from the notification on
+    Android 7 to 11, when the request has a risk warning, and when the command is longer than one short line (over
+    200 characters, or more than one line). **Don't allow** works from the notification on every Android version,
+    locked or not.
+  - **Question**: **Reply** opens a text box in the notification; an empty reply sends nothing.
+  - **Pause**: **Keep going** or **Stop**.
+  - When the phone's lock screen is set to hide sensitive notification content, it shows only the notification's
+    title, not the command or the question. With the lock screen set to show all content, Android shows them; Allow
+    still asks to unlock first.
+  - After a press the notification says "Sending your answer…" and goes away once your computer has it. If it can't
+    be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to
+    open the app.
 - **Model quick switch**: tap the model under the project name to switch models (not during a task), with a shortcut to
   Model settings.
 - **Model settings** (Settings > AI model): the same as on the computer. **How it writes** covers temperature, top P,
@@ -192,7 +211,7 @@ access listens there, and add the computer as `127.0.0.1`.
 
 ## Later
 
-Not in this version: answering approvals from the notification itself, notifications after Android stops the app
+Not in this version: notifications after Android stops the app
 (push notifications would need a cloud service), a built-in QR scanner (the phone's camera app does it), several
 computers at once.
 
