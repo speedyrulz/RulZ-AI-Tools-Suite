@@ -1,0 +1,310 @@
+import copy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import pytest
+
+from rulz_optimizer import advisor, export, marks, yourruns
+from rulz_optimizer.recommend import Goals, recommend
+from rulz_optimizer.yourruns import (COPYABLE, YOUR_RUN, apply_recipe, evidence, recipe, setting_line, subject_of)
+
+
+def run(rid, combined=None, *, arch="krea2", trigger="elena", datasets=("nvrss_elena",), state="finished",
+        race=False, started=1000.0, votes=(), face_model="buffalo_l", body_score="appearance", config=None,
+        job=None, job_dir=None, alias=None):
+    cfg = {"optimizer": "adamw", "learning_rate": 1e-4, "lora_rank": 16, "lora_alpha": 16.0, "network_type": "lora",
+           "trigger_word": trigger, "face_model": face_model, "body_score": body_score}
+    if config is not None:
+        cfg = config
+    entry = {"id": rid, "job": job or rid, "job_dir": job_dir or f"C:/out/{rid}", "arch": arch, "state": state,
+             "started": started, "step": 1000, "total": 1000, "race": race, "config": cfg, "trigger": trigger,
+             "datasets": list(datasets),
+             "best": None if combined is None else {"face": combined, "body": combined, "combined": combined,
+                                                    "step": 500},
+             "votes": [{"opponent": o, "result": r} for o, r in votes]}
+    if alias:
+        entry["alias"] = alias
+    return entry
+
+
+def hist(*runs):
+    return {"ok": True, "history_dir": "x", "votes": True, "runs": list(runs)}
+
+
+def ids(ev):
+    return [r.id for r in ev.runs]
+
+
+# ---- subject
+
+def test_subject_of():
+    assert subject_of("Elena", ["x"]) == "elena"
+    assert subject_of("  ", ["Nvrss_Elena", "b"]) == "nvrss_elena"
+    assert subject_of(None, []) == ""
+
+
+# ---- grouping
+
+def test_group_by_model_subject_and_filters():
+    h = hist(run("a", 70), run("b", 80, trigger="maria"), run("c", 90, arch="zimage"), run("d", 95, state="running"),
+             run("e", 99, race=True), run("f"),  # f: nothing to go on
+             run("g", 60, trigger="", datasets=("Elena",)))
+    ev = evidence(h, {}, "krea2", "ELENA")
+    assert ev.subject == "elena" and ids(ev) == ["a", "g"]
+    assert ev.other_subject == 1  # b; the zimage, running, race and empty runs are not counted
+    assert ev.best.id == "a"
+
+
+def test_no_subject_known_compares_nothing():
+    ev = evidence(hist(run("a", 70)), {}, "krea2", "")
+    assert ev.runs == [] and ev.best is None and ev.other_subject == 1
+
+
+def test_bad_history_answer():
+    for h in (None, {}, {"ok": False, "message": "x"}, {"runs": [None, 3, {"id": ""}]}):
+        ev = evidence(h, {}, "krea2", "elena")
+        assert ev.runs == [] and ev.best is None and ev.reason == ""
+
+
+# ---- ranking: mark > votes inside the group (n >= 2) > score
+
+def test_mark_beats_votes_and_score():
+    h = hist(run("a", 90, votes=[("b", "won"), ("c", "won")]), run("b", 50), run("c", 40))
+    ev = evidence(h, {"b": {"mark": "ok"}, "c": "good"}, "krea2", "elena")
+    assert ids(ev) == ["c", "b", "a"] and ev.best.id == "c" and ev.reason == "marked Good"
+
+
+def test_votes_beat_score_only_with_two_comparisons():
+    one_vote = hist(run("a", 60, votes=[("b", "won")]), run("b", 80, votes=[("a", "lost")]))
+    assert evidence(one_vote, {}, "krea2", "elena").best.id == "b"  # one comparison: the score decides
+    two = hist(run("a", 60, votes=[("b", "won"), ("b", "tie")]), run("b", 80, votes=[("a", "lost"), ("a", "tie")]))
+    ev = evidence(two, {}, "krea2", "elena")
+    assert ev.best.id == "a" and ev.best.wins == 1 and ev.best.ties == 1
+    assert ev.reason == "won 1 of 2 blind comparisons (1 tied)"
+
+
+def test_votes_only_against_the_same_group():
+    h = hist(run("a", 60, votes=[("x", "won"), ("y", "won"), ("z", "won")]), run("b", 80),
+             run("x", 70, trigger="maria"), run("y", 70, trigger="maria"))
+    ev = evidence(h, {}, "krea2", "elena")
+    a = next(r for r in ev.runs if r.id == "a")
+    assert a.comparisons == 0 and ev.best.id == "b"
+
+
+def test_both_bad_counts_as_a_loss():
+    h = hist(run("a", 90, votes=[("b", "bad"), ("b", "bad")]), run("b", 50, votes=[("a", "bad"), ("a", "bad")]),
+             run("c", 40))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert next(r for r in ev.runs if r.id == "a").losses == 2
+    assert ev.best.id == "c"  # a and b lost every comparison they had: below the unvoted run
+
+
+def test_score_decides_and_reason_counts_the_scored_runs():
+    ev = evidence(hist(run("a", 70.4), run("b", 78.2), run("c", 75)), {}, "krea2", "elena")
+    assert ids(ev) == ["b", "c", "a"]
+    assert ev.reason == "highest combined likeness (78) among 3 runs of this subject"
+    assert evidence(hist(run("a", 70)), {}, "krea2", "elena").reason == "combined likeness 70"
+
+
+def test_votes_named_only_when_they_lifted_the_run():
+    # a 1-1 run ranks with the unvoted ones (neutral share), so its score decided: the reason says so
+    h = hist(run("a", 80, votes=[("b", "won"), ("c", "lost")]), run("b", 60, votes=[("a", "lost")]),
+             run("c", 50, votes=[("a", "won")]))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ev.best.id == "a" and ev.best.comparisons == 2
+    assert ev.reason == "highest combined likeness (80) among 3 runs of this subject"
+    # a run that lost both its comparisons can still be best by score; the reason does not cite the losses
+    h = hist(run("a", 80, votes=[("b", "lost"), ("b", "lost")]), run("b", None, votes=[("a", "won")] * 2))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ev.best.id == "b" and ev.reason == "won 2 of 2 blind comparisons"
+    ev = evidence(h, {"b": "bad"}, "krea2", "elena")
+    assert ev.best.id == "a" and ev.reason == "combined likeness 80"
+    # an even 1-1 with nothing else to go on
+    h = hist(run("a", None, votes=[("b", "won"), ("b", "lost")]), run("b", None, votes=[("a", "lost"), ("a", "won")]))
+    assert evidence(h, {}, "krea2", "elena").reason == "won 1 of 2 blind comparisons"
+
+
+def test_face_only_and_face_body_runs_not_compared():
+    face_only = run("f", 90)
+    face_only["best"]["body"] = None
+    h = hist(face_only, run("a", 60), run("b", 70))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ev.best.id == "b" and "scored the same way" in ev.reason
+    # a marked run without a best point picks the sub-group most of its scored runs are in
+    h = hist(face_only, run("a", 60), run("b", 70), run("m", None))
+    ev = evidence(h, {"m": "ok"}, "krea2", "elena")
+    assert [r.id for r in ev.runs][:3] == ["m", "b", "a"]
+
+
+def test_unknown_subject_not_counted_as_other():
+    h = hist(run("a", 70), run("n", 50, trigger="", datasets=()), run("m", 40, trigger="maria"))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ids(ev) == ["a"] and ev.other_subject == 1
+
+
+def test_bad_never_best():
+    ev = evidence(hist(run("a", 90), run("b", 10)), {"a": "bad", "b": "bad"}, "krea2", "elena")
+    assert ev.best is None and ev.reason == "" and ids(ev) == ["a", "b"]
+    ev = evidence(hist(run("a", 90), run("b", 10)), {"a": "bad"}, "krea2", "elena")
+    assert ev.best.id == "b"
+
+
+def test_two_good_marks_split_by_score():
+    ev = evidence(hist(run("a", 70), run("b", 80), run("c", 95)), {"a": "good", "b": "good"}, "krea2", "elena")
+    assert ev.best.id == "b"
+    assert ev.reason == "marked Good, highest combined likeness (80) among 2 runs marked Good"
+
+
+# ---- scoring sub-groups: never compared by score
+
+def test_scoring_subgroups_not_compared():
+    # the largest sub-group (two antelopev2 runs) is the one ranked by score; the higher buffalo run is not compared
+    h = hist(run("a", 95), run("b", 60, face_model="antelopev2"), run("c", 70, face_model="antelopev2"))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ev.best.id == "c"
+    assert ev.reason == "highest combined likeness (70) among 2 runs of this subject scored the same way"
+    assert "95" not in ev.reason
+
+
+def test_scoring_subgroup_of_the_marked_run():
+    h = hist(run("a", 95), run("b", 60, face_model="antelopev2"), run("c", 70, face_model="antelopev2"),
+             run("d", 50))
+    ev = evidence(h, {"d": "ok"}, "krea2", "elena")
+    assert ev.best.id == "d"
+    second = [r.id for r in ev.runs][1]
+    assert second == "a"  # ranked by score inside d's sub-group (buffalo); b and c come after, unscored
+
+
+def test_missing_scoring_keys_mean_the_defaults():
+    h = hist(run("a", 70, config={"lora_rank": 8}), run("b", 80))
+    ev = evidence(h, {}, "krea2", "elena")
+    assert ev.runs[0].scoring == ev.runs[1].scoring and ev.best.id == "b"
+
+
+# ---- marks by id, alias and folder
+
+def test_folder_mark_tied_to_its_run(tmp_path):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    old = run("old", 90, job_dir=str(folder), started=100.0)
+    new = run("new", 50, job_dir=str(folder), started=200.0)
+    key = marks.folder_key(folder)
+    ev = evidence(hist(old, new), {key: {"mark": "good", "started": 100.0}}, "krea2", "elena")
+    assert {r.id: r.mark for r in ev.runs} == {"old": "good", "new": None}
+    ev = evidence(hist(old, new), {key: {"mark": "good", "started": None}}, "krea2", "elena")
+    assert {r.id: r.mark for r in ev.runs} == {"old": None, "new": "good"}  # no time: the newest run of the folder
+
+
+def test_mark_by_vast_alias():
+    ev = evidence(hist(run("vast-k", 50, alias="elena-1"), run("b", 90)), {"elena-1": "good"}, "krea2", "elena")
+    assert ev.best.id == "vast-k"
+
+
+# ---- setting_line
+
+def test_setting_line_texts():
+    ev = evidence(hist(run("a", 78), run("b", 60), run("c", 50)), {"a": "good"}, "krea2", "elena")
+    assert setting_line(ev, "lora_rank", 32) == "Your runs on this model: 3 runs; best (Good, combined 78) used 16."
+    assert setting_line(ev, "lora_rank", 16.0) == \
+        "Your runs on this model: 3 runs; best (Good, combined 78) used the same value."
+    assert setting_line(ev, "learning_rate", "1e-4").endswith("used the same value.")
+    assert setting_line(ev, "learning_rate", 2e-4).endswith("used 0.0001.")
+    assert setting_line(ev, "dora", False) is None  # no run has it
+
+
+def test_setting_line_without_best_and_one_run():
+    ev = evidence(hist(run("a", 78)), {"a": "bad"}, "krea2", "elena")
+    assert setting_line(ev, "lora_rank", 16) == "Your runs on this model: 1 run; none stands out yet."
+    ev = evidence(hist(run("a", None, votes=[("b", "won"), ("b", "won")]), run("b", None, votes=[("a", "lost")] * 2)),
+                  {}, "krea2", "elena")
+    assert setting_line(ev, "lora_rank", 8) == "Your runs on this model: 2 runs; best (won 2 of 2) used 16."
+
+
+def test_same_value_rules():
+    assert yourruns.same_value(16, 16.0) and yourruns.same_value(True, 1) and yourruns.same_value("AdamW", "adamw")
+    assert not yourruns.same_value(True, False) and not yourruns.same_value(None, 0)
+    assert yourruns.fmt_value(True) == "on" and yourruns.fmt_value(1e-05) == "1e-05"
+
+
+def test_no_cross_subject_scores_in_lines():
+    h = hist(run("a", 70), run("m", 99, trigger="maria"))
+    ev = evidence(h, {}, "krea2", "elena")
+    text = setting_line(ev, "lora_rank", 8) + ev.reason
+    assert "99" not in text and "maria" not in text
+
+
+# ---- recipe and apply_recipe
+
+def test_recipe_keys():
+    cfg = {"optimizer": "adamw", "learning_rate": "2e-4", "lora_rank": 8, "lora_alpha": None, "network_type": "lora",
+           "trigger_word": "elena", "face_model": "buffalo_l", "steps": 3000}
+    ev = evidence(hist(run("a", 70, config=cfg)), {}, "krea2", "elena")
+    assert recipe(ev) == {"optimizer": "adamw", "learning_rate": 2e-4, "lora_rank": 8, "network_type": "lora"}
+    assert set(recipe(ev)) <= set(COPYABLE)
+    assert recipe(evidence(hist(), {}, "krea2", "elena")) == {}
+    broken = dict(cfg, lora_rank="many")
+    assert recipe(evidence(hist(run("a", 70, config=broken)), {}, "krea2", "elena")) == {}  # all or nothing
+
+
+@pytest.fixture
+def rec(knowledge):
+    return recommend(knowledge, "krea2", None, Goals(trigger="elena"))
+
+
+def test_apply_recipe_makes_a_new_recommendation(rec):
+    original = copy.deepcopy(rec)
+    ev = evidence(hist(run("a", 78, job="elena_v3")), {"a": "good"}, "krea2", "elena")
+    values = dict(recipe(ev), warmup_steps=10, made_up_key=1)
+    new = apply_recipe(rec, values, ev.best)
+    assert new is not rec and new.choices is not rec.choices
+    assert rec == original  # the original is untouched
+    for key in ("optimizer", "learning_rate", "lora_rank", "lora_alpha", "network_type", "warmup_steps"):
+        c = new.choices[key]
+        assert c.origin == YOUR_RUN and c.confidence is None and c.sources == []
+        assert c.why == "From your run elena_v3 (marked Good)." and c.run_job == "elena_v3"
+    assert new.choices["optimizer"].value == "adamw" and new.choices["lora_alpha"].value == 16.0
+    assert "made_up_key" not in new.choices
+    assert new.steps == rec.steps
+    for key in ("steps", "save_every", "sample_every", "probe_every", "trigger_word", "model_arch"):
+        if key in rec.choices:
+            assert new.choices[key] is rec.choices[key]
+    assert new.config()["lora_rank"] == 16  # exports
+
+
+def test_apply_recipe_adds_keys_recommend_dropped(rec):
+    rec.choices.pop("learning_rate")  # as recommend() does under automagic
+    ev = evidence(hist(run("a", 78)), {}, "krea2", "elena")
+    new = apply_recipe(rec, recipe(ev), ev.best)
+    assert new.choices["learning_rate"].value == 1e-4 and "learning_rate" not in rec.choices
+
+
+def test_apply_recipe_refuses_unusable_values(rec):
+    ev = evidence(hist(run("a", 78)), {}, "krea2", "elena")
+    with pytest.raises(ValueError):
+        apply_recipe(rec, {"lora_rank": "many", "optimizer": "adamw"}, ev.best)
+
+
+def test_apply_recipe_guess_warning(rec):
+    ev = evidence(hist(run("a", 78)), {}, "krea2", "elena")
+    new = apply_recipe(rec, recipe(ev), ev.best)
+    still_guess = any(c.confidence == "GUESS" for c in new.choices.values())
+    assert (yourruns.GUESS_WARNING in new.warnings) == still_guess
+    assert yourruns.GUESS_WARNING in rec.warnings
+
+
+def test_export_and_advisor_with_your_run_choices(rec, tmp_path):
+    ev = evidence(hist(run("a", 78, job="elena|v3")), {"a": "good"}, "krea2", "elena")
+    new = apply_recipe(rec, recipe(ev), ev.best)
+    cfg = export.build_config(new, "job")
+    assert cfg["lora_rank"] == 16
+    export.write(cfg, tmp_path / "x.yaml", "header")
+    text = advisor.build_context(None, "krea2", rec=new)
+    assert "| lora_rank | 16 | your run elena/v3 |" in text
+    assert "| None |" not in text
+
+
+def test_arch_map():
+    h = hist(run("a", 1), run("vast-b", 1, arch="zimage", alias="b-1"), run("c", 1, arch="auto"))
+    assert yourruns.arch_map(h) == {"a": "krea2", "vast-b": "zimage", "b-1": "zimage"}

@@ -13,6 +13,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ VALIDATE_TIMEOUT = 120
 QUEUE_TIMEOUT = 120
 VAST_TIMEOUT = 300
 COMFY_TIMEOUT = 900  # a LoRA copy into WSL (\\wsl.localhost) can be slow
+HISTORY_TIMEOUT = 120  # reading a large run history (hundreds of records) through the trainer's own code
 
 WEBUI_NOTE = ("The local queue only advances while the RulZ AI Trainer WebUI runs (it starts the next run when "
               "nothing is running). Open the WebUI to start it.")
@@ -128,9 +131,14 @@ def comfy_name(job: str, step: int | None, kind: str) -> str:
 
 def _comfy_json(inst: TrainerInstall, args: list[str]) -> dict:
     """Run the helper's comfy command and parse its one JSON line. Never raises."""
-    code, text = _run([str(inst.python), str(HELPER), *args], inst.root, COMFY_TIMEOUT)
+    return _helper_json(inst, args, COMFY_TIMEOUT, "Copying took too long and was stopped.")
+
+
+def _helper_json(inst: TrainerInstall, args: list[str], timeout: int, slow: str) -> dict:
+    """Run a helper command that prints one JSON object and parse it ({"ok": False, "message"} on any trouble)."""
+    code, text = _run([str(inst.python), str(HELPER), *args], inst.root, timeout)
     if code == -1:
-        return {"ok": False, "message": "Copying took too long and was stopped."}
+        return {"ok": False, "message": slow}
     if code == -2:
         return {"ok": False, "message": text or "Could not start the RulZ AI Trainer's Python."}
     for line in reversed(text.splitlines()):
@@ -163,6 +171,97 @@ def comfy_copy(inst: TrainerInstall, src: Path, target: str, how: str) -> dict:
         return _comfy_json(inst, ["comfy-copy", str(inst.root), str(src), str(target), how])
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+
+
+# (trainer root) -> (cache key, the helper's answer); only ok answers are kept
+HISTORY_CACHE: dict[str, tuple[tuple, dict]] = {}
+_HISTORY_LOCK = threading.Lock()
+
+
+def _folder_signature(folder: str) -> tuple:
+    """Names, mtimes and sizes of the *.json files in the history folder (the runs, _votes.json and the like); () when
+    it cannot be listed. Cheap: no file is opened."""
+    if not folder:
+        return ()
+    try:
+        out = []
+        for entry in os.scandir(folder):
+            if entry.name.lower().endswith(".json") and entry.is_file():
+                st = entry.stat()
+                out.append((entry.name, st.st_mtime_ns, st.st_size))
+        return tuple(sorted(out))
+    except OSError:
+        return ()
+
+
+def _file_signature(path: str) -> tuple:
+    if not path:
+        return ()
+    try:
+        st = os.stat(path)
+    except OSError:
+        return ("missing",)
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _history_key(inst: TrainerInstall, answer: dict) -> tuple:
+    """What decides the answer: the trainer (root, version), the history folder the trainer uses, the trainer's
+    storage.json (where the user's choice of that folder is kept) and the folder's *.json files."""
+    folder = str(answer.get("history_dir") or "")
+    return (str(inst.root), inst.version, folder, _file_signature(str(answer.get("storage_file") or "")),
+            _folder_signature(folder))
+
+
+def history_runs(inst: TrainerInstall) -> dict:
+    """The user's runs and blind votes from the trainer's history (the helper's `history` command, read-only):
+    {"ok": True, "history_dir", "storage_file", "votes": bool, "runs": [...]} or {"ok": False, "message"}. Never
+    raises. The answer is kept per trainer and reused while nothing it depends on changed (_history_key); the first
+    call always asks the helper."""
+    root = str(inst.root)
+    with _HISTORY_LOCK:
+        cached = HISTORY_CACHE.get(root)
+    before = None  # the key taken BEFORE the helper runs (known once a first answer named the folder)
+    if cached is not None:
+        try:
+            before = _history_key(inst, cached[1])
+            if before == cached[0]:
+                return cached[1]
+        except Exception:  # noqa: BLE001 - recompute
+            before = None
+    started_ns = time.time_ns()
+    try:
+        answer = _helper_json(inst, ["history", root], HISTORY_TIMEOUT, "Reading your runs took too long.")
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+    if not answer.get("ok"):
+        return answer
+    if not isinstance(answer.get("runs"), list):
+        return {"ok": False, "message": "The RulZ AI Trainer gave no usable answer."}
+    try:
+        after = _history_key(inst, answer)
+    except Exception:  # noqa: BLE001 - nothing cached
+        return answer
+    if before is not None and before[:4] == after[:4]:
+        key = before  # a file changed while the helper ran differs from this key, so the next call asks again
+    elif _recent(after, started_ns):
+        return answer  # first answer for this folder and something changed while it was read: not kept
+    else:
+        key = after
+    with _HISTORY_LOCK:
+        HISTORY_CACHE[root] = (key, answer)
+    return answer
+
+
+# a file this close before the helper started may have been written while it ran (coarse file system clocks)
+HISTORY_CLOCK_SLACK_NS = 2_000_000_000
+
+
+def _recent(key: tuple, started_ns: int) -> bool:
+    """Does the key hold a file time at or after the helper's start (less the slack)?"""
+    limit = started_ns - HISTORY_CLOCK_SLACK_NS
+    storage, files = key[3], key[4]
+    times = [t for _, t, _ in files] + ([storage[0]] if len(storage) == 2 else [])
+    return any(t >= limit for t in times)
 
 
 FLEET_EXIT = {1: "refused", 2: "timed out", 3: "unreachable (no instance reachable)", -1: "timed out"}

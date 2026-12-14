@@ -8,12 +8,16 @@ from typing import Any
 
 from nicegui import background_tasks, ui
 
-from .. import bridge, caption_check, estimate as estimate_mod, settings
+from .. import bridge, caption_check, estimate as estimate_mod, marks, settings, yourruns
 from . import common
 from .common import AppState, Output
 
 
 CAPTION_FILES_SHOWN = 50  # file names listed under a caption issue before "and N more"
+YOUR_RUNS_SHOWN = 5  # runs listed under "Your runs" before "and N more"
+READING_LINE = "Reading your runs in RulZ AI Trainer's history..."
+NO_TRAINER_LINE = "RulZ AI Trainer not found, so your earlier runs cannot be read. Set its folder in Settings."
+NO_RUNS_LINE = "No earlier runs of this model and subject in RulZ AI Trainer's history."
 
 
 def _missing_folders(folders: list[Path]) -> list[str]:
@@ -35,6 +39,12 @@ def build(state: AppState) -> None:
     models = knowledge.models if knowledge else {}
     written: dict[str, tuple[int, int] | None] = {}  # the config files this page wrote: only these are replaced without asking
     newest = {"n": 0}  # bumped when the model or the dataset changes: a recommendation made before is dropped
+    # "Your runs": gen = the newest history request (an older, slower answer is dropped); status = idle, loading,
+    # message (nothing to compare: the line says why) or ready (ev holds the evidence); arch_of = the history's
+    # {run id: model family} for the estimate; undo = the recommendation before "Use this run's recipe"; box = the
+    # column of the section
+    yours: dict[str, Any] = {"gen": 0, "status": "idle", "message": "", "ev": None, "arch_of": None, "undo": None,
+                             "box": None}
 
     if kerr:
         common.banner(f"{kerr} The real knowledge base is added separately; until then pick a model by its id and "
@@ -269,9 +279,11 @@ def build(state: AppState) -> None:
             (m.name if m else None)
 
     def estimate_both(arch: str, steps: int, resolution: int | None, batch_size: int | None,
-                      name: str | None) -> tuple[Any, Any]:
-        """Both estimates from the user's earlier runs (reads their files: runs in a worker thread)."""
-        speeds = estimate_mod.run_speeds(common.run_roots())
+                      name: str | None, arch_of: dict | None = None) -> tuple[Any, Any]:
+        """Both estimates from the user's earlier runs (reads their files: runs in a worker thread). arch_of: the run
+        history's {run id: model family}, which lets runs started with the family on Auto count."""
+        roots = common.run_roots()
+        speeds = estimate_mod.run_speeds(roots) if arch_of is None else estimate_mod.run_speeds(roots, arch_of=arch_of)
         local = estimate_mod.estimate(arch, steps, resolution, batch_size, "local", speeds, None, name)
         vast = estimate_mod.estimate(arch, steps, resolution, batch_size, "vast", speeds,
                                      bridge.fleet_instances(), name)
@@ -295,13 +307,13 @@ def build(state: AppState) -> None:
             with box:
                 ui.label("Estimating the training time...").classes("text-xs rulz-muted")
         try:
-            local, vast = await common.io(estimate_both, *estimate_inputs(rec))
+            local, vast = await common.io(estimate_both, *estimate_inputs(rec), yours["arch_of"])
         except Exception as e:  # noqa: BLE001
             local = vast = None
             failed = f"Could not estimate the time: {e}"
         else:
             failed = ""
-        if mine != estimate_gen["n"] or state.rec is not rec:
+        if mine != estimate_gen["n"] or state.rec is None:
             return  # another recommendation (or a reset) came meanwhile
         show_estimate_line(local_estimate, local, failed)
         show_estimate_line(vast_estimate, vast, failed)
@@ -325,6 +337,7 @@ def build(state: AppState) -> None:
         """Forget the recommendation and everything shown for it (the table, the Export card, the red button)."""
         newest["n"] += 1
         estimate_gen["n"] += 1
+        yours.update(gen=yours["gen"] + 1, status="idle", message="", ev=None, arch_of=None, undo=None, box=None)
         state.rec = None
         result_box.clear()
         export_card.set_visibility(False)
@@ -336,6 +349,7 @@ def build(state: AppState) -> None:
         rec = state.rec
         if rec is None:
             return
+        ev = yours["ev"] if yours["status"] == "ready" else None
         with result_box:
             with common.section("Recommended settings", "tune",
                                 f"{rec.steps} steps for {len(state.scan.images) if state.scan else '?'} images."):
@@ -357,8 +371,15 @@ def build(state: AppState) -> None:
                             srcs.append(sid)
                     if not srcs and c.origin == "trainer_wizard":
                         srcs.append(common.WIZARD_SOURCE)
-                    rows.append((key, common.fmt_value(c.value), c.why or "", c.confidence, "; ".join(srcs)))
+                    mine_run = c.origin == yourruns.YOUR_RUN
+                    note = yourruns.setting_line(ev, key, c.value) if ev is not None else None
+                    rows.append((key, common.fmt_value(c.value), c.why or "", c.confidence, "; ".join(srcs), note,
+                                 (getattr(c, "run_job", "") or "") if mine_run else None))
                 common.settings_table(rows)
+            with common.section("Your runs", "history",
+                                "Earlier runs of this model and subject in RulZ AI Trainer's history."):
+                yours["box"] = ui.column().classes("w-full gap-2")
+                draw_yours()
             if rec.evaluate:
                 with common.section("How to judge the checkpoints", "visibility"):
                     for key, val in rec.evaluate.items():
@@ -374,6 +395,162 @@ def build(state: AppState) -> None:
                         ui.label(f"- {q}").classes("text-sm")
             with ui.row().classes("gap-2"):
                 common.secondary_button("Ask an AI about this", "psychology", lambda: state.goto("advisor"))
+
+    # ------------------------------------------------------------------ your runs
+    def load_history() -> tuple[Any, dict]:
+        """(the history answer, the marks), or (None, {}) without a trainer. Reads files: runs in a worker thread."""
+        trainer = common.get_trainer()
+        if trainer is None:
+            return None, {}
+        return bridge.history_runs(trainer), marks.load_marks()
+
+    def subject_for(rec: Any) -> str:
+        """The trigger word the recommendation uses (recommend() already cleaned a folder-derived one), else the goals'
+        trigger, else the first scanned folder's name."""
+        choice = rec.choices.get("trigger_word")
+        trigger = (choice.value if choice is not None else None) or (rec.goals.trigger if rec.goals else None)
+        return yourruns.subject_of(trigger, [f.name for f in state.folders])
+
+    def begin_yours() -> int:
+        yours.update(gen=yours["gen"] + 1, status="loading", message="", ev=None, arch_of=None, undo=None)
+        return yours["gen"]
+
+    async def load_yours(mine: int) -> None:
+        """Read the history and the marks off the UI thread, rank the runs of this model and subject, draw them, and
+        refresh the estimate with the history's model families. An answer that is no longer the newest is dropped."""
+        message, ev, arch_of = "", None, None
+        try:
+            history, saved = await common.io(load_history)
+            if history is None:
+                message = NO_TRAINER_LINE
+            elif not history.get("ok"):
+                message = str(history.get("message") or "RulZ AI Trainer's history could not be read.")
+            else:
+                rec = state.rec
+                if mine != yours["gen"] or rec is None:
+                    return
+                ev = await common.io(yourruns.evidence, history, saved, rec.model_id, subject_for(rec))
+                arch_of = yourruns.arch_map(history)
+        except Exception as e:  # noqa: BLE001
+            message = f"Could not read your runs: {e}"
+        if mine != yours["gen"] or state.rec is None:
+            return
+        if ev is None:
+            yours.update(status="message", message=message)
+            draw_yours()
+            return
+        yours.update(status="ready", ev=ev, arch_of=arch_of)
+        show_result()  # the settings table gets its lines about your runs
+        background_tasks.create(refresh_estimates(state.rec))
+
+    def draw_yours() -> None:
+        box = yours["box"]
+        if box is None or box.is_deleted:
+            return
+        box.clear()
+        with box:
+            status = yours["status"]
+            if status == "loading":
+                ui.label(READING_LINE).classes("text-sm rulz-muted")
+                return
+            if status != "ready":
+                if yours["message"]:
+                    ui.label(yours["message"]).classes("text-sm rulz-muted")
+                return
+            ev = yours["ev"]
+            if not ev.runs and ev.best is None:
+                ui.label(NO_RUNS_LINE).classes("text-sm rulz-muted")
+                if not ev.subject:
+                    ui.label("Give a trigger word or a dataset folder: runs are only compared for one subject.") \
+                        .classes("text-xs rulz-faint")
+            n = ev.other_subject
+            if n:
+                ui.label(f"{n} run{'s' if n != 1 else ''} of this model {'are' if n != 1 else 'is'} of "
+                         f"{'other subjects' if n != 1 else 'another subject'}; "
+                         f"{'they are' if n != 1 else 'it is'} not compared.").classes("text-sm rulz-muted")
+            if ev.best is not None:
+                ui.label(f"Best: {ev.best.job or ev.best.id} ({ev.reason}).").classes("text-sm font-semibold")
+            elif ev.runs:
+                ui.label("None of your runs of this model and subject stands out yet.").classes("text-sm")
+            for run in ev.runs[:YOUR_RUNS_SHOWN]:
+                parts = [run.job or run.id]
+                if run.mark:
+                    parts.append(yourruns.MARK_WORD[run.mark])
+                if run.comparisons:
+                    parts.append(yourruns._votes_text(run))
+                ui.label(parts[0] + (": " + ", ".join(parts[1:]) if len(parts) > 1 else "")).classes("text-sm")
+            if len(ev.runs) > YOUR_RUNS_SHOWN:
+                ui.label(f"and {len(ev.runs) - YOUR_RUNS_SHOWN} more").classes("text-xs rulz-muted")
+            values = yourruns.recipe(ev)
+            if not values:
+                return
+            if yours["undo"] is None:
+                common.secondary_button("Use this run's recipe", "content_paste",
+                                        lambda: ask_recipe(ev, values))
+            else:
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("check_circle").classes("rulz-muted")
+                    ui.label(f"Using the recipe of {ev.best.job or ev.best.id}.").classes("text-sm")
+                    common.ghost_button("Undo", "undo", undo_recipe, small=True)
+
+    async def ask_recipe(ev: Any, values: dict) -> None:
+        rec = state.rec
+        if rec is None or ev.best is None:
+            ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
+            return
+        job = ev.best.job or ev.best.id
+        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+            ui.label(f"Use the recipe of {job}?").classes("rz-dialog-title")
+            with ui.column().classes("gap-0"):
+                for key, new in values.items():
+                    old = rec.choices.get(key)
+                    if old is None:
+                        text = f"{key}: (not set) -> {yourruns.fmt_value(new)}"
+                    elif yourruns.same_value(old.value, new):
+                        text = f"{key}: {yourruns.fmt_value(new)} (same)"
+                    else:
+                        text = f"{key}: {yourruns.fmt_value(old.value)} -> {yourruns.fmt_value(new)}"
+                    ui.label(text).classes("text-sm rulz-mono")
+            ui.label("Steps, save and probe intervals, batch size and datasets stay as recommended.") \
+                .classes("text-sm rulz-muted")
+            problem = ui.label("").classes("text-sm rz-warn")
+            problem.set_visibility(False)
+
+            def use() -> None:
+                try:
+                    new_rec = yourruns.apply_recipe(rec, values, ev.best)
+                except ValueError as e:
+                    problem.set_text(str(e))
+                    problem.set_visibility(True)
+                    return
+                dialog.submit(new_rec)
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
+                common.secondary_button("Use recipe", on_click=use)
+        try:
+            result = await dialog
+        finally:
+            if not dialog.is_deleted:
+                dialog.delete()
+        if result is None:
+            return
+        if state.rec is not rec:
+            ui.notify("The recommendation changed meanwhile: nothing was applied.", type="warning")
+            return
+        yours["undo"] = rec
+        state.rec = result
+        show_result()
+        state.changed()
+
+    def undo_recipe() -> None:
+        before = yours["undo"]
+        if before is None or state.rec is None:
+            return
+        yours["undo"] = None
+        state.rec = before
+        show_result()
+        state.changed()
 
     async def do_recommend() -> None:
         if knowledge is None or not state.model_id or state.model_id not in models:
@@ -398,6 +575,7 @@ def build(state: AppState) -> None:
         if started != newest["n"]:
             return  # the model or the dataset changed meanwhile: this result is for the old one
         state.rec = rec
+        mine_yours = begin_yours()  # the section starts with "Reading your runs..."
         if not job_in.value:
             job_in.set_value(_default_job(state))
         export_card.set_visibility(True)
@@ -410,6 +588,7 @@ def build(state: AppState) -> None:
         show_result()
         state.changed()
         background_tasks.create(refresh_estimates(rec))
+        background_tasks.create(load_yours(mine_yours))
 
     rec_btn.on_click(do_recommend)
 
@@ -423,7 +602,12 @@ def build(state: AppState) -> None:
     def header(rec: Any) -> str:
         trainer = common.get_trainer()
         m = models.get(rec.model_id)
-        return common.export_header(m.name if m else rec.model_id, trainer.version if trainer else None)
+        text = common.export_header(m.name if m else rec.model_id, trainer.version if trainer else None)
+        copied = [(k, getattr(c, "run_job", "")) for k, c in rec.choices.items() if c.origin == yourruns.YOUR_RUN]
+        if copied:
+            job = " ".join(str(copied[0][1] or "").split())
+            text += f"\nValues from your run{' ' + job if job else ''}: {', '.join(k for k, _ in copied)}"
+        return text
 
     def save_yaml(rec: Any, job: str, path: Path, overwrite: bool) -> Path:
         # job was checked by act(); it is passed in so a later edit of the field cannot change the path

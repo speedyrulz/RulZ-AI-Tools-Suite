@@ -149,6 +149,18 @@ def conf_chip(conf: str | None) -> ui.element:
     return chip
 
 
+def your_run_chip(job: str) -> ui.element:
+    """The chip of a setting copied from one of the user's runs (a word and an icon, neutral): it is not a rating."""
+    tip = f"Copied from your run {job}" if job else "Copied from your run"
+    chip = ui.element("span").classes("rz-conf YOURRUN")
+    chip.props["aria-label"] = tip
+    with chip:
+        ui.icon("person")
+        ui.label("Your run")
+        ui.tooltip(tip)
+    return chip
+
+
 # Buttons: one primary (red) per view, secondary (panel-2 with a border) for the other actions, ghost for quiet ones.
 def _button(text: str, icon: str | None, on_click: Callable | None, kind: str, small: bool) -> ui.button:
     btn = ui.button(text, icon=icon, on_click=on_click, color=None).props("unelevated no-caps" if kind == "primary"
@@ -526,8 +538,10 @@ def section(title: str, icon: str, subtitle: str = "") -> ui.card:
     return card
 
 
-def settings_table(rows: list[tuple[str, str, str, str, str]]) -> None:
-    """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection)."""
+def settings_table(rows: list[tuple]) -> None:
+    """key / value / why / confidence / sources rows as a table made of plain elements (no HTML injection). A row may
+    carry two more items: a small muted line under the why, and the job of the run the value was copied from (then the
+    confidence column shows the "Your run" chip instead of a rating)."""
     with ui.element("table").classes("rz-set-table"):
         with ui.element("thead"):
             with ui.element("tr"):
@@ -535,13 +549,22 @@ def settings_table(rows: list[tuple[str, str, str, str, str]]) -> None:
                     with ui.element("th"):
                         ui.label(head)
         with ui.element("tbody"):
-            for key, value, why, conf, sources in rows:
+            for key, value, why, conf, sources, *extra in rows:
+                note = extra[0] if extra else None
+                run_job = extra[1] if len(extra) > 1 else None
                 with ui.element("tr"):
-                    for css, text in (("key", key), ("val", value), ("why", why)):
+                    for css, text in (("key", key), ("val", value)):
                         with ui.element("td").classes(css):
                             ui.label(text)
+                    with ui.element("td").classes("why"):
+                        ui.label(why)
+                        if note:
+                            ui.label(note).classes("text-xs rulz-muted")
                     with ui.element("td"):
-                        conf_chip(conf)
+                        if run_job is not None:
+                            your_run_chip(run_job)
+                        else:
+                            conf_chip(conf)
                     with ui.element("td").classes("src"):
                         ui.label(sources)
 
