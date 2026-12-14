@@ -5,10 +5,12 @@ read while the background scanner writes.
 """
 from __future__ import annotations
 
+import calendar
 import os
 import sqlite3
 import time
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,7 +38,8 @@ CREATE TABLE IF NOT EXISTS photos(
     height INTEGER,
     taken_at REAL,
     faces_done INTEGER NOT NULL DEFAULT 0,
-    error TEXT
+    error TEXT,
+    favorite INTEGER NOT NULL DEFAULT 0      -- 1: the user marked it as a favourite
 );
 CREATE TABLE IF NOT EXISTS people(
     id INTEGER PRIMARY KEY,
@@ -99,14 +102,40 @@ CREATE TABLE IF NOT EXISTS ai_answers(
 );
 -- Deleting a photo deletes its answers: without this index each delete scanned every answer.
 CREATE INDEX IF NOT EXISTS ix_ai_answers_photo ON ai_answers(photo_id);
+-- "People together": the other faces in a photo, read from the index alone (no face rows).
+CREATE INDEX IF NOT EXISTS ix_faces_photo_ignored_person ON faces(photo_id, ignored, person_id);
+-- Albums. Deleting an album, or a photo, only removes the link: never a photo file.
+CREATE TABLE IF NOT EXISTS albums(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    cover_photo_id INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+    created_at REAL
+);
+CREATE TABLE IF NOT EXISTS album_photos(
+    album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    added_at REAL,
+    PRIMARY KEY(album_id, photo_id)
+);
+CREATE INDEX IF NOT EXISTS ix_album_photos_photo ON album_photos(photo_id);
 """
 
-# Columns added after the first release: (name, definition). Existing faces get attrs_done=0.
-MIGRATIONS = [
-    ("expression", "TEXT"), ("expr_conf", "REAL"), ("yaw", "REAL"), ("pitch", "REAL"), ("roll", "REAL"),
-    ("attrs_done", "INTEGER NOT NULL DEFAULT 0"),
-    ("pose", "TEXT"), ("arms_up", "INTEGER"), ("body_done", "INTEGER NOT NULL DEFAULT 0"),
+# Columns added after the first release: (table, column, definition). They are added to a library made by an
+# older version when it is opened. Existing faces get attrs_done=0 and body_done=0, so they are analyzed once.
+# A new release adds its own columns here, and (if they need an index) their CREATE INDEX to AFTER_MIGRATIONS.
+COLUMN_MIGRATIONS = [
+    ("faces", "expression", "TEXT"), ("faces", "expr_conf", "REAL"), ("faces", "yaw", "REAL"),
+    ("faces", "pitch", "REAL"), ("faces", "roll", "REAL"),
+    ("faces", "attrs_done", "INTEGER NOT NULL DEFAULT 0"),
+    ("faces", "pose", "TEXT"), ("faces", "arms_up", "INTEGER"),
+    ("faces", "body_done", "INTEGER NOT NULL DEFAULT 0"),
+    ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
 ]
+
+# Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).
+AFTER_MIGRATIONS = """
+CREATE INDEX IF NOT EXISTS ix_photos_favorite ON photos(favorite) WHERE favorite=1;
+"""
 
 
 @dataclass
@@ -117,6 +146,7 @@ class Photo:
     width: int
     height: int
     size: int
+    favorite: bool = False
 
 
 @dataclass
@@ -157,8 +187,45 @@ class Person:
         return self.name or "Unnamed"
 
 
-class PersonGone(Exception):
+class Gone(Exception):
+    """Something an edit refers to was changed or removed since the screen was drawn."""
+
+
+class PersonGone(Gone):
     """The person an edit refers to was merged, ungrouped or regrouped away since the screen was drawn."""
+
+
+class AlbumGone(Gone):
+    """The album an edit refers to was deleted since the screen was drawn."""
+
+
+class AlbumNameTaken(Exception):
+    """Another album already has this name (names are unique, ignoring upper and lower case)."""
+
+
+@dataclass
+class Album:
+    id: int
+    name: str
+    cover_photo_id: int | None   # the cover shown: the chosen photo, else the newest photo in the album
+    cover_path: str | None       # that photo's file, for when its thumbnail doesn't exist yet
+    photo_count: int
+
+
+@dataclass
+class Companion:
+    """Someone who often appears in photos with another person."""
+    person_id: int
+    name: str
+    cover_face_id: int | None
+    shared: int                  # photos with both of them
+
+def on_this_day_days(today: date) -> tuple[int, ...]:
+    """The days of today's month that "on this day" looks at: today's, and on Feb 28 of a year without a Feb 29
+    also the 29th, so a Feb 29 photo shows up in the years that skip it."""
+    if today.month == 2 and today.day == 28 and not calendar.isleap(today.year):
+        return 28, 29
+    return (today.day,)
 
 
 def to_blob(vec: np.ndarray) -> bytes:
@@ -179,16 +246,24 @@ class Database:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
-        have = {r[1] for r in self.conn.execute("PRAGMA table_info(faces)")}
-        for name, definition in MIGRATIONS:
-            if name not in have:
-                try:
-                    self.conn.execute(f"ALTER TABLE faces ADD COLUMN {name} {definition}")
-                except sqlite3.OperationalError as e:
-                    # The UI and the scanner open the library at the same moment on startup: the other
-                    # one may have just added it.
-                    if "duplicate column" not in str(e).lower():
-                        raise
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Add the columns a library made by an older version lacks (COLUMN_MIGRATIONS), then the indexes on them."""
+        have: dict[str, set[str]] = {}
+        for table, name, definition in COLUMN_MIGRATIONS:
+            if table not in have:
+                have[table] = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if name in have[table]:
+                continue
+            try:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+            except sqlite3.OperationalError as e:
+                # The UI and the scanner open the library at the same moment on startup: the other
+                # one may have just added it.
+                if "duplicate column" not in str(e).lower():
+                    raise
+        self.conn.executescript(AFTER_MIGRATIONS)
 
     def close(self):
         self.conn.close()
@@ -283,7 +358,7 @@ class Database:
 
     def photos(self, person_ids: list[int] | None = None) -> list[Photo]:
         """All photos newest first; optionally only photos containing *all* given people."""
-        sql = "SELECT id, path, taken_at, width, height, size FROM photos"
+        sql = f"SELECT {_PHOTO_COLS} FROM photos"
         params: list = []
         if person_ids:
             # IN-subqueries walk only that person's faces (ix_faces_person_photo). A correlated EXISTS let
@@ -292,12 +367,11 @@ class Database:
                 "id IN (SELECT photo_id FROM faces WHERE person_id=? AND ignored=0)" for _ in person_ids)
             params += list(person_ids)
         sql += " ORDER BY taken_at DESC, id DESC"
-        return [Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0)
-                for r in self.q(sql, params)]
+        return [_photo(r) for r in self.q(sql, params)]
 
     def photo(self, photo_id: int) -> Photo | None:
-        r = self.one("SELECT id, path, taken_at, width, height, size FROM photos WHERE id=?", (photo_id,))
-        return Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0) if r else None
+        r = self.one(f"SELECT {_PHOTO_COLS} FROM photos WHERE id=?", (photo_id,))
+        return _photo(r) if r else None
 
     def stats(self) -> dict:
         r = self.one("""SELECT
@@ -658,6 +732,199 @@ class Database:
             self.x("DELETE FROM ai_tags")
             self.x("DELETE FROM ai_answers")
             self.x("DELETE FROM ai_searches")
+
+    # ---- dates ---------------------------------------------------------------
+    # A photo's taken_at is unix seconds; every date search reads it as local time. Photos without a date
+    # (taken_at 0 or NULL) match no date.
+    @staticmethod
+    def _taken(fmt: str) -> str:
+        return f"CAST(strftime('{fmt}', taken_at, 'unixepoch', 'localtime') AS INTEGER)"
+
+    def photos_taken(self, years: tuple[int, int] | None = None, month: int | None = None,
+                     days: tuple[int, ...] | None = None, before_year: int | None = None) -> set[int]:
+        """Ids of the photos taken in ``years`` (first, last, inclusive), in ``month`` (1-12), on one of ``days``
+        of the month, and in a year before ``before_year``. Every given condition must hold."""
+        sql = "SELECT id FROM photos WHERE taken_at > 0"
+        params: list = []
+        if years is not None:
+            sql += f" AND {self._taken('%Y')} BETWEEN ? AND ?"
+            params += [min(years), max(years)]
+        if month is not None:
+            sql += f" AND {self._taken('%m')}=?"
+            params.append(month)
+        if days:
+            sql += f" AND {self._taken('%d')} IN ({','.join('?' * len(days))})"
+            params += list(days)
+        if before_year is not None:
+            sql += f" AND {self._taken('%Y')} < ?"
+            params.append(before_year)
+        return {r[0] for r in self.q(sql, params)}
+
+    def on_this_day(self, today: date) -> list[tuple[int, list[tuple[int, str]]]]:
+        """Photos taken on today's month and day in an earlier year: [(year, [(photo id, path)])], the latest year
+        first and each year's photos newest first. A Feb 29 photo counts for Feb 28 in a year without a Feb 29."""
+        days = on_this_day_days(today)
+        rows = self.q(f"SELECT id, path, {self._taken('%Y')} AS y FROM photos WHERE taken_at > 0 AND "
+                      f"{self._taken('%m')}=? AND {self._taken('%d')} IN ({','.join('?' * len(days))}) AND "
+                      f"{self._taken('%Y')} < ? ORDER BY taken_at DESC, id DESC",
+                      [today.month, *days, today.year])
+        out: dict[int, list[tuple[int, str]]] = {}
+        for r in rows:
+            out.setdefault(r["y"], []).append((r["id"], r["path"]))
+        return sorted(out.items(), reverse=True)
+
+    # ---- people together -----------------------------------------------------
+    def companions(self, person_id: int, limit: int = 12) -> list[Companion]:
+        """The named, not hidden people who share the most photos with this person (highest first). One query:
+        the person's photos from ix_faces_person_ignored_photo, the other faces in them from
+        ix_faces_photo_ignored_person. Ignored faces count for no one."""
+        rows = self.q("""
+            SELECT p.id, p.name, p.cover_face_id, COUNT(DISTINCT f2.photo_id) AS shared
+            FROM faces f1
+            JOIN faces f2 ON f2.photo_id=f1.photo_id AND f2.ignored=0 AND f2.person_id IS NOT NULL
+                          AND f2.person_id<>f1.person_id
+            JOIN people p ON p.id=f2.person_id
+            WHERE f1.person_id=? AND f1.ignored=0 AND p.name IS NOT NULL AND p.hidden=0
+            GROUP BY p.id
+            ORDER BY shared DESC, p.name COLLATE NOCASE, p.id
+            LIMIT ?""", (person_id, limit))
+        return [Companion(r["id"], r["name"], r["cover_face_id"], r["shared"]) for r in rows]
+
+    # ---- favourites ----------------------------------------------------------
+    def set_favorite(self, photo_ids: list[int], on: bool = True) -> None:
+        """Mark photos as favourites (or not). All of them or none, if the library is busy."""
+        with self.transaction():
+            for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+                self.x(f"UPDATE photos SET favorite=? WHERE id IN ({','.join('?' * len(chunk))})",
+                       [int(on), *chunk])
+
+    def toggle_favorites(self, photo_ids: list[int]) -> bool:
+        """Favourite these photos, or, when every one already is a favourite, un-favourite them. Returns True when
+        they are favourites afterwards."""
+        ids = list(dict.fromkeys(photo_ids))
+        with self.transaction():
+            total = have = 0
+            for chunk in _chunks(ids, 500):
+                r = self.one("SELECT COUNT(*), COALESCE(SUM(favorite), 0) FROM photos WHERE id IN "
+                             f"({','.join('?' * len(chunk))})", chunk)
+                total += r[0]
+                have += r[1]
+            on = have < total or total == 0
+            self.set_favorite(ids, on)
+        return on
+
+    def favorite_ids(self) -> set[int]:
+        return {r[0] for r in self.q("SELECT id FROM photos WHERE favorite=1")}
+
+    # ---- albums --------------------------------------------------------------
+    _ALBUM_SQL = """
+        SELECT t.id, t.name, t.cover, t.n, cp.path AS cover_path FROM (
+            SELECT a.id, a.name, a.created_at,
+                   COALESCE(CASE WHEN EXISTS(SELECT 1 FROM album_photos x WHERE x.album_id=a.id
+                                             AND x.photo_id=a.cover_photo_id) THEN a.cover_photo_id END,
+                            (SELECT ap.photo_id FROM album_photos ap JOIN photos p ON p.id=ap.photo_id
+                             WHERE ap.album_id=a.id ORDER BY p.taken_at DESC, p.id DESC LIMIT 1)) AS cover,
+                   (SELECT COUNT(*) FROM album_photos ap WHERE ap.album_id=a.id) AS n
+            FROM albums a) t
+        LEFT JOIN photos cp ON cp.id=t.cover """
+
+    @staticmethod
+    def _album(r) -> Album:
+        return Album(r["id"], r["name"], r["cover"], r["cover_path"], r["n"])
+
+    @staticmethod
+    def album_name(name: str) -> str:
+        """How an album name is kept: spaces trimmed and collapsed."""
+        return " ".join((name or "").split())
+
+    def albums(self) -> list[Album]:
+        return [self._album(r) for r in self.q(self._ALBUM_SQL + "ORDER BY t.name COLLATE NOCASE, t.id")]
+
+    def album(self, album_id: int) -> Album | None:
+        r = self.one(self._ALBUM_SQL + "WHERE t.id=?", (album_id,))
+        return self._album(r) if r else None
+
+    def album_by_name(self, name: str) -> Album | None:
+        """The album with this name, ignoring upper and lower case (any language, not just ASCII)."""
+        want = self.album_name(name).casefold()
+        if not want:
+            return None
+        return next((a for a in self.albums() if a.name.casefold() == want), None)
+
+    def create_album(self, name: str) -> int:
+        name = self.album_name(name)
+        if not name:
+            raise ValueError("An album needs a name.")
+        try:
+            return self.x("INSERT INTO albums(name, created_at) VALUES(?,?)", (name, time.time())).lastrowid
+        except sqlite3.IntegrityError as e:
+            if "UNIQUE" in str(e):
+                raise AlbumNameTaken(name) from e
+            raise
+
+    def rename_album(self, album_id: int, name: str) -> None:
+        name = self.album_name(name)
+        if not name:
+            raise ValueError("An album needs a name.")
+        with self.transaction():
+            if self.one("SELECT 1 FROM albums WHERE id=?", (album_id,)) is None:
+                raise AlbumGone(album_id)
+            try:
+                self.x("UPDATE albums SET name=? WHERE id=?", (name, album_id))
+            except sqlite3.IntegrityError as e:
+                if "UNIQUE" in str(e):
+                    raise AlbumNameTaken(name) from e
+                raise
+
+    def delete_album(self, album_id: int) -> None:
+        """Delete an album. Its photos stay in the library and on disk: only the links go."""
+        self.x("DELETE FROM albums WHERE id=?", (album_id,))
+
+    def album_photos(self, album_id: int) -> list[Photo]:
+        """The photos in an album, newest first."""
+        return [_photo(r) for r in self.q(
+            "SELECT p.id, p.path, p.taken_at, p.width, p.height, p.size, p.favorite FROM album_photos ap "
+            "JOIN photos p ON p.id=ap.photo_id WHERE ap.album_id=? ORDER BY p.taken_at DESC, p.id DESC",
+            (album_id,))]
+
+    def album_photo_ids(self, album_id: int) -> set[int]:
+        return {r[0] for r in self.q("SELECT photo_id FROM album_photos WHERE album_id=?", (album_id,))}
+
+    def add_to_album(self, album_id: int, photo_ids: list[int]) -> int:
+        """Put photos in an album; one that is already in it stays as it is. Returns how many were added."""
+        added = 0
+        with self.transaction():
+            if self.one("SELECT 1 FROM albums WHERE id=?", (album_id,)) is None:
+                raise AlbumGone(album_id)
+            now = time.time()
+            for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+                added += self.x("INSERT OR IGNORE INTO album_photos(album_id, photo_id, added_at) "
+                                f"SELECT ?, id, ? FROM photos WHERE id IN ({','.join('?' * len(chunk))})",
+                                [album_id, now, *chunk]).rowcount
+        return added
+
+    def remove_from_album(self, album_id: int, photo_ids: list[int]) -> None:
+        """Take photos out of an album (they stay in the library). A removed cover photo stops being the cover."""
+        with self.transaction():
+            for chunk in _chunks(list(dict.fromkeys(photo_ids)), 500):
+                marks = ",".join("?" * len(chunk))
+                self.x(f"DELETE FROM album_photos WHERE album_id=? AND photo_id IN ({marks})", [album_id, *chunk])
+                self.x(f"UPDATE albums SET cover_photo_id=NULL WHERE id=? AND cover_photo_id IN ({marks})",
+                       [album_id, *chunk])
+
+    def set_album_cover(self, album_id: int, photo_id: int) -> None:
+        """Use a photo of the album as its cover (a photo that is not in the album is ignored)."""
+        self.x("UPDATE albums SET cover_photo_id=? WHERE id=? AND EXISTS("
+               "SELECT 1 FROM album_photos WHERE album_id=? AND photo_id=?)",
+               (photo_id, album_id, album_id, photo_id))
+
+
+_PHOTO_COLS = "id, path, taken_at, width, height, size, favorite"
+
+
+def _photo(r) -> Photo:
+    return Photo(r["id"], r["path"], r["taken_at"] or 0, r["width"] or 0, r["height"] or 0, r["size"] or 0,
+                 bool(r["favorite"]))
 
 
 class _Tx:

@@ -46,6 +46,13 @@ photos only to the AI server you choose, and asks before sending any to another 
   | `Dad facing left` | Dad's head turned towards the left side of the photo |
   | `looking down`, `side profile`, `head tilted` | anyone posed that way |
   | `Mom sitting`, `standing`, `lying down`, `arms raised` | body pose |
+  | `2019`, `2010-2014` (also `2010 to 2014`) | photos taken in that year, or in those years (inclusive) |
+  | `june`, `June 2019` | photos taken in that month of any year, or of that year |
+  | `on this day` | photos taken on today's date in earlier years |
+  | `Mom 2010-2014` | Mom in photos from those years |
+  | `favourites` | photos you marked with the heart (a comma-separated term of its own) |
+  | `album:Wedding`, `album:"Grandma's 90th"` | the photos in that album (use quotes when the name has more than one word) |
+  | `Mom, album:Wedding, favourites` | Mom, in the Wedding album, and a favourite |
 
   Expressions: smiling, neutral, surprised, sad, angry, disgusted, scared, smirking (and "not smiling").
   Directions: facing camera, facing left/right, looking up/down, side profile, head tilted.
@@ -56,6 +63,25 @@ photos only to the AI server you choose, and asks before sending any to another 
   up/down is less reliable than left/right). Standing and sitting are only decided when the person's ankles
   are in the photo, so head-and-shoulders and waist-up shots never get those; lying down and arms raised
   need only the upper body. Only people whose face was found are covered.
+  When a word could mean two things, the order is: text in quotes, then a person's full name, then dates,
+  then `favourites` and `album:`, then AI tags and Look for searches, then part of a name. So someone named
+  June is found by `june`, while `June 2019` means the year 2019 and keeps June as the name; a tag called
+  `2019` is only reached with quotes (`“2019”`). Dates use your local time and need a date taken (or file
+  date) on the photo. Years from 1900 to 2099 count; months can be written in full or with three letters.
+- **On this day**: while the search box is empty, the Photos page can show a card of photos taken on
+  today's date in earlier years (a few thumbnails per year, latest year first). Click a photo to open them
+  in the viewer, **See all** to search `on this day`, or the close button to hide it until tomorrow. It only
+  shows when there are such photos, and 29 February appears on 28 February in years without one.
+- **Favourites**: the heart button in the viewer (or `H`), **Favourite** in the selection bar, or **Add to
+  favourites** in a photo's right-click menu. Favourite photos wear a small heart in the grids; search them
+  with `favourites`. A favourite stays with the photo when the file is edited, renamed or moved inside the
+  library, or moved with Copy to folder; it does not survive a move in Explorer between library folders
+  (RulZ sees a deletion plus a new photo), the same as names and tags.
+- **Albums** (sidebar, between People and Library): your own collections of photos. **New album**, then add
+  photos with **Add to album…** (the selection bar, a photo's right-click menu, or the viewer). Open an album
+  to see its photos by month; **Remove from album**, **Use as cover**, rename or delete it there. Deleting an
+  album never deletes photos: they stay on your PC and in your library. An album's name is unique,
+  ignoring capitals and extra spaces. Search one with `album:Name`.
 - **Copy to folder…**: select photos (the selection bar, or a photo's right-click menu) to copy them to a
   folder on your PC. Pick the folder with **Browse…** (it can make a new one). **Keep the originals where
   they are** is ticked by default; untick it to move the photos instead. RulZ never overwrites anything: if a
@@ -70,12 +96,15 @@ photos only to the AI server you choose, and asks before sending any to another 
   circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging, since a merge
   can't be undone). Naming a group with an existing name offers to merge them. Hide people you
   don't care about. **Ungroup** dissolves a wrong group.
+- **Often with** (on a person's page, once the person has a name): the people who share the most photos with
+  them, with how many. Click one to search the photos with both. The **Timeline** tab shows their photos by
+  year, and opening one from there marks their face in the viewer.
 - **Corrections** (on a person's page):
   - **Faces** tab: select faces → **Not {name}**, **Move to…**, **Use as profile photo**, **Not a face**.
   - **Review suggestions** tab: unassigned faces that look like this person → **Yes** / **No**.
 - **Photo viewer**: face boxes with names. Click any face to say who it is, confirm it, remove it from a
   person, or mark it "not a face". **Tag a face** (person+ icon) lets you drag a box around a face that
-  wasn't detected. ← / → to browse, `F` toggles face boxes, `I` toggles info, Esc closes.
+  wasn't detected. ← / → to browse, `F` toggles face boxes, `I` toggles info, `H` favourites the photo, Esc closes.
 - **Face grouping sensitivity** (Library page): move towards *Stricter* if different people get mixed,
   towards *Looser* if one person is split into many groups, then **Apply and regroup**. Named people and
   manual corrections are never undone.

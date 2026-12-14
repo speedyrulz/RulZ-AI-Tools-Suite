@@ -12,7 +12,7 @@ def _install_busy_handler() -> None:
     regroup just changed, shows a message instead of a traceback (nobody sees those in the windowed app)."""
     import sqlite3
 
-    from .db import PersonGone
+    from .db import Gone
 
     default = sys.excepthook
     showing = False
@@ -21,10 +21,10 @@ def _install_busy_handler() -> None:
         if issubclass(exc_type, sqlite3.OperationalError) and "locked" in str(exc):
             return ("Library is busy", "RulZ is saving scan results right now, so this change wasn't saved. "
                     "Please try again in a moment.")
-        if issubclass(exc_type, PersonGone) or (issubclass(exc_type, sqlite3.IntegrityError)
-                                                and "FOREIGN KEY" in str(exc)):
-            return ("Library changed", "That person or face was just changed by a scan or regroup, so this "
-                    "change wasn't saved. The page has been updated; please try again.")
+        if issubclass(exc_type, Gone) or (issubclass(exc_type, sqlite3.IntegrityError)
+                                          and "FOREIGN KEY" in str(exc)):
+            return ("Library changed", "That person, face or album was just changed by a scan, a regroup or "
+                    "another window, so this change wasn't saved. The page has been updated; please try again.")
         return None
 
     def hook(exc_type, exc, tb):

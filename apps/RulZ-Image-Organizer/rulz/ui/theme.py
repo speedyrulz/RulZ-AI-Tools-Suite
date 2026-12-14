@@ -41,6 +41,7 @@ GLYPH = dict(
     block="", stop="", face="", star="", settings="", tag="",
     box="", sun="", moon="",
     filter="",
+    heart="", heart_fill="", album="",
 )
 
 
