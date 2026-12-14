@@ -81,7 +81,8 @@ def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
 #   another frame is one too), so it cannot outlive the page and be redirected after its guard is gone (measured: a held
 #   302 to /logout was followed 4 s after page.close()). fetchLater is removed. Beacons and <a ping> are "Ping"
 #   requests, failed by the guard itself (Run._guard_page, _guard_net).
-# - Workers cannot be made (SecurityError, as when a browser does not allow them), so a page's fallback runs: a shared
+# - Workers never start: each reports an error a moment after it is made, as a worker blocked by a site's policy does,
+#   so a page's onerror fallback runs and a page without one carries on (nothing is thrown). A shared
 #   worker's requests and a dedicated worker's WebSockets are seen by neither the page's guard nor context.route /
 #   route_web_socket (measured). WebSocketStream is removed: route_web_socket does not see it (measured, Chromium 151
 #   and 156: new WebSocketStream('ws://.../logout') reached the server).
@@ -105,11 +106,23 @@ SIGNED_IN_JS = """(() => {
     try { delete window[name]; } catch (e) {}
     try { delete Window.prototype[name]; } catch (e) {}
   }
-  const refuse = function () {
-    throw new DOMException('Workers are turned off in a search with a saved sign-in.', 'SecurityError');
+  // A worker is made but never starts: it reports an error a moment later, as a worker blocked by a site's policy
+  // does, so a page's onerror fallback runs and a page without one carries on (nothing is thrown).
+  const blocked = function (shared) {
+    const w = new EventTarget();
+    w.onerror = null; w.onmessage = null; w.onmessageerror = null;
+    w.postMessage = function () {}; w.terminate = function () {};
+    if (shared) w.port = { postMessage() {}, start() {}, close() {}, addEventListener() {}, removeEventListener() {},
+                           onmessage: null };
+    setTimeout(() => {
+      const ev = new Event('error');
+      try { if (typeof w.onerror === 'function') w.onerror(ev); } catch (e) {}
+      w.dispatchEvent(ev);
+    }, 0);
+    return w;
   };
-  try { window.Worker = function Worker() { refuse(); }; } catch (e) {}
-  try { window.SharedWorker = function SharedWorker() { refuse(); }; } catch (e) {}
+  try { window.Worker = function Worker() { return blocked(false); }; } catch (e) {}
+  try { window.SharedWorker = function SharedWorker() { return blocked(true); }; } catch (e) {}
 })();"""
 
 

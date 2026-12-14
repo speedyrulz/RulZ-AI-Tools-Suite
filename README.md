@@ -198,7 +198,9 @@ redirect step. Every request of a signed-in page and its frames (pictures, scrip
 WebSockets) is checked by the browser, each redirect step included. While signed in, a page cannot open windows of its
 own (links and forms meant for a new window open in the same one, and every request of a window that still appears is
 blocked until it is closed), its background workers do not run, and it cannot send requests meant to outlive the page
-(beacons). Known limit: the guard is strong against ordinary sites, but not a guarantee against a page written to
+(beacons, pings). A file such as a script or picture is not refused for its name alone when the name is more than a
+risky word (`logout-modal.js` loads, `logout.js` does not), so a site action dressed up as such a file
+(`/account/delete-user.js`) is not caught. Known limit: the guard is strong against ordinary sites, but not a guarantee against a page written to
 defeat it. In particular a site's own preloading markup (speculation rules, which prefetch or prerender pages in the
 background) is not checked: no browser setting stops it. It does the same to you when you visit that page in Chrome.
 
@@ -261,7 +263,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 316 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 339 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 154 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
