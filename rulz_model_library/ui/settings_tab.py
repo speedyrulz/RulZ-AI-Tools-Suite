@@ -1227,6 +1227,9 @@ class SettingsTab:
         options = {'': 'Automatic (the only ComfyUI folder)'}
         for c in info.get('target_choices') or []:
             options[str(c.get('id'))] = str(c.get('label') or c.get('id'))
+        saved = str(info.get('target_root') or '')
+        if saved and saved not in options:  # turned off or removed: shown as such (a select refuses unknown values)
+            options[saved] = 'No longer available: choose another'
         return options
 
     def _show_inbox_state(self, info: dict[str, Any]) -> None:
