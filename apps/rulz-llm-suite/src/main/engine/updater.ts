@@ -721,6 +721,8 @@ export class EngineUpdater {
   private async prepare(req: EngineUpdateStartRequest): Promise<Plan> {
     const held = this.deps.checkoutLock.heldBy()
     if (held === 'convert') throw new Refusal('A LoRA conversion is running from the llama.cpp folder. Update when it has finished.')
+    // An engine-folder write that started earlier must land first, or the inspection below could read the old engine.
+    await this.settleEnginePathWrites()
     const gen = this.engineGen
     const { check, cacheText, remotes } = await this.inspect()
     if (gen !== this.engineGen) throw new Refusal('The engine in use changed while the update was being checked. Check again.')
