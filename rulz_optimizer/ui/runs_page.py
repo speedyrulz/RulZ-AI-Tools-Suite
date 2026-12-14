@@ -47,7 +47,8 @@ class LiveCheck:
             self.box = ui.column().classes("w-full gap-1")
             self.draw(findings, when)
             common.secondary_button("Reload run", "refresh", reload, small=True)
-            self.timer = ui.timer(LIVE_SECONDS, self.tick)
+            # immediate=False: the run was just read to draw this section; the first re-read is a minute later
+            self.timer = ui.timer(LIVE_SECONDS, self.tick, immediate=False)
 
     def draw(self, findings: list[Any], when: float | None) -> None:
         self.box.clear()
@@ -115,7 +116,7 @@ def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
     if record is None:
         return None
     try:
-        folder = lineage.locate_parent_run(record, candidates)
+        folder = lineage.locate_parent_run(record, candidates, exclude=run.path)
         if folder is None:
             return ("missing", record)
         return ("ok", record, lineage.compare(runs.load_run(folder), run, record))
