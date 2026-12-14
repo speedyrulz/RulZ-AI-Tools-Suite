@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { get as httpGet } from 'node:http'
 import { connect as tcpConnect } from 'node:net'
 import { isAbsolute, join } from 'node:path'
@@ -8,6 +8,7 @@ import {
   descendantsOf,
   gpuErrorText,
   insideDir,
+  parseActLines,
   parseNvidiaCsv,
   parseProcessLines,
   parseProcessTable,
@@ -15,6 +16,8 @@ import {
   PROBE_TIMEOUT_MS,
   readStatusAnswer,
   usableDir,
+  type ActItem,
+  type ActOutcome,
   type ProcInfo,
   type StatusAnswer
 } from '@shared/running'
@@ -306,24 +309,47 @@ export function listProcessesIn(dirs: string[], detail = false): Promise<ProcInf
   return turn
 }
 
-/** Asks a program to close, as the close button of its window does (taskkill without /F). True when the request was accepted. */
-export function closeProcess(pid: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    execFile('taskkill', ['/pid', String(pid)], { windowsHide: true, timeout: 15_000 }, (err) => resolve(!err))
-  })
-}
+/**
+ * The PowerShell script of actOnProcesses. The programs arrive as JSON in the RULZ_ACT environment variable
+ * ({"items": [{pid, path, created, mode}]}), never in the script's text. Each is looked up as a process object; only
+ * when its program file and start time are the ones that were listed is that same object ended (Kill) or asked to close
+ * (CloseMainWindow). A program whose file or start time cannot be read is left alone (fail closed).
+ */
+export const ACT_SCRIPT =
+  '$items = @(($env:RULZ_ACT | ConvertFrom-Json).items); ' +
+  'foreach ($i in $items) { $s = "error"; ' +
+  'try { $p = Get-Process -Id ([int]$i.pid) -ErrorAction Stop; ' +
+  '$path = $p.Path; $made = [string]$i.created; ' +
+  'if (-not $path -or -not $made) { $s = "unverified" } else { ' +
+  '$want = [datetime]::Parse($made, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime(); ' +
+  '$got = $p.StartTime.ToUniversalTime(); ' +
+  'if (($path -ine [string]$i.path) -or ([math]::Abs(($got - $want).TotalSeconds) -gt 1)) { $s = "mismatch" } ' +
+  'elseif ([string]$i.mode -eq "kill") { $p.Kill(); $s = "done" } ' +
+  'elseif ($p.CloseMainWindow()) { $s = "done" } else { $s = "nowindow" } } } ' +
+  'catch [Microsoft.PowerShell.Commands.ProcessCommandException] { $s = "gone" } ' +
+  'catch { $s = "error" } ' +
+  'ConvertTo-Json -Compress @{ p = [int]$i.pid; s = $s } }'
 
 /**
- * Ends one program (taskkill /PID /F): never what it started, which may lie outside the app's folder (no /T). True when
- * it is gone or was not there (exit code 128).
+ * Ends programs, or asks them to close, by identity: one PowerShell run for the round. Each program is acted on only
+ * if the process with that id still has the program file and start time it was listed with, and the action is made on
+ * that same process object, so a program that took over a freed id is never touched. Null when the run itself failed
+ * (then nothing is known to have happened).
  */
-export function killProcess(pid: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    execFile('taskkill', ['/pid', String(pid), '/f'], { windowsHide: true, timeout: 30_000 }, (err) => {
-      const code = (err as (Error & { code?: unknown }) | null)?.code
-      resolve(!err || code === 128)
-    })
-  })
+export async function actOnProcesses(items: ActItem[]): Promise<ActOutcome[] | null> {
+  if (process.platform !== 'win32' || !items.length) return []
+  const out = await powershell(ACT_SCRIPT, 60_000, { RULZ_ACT: JSON.stringify({ items }) })
+  if (out === null) return null
+  return parseActLines(out)
+}
+
+/** The real path of a file or folder (links and junctions followed), or null when it can't be resolved. */
+export function realPathOf(path: string): string | null {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return null
+  }
 }
 
 /** GET on this PC only: the response's status and the start of its body, or null when nothing answered within `timeoutMs`. */
@@ -389,6 +415,19 @@ export function processAlive(pid: number): boolean {
 
 /** nvidia-smi's cards, or why there are none: not installed ("No NVIDIA GPU found") or its short error. */
 export function nvidiaStatus(): Promise<GpuStatus> {
+  // One nvidia-smi at a time: two panels, or a reopened one, asking meanwhile share the read in progress.
+  if (!nvidiaRead) {
+    const read: Promise<GpuStatus> = readNvidia().finally(() => {
+      if (nvidiaRead === read) nvidiaRead = null
+    })
+    nvidiaRead = read
+  }
+  return nvidiaRead
+}
+
+let nvidiaRead: Promise<GpuStatus> | null = null
+
+function readNvidia(): Promise<GpuStatus> {
   const args = ['--query-gpu=index,name,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits']
   const run = (file: string): Promise<{ out: string; err: string; missing: boolean; ok: boolean }> =>
     new Promise((resolve) => {

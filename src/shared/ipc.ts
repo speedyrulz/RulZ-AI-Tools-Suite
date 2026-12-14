@@ -106,6 +106,8 @@ export interface IpcInvoke {
   'apps:stopInfo': (appId: string) => StopInfo
   /** Stops the app (see AppManager.stop); `force` ends a window app that did not close. Resolves when it is over. */
   'apps:stop': (appId: string, force: boolean) => StopResult
+  /** Looks again at the programs of a stop whose outcome was not known (see StopResult.unknown). */
+  'apps:stopCheck': (appId: string) => StopResult
   /** nvidia-smi's cards for the GPU panel and the launch note. Never throws: a missing tool is in `error`. */
   'gpu:status': () => GpuStatus
   'apps:log': (appId: string) => string[]

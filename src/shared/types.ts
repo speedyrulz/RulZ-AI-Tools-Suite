@@ -100,9 +100,10 @@ export interface CatalogApp {
   keywords?: string[]
   /**
    * A browser app: it runs a small web server on this PC and opens its page in the browser. `port` is the default;
-   * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`).
+   * `settingsDir` is the folder under %APPDATA% whose settings.json may hold another one (`port`). `entry` is how its
+   * server is started without the tray (see its start file): a script it runs ("webui.py") or "-m module".
    */
-  webui?: { port: number; settingsDir?: string }
+  webui?: { port: number; settingsDir?: string; entry: string }
   /** Loads models on this PC's graphics card: the GPU panel lists it while it runs, and its page warns when the card is busy. */
   gpuHeavy?: boolean
   /** Works for a long time on one job (training, a render, a transfer): a forced stop can lose the current step. */
@@ -265,24 +266,35 @@ export interface InstallOptions {
 export interface StopInfo {
   /** A browser app is stopped for good; a window app is asked to close first. */
   kind: 'browser' | 'window'
-  /** Programs run from the app's folder (their names). Empty: nothing runs, there is nothing to stop. */
+  /** Programs the stop is about (their names). Empty: nothing runs, there is nothing to stop. */
   programs: string[]
+  /** Other programs run from the app's folder that a stop leaves alone (a browser app's independent processes). */
+  others: string[]
   /** A browser app that says work is going on ("Training"); null when it is idle or does not say. */
   busy: string | null
   /** The status of a browser app could not be read: it may be busy without saying so. */
   statusUnknown: boolean
+  /** A window app that has no window to ask: a clean close is not possible, only Force stop is. */
+  canClose: boolean
 }
 
-/** How a Stop ended. `remaining` names the programs still running from the app's folder. */
+/**
+ * How a Stop ended. `remaining` names the programs of the stop still running. `unknown`: the check afterwards could not
+ * be made, so it is not known whether they closed (the app stays shown as running).
+ */
 export interface StopResult {
   stopped: boolean
   remaining: string[]
   /** Window apps: a forced stop may help (the clean close did not end it in time). */
   canForce: boolean
-  /** Programs the app started from outside its folder (a browser, a model server) that a stop does not end: they are still running. */
+  /** Programs of the app that a stop does not end and that are still running: outside its folder, or not part of the stop. */
   leftRunning: string[]
-  /** The stop was done, but the check that the programs closed could not be made (the list of programs could not be read). */
-  unchecked?: boolean
+  /** The check afterwards could not be made: whether the programs closed is not known. Check again. */
+  unknown?: boolean
+  /** Programs that were left alone because their identity could not be checked (or they were another program by then). */
+  skipped?: string[]
+  /** The stop did not go ahead: the question has to be asked again, with these facts. */
+  needsConfirm?: StopInfo
 }
 
 /** One graphics card, from nvidia-smi. A number is null where nvidia-smi says [N/A]. */

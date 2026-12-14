@@ -466,6 +466,7 @@ async function main(): Promise<void> {
   handle('apps:openBrowser', (id) => apps.openInBrowser(id))
   handle('apps:stopInfo', (id) => apps.stopInfo(id))
   handle('apps:stop', (id, force) => apps.stop(id, force === true))
+  handle('apps:stopCheck', (id) => apps.stopCheck(id))
   handle('gpu:status', () => nvidiaStatus())
   handle('apps:log', (id) => apps.getLog(id))
 

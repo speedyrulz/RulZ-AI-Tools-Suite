@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  actOnProcesses,
   listProcessesIn,
   powershell,
   programsInside,
@@ -146,4 +147,50 @@ describe.runIf(process.platform === 'win32')('Windows programs and folders with 
       }
     }
   }, 90_000)
+})
+
+describe.runIf(process.platform === 'win32')('actOnProcesses (identity-checked, on a program this test started)', () => {
+  let dir = ''
+  afterEach(async () => {
+    if (dir) await rm(dir, { recursive: true, force: true })
+    dir = ''
+  })
+
+  it('acts only on the process that still has the listed program file and start time', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'rulz-act-'))
+    const sys = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+    const exe = join(dir, 'rulzping.exe')
+    await copyFile(join(sys, 'PING.EXE'), exe)
+    const child = spawn(exe, ['-n', '60', '127.0.0.1'], { stdio: 'ignore', windowsHide: true })
+    const alive = (): boolean => child.exitCode === null && child.signalCode === null
+    try {
+      await new Promise((r) => setTimeout(r, 1500))
+      const listed = (await listProcessesIn([dir], true))?.find((p) => p.pid === child.pid)
+      expect(listed?.created).toMatch(/^\d{4}-\d\d-\d\dT/)
+      const item = { pid: child.pid!, path: listed!.path, created: listed!.created, mode: 'kill' as const }
+      // Another start time (the id was handed out again), another program file: skipped, and the program lives.
+      expect(await actOnProcesses([{ ...item, created: '2001-01-01T00:00:00.0000000Z' }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
+      expect(await actOnProcesses([{ ...item, path: join(sys, 'cmd.exe') }])).toEqual([{ pid: child.pid, status: 'mismatch' }])
+      expect(await actOnProcesses([{ ...item, created: '' }])).toEqual([{ pid: child.pid, status: 'unverified' }])
+      expect(alive()).toBe(true)
+      // A program with no window cannot be asked to close, and is not ended by it.
+      expect(await actOnProcesses([{ ...item, mode: 'close' }])).toEqual([{ pid: child.pid, status: 'nowindow' }])
+      expect(alive()).toBe(true)
+      // The right identity (the path in any letter case): ended.
+      const done = new Promise((r) => child.once('exit', r))
+      expect(await actOnProcesses([{ ...item, path: item.path.toUpperCase() }])).toEqual([{ pid: child.pid, status: 'done' }])
+      await done
+      // Now there is no such process.
+      expect(await actOnProcesses([item])).toEqual([{ pid: child.pid, status: 'gone' }])
+    } finally {
+      if (child.exitCode === null) {
+        child.kill()
+        await new Promise((r) => child.once('exit', r))
+      }
+    }
+  }, 120_000)
+
+  it('an empty round does nothing', async () => {
+    expect(await actOnProcesses([])).toEqual([])
+  })
 })

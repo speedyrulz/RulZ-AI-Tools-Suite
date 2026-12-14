@@ -4,6 +4,8 @@ import {
   assignProcesses,
   browserUrl,
   busyFromStatus,
+  checkConfirm,
+  CONFIRM_TTL_MS,
   chooseBrowserPort,
   descendantsOf,
   dirDepth,
@@ -11,10 +13,16 @@ import {
   gb,
   gpuErrorText,
   gpuNote,
+  foldersAround,
   insideDir,
   isBusyGpu,
+  isServerEntry,
+  isTray,
+  leftAlone,
   leftRunningText,
   memoryText,
+  parseActLines,
+  parseArgs,
   parseBusy,
   parseNvidiaCsv,
   parseProcessLines,
@@ -23,12 +31,13 @@ import {
   portFromProcesses,
   portFromSettings,
   readStatusAnswer,
+  remainingOf,
   statusPageAnswers,
-  stillThere,
   stopTargets,
   stopWarning,
   targetUsable,
   usableDir,
+  type ConfirmRecord,
   type ProcInfo,
   type RunTarget
 } from '@shared/running'
@@ -62,32 +71,48 @@ describe('ports from command lines', () => {
     expect(portFromCommandLine('python.exe webui.py --port 70000')).toBeNull()
     expect(portFromCommandLine('python.exe webui.py --portal 7000')).toBeNull()
   })
-  it('takes the port from the tray program, then from its server, and from nothing else', () => {
+  it('takes the port from the tray program only (its server is not asked while there is a tray)', () => {
     const server = proc(2, 1, `${D}\\venv\\Scripts\\python.exe`, 'python.exe webui.py --port 7871')
     const tray = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7872 -- python.exe webui.py')
-    expect(portFromProcesses([server, tray])).toBe(7872)
-    // Without a port of its own the tray's server (its direct child) is asked.
+    expect(portFromProcesses([server, tray], 'webui.py')).toBe(7872)
     const quiet = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --')
-    expect(portFromProcesses([server, quiet])).toBe(7871)
-    expect(portFromProcesses([proc(3, 0, `${D}\\x.exe`, 'x.exe')])).toBeNull()
+    expect(portFromProcesses([server, quiet], 'webui.py')).toBeNull()
+    expect(portFromProcesses([proc(3, 0, `${D}\\x.exe`, 'x.exe')], 'webui.py')).toBeNull()
   })
   it('ignores a --port on a training run, a helper or any other program of the folder', () => {
     const quiet = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --')
     const server = proc(2, 1, `${D}\\venv\\Scripts\\python.exe`, 'python.exe webui.py')
     const run = proc(3, 2, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -m train --port 29500')
     const stray = proc(4, 99, `${D}\\venv\\Scripts\\python.exe`, 'python.exe other.py --port 9999')
-    expect(portFromProcesses([quiet, server, run, stray])).toBeNull()
+    expect(portFromProcesses([quiet, server, run, stray], 'webui.py')).toBeNull()
   })
-  it('started with --console (no tray): the server is the program nothing else in the folder started', () => {
+  it('started with --console (no tray): only the recognised server root names the port', () => {
     const server = proc(2, 99, `${D}\\venv\\Scripts\\python.exe`, 'python.exe webui.py --port 7871')
     const run = proc(3, 2, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -m train --port 29500')
-    expect(portFromProcesses([run, server])).toBe(7871)
-    // The run is the server's child: only the server's own port counts, even when it names none.
-    expect(portFromProcesses([run, { ...server, cmd: 'python.exe webui.py' }])).toBeNull()
+    const stray = proc(4, 98, `${D}\\venv\\Scripts\\python.exe`, 'python.exe other.py --port 9999')
+    expect(portFromProcesses([run, server, stray], 'webui.py')).toBe(7871)
+    // A root that is not the app's server (not its entry) is not asked.
+    expect(portFromProcesses([run, stray], 'webui.py')).toBeNull()
+    expect(portFromProcesses([server], undefined)).toBeNull()
+  })
+  it('reads --port as a standalone argument only, the way Windows splits a command line', () => {
+    expect(parseArgs('"C:\\a b\\py.exe" x.py --name "My --port 5 App" --port 7000')).toEqual(['C:\\a b\\py.exe', 'x.py', '--name', 'My --port 5 App', '--port', '7000'])
+    expect(parseArgs('a "b \\" c" d\\\\ "e\\\\"')).toEqual(['a', 'b " c', 'd\\\\', 'e\\'])
+    expect(portFromCommandLine('py.exe x.py --name "My --port 5 App"')).toBeNull()
+    expect(portFromCommandLine('py.exe x.py --port=7000 --other')).toBe(7000)
+    expect(portFromCommandLine('py.exe x.py --name=--port=5')).toBeNull()
+  })
+  it('two different ports are ambiguous: none is taken from the command line', () => {
+    const tray = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7870 -- python.exe webui.py --port 7999')
+    expect(portFromCommandLine(tray.cmd)).toBeNull()
+    expect(portFromProcesses([tray], 'webui.py')).toBeNull()
+    // The same port twice is not ambiguous.
+    const same = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7870 -- python.exe webui.py --port=7870')
+    expect(portFromProcesses([same], 'webui.py')).toBe(7870)
   })
   it('a program from outside the folder never names the port', () => {
     const tray = proc(1, 0, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --')
-    expect(portFromProcesses([tray, { ...proc(5, 1, 'C:\\Chrome\\chrome.exe', 'chrome --port 1234'), outside: true }])).toBeNull()
+    expect(portFromProcesses([tray, { ...proc(5, 1, 'C:\\Chrome\\chrome.exe', 'chrome --port 1234'), outside: true }], 'webui.py')).toBeNull()
   })
   it('port order: command line, then saved setting, then the default', () => {
     expect(chooseBrowserPort(7872, 9000, 7870)).toBe(7872)
@@ -219,6 +244,37 @@ describe('whose programs they are', () => {
     const procs = [proc(1, 0, 'D:\\Apps\\T\\venv\\python.exe'), proc(2, 0, 'D:\\Apps\\T2\\python.exe')]
     expect(assignProcesses(procs, [managed('t', 'D:\\Apps\\T')]).get('t')?.map((p) => p.pid)).toEqual([1])
   })
+  it('what runs under another install nested inside an app folder never goes to the outer app, even when the nested one cannot be recognised', () => {
+    const outer = managed('outer', 'D:\\Apps\\Suite')
+    const procs = [proc(1, 0, 'D:\\Apps\\Suite\\venv\\python.exe'), proc(2, 0, 'D:\\Apps\\Suite\\sub\\tool\\x.exe')]
+    // The nested install is only a folder (a located .bat install): it is in `installs`, not in `targets`.
+    const installs = [
+      { id: 'outer', dirs: ['D:\\Apps\\Suite'] },
+      { id: 'nested', dirs: ['D:\\Apps\\Suite\\sub\\tool'] }
+    ]
+    expect(assignProcesses(procs, [outer], installs).get('outer')?.map((p) => p.pid)).toEqual([1])
+    // Without the reservation it would have both.
+    expect(assignProcesses(procs, [outer]).get('outer')?.map((p) => p.pid)).toEqual([1, 2])
+    expect(foldersAround(outer, installs)).toEqual({ shared: false, nested: ['D:\\Apps\\Suite\\sub\\tool'] })
+  })
+  it('two installs in one folder cannot be told apart: neither gets a program', () => {
+    const a = managed('a', 'D:\\Apps\\One')
+    const b = external('b', 'D:\\Apps\\One', 'D:\\Apps\\One\\b.exe')
+    const installs = [
+      { id: 'a', dirs: ['D:\\Apps\\One'] },
+      { id: 'b', dirs: ['d:/apps/one/'] }
+    ]
+    expect(foldersAround(a, installs).shared).toBe(true)
+    expect(foldersAround(b, installs).shared).toBe(true)
+    expect(assignProcesses([proc(1, 0, 'D:\\Apps\\One\\b.exe'), proc(2, 0, 'D:\\Apps\\One\\x.exe')], [a, b], installs).size).toBe(0)
+  })
+  it('a program is matched under either spelling of the folder (a link and its real path)', () => {
+    const t: RunTarget = { ...managed('a', 'D:\\Link\\App'), aliases: ['E:\\Real\\App'], canonical: 'E:\\Real\\App' }
+    const procs = [proc(1, 0, 'D:\\Link\\App\\x.exe'), proc(2, 0, 'E:\\Real\\App\\y.exe'), proc(3, 0, 'E:\\Real\\Other\\z.exe')]
+    expect(assignProcesses(procs, [t]).get('a')?.map((p) => p.pid)).toEqual([1, 2])
+    const ext: RunTarget = { ...external('e', 'D:\\Link\\Tool', 'D:\\Link\\Tool\\t.exe'), aliases: ['E:\\Real\\Tool'], exeAliases: ['E:\\Real\\Tool\\t.exe'] }
+    expect(assignProcesses([proc(5, 0, 'E:\\Real\\Tool\\t.exe'), proc(6, 5, 'E:\\Real\\Tool\\h.exe')], [ext]).get('e')?.map((p) => p.pid)).toEqual([5, 6])
+  })
   it('never counts the launcher, what it started, or any program of its own file', () => {
     const own = 'C:\\Apps\\RulZ\\RulZ AI Tools.exe'
     const procs = [
@@ -239,35 +295,70 @@ describe('what Stop touches', () => {
   const tray = proc(1, 99, `${D}\\venv\\Scripts\\pythonw.exe`, 'pythonw.exe rulz_tray.py --port 7870 --')
   const server = proc(2, 1, `${D}\\venv\\Scripts\\python.exe`, 'python.exe webui.py --port 7870')
   const run = proc(3, 2, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -m rulztrainer.train')
-  it('a browser app: every program of the folder, one by one, the tray first (no taskkill /T)', () => {
-    expect(stopTargets('browser', [server, run, tray], false)).toEqual({ close: [], kill: [1, 2, 3] })
+  const stray = proc(9, 99, `${D}\\venv\\Scripts\\python.exe`, 'python.exe other_tool.py')
+  const pids = (list: ProcInfo[]): number[] => list.map((p) => p.pid)
+
+  it('a browser app with a tray: the tray and what it started in the folder, tray first (no taskkill /T)', () => {
+    const plan = stopTargets('browser', [server, run, tray, stray], false, 'webui.py')
+    expect(pids(plan.kill)).toEqual([1, 2, 3])
+    expect(pids(plan.scope)).toEqual([1, 2, 3])
+    expect(plan.close).toEqual([])
+    // Independent programs of the folder are left alone, and named.
+    expect(pids(plan.others)).toEqual([9])
   })
-  it('a browser app started with --console: the same, without a tray', () => {
-    expect(stopTargets('browser', [server, run], false)).toEqual({ close: [], kill: [2, 3] })
+  it('without a tray: only the recognised server and what it started', () => {
+    const plan = stopTargets('browser', [server, run, stray], false, 'webui.py')
+    expect(pids(plan.kill)).toEqual([2, 3])
+    expect(pids(plan.others)).toEqual([9])
+    // An app whose server is not recognised by its entry: nothing is planned.
+    expect(stopTargets('browser', [server, run, stray], false, '-m something_else').scope).toEqual([])
+    expect(stopTargets('browser', [server, run, stray], false, undefined).kill).toEqual([])
+  })
+  it('a -m entry is the module after -m, and a script entry an exact argument', () => {
+    const lib = proc(4, 99, `${D}\\venv\\Scripts\\python.exe`, 'python.exe -m rulz_model_library --port 8785')
+    expect(isServerEntry(lib, '-m rulz_model_library')).toBe(true)
+    expect(isServerEntry(lib, '-m rulz_model')).toBe(false)
+    expect(isServerEntry(proc(5, 99, 'C:\\x.exe', 'python.exe "C:\\a b\\webui.py" --x'), 'webui.py')).toBe(true)
+    expect(isServerEntry(proc(5, 99, 'C:\\x.exe', 'python.exe notwebui.py'), 'webui.py')).toBe(false)
+    expect(isServerEntry(proc(5, 99, 'C:\\x.exe', 'python.exe x.py --name webui.py.bak'), 'webui.py')).toBe(false)
+  })
+  it('the tray is a program whose script argument is exactly rulz_tray.py, not any command line that mentions it', () => {
+    expect(isTray(tray)).toBe(true)
+    expect(isTray(proc(1, 0, 'C:\\x\\pythonw.exe', '"C:\\x\\pythonw.exe" "C:\\app\\rulz_tray.py" --name x'))).toBe(true)
+    expect(isTray(proc(1, 0, 'C:\\x\\python.exe', 'python.exe notes.py --about rulz_tray.py'))).toBe(false)
+    expect(isTray(proc(1, 0, 'C:\\x\\python.exe', 'python.exe my_rulz_tray.py.bak'))).toBe(false)
+    expect(isTray(proc(1, 0, 'C:\\x\\python.exe', 'python.exe -c "import rulz_tray.py"'))).toBe(false)
   })
   it('a window app: close the programs with windows; force ends every program of the folder', () => {
     const main = proc(10, 99, 'C:\\E\\app.exe', 'app.exe', true)
     const helper = proc(11, 10, 'C:\\E\\app.exe', 'app.exe --type=gpu')
-    expect(stopTargets('window', [main, helper], false)).toEqual({ close: [10], kill: [] })
-    expect(stopTargets('window', [main, helper], true)).toEqual({ close: [], kill: [10, 11] })
+    const clean = stopTargets('window', [main, helper], false)
+    expect(pids(clean.close)).toEqual([10])
+    expect(clean.kill).toEqual([])
+    expect(clean.canClose).toBe(true)
+    expect(pids(stopTargets('window', [main, helper], true).kill)).toEqual([10, 11])
   })
-  it('a window app with no window of its own is asked through its roots', () => {
-    expect(stopTargets('window', [proc(5, 99, 'C:\\E\\a.exe')], false).close).toEqual([5])
+  it('a window app with no window owner has no clean close (Force stop is offered straight away)', () => {
+    const plan = stopTargets('window', [proc(5, 99, 'C:\\E\\a.exe')], false)
+    expect(plan.canClose).toBe(false)
+    expect(plan.close).toEqual([])
   })
   it('never plans a program from outside the folder', () => {
     const chrome = { ...proc(50, 1, 'C:\\Chrome\\chrome.exe'), outside: true }
-    expect(stopTargets('browser', [tray, chrome], false).kill).toEqual([1])
-    expect(stopTargets('window', [proc(5, 99, 'C:\\E\\a.exe', '', true), chrome], true).kill).toEqual([5])
+    expect(pids(stopTargets('browser', [tray, chrome], false).kill)).toEqual([1])
+    expect(pids(stopTargets('window', [proc(5, 99, 'C:\\E\\a.exe', '', true), chrome], true).kill)).toEqual([5])
   })
-  it('ends only a program that is still the one found: same id, program file and start time', () => {
-    const was = [proc(1, 0, 'C:\\E\\a.exe', '', false, 't1'), proc(2, 0, 'C:\\E\\b.exe', '', false, 't1'), proc(3, 0, 'C:\\E\\c.exe', '', false, 't1'), proc(4, 0, 'C:\\E\\d.exe', '', false, 't1')]
-    const now = [
+  it('what is still running is decided by exact identity: id, program file and start time', () => {
+    const planned = [proc(1, 0, 'C:\\E\\a.exe', '', false, 't1'), proc(2, 0, 'C:\\E\\b.exe', '', false, 't1'), proc(3, 0, 'C:\\E\\c.exe', '', false, 't1'), proc(4, 0, 'C:\\E\\d.exe', '', false, 't1')]
+    const listing = [
       proc(1, 0, 'c:\\e\\A.EXE', '', false, 't1'), // the same
       proc(2, 0, 'C:\\E\\b.exe', '', false, 't2'), // the id was handed out again
       proc(3, 0, 'C:\\Other\\c.exe', '', false, 't1') // another program under the same id
       // 4 has ended
     ]
-    expect(stillThere([1, 2, 3, 4, 5], was, now)).toEqual([1])
+    expect(pids(remainingOf(planned, listing))).toEqual([1])
+    // A survivor whose parent exited is still the same program.
+    expect(pids(remainingOf([proc(7, 1, 'C:\\E\\w.exe', '', false, 'x')], [proc(7, 999, 'C:\\E\\w.exe', '', false, 'x')]))).toEqual([7])
   })
   it('names what was left running', () => {
     expect(leftRunningText(['chrome.exe', 'ollama.exe', 'chrome.exe'])).toBe('left running: chrome.exe, ollama.exe')
@@ -275,29 +366,81 @@ describe('what Stop touches', () => {
   })
 })
 
+describe('the question a Stop goes ahead on', () => {
+  const a = proc(1, 0, 'C:\\E\\a.exe', '', false, 't1')
+  const b = proc(2, 0, 'C:\\E\\b.exe', '', false, 't2')
+  const rec = (over: Partial<ConfirmRecord> = {}): ConfirmRecord => ({ at: 1000, ids: [a], busy: null, closeTried: false, ...over })
+  const facts = (over: Partial<Parameters<typeof checkConfirm>[2]> = {}): Parameters<typeof checkConfirm>[2] => ({
+    scope: [a],
+    busy: null,
+    force: false,
+    kind: 'browser',
+    canClose: false,
+    ...over
+  })
+  it('needs a question, answered in the last two minutes', () => {
+    expect(checkConfirm(undefined, 2000, facts())).toBe('none')
+    expect(checkConfirm(rec(), 1000 + CONFIRM_TTL_MS, facts())).toBe('ok')
+    expect(checkConfirm(rec(), 1001 + CONFIRM_TTL_MS, facts())).toBe('old')
+    expect(checkConfirm(rec(), 500, facts())).toBe('old')
+  })
+  it('asks again when something new runs in its scope, but not when programs have ended', () => {
+    expect(checkConfirm(rec(), 2000, facts({ scope: [a, b] }))).toBe('changed')
+    expect(checkConfirm(rec({ ids: [a, b] }), 2000, facts({ scope: [a] }))).toBe('ok')
+    expect(checkConfirm(rec(), 2000, facts({ scope: [{ ...a, created: 'other' }] }))).toBe('changed')
+  })
+  it('asks again when the app is busy now and was not at the question', () => {
+    expect(checkConfirm(rec(), 2000, facts({ busy: 'Training' }))).toBe('busy')
+    expect(checkConfirm(rec({ busy: 'Training' }), 2000, facts({ busy: 'Training' }))).toBe('ok')
+  })
+  it('a Force stop of a window app follows a clean close, unless there is no window to ask', () => {
+    const w = facts({ kind: 'window', canClose: true, force: true })
+    expect(checkConfirm(rec(), 2000, w)).toBe('force-first')
+    expect(checkConfirm(rec({ closeTried: true }), 2000, w)).toBe('ok')
+    expect(checkConfirm(rec(), 2000, { ...w, canClose: false })).toBe('ok')
+    // Browser apps have no clean close: their one question is the confirmation.
+    expect(checkConfirm(rec(), 2000, facts({ force: true }))).toBe('ok')
+  })
+})
+
+describe('what an act answers', () => {
+  it('reads the lines of the act script and skips anything else', () => {
+    expect(parseActLines('{"p":4,"s":"done"}\r\nnoise\r\n{"p":5,"s":"mismatch"}\n{"p":6,"s":"weird"}\n{"p":"x","s":"done"}')).toEqual([
+      { pid: 4, status: 'done' },
+      { pid: 5, status: 'mismatch' }
+    ])
+    expect(parseActLines(null)).toEqual([])
+  })
+  it('a program that was not verified is left alone', () => {
+    expect(['mismatch', 'unverified', 'error', 'nowindow'].every((s) => leftAlone(s as never))).toBe(true)
+    expect(leftAlone('done')).toBe(false)
+    expect(leftAlone('gone')).toBe(false)
+  })
+})
+
 describe('the status page', () => {
-  it('reads a JSON answer', () => {
+  it('reads a status answer: JSON with a boolean busy', () => {
     expect(readStatusAnswer(200, '{"busy": true, "what": "Training"}')).toEqual({ status: 200, json: true, busy: 'Training' })
     expect(readStatusAnswer(200, '{"busy": false}')).toEqual({ status: 200, json: true, busy: null })
     expect(readStatusAnswer(200, '<html>hi</html>')).toEqual({ status: 200, json: false, busy: null })
     expect(readStatusAnswer(404, '[1]').json).toBe(false)
+    // An object without a boolean busy is not a status page.
+    expect(readStatusAnswer(200, '{"ok": true}').json).toBe(false)
+    expect(readStatusAnswer(200, '{"busy": "yes"}').json).toBe(false)
   })
-  it('a guessed port counts as the app only when the status page is 200 with JSON', () => {
+  it('a guessed port counts as the app only when the status page is 200 with a status object', () => {
     expect(statusPageAnswers(readStatusAnswer(200, '{"busy": false}'))).toBe(true)
     expect(statusPageAnswers(readStatusAnswer(404, '{"busy": false}'))).toBe(false)
     expect(statusPageAnswers(readStatusAnswer(200, 'ok'))).toBe(false)
+    expect(statusPageAnswers(readStatusAnswer(200, '{"hello": 1}'))).toBe(false)
     expect(statusPageAnswers(null)).toBe(false)
   })
-  it('on a port from the command line a missing route is idle; on a guessed port it is unknown', () => {
-    const none = readStatusAnswer(404, 'Not found')
-    const text = readStatusAnswer(200, 'ok')
-    expect(busyFromStatus(none, true)).toEqual({ busy: null, unknown: false })
-    expect(busyFromStatus(text, true)).toEqual({ busy: null, unknown: false })
-    expect(busyFromStatus(none, false)).toEqual({ busy: null, unknown: true })
-    expect(busyFromStatus(text, false)).toEqual({ busy: null, unknown: true })
-    expect(busyFromStatus(null, true)).toEqual({ busy: null, unknown: true })
-    expect(busyFromStatus(readStatusAnswer(500, 'oops'), true).unknown).toBe(true)
-    expect(busyFromStatus(readStatusAnswer(200, '{"busy": true, "what": "Training"}'), false)).toEqual({ busy: 'Training', unknown: false })
+  it('only a status object is known: no answer, a 404, text or any other object is unknown', () => {
+    for (const a of [null, readStatusAnswer(404, 'Not found'), readStatusAnswer(200, 'ok'), readStatusAnswer(200, '{"hello": 1}'), readStatusAnswer(500, 'oops')]) {
+      expect(busyFromStatus(a)).toEqual({ busy: null, unknown: true })
+    }
+    expect(busyFromStatus(readStatusAnswer(200, '{"busy": true, "what": "Training"}'))).toEqual({ busy: 'Training', unknown: false })
+    expect(busyFromStatus(readStatusAnswer(200, '{"busy": false}'))).toEqual({ busy: null, unknown: false })
   })
 })
 

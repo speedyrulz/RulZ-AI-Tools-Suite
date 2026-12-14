@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CLOSE_WAIT_MS, readStatusAnswer, RUNNING_EVERY_MS, type ProcInfo, type StatusAnswer } from '@shared/running'
+import { CLOSE_WAIT_MS, readStatusAnswer, RUNNING_EVERY_MS, type ActItem, type ProcInfo, type StatusAnswer } from '@shared/running'
 import type { AppView, InstalledInfo } from '@shared/types'
 import { Store } from '../src/main/store'
 
@@ -24,6 +24,13 @@ let listCalls: number
 /** The `detail` flag of each listing asked for. */
 let listDetail: boolean[]
 let closes: number[]
+let actItems: ActItem[]
+/** Called when an act round begins (to change the PC between the question and the act). */
+let onAct: (() => void) | null
+/** The act round cannot be made at all. */
+let actFails: boolean
+/** The real path of a path (links followed); null: it can't be resolved. */
+let realMap: (path: string) => string | null
 let kills: number[]
 /** Ports something listens on (a TCP connect works). */
 let listening: Set<number>
@@ -76,17 +83,27 @@ function tools(): Tools {
           (dirs.some((d) => p.path.toLowerCase().startsWith(d.toLowerCase())) || p.path.startsWith('C:\\Outside') || p.outside)
       )
     },
-    close: async (pid) => {
-      closes.push(pid)
-      if (closeWorks && !immortal.has(pid)) pcs = pcs.filter((p) => p.pid !== pid)
-      return true
+    act: async (items) => {
+      onAct?.()
+      if (actFails) return null
+      return items.map((it) => {
+        actItems.push(it)
+        const p = pcs.find((x) => x.pid === it.pid)
+        if (!p) return { pid: it.pid, status: 'gone' as const }
+        // The same checks as the real one: the program file and start time must be the ones listed.
+        if (p.path.toLowerCase() !== it.path.toLowerCase() || p.created !== it.created) return { pid: it.pid, status: 'mismatch' as const }
+        if (it.mode === 'kill') {
+          kills.push(it.pid)
+          if (!immortal.has(it.pid)) pcs = pcs.filter((x) => x.pid !== it.pid)
+          return { pid: it.pid, status: 'done' as const }
+        }
+        if (!p.window) return { pid: it.pid, status: 'nowindow' as const }
+        closes.push(it.pid)
+        if (closeWorks && !immortal.has(it.pid)) pcs = pcs.filter((x) => x.pid !== it.pid)
+        return { pid: it.pid, status: 'done' as const }
+      })
     },
-    kill: async (pid) => {
-      kills.push(pid)
-      // taskkill /PID /F: that program only, never what it started.
-      if (!immortal.has(pid)) pcs = pcs.filter((p) => p.pid !== pid)
-      return true
-    },
+    realpath: (path) => realMap(path),
     connects: async (port) => {
       connectCalls.push(port)
       return listening.has(port)
@@ -155,6 +172,10 @@ beforeEach(async () => {
   listCalls = 0
   listDetail = []
   closes = []
+  actItems = []
+  onAct = null
+  actFails = false
+  realMap = (p) => p
   kills = []
   listening = new Set()
   statusAnswers = new Map()
@@ -259,6 +280,25 @@ describe('the look at running apps', () => {
     expect(listCalls).toBe(3)
   })
 
+  it('the look-ups of a followed app wait while the window is hidden, and go on when it shows again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const m = await manager()
+    pcs = [proc(1, 0, WIN, 'a.exe')]
+    m.setWatching(true)
+    await vi.advanceTimersByTimeAsync(0)
+    ;(m as unknown as { follow(id: string, dir: string): void }).follow(WIN, dirOf(WIN))
+    await vi.advanceTimersByTimeAsync(0)
+    m.setWatching(false)
+    await vi.advanceTimersByTimeAsync(0)
+    const hidden = listCalls
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(listCalls).toBe(hidden)
+    m.setWatching(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(listCalls).toBeGreaterThan(hidden)
+    m.setWatching(false)
+  })
+
   it('a slow look is not followed by another until it ends', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const m = await manager()
@@ -305,6 +345,7 @@ describe('whose programs count', () => {
     const m = await manager([WIN], external('app.exe'))
     pcs = [proc(1, 0, WIN, 'other-tool.exe'), proc(3, 0, WIN, 'app.exe', 'app', true), proc(4, 3, WIN, 'helper.exe')]
     closeWorks = false
+    await m.stopInfo(WIN)
     const first = await m.stop(WIN)
     expect(closes).toEqual([3])
     expect(first.remaining).toEqual(['app.exe', 'helper.exe'])
@@ -457,6 +498,63 @@ describe('Open in browser', () => {
     expect(connectCalls.length + statusCalls.length).toBe(0)
   })
 
+  it('two different ports on the tray command line are ambiguous: a guess, so only the status page proves the app', async () => {
+    const m = await manager()
+    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7875 -- python.exe webui.py --port 7999')]
+    listening.add(7875)
+    listening.add(7999)
+    await m.pollRunning()
+    expect(view(m, WEB).browserUrl).toBeNull()
+    expect(connectCalls).toEqual([])
+    statusAnswers.set(7870, json('{"busy": false}'))
+    await m.pollRunning()
+    expect(view(m, WEB).browserUrl).toBe('http://127.0.0.1:7870/')
+  })
+
+  it('a listing that fails clears the page address (the running state stays)', async () => {
+    const m = await manager()
+    pcs = [tray(WEB, 7870)]
+    listening.add(7870)
+    await m.pollRunning()
+    expect(view(m, WEB).browserUrl).not.toBeNull()
+    readable = false
+    await m.pollRunning()
+    expect(view(m, WEB).browserUrl).toBeNull()
+    expect(view(m, WEB).running).toBe(true)
+  })
+
+  it('refuses when the listing is old and the app has gone, or its page stopped answering', async () => {
+    const { shell } = await import('electron')
+    vi.mocked(shell.openExternal).mockClear()
+    const m = await manager()
+    pcs = [tray(WEB, 7870)]
+    listening.add(7870)
+    await m.pollRunning()
+    // The listing is older than 10 seconds and the app has gone since: a fresh look refuses.
+    clock += 11_000
+    pcs = []
+    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
+    // Running, but the page stopped answering within the listing's age.
+    pcs = [tray(WEB, 7870)]
+    await m.pollRunning()
+    listening.delete(7870)
+    await expect(m.openInBrowser(WEB)).rejects.toThrow(/isn't answering any more/)
+    expect(vi.mocked(shell.openExternal)).not.toHaveBeenCalled()
+  })
+
+  it('an old listing is renewed before opening', async () => {
+    const m = await manager()
+    pcs = [tray(WEB, 7870)]
+    listening.add(7870)
+    await m.pollRunning()
+    const before = listCalls
+    await m.openInBrowser(WEB)
+    expect(listCalls).toBe(before)
+    clock += 11_000
+    await m.openInBrowser(WEB)
+    expect(listCalls).toBe(before + 1)
+  })
+
   it('opens only the checked 127.0.0.1 page, and refuses when it is not there', async () => {
     const { shell } = await import('electron')
     const m = await manager()
@@ -477,46 +575,83 @@ describe('Stop', () => {
     proc(3, 2, WEB, 'python.exe', 'python.exe -m rulztrainer.train')
   ]
   const chrome = (pid = 60, ppid = 2): ProcInfo => ({ pid, ppid, path: 'C:\\Chrome\\chrome.exe', cmd: '', window: false, created: 'c1', outside: true })
+  const gridWin = (): ProcInfo[] => [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true), proc(11, 10, WIN, 'helper.exe')]
+  /** The Stop question, answered, then the Stop. */
+  const asked = async (m: InstanceType<typeof AppManager>, id: string, force = false) => {
+    await m.stopInfo(id)
+    return m.stop(id, force)
+  }
 
   it('asks a browser app whether it is busy, before anything is stopped', async () => {
     const m = await manager()
     pcs = browserSet()
     statusAnswers.set(7870, json('{"busy": true, "what": "Training"}'))
     const info = await m.stopInfo(WEB)
-    expect(info).toEqual({ kind: 'browser', programs: ['python.exe', 'pythonw.exe'], busy: 'Training', statusUnknown: false })
+    expect(info).toEqual({ kind: 'browser', programs: ['python.exe', 'pythonw.exe'], others: [], busy: 'Training', statusUnknown: false, canClose: false })
     expect(kills).toEqual([])
     expect(closes).toEqual([])
   })
 
-  it('a 404 on a port from the command line is idle; on a guessed port it is unknown (the warning shows)', async () => {
+  it('only a status object is known: a 404, text, no answer or another object is unknown (the warning shows)', async () => {
     const m = await manager()
     pcs = browserSet()
-    statusAnswers.set(7870, json('Not found', 404))
+    statusAnswers.set(7870, json('{"busy": false}'))
     expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: false })
-    // A tray without a port of its own: the port is a guess.
-    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --'), proc(2, 1, WEB, 'python.exe', 'python.exe webui.py')]
-    expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
-    statusAnswers.set(7870, json('<html>x</html>'))
-    expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
+    for (const a of [json('Not found', 404), json('<html>x</html>'), json('{"ok": true}')]) {
+      statusAnswers.set(7870, a)
+      expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
+    }
     statusAnswers.delete(7870)
     expect(await m.stopInfo(WEB)).toMatchObject({ busy: null, statusUnknown: true })
   })
 
-  it('a browser app: every program of the folder is ended one by one, tray first, and never with /T', async () => {
+  it('a browser app: the tray and what it started are ended one by one, tray first, never with /T, and by identity', async () => {
     const m = await manager()
     pcs = [...browserSet(), { pid: 77, ppid: 0, path: 'C:\\Outside\\other.exe', cmd: '', window: true, created: 'o' }, proc(50, 0, LIB, 'x.exe')]
-    const result = await m.stop(WEB)
+    const result = await asked(m, WEB)
     expect(kills).toEqual([1, 2, 3])
     expect(closes).toEqual([])
     expect(result).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
     expect(pcs.map((p) => p.pid).sort()).toEqual([50, 77])
     expect(view(m, WEB).running).toBe(false)
+    // Every act carried the identity it was listed with.
+    expect(actItems.map((i) => [i.pid, i.created, i.mode])).toEqual([[1, 't0', 'kill'], [2, 't0', 'kill'], [3, 't0', 'kill']])
+  })
+
+  it('other programs in the folder that the tray did not start are left alone, and named', async () => {
+    const m = await manager()
+    pcs = [...browserSet(), proc(9, 0, WEB, 'python.exe', 'python.exe orphan.py')]
+    const info = await m.stopInfo(WEB)
+    expect(info.others).toEqual(['python.exe'])
+    const result = await m.stop(WEB)
+    expect(kills).toEqual([1, 2, 3])
+    expect(result.stopped).toBe(true)
+    expect(result.leftRunning).toEqual(['python.exe'])
+    expect(pcs.map((p) => p.pid)).toEqual([9])
+  })
+
+  it('a tray is the exact script argument: a program that only mentions rulz_tray.py is not the tray', async () => {
+    const m = await manager()
+    pcs = [proc(1, 99, WEB, 'python.exe', 'python.exe notes.py about rulz_tray.py'), proc(2, 99, WEB, 'python.exe', 'python.exe webui.py --port 7870')]
+    // No tray: the recognised server is the root; the other program is left alone.
+    const result = await asked(m, WEB)
+    expect(kills).toEqual([2])
+    expect(result.leftRunning).toEqual(['python.exe'])
+  })
+
+  it('a browser app with no recognisable server root is not stopped on a guess', async () => {
+    const m = await manager()
+    pcs = [proc(9, 99, WEB, 'python.exe', 'python.exe something_else.py')]
+    const result = await asked(m, WEB)
+    expect(result.stopped).toBe(false)
+    expect(result.remaining).toEqual(['python.exe'])
+    expect(kills).toEqual([])
   })
 
   it('what the app started outside its folder is never ended, and the result names it', async () => {
     const m = await manager()
     pcs = [...browserSet(), chrome(), chrome(61, 60)]
-    const result = await m.stop(WEB)
+    const result = await asked(m, WEB)
     expect(kills).toEqual([1, 2, 3])
     expect(result.stopped).toBe(true)
     expect(result.leftRunning).toEqual(['chrome.exe'])
@@ -525,21 +660,33 @@ describe('Stop', () => {
 
   it('a program that does not go is reported, and a browser app offers no Force stop', async () => {
     const m = await manager()
-    pcs = [...browserSet(), proc(9, 0, WEB, 'python.exe', 'python.exe orphan.py')]
-    immortal.add(9)
-    const result = await m.stop(WEB)
-    expect(kills).toEqual([1, 2, 3, 9])
+    pcs = browserSet()
+    immortal.add(3)
+    const result = await asked(m, WEB)
+    expect(kills).toEqual([1, 2, 3])
     expect(result.stopped).toBe(false)
     expect(result.remaining).toEqual(['python.exe'])
     expect(result.canForce).toBe(false)
-    expect(result.leftRunning).toEqual([])
+  })
+
+  it('a survivor whose parent exited is still counted as running (identity, not ownership)', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    immortal.add(3)
+    // After the kills the worker's parent is gone: it would no longer be assigned to the app by ownership.
+    onList = (call) => {
+      if (call >= 3) pcs = pcs.map((p) => (p.pid === 3 ? { ...p, ppid: 4242 } : p))
+    }
+    const result = await asked(m, WEB)
+    expect(result.stopped).toBe(false)
+    expect(result.remaining).toEqual(['python.exe'])
   })
 
   it('a window app closed cleanly: asked to close, not killed', async () => {
     const m = await manager()
     pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true)]
     closeWorks = true
-    const result = await m.stop(WIN)
+    const result = await asked(m, WIN)
     expect(closes).toEqual([10])
     expect(kills).toEqual([])
     expect(result).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
@@ -548,69 +695,131 @@ describe('Stop', () => {
 
   it('a window app that ignores the close: Force stop is offered after CLOSE_WAIT_MS, then ends every program of the folder', async () => {
     const m = await manager()
-    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true), proc(11, 10, WIN, 'helper.exe')]
+    pcs = gridWin()
     closeWorks = false
     const start = clock
-    const first = await m.stop(WIN)
+    const first = await asked(m, WIN)
     expect(closes).toEqual([10])
     expect(kills).toEqual([])
     expect(first.stopped).toBe(false)
     expect(first.canForce).toBe(true)
+    // One deadline for the whole clean close.
     expect(clock - start).toBeGreaterThanOrEqual(CLOSE_WAIT_MS)
+    expect(clock - start).toBeLessThanOrEqual(CLOSE_WAIT_MS + 1000)
+    // A Force stop is allowed because the clean close was tried in this record.
     const second = await m.stop(WIN, true)
     expect(kills).toEqual([10, 11])
     expect(second).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [] })
     expect(view(m, WIN).running).toBe(false)
   })
 
+  it('the close is sent only to a verified window owner: with none, there is no clean close and Force stop is offered at once', async () => {
+    const m = await manager()
+    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', false)]
+    const info = await m.stopInfo(WIN)
+    expect(info.canClose).toBe(false)
+    const first = await m.stop(WIN)
+    expect(first).toMatchObject({ stopped: false, canForce: true })
+    expect(closes).toEqual([])
+    expect(kills).toEqual([])
+    const forced = await m.stop(WIN, true)
+    expect(forced.stopped).toBe(true)
+    expect(kills).toEqual([10])
+  })
+
+  it('a Force stop needs a clean close first, when there is a window to ask', async () => {
+    const m = await manager()
+    pcs = gridWin()
+    await m.stopInfo(WIN)
+    const r = await m.stop(WIN, true)
+    expect(r.needsConfirm).toBeDefined()
+    expect(kills).toEqual([])
+    expect(pcs.length).toBe(2)
+  })
+
   it('never touches a program outside the app folder, even when the listing leaks one', async () => {
     const m = await manager()
     pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true), { pid: 66, ppid: 0, path: 'C:\\Outside\\x.exe', cmd: '', window: true, created: 'o' }]
     closeWorks = false
-    await m.stop(WIN)
+    await asked(m, WIN)
     await m.stop(WIN, true)
     expect([...closes, ...kills]).not.toContain(66)
     expect(pcs.map((p) => p.pid)).toEqual([66])
   })
 
-  it('looks again just before the kills, and ends only a program that is still the one found (an id handed out again is spared)', async () => {
+  it('a program whose id was handed out again is not ended: the act checks the identity (and it is reported)', async () => {
     const m = await manager()
     pcs = browserSet()
-    // Between the first listing and the kills, program 2 ends and its id goes to another program (a new start time);
-    // program 3 ends for good.
-    onList = (call) => {
-      if (call !== 2) return
-      pcs = [pcs[0], { ...pcs[1], created: 'reused' }]
+    await m.stopInfo(WEB)
+    // Between the question and the act, program 2 ends and its id goes to another program (a new start time).
+    onAct = () => {
+      pcs = [pcs[0], { ...pcs[1], created: 'reused' }, pcs[2]]
+      onAct = null
     }
-    await m.stop(WEB)
-    expect(listDetail.slice(0, 2)).toEqual([true, false])
-    expect(kills).toEqual([1])
+    const result = await m.stop(WEB)
+    expect(kills).toEqual([1, 3])
     expect(pcs.map((p) => p.pid)).toEqual([2])
+    expect(result.skipped).toEqual(['python.exe'])
   })
 
-  it('a listing that fails after the kills reports "stopped, but not checked", not an error', async () => {
+  it('when the program cannot be checked at all the round fails closed: nothing ended, outcome unknown', async () => {
     const m = await manager()
     pcs = browserSet()
-    onList = (call) => {
-      // Listings: 1 first, 2 just before the kills, 3 and later after them.
-      if (call === 3) readable = false
+    await m.stopInfo(WEB)
+    actFails = true
+    const result = await m.stop(WEB)
+    expect(kills).toEqual([])
+    expect(result.stopped).toBe(false)
+    expect(pcs.length).toBe(3)
+  })
+
+  it('a listing that fails after the act: the outcome is unknown, the app stays Running, and a check can settle it', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    await m.pollRunning()
+    expect(view(m, WEB).running).toBe(true)
+    await m.stopInfo(WEB)
+    onAct = () => {
+      readable = false
     }
     const result = await m.stop(WEB)
     expect(kills).toEqual([1, 2, 3])
-    expect(result).toEqual({ stopped: true, remaining: [], canForce: false, leftRunning: [], unchecked: true })
+    expect(result).toEqual({ stopped: false, remaining: [], canForce: false, leftRunning: [], unknown: true })
+    expect(view(m, WEB).running).toBe(true)
+    // Still can't look: still not known.
+    expect(await m.stopCheck(WEB)).toMatchObject({ unknown: true })
+    readable = true
+    const checked = await m.stopCheck(WEB)
+    expect(checked).toMatchObject({ stopped: true, remaining: [] })
+    expect(view(m, WEB).running).toBe(false)
+  })
+
+  it('a check after an unknown outcome that finds the programs still there says so', async () => {
+    const m = await manager()
+    pcs = browserSet()
+    immortal.add(2)
+    await m.stopInfo(WEB)
+    onAct = () => {
+      readable = false
+    }
+    await m.stop(WEB)
+    readable = true
+    const checked = await m.stopCheck(WEB)
+    expect(checked.stopped).toBe(false)
+    expect(checked.remaining).toEqual(['python.exe'])
   })
 
   it('a second Stop of the same app waits for the first', async () => {
     const m = await manager()
     pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', 'grid', true)]
     closeWorks = false
+    await m.stopInfo(WIN)
     const a = m.stop(WIN)
     const b = m.stop(WIN, true)
     const [first, second] = await Promise.all([a, b])
     expect(first).toMatchObject({ stopped: false, canForce: true })
     expect(second.stopped).toBe(true)
     expect(maxSleeping).toBe(1)
-    // The clean close came first, then the kill; the second did not start its listing until the first ended.
     expect(closes).toEqual([10])
     expect(kills).toEqual([10])
   })
@@ -657,6 +866,132 @@ describe('Stop', () => {
   })
 })
 
+describe('a Stop goes ahead only on a recent, matching question', () => {
+  const set = (): ProcInfo[] => [
+    proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'),
+    proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870')
+  ]
+
+  it('without a question the Stop only asks', async () => {
+    const m = await manager()
+    pcs = set()
+    const r = await m.stop(WEB)
+    expect(r.stopped).toBe(false)
+    expect(r.needsConfirm).toMatchObject({ kind: 'browser', programs: ['python.exe', 'pythonw.exe'] })
+    expect(kills).toEqual([])
+    // The answer it gave is a question now: the next Stop goes ahead.
+    expect((await m.stop(WEB)).stopped).toBe(true)
+  })
+
+  it('a question older than two minutes is asked again', async () => {
+    const m = await manager()
+    pcs = set()
+    await m.stopInfo(WEB)
+    clock += 121_000
+    const r = await m.stop(WEB)
+    expect(r.needsConfirm).toBeDefined()
+    expect(kills).toEqual([])
+  })
+
+  it('new programs since the question: asked again with the new facts', async () => {
+    const m = await manager()
+    pcs = set()
+    await m.stopInfo(WEB)
+    pcs = [...pcs, proc(3, 2, WEB, 'python.exe', 'python.exe -m rulztrainer.train')]
+    const r = await m.stop(WEB)
+    expect(r.needsConfirm?.programs).toEqual(['python.exe', 'pythonw.exe'])
+    expect(kills).toEqual([])
+    expect((await m.stop(WEB)).stopped).toBe(true)
+    expect(kills).toEqual([1, 2, 3])
+  })
+
+  it('busy now but not at the question: asked again, with the busy work shown', async () => {
+    const m = await manager()
+    pcs = set()
+    statusAnswers.set(7870, json('{"busy": false}'))
+    await m.stopInfo(WEB)
+    statusAnswers.set(7870, json('{"busy": true, "what": "Training"}'))
+    const r = await m.stop(WEB)
+    expect(r.needsConfirm?.busy).toBe('Training')
+    expect(kills).toEqual([])
+    expect((await m.stop(WEB)).stopped).toBe(true)
+  })
+})
+
+describe('installs that share or contain folders', () => {
+  it('a folder nested inside another app\'s folder is reserved: its programs never go to the outer app', async () => {
+    const m = await manager([WEB, WIN], (id) => (id === WIN ? { dir: join(dirOf(WEB), 'sub', 'grid'), launchPath: join(dirOf(WEB), 'sub', 'grid', 'a.exe') } : {}))
+    const inner = (pid: number, file: string): ProcInfo => ({ pid, ppid: 0, path: join(dirOf(WEB), 'sub', 'grid', file), cmd: file, window: true, created: 't0' })
+    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'), inner(5, 'RulZ Image Grid.exe')]
+    await m.pollRunning()
+    expect(view(m, WEB).running).toBe(true)
+    expect(view(m, WIN).running).toBe(true)
+    const info = await m.stopInfo(WEB)
+    expect(info.programs).toEqual(['pythonw.exe'])
+    await m.stop(WEB)
+    expect(kills).toEqual([1])
+    expect(pcs.map((p) => p.pid)).toEqual([5])
+  })
+
+  it('a nested install that cannot be recognised by program still holds its folder', async () => {
+    const m = await manager([WEB, WIN], (id) =>
+      id === WIN ? { dir: join(dirOf(WEB), 'sub', 'grid'), managed: false, method: 'external' as const, launchPath: join(dirOf(WEB), 'sub', 'grid', 'start.bat') } : {}
+    )
+    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --'), { pid: 8, ppid: 0, path: join(dirOf(WEB), 'sub', 'grid', 'x.exe'), cmd: '', window: false, created: 't0' }]
+    const info = await m.stopInfo(WEB)
+    expect(info.programs).toEqual(['pythonw.exe'])
+    expect(info.others).toEqual([])
+  })
+
+  it('two apps in one folder: neither may be stopped (shared folder)', async () => {
+    const m = await manager([WEB, WIN], (_id, _dir) => ({ dir: dirOf(WEB) }))
+    await expect(m.stop(WEB)).rejects.toThrow(/shared folder/)
+    await expect(m.stopInfo(WIN)).rejects.toThrow(/shared folder/)
+    pcs = [proc(1, 99, WEB, 'pythonw.exe', 'pythonw.exe rulz_tray.py --port 7870 --')]
+    await m.pollRunning()
+    expect(view(m, WEB).running).toBe(false)
+    expect(view(m, WIN).running).toBe(false)
+  })
+})
+
+describe('folder aliases', () => {
+  it('a program under the real path of a linked folder counts, and is stopped', async () => {
+    const real = join(root, 'real', 'grid')
+    realMap = (p) => (p.toLowerCase().startsWith(dirOf(WIN).toLowerCase()) ? real + p.slice(dirOf(WIN).length) : p)
+    const m = await manager([WIN])
+    pcs = [{ pid: 10, ppid: 99, path: join(real, 'RulZ Image Grid.exe'), cmd: '', window: true, created: 't0' }]
+    await m.pollRunning()
+    expect(view(m, WIN).running).toBe(true)
+    const r = await asked2(m, WIN)
+    expect(r.stopped).toBe(true)
+    expect(closes).toEqual([10])
+  })
+
+  it('a program that looks to be inside the folder but resolves outside it is left alone and named', async () => {
+    realMap = (p) => (p.toLowerCase().endsWith('evil.exe') ? 'C:\\Elsewhere\\evil.exe' : p)
+    const m = await manager([WIN])
+    pcs = [proc(10, 99, WIN, 'RulZ Image Grid.exe', '', true), proc(11, 10, WIN, 'evil.exe')]
+    closeWorks = true
+    const r = await asked2(m, WIN)
+    expect(closes).toEqual([10])
+    expect(kills).not.toContain(11)
+    expect(pcs.map((p) => p.pid)).toEqual([11])
+    expect(r.leftRunning).toEqual(['evil.exe'])
+  })
+
+  it('a folder whose real path cannot be found is refused', async () => {
+    realMap = () => null
+    const m = await manager([WIN])
+    await expect(m.stop(WIN)).rejects.toThrow(/folder really is/)
+  })
+})
+
+/** The Stop question, then the Stop (for tests outside the Stop block). */
+async function asked2(m: InstanceType<typeof AppManager>, id: string, force = false) {
+  await m.stopInfo(id)
+  return m.stop(id, force)
+}
+
 describe('a look that a Stop overtook', () => {
   it('does not bring the app back: its result is dropped and the look is made again', async () => {
     const m = await manager()
@@ -665,6 +1000,8 @@ describe('a look that a Stop overtook', () => {
       proc(2, 1, WEB, 'python.exe', 'python.exe webui.py --port 7870')
     ]
     listening.add(7870)
+    await m.stopInfo(WEB)
+    listCalls = 0
     // The poll's listing (the first) is taken while the app runs, and is held.
     let release!: () => void
     listGate = new Promise<void>((r) => (release = r))
@@ -681,6 +1018,6 @@ describe('a look that a Stop overtook', () => {
     expect(view(m, WEB).running).toBe(false)
     expect(view(m, WEB).browserUrl).toBeNull()
     // And it was made again (a fresh listing after the stop).
-    expect(listCalls).toBeGreaterThan(4)
+    expect(listCalls).toBeGreaterThan(3)
   })
 })
