@@ -1359,6 +1359,9 @@ class Library:
                 'flags': [f for f in FLAG_ORDER if f in flags],
                 'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
                                     and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
+                # 0.10.0: Move and Rename besides; False for a Downloads inbox file that may be unfinished (Delete
+                # stays allowed with a warning)
+                'move_allowed': not inbox.unproven(r),
             })
         records.sort(key=lambda x: (x['root_label'].lower(), x['rel'].lower()))
         by_key = {x['key']: x for x in records}
@@ -2690,6 +2693,10 @@ class Library:
             why = self._refusal(row)
             if why:
                 raise ValueError(why)
+            unproven = inbox.unproven(row)  # 0.10.0: a Downloads file whose format does not show it whole
+            if unproven and op in ('rename', 'move'):
+                # a move would hash the whole file (cross-drive) or put a half download into a model folder
+                raise ValueError(inbox.UNPROVEN_REFUSAL % (row.get('error') or 'its format does not show it whole'))
             side = row['side']
             root = self._root_by_id(row['root_id'])
             base = {'path': row['path'], 'roots': self._action_roots(side), 'expect_size': row['size'],
@@ -2721,6 +2728,8 @@ class Library:
             else:
                 self._plan_move(info, base, root_id, folder)
             info['warnings'] = self._warnings(op, row, root, info['cross'])
+            if unproven:  # Delete only (the others are refused above)
+                info['warnings'].insert(0, inbox.UNPROVEN_DELETE_WARNING)
             if info.get('shared'):
                 info['warnings'].append('The side files (previews, notes) are shared with %s and stay where they '
                                         'are.' % info['shared'])

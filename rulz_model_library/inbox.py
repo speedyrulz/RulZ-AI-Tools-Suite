@@ -437,6 +437,18 @@ class Poller:
         return why
 
 
+UNPROVEN_REFUSAL = ('This file in the Downloads inbox may be an unfinished download (%s): it is not moved or renamed '
+                    'here. Move it by hand if you know it is complete.')
+UNPROVEN_DELETE_WARNING = 'This file in the Downloads inbox may still be downloading: its format does not show that ' \
+                          'the whole file is there.'
+
+
+def unproven(row: dict | None) -> bool:
+    """An inbox row whose format does not prove it whole (header_ok False, headers.inbox_unfinished): no Move or
+    Rename, never hashed; Delete (to Holding, no hash) is allowed with a warning."""
+    return bool(row and row.get('root_id') == ROOT_ID and not row.get('header_ok'))
+
+
 def no_hash(lib, row: dict | None, look=None) -> bool:
     """An inbox row that is not hashed: not ready now, or maybe unfinished (its format does not prove it whole)."""
     if row and row.get('root_id') == ROOT_ID and not row.get('header_ok'):
@@ -1043,9 +1055,14 @@ def _changed(confirmed: dict, now: dict, item: dict, moved: set = frozenset()) -
     if _file_sig(confirmed) == _file_sig(now):
         return ''
     # The side files were shared with a same-stem model at plan time: only when that model moved earlier in this
-    # batch may this file take them now, and they must be exactly the ones bound in the plan.
-    if item.get('shared') and item.get('shared_with_key') in moved and _side_sig(now) == item.get('shared_sides'):
-        return ''
+    # batch may this file take them now, and they must be exactly the ones bound in the plan. Compared by the same
+    # Windows look that bound them (_stem_side_files): a plan made through the WSL agent reports Linux mtimes of the
+    # /mnt paths (whole seconds on drvfs), so only its names and sizes are compared with the bound ones.
+    if item.get('shared') and item.get('shared_with_key') in moved:
+        bound = item.get('shared_sides') or []
+        taken = [[n, s] for n, s, _m in _side_sig(now)]
+        if taken == [[n, s] for n, s, _m in bound] and _stem_side_files(item['path']) == bound:
+            return ''
     return 'its side files changed since you looked.'
 
 
