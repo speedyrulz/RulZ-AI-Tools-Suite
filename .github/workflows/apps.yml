@@ -243,6 +243,14 @@ jobs:
         run: |
           python -m pip install --quiet -r tests/requirements-ci.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Some hosted runners crash inside PyTorch's CPU kernels with "Windows fatal exception: code 0xc000001d"
+      # (illegal instruction; seen in test_adafactor_backward.py and test_anima_model.py::test_bf16_forward, and the
+      # same code passed on the next run). With four shards a run meets four machines, so log which CPU each one got
+      # and the instruction set PyTorch picked: a crash can then be matched to a CPU model.
+      - name: Show the runner's CPU
+        run: |
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          python -c "import torch; print('torch', torch.__version__, 'CPU capability:', torch.backends.cpu.get_cpu_capability())"
       # CUDA_VISIBLE_DEVICES '' is ignored by torch on Windows; -1 really hides the GPUs. --durations=25 puts the
       # slowest tests in every log, so a slow shard can be rebalanced from the log alone.
       - name: Run this shard's tests
