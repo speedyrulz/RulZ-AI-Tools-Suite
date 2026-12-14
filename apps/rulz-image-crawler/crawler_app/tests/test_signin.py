@@ -19,7 +19,7 @@ from playwright.async_api import async_playwright
 
 from crawler_app import signin as signin_mod
 from crawler_app.config import AppSettings
-from crawler_app.runs import SIGNED_OUT_MESSAGE, Run, RunOptions
+from crawler_app.runs import RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE, Run, RunOptions
 from crawler_app.server import create_app, from_this_pc
 from crawler_app.signin import (
     SigninError, SigninManager, check_sessions_dir, filter_state, forget_session, list_sessions, load_session_state,
@@ -79,6 +79,17 @@ class _Site(http.server.BaseHTTPRequestHandler):
             return self._html("<form>Sign in</form>")
         if path.startswith("/expired/"):  # a session the site no longer accepts
             return self._to_signin()
+        # addresses that look harmless and redirect to a sign-out
+        if path.startswith("/photo/"):
+            return self._send(302, headers=[("Location", "/logout")])
+        if path == "/chain":
+            return self._send(302, headers=[("Location", "/hop2")])
+        if path == "/hop2":
+            return self._send(302, headers=[("Location", f"http://localhost:{port}/logout?from=chain")])
+        if path == "/safe":
+            return self._send(302, headers=[("Location", "/page2")])
+        if path == "/meta":
+            return self._html('<meta http-equiv="refresh" content="0;url=/logout?from=meta">')
         if path in ("/logout", "/account/delete", "/settings"):
             return self._html("done")
         if not self._authed():
@@ -92,6 +103,12 @@ class _Site(http.server.BaseHTTPRequestHandler):
             )
         if path == "/page2":
             return self._html('<img src="/img/red3.jpg"><a href="/">home</a>')
+        if path == "/guarded":
+            return self._html(
+                '<img src="/photo/img.jpg"><iframe src="/photo/frame"></iframe>'
+                "<script>fetch('/photo/x'); fetch('/sign-out/y')</script>"
+                '<a href="/photo/2">p</a><a href="/chain">c</a><a href="/safe">s</a><a href="/meta">m</a>'
+            )
         if path == "/start-expired":
             return self._html("".join(f'<a href="/expired/{i}">{i}</a>' for i in range(1, 6)))
         if path.startswith("/img/") and path[5:] in self.images:
@@ -572,3 +589,168 @@ def test_signed_in_picture_addresses_that_could_sign_out_are_dropped():
     assert _without_risky(ImageCandidate(url="https://x.example/logout.png", page="https://x.example/")) is None
     plain = ImageCandidate(url="https://x.example/a.jpg", page="https://x.example/")
     assert _without_risky(plain) is plain
+
+
+# ---- Codex review fixes: redirects, the start address, the queue, public suffixes ---------------------------------
+
+
+def test_public_suffix_keys_are_refused(tmp_path):
+    for url in ("https://www.github.io/", "https://github.io/x", "http://co.uk/", "https://www.co.uk", "http://www.com/",
+                "http://www.localhost:8000/"):
+        with pytest.raises(ValueError, match="shared by many"):
+            signin_key(url)
+    assert signin_key("https://someone.github.io/") == "someone.github.io"
+    assert not cookie_domain_ok("github.io", "www.github.io")
+    assert not cookie_domain_ok("www.github.io", "www.github.io")  # no accept path skips the check
+    assert not cookie_domain_ok("other.github.io", "www.github.io")
+    assert not origin_ok("https://github.io", "www.github.io")
+    assert not origin_ok("https://other.github.io", "www.github.io")
+    assert cookie_domain_ok("someone.github.io", "someone.github.io")
+    assert not cookie_domain_ok("other.github.io", "someone.github.io")
+    # www.<one label>: the key would be "com"; nothing is kept
+    for d in ("accounts.google.com", ".com", "com", "www.com"):
+        assert not cookie_domain_ok(d, "www.com")
+    assert not cookie_domain_ok("x.localhost", "www.localhost")
+    assert signin_key("http://nas/") == "nas" and cookie_domain_ok("nas", "nas")  # a PC on the network is fine
+
+    async def go():
+        mgr = SigninManager(tmp_path / "sessions", _headless)
+        with pytest.raises(SigninError) as e:
+            await mgr.start("www.github.io")
+        assert e.value.status == 422 and "shared by many" in e.value.message
+        assert mgr.state()["active"] is False
+        await mgr.aclose()
+
+    asyncio.run(go())
+    with TestClient(create_app(_settings(tmp_path), service=object(), browser=object()), base_url=LOCAL,
+                    client=HERE) as c:
+        assert c.post("/api/signin/start", json={"url": "https://www.github.io/"}).status_code == 422
+        assert c.get("/api/signins/check", params={"url": "github.io"}).status_code == 422
+
+
+def test_signed_in_crawl_never_requests_a_risky_address_through_a_redirect(tmp_path, fake_service, site_port):
+    url = f"http://localhost:{site_port}/guarded"
+    _save_signin(tmp_path / "sessions", url)
+    _Site.hits.clear()
+    run = asyncio.run(_crawl(tmp_path, fake_service, url, use_signin=True))
+    assert run.status == "done", run.message
+    risky = [h for h in _Site.hits if h.startswith(("/logout", "/sign-out"))]
+    # not by a navigation (HTTP redirect, a chain of them, meta refresh), an image or iframe, the page's own
+    # fetch(), nor by the crawler's image download (/photo/img.jpg is also a picture candidate)
+    assert risky == [], _Site.hits
+    assert "/photo/img.jpg" in _Site.hits and "/photo/2" in _Site.hits and "/hop2" in _Site.hits
+    # a harmless redirect is still followed: /safe -> /page2 (red3), and its link home (red1)
+    assert sorted(m["file"].rsplit("_", 1)[0] for m in run.matches) == ["red1", "red3"]  # /page2 links home
+    assert any("not opened" in e and "/logout" in e for e in run.errors)
+    assert any("refused" in e and "photo/img.jpg" in e for e in run.errors)
+
+
+def test_unsigned_crawl_still_follows_redirects_as_before(tmp_path, fake_service, site_port):
+    _Site.hits.clear()
+    # not signed in: /guarded itself redirects to /signin; the guard is not installed, so nothing is refused
+    run = asyncio.run(_crawl(tmp_path, fake_service, f"http://localhost:{site_port}/guarded"))
+    assert run.status == "done" and not any("not opened" in e for e in run.errors)
+
+
+def test_a_risky_start_address_is_not_opened(tmp_path, fake_service, site_port):
+    url = f"http://localhost:{site_port}/logout?next=/"
+    _save_signin(tmp_path / "sessions", url)
+    _Site.hits.clear()
+    run = asyncio.run(_crawl(tmp_path, fake_service, url, use_signin=True))
+    assert run.status == "done" and run.message == RISKY_START_MESSAGE
+    assert not [h for h in _Site.hits if h.startswith("/logout")]
+
+
+def test_queue_resume_skip_and_cancel_from_another_device(tmp_path, fake_service):
+    from types import SimpleNamespace
+
+    s = _settings(tmp_path)
+    app = create_app(s, service=fake_service, browser=object(), allowed_hosts=["*"])
+    with TestClient(app, base_url=LOCAL, client=HERE) as here:
+        far = TestClient(app, base_url=LOCAL)  # client "testclient": another device
+        assert here.post("/api/queue/pause").status_code == 200
+        assert here.post("/api/queue", json={"url": "localhost", "tags": [TAG], "use_signin": True}).status_code == 200
+        r = far.post("/api/queue/resume")
+        assert r.status_code == 403 and "saved sign-in" in r.json()["detail"]
+        assert far.post("/api/queue/skip").status_code == 403
+        assert app.state.queue_runner.store.paused is True
+
+        # the queue's running search, cancelled from another device, would let the signed-in one start next
+        # Any search cancelled from another device while the queue is not paused would let the signed-in one start
+        # next; a paused queue starts nothing, so then Cancel is allowed. A paused signed-in search is resumed only
+        # from this PC.
+        store = app.state.queue_runner.store
+        runs = app.state.manager.runs
+        runs["r1"] = SimpleNamespace(finished=False, cancel=lambda: None, status="running",
+                                     wait_bounded=lambda: asyncio.sleep(0, True), opts=SimpleNamespace(use_signin=False))
+        runs["r2"] = SimpleNamespace(finished=False, status="paused", opts=SimpleNamespace(use_signin=True))
+        store.paused = False  # r1 and r2 are not finished: the runner starts nothing
+        assert far.post("/api/runs/r1/cancel").status_code == 403
+        r = far.post("/api/runs/r2/resume")
+        assert r.status_code == 403 and "this PC" in r.json()["detail"]
+        store.paused = True
+        assert far.post("/api/runs/r1/cancel").status_code == 200
+        runs.clear()
+
+        # without a signed-in search waiting, another device may resume as before
+        waiting = store.items[0]["id"]
+        assert here.post("/api/queue/remove", json={"id": waiting}).status_code == 200
+        assert here.post("/api/queue", json={"url": "localhost", "tags": [TAG]}).status_code == 200
+        assert far.post("/api/queue/pause").status_code == 200
+        assert far.post("/api/queue/resume").status_code == 200
+        # (this PC itself may always resume: not run here, it would start the search on a stand-in browser)
+
+
+def test_manager_keeps_the_newest_snapshot_and_closes_every_browser(tmp_path):
+    mgr = SigninManager(tmp_path / "sessions", _headless)
+    mgr._gen = 1
+    newer, older = {"cookies": [_c("a.com")], "origins": []}, {"cookies": [], "origins": []}
+    mgr._keep(1, 2, newer)
+    mgr._keep(1, 1, older)  # a slow earlier snapshot ends last: it does not replace the newer one
+    assert mgr._snapshot is newer
+    mgr._keep(0, 9, older)  # an earlier sign-in's: ignored
+    assert mgr._snapshot is newer
+
+    closed = []
+
+    class FakeBrowser:
+        def __init__(self, name):
+            self.name = name
+
+        async def close(self):
+            closed.append(self.name)
+
+    # a hand-closed window whose close() was cut off (its watcher cancelled by Save or Discard) is still closed
+    mgr._browser, mgr._closing = FakeBrowser("open"), {FakeBrowser("closing")}
+    asyncio.run(mgr._reset())
+    assert sorted(closed) == ["closing", "open"] and not mgr._closing
+
+
+def test_shutdown_while_a_window_is_opening_leaves_no_browser(tmp_path, monkeypatch):
+    monkeypatch.setattr(signin_mod, "STEP_TIMEOUT_S", 0.3)
+
+    async def go():
+        gate = asyncio.Event()
+        launched = []
+
+        async def slow(pw):
+            await gate.wait()
+            b = await pw.chromium.launch()
+            launched.append(b)
+            return b
+
+        mgr = SigninManager(tmp_path / "sessions", slow)
+        start = asyncio.create_task(mgr.start("http://localhost:1/"))
+        await asyncio.sleep(0.5)  # Playwright started, the launcher waiting
+        await mgr.aclose()  # gives up waiting for the start after STEP_TIMEOUT_S
+        gate.set()
+        with pytest.raises(SigninError) as e:
+            await start
+        assert e.value.status == 503
+        # either the launch failed (shutdown stopped Playwright under it) or the browser it made was closed
+        assert all(not b.is_connected() for b in launched)
+        assert mgr._pw is None and mgr.state()["active"] is False
+        with pytest.raises(SigninError):
+            await mgr.start("http://localhost:1/")
+
+    asyncio.run(go())

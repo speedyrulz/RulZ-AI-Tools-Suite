@@ -186,15 +186,22 @@ def test_subject_box_asks_for_the_box_and_returns_fractions(tmp_path):
     assert fake.requests[0]["messages"][0]["content"][1]["text"] == BOX_PROMPT
 
 
-def test_an_unusable_box_is_retried_once_then_none(tmp_path):
-    fake = FakeLlama()
-    fake.queue.extend(["I see a person.", '{"box": [10, 10, 900, 900]}'])
+def test_only_a_cut_off_box_answer_is_retried_with_more_room(tmp_path):
+    fake = FakeLlama()  # cut off by the token limit: asked once more, with twice the room
+    fake.queue.extend([('{"box": [10, 10', "length"), '{"box": [10, 10, 900, 900]}'])
     assert asyncio.run(_svc(tmp_path, fake).subject_box(_img())) == (0.01, 0.01, 0.9, 0.9)
-    assert len(fake.requests) == 2
-    fake = FakeLlama()
-    fake.queue.extend(['{"box": [900, 10, 10, 900]}', '{"box": [1, 2, 3]}'])
+    assert len(fake.requests) == 2 and fake.requests[1]["max_tokens"] == 2 * fake.requests[0]["max_tokens"]
+    fake = FakeLlama()  # a whole but unusable answer: the same request at temperature 0 would say the same
+    fake.queue.extend(['{"box": [900, 10, 10, 900]}', '{"box": [10, 10, 900, 900]}'])
     assert asyncio.run(_svc(tmp_path, fake).subject_box(_img())) is None
-    assert len(fake.requests) == 2
+    assert len(fake.requests) == 1
+
+
+def test_a_caption_cut_off_before_its_first_sentence_ended_is_asked_again_with_more_room(tmp_path):
+    fake = FakeLlama()
+    fake.queue.extend([("A man walks along a long road under a", "length"), "A man walks along a road."])
+    assert asyncio.run(_svc(tmp_path, fake).caption(_img(), CAPTION_PROMPT)) == "A man walks along a road."
+    assert len(fake.requests) == 2 and fake.requests[1]["max_tokens"] == 2 * fake.requests[0]["max_tokens"]
 
 
 def test_subject_box_server_down_is_model_server_down(tmp_path):

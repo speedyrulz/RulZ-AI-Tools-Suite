@@ -53,6 +53,10 @@ async def _headed(pw: Any) -> Any:
     return await pw.chromium.launch(headless=False)
 
 
+class _ShutDown(Exception):
+    pass
+
+
 class SigninError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -236,6 +240,10 @@ class SigninManager:
         self._poller: asyncio.Task | None = None
         self._watchers: set[asyncio.Task] = set()
         self._gen = 0  # bumped by every start and reset: a late snapshot or close of an earlier window is ignored
+        self._snap_seq = 0  # snapshots in the order they were begun: a slow older one never replaces a newer one
+        self._snap_kept = 0
+        self._closing: set[Any] = set()  # browsers of windows closed by hand, while their close() runs
+        self._shut = False  # aclose() has begun: no new window
         self.note = ""
 
     # -- what the page sees
@@ -259,7 +267,9 @@ class SigninManager:
         try:
             key, host = signin_key(url), signin_host(url)
         except ValueError as e:
-            raise SigninError(422, f"Give the address of a website (http or https): {e}")
+            raise SigninError(422, f"Cannot sign in there: {e}")
+        if self._shut:
+            raise SigninError(503, "The app is shutting down.")
         async with self._lock:
             if self._site is not None:
                 what = "open" if self._open else "waiting for Save or Discard"
@@ -277,9 +287,18 @@ class SigninManager:
 
                 context = await browser.new_context(user_agent=BROWSER_UA, viewport=dict(CONTEXT_VIEWPORT))
                 page = await context.new_page()
-            except Exception as e:  # noqa: BLE001 - no Chromium, no display, ...
+                if self._shut:  # aclose() gave up waiting for this start: it must not leave a window behind
+                    raise _ShutDown()
+            except BaseException as e:  # also a cancel (shutdown) in the middle: the browser is never left running
                 if browser is not None:
                     await _close_quietly("sign-in browser", browser.close)
+                if self._shut and self._pw is not None:
+                    pw, self._pw = self._pw, None
+                    await _close_quietly("sign-in Playwright driver", pw.stop)
+                if not isinstance(e, Exception):
+                    raise
+                if self._shut:  # also a launch that failed because shutdown stopped Playwright under it
+                    raise SigninError(503, "The app is shutting down.")
                 log.warning("could not open the sign-in window: %s", type(e).__name__)
                 raise SigninError(500, f"Could not open the sign-in window: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
             self._browser, self._context = browser, context
@@ -332,8 +351,21 @@ class SigninManager:
         return {"discarded": had}
 
     async def aclose(self) -> None:
-        """App shutdown: closes the window and Playwright, writes nothing."""
-        await self._reset()
+        """App shutdown: closes the window and Playwright, writes nothing. Waits (a while) for a start() under way, so
+        the window it opens is closed too; one still starting after that closes itself (see start())."""
+        self._shut = True
+        locked = False
+        try:
+            async with asyncio.timeout(STEP_TIMEOUT_S):
+                await self._lock.acquire()
+                locked = True
+        except TimeoutError:
+            log.warning("a sign-in window was still opening at shutdown; it closes itself")
+        try:
+            await self._reset()
+        finally:
+            if locked:
+                self._lock.release()
         pw, self._pw = self._pw, None
         if pw is not None:
             await _close_quietly("sign-in Playwright driver", pw.stop)
@@ -371,13 +403,21 @@ class SigninManager:
         self._watchers.add(task)
         task.add_done_callback(self._watchers.discard)
 
+    def _keep(self, gen: int, seq: int, snap: dict[str, Any] | None) -> None:
+        """Stores snapshot number `seq` unless a newer one is already stored (or the sign-in has changed)."""
+        if snap is not None and gen == self._gen and seq > self._snap_kept:
+            self._snapshot, self._snap_kept = snap, seq
+
+    async def _take_numbered(self, gen: int) -> None:
+        self._snap_seq += 1
+        seq = self._snap_seq
+        self._keep(gen, seq, await self._take())
+
     async def _check(self, gen: int) -> None:
         if gen != self._gen or not self._open:
             return
         if not self._is_closed():
-            snap = await self._take()
-            if snap is not None and gen == self._gen and self._open:
-                self._snapshot = snap
+            await self._take_numbered(gen)
             return
         async with self._lock:
             if gen != self._gen or not self._open:
@@ -389,14 +429,17 @@ class SigninManager:
             except Exception:  # noqa: BLE001
                 connected = False
             if connected:
-                snap = await self._take()
-                if snap is not None:
-                    self._snapshot = snap
+                await self._take_numbered(gen)
             self._open = False
             browser, self._browser, self._context = self._browser, None, None
+            if browser is not None:
+                self._closing.add(browser)  # _reset closes it too if this task is cancelled first
         log.info("sign-in window for %s was closed; waiting for Save or Discard", self._site)
         if browser is not None:
-            await _close_quietly("sign-in browser", browser.close)
+            try:
+                await _close_quietly("sign-in browser", browser.close)
+            finally:
+                self._closing.discard(browser)
 
     async def _poll(self, gen: int) -> None:
         while gen == self._gen and self._open:
@@ -414,11 +457,13 @@ class SigninManager:
         for task in [poller, *self._watchers]:
             if task is not None and task is not current and not task.done():
                 task.cancel()
-        browser = self._browser
+        browsers = [b for b in (self._browser, *self._closing) if b is not None]
         self._browser = self._context = None
+        self._closing.clear()
         self._site, self._host, self._url = None, "", ""
         self._open, self._snapshot, self.note = False, None, ""
-        if browser is not None:
+        self._snap_kept = self._snap_seq
+        for browser in browsers:  # closing one twice (a hand-closed window's close was under way) does no harm
             await _close_quietly("sign-in browser", browser.close)
 
 
@@ -490,7 +535,7 @@ def register_signin_routes(app: Any, settings: Any, launcher: Launcher | None = 
         try:
             key = signin_key(full)
         except ValueError as e:
-            raise HTTPException(422, f"Give the address of a website (http or https): {e}")
+            raise HTTPException(422, f"Cannot sign in there: {e}")
         return {"site": key, "saved": await asyncio.to_thread(has_session, sessions_dir, full)}
 
     @app.post("/api/signins/forget", dependencies=local)

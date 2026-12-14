@@ -378,25 +378,33 @@ class LlamaClient:
         for attempt in range(2):
             self.stats.calls += 1
             content, finish, _ = await self._chat(self._vision_body(image, prompt, max_tokens))
-            text = clean_caption(content, cut_off=finish == "length")
-            if text or is_refusal(content):  # a refusal at temperature 0 would be the same again
+            cut = finish == "length"
+            text = clean_caption(content, cut_off=cut)
+            fragment = cut and text[-1:] not in (".", "!", "?")  # cut off before its first full sentence ended
+            if (text and not fragment) or is_refusal(content):  # a refusal at temperature 0 would be the same again
                 return text
             if attempt == 0:
-                self.stats.note_retry("empty caption")
+                self.stats.note_retry("cut-off caption" if text else "empty caption")
                 max_tokens *= 2
-        return ""
+        return text  # after the retry: the best there is (a fragment, or "")
 
     async def subject_box(self, image: PreparedImage) -> tuple[float, float, float, float] | None:
         """One model call: the box around the main subject as 0..1 fractions (x1, y1, x2, y2), or None when
         the answer holds no usable box (also after one retry)."""
+        max_tokens = BOX_MAX_TOKENS
         for attempt in range(2):
             self.stats.calls += 1
-            content, _, _ = await self._chat(self._vision_body(image, BOX_PROMPT, BOX_MAX_TOKENS))
+            content, finish, _ = await self._chat(self._vision_body(image, BOX_PROMPT, max_tokens))
             box = parse_box(content)
             if box is not None:
                 return box
-            if attempt == 0:
+            # Only a cut-off answer is worth asking again (with more room): the same request at temperature 0
+            # gives the same answer.
+            if attempt == 0 and finish == "length":
                 self.stats.note_retry("no box")
+                max_tokens *= 2
+                continue
+            return None
         return None
 
     # ---- server info -----------------------------------------------------------------

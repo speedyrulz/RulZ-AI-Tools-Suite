@@ -561,3 +561,74 @@ def test_one_failing_picture_is_counted_and_the_rest_go_on(tmp_path):
         job = wait_export(c, start(c, "run1", tmp_path / "ds").json()["id"])
     assert job["status"] == "done" and job["skipped"]["failed"] == 2 and job["written"] == 0
     assert "caption of" not in json.dumps(job)  # nothing but counts in the report
+
+
+def test_a_match_whose_file_leaves_the_run_folder_is_never_read(tmp_path, monkeypatch):
+    make_run(tmp_path, "run1", {"a.png": solid(RED), "b.png": solid(RED, (210, 150))}, [entry("a.png"), entry("b.png")])
+    real = RunStorage.file_path
+
+    def file_path(self, name):  # what file_path answers for a link to a file outside the run folder
+        return None if name == "b.png" else real(self, name)
+
+    monkeypatch.setattr(RunStorage, "file_path", file_path)
+    svc = ExportFake()
+    with client(tmp_path, svc) as c:
+        job = wait_export(c, start(c, "run1", tmp_path / "ds").json()["id"])
+    assert job["written"] == 1 and job["skipped"]["failed"] == 1
+    assert sorted(f.name for f in (tmp_path / "ds").iterdir()) == ["a.png", "a.txt"]
+
+
+def test_a_cancel_waits_for_a_picture_write_in_progress(tmp_path, monkeypatch):
+    import asyncio
+
+    folder = make_run(tmp_path, "run1", {"a.png": solid(RED)}, [entry("a.png")])
+    started, release = threading.Event(), threading.Event()
+    real = de.write_pair
+
+    def slow_write(*args):
+        started.set()
+        release.wait(5)
+        real(*args)
+
+    monkeypatch.setattr(de, "write_pair", slow_write)
+    item = de.Item("a.png", folder / "a.png", "a")
+    target = tmp_path / "ds"
+    target.mkdir()
+
+    async def main():
+        job = de.Job("j", "run1", target, [item], de.ExportOptions(), "p", 1)
+        task = asyncio.ensure_future(de._run_job(job, ExportFake()))
+        while not started.is_set():
+            assert not task.done(), job.view()
+            await asyncio.sleep(0.01)
+        task.cancel()
+        threading.Timer(0.3, release.set).start()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return job
+
+    job = asyncio.run(main())
+    assert job.status == "cancelled" and sorted(f.name for f in target.iterdir()) == ["a.png", "a.txt"]
+
+
+def test_a_cmyk_picture_loses_its_cmyk_profile_when_it_becomes_rgb():
+    img = Image.new("CMYK", (40, 30), (0, 255, 255, 0))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", icc_profile=b"fake cmyk profile")
+    out, ext = de.render_image(buf.getvalue(), False, None, 20)
+    with Image.open(io.BytesIO(out)) as res:
+        assert ext == ".jpg" and res.mode in ("RGB", "L") and "icc_profile" not in res.info
+    rgb = io.BytesIO()
+    Image.new("RGB", (40, 30), RED).save(rgb, format="JPEG", icc_profile=b"fake rgb profile")
+    out, _ = de.render_image(rgb.getvalue(), False, None, 20)
+    with Image.open(io.BytesIO(out)) as res:
+        assert res.info.get("icc_profile") == b"fake rgb profile"
+
+
+def test_saving_export_settings_is_for_this_pc_only(tmp_path):
+    svc = ExportFake()
+    with client(tmp_path, svc, host="203.0.113.5") as c:
+        assert c.post("/api/export-settings", json={"trigger": "x"}).status_code == 403
+    with client(tmp_path, svc) as c:
+        assert c.post("/api/export-settings", json={"trigger": "x"}, headers={"x-forwarded-for": "1.2.3.4"}).status_code == 403
+        assert c.post("/api/export-settings", json={"trigger": "x"}).status_code == 200
