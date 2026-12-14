@@ -84,6 +84,8 @@ class SettingsTab:
         self._inbox_why: Any = None
         self._inbox_shown = ''  # the saved folder the field was last brought in line with
         self._syncing_inbox = False
+        self._target_wanted: str | None = None  # the latest "Put models into" selection not saved yet
+        self._target_saving = False  # a save is running: later selections wait for it
         self._syncing_theme = False
         self._notes_box: Any = None  # info lines from the Library (a folder id that settings.json holds twice)
         self._notes_sig: tuple = ()
@@ -1251,7 +1253,7 @@ class SettingsTab:
                 self._inbox_input.set_value(saved)
             self._inbox_shown = saved
             sel = self._inbox_target_select
-            if sel is not None:
+            if sel is not None and not self._target_saving and self._target_wanted is None:
                 options = self._inbox_target_options(info)
                 if sel.options != options:
                     sel.set_options(options)
@@ -1303,16 +1305,32 @@ class SettingsTab:
         return True
 
     def _on_inbox_target(self, root_id: str) -> None:
-        if not self._syncing_inbox:  # a value the page is only showing is not a choice (an async handler runs later)
-            background_tasks.create(self._save_inbox_target(root_id), name='inbox-target')
+        if self._syncing_inbox:  # a value the page is only showing is not a choice (an async handler runs later)
+            return
+        self._target_wanted = root_id  # the latest selection wins
+        if not self._target_saving:
+            self._target_saving = True  # set now, so a second selection before the task starts does not start another
+            background_tasks.create(self._target_loop(), name='inbox-target')
 
     async def _save_inbox_target(self, root_id: str) -> None:
+        self._target_wanted = root_id
+        if not self._target_saving:  # else the running loop saves it
+            self._target_saving = True
+            await self._target_loop()
+
+    async def _target_loop(self) -> None:
+        """One save at a time: when the selection changed while one ran, save the newest, then stop."""
         try:
-            await run.io_bound(self.library.set_inbox_target, root_id)
-        except ValueError as exc:
-            notify_error(str(exc))
-        except Exception as exc:
-            notify_error(f'Could not save: {exc}')
+            while self._target_wanted is not None:
+                wanted, self._target_wanted = self._target_wanted, None
+                try:
+                    await run.io_bound(self.library.set_inbox_target, wanted)
+                except ValueError as exc:
+                    notify_error(str(exc))
+                except Exception as exc:
+                    notify_error(f'Could not save: {exc}')
+        finally:
+            self._target_saving = False
         self._sync_inbox()  # shows what is saved (a refused choice goes back)
         if self.on_roots_changed:
             self.on_roots_changed()

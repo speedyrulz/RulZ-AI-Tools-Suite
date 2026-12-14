@@ -53,6 +53,7 @@ class InboxMoveDialog(BatchDialog):
                          intro=['Nothing moves until you confirm. Files already moved stay moved if the batch '
                                 'stops.'], on_done=on_done)
         self.items = [dict(i) for i in items]
+        self.refused_in_plan: list[dict[str, Any]] = []
 
     @property
     def included(self) -> list[dict[str, Any]]:  # type: ignore[override]
@@ -166,15 +167,23 @@ class InboxMoveDialog(BatchDialog):
                     self._file_line(ref_name(ref), ref_path(ref), None, f'to {to}' if to else '')
             else:
                 ui.label('No file was moved.').classes('text-xs rulz-muted')
-        ui.label(f'Not moved ({len(not_done)})').classes('text-xs font-semibold rulz-muted uppercase')
+        if self.refused_in_plan:
+            ui.label(f'Not moved: refused in the plan ({len(self.refused_in_plan)})') \
+                .classes('text-xs font-semibold rulz-muted uppercase refused-in-plan')
+            with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
+                for item in self.refused_in_plan:
+                    self._file_line(str(item.get('name') or ''), str(item.get('path') or ''), None,
+                                    str(item.get('refusal') or 'Not moved.'))
+        ui.label(f'Not moved: the batch stopped ({len(not_done)})') \
+            .classes('text-xs font-semibold rulz-muted uppercase batch-stopped')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if not_done:
                 for ref in not_done:
-                    self._file_line(ref_name(ref), ref_path(ref))
-                ui.label('They are still in Downloads. The message above says why the move stopped.') \
-                    .classes('text-xs rulz-muted')
+                    why = str(ref.get('why') or '') if isinstance(ref, dict) else ''
+                    self._file_line(ref_name(ref), ref_path(ref), None, why or message)
+                ui.label('They are still in Downloads.').classes('text-xs rulz-muted')
             else:
-                ui.label('Every file was moved.').classes('text-xs rulz-muted')
+                ui.label('No file stopped during the run.').classes('text-xs rulz-muted')
 
     # ---- running
 
@@ -184,6 +193,7 @@ class InboxMoveDialog(BatchDialog):
         self._starting = True
         self._set_move_enabled()
         fingerprint = self.plan.get('fingerprint')
+        refused = [dict(i) for i in self.plan.get('items') or [] if i not in self.included]
         try:
             before = self.library.action_status() or {}
             self._base_time = (before.get('last') or {}).get('time') if isinstance(before.get('last'), dict) else None
@@ -207,6 +217,7 @@ class InboxMoveDialog(BatchDialog):
                 self._render()
             return
         self._starting = False
+        self.refused_in_plan = refused  # shown in the result apart from files that stopped during the run
         if self.closed:
             return
         self.stage = 'running'
@@ -262,7 +273,8 @@ class InboxTab:
         self.ticks: dict[str, bool] = {}  # key -> ticked
         self.dest: dict[str, dict[str, str]] = {}  # key -> {'root_id', 'folder'}
         self._ticked_touched: set[str] = set()  # keys whose tick the user set
-        self._dest_touched: set[str] = set()  # keys whose destination the user edited
+        self._edits: dict[str, dict[str, str]] = {}  # key -> the root and folder the user edited (kept per key)
+        self._edits_path = ''  # the inbox folder those edits belong to
         self._known: set[str] = set()
         self.busy = False
         self.loaded = False
@@ -353,7 +365,7 @@ class InboxTab:
         self._show_status()
         if self.on_count is not None:
             self.on_count(int(self.status.get('ready') or 0) if self.status.get('on') else 0)
-        sig = (bool(self.info.get('on')), rows, waiting, self.info.get('target_choices'),
+        sig = (bool(self.info.get('on')), self.info.get('path'), rows, waiting, self.info.get('target_choices'),
                self.info.get('target_root_effective'))
         if not force and sig == self._sig:
             return
@@ -365,18 +377,34 @@ class InboxTab:
     def _merge(self, rows: list[dict[str, Any]]) -> None:
         """Keep what the user chose for files still there; a new file starts as the Library suggests."""
         default_root = str(self.info.get('target_root_effective') or '')
+        options = set(self._root_options())
+        path = str(self.info.get('path') or '')
+        if path != self._edits_path:  # another inbox folder: nothing the user typed belongs to it
+            self._edits.clear()
+            self._edits_path = path
         keys = {r['key'] for r in rows}
+        # a file that left the list for a moment (back to waiting) keeps its edits; one that is gone loses them
+        seen = keys | {'win:' + str(w.get('path') or '') for w in self.waiting}
+        self._edits = {k: v for k, v in self._edits.items() if k in seen}
         for r in rows:
             key = r['key']
-            if key not in self._dest_touched or key not in self.dest:
-                self.dest[key] = {'root_id': str(r.get('suggest_root_id') or default_root),
+            if key in self._edits:
+                edit = self._edits[key]
+                if edit['root_id'] not in options:  # that source is gone: the choice goes, the row cannot stay ticked
+                    edit['root_id'] = ''
+                self.dest[key] = dict(edit)
+            else:
+                root = str(r.get('suggest_root_id') or default_root)
+                self.dest[key] = {'root_id': root if root in options else '',
                                   'folder': str(r.get('suggest_folder') or '')}
             if key not in self._ticked_touched:
-                self.ticks[key] = bool(r.get('ticked_by_default')) and self._can_tick(r)
+                self.ticks[key] = bool(r.get('ticked_by_default'))
+            if not self._can_tick(r):  # what is shown is what is sent: blocked or without a destination = unticked
+                self.ticks[key] = False
+        # a tick does not outlive the file's presence in the list: it comes back as the Library suggests
         self.ticks = {k: v for k, v in self.ticks.items() if k in keys}
         self.dest = {k: v for k, v in self.dest.items() if k in keys}
         self._ticked_touched &= keys
-        self._dest_touched &= keys
         self._known = keys
 
     @staticmethod
@@ -385,7 +413,8 @@ class InboxTab:
 
     def _can_tick(self, r: dict[str, Any]) -> bool:
         d = self.dest.get(r['key']) or {}
-        return not self._blocked(r) and bool(d.get('root_id')) and bool(str(d.get('folder') or '').strip())
+        return not self._blocked(r) and d.get('root_id') in self._root_options() \
+            and bool(str(d.get('folder') or '').strip())
 
     # ---- drawing
 
@@ -535,7 +564,7 @@ class InboxTab:
             d['root_id'] = root_id
         if folder is not None:
             d['folder'] = folder
-        self._dest_touched.add(key)
+        self._edits[key] = dict(d)
         r = self._row(key)
         cb = self._boxes.get(key)
         if r is not None and cb is not None:

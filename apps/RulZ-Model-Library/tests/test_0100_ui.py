@@ -60,6 +60,8 @@ class Lib100(FakeLibrary):
         self.refused_keys: dict[str, str] = {}
         self.plan_warnings: list[str] = []
         self.downloads = DL
+        self.gone_roots: set[str] = set()  # sources that are no longer offered
+        self.target_delay = 0.0  # set_inbox_target takes this long (runs off the loop)
 
     def file(self, key: str) -> Any:
         found = next((r for r in self.rows if r['key'] == key), None)
@@ -69,8 +71,9 @@ class Lib100(FakeLibrary):
         effective = self.target_root or (COMFY if not self.target_why else '')
         return {'path': self.inbox_path, 'on': bool(self.inbox_path), 'target_root': self.target_root,
                 'target_root_effective': effective, 'target_why': self.target_why,
-                'target_choices': [{'id': COMFY, 'label': 'ComfyUI models (WSL)', 'side': 'wsl'},
-                                   {'id': COMFY2, 'label': 'ComfyUI (Windows)', 'side': 'win'}],
+                'target_choices': [c for c in [{'id': COMFY, 'label': 'ComfyUI models (WSL)', 'side': 'wsl'},
+                                               {'id': COMFY2, 'label': 'ComfyUI (Windows)', 'side': 'win'}]
+                                   if c['id'] not in self.gone_roots],
                 'error': self.error}
 
     def inbox_status(self) -> dict[str, Any]:
@@ -95,6 +98,7 @@ class Lib100(FakeLibrary):
 
     def set_inbox_target(self, root_id: str) -> None:
         self.target_calls.append(root_id)
+        time.sleep(self.target_delay)
         self.target_root = root_id
 
     def inbox_check_now(self) -> None:
@@ -416,7 +420,7 @@ def test_progress_cancel_and_the_result_of_an_inbox_move() -> None:
             text = '\n'.join(texts(bd.dialog))
             assert 'Stopped' in text and 'Cancelled.' in text  # a cancel is not an error
             assert 'Moved (1)' in text and 'to /home/user/ComfyUI/models/loras/style_v2.safetensors' in text
-            assert 'Not moved (1)' in text and 'mystery.safetensors' in text
+            assert 'Not moved: the batch stopped (1)' in text and 'mystery.safetensors' in text
             assert find_button(bd.dialog, 'Close').enabled
             h['client'].__exit__(None, None, None)
 
@@ -438,7 +442,7 @@ def test_a_failed_move_says_why_in_the_result() -> None:
                        [{'name': 'style_v2.safetensors', 'path': LORA[4:], 'key': LORA}])
             bd._poll()
             text = '\n'.join(texts(bd.dialog))
-            assert 'The file changed since it was planned.' in text and 'Not moved (1)' in text
+            assert 'The file changed since it was planned.' in text and 'Not moved: the batch stopped (1)' in text
             assert 'No file was moved.' in text
             h['client'].__exit__(None, None, None)
 
@@ -582,6 +586,139 @@ def test_put_models_into_saves_the_choice_and_explains_when_automatic_cannot_pic
             assert not tab._inbox_why.visible  # a chosen folder is a pick
             tab.refresh()  # showing what the Library has writes nothing
             assert lib.target_calls == [COMFY2]
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+# ---------------------------------------------------------------- review fixes
+
+def test_a_tick_is_cleared_when_the_row_becomes_blocked() -> None:
+    async def _run() -> None:
+        lib = Lib100()
+        lib.inbox_path = DL
+        lib.rows = [row(LORA), row(CKPT, kind='checkpoint', suggest_folder='checkpoints')]
+        async with user_simulation() as user:
+            h, tab = await tab_of(user, lib)
+            for cb in boxes(tab):
+                cb.set_value(False)
+                cb.set_value(True)  # the user's own tick on both
+            assert len(tab.ticked_items()) == 2
+            have = r'C:\ComfyUI\models\loras\style_v2.safetensors'
+            lib.rows = [row(LORA, already_have=[{'key': 'win:' + have, 'path': have, 'root_label': 'ComfyUI'}],
+                            ticked_by_default=False),
+                        row(CKPT, kind='checkpoint', suggest_folder='checkpoints', maybe_unfinished=True,
+                            ticked_by_default=False)]
+            await tab.refresh_async()
+            assert [b.value for b in boxes(tab)] == [False, False]
+            assert not any(b.enabled for b in boxes(tab))
+            assert tab.ticked_items() == []  # what is shown is what is sent
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_a_stored_root_that_is_gone_is_cleared_and_the_row_unticked() -> None:
+    async def _run() -> None:
+        lib = Lib100()
+        lib.inbox_path = DL
+        lib.rows = [row(LORA)]
+        async with user_simulation() as user:
+            h, tab = await tab_of(user, lib)
+            field(tab, 'Put into')[0].set_value(COMFY2)
+            assert tab.ticked_items() == [{'key': LORA, 'root_id': COMFY2, 'folder': 'loras'}]
+            lib.gone_roots = {COMFY2}
+            lib.rows = [row(LORA, suggest_root_id='')]
+            await tab.refresh_async()
+            assert tab.dest[LORA]['root_id'] == '' and field(tab, 'Put into')[0].value is None
+            assert boxes(tab)[0].value is False and not boxes(tab)[0].enabled
+            assert tab.ticked_items() == []
+            assert not tab._can_tick(tab.rows[0])
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_the_result_lists_plan_refusals_apart_from_files_that_stopped_and_shows_why() -> None:
+    async def _run() -> None:
+        lib = Lib100()
+        lib.inbox_path = DL
+        lib.rows = [row(LORA), row(CKPT, kind='checkpoint', suggest_folder='checkpoints'), row(HALF)]
+        lib.refused_keys = {CKPT: 'Not enough free space.'}
+        async with user_simulation() as user:
+            h, tab = await tab_of(user, lib)
+            tab._move_ticked()
+            bd = tab.actions.dialogs[-1]
+            await until(lambda: not bd.pending)
+            await bd._start()
+            lib.finish(False, 'failed', 'Copy failed.', [],
+                       [{'name': 'style_v2.safetensors', 'path': LORA[4:], 'key': LORA, 'why': 'Disk error.'},
+                        {'name': 'half.safetensors', 'path': HALF[4:], 'key': HALF}])
+            bd._poll()
+            text = '\n'.join(texts(bd.dialog))
+            assert 'Not moved: refused in the plan (1)' in text and 'Not enough free space.' in text
+            assert 'Not moved: the batch stopped (2)' in text
+            assert 'Disk error.' in text  # the per-file why
+            assert text.count('Copy failed.') >= 2  # the message, and the file without a why
+            assert 'Every file was moved' not in text
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_edits_are_kept_while_a_file_is_waiting_but_not_its_tick_or_across_paths() -> None:
+    async def _run() -> None:
+        lib = Lib100()
+        lib.inbox_path = DL
+        lib.rows = [row(LORA)]
+        async with user_simulation() as user:
+            h, tab = await tab_of(user, lib)
+            field(tab, 'Subfolder')[0].set_value('loras/mine')
+            boxes(tab)[0].set_value(False)
+            # it goes back to waiting for a moment
+            lib.rows = []
+            lib.waiting = [{'name': 'style_v2.safetensors', 'path': LORA[4:], 'size': 1, 'reason': 'changing',
+                            'why': 'Still changing.', 'since': 1.0}]
+            await tab.refresh_async()
+            lib.waiting = []
+            lib.rows = [row(LORA)]
+            await tab.refresh_async()
+            assert field(tab, 'Subfolder')[0].value == 'loras/mine'  # the edit stayed
+            assert boxes(tab)[0].value is True  # the tick did not: ticked_by_default again
+            # gone for good (moved): the edit goes
+            lib.rows = []
+            await tab.refresh_async()
+            assert LORA not in tab._edits
+            lib.rows = [row(LORA)]
+            await tab.refresh_async()
+            assert field(tab, 'Subfolder')[0].value == 'loras'
+            # another inbox folder: every edit goes
+            field(tab, 'Subfolder')[0].set_value('loras/other')
+            lib.inbox_path = r'D:\Other'
+            await tab.refresh_async()
+            assert tab._edits == {} and field(tab, 'Subfolder')[0].value == 'loras'
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
+
+
+def test_rapid_target_selections_save_one_at_a_time_and_the_latest_wins() -> None:
+    async def _run() -> None:
+        lib = Lib100()
+        lib.inbox_path = DL
+        lib.target_delay = 0.2
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            tab = h['page'].settings_tab
+            tab._on_inbox_target(COMFY)
+            await asyncio.sleep(0.05)  # that save is running now
+            tab._on_inbox_target(COMFY2)
+            tab._on_inbox_target('')
+            tab._on_inbox_target(COMFY2)
+            await until(lambda: not tab._target_saving and tab._target_wanted is None, 8)
+            assert lib.target_calls == [COMFY, COMFY2]  # never two at once; the middle ones were skipped
+            assert lib.target_root == COMFY2
+            assert tab._inbox_target_select.value == COMFY2  # shows what was saved
             h['client'].__exit__(None, None, None)
 
     asyncio.run(_run())
