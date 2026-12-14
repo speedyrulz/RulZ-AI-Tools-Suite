@@ -241,7 +241,7 @@ def test_a_hard_link_frees_no_space_and_is_left_out_unless_included(libs, tmp_pa
     (item,) = lib.plan_batch([b], keep={b: a})['items']
     assert item['frees_no_space'] and not item['included'] and item['refusal'] == ''
     with pytest.raises(ValueError, match='None of these'):
-        lib.delete_many([b], keep={b: a})
+        lib.delete_many([b], keep={b: a}, fingerprint=item and lib.plan_batch([b], keep={b: a})['fingerprint'])
     ans = lib.plan_batch([b], keep={b: a}, include_no_space=[b])
     assert ans['items'][0]['included'] and ans['items'][0]['frees_no_space']
     assert ans['total_bytes'] == 0  # moving a hard link frees nothing
@@ -260,7 +260,7 @@ def test_a_keeper_changed_on_disk_stops_the_batch(libs, tmp_path, copies):
         f.write(b'!')
     lib.delete_many([b, c], keep={b: a, c: a}, fingerprint=fp)
     last = wait_action(lib)['last']
-    assert not last['ok'] and last['done'] == [] and 'kept copy changed on disk' in last['message']
+    assert not last['ok'] and last['done_names'] == [] and 'kept copy changed on disk' in last['message']
     assert copies['more'].exists() and copies['third'].exists()
 
 
@@ -270,17 +270,17 @@ def test_a_keeper_that_left_the_index_stops_the_batch(libs, tmp_path, copies, mo
     real = Library._run_one
     gone = {'done': False}
 
-    def one(self, info, batch=None):
-        out = real(self, info, batch)
+    def one(self, info, batch=None, before=None):
+        out = real(self, info, batch, before)
         if not gone['done']:
             gone['done'] = True
             self._index.delete_key(a)
         return out
 
     monkeypatch.setattr(Library, '_run_one', one)
-    lib.delete_many([b, c], keep={b: a, c: a})
+    lib.delete_many([b, c], keep={b: a, c: a}, fingerprint=lib.plan_batch([b, c], keep={b: a, c: a})['fingerprint'])
     last = wait_action(lib)['last']
-    assert not last['ok'] and last['done'] == ['x.safetensors'] and 'not in the library' in last['message']
+    assert not last['ok'] and last['done_names'] == ['x.safetensors'] and 'not in the library' in last['message']
     assert not copies['more'].exists() and copies['third'].exists()
 
 
@@ -303,7 +303,7 @@ def test_a_keeper_that_vanishes_with_the_held_file_is_put_back(libs, tmp_path, c
     lib.delete_many([b, c], keep={b: a, c: a}, fingerprint=fp)
     last = wait_action(lib)['last']
     assert not last['ok'] and batch.KEEPER_GONE in last['message']
-    assert last['done'] == [] and last['not_done'] == ['x.safetensors', 'x.safetensors']
+    assert last['done_names'] == [] and last['not_done_names'] == ['x.safetensors', 'x.safetensors']
     assert copies['more'].exists() and copies['third'].exists()  # put back; the next one never went
     assert lib.held() == []
     lines = log_lines(tmp_path)
@@ -328,11 +328,12 @@ def test_a_failed_put_back_says_where_the_file_is(libs, tmp_path, copies, monkey
         return out
 
     monkeypatch.setattr(lib, '_op', op)
-    lib.delete_many([b], keep={b: a})
+    lib.delete_many([b], keep={b: a}, fingerprint=lib.plan_batch([b], keep={b: a})['fingerprint'])
     last = wait_action(lib)['last']
-    assert not last['ok'] and 'Putting x.safetensors back failed' in last['message'] and 'Restore' in last['message']
+    assert not last['ok'] and 'Putting %s back failed' % copies['more'] in last['message']
+    assert 'Restore' in last['message']
     assert 'It was put back' not in last['message']
-    assert last['done'] == ['x.safetensors'] and len(lib.held()) == 1
+    assert last['done_names'] == ['x.safetensors'] and len(lib.held()) == 1
 
 
 # ---------------------------------------------------------------- keep_one_plan
@@ -422,6 +423,208 @@ def test_keep_one_then_delete_many_end_to_end(libs, tmp_path, copies):
     assert all(i['included'] for i in ans['items'])
     lib.delete_many(g['delete_keys'], keep=keep, fingerprint=ans['fingerprint'])
     last = wait_action(lib)['last']
-    assert last['ok'] and len(last['done']) == 2
+    assert last['ok'] and len(last['done_names']) == 2
     assert copies['models'].exists() and not copies['more'].exists() and not copies['third'].exists()
     assert lib.duplicates() == []
+
+
+# ---------------------------------------------------------------- review fixes (0.9.0 core review)
+
+def fp_of(lib, keys, keep=None):
+    return lib.plan_batch(keys, keep=keep)['fingerprint']
+
+
+@pytest.mark.parametrize('a,b,same', [
+    (('win', '\\\\?\\C:\\models\\a.st'), ('win', 'C:\\models\\a.st'), True),
+    (('win', '\\\\.\\C:\\models\\a.st'), ('win', 'C:\\models\\a.st'), True),
+    (('win', 'C:\\models\\a.st.'), ('win', 'C:\\models\\a.st'), True),
+    (('win', 'C:\\models. \\a.st  '), ('win', 'C:\\models\\a.st'), True),
+    (('win', 'c:/models//a.st'), ('win', 'C:\\models\\a.st'), True),
+    (('win', '\\\\?\\UNC\\wsl.localhost\\Ubuntu-24.04\\mnt\\c\\models\\a.st'), ('win', 'C:\\models\\a.st'), True),
+    (('win', '\\\\wsl$\\Debian\\h\\x'), ('win', '\\\\wsl.localhost\\debian\\h\\x'), True),  # any distro
+    (('win', '\\\\wsl$\\Debian\\h\\x'), ('wsl', '/h/x'), False),  # another distro than the configured one
+    (('win', '\\\\wsl$\\Debian\\h\\x'), ('win', '\\\\wsl$\\Arch\\h\\x'), False),
+    (('win', '\\\\wsl$\\Debian\\mnt\\c\\models\\a.st'), ('win', 'C:\\models\\a.st'), True),
+    (('wsl', '//mnt/c/models/a.st'), ('win', 'C:\\models\\a.st'), True),
+    (('wsl', '/home//u///x.st'), ('wsl', '/home/u/x.st'), True),
+])
+def test_physical_alias_spellings(a, b, same):
+    assert (physical(*a, distros=D, windows_host=True) == physical(*b, distros=D, windows_host=True)) is same
+
+
+def test_physical_without_any_distro_still_joins_wsl_hosts():
+    assert physical('win', '\\\\wsl$\\Ubuntu\\h\\x', (), True) == physical('win', '\\\\wsl.localhost\\Ubuntu\\h\\x',
+                                                                           (), True)
+
+
+@pytest.mark.skipif(not IS_WIN, reason='8.3 short names are a Windows thing')
+def test_physical_expands_a_short_name(tmp_path):
+    import ctypes
+    long_dir = tmp_path / 'averylongfoldername'
+    long_dir.mkdir()
+    (long_dir / 'a.st').write_bytes(b'x')
+    buf = ctypes.create_unicode_buffer(1024)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(long_dir / 'a.st'), buf, 1024)
+    if not n or '~' not in buf.value:
+        pytest.skip('this volume makes no 8.3 names')
+    assert physical('win', buf.value, D) == physical('win', str(long_dir / 'a.st'), D)
+
+
+def test_a_keep_pair_needs_a_fingerprint(libs, tmp_path, copies):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    with pytest.raises(ValueError, match='fingerprint'):
+        lib.delete_many([b], keep={b: a})
+    assert copies['more'].exists()
+
+
+def test_the_index_failing_after_the_move_still_checks_the_keeper_and_puts_back(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    real_op, real_del = lib._op, lib._index.delete_key
+    away = tmp_path / 'away.safetensors'
+
+    def op(side, req, *args, **kw):
+        out = real_op(side, req, *args, **kw)
+        if req.get('op') == 'hold' and not req.get('dry_run'):
+            shutil.move(str(copies['models']), str(away))
+        return out
+
+    def delete_key(key):
+        if key == b:
+            raise RuntimeError('index write failed (test)')
+        return real_del(key)
+
+    fp = fp_of(lib, [b], {b: a})
+    monkeypatch.setattr(lib, '_op', op)
+    monkeypatch.setattr(lib._index, 'delete_key', delete_key)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and batch.KEEPER_GONE in last['message']
+    assert copies['more'].exists() and lib.held() == [] and last['done_names'] == []
+
+
+def test_the_index_failing_after_the_move_reports_the_file_as_moved(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b, c = k(copies['models']), k(copies['more']), k(copies['third'])
+    real_del = lib._index.delete_key
+    fp = fp_of(lib, [b, c], {b: a, c: a})
+    monkeypatch.setattr(lib._index, 'delete_key',
+                        lambda key: (_ for _ in ()).throw(RuntimeError('index write failed (test)')) if key == b
+                        else real_del(key))
+    lib.delete_many([b, c], keep={b: a, c: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'was moved to the holding folder, but then' in last['message']
+    assert [x['path'] for x in last['done']] == [str(copies['more'])]
+    assert [x['path'] for x in last['not_done']] == [str(copies['third'])]
+    assert not copies['more'].exists() and copies['third'].exists() and copies['models'].exists()
+
+
+def test_a_hold_that_moved_but_gave_no_answer_is_found_in_holding(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    real_op = lib._op
+
+    def op(side, req, *args, **kw):
+        out = real_op(side, req, *args, **kw)
+        if req.get('op') == 'hold' and not req.get('dry_run'):
+            raise batch.OpFailed('os', 'the WSL helper stopped responding (test)')
+        return out
+
+    fp = fp_of(lib, [b], {b: a})
+    monkeypatch.setattr(lib, '_op', op)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'was moved to the holding folder, but then' in last['message']
+    assert last['done_names'] == ['x.safetensors'] and not copies['more'].exists() and len(lib.held()) == 1
+
+
+def test_an_error_in_the_after_move_check_puts_the_file_back(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    real = batch._disk_state
+    calls = {'n': 0}
+
+    def disk_state(lib_, row):
+        calls['n'] += 1
+        if calls['n'] == 2:  # the first is the re-check before the move, the second the check after it
+            raise RuntimeError('boom (test)')
+        return real(lib_, row)
+
+    fp = fp_of(lib, [b], {b: a})
+    monkeypatch.setattr(batch, '_disk_state', disk_state)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'could not be looked at after the other was moved' in last['message']
+    assert 'It was put back' in last['message'] and copies['more'].exists() and lib.held() == []
+
+
+def test_the_source_is_checked_again_before_its_turn(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b, c = k(copies['models']), k(copies['more']), k(copies['third'])
+    real = Library._run_one
+    fp = fp_of(lib, [b, c], {b: a, c: a})
+
+    def one(self, info, batch=None, before=None):
+        out = real(self, info, batch, before)
+        if info['op'] == 'delete' and info['row']['key'] == b:  # c gets a problem flag after the dialog
+            row = self._index.get(c)
+            self._index.put_verify('win', row['real_path'], row['size'], row['mtime'], row['sha256'], 'f' * 64,
+                                   'changed')
+        return out
+
+    monkeypatch.setattr(Library, '_run_one', one)
+    lib.delete_many([b, c], keep={b: a, c: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'This file has a problem now (changed on disk)' in last['message']
+    assert last['done_names'] == ['x.safetensors'] and copies['third'].exists()
+
+
+def test_a_hash_that_is_no_longer_done_refuses_the_source(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    b, c = k(copies['more']), k(copies['third'])
+    real = Library._run_one
+    fp = fp_of(lib, [b, c])
+
+    def one(self, info, batch=None, before=None):
+        out = real(self, info, batch, before)
+        if info['op'] == 'delete' and info['row']['key'] == b:
+            row = self._index.get(c)
+            self._index.set_hash_error('win', row['real_path'], 'read error (test)')
+        return out
+
+    monkeypatch.setattr(Library, '_run_one', one)
+    lib.delete_many([b, c], fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'no longer has the hash' in last['message'] and copies['third'].exists()
+
+
+def test_a_source_turned_off_during_the_wait_is_not_moved(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    b = k(copies['more'])
+    fp = fp_of(lib, [b])
+    real = lib._hash.release
+
+    def release(side, real_path, timeout):
+        lib.set_root_enabled('r-more', False)  # the settings change while the file waits for the hash queue
+        return real(side, real_path, timeout)
+
+    monkeypatch.setattr(lib._hash, 'release', release)
+    lib.delete_many([b], fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'turned off' in last['message'] and copies['more'].exists()
+
+
+def test_the_keeper_recheck_redoes_the_delete_set_link_and_same_file_rules(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    _ans, (e,) = batch.plan(lib, [b], {b: a})
+    sha = e['info']['row']['sha256']
+    assert batch.recheck_keeper(lib, e, sha) == ''
+    assert 'also in the list' in batch.recheck_keeper(lib, dict(e, delete_set={b, a}), sha)
+    real = lib._index.get
+    monkeypatch.setattr(lib._index, 'get', lambda key: dict(real(key), is_link=True) if key == a else real(key))
+    assert 'link now' in batch.recheck_keeper(lib, e, sha)
+    monkeypatch.setattr(lib._index, 'get',
+                        lambda key: dict(real(key), real_path=str(copies['models'])) if key == b else real(key))
+    assert batch.recheck_keeper(lib, e, sha) == batch.SAME_FILE

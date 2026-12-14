@@ -7,6 +7,7 @@ is planned and again right before each file: the per-file work is the same body 
 The functions take the Library and use its internals; service.py has the thin public methods."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -38,11 +39,59 @@ _SAMPLE = re.compile(r'^step(\d{6})_(\d+)\.png\Z')
 
 # ------------------------------------------------------------------ one physical form for a path
 
+def _win_prefix(p: str) -> str:
+    """Separators as backslashes, and the \\\\?\\ \\\\?\\UNC\\ \\\\.\\ \\\\.\\UNC\\ prefixes taken off (they name the same
+    file as the plain path)."""
+    p = p.replace('/', '\\')
+    low = p.lower()
+    for pre, rep in (('\\\\?\\unc\\', '\\\\'), ('\\\\.\\unc\\', '\\\\'), ('\\\\?\\', ''), ('\\\\.\\', '')):
+        if low.startswith(pre):
+            return rep + p[len(pre):]
+    return p
+
+
+def _strip_segments(p: str) -> str:
+    """Trailing dots and spaces of each segment taken off, as Windows does when it opens a path ('.' and '..'
+    stay for normpath)."""
+    drive, rest = ntpath.splitdrive(p)
+    return drive + '\\'.join(s if s in ('.', '..') else s.rstrip(' .') for s in rest.split('\\'))
+
+
+def _long_name(p: str) -> str:
+    """An 8.3 short name (MODELS~1) as its long name, through GetLongPathNameW: only on Windows, only for a path
+    with '~' in it, and only when the path exists (otherwise it is kept as it is; the inode and after-move checks
+    are the safety net)."""
+    if '~' not in p or not fsops.IS_WINDOWS:
+        return p
+    try:
+        import ctypes
+        f = ctypes.windll.kernel32.GetLongPathNameW
+        f.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+        f.restype = ctypes.c_uint32
+        n = f(p, None, 0)
+        if not n:
+            return p
+        buf = ctypes.create_unicode_buffer(n + 1)
+        got = f(p, buf, n + 1)
+        return buf.value if got and buf.value else p
+    except Exception:
+        return p
+
+
+def _posix_norm(p: str) -> str:
+    """Repeated slashes as one (a doubled leading // too), then normpath."""
+    return posixpath.normpath(re.sub(r'/+', '/', p.replace('\\', '/')))
+
+
 def physical(side: str, path: str, distros=(), windows_host: bool | None = None) -> tuple:
-    """(kind, path) that is the same for one physical file seen from Windows or from WSL:
-    \\\\wsl.localhost\\<distro>\\x and \\\\wsl$\\<distro>\\x become ('wsl', '/x') for the configured distro only (case of x
-    kept; another distro's path stays a Windows path), WSL /mnt/<d>/x becomes ('win', '<d>:\\x'), and Windows paths
-    compare case-insensitively. side 'win' on a Linux host is that machine's own file system (kept as it is)."""
+    """(kind, path) that is the same for one physical file however it is spelled, from Windows or from WSL:
+    - \\\\wsl.localhost\\<distro>\\x and \\\\wsl$\\<distro>\\x (also behind \\\\?\\UNC\\) become ('wsl', '/x') for the
+      configured or active distro, and ('wsl:<distro lowercased>', '/x') for any other one (the distro compared
+      without case, the case of x kept); /mnt/<d>/... seen from any distro is the Windows drive;
+    - WSL /mnt/<d>/x becomes ('win', '<d>:\\x');
+    - Windows paths: \\\\?\\ and \\\\.\\ prefixes taken off, / and repeated separators as one \\, trailing dots and
+      spaces of each segment dropped, an existing 8.3 short name made long, compared without case.
+    side 'win' on a Linux host is that machine's own file system (slashes collapsed, case kept)."""
     if windows_host is None:
         windows_host = fsops.IS_WINDOWS
     p = path or ''
@@ -50,17 +99,23 @@ def physical(side: str, path: str, distros=(), windows_host: bool | None = None)
         return ('', '')
     if side == 'win':
         if not windows_host:
-            return ('win', posixpath.normpath(p))
+            return ('win', _posix_norm(p))
+        p = _win_prefix(p)
         m = _UNC.match(p)
-        if m and m.group(1).lower() in {d.lower() for d in distros if d}:
-            rest = (m.group(2) or '').replace('\\', '/')
-            return physical('wsl', '/' + rest.lstrip('/'), distros, windows_host)  # ...\mnt\c\x is C:\x
-        return ('win', ntpath.normcase(ntpath.normpath(p)))
-    q = posixpath.normpath(p.replace('\\', '/'))
+        if m:
+            distro = m.group(1)
+            q = _posix_norm('/' + (m.group(2) or '').replace('\\', '/').lstrip('/'))
+            if distro.lower() in {d.lower() for d in distros if d} or _MNT.match(q):
+                return physical('wsl', q, distros, windows_host)
+            return ('wsl:' + distro.lower(), q)
+        p = ntpath.normpath(_strip_segments(ntpath.normpath(p)))
+        p = _long_name(p)
+        return ('win', ntpath.normcase(ntpath.normpath(_strip_segments(p))))
+    q = _posix_norm(p)
     m = _MNT.match(q)
     if m:
         win = m.group(1).upper() + ':\\' + (m.group(2) or '').replace('/', '\\')
-        return ('win', ntpath.normcase(ntpath.normpath(win)))
+        return physical('win', win, distros, True)
     return ('wsl', q)
 
 
@@ -273,7 +328,7 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
         if item['frees_no_space'] and key not in include:
             continue
         item['included'] = True
-        entries.append({'item': item, 'info': info, 'keeper': keeper})
+        entries.append({'item': item, 'info': info, 'keeper': keeper, 'delete_set': delete_set})
     answer = {'items': items,
               'total_bytes': sum(e['item']['size'] for e in entries if not e['item']['frees_no_space']),
               'fingerprint': fingerprint(entries)}
@@ -305,6 +360,9 @@ def delete_many(lib, keys, keep=None, include_no_space=(), fingerprint_=None) ->
     keys = [keys] if isinstance(keys, str) else list(keys or [])
     if not keys:
         raise ValueError('Choose at least one file.')
+    if fingerprint_ is None and any(isinstance(v, str) and v for v in dict(keep or {}).values()):
+        raise ValueError('Keeping one copy needs the plan you confirmed: plan the batch first and pass its '
+                         'fingerprint.')
     lib._check_idle()
     answer, entries = plan(lib, keys, keep, include_no_space)
     if fingerprint_ is not None and answer['fingerprint'] != fingerprint_:
@@ -322,6 +380,17 @@ def delete_many(lib, keys, keep=None, include_no_space=(), fingerprint_=None) ->
     t.start()
 
 
+@contextlib.contextmanager
+def _pinned(lib, distro: str):
+    """While the app closes, the distro is no longer handed out (Library._wsl_distro): the batch's own after-move
+    steps for the file it just moved (keeper check, look-up, put-back) still use the distro of the batch."""
+    lib._op_pin.distro = distro or ''
+    try:
+        yield
+    finally:
+        lib._op_pin.distro = ''
+
+
 def _disk_state(lib, row: dict) -> tuple:
     """(present, size, mtime) of an index row's file on its own side right now (a WSL file: one agent run).
     present None when it cannot be told."""
@@ -329,7 +398,7 @@ def _disk_state(lib, row: dict) -> tuple:
     try:
         st = lib._op(side, {'op': 'stat', 'path': row['path'], 'roots': lib._all_roots(side)})
     except OpFailed as e:
-        log.warning('could not look at the kept copy %s: %s', row['path'], e.message)
+        log.warning('could not look at %s: %s', row['path'], e.message)
         return None, None, None
     if not st.get('exists'):
         return False, None, None
@@ -338,13 +407,40 @@ def _disk_state(lib, row: dict) -> tuple:
     return True, st.get('size'), st.get('mtime')
 
 
-def recheck_keeper(lib, item: dict, sha: str) -> str:
-    """Right before a keep pair's file goes: the keeper is still in the index, its hash finished and current with
-    the file's SHA-256, no problem flag, its source still on, and its size and mtime on disk still those of the
-    index. '' = fine, else why not."""
+def recheck_source(lib, e: dict) -> str:
+    """Right before a file goes: its index row is still there with the size and mtime of the plan; a file whose
+    hash was done when planned (always for a keep pair) still has that SHA-256, done; a keep pair's file still has a
+    current hash and no problem flag. '' = fine."""
+    item, planned = e['item'], e['info']['row']
+    row = lib._index.get(item['key'])
+    if row is None:
+        return 'This file is not in the library any more.'
+    if not same_stat(row['size'], row['mtime'], planned['size'], planned['mtime']):
+        return 'This file changed on disk since you looked.'
+    if item['keeper_key'] or (planned.get('hash_state') == 'done' and planned.get('sha256')):
+        if row.get('hash_state') != 'done' or row.get('sha256') != planned.get('sha256'):
+            return 'This file no longer has the hash it had when you looked.'
+    if item['keeper_key']:
+        if not lib._hash_ok(row):
+            return 'This file has no finished, current hash.'
+        flags = problem_flags(lib, row)
+        if flags:
+            return 'This file has a problem now (%s).' % ', '.join(flags)
+    return ''
+
+
+def recheck_keeper(lib, e: dict, sha: str) -> str:
+    """Right before a keep pair's file goes, every keeper rule again: the keeper is in the index, not in the delete
+    set, not a link, its source on, its hash finished and current with the file's SHA-256, no problem flag, not the
+    same physical file as the file, and its size and mtime on disk still those of the index. '' = fine."""
+    item = e['item']
     k = lib._index.get(item['keeper_key'] or '')
     if k is None:
         return 'The kept copy is not in the library any more.'
+    if item['keeper_key'] in e.get('delete_set', ()):
+        return 'The kept copy is also in the list to move to Holding.'
+    if k.get('is_link'):
+        return 'The kept copy is a link now.'
     if lib._refusal(k):
         return 'The kept copy cannot be checked: %s' % lib._refusal(k)
     if not lib._hash_ok(k) or k['sha256'] != sha:
@@ -352,6 +448,10 @@ def recheck_keeper(lib, item: dict, sha: str) -> str:
     flags = problem_flags(lib, k)
     if flags:
         return 'The kept copy has a problem now (%s).' % ', '.join(flags)
+    row = lib._index.get(item['key']) or e['info']['row']
+    distros = _distros(lib)
+    if physical_set(row, distros) & physical_set(k, distros):
+        return SAME_FILE
     present, size, mtime = _disk_state(lib, k)
     if present is None:
         return 'The kept copy could not be looked at on the disk.'
@@ -379,23 +479,81 @@ def _put_back(lib, info: dict, res: dict, bid: str) -> tuple:
     return ok, message
 
 
+def _where(lib, info: dict, since: float) -> tuple:
+    """After a hold that did not answer cleanly: ('held', {'id', 'holding'}) when a Holding entry made by this batch
+    holds the file, ('here', None) when the file is still in its place, ('unknown', None) otherwise."""
+    side, path = info['side'], info['row']['path']
+    holding = info.get('holding_planned') or ''
+    try:
+        if holding:
+            for x in lib._op(side, {'op': 'held-list', 'holdings': [holding]})['entries']:
+                if (x.get('held_at') or 0) >= since - 2 and any(
+                        f.get('model') and f.get('orig_path') == path for f in x.get('files') or []):
+                    return 'held', {'id': x['id'], 'holding': x['holding']}
+    except Exception:
+        log.exception('looking up the holding entry of %s failed', path)
+    try:
+        present, _size, _mtime = _disk_state(lib, info['row'])
+    except Exception:
+        present = None
+    if present is True:
+        return 'here', None
+    return 'unknown', None
+
+
+def _check_after_move(lib, e: dict, info: dict, held: dict, bid: str) -> tuple:
+    """The keeper must still be on disk, unchanged, after its pair's file went to Holding; else the file goes back
+    at once. ('kept' | 'back' | 'stuck', message). Never raises."""
+    item, keeper = e['item'], e['keeper']
+    try:
+        present, size, mtime = _disk_state(lib, keeper)
+    except Exception:
+        log.exception('looking at the kept copy %s failed', keeper.get('path'))
+        present, size, mtime = None, None, None
+    if present is True and same_stat(size, mtime, keeper['size'], keeper['mtime']):
+        return 'kept', ''
+    if present is False:
+        first = KEEPER_GONE[:KEEPER_GONE.index(' It was put back.')]
+    elif present is None:
+        first = 'The kept copy could not be looked at after the other was moved.'
+    else:
+        first = 'The kept copy changed when the other was moved.'
+    try:
+        back, why = _put_back(lib, info, held or {}, bid)
+    except Exception as err:
+        log.exception('putting %s back failed', item['path'])
+        back, why = False, str(err) or 'error'
+    if back:
+        return 'back', (KEEPER_GONE if present is False else first + ' It was put back.') + ' Rescan to list it again.'
+    return 'stuck', ('%s Putting %s back failed (%s): it is in Holding (entry %s), use Restore there.'
+                     % (first, item['path'], why, (held or {}).get('id')))
+
+
+def _file_ref(item: dict) -> dict:
+    return {'name': item['name'], 'path': item['path'], 'key': item['key']}
+
+
 def run_batch(lib, bid: str, entries: list) -> None:
     """The batch's one worker thread: per file in order, stop on Cancel or closing (between files only), re-check
-    the keeper, plan the file again (the model must be the one confirmed), hold it through the single-action body,
-    then check that the keeper is still there (else put the file back at once). The first failure stops the batch;
-    files already done stay in Holding."""
+    the file and its keeper, plan the file again (the model must be the one confirmed), hold it through the
+    single-action body (the source's refusal checked again right before the move), then check that the keeper is
+    still there (else put the file back at once). A hold that may have moved the file without a clean answer is
+    looked up in its holding folder and checked the same way. The first failure stops the batch; files already
+    done stay in Holding."""
     total = len(entries)
-    done: list = []
-    stuck = ''
+    done: list = []  # items whose file is in Holding
     ok, message, code = True, '', ''
+    distro = lib._active or ''
     lib._current_batch = bid
     lib._log_action({'event': 'start', 'action': bid, 'op': 'batch', 'kind': 'batch', 'side': None,
                      'paths': [e['info']['row']['path'] for e in entries],
                      'sizes': [e['item']['size'] for e in entries], 'target': '', 'partials': [], 'entries': [],
                      'keep': {e['item']['key']: e['item']['keeper_key'] for e in entries if e['item']['keeper_key']}})
+    suffix_done = 0  # files moved before the one that stopped the batch
     try:
         for i, e in enumerate(entries):
             item = e['item']
+            suffix_done = len(done)
             if lib._shutdown.is_set():
                 ok, code, message = False, 'cancelled', 'Stopped: the app is closing.'
                 break
@@ -405,66 +563,80 @@ def run_batch(lib, bid: str, entries: list) -> None:
             with lib._lock:
                 lib._act.update(name=item['name'], done=i, total=total, phase='')
             sha = e['info']['row'].get('sha256')
-            if item['keeper_key']:
-                why = recheck_keeper(lib, item, sha)
-                if why:
-                    ok, code, message = False, 'changed', '%s was not moved: %s' % (item['name'], why)
-                    break
+            why = recheck_source(lib, e)
+            if not why and item['keeper_key']:
+                why = recheck_keeper(lib, e, sha)
+            if why:
+                ok, code, message = False, 'changed', '%s was not moved: %s' % (item['path'], why)
+                break
             try:
                 info = lib._plan('delete', key=item['key'])
             except (ValueError, OpFailed) as err:
                 ok, code = False, getattr(err, 'code', '') or 'changed'
-                message = '%s was not moved: %s' % (item['name'], getattr(err, 'message', None) or str(err))
+                message = '%s was not moved: %s' % (item['path'], getattr(err, 'message', None) or str(err))
                 break
             mf = _model_file(info)
             if mf.get('path') != item['path'] or int(mf.get('size') or 0) != item['size'] \
                     or mf.get('ident') != item['model_ident'] or info['row'].get('sha256') != sha:
                 ok, code = False, 'changed'
-                message = '%s was not moved: it changed since you looked.' % item['name']
+                message = '%s was not moved: it changed since you looked.' % item['path']
                 break
-            one_ok, one_msg, one_code, result = lib._run_one(info, batch=bid)
-            if not one_ok:
-                ok, code, message = False, one_code or 'os', '%s was not moved: %s' % (item['name'], one_msg)
+            if lib._shutdown.is_set():  # no new file once closing has begun
+                ok, code, message = False, 'cancelled', 'Stopped: the app is closing.'
                 break
-            if item['keeper_key']:
-                present, size, mtime = _disk_state(lib, e['keeper'])
-                if present is not True or not same_stat(size, mtime, e['keeper']['size'], e['keeper']['mtime']):
-                    back, why = _put_back(lib, info, result or {}, bid)
-                    code = 'changed'
-                    ok = False
-                    if present is False:
-                        first = KEEPER_GONE[:KEEPER_GONE.index(' It was put back.')]
-                    elif present is None:
-                        first = 'The kept copy could not be looked at after the other was moved.'
-                    else:
-                        first = 'The kept copy changed when the other was moved.'
-                    if back:
-                        message = ('%s It was put back. Rescan to list it again.' % first if present is not False
-                                   else KEEPER_GONE + ' Rescan to list it again.')
-                    else:
-                        message = ('%s Putting %s back failed (%s): it is in Holding (entry %s), use Restore there.'
-                                   % (first, item['name'], why, (result or {}).get('id')))
-                        stuck = item['name']  # it is in Holding: listed with the files done
+
+            def still_allowed(key=item['key']) -> None:
+                row = lib._index.get(key)
+                why_now = lib._refusal(row) if row is not None else 'That file is not in the library any more.'
+                if why_now:
+                    raise OpFailed('changed', why_now)
+
+            started = time.time()
+            one_ok, one_msg, one_code, _result = lib._run_one(info, batch=bid, before=still_allowed)
+            held = info.get('held_answer')  # set by _do_hold right after the move, before anything else
+            if held is None and not one_ok:
+                with _pinned(lib, distro):
+                    where, found = _where(lib, info, started)
+                if where == 'here':
+                    ok, code, message = False, one_code or 'os', '%s was not moved: %s' % (item['path'], one_msg)
                     break
-            done.append(item['name'])
+                if where == 'unknown':
+                    ok, code = False, one_code or 'os'
+                    message = ('%s may have been moved to the holding folder (%s), but it could not be found there '
+                               'or in its place: check the Holding tab, then rescan.' % (item['path'], one_msg))
+                    break
+                held = found
+            # the file is in Holding now
+            if item['keeper_key']:
+                with _pinned(lib, distro):
+                    state, after = _check_after_move(lib, e, info, held, bid)
+                if state != 'kept':
+                    ok, code, message = False, 'changed', after
+                    if state == 'stuck':
+                        done.append(item)
+                    break
+            done.append(item)
             with lib._lock:
                 lib._act['done'] = i + 1
+            if not one_ok:
+                ok, code = False, one_code or 'os'
+                message = '%s was moved to the holding folder, but then: %s' % (item['path'], one_msg)
+                suffix_done = len(done) - 1
+                break
         else:
             message = 'Moved %d file%s to the holding folder.' % (len(done), '' if len(done) == 1 else 's')
     except Exception as err:
         log.exception('the batch %s failed', bid)
         ok, code, message = False, 'os', str(err) or 'The batch failed.'
+        suffix_done = len(done)
     finally:
-        if not ok and done:
-            message += ' %d file%s moved before this stay in Holding.' % (len(done), '' if len(done) == 1 else 's')
-        if stuck:
-            done.append(stuck)
-        not_done = [e['item']['name'] for e in entries]
-        for n in done:
-            if n in not_done:
-                not_done.remove(n)
+        if not ok and suffix_done:
+            message += ' %d file%s moved before this stay in Holding.' % (suffix_done, '' if suffix_done == 1 else 's')
+        done_keys = {x['key'] for x in done}
+        done_refs = [_file_ref(x) for x in done]
+        not_done_refs = [_file_ref(e['item']) for e in entries if e['item']['key'] not in done_keys]
         lib._log_action({'event': 'end', 'action': bid, 'op': 'batch', 'ok': ok, 'code': code, 'message': message,
-                         'result': {'done': done, 'not_done': not_done}})
+                         'result': {'done': done_refs, 'not_done': not_done_refs}})
         lib._current_aid = None
         lib._current_batch = None
         (log.info if ok else log.warning)('batch %s %s: %s', bid, 'done' if ok else 'stopped', message)
@@ -472,7 +644,10 @@ def run_batch(lib, bid: str, entries: list) -> None:
             lib._act.update(running=False, phase='', done=len(done), message=message if ok else '',
                             error='' if ok else message, error_code=code,
                             last={'op': 'batch', 'ok': ok, 'message': message, 'time': time.time(),
-                                  'done': done, 'not_done': not_done, 'key': None, 'from_key': None})
+                                  'done': done_refs, 'not_done': not_done_refs,
+                                  'done_names': [x['name'] for x in done_refs],
+                                  'not_done_names': [x['name'] for x in not_done_refs],
+                                  'key': None, 'from_key': None})
         lib._start_pickle_check()
         lib._release_index()
 

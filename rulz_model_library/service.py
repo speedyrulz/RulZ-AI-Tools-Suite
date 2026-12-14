@@ -72,6 +72,7 @@ UPDATES_QUIET = 120.0  # 0.8.0: the daily Civitai update check never starts in t
 PREVIEW_SAMPLES = previews.MAX_RUN_SAMPLES  # the linked run's pictures shown under the main one
 RUNS_CACHE_SECONDS = 30.0  # the Trainer's run records are read again after this long (a preview asks for them)
 PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let go of its file
+BATCH_CLOSE_WAIT = 120.0  # 0.9.0: close() waits this long for a batch to finish its current file
 WORKFLOW_PLAN_NAMES = 10  # a rename, move or delete plan names at most this many workflows that use the file
 PICKLE_KEEP = 200  # at most this many references of each kind are kept in the index per file
 PREVIEW_CACHE_SECONDS = 3.0  # one open file asks for its picture list ~13 times: they share one listing this long
@@ -246,6 +247,7 @@ class Library:
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
         self._current_aid: str | None = None  # id of the file action the worker is running (action_history: "running")
         self._current_batch: str | None = None  # 0.9.0: id of the batch the worker is running (its own "running" row)
+        self._op_pin = threading.local()  # 0.9.0: batch.py's distro for its after-move steps while the app closes
         # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
         self._notes = notes.NotesStore(self._dir)
         self._extra_rev = 0  # bumped by a notes change or a finished preview download (part of view_version)
@@ -2424,7 +2426,8 @@ class Library:
         """Run one fsops operation on a side (Windows in this process, WSL through the agent)."""
         if side == 'win':
             return fileops.run_win(req, self._progress_add if track else None, cancel, notify)
-        distro = self._wsl_distro()
+        # 0.9.0: while the app closes, a batch's after-move steps for the file it just moved keep their distro
+        distro = self._wsl_distro() or getattr(self._op_pin, 'distro', '') or ''
         if not distro:
             raise OpFailed('unsupported', 'WSL did not answer.' if self._unanswered else 'WSL is not available.')
         return fileops.run_wsl(distro, req, self._progress_set if track else None, cancel, notify)
@@ -2902,12 +2905,12 @@ class Library:
             self._start_pickle_check()
             self._release_index()
 
-    def _run_one(self, info: dict, batch: str | None = None) -> tuple:
+    def _run_one(self, info: dict, batch: str | None = None, before=None) -> tuple:
         """The body of one file action, shared by single actions and the batch (0.9.0): its own action id, the start
         and end lines in actions.log (with 'batch' naming the batch id when it runs in one), the hash-queue release
         and unblock for its file, the pickle-idle wait, then _do_<kind>. Returns (ok, message, code, result); never
         raises for a failed action. The caller updates the status, restarts the pickle check and releases the
-        index."""
+        index. before (the batch): called after the waits, right before _do_<kind>; it raises OpFailed to refuse."""
         aid = os.urandom(6).hex()
         self._current_aid = aid
         row = info.get('row')
@@ -2934,6 +2937,8 @@ class Library:
                 # the pickle check never starts a file once an action runs; one it has open is let go of first
                 if not self._pickle_idle.wait(PICKLE_WAIT):
                     raise OpFailed('busy', 'The file is still being checked for unsafe code: try again in a moment.')
+            if before is not None:
+                before()
             result, message = getattr(self, '_do_' + info['kind'])(info)
             ok = True
         except OpFailed as e:
@@ -2973,6 +2978,7 @@ class Library:
         row = info['row']
         req = self._ready_holding(info['side'], self._bound(info), info.get('holding_planned'))
         res = self._op(info['side'], req)
+        info['held_answer'] = {'id': res.get('id'), 'holding': res.get('holding')}  # moved: the batch needs this
         self._index.delete_key(row['key'])
         result = {'id': res.get('id'), 'holding': res.get('holding')}
         msg = 'Moved to the holding folder (%s).' % res.get('holding')
@@ -3701,7 +3707,8 @@ class Library:
         self._act_cancel.set()  # a copy stops (its partial is removed); a hold or restore runs to its end
         act = self._act_thread
         if act is not None and act is not threading.current_thread():
-            act.join(10)
+            # a batch finishes its current file, with its keeper check and put-back (batch.py), before the index closes
+            act.join(BATCH_CLOSE_WAIT if self._act.get('op') == 'batch' else 10)
         self._hash.close()
         with self._lock:  # _closed is set: no new pickle thread starts after this list is taken
             pickle_ts = [t for t in self._pickle_threads if t is not threading.current_thread()]

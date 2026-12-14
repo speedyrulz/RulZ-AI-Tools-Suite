@@ -1841,8 +1841,11 @@ Only Delete (move to Holding). No batch rename or move.
 - Answer: `{'items': [{key, name, path, side, size, keeper_key, frees_no_space, refusal, warnings, model_ident}],
   'total_bytes', 'fingerprint'}`. The batch fingerprint is a SHA-256 over, per included item in order: key, model
   file path, size and ident, keeper key, plus the keeper's size and mtime. **Side files are not in the batch
-  fingerprint**: when two same-stem models share side files, those side files go with whichever model is held last;
-  the dialog says side files move with their model.
+  fingerprint**: side files belong to a model only by exact stem, and while two same-stem models are both in the
+  folder their side files are shared and stay where they are (the plan warns "shared ... stay where they are").
+  Each file is planned again right before its hold, so once one same-stem model has gone to Holding the side files
+  are no longer shared and move with the other one when (and if) it is held. The dialog says side files move with
+  their model unless shared.
 - WSL: the dry run for many WSL files is one agent run, through a new list-taking op (`hold` dry runs for a list of
   requests, each answered or refused on its own). Windows files are planned in this process.
 
@@ -1888,3 +1891,54 @@ Only Delete (move to Holding). No batch rename or move.
   `apps/RulZ-AI-Trainer`; otherwise none.
 - UI: a Runs view listing the runs; tick the epochs to keep; at least one stays ticked; Confirm -> `plan_batch` of
   the unticked ones -> `delete_many`. Same dialog, progress and result as above.
+
+## As built (0.9.0 core review)
+
+Review fixes (each has a test in `tests/test_090_*.py` that fails on the code before the review):
+
+- **Closing during a batch**: no new file starts once closing has begun (checked between files and again right
+  before the hold). The file in progress finishes its after-move steps (keeper check, Holding look-up, put-back) with
+  the distro the batch started with, even though `_wsl_distro()` answers nothing while closing; `close()` waits up to
+  `BATCH_CLOSE_WAIT` (120 s) for a batch's worker instead of 10 s.
+- **A hold that moved the file and then failed**: `_do_hold` records the hold's answer on the plan right after the
+  move. When the per-file body fails without it, the file is looked up in its holding folder (an entry made by this
+  batch whose model came from that path) or on disk. Whenever the file is in Holding the keeper check and put-back
+  still run, and the file is reported as moved ("was moved to the holding folder, but then: ..."), put back, or
+  "may have been moved ... check the Holding tab" when neither place can confirm it. Any error in the after-move
+  check counts as "could not be looked at" and the file is put back.
+- **Path spellings** (`physical`): `\\?\`, `\\?\UNC\`, `\\.\`, `\\.\UNC\` prefixes; `/` and repeated separators;
+  trailing dots and spaces of each Windows segment; a doubled leading `//` and repeated `/` on WSL;
+  `wsl$` and `wsl.localhost` are one host for any distro (compared without case): the active or configured distro
+  maps to `('wsl', /x)`, another one to `('wsl:<distro>', /x)`; `/mnt/<d>/` seen through any distro is the Windows
+  drive. An existing 8.3 short name is made long (`GetLongPathNameW`, only for paths with `~`). Known gap: a short
+  name of a path that does not exist, and bind mounts or other aliases nothing can name; the hard-link check
+  (device + inode) and the after-move keeper check stay the safety net.
+- **Source re-check before each file**: the index row is still there with the planned size and mtime; a file whose
+  hash was done when planned (always for a keep pair) still has that SHA-256 with state done; a keep pair's file has
+  a current hash and no problem flag. Flags do not stop a plain (no keeper) delete, as in its plan.
+- **Settings changed during the waits**: right after the hash-queue release and the pickle wait, immediately before
+  the hold, `_refusal(row)` is checked again with the current settings (`_run_one(before=...)`, batch only).
+- **Keeper re-check** redoes every keeper rule: not in the delete set, not a link, same-physical-file, source on,
+  hash, flags, and size and mtime on disk.
+- **Reporting**: `last.done` / `last.not_done` are `[{name, path, key}]`; `done_names` / `not_done_names` keep the
+  names. Messages name the file by its path. The batch end line's `result` carries the same lists.
+- **Fingerprint**: `delete_many` with a non-empty keep map needs a fingerprint (ValueError without one).
+
+Safer choices made where the text above is silent:
+
+- A Hugging Face cache copy is never a keeper (the cache can remove it by itself). Owner to confirm.
+- The file's own problem flags also block a keep pair; both hashes must be finished and current.
+- The same-file refusal applies to any file of the batch that is any keeper seen through another path, to a file that
+  is itself a keeper in the list, and to a second name of one file in one batch; `keep_one_plan` leaves a second
+  alias of a deleted copy alone.
+- Both the active and the configured distro count as "configured" for the UNC form.
+- The after-hold check also compares size and mtime; a look that fails counts as gone (the file is put back). After a
+  put-back the index row is not re-inserted: the message says to rescan.
+- `total_bytes` counts model files only, without hard links of their keeper.
+- Additions: `included` on each plan item, `fileop -` (JSON on stdin, `hold-plan` only), `batch` on every History
+  row, `keep` in the batch start line.
+- Each file is planned again right before its hold (same-stem side files, see above); a WSL keep pair costs four
+  agent runs per file (keeper stat, dry run, hold, keeper stat), the plan one run for the whole list.
+- Runs view: the Trainer lives in `apps/RulzTrainer` (not `apps/RulZ-AI-Trainer`); samples only for the Trainer's
+  own `<job>_<step:06d>` names and unprefixed `samples/step<step:06d>_<i>.png`. `runs_view` returns picture paths:
+  the UI must serve them through a route that checks each picture again.

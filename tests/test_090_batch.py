@@ -93,7 +93,7 @@ def test_single_delete_still_logs_and_reports_as_before(libs, three, tmp_path, m
     scan_and_wait(lib)
     calls = []
     real = Library._run_one
-    monkeypatch.setattr(Library, '_run_one', lambda self, info, batch=None: calls.append(batch) or real(self, info, batch))
+    monkeypatch.setattr(Library, '_run_one', lambda self, info, batch=None, before=None: calls.append(batch) or real(self, info, batch, before))
     key = win_key(three / 'a.safetensors')
     lib.delete(key)
     st = wait_action(lib)
@@ -114,7 +114,7 @@ def test_the_batch_runs_each_file_through_the_shared_body(libs, three, monkeypat
     calls = []
     real = Library._run_one
     monkeypatch.setattr(Library, '_run_one',
-                        lambda self, info, batch=None: calls.append((info['op'], batch)) or real(self, info, batch))
+                        lambda self, info, batch=None, before=None: calls.append((info['op'], batch)) or real(self, info, batch, before))
     keys = [win_key(three / (n + '.safetensors')) for n in 'abc']
     lib.delete_many(keys, fingerprint=lib.plan_batch(keys)['fingerprint'])
     st = wait_action(lib)
@@ -174,9 +174,11 @@ def test_delete_many_holds_each_file_in_its_own_entry_and_logs_the_batch(libs, t
     lib.delete_many(keys, fingerprint=plan['fingerprint'])
     st = wait_action(lib)
     last = st['last']
-    assert last['ok'] and last['op'] == 'batch' and last['done'] == ['a.safetensors', 'b.safetensors', 'c.safetensors']
-    assert last['not_done'] == [] and last['key'] is None and last['from_key'] is None
-    assert set(last) == {'op', 'ok', 'message', 'time', 'done', 'not_done', 'key', 'from_key'}
+    assert last['ok'] and last['op'] == 'batch' and last['done_names'] == ['a.safetensors', 'b.safetensors', 'c.safetensors']
+    assert last['not_done_names'] == [] and last['key'] is None and last['from_key'] is None
+    assert set(last) == {'op', 'ok', 'message', 'time', 'done', 'not_done', 'done_names', 'not_done_names', 'key',
+                         'from_key'}
+    assert last['done'][0] == {'name': 'a.safetensors', 'path': str(three / 'a.safetensors'), 'key': keys[0]}
     assert st['op'] == 'batch' and st['done'] == 3 and st['total'] == 3
     assert os.listdir(three) == []  # the side file went with its model
     held = lib.held()
@@ -239,8 +241,8 @@ def test_the_first_failure_stops_the_batch_and_done_files_stay_held(libs, three,
     monkeypatch.setattr(lib, '_plan', plan)
     lib.delete_many(keys, fingerprint=fp)
     last = wait_action(lib)['last']
-    assert not last['ok'] and last['done'] == ['a.safetensors']
-    assert last['not_done'] == ['b.safetensors', 'c.safetensors']
+    assert not last['ok'] and last['done_names'] == ['a.safetensors']
+    assert last['not_done_names'] == ['b.safetensors', 'c.safetensors']
     assert 'b.safetensors was not moved' in last['message'] and 'stay in Holding' in last['message']
     assert (three / 'b.safetensors').exists() and (three / 'c.safetensors').exists()
     assert not (three / 'a.safetensors').exists() and len(lib.held()) == 1
@@ -253,8 +255,8 @@ def test_cancel_or_closing_stops_between_files(libs, three, monkeypatch, how):
     keys = [win_key(three / (n + '.safetensors')) for n in 'abc']
     real = Library._run_one
 
-    def one(self, info, batch=None):
-        out = real(self, info, batch)  # the file in progress finishes
+    def one(self, info, batch=None, before=None):
+        out = real(self, info, batch, before)  # the file in progress finishes
         if how == 'cancel':
             self.cancel_action()
         else:
@@ -264,8 +266,8 @@ def test_cancel_or_closing_stops_between_files(libs, three, monkeypatch, how):
     monkeypatch.setattr(Library, '_run_one', one)
     lib.delete_many(keys)
     last = wait_action(lib)['last']
-    assert not last['ok'] and last['done'] == ['a.safetensors']
-    assert last['not_done'] == ['b.safetensors', 'c.safetensors']
+    assert not last['ok'] and last['done_names'] == ['a.safetensors']
+    assert last['not_done_names'] == ['b.safetensors', 'c.safetensors']
     assert ('Cancelled' if how == 'cancel' else 'closing') in last['message']
     assert lib.action_status()['error_code'] == 'cancelled'
     lib._shutdown.clear()
@@ -657,7 +659,47 @@ def test_wsl_hard_link_frees_no_space(libs, monkeypatch):
 def test_wsl_keeper_that_vanishes_is_put_back(libs, monkeypatch):
     fake, lib, (a, b, c) = wsl_keep_lib(libs, monkeypatch)
     fake.vanish = True
-    lib.delete_many([b], keep={b: a})
+    lib.delete_many([b], keep={b: a}, fingerprint=lib.plan_batch([b], keep={b: a})['fingerprint'])
     last = wait_action(lib)['last']
-    assert not last['ok'] and batch.KEEPER_GONE in last['message'] and last['not_done'] == ['b.safetensors']
+    assert not last['ok'] and batch.KEEPER_GONE in last['message'] and last['not_done_names'] == ['b.safetensors']
     assert ('restore', False, False) in fake.launches and WSL_FILES[1] in fake.present
+
+
+# ---------------------------------------------------------------- closing during a batch (review fix 1)
+
+def test_closing_during_a_wsl_hold_still_puts_the_file_back(libs, monkeypatch):
+    fake, lib, (a, b, c) = wsl_keep_lib(libs, monkeypatch)
+    fake.vanish = True
+    real = fake.hold_answer
+
+    def hold_answer(r, dry):
+        out = real(r, dry)
+        if not dry:
+            lib._shutdown.set()  # close() begins while the file is moving
+        return out
+
+    fake.hold_answer = hold_answer
+    lib.delete_many([b], keep={b: a}, fingerprint=lib.plan_batch([b], keep={b: a})['fingerprint'])
+    last = wait_action(lib)['last']
+    assert not last['ok'] and batch.KEEPER_GONE in last['message']
+    assert WSL_FILES[1] in fake.present and ('restore', False, False) in fake.launches
+
+
+def test_closing_during_a_wsl_hold_finishes_that_file_and_starts_no_other(libs, monkeypatch):
+    fake, lib, (a, b, c) = wsl_keep_lib(libs, monkeypatch)
+    real = fake.hold_answer
+
+    def hold_answer(r, dry):
+        out = real(r, dry)
+        if not dry:
+            lib._shutdown.set()
+        return out
+
+    fake.hold_answer = hold_answer
+    fp = lib.plan_batch([b, c], keep={b: a})['fingerprint']
+    lib.delete_many([b, c], keep={b: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert last['message'].startswith('Stopped: the app is closing.')
+    assert last['done_names'] == ['b.safetensors'] and last['not_done_names'] == ['c.safetensors']
+    assert fake.present == {WSL_FILES[0], WSL_FILES[2]}
+    assert [x for x in fake.launches if x[0] == 'hold' and not x[1]] == [('hold', False, False)]
