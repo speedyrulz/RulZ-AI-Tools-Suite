@@ -210,6 +210,37 @@ def load_run(path: Path) -> Run:
     return Run(path, job, cfg.get('model_arch'), cfg, status, probes, checkpoints, images, samples, lr, loss,
                errors, bool(status.get('done')), race or None, images_by_racer)
 
+# The files a running trainer keeps writing.
+LIVE_FILES = ('status.json', 'likeness.jsonl', 'train.log')
+
+
+def data_time(run: Run) -> float | None:
+    """The newest modification time (epoch seconds) of the run's live files, None when there is none. Never raises."""
+    newest = None
+    for name in LIVE_FILES:
+        try:
+            mtime = (Path(run.path) / name).stat().st_mtime
+        except (OSError, ValueError, TypeError):
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    return newest
+
+
+def data_age_text(seconds: float) -> str:
+    """How old data is in plain words: just now, 3 min ago, 2 h 5 min ago, 3 days ago."""
+    seconds = max(0, seconds)
+    if seconds < 60:
+        return 'just now'
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f'{minutes} min ago'
+    hours = minutes // 60
+    if hours < 24:
+        return f'{hours} h {minutes % 60} min ago'
+    days = hours // 24
+    return f'{days} day{"s" if days != 1 else ""} ago'
+
 
 def _owner_probes(run: Run) -> tuple[str | None, list[ProbePoint]]:
     """(the racer that owns the run's result, its probes). Outside a race: (None, all probes). In a race the winner

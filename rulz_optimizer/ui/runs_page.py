@@ -3,14 +3,202 @@ flaws, flaws ticked from the images, proposed fixes and the exported next config
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from nicegui import ui
 
 from .. import bridge, runs
 from . import common, theme
 from .common import AppState, Output
+
+LIVE_SECONDS = 60  # how often the Live check re-reads a run that is not finished
+MAX_SETTING_ROWS = 40  # rows of "Settings that differ" shown before "and N more"
+LIVE_HINT = "This view checks for new data every minute. A vast.ai run is only as fresh as its last pull."
+
+
+def status_line(text: str, icon: str, css: str) -> ui.row:
+    """One line with an icon and a word-bearing text in a status colour (never colour alone)."""
+    row = ui.row().classes("items-start gap-2 no-wrap w-full")
+    with row:
+        ui.icon(icon).classes(css)
+        ui.label(text).classes(f"text-sm min-w-0 {css}")
+    return row
+
+
+def read_live(path: Path) -> tuple[Any, list[Any], float | None]:
+    """Re-read a run folder: (the run, its live findings, the time of its newest data). Blocking: run it off the UI thread."""
+    from .. import diagnose
+
+    run = runs.load_run(path)
+    return run, diagnose.live_findings(run), runs.data_time(run)
+
+
+class LiveCheck:
+    """The "Live check" section of a run that is not finished: its contents are redrawn by tick(), nothing else on the
+    page is touched, so the flaws and fixes the user ticked stay. The timer stops (stop()) when another run is opened
+    (`alive` turns false), when the section is deleted, when the run is seen finished, or with the client."""
+
+    def __init__(self, run: Any, findings: list[Any], when: float | None, alive: Callable[[], bool],
+                 reload: Callable[[], Any]) -> None:
+        self.run, self.alive, self.busy, self.stopped = run, alive, False, False
+        with common.section("Live check", "monitor_heart"):
+            self.box = ui.column().classes("w-full gap-1")
+            self.draw(findings, when)
+            common.secondary_button("Reload run", "refresh", reload, small=True)
+            self.timer = ui.timer(LIVE_SECONDS, self.tick)
+
+    def draw(self, findings: list[Any], when: float | None) -> None:
+        self.box.clear()
+        with self.box:
+            age = "no run data yet" if when is None else runs.data_age_text(time.time() - when)
+            ui.label(f"Data from {age}.").classes("text-sm rulz-muted")
+            ui.label(LIVE_HINT).classes("text-xs rulz-faint")
+            for f in findings:
+                bad = f.severity == "bad"
+                status_line(f"{'Problem' if bad else 'Warning'}: {f.detail}", "error" if bad else "warning",
+                            "rz-err" if bad else "rz-warn")
+            if not findings:
+                with ui.row().classes("items-center gap-2 no-wrap"):
+                    ui.icon("check_circle").classes("rulz-muted")
+                    ui.label("No warning signs so far.").classes("text-sm rulz-muted")
+
+    def stop(self) -> None:
+        self.stopped = True
+        try:
+            self.timer.deactivate()
+            self.timer.cancel()
+        except Exception:  # noqa: BLE001  (already gone with its section)
+            pass
+
+    async def tick(self) -> None:
+        """One refresh. Skipped while the last one still runs; stops itself when it is no longer wanted."""
+        if self.stopped:
+            return
+        if self.busy:
+            return
+        if self.box.is_deleted or not self.alive():
+            self.stop()
+            return
+        self.busy = True
+        try:
+            try:
+                run, findings, when = await common.io(read_live, self.run.path)
+            except Exception as e:  # noqa: BLE001
+                err = f"Could not re-read the run: {e}"
+                if not self.stopped and not self.box.is_deleted and self.alive():
+                    self.box.clear()
+                    with self.box:
+                        ui.label(err).classes("text-sm rulz-muted")
+                return
+            if self.box.is_deleted or not self.alive():
+                self.stop()
+                return
+            if run.finished:
+                self.box.clear()
+                with self.box:
+                    common.banner("The run has finished. Reload run for the full diagnosis.", "info", "info")
+                self.stop()
+                return
+            self.draw(findings, when)
+        finally:
+            self.busy = False
+
+
+def load_lineage(run: Any, candidates: list[Path]) -> tuple | None:
+    """What links this run to the run its config was made from, for the "Did the fix work?" section. Blocking.
+    None: no export record. ("missing", record). ("error", record, text). ("ok", record, Comparison)."""
+    from .. import lineage
+
+    record = lineage.find_parent(run.job)
+    if record is None:
+        return None
+    try:
+        folder = lineage.locate_parent_run(record, candidates)
+        if folder is None:
+            return ("missing", record)
+        return ("ok", record, lineage.compare(runs.load_run(folder), run, record))
+    except Exception as e:  # noqa: BLE001
+        return ("error", record, str(e))
+
+
+def signed(value: float | None, digits: int = 1) -> str:
+    return "-" if value is None else f"{value:+.{digits}f}"
+
+
+def lineage_section(info: tuple, knowledge: Any) -> None:
+    """The "Did the fix work?" card. `info` comes from load_lineage (not None)."""
+    kind, record = info[0], info[1]
+    with common.section("Did the fix work?", "compare_arrows"):
+        if kind != "ok":
+            text = (f"This config was made from {record.parent_job}, but that run folder was not found. "
+                    "Add its folder under Find runs." if kind == "missing"
+                    else f"Could not compare with {record.parent_job}: {info[2]}")
+            ui.label(text).classes("text-sm rulz-muted")
+            return
+        cmp = info[2]
+        ui.label(f"Compared with {record.parent_job}, the run this config was made from.").classes("rz-tagline")
+        verdict = cmp.verdict
+        if verdict.startswith("Better"):
+            status_line(verdict, "trending_up", "rz-ok")
+        elif verdict.startswith("Worse"):
+            status_line(verdict, "trending_down", "rz-warn")
+        else:
+            common.banner(verdict, "info", "info")
+        rows = [("Face", cmp.parent.face, cmp.child.face, cmp.deltas.get("face"), 1),
+                ("Body", cmp.parent.body, cmp.child.body, cmp.deltas.get("body"), 1),
+                ("Combined", cmp.parent.combined, cmp.child.combined, cmp.deltas.get("combined"), 1)]
+        step_delta = (None if cmp.parent.best_step is None or cmp.child.best_step is None
+                      else cmp.child.best_step - cmp.parent.best_step)
+        with ui.element("table").classes("rz-set-table"):
+            with ui.element("thead"), ui.element("tr"):
+                for head in ("", "Before", "After", "Change"):
+                    with ui.element("th"):
+                        ui.label(head)
+            with ui.element("tbody"):
+                for name, before, after, delta, digits in rows:
+                    with ui.element("tr"):
+                        for text in (name, common.fmt_num(before, digits), common.fmt_num(after, digits),
+                                     signed(delta, digits)):
+                            with ui.element("td"):
+                                ui.label(text)
+                with ui.element("tr"):
+                    for text in ("Best step", "-" if cmp.parent.best_step is None else str(cmp.parent.best_step),
+                                 "-" if cmp.child.best_step is None else str(cmp.child.best_step),
+                                 "-" if step_delta is None else f"{step_delta:+d}"):
+                        with ui.element("td"):
+                            ui.label(text)
+        ui.label("Fixes applied").classes("text-sm font-semibold")
+        if not cmp.fixes:
+            ui.label("No fixes were ticked.").classes("text-sm rulz-muted")
+        for fix in cmp.fixes:
+            symptom = str(fix.get("symptom", ""))
+            known = knowledge.symptoms.get(symptom) if knowledge else None
+            words = known.label if known else symptom
+            changes = fix.get("set") if isinstance(fix.get("set"), dict) else {}
+            text = "; ".join(f"{k} {v}" for k, v in changes.items())
+            ui.label(f"{words}: {text}" if text else words).classes("text-sm")
+        with ui.expansion(f"Settings that differ ({len(cmp.settings)})").props("dense").classes("w-full"):
+            if not cmp.settings:
+                ui.label("No differences.").classes("text-sm rulz-muted")
+            else:
+                with ui.element("table").classes("rz-set-table"):
+                    with ui.element("thead"), ui.element("tr"):
+                        for head in ("Setting", "Before", "After"):
+                            with ui.element("th"):
+                                ui.label(head)
+                    with ui.element("tbody"):
+                        for key, before, after in cmp.settings[:MAX_SETTING_ROWS]:
+                            with ui.element("tr"):
+                                for text in (key, "-" if before is None else common.fmt_value(before),
+                                             "-" if after is None else common.fmt_value(after)):
+                                    with ui.element("td"):
+                                        ui.label(text)
+                if len(cmp.settings) > MAX_SETTING_ROWS:
+                    ui.label(f"and {len(cmp.settings) - MAX_SETTING_ROWS} more").classes("text-sm rulz-muted")
+        ui.label("To overlay both runs' likeness, open them on RulZ AI Trainer's Previous Runs page.") \
+            .classes("text-xs rulz-faint")
 
 
 def chart_options(run: Any, light: bool = False) -> dict:
@@ -133,6 +321,7 @@ def build(state: AppState) -> None:
         opened["n"] += 1
         mine = opened["n"]
         detail_box.clear()
+        state.live_check = None  # its section is gone with the box; its timer stops itself (alive() is false now)
         state.run, state.findings, state.proposals = None, [], []  # nothing of the previous run stays as the context
         cur.update(proposals=[], checks=[], visual=set())
         state.changed()
@@ -148,9 +337,19 @@ def build(state: AppState) -> None:
             findings += await common.io(diagnose.alpha_findings, run, knowledge)
             if mine != opened["n"]:
                 return
+            live = None
+            if not run.finished:
+                live_found = await common.io(diagnose.live_findings, run)  # the run just read: no second read
+                live_when = await common.io(runs.data_time, run)
+                if mine != opened["n"]:
+                    return
+                live = (live_found, live_when)
+            lineage_info = await common.io(load_lineage, run, [Path(k) for k in run_select.options])
+            if mine != opened["n"]:
+                return
             common.run_token(run.path)
             with detail_box:
-                render_run(run, findings)
+                render_run(run, findings, live, lineage_info, mine)
         except Exception as e:  # noqa: BLE001
             if mine == opened["n"]:
                 detail_box.clear()
@@ -225,8 +424,12 @@ def build(state: AppState) -> None:
             if not btn.is_deleted:
                 btn.enable()
 
-    def render_run(run: Any, findings: list[Any]) -> None:
+    def render_run(run: Any, findings: list[Any], live: tuple | None = None, lineage_info: tuple | None = None,
+                   mine: int = 0) -> None:
         mid = model_of(run)
+        if live is not None:  # a run that is not finished: warnings and a timer, above the chart
+            state.live_check = LiveCheck(run, live[0], live[1], lambda: opened["n"] == mine,
+                                         lambda: open_run(str(run.path)))
         note = chart_note(run) if run.probes else ""
         with common.section(run.job or run.path.name, "show_chart",
                             f"{mid or 'unknown model'} | {'finished' if run.finished else 'not finished (or still running)'}"
@@ -252,6 +455,9 @@ def build(state: AppState) -> None:
                     look.on_change(retheme)
             else:
                 ui.label("This run has no likeness probes yet.").classes("rulz-muted")
+
+        if lineage_info is not None:
+            lineage_section(lineage_info, knowledge)
 
         best = runs.best_points(run)
         if any(best.values()):
@@ -416,6 +622,8 @@ def build(state: AppState) -> None:
                 q_vast = common.secondary_button("Queue on vast.ai", "cloud_upload")
                 web_btn = common.ghost_button("Open RulZ AI Trainer", "open_in_new")
             out = Output()
+            lineage_note = ui.label("").classes("text-xs rulz-muted")
+            lineage_note.set_visibility(False)
 
             def target(job: str) -> Path:
                 return common.export_dir() / f"{job}.yaml"
@@ -436,6 +644,16 @@ def build(state: AppState) -> None:
             def datasets_of(path: Path) -> list[Path]:
                 return run_datasets(export.load_trainer_config(path))
 
+            async def note_export(job: str, path: Path, proposals: list, chosen: list[int]) -> None:
+                """Log which run this config came from. A failure only shows a small line: the export is done."""
+                from .. import lineage
+                try:
+                    await common.io(lineage.record_export, job, run, proposals, chosen, path)
+                    lineage_note.set_visibility(False)
+                except Exception as e:  # noqa: BLE001
+                    lineage_note.set_text(f"Could not note where this config came from: {e}")
+                    lineage_note.set_visibility(True)
+
             async def act(kind: str) -> None:
                 job = (job_in.value or "").strip()
                 problem = common.job_name_problem(job)
@@ -455,6 +673,7 @@ def build(state: AppState) -> None:
                     if path is None:
                         out.show("Not saved: the existing file was kept.", None)
                         return
+                    await note_export(job, path, proposals, chosen)
                     if opened["n"] != gen:
                         out.show("The run changed; export again.", False)
                         return
