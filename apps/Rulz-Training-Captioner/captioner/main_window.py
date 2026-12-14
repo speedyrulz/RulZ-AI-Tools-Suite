@@ -14,6 +14,7 @@ from . import backend, check, config, edits, folder_settings, ignore_ui, placeho
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .compare_dialog import CompareDialog
+from .export_dialog import ExportDialog
 from .folder_dialog import FolderSettingsDialog
 from .preview_window import PreviewWindow
 from .prompt_dialogs import PreviewDialog, RecaptionDialog
@@ -85,6 +86,7 @@ class MainWindow(QMainWindow):
         self.grid.error.connect(self._save_failed)
         self.grid.preview_requested.connect(self._open_preview)
         self._preview = None
+        self._export_dlg = None  # the Export dataset dialog while it is open
         # after a fast scroll, don't decode every thumbnail scrolled past before the visible ones
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.model.drop_queued_thumbs())
         self.setCentralWidget(self.grid)
@@ -146,6 +148,7 @@ class MainWindow(QMainWindow):
         self.a_recap = self._act("Re-caption flagged…", self.recaption_flagged)
         self.a_compare = self._act("Compare prompts…", self.compare_prompts)
         self.a_folders = self._act("Folder settings…", self.open_folder_settings)
+        self.a_export = self._act("Export dataset…", self.export_dataset)
         self.a_stop = self._act("Stop", self.stop_caption, "Esc")
         self.a_start_srv = self._act("Start Servers", self.start_servers_only)
         self.a_stop_srv = self._act("Stop Servers", self.stop_servers)
@@ -164,8 +167,8 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar()
         f = m.addMenu("&File")
-        for a in (self.a_add, self.a_folder, self.a_folder_r, None, self.a_remove, self.a_clear, None,
-                  self._act("Exit", self.close)):
+        for a in (self.a_add, self.a_folder, self.a_folder_r, None, self.a_export, None, self.a_remove,
+                  self.a_clear, None, self._act("Exit", self.close)):
             f.addSeparator() if a is None else f.addAction(a)
         ed = m.addMenu("&Edit")
         for a in (self.a_undo, self.a_redo, None, self.a_replace, self.a_add_text, self.a_remove_banned, None, self.a_checked):
@@ -537,6 +540,7 @@ class MainWindow(QMainWindow):
     def _update_stats(self):
         n, c = len(self.model.items), self.model.captioned_count()
         shown = self.proxy.rowCount()
+        self.a_export.setEnabled(n > 0)
         review = f" · {self.model.review} to review" if self.model.review else ""
         self.stats.setText(f"{n} images · {c} captioned · {n - c} missing{review}"
                            + (f" · showing {shown}" if shown != n else ""))
@@ -551,6 +555,7 @@ class MainWindow(QMainWindow):
         m.addAction("Preview", lambda: self._open_preview(idx))
         m.addAction("Caption selected", lambda: self.caption("selected"))
         m.addAction("Compare prompts…", self.compare_prompts)
+        m.addAction("Export selected…", lambda: self.export_dataset(True))
         m.addAction("Clear caption(s)", self._clear_selected_captions)
         if any(self.model.items[r].get("issues") for r in self._selected_rows()):
             m.addAction("Mark as checked", self.mark_checked)
@@ -1024,6 +1029,36 @@ class MainWindow(QMainWindow):
                             self._compare_endpoints, self._apply_changes, s, self)
         dlg.exec()
 
+    def export_dataset(self, selected_only=False):
+        """File > Export dataset: copy the images and captions into a new dataset folder (export.py). The
+        dialog stays open beside the window while the copy runs; the captions are the ones the list has now."""
+        if self._export_dlg is not None and self._export_dlg.isVisible():
+            self._export_dlg.raise_()
+            self._export_dlg.activateWindow()
+            return
+        if not self.model.items:
+            self.statusBar().showMessage("The list is empty: add images to export first", 4000)
+            return
+        self._commit_open_editors()
+        self.model.recheck()  # the check trails captions by a moment: flag what is true now
+        items = [(it["path"], it["caption"], bool(it.get("issues"))) for it in self.model.items]
+        selected = {self.model.items[r]["path"] for r in self._selected_rows()}
+        dlg = ExportDialog(items, selected, self.s.get("trainer_dir") or "", self.s.get("export") or {},
+                           self._save_export_state, self._save_trainer_dir, selected_only, self._busy(),
+                           parent=self)
+        dlg.finished.connect(lambda _=0, d=dlg: (setattr(self, "_export_dlg", None) if self._export_dlg is d
+                                                 else None, d.deleteLater()))
+        self._export_dlg = dlg
+        dlg.show()
+
+    def _save_export_state(self, state):
+        self.s["export"] = state
+        config.save_settings(self.s)
+
+    def _save_trainer_dir(self, path):
+        self.s["trainer_dir"] = path
+        config.save_settings(self.s)
+
     def remove_banned_words(self):
         words = check.flag_words(self.s["banned_words"])
         if not words:
@@ -1156,6 +1191,8 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self.vast.abandon()
+        if self._export_dlg is not None:  # a copy still running is cancelled, and its temporary folder removed
+            self._export_dlg.abort()
         try:
             self.current_settings()
             config.save_settings(self.s)  # False (not saved) is no reason to keep servers running
