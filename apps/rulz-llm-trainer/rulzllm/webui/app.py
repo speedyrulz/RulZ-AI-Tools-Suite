@@ -24,7 +24,8 @@ RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
 _RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
 _QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 _QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
-# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+# a request that came through a proxy or a tunnel (tailscale serve, a rented GPU's web portal: they connect from
+# 127.0.0.1 too)
 _QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
                        "x-forwarded-proto", "cf-connecting-ip", "via")
 
@@ -32,8 +33,8 @@ _QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "
 def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
     """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
     the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
-    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
-    instance): never."""
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a rented
+    GPU): never."""
     import os
     import secrets
 
