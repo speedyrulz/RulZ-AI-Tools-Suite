@@ -9,6 +9,9 @@ import type {
   ConnectionInfo,
   FileDiff,
   FolderListing,
+  GithubPlan,
+  GithubSaved,
+  GithubStatus,
   LoadSettings,
   ModelActivity,
   ModelLoadInfo,
@@ -184,6 +187,18 @@ export interface IpcInvoke {
   'checks:delete': (projectPath: string, id: string) => void
   /** "This changed on purpose": retires the checks the saved-checks run of task `taskId` found broken. */
   'checks:changedOnPurpose': (projectPath: string, taskId: string) => void
+
+  /** Save to GitHub (this computer only, never the phone): the project's private repository and the files left out. */
+  'github:status': (projectPath: string) => GithubStatus
+  /**
+   * Gets a save ready without sending anything: signs in with the GitHub CLI, checks the repository (or asks for a name
+   * the first time; `name` is the owner's choice), stages the project and checks it for secrets.
+   */
+  'github:prepare': (projectPath: string, name?: string) => GithubPlan
+  /** Sends the save a 'ready' plan described (after the owner confirmed it): exactly what was checked. */
+  'github:save': (projectPath: string, planId: string) => GithubSaved
+  /** "Leave this file out" (`leave` true) or put it back (false): kept in the app's data, never in the project. */
+  'github:leaveOut': (projectPath: string, file: string, leave: boolean) => GithubStatus
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */

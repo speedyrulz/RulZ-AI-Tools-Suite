@@ -16,9 +16,26 @@ import type { AppSettings, RemoteClient } from '@shared/types'
 
 export const REMOTE_PATH = '/rulz'
 
-/** Requests that only make sense on this computer (dialogs, its own browser and Explorer, phone access itself, the saved checks list). */
-const COMPUTER_ONLY = new Set(['dialog:pickFolder', 'dialog:pickFile', 'dialog:pickPdfs', 'shell:showItem', 'shell:openUrl', 'pdf:attachPath', 'checks:list', 'checks:run', 'checks:delete'])
-export const isComputerOnly = (channel: string): boolean => COMPUTER_ONLY.has(channel) || channel.startsWith('remote:')
+/**
+ * Requests that only make sense on this computer (dialogs, its own browser and Explorer, phone access itself, the saved
+ * checks list), and Save to GitHub: it sends the owner's code to the internet, so only this computer's window starts it.
+ */
+const COMPUTER_ONLY = new Set([
+  'dialog:pickFolder',
+  'dialog:pickFile',
+  'dialog:pickPdfs',
+  'shell:showItem',
+  'shell:openUrl',
+  'pdf:attachPath',
+  'checks:list',
+  'checks:run',
+  'checks:delete',
+  'github:status',
+  'github:prepare',
+  'github:save',
+  'github:leaveOut'
+])
+export const isComputerOnly = (channel: string): boolean => COMPUTER_ONLY.has(channel) || channel.startsWith('remote:') || channel.startsWith('github:')
 
 /** Events the phone doesn't get. */
 const NOT_SENT = new Set<EventChannel>(['remote:changed'])

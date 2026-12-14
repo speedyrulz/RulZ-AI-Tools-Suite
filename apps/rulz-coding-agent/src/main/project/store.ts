@@ -1,7 +1,7 @@
 // Recent projects and per-project history (conversation, tasks, steps), kept in the app's data folder.
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
-import type { ContextUsage, ProjectInfo, QueueItem, QueueRunState, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
+import type { ContextUsage, GithubRepoInfo, ProjectInfo, QueueItem, QueueRunState, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
 import type { CheckRun, SavedCheck } from '../agent/savedChecks'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 
@@ -33,6 +33,10 @@ export interface ProjectData {
   queueState?: QueueRunState
   /** Why the queue paused, in plain words. */
   queuePausedWhy?: string
+  /** The private GitHub repository "Save to GitHub" created for this project (see github/save.ts). */
+  github?: GithubRepoInfo
+  /** Files and folders the owner left out of Save to GitHub: kept here, never in the project. */
+  githubLeftOut?: string[]
 }
 
 /** Why a queue that was running when the app closed is paused when the project opens again. */

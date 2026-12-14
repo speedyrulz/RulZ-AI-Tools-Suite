@@ -77,6 +77,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
 - **Saved checks**: after a task that changes files, the computer runs the project's saved checks; the phone shows the
   notice ("3 of 4 saved checks still work.") with **Fix these** and **This changed on purpose**. The Checks list itself
   is only on the computer.
+- **Save to GitHub** is only on the computer: the phone can't start a save (the link to the repository shows in the
+  conversation afterwards).
 - **Notifications** (Settings > Notifications): when a task finishes (with the agent's last words), and when it waits
   for you: a permission request, a question or a pause. Tap one to go to the project. They come only while the app
   isn't on screen, and a waiting notification disappears once it's answered, here or on the computer. To get them

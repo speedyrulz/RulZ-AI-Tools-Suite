@@ -85,6 +85,8 @@ The light look is one click away: use the sun/moon button in the top bar (or **S
 - **Share my app** packages the project into one file to give to other people: a single `.exe` for Electron
   apps (electron-builder, portable) and Python apps (PyInstaller, one file), or a `.zip` for websites. When it's
   done, the conversation names the file with a **Show in folder** button. Commands ask first, as usual.
+- **Save to GitHub** backs the project up to a private repository in your GitHub account. See
+  [Save to GitHub](#save-to-github) below.
 - **Notes** ("Things to always remember") are per-project notes, such as "use blue, not purple", sent with every
   request so they survive long conversations and summaries.
 - **Memory** under the message box shows how full the model's context is ("23% of 100K"), using the exact token
@@ -203,6 +205,43 @@ The **Queue** list above the message box shows each request with its state (wait
 - **Known limit**: a task that ends by asking you something in its last message (rather than with the question tool)
   counts as done, and the queue goes on with the next request.
 
+## Save to GitHub
+
+**Save to GitHub** in the top bar backs the open project up to a **private** repository under your own GitHub account.
+The app does every step itself; the model is never involved. It needs [Git for Windows](https://git-scm.com) and the
+[GitHub CLI](https://cli.github.com) (`gh`), signed in once with `gh auth login` in a terminal. Both are taken from
+the computer's PATH, never from the project folder.
+
+- **The first save** asks for the repository's name (the project folder's name, cleaned up) and makes a new private
+  repository for it, with its wiki, issues and GitHub Actions turned off. If you already have a repository with that
+  name, pick another: the app only ever saves into a repository it made itself.
+- **Every save** shows what will be sent before anything leaves the computer: the repository (marked Private), how
+  many files and how big, what is left out, and the description of the save ("Saved from RulZ Coding Agent" and the
+  tasks since the last save). Nothing is sent until you press **Save to GitHub** there. When it's done, the
+  conversation shows a link to the repository.
+- **What is saved**: the project's files, following its own `.gitignore` files. Your own `.git` folder, if the
+  project has one, is never read or changed: the app keeps its own copy of the history in its data folder.
+- **Always left out**: `node_modules/`, `.env` and `.env.*`, key and certificate files (`*.pem`, `*.key`,
+  `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`), `.npmrc`,
+  `.netrc`, `.pypirc`, Terraform state, `.venv/`, `venv/`, `__pycache__/`, `.DS_Store`, `Thumbs.db` and
+  `.github/workflows/` (workflows would run on GitHub on your Actions minutes). If a `.gitignore` lets one of these
+  back in (`!.env`), the save stops rather than sending it. Folders that are git projects of their own are left out
+  and named.
+- **Stops the save**: files over 50 MB, links or junctions that lead outside the project, and anything that looks like
+  a password or key: private keys, AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe and Hugging Face keys, and
+  long random values given to names like `password`, `secret`, `token` or `api_key`. A task title that looks
+  like it holds a key is left out of the save's description (the dialog says so). The dialog names the file and line and shows only the first 4 characters. Take the secret out (a
+  `.env` file is never sent), or press **Leave this file out**: that list is kept in the app's data, not in the
+  project.
+- **Limits of the check**: it looks for common kinds of keys, so it can't find every secret. Binary files, and text
+  files over 8 MB, are sent without being read through (the dialog lists them). Look over what you save.
+- **Safe by design**: the app never makes a repository public and never forces a push. Before every push it checks
+  that the repository is still private, still the one it made (same id and name, not renamed or moved) and still
+  yours; otherwise it stops. If the repository on GitHub has changes the app didn't make, the save stops rather than
+  overwriting them. If the app's data folder was lost (a new PC), the next save carries on from what is on GitHub.
+- **This computer only**: the phone can't start a save or see this dialog, and nothing else (a task, the queue, a
+  practice run, Undo, a check) runs while a save is going.
+
 ## Phone access
 
 Watch and control your projects from your Android phone with
@@ -224,7 +263,7 @@ needs the pairing code, 10 wrong codes lock a device out for 10 minutes (also wh
 pages from other sites are turned away, a device can't hold more than 8 connections waiting for the code (16 in all), and
 **Make a new code** disconnects every phone using the old one. The phone can do what this window does, except change phone access, the RulZ LLM Suite
 address and API key, open dialogs, the browser or Explorer here. Notes added during a task, the buttons on messages,
-the agent's Plan and expert offload (MoE) are also only in this window.
+the agent's Plan, expert offload (MoE) and Save to GitHub are also only in this window.
 
 ## Approvals
 

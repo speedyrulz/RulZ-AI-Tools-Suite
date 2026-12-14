@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -8,6 +8,7 @@ import { DraftMeter } from '../components/DraftMeter'
 import { HistoryDialog } from '../components/HistoryDialog'
 import { NotesDialog } from '../components/NotesDialog'
 import { ChecksDialog } from '../components/ChecksDialog'
+import { GithubDialog } from '../components/GithubDialog'
 import { PdfChip } from '../components/PdfChips'
 import { QueuePanel } from '../components/QueuePanel'
 import { ReDialog, useReOverview } from '../components/ReDialog'
@@ -96,6 +97,7 @@ function TopBar() {
   const [checksOpen, setChecksOpen] = useState(false)
   const [reOpen, setReOpen] = useState(false)
   const [confirmShare, setConfirmShare] = useState(false)
+  const [githubOpen, setGithubOpen] = useState(false)
   const undoTask = undoableTask(tasks)
   // Labels show on wide windows; narrow ones keep the icons (the aria-label names the button).
   const label = (text: string) => <span className="hidden xl:inline">{text}</span>
@@ -132,6 +134,13 @@ function TopBar() {
         <span>
           <Button className="h-9.5 px-3 text-sm" aria-label="Share my app" disabled={running} onClick={() => setConfirmShare(true)}>
             <Package size={15} /> {label('Share my app')}
+          </Button>
+        </span>
+      </Tooltip>
+      <Tooltip content="Back up this project to a private repository in your GitHub account">
+        <span>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Save to GitHub" disabled={running} onClick={() => setGithubOpen(true)}>
+            <Github size={15} /> {label('Save to GitHub')}
           </Button>
         </span>
       </Tooltip>
@@ -173,6 +182,7 @@ function TopBar() {
       <HistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} />
       <NotesDialog open={notesOpen} onOpenChange={setNotesOpen} />
       <ChecksDialog open={checksOpen} onOpenChange={setChecksOpen} />
+      <GithubDialog open={githubOpen} onOpenChange={setGithubOpen} />
       <Dialog
         open={confirmShare}
         onOpenChange={setConfirmShare}

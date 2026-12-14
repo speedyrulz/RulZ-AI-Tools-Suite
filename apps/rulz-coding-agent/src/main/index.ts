@@ -17,7 +17,9 @@ import { AttachmentStore } from './agent/attachments'
 import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
-import { broadcast, currentCaller, handle, invokeHandler, onBroadcast } from './ipc'
+import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, WINDOW_CALLER } from './ipc'
+import { GithubSaver, type SaveTarget } from './github/save'
+import { ProcessRunner } from './github/tools'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
@@ -264,10 +266,15 @@ async function main(): Promise<void> {
     broadcast: (state) => broadcast('queue:changed', state),
     sleep: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) }
   })
-  /** Refuses while a batch run or the queue runs: the handlers that start a task, change the project or its history. */
+  // ---- Save to GitHub (this computer only; the model is never involved) ----
+  const githubRunner = new ProcessRunner()
+  const github = new GithubSaver({ dir: join(userData, 'github'), run: githubRunner.run })
+
+  /** Refuses while a batch run, the queue or a save to GitHub runs: the handlers that start a task, change the project or its history. */
   const assertIdle = (): void => {
     batch.assertIdle()
     queue.assertIdle()
+    github.assertIdle()
   }
 
   // Built from the root the calling session passes, never from whichever project is open now: an Undo that was still
@@ -521,8 +528,9 @@ async function main(): Promise<void> {
   })
   handle('batch:state', () => batch.state())
   handle('batch:start', (path, label, options, record, rentalOk) => {
-    // A batch run and the queue never run together.
+    // A batch run and the queue never run together, nor with a save to GitHub.
     queue.assertIdle()
+    github.assertIdle()
     return batch.start(path, label, options, record, typeof rentalOk === 'boolean' ? rentalOk : undefined)
   })
   handle('batch:stop', (mode) => batch.stop(mode))
@@ -531,7 +539,10 @@ async function main(): Promise<void> {
   handle('queue:remove', (path, id) => queue.remove(path, id))
   handle('queue:move', (path, id, delta) => queue.move(path, id, delta))
   // A client that sends no yes is too old to ask for one: a model off this computer is then refused (see QueueRunner.start).
-  handle('queue:start', (path, offMachineOk) => queue.start(path, typeof offMachineOk === 'boolean' ? offMachineOk : undefined))
+  handle('queue:start', (path, offMachineOk) => {
+    github.assertIdle()
+    return queue.start(path, typeof offMachineOk === 'boolean' ? offMachineOk : undefined)
+  })
   handle('queue:pause', (path) => queue.pause(path))
   handle('queue:stop', (path) => queue.stop(path))
   handle('queue:clearDone', (path) => queue.clearDone(path))
@@ -585,6 +596,7 @@ async function main(): Promise<void> {
 
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
+    github.assertIdle()
     const { runCommand, runCommandByOwner } = requireSession(path).data
     return requireRunner(path).start(runCommand, runCommandByOwner === true)
   })
@@ -610,8 +622,9 @@ async function main(): Promise<void> {
     const before = r.get()
     // A running app holds its files open.
     if (before.running) await r.stop()
-    // The project may have been switched while the app stopped.
+    // The project may have been switched while the app stopped, or other work (a save to GitHub) started.
     if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    assertIdle()
     s.start(fixRunTask(before), { shown: FIX_RUN_SHOWN })
   })
   handle('run:share', async (path) => {
@@ -622,6 +635,7 @@ async function main(): Promise<void> {
     const r = requireRunner(path)
     if (r.get().running) await r.stop()
     if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    assertIdle()
     s.start(SHARE_TASK, { shown: SHARE_SHOWN, share: true })
   })
   handle('run:check', async (path) => {
@@ -632,6 +646,7 @@ async function main(): Promise<void> {
     const r = requireRunner(path)
     if (r.get().running) await r.stop()
     if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    assertIdle()
     s.start(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
   })
   handle('run:fixCheck', (path, taskId) => {
@@ -647,6 +662,36 @@ async function main(): Promise<void> {
   })
   handle('checks:delete', (path, id) => requireSession(path).deleteCheck(id))
   handle('checks:changedOnPurpose', (path, taskId) => requireSession(path).changedOnPurpose(taskId))
+
+  // ---- Save to GitHub: this computer's window only (also refused for the phone in remote/server.ts) ----
+  const githubTarget = (path: string): SaveTarget => {
+    if (currentCaller() !== WINDOW_CALLER) throw new Error('That can only be done on the computer.')
+    const s = requireSession(path)
+    return { root: s.root, data: s.data, persist: () => s.saveNow() }
+  }
+  /** A save starts (or is sent) only when nothing else runs: no task, batch run, queue, Undo/Redo/Delete or check. */
+  const githubIdle = (path: string): ProjectSession => {
+    assertIdle()
+    const s = requireSession(path)
+    if (s.isRunning) throw new Error('A task is running. Wait for it to finish or press Stop, then save to GitHub.')
+    if (s.busyWith) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+    return s
+  }
+  handle('github:status', (path) => github.status(githubTarget(path)))
+  handle('github:prepare', (path, name) => {
+    const target = githubTarget(path)
+    githubIdle(path)
+    return github.prepare(target, name)
+  })
+  handle('github:save', async (path, planId) => {
+    const target = githubTarget(path)
+    const s = githubIdle(path)
+    const saved = await github.save(target, planId)
+    const link = `[${saved.fullName}](${saved.url})`
+    s.postNotice(`Saved to GitHub: ${link} (private).${saved.warning ? ` ${saved.warning}` : ''}`, saved.warning ? 'warn' : 'ok')
+    return saved
+  })
+  handle('github:leaveOut', (path, file, leave) => github.setLeftOut(githubTarget(path), file, leave))
 
   // ---- Lifecycle ----
   mainWindow = createWindow(settings.get().theme)
@@ -687,7 +732,7 @@ async function main(): Promise<void> {
       await s.close()
     }
     // switcher.cleanupDone(): a project closed just before (a switch still stopping its app or saving) is waited for too.
-    const work = Promise.allSettled([runner?.stop(), closeSession(), switcher.cleanupDone(), toolServers.dispose(), phone.dispose(), attachments.cancelAll(), batch.idle().then(() => batch.flush())])
+    const work = Promise.allSettled([githubRunner.dispose(), runner?.stop(), closeSession(), switcher.cleanupDone(), toolServers.dispose(), phone.dispose(), attachments.cancelAll(), batch.idle().then(() => batch.flush())])
     let timer: NodeJS.Timeout | undefined
     await Promise.race([work, new Promise((r) => (timer = setTimeout(r, Math.max(0, deadline - Date.now()))))])
     clearTimeout(timer)

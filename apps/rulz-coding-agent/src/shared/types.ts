@@ -793,3 +793,72 @@ export interface QueueState {
   /** Pause was pressed: the queue pauses once the running task ends. */
   pausing?: boolean
 }
+
+// ---------- Save to GitHub (this computer only, never the phone) ----------
+
+/** The private repository a project is saved to: one the app created, under the owner's GitHub login. */
+export interface GithubRepoInfo {
+  owner: string
+  name: string
+  /** GitHub's id for the repository: a rename or a transfer keeps it, a new repository with the same name doesn't. */
+  id: number
+  /** `owner/name` exactly as GitHub said when the app created it. */
+  fullName: string
+  url: string
+  lastSavedAt?: number
+  lastCommit?: string
+}
+
+export interface GithubStatus {
+  repo: GithubRepoInfo | null
+  /** Files and folders the owner chose to leave out (paths relative to the project, forward slashes). */
+  leftOut: string[]
+}
+
+/** Something that stops a save: a secret, a file that is always left out, a file too big or outside the project. */
+export interface GithubProblem {
+  /** The file (relative path), or '' for the commit message. */
+  file: string
+  line?: number
+  /** What is wrong, in plain words ("OpenAI API key", "over 50 MB"…). */
+  what: string
+  /** For a secret: its first 4 characters, then "…". */
+  masked?: string
+}
+
+export type GithubPlan =
+  /** The first save: the owner picks the repository's name (`why` says why the last one can't be used). */
+  | { status: 'name'; login: string; proposed: string; why?: string }
+  /** Nothing is sent: `why` in plain words, and each problem (the owner can leave a file out). */
+  | { status: 'blocked'; why: string; problems: GithubProblem[] }
+  /** Nothing changed since the last save. */
+  | { status: 'nothing'; repo: GithubRepoInfo }
+  | {
+      status: 'ready'
+      /** Pass it to github:save: the save sends exactly what was checked. */
+      planId: string
+      repo: { fullName: string; isNew: boolean; url?: string }
+      files: number
+      bytes: number
+      leftOut: {
+        /** Matched the app's fixed list (.env, keys, node_modules…). */
+        fixed: string[]
+        /** Left out by the owner. */
+        owner: string[]
+        /** Folders that are git projects of their own. */
+        nested: string[]
+        /** Sent but not checked for secrets: binary files, and text files too big to read through. */
+        notScanned: string[]
+      }
+      message: string
+      /** Task titles left out of the message because they look like they hold a key. */
+      omittedTitles: number
+    }
+
+export interface GithubSaved {
+  url: string
+  fullName: string
+  commit: string
+  /** Something that went wrong but didn't stop the save (turning Actions off). */
+  warning?: string
+}
