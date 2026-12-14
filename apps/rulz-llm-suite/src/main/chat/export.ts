@@ -2,8 +2,8 @@
 // as training data in the formats Writing mode and Reverse Engineering mode already export (train.jsonl, pairs.jsonl,
 // manifest.json), so RulZ LLM Trainer reads them as they are. No Electron here: the caller picks the folders.
 import { promises as fs } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { ChatMessage, Conversation, WireMessage } from '@shared/types'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { ChatMessage, Conversation, ReplacedReply, WireMessage } from '@shared/types'
 import { buildWire, partialReply } from '@shared/wire'
 import { LineSink, bump } from '../novel/records'
 import { scrub, scrubbedLine } from '../re/traces'
@@ -12,16 +12,41 @@ import { scrub, scrubbedLine } from '../re/traces'
 // Folders and file names
 // ---------------------------------------------------------------------------------------------
 
-/** True when `child` is `parent` or inside it (compared case-insensitively on Windows paths). */
+const WINDOWS = process.platform === 'win32'
+
+/** True when `child` is `parent` or inside it (compared case-insensitively on Windows). */
 function isInside(parent: string, child: string): boolean {
-  const rel = relative(resolve(parent).toLowerCase(), resolve(child).toLowerCase())
+  const norm = (p: string): string => (WINDOWS ? resolve(p).toLowerCase() : resolve(p))
+  const rel = relative(norm(parent), norm(child))
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
-function assertOutside(dir: string, forbid: readonly string[]): void {
+/**
+ * The real path of `p` as far as it exists: the nearest existing ancestor is resolved (links, junctions, subst drives,
+ * 8.3 short names) and the part that does not exist yet is added back.
+ */
+async function realNearest(p: string): Promise<string> {
+  let cur = resolve(p)
+  const tail: string[] = []
+  for (;;) {
+    try {
+      return join(await fs.realpath(cur), ...tail.reverse())
+    } catch {
+      const up = dirname(cur)
+      if (up === cur) return resolve(p)
+      tail.push(basename(cur))
+      cur = up
+    }
+  }
+}
+
+/** Refuses a target inside a forbidden folder, comparing real paths (and the typed paths too). */
+async function assertOutside(dir: string, forbid: readonly string[]): Promise<void> {
   if (typeof dir !== 'string' || !isAbsolute(dir)) throw new Error('Choose a folder to export to.')
+  const real = await realNearest(dir)
   for (const root of forbid) {
-    if (root && isInside(root, dir)) throw new Error("Choose a folder outside the app's data folder.")
+    if (!root) continue
+    if (isInside(root, dir) || isInside(await realNearest(root), real)) throw new Error("Choose a folder outside the app's data folder.")
   }
 }
 
@@ -30,7 +55,7 @@ function assertOutside(dir: string, forbid: readonly string[]): void {
  * (the app's data folder). Returns whether this call created it, so a failed export can remove it again.
  */
 export async function prepareNewFolder(dir: string, forbid: readonly string[]): Promise<{ dir: string; created: boolean }> {
-  assertOutside(dir, forbid)
+  await assertOutside(dir, forbid)
   const target = resolve(dir)
   const st = await fs.stat(target).catch(() => null)
   if (st) {
@@ -184,7 +209,7 @@ export interface DocsExportOutcome {
 
 /** Writes each chat as `<title>.md` or `<title>.json` into `outDir` (created if missing); an existing file is never overwritten. */
 export async function exportChatDocuments(chats: Conversation[], outDir: string, format: 'markdown' | 'json', opts: DocsExportOptions): Promise<DocsExportOutcome> {
-  assertOutside(outDir, opts.forbid)
+  await assertOutside(outDir, opts.forbid)
   const dir = resolve(outDir)
   await fs.mkdir(dir, { recursive: true })
   const files: string[] = []
@@ -238,6 +263,14 @@ function replyProblem(m: ChatMessage): string | null {
   return null
 }
 
+/** An earlier reply that must not be trained on: rated down, stopped, cut off, interrupted or ended on an error. */
+function badEarlierReply(x: ChatMessage): boolean {
+  if (x.rating === 'down' || x.interrupted) return true
+  if (x.stats?.stopReason === 'stopped' || x.stats?.stopReason === 'length') return true
+  // An errored reply with nothing in it is not sent to the model at all.
+  return !!x.error && (!!x.content.trim() || !!x.toolCalls?.length)
+}
+
 /**
  * The train and pair rows of one chat.
  * Train rows: an assistant reply rated up, or kept after the user regenerated others away, or edited by the user (the
@@ -249,10 +282,29 @@ export function chatRows(c: Conversation): ChatRows {
   const drop = (why: string): void => bump(rows.dropped, why)
   c.messages.forEach((m, i) => {
     if (m.role !== 'assistant') return
+    const edited = m.originalContent !== undefined && m.originalContent.trim() !== m.content.trim()
+    // A turn that starts with a tool call is not a reply of its own: its replaced replies belong to the final answer.
+    if (m.toolCalls?.length) {
+      if (m.rating === 'up' || edited) drop('toolCallTurn')
+      else if (m.rating === 'down') drop('ratedDown')
+      return
+    }
+    // The replies regenerated away for this prompt, from any assistant message of the turn (since the last user message).
+    let turnStart = i
+    while (turnStart > 0 && c.messages[turnStart - 1].role !== 'user') turnStart--
+    const replaced: ReplacedReply[] = []
+    const seen = new Set<string>()
+    for (let j = turnStart; j <= i; j++) {
+      for (const r of c.messages[j].role === 'assistant' ? (c.messages[j].replacedReplies ?? []) : []) {
+        if (!seen.has(r.id)) {
+          seen.add(r.id)
+          replaced.push(r)
+        }
+      }
+    }
     const rules: string[] = []
     if (m.rating === 'up') rules.push(RULE_UP)
-    if (m.replacedReplies?.length) rules.push(RULE_KEPT)
-    const edited = m.originalContent !== undefined && m.originalContent.trim() !== m.content.trim()
+    if (replaced.length) rules.push(RULE_KEPT)
     if (edited) rules.push(RULE_EDITED)
     if (!rules.length) {
       if (m.rating === 'down') drop('ratedDown')
@@ -269,7 +321,12 @@ export function chatRows(c: Conversation): ChatRows {
     const { reasoning, answer } = splitReply(m)
     const id = `${c.id}:${m.id}`
     const callsTools = prompt.some((x) => x.tool_calls?.length)
-    rows.train.push({
+    // The Trainer trains EVERY assistant turn of a row, so an earlier reply the user marked bad or that did not finish
+    // must not be in it. Unrated earlier replies stay in, as the RE export trains whole sessions. A pair's prompt is not
+    // trained (the preference code labels only the answer), so pairs do not need this.
+    const earlierBad = before.some((x) => x.role === 'assistant' && badEarlierReply(x))
+    if (earlierBad) drop('badEarlierReply')
+    else rows.train.push({
       messages: [...prompt, { role: 'assistant', content: answer, ...(reasoning ? { reasoning_content: reasoning } : {}) }],
       // The chat does not keep the tool definitions it offered, so the row has none.
       tools: [],
@@ -284,10 +341,10 @@ export function chatRows(c: Conversation): ChatRows {
         ...(callsTools ? { toolsNotRecorded: true } : {})
       }
     })
-    for (const r of rules) bump(rows.rules, r)
+    if (!earlierBad) for (const r of rules) bump(rows.rules, r)
 
     // Pairs: this reply over the ones regenerated away.
-    for (const alt of m.replacedReplies ?? []) {
+    for (const alt of replaced) {
       if (alt.incomplete) {
         bump(rows.dropped, 'pairAltIncomplete')
         continue
@@ -329,6 +386,8 @@ export interface TrainingExportOptions {
   appVersion: string
   /** What the export covers, for the manifest (a chat title, a folder name, "All chats"). */
   label: string
+  /** Chats that could not be read, listed in the manifest. */
+  unreadable?: { id: string; reason: string }[]
   now?: () => Date
 }
 
@@ -379,6 +438,7 @@ export async function exportChatTraining(chats: Conversation[], outDir: string, 
       rules,
       chats: perChat.filter((p) => p.train || p.pairs),
       chatsRead: chats.length,
+      unreadable: opts.unreadable ?? [],
       dropped,
       options: { rules: [RULE_UP, RULE_KEPT, RULE_EDITED], thinking: 'reasoning_content', tools: 'definitions are not stored in chats, so rows have none' }
     }

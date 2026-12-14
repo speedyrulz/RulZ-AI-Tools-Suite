@@ -716,7 +716,7 @@ async function main(): Promise<void> {
     return { ...done, skipped }
   })
   handle('chatExport:training', async (req) => {
-    const { chats, label } = await chatsInScope(req.scope)
+    const { chats, label, skipped } = await chatsInScope(req.scope)
     const r = await dialog.showSaveDialog(mainWindow!, {
       title: 'Export training data: name a new folder',
       buttonLabel: 'Export',
@@ -724,7 +724,8 @@ async function main(): Promise<void> {
       properties: ['createDirectory']
     })
     if (r.canceled || !r.filePath) return null
-    return exportChatTraining(chats, r.filePath, { forbid: [userData], appVersion: app.getVersion(), label })
+    const done = await exportChatTraining(chats, r.filePath, { forbid: [userData], appVersion: app.getVersion(), label, unreadable: skipped })
+    return { ...done, skipped }
   })
   handle('folders:list', () => conversations.listFolders())
   handle('folders:save', (f) => conversations.saveFolders(f))

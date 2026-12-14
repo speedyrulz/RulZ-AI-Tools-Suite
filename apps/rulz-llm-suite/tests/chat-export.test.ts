@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
@@ -222,6 +222,7 @@ describe('training rows from ratings, edits and regenerations', () => {
       m('assistant', '   ', { rating: 'up' }),
       m('assistant', ANSWER_A, { rating: 'up', toolCalls: [{ id: 't', name: 'x', arguments: '{}', status: 'done', result: 'ok' }] }),
       m('assistant', ANSWER_A, { rating: 'down', replacedReplies: [{ id: 'z', content: ANSWER_B, createdAt: 1 }] }),
+      m('user', 'next?'),
       m('assistant', ANSWER_B) // unrated, untouched: not training data
     ]
     const r = chatRows(chat(msgs))
@@ -373,5 +374,52 @@ describe('what the window records for training data', () => {
     expect(replacedRepliesOf(m('user', 'q'))).toEqual([])
     expect(replacedRepliesOf(m('assistant', '', { toolCalls: [{ id: 't', name: 'n', arguments: '{}', status: 'done' }] }))).toEqual([])
     expect(replacedRepliesOf(m('assistant', '', { error: 'boom' }))).toEqual([])
+    // An empty or errored reply has no entry of its own, but what it had replaced is carried on.
+    const prior = [{ id: 'p', content: ANSWER_A, createdAt: 1 }]
+    expect(replacedRepliesOf(m('assistant', '', { error: 'boom', replacedReplies: prior }))).toEqual(prior)
+    expect(replacedRepliesOf(m('assistant', '', { toolCalls: [{ id: 't', name: 'n', arguments: '{}', status: 'done' }], replacedReplies: prior }))).toEqual(prior)
+  })
+})
+
+describe('review fixes', () => {
+  it('leaves out the row of a reply whose earlier assistant turns are bad, but keeps its pairs', () => {
+    const base = (earlier: Partial<ChatMessage>): Conversation => chat([m('user', 'one?'), m('assistant', ANSWER_A, earlier), m('user', 'two?'), m('assistant', ANSWER_B, { rating: 'up', replacedReplies: [{ id: 'z', content: ANSWER_C, createdAt: 1 }] })])
+    for (const bad of [{ rating: 'down' as const }, { error: 'boom' }, { stats: { stopReason: 'stopped' } }, { stats: { stopReason: 'length' } }, { interrupted: true }]) {
+      const r = chatRows(base(bad))
+      expect(r.train).toHaveLength(0)
+      expect(r.dropped.badEarlierReply).toBe(1)
+      expect(r.pairs).toHaveLength(1)
+    }
+    // Unrated (and rated up) earlier replies stay in the prompt.
+    expect(chatRows(base({})).train).toHaveLength(1)
+    expect(chatRows(base({ rating: 'up' })).train.map((t) => t.meta.chat)).toEqual(['c1', 'c1'].slice(0, 2))
+  })
+
+  it('refuses a folder inside the data folder through a junction, a symlink or another spelling', async () => {
+    const data = fresh()
+    mkdirSync(join(data, 'inner'), { recursive: true })
+    const link = join(fresh() + '-link')
+    symlinkSync(data, link, 'junction')
+    await expect(prepareNewFolder(join(link, 'out'), [data])).rejects.toThrow(/outside the app's data folder/)
+    await expect(exportChatDocuments([chat([])], join(link, 'inner'), 'json', { forbid: [data] })).rejects.toThrow(/outside the app's data folder/)
+    if (process.platform === 'win32') await expect(prepareNewFolder(join(data.toUpperCase(), 'x'), [data])).rejects.toThrow(/outside/)
+    // A sibling folder with the same start is fine.
+    await expect(prepareNewFolder(data + '-other', [data])).resolves.toMatchObject({ created: true })
+  })
+
+  it('pairs the final answer with replies regenerated away when the new turn started with a tool call', () => {
+    const calls = m('assistant', '', { toolCalls: [{ id: 't', name: 'x', arguments: '{}', status: 'done', result: 'ok' }], replacedReplies: [{ id: 'old', content: ANSWER_C, createdAt: 1 }] })
+    const final = m('assistant', ANSWER_A)
+    const r = chatRows(chat([m('user', 'q'), calls, final]))
+    expect(r.dropped).toEqual({})
+    expect(r.train).toHaveLength(1)
+    expect(r.train[0].meta.rules).toEqual(['keptAfterRegenerate'])
+    expect(r.pairs).toMatchObject([{ chosen: ANSWER_A, rejected: ANSWER_C, meta: { source: 'alts', rejectedId: 'c1:old' } }])
+  })
+
+  it('lists unreadable chats in the manifest', async () => {
+    const dir = join(fresh(), 'out')
+    await exportChatTraining([chat([])], dir, { forbid: [], appVersion: '1', label: 'x', unreadable: [{ id: 'bad', reason: 'locked' }] })
+    expect(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')).unreadable).toEqual([{ id: 'bad', reason: 'locked' }])
   })
 })

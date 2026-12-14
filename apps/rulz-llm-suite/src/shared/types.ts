@@ -888,7 +888,9 @@ export const REPLACED_REPLIES_MAX = 8
 
 /** What a regenerate keeps of the reply it removes (and of the ones that reply had already replaced); [] when it is not a plain text reply. */
 export function replacedRepliesOf(removed: ChatMessage | undefined): ReplacedReply[] {
-  if (!removed || removed.role !== 'assistant' || removed.toolCalls?.length || (!removed.content.trim() && !removed.reasoning?.trim())) return []
+  if (!removed || removed.role !== 'assistant') return []
+  // A tool-call turn or an empty reply has no entry of its own, but what it had replaced is carried on.
+  if (removed.toolCalls?.length || (!removed.content.trim() && !removed.reasoning?.trim())) return (removed.replacedReplies ?? []).slice(-REPLACED_REPLIES_MAX)
   const incomplete = !!removed.error || !!removed.interrupted || removed.stats?.stopReason === 'stopped' || removed.stats?.stopReason === 'length'
   const mine: ReplacedReply = {
     id: removed.id,
@@ -929,6 +931,8 @@ export interface ChatTrainingExportRequest {
 
 export interface ChatTrainingExportResult {
   outDir: string
+  /** Chats that could not be read, left out (also listed in manifest.json as `unreadable`). */
+  skipped: { id: string; reason: string }[]
   train: number
   pairs: number
   chats: number
@@ -960,6 +964,11 @@ export interface Conversation {
   adapters?: LoadAdapter[] | null
   /** Goes up with every save by the practice pool; a window copy with an older number is stale and is not saved. */
   poolRev?: number
+  /**
+   * Replies a regenerate removed, waiting for the new reply to the message `afterId` (saved with the chat, so a failed load or a
+   * restart keeps them). The new reply takes them as its `replacedReplies`; a later send makes them stale.
+   */
+  pendingReplaced?: { afterId: string; replies: ReplacedReply[] }
 }
 
 export interface ConversationSummary {

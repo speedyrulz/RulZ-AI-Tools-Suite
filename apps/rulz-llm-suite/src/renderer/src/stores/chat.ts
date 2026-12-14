@@ -10,7 +10,6 @@ import type {
   ConversationSummary,
   Preset,
   ReOutcome,
-  ReplacedReply,
   ReSession,
   SamplingParams,
   StreamEvent,
@@ -257,15 +256,10 @@ function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 }
 
-/**
- * The replies a regenerate removed, waiting for the new reply to carry them (chat export uses them as the rejected side of
- * a pair). Only the new reply for the same prompt (the message `afterId`) takes them.
- */
-let replacedPending: { afterId: string; replies: ReplacedReply[] } | null = null
-
 /** Saves every chat whose save is still waiting, so an export reads what the window shows. */
 async function flushUnsaved(): Promise<void> {
-  await Promise.all([...unsaved.values()].map((c) => persistNow(c)))
+  const saved = await Promise.all([...unsaved.values()].map((c) => persistNow(c)))
+  if (saved.includes(false)) throw new Error('A chat could not be saved, so the export was stopped. Try again once the chat saves.')
 }
 
 // ---- Persistence (debounced per conversation) ----
@@ -310,9 +304,10 @@ async function reloadStale(id: string): Promise<void> {
   }
 }
 
-async function persistNow(conv: Conversation): Promise<void> {
+/** Saves the chat now. Resolves true when it is on disk (or was deleted meanwhile), false when the save failed or was refused as stale. */
+async function persistNow(conv: Conversation): Promise<boolean> {
   cancelSave(conv.id)
-  if (deletedIds.has(conv.id)) return
+  if (deletedIds.has(conv.id)) return true
   unsaved.set(conv.id, conv)
   try {
     const summary = await invoke('conversations:save', conv).finally(() => {
@@ -320,14 +315,19 @@ async function persistNow(conv: Conversation): Promise<void> {
       if (unsaved.get(conv.id) === conv) unsaved.delete(conv.id)
     })
     // Deleted while the save was in flight: keep it out of the list.
-    if (deletedIds.has(conv.id)) return
+    if (deletedIds.has(conv.id)) return true
     useChat.setState((s) => ({ summaries: upsertSummary(s.summaries, summary) }))
+    return true
   } catch (e) {
     // Main refuses saves of deleted chats; that's the intended outcome, not a failure to report.
-    if (deletedIds.has(conv.id)) return
+    if (deletedIds.has(conv.id)) return true
     // A batch run owns the chat or wrote it after this copy was made: the run's copy wins, quietly.
-    if (isStaleChatError(errorMessage(e))) return void reloadStale(conv.id)
+    if (isStaleChatError(errorMessage(e))) {
+      void reloadStale(conv.id)
+      return false
+    }
     toast.error(`Could not save chat: ${errorMessage(e)}`)
+    return false
   }
 }
 
@@ -829,10 +829,12 @@ export const useChat = create<ChatState>((set, get) => {
     } else {
       history = conv.messages
       messageId = uid()
-      const replaced = replacedPending && replacedPending.afterId === history.at(-1)?.id ? replacedPending.replies : []
-      replacedPending = null
+      // Replies a regenerate removed go with the new reply to the same prompt; a pending set for another prompt is stale.
+      const pending = conv.pendingReplaced
+      const replaced = pending && pending.afterId === history.at(-1)?.id ? pending.replies : []
+      const { pendingReplaced: _pending, ...rest } = conv
       conv = {
-        ...conv,
+        ...rest,
         messages: [...conv.messages, { id: messageId, role: 'assistant', content: '', ...(replaced.length ? { replacedReplies: replaced } : {}), createdAt: Date.now() }]
       }
     }
@@ -1203,9 +1205,13 @@ export const useChat = create<ChatState>((set, get) => {
       if (idx < 0) return
       const keep = cur.messages[idx].role === 'assistant' ? idx : idx + 1
       // The reply this removes becomes the rejected side of a pair for the new one.
+      // It is saved with the chat (pendingReplaced), so a failed load or a restart before the new reply keeps it.
       const replies = replacedRepliesOf(cur.messages[keep])
-      replacedPending = replies.length && keep > 0 ? { afterId: cur.messages[keep - 1].id, replies } : null
-      await startGeneration({ ...cur, messages: cur.messages.slice(0, keep) }, 'new')
+      const afterId = keep > 0 ? cur.messages[keep - 1].id : null
+      const { pendingReplaced: old, ...rest } = cur
+      // A retry of a regenerate that did not finish removes nothing new: what was pending stays.
+      const pendingReplaced = afterId && replies.length ? { afterId, replies } : old && old.afterId === afterId ? old : undefined
+      await startGeneration({ ...rest, messages: cur.messages.slice(0, keep), ...(pendingReplaced ? { pendingReplaced } : {}) }, 'new')
     },
 
     continueMessage: async (messageId) => {
@@ -1228,7 +1234,9 @@ export const useChat = create<ChatState>((set, get) => {
       if (resend && target.role === 'user' && !isChatBusy(get())) {
         const refusal = chatBenchRefusal(useModels.getState().activeModelId ?? cur.modelId)
         if (refusal) return void toast(refusal)
-        await startGeneration({ ...cur, messages: editMessages(cur.messages, messageId, content, true) }, 'new')
+        // The prompt changed, so replies regenerated away from the old one do not belong to the new answer.
+        const { pendingReplaced: _stale, ...rest } = cur
+        await startGeneration({ ...rest, messages: editMessages(cur.messages, messageId, content, true) }, 'new')
       } else {
         // An assistant reply keeps the model's own text the first time the user changes it (a pair for training data).
         get().mutateCurrent((c) => ({ ...c, messages: c.messages.map((m) => (m.id === messageId ? editedReply(m, content) : m)) }))
@@ -1312,6 +1320,7 @@ export const useChat = create<ChatState>((set, get) => {
         toast.success(`Exported ${r.train} training ${r.train === 1 ? 'row' : 'rows'} and ${r.pairs} ${r.pairs === 1 ? 'pair' : 'pairs'}`, {
           action: { label: 'Show folder', onClick: () => void invoke('shell:showItem', dir) }
         })
+        if (r.skipped.length) toast.warning(`${r.skipped.length} ${r.skipped.length === 1 ? 'chat was' : 'chats were'} left out because they could not be read.`)
         if (!r.train && !r.pairs) toast('Nothing was marked for training in these chats yet. Rate replies with the thumbs, edit them or regenerate them first.')
       } catch (e) {
         toast.error(errorMessage(e))
