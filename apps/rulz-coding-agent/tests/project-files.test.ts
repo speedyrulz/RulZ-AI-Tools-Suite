@@ -3,8 +3,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, parse, resolve } from 'node:path'
-import { afterAll, beforeEach, describe, expect, it } from 'vitest'
-import { isBlockedName, MAX_LIST_ENTRIES, MAX_READ_BYTES, projectFileHandlers } from '../src/main/project/projectFiles'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { checkPhoneDiff, isBlockedName, MAX_LIST_ENTRIES, MAX_READ_BYTES, projectFileHandlers } from '../src/main/project/projectFiles'
 import { ProjectStore } from '../src/main/project/store'
 
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'rulz-pfiles-')))
@@ -112,8 +112,14 @@ describe('files:list and files:read', () => {
   it('follows a link that stays inside the project', async (ctx) => {
     mkdirSync(join(root, 'real'))
     writeFileSync(join(root, 'real', 'a.txt'), 'in')
+    writeFileSync(join(root, 'a-file.txt'), 'f')
     if (!linkFolder(join(root, 'real'), join(root, 'alias'))) return ctx.skip()
-    expect((await h.list(root, '')).entries).toContainEqual({ name: 'alias', kind: 'folder' })
+    // Resolved after sorting, the link still goes with the folders.
+    expect((await h.list(root, '')).entries).toEqual([
+      { name: 'alias', kind: 'folder' },
+      { name: 'real', kind: 'folder' },
+      { name: 'a-file.txt', kind: 'file', size: 1 }
+    ])
     expect((await h.read(root, 'alias/a.txt')).kind).toBe('text')
   })
 
@@ -169,6 +175,96 @@ describe('files:list and files:read', () => {
     if (!linkFolder(home, link)) return ctx.skip()
     open = { root: link }
     await expect(h.list(link, '')).rejects.toThrow(/user folder/)
+  })
+
+  it('refuses a project that is, or is inside, a sensitive folder of the home (~/.ssh, ~/.aws, ...)', async () => {
+    const refused = [
+      join(home, '.ssh'),
+      join(home, '.SSH.'),
+      join(home, '.aws'),
+      join(home, '.gnupg', 'private'),
+      join(home, '.ssh', 'keys', 'deep'),
+      join(home, 'code', '.git'),
+      join(home, 'secrets', 'proj'),
+      join(home, 'code', 'passwords', 'app')
+    ]
+    for (const r of refused) {
+      mkdirSync(r, { recursive: true })
+      open = { root: r }
+      await expect(h.list(r, ''), r).rejects.toThrow(/folder that may hold keys or passwords/)
+      await expect(h.read(r, 'a.txt'), r).rejects.toThrow(/folder that may hold keys or passwords/)
+    }
+    // Outside the home the rule is not about the user's own keys: such a folder is a project like any other.
+    const elsewhere = join(base, 'work', '.ssh')
+    mkdirSync(elsewhere, { recursive: true })
+    open = { root: elsewhere }
+    await expect(h.list(elsewhere, '')).resolves.toEqual({ dir: '', entries: [] })
+  })
+
+  it('refuses long paths and long names before any other work', async () => {
+    writeFileSync(join(root, 'a.txt'), 'a')
+    await expect(h.read(root, 'a/'.repeat(600))).rejects.toThrow(/too long \(over 1024/)
+    await expect(h.list(root, 'x'.repeat(256))).rejects.toThrow(/name in the path is too long/)
+    // The trailing-dot trim is linear: a part of dots and spaces is no slower than any other.
+    await expect(h.read(root, `a${'. '.repeat(120)}x`)).rejects.toThrow(/doesn't exist/)
+    await expect(h.list('x'.repeat(40000), '')).rejects.toThrow(/not valid/)
+  })
+
+  it('answers with a plain sentence, never a raw file-system error', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const raw = projectFileHandlers({
+        session: () => ({ root }),
+        openedHere: async () => {
+          throw new Error(`EACCES: permission denied, open '${join(root, 'x')}'`)
+        },
+        home: () => home
+      })
+      await expect(raw.read(root, 'src/a.txt')).rejects.toThrow(/^Can't open "src\/a.txt"\.$/)
+      await expect(raw.list(root, '')).rejects.toThrow(/^Can't open the project folder\.$/)
+      expect(err).toHaveBeenCalled()
+      // A session lookup that fails in any way says the project is not open.
+      const gone = projectFileHandlers({
+        session: () => {
+          throw new Error(`no session for ${root}`)
+        },
+        openedHere: async () => true,
+        home: () => home
+      })
+      await expect(gone.list(root, '')).rejects.toThrow(/^That project is not open\.$/)
+    } finally {
+      err.mockRestore()
+    }
+  })
+
+  it('refuses to answer when the project was closed or switched during the work', async () => {
+    writeFileSync(join(root, 'a.txt'), 'a')
+    const other = newRoot()
+    let now: string | null = root
+    let nextRoot: string | null = other
+    const switching = projectFileHandlers({
+      session: () => {
+        if (!now) throw new Error('That project is not open.')
+        return { root: now }
+      },
+      openedHere: async () => {
+        // The switch happens while the handler waits.
+        const was = now
+        now = nextRoot
+        return was !== null
+      },
+      home: () => home
+    })
+    await expect(switching.read(root, 'a.txt')).rejects.toThrow(/^That project is not open\.$/)
+    now = root
+    await expect(switching.list(root, '')).rejects.toThrow(/^That project is not open\.$/)
+    now = root
+    nextRoot = null
+    await expect(switching.read(root, 'a.txt')).rejects.toThrow(/^That project is not open\.$/)
+    // The same project still open: answered.
+    now = root
+    nextRoot = root
+    expect((await switching.read(root, 'a.txt')).kind).toBe('text')
   })
 
   it('reads a project whose own folder name contains "token" or "secret"', async () => {
@@ -310,6 +406,45 @@ describe('files:list and files:read', () => {
   })
 })
 
+describe('files:diff from the phone', () => {
+  const tasks = [
+    {
+      id: 't1',
+      files: [
+        { path: 'src/a.ts', change: 'changed' as const },
+        { path: 'gone.txt', change: 'deleted' as const },
+        { path: '.env', change: 'created' as const },
+        { path: 'config/secrets/db.json', change: 'changed' as const }
+      ]
+    },
+    { id: 't2', files: [] }
+  ]
+
+  it('allows only a file the task changed, as recorded (a deleted one too)', async () => {
+    const root = newRoot()
+    mkdirSync(join(root, 'src'))
+    writeFileSync(join(root, 'src', 'a.ts'), 'a')
+    writeFileSync(join(root, 'other.ts'), 'o')
+    expect(await checkPhoneDiff(root, tasks, 't1', 'src/a.ts')).toBe('src/a.ts')
+    expect(await checkPhoneDiff(root, tasks, 't1', 'src\\a.ts')).toBe('src/a.ts')
+    expect(await checkPhoneDiff(root, tasks, 't1', 'gone.txt')).toBe('gone.txt')
+    await expect(checkPhoneDiff(root, tasks, 't1', 'other.ts')).rejects.toThrow(/isn't one of the files that task changed/)
+    await expect(checkPhoneDiff(root, tasks, 't1', './src/a.ts')).rejects.toThrow(/isn't one of the files/)
+    await expect(checkPhoneDiff(root, tasks, 't2', 'src/a.ts')).rejects.toThrow(/isn't one of the files/)
+    await expect(checkPhoneDiff(root, tasks, 'nope', 'src/a.ts')).rejects.toThrow(/That task isn't in this project's history/)
+    await expect(checkPhoneDiff(root, tasks, 't1', 42)).rejects.toThrow(/as text/)
+    await expect(checkPhoneDiff(root, tasks, undefined, 'src/a.ts')).rejects.toThrow(/as text/)
+    await expect(checkPhoneDiff(root, tasks, 't1', 'a/'.repeat(600))).rejects.toThrow(/too long/)
+  })
+
+  it('refuses a sensitive file even when the task changed it', async () => {
+    const root = newRoot()
+    for (const p of ['.env', 'config/secrets/db.json']) {
+      await expect(checkPhoneDiff(root, tasks, 't1', p), p).rejects.toThrow(/may hold keys or passwords/)
+    }
+  })
+})
+
 describe('openedHere in the recent list', () => {
   const dataDir = join(base, 'data')
   const store = new ProjectStore(dataDir)
@@ -360,6 +495,30 @@ describe('openedHere in the recent list', () => {
     await store.touch(info(a), false)
     await Promise.all([store.markOpenedHere(a), store.touch(info(a), false), store.touch(info(newRoot()), false)])
     expect(await store.openedHere(a)).toBe(true)
+  })
+
+  it('a window open writes the flag with the entry itself (no later mark needed)', async () => {
+    const a = newRoot()
+    // What openProject does when the window asked: one touch with the flag, before the project is announced.
+    await store.touch(info(a), true)
+    expect(await store.openedHere(a)).toBe(true)
+  })
+
+  it('a window re-open of a forgotten entry writes it again, with the flag; a phone re-open does not', async () => {
+    const a = newRoot()
+    await store.touch(info(a), true)
+    await store.forget(a)
+    expect(await store.openedHere(a)).toBe(false)
+    // markOpenedHere leaves an entry that is not there out, so the window's re-open writes the entry with touch.
+    await store.markOpenedHere(a)
+    expect(await store.openedHere(a)).toBe(false)
+    await store.touch(info(a), true)
+    expect(await store.openedHere(a)).toBe(true)
+    const b = newRoot()
+    await store.touch(info(b), true)
+    await store.forget(b)
+    await store.touch(info(b)) // the phone
+    expect(await store.openedHere(b)).toBe(false)
   })
 
   it('works with the handlers: a phone-opened project is refused, a window-opened one allowed', async () => {

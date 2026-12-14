@@ -6,6 +6,27 @@ export const BLOCKED_MESSAGE = "This file may hold keys or passwords, so it isn'
 export const SKIPPED_MESSAGE = "Installed or generated files aren't shown."
 export const TRUNCATED_MESSAGE = 'Only the first 2000 items are shown.'
 export const BINARY_MESSAGE = 'Not a text file.'
+/** The file view shows at most this many lines (a 1 MB file of newlines would be a million). */
+export const MAX_SHOWN_LINES = 5000
+export const LINES_CUT_MESSAGE = `Showing the first ${MAX_SHOWN_LINES} lines.`
+
+/**
+ * The first `max` lines of `text` and how many lines that is (a last line without a newline counts). Scans only as far
+ * as it needs: the rest of the text is never split.
+ */
+export function limitLines(text: string, max = MAX_SHOWN_LINES): { text: string; lines: number; cut: boolean } {
+  if (text === '') return { text, lines: 0, cut: false }
+  let at = -1
+  for (let n = 0; n < max; n++) {
+    const next = text.indexOf('\n', at + 1)
+    // No more newlines: the rest is the last line (or nothing, after a final newline).
+    if (next < 0) return { text, lines: at + 1 < text.length ? n + 1 : n, cut: false }
+    at = next
+  }
+  // `max` lines read; anything after the last newline is more.
+  if (at + 1 >= text.length) return { text, lines: max, cut: false }
+  return { text: text.slice(0, at + 1), lines: max, cut: true }
+}
 
 /** "src/lib" + "a.ts" = "src/lib/a.ts" ("" is the project folder). */
 export const joinPath = (dir: string, name: string): string => (dir ? `${dir}/${name}` : name)
@@ -137,7 +158,8 @@ export function createBrowseStore(deps: BrowseDeps) {
       if (!scope) return
       const epoch = ++listEpoch
       const key = keyOf(scope)
-      set({ dir, loading: true, error: '' })
+      // Another folder: the old entries go at once, so a tap can't join the new folder with an old entry's name.
+      set((s) => ({ dir, loading: true, error: '', ...(s.dir !== dir ? { listing: null } : {}) }))
       try {
         const listing = await deps.list(scope.project, dir)
         if (epoch !== listEpoch || keyOf(get().scope) !== key) return

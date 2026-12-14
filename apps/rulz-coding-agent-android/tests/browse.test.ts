@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ProjectFileContent, ProjectFileEntry, ProjectFileListing } from '../src/shared/types'
-import { BLOCKED_MESSAGE, SKIPPED_MESSAGE, contentMessage, createBrowseStore, crumbs, joinPath, languageOf, parentDir, sortEntries, tapEntry, type BrowseDeps } from '../src/lib/browseLogic'
+import { BLOCKED_MESSAGE, LINES_CUT_MESSAGE, MAX_SHOWN_LINES, SKIPPED_MESSAGE, contentMessage, createBrowseStore, crumbs, joinPath, languageOf, limitLines, parentDir, sortEntries, tapEntry, type BrowseDeps } from '../src/lib/browseLogic'
 import { isUnknownChannel } from '../src/lib/modeLogic'
 
 const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
@@ -30,6 +30,21 @@ describe('paths', () => {
       { name: 'alpha', kind: 'folder' }
     ]
     expect(sortEntries(e).map((x) => x.name)).toEqual(['alpha', 'Zed', 'A.txt', 'b.txt'])
+  })
+  it('shows at most 5000 lines of a file, and says so', () => {
+    expect(limitLines('')).toEqual({ text: '', lines: 0, cut: false })
+    expect(limitLines('a')).toEqual({ text: 'a', lines: 1, cut: false })
+    expect(limitLines('a\n')).toEqual({ text: 'a\n', lines: 1, cut: false })
+    expect(limitLines('a\nb')).toEqual({ text: 'a\nb', lines: 2, cut: false })
+    expect(limitLines('a\nb\n', 2)).toEqual({ text: 'a\nb\n', lines: 2, cut: false })
+    expect(limitLines('a\nb\nc', 2)).toEqual({ text: 'a\nb\n', lines: 2, cut: true })
+    expect(limitLines('\n\n\n', 2)).toEqual({ text: '\n\n', lines: 2, cut: true })
+    const exact = 'x\n'.repeat(MAX_SHOWN_LINES)
+    expect(limitLines(exact)).toEqual({ text: exact, lines: MAX_SHOWN_LINES, cut: false })
+    // A 1 MB file of newlines: 5000 lines, not a million.
+    const r = limitLines('\n'.repeat(1_048_576))
+    expect(r).toEqual({ text: '\n'.repeat(MAX_SHOWN_LINES), lines: MAX_SHOWN_LINES, cut: true })
+    expect(LINES_CUT_MESSAGE).toBe('Showing the first 5000 lines.')
   })
   it('picks a language from the file name', () => {
     expect(languageOf('src/a.ts')).toBe('ts')
@@ -196,6 +211,42 @@ describe('late answers', () => {
     release()
     await p
     expect(store.getState().file).toBeNull()
+  })
+  it('drops the old entries as soon as another folder is asked for (entering, going up, a breadcrumb)', async () => {
+    let release!: () => void
+    let gate = Promise.resolve()
+    const { store } = fake({ list: async (_p, d) => { await gate; return { dir: d, entries: [{ name: `in-${d || 'root'}`, kind: 'file' }] } } })
+    store.getState().setScope(scope)
+    await store.getState().go('src')
+    gate = new Promise<void>((r) => (release = r))
+    // Entering a folder: while its list is on the way, nothing of the old folder can be tapped.
+    const entering = store.getState().go('src/lib')
+    expect(store.getState().dir).toBe('src/lib')
+    expect(store.getState().listing).toBeNull()
+    expect(store.getState().loading).toBe(true)
+    release()
+    await entering
+    expect(store.getState().listing?.entries[0].name).toBe('in-src/lib')
+    // Up one folder (the back button) and a breadcrumb do the same.
+    gate = new Promise<void>((r) => (release = r))
+    expect(store.getState().back()).toBe(true)
+    expect(store.getState().dir).toBe('src')
+    expect(store.getState().listing).toBeNull()
+    release()
+    await tick()
+    expect(store.getState().listing?.entries[0].name).toBe('in-src')
+    gate = new Promise<void>((r) => (release = r))
+    const crumb = store.getState().go('')
+    expect(store.getState().listing).toBeNull()
+    release()
+    await crumb
+    expect(store.getState().listing?.entries[0].name).toBe('in-root')
+    // Try again in the same folder keeps what is showing.
+    gate = new Promise<void>((r) => (release = r))
+    const again = store.getState().reload()
+    expect(store.getState().listing?.entries[0].name).toBe('in-root')
+    release()
+    await again
   })
   it('resets to the project folder when the project changes', async () => {
     const { store } = fake()
