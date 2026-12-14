@@ -2,6 +2,8 @@
 // - coding-agent-android (apps/rulz-coding-agent-android): tagged coding-agent-android-v<version> with a
 //   RulZ-Agent-<version>.apk asset, falling back to its old repository (tagged v<version>) while the suite has none.
 // - writer-android (apps/rulz-writer-android): tagged writer-android-v<version> with a RulZ-Writer-<version>.apk asset.
+// - comfyui-android-remote (apps/rulz-comfyui-android-remote): tagged comfyui-android-remote-v<version> with a
+//   RulZ-ComfyUI-Remote-<version>.apk asset.
 import { SUITE_REPO } from '@shared/catalog'
 import type { PhoneApp, PhoneAppId } from '@shared/types'
 import { findAsset, latestRelease, releaseVersion } from './github'
@@ -10,6 +12,7 @@ export type PhoneSource = [repo: string, prefix: string]
 
 export const PHONE_TAG_PREFIX = 'coding-agent-android-v'
 export const WRITER_TAG_PREFIX = 'writer-android-v'
+export const COMFY_REMOTE_TAG_PREFIX = 'comfyui-android-remote-v'
 export const PHONE_OLD_REPO = 'speedyrulz/rulz-coding-agent-android'
 const APK = '\\.apk$'
 
@@ -22,7 +25,8 @@ export const PHONE_SOURCES: PhoneSource[] = [
 /** Sources per Android app id. */
 export const PHONE_APP_SOURCES: Record<PhoneAppId, PhoneSource[]> = {
   'coding-agent-android': PHONE_SOURCES,
-  'writer-android': [[SUITE_REPO, WRITER_TAG_PREFIX]]
+  'writer-android': [[SUITE_REPO, WRITER_TAG_PREFIX]],
+  'comfyui-android-remote': [[SUITE_REPO, COMFY_REMOTE_TAG_PREFIX]]
 }
 
 const last = new Map<PhoneAppId, PhoneApp>()

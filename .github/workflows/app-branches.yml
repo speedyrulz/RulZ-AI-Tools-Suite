@@ -2,7 +2,8 @@ name: App branches
 
 # The apps the launcher installs from source (git clone, then git pull to update) get a branch of their own that
 # holds just their folder at its root: app/rulz-trainer, app/trainer-optimizer, app/training-captioner,
-# app/rulz-image-crawler, app/image-preparer, app/hf-manager, app/model-library and app/pose-match. `git subtree
+# app/rulz-image-crawler, app/image-preparer, app/hf-manager, app/model-library, app/pose-match and
+# app/workflow-to-bucket. `git subtree
 # split` rebuilds the branch from main on every change, and because the apps were imported with their history, the branch continues the
 # app's original repository commit for commit, so installs cloned from the old repository update by fast-forward.
 #
@@ -28,6 +29,7 @@ on:
       - 'apps/RulZ-AI-Trainer-Optimizer/**'
       - 'apps/RulZ-Model-Library/**'
       - 'apps/RulZ-Pose-and-Body-Match/**'
+      - 'apps/RulZ-Workflow-to-Bucket-Helper/**'
       - '.github/workflows/app-branches.yml'
     # The source apps' release tags (the tagPrefix of each in src/shared/catalog.ts, plus *). The paths filter above
     # does not apply to tags.
@@ -42,6 +44,7 @@ on:
       - 'hf-manager-v*'
       - 'model-library-v*'
       - 'pose-match-v*'
+      - 'workflow-to-bucket-v*'
   workflow_dispatch:
 
 permissions:
@@ -68,6 +71,7 @@ jobs:
         RulZ-Huggingface-Manager:hf-manager:hf-manager-v
         RulZ-Model-Library:model-library:model-library-v
         RulZ-Pose-and-Body-Match:pose-match:pose-match-v
+        RulZ-Workflow-to-Bucket-Helper:workflow-to-bucket:workflow-to-bucket-v
     steps:
       - uses: actions/checkout@v4
         with:
