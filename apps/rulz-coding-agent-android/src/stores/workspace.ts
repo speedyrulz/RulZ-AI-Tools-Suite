@@ -38,6 +38,8 @@ interface WorkspaceState {
   run: RunState | null
   /** Task whose steps and files are shown; null = the latest. */
   selectedTaskId: string | null
+  /** Counts finished resyncs: the notifications (stores/alerts.ts) trust this store only after one following a change of computer. */
+  synced: number
 
   /** Picks up the project open on the computer (after connecting). */
   resync: () => Promise<void>
@@ -265,15 +267,18 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     ...CLOSED,
     runCommand: null,
     selectedTaskId: null,
+    synced: 0,
 
     resync: async () => {
       const seq = changeSeq
       try {
         const state = await invoke('projects:current')
         // A project:changed arrived while waiting: it is newer than this answer.
-        if (seq !== changeSeq) return
-        if (state) apply(state, isMine(state.project.path))
-        else if (get().project) closed()
+        if (seq === changeSeq) {
+          if (state) apply(state, isMine(state.project.path))
+          else if (get().project) closed()
+        }
+        set((s) => ({ synced: s.synced + 1 }))
       } catch (e) {
         toast.error(errorMessage(e))
       }

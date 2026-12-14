@@ -49,6 +49,8 @@ export class RemoteLink implements RulzApi {
   private heartbeat: ReturnType<typeof setInterval> | null = null
   private nextId = 1
   backgroundIdle = false
+  /** The longest wait between tries while the app is open (watchers of other computers wait longer, to save battery). */
+  maxBackoffMs = MAX_BACKOFF_MS
   private readonly pending = new Map<string, Pending>()
   private readonly listeners = new Map<string, Set<(payload: unknown) => void>>()
   private readonly stateListeners = new Set<(s: LinkState) => void>()
@@ -59,6 +61,11 @@ export class RemoteLink implements RulzApi {
     return this.state.kind === 'connected'
   }
 
+  /** The computer this connects to, or null after disconnect. */
+  get target(): Computer | null {
+    return this.computer
+  }
+
   /** Connects to a computer (dropping any other), and keeps reconnecting until told to stop. */
   connect(computer: Computer, device: string): void {
     this.drop()
@@ -66,6 +73,18 @@ export class RemoteLink implements RulzApi {
     this.device = device
     this.attempt = 0
     this.open()
+  }
+
+  /**
+   * Takes a computer that turned this phone away before (saved as denied) without trying it: the state says
+   * denied until the owner tries on purpose (retryNow, connect). A try would count towards its wrong-code limit.
+   */
+  hold(computer: Computer, device: string, reason: string): void {
+    this.drop()
+    this.computer = computer
+    this.device = device
+    this.attempt = 0
+    this.setState({ kind: 'denied', reason })
   }
 
   disconnect(): void {
@@ -235,7 +254,7 @@ export class RemoteLink implements RulzApi {
   private lost(error: string): void {
     if (!this.computer) return
     this.attempt++
-    const delay = Math.min(1000 * 2 ** Math.min(this.attempt - 1, 7), this.backgroundIdle ? 90_000 : MAX_BACKOFF_MS)
+    const delay = Math.min(1000 * 2 ** Math.min(this.attempt - 1, 7), this.backgroundIdle ? Math.max(90_000, this.maxBackoffMs) : this.maxBackoffMs)
     this.setState({ kind: 'connecting', attempt: this.attempt, error })
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null

@@ -47,14 +47,15 @@ public class KeepAlivePlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    /** Starts the background connection: { title, text }. Only allowed while the app is on screen. */
+    /** Starts the background connection: { title, text, state, project, computerId }. Only allowed while the app is on screen. */
     @PluginMethod
     public void start(PluginCall call) {
         Intent intent = new Intent(getContext(), ConnectionService.class)
             .putExtra(ConnectionService.EXTRA_TITLE, call.getString("title", "Connected"))
             .putExtra(ConnectionService.EXTRA_TEXT, call.getString("text", ""))
             .putExtra(ConnectionService.EXTRA_STATE, call.getString("state", "idle"))
-            .putExtra(ConnectionService.EXTRA_PROJECT, call.getString("project", ""));
+            .putExtra(ConnectionService.EXTRA_PROJECT, call.getString("project", ""))
+            .putExtra(ConnectionService.EXTRA_COMPUTER, call.getString("computerId", ""));
         try {
             ContextCompat.startForegroundService(getContext(), intent);
             call.resolve();
@@ -64,10 +65,10 @@ public class KeepAlivePlugin extends Plugin {
         }
     }
 
-    /** Changes what the ongoing notification says: { title, text }. Works in the background. */
+    /** Changes what the ongoing notification says: { title, text, state, project, computerId }. Works in the background. */
     @PluginMethod
     public void update(PluginCall call) {
-        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""), call.getString("state", "idle"), call.getString("project", ""));
+        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""), call.getString("state", "idle"), call.getString("project", ""), call.getString("computerId", ""));
         JSObject result = new JSObject();
         result.put("running", running);
         call.resolve(result);
@@ -93,7 +94,7 @@ public class KeepAlivePlugin extends Plugin {
      * listening, or anything fails, the press ends at once with WaitingNotification.NOT_READY.
      */
     void sendAction(Context context, String token, JSObject press) {
-        Runnable fail = () -> WaitingNotification.done(context, token, false, WaitingNotification.NOT_READY);
+        Runnable fail = () -> WaitingNotification.done(context, token, false, WaitingNotification.NOT_READY, false);
         try {
             getBridge().execute(() -> {
                 try {
@@ -111,13 +112,14 @@ public class KeepAlivePlugin extends Plugin {
     /** { token, ok, message }: how answering a notification button press went. */
     @PluginMethod
     public void actionDone(PluginCall call) {
-        WaitingNotification.done(getContext(), call.getString("token", ""), Boolean.TRUE.equals(call.getBoolean("ok", false)), call.getString("message", ""));
+        WaitingNotification.done(getContext(), call.getString("token", ""), Boolean.TRUE.equals(call.getBoolean("ok", false)), call.getString("message", ""), Boolean.TRUE.equals(call.getBoolean("unknown", false)));
         call.resolve();
     }
 
     /**
-     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons? }. `buttons` (the
-     * waiting notification only) adds answer buttons, while the background connection runs.
+     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons?, computerId? }. `buttons`
+     * (a computer's waiting notification only, see WaitingNotification.isWaitingId) adds answer buttons, while the
+     * background connection runs. `computerId`: tapping the notification opens the app on that computer.
      */
     @PluginMethod
     public void notify(PluginCall call) {
@@ -130,21 +132,23 @@ public class KeepAlivePlugin extends Plugin {
         String channel = call.getString("channel", ConnectionService.CHANNEL_FINISHED);
         boolean waiting = ConnectionService.CHANNEL_WAITING.equals(channel);
         String body = call.getString("body", "");
+        // The computer the notification is about: tapping it opens that one.
+        String computerId = call.getString("computerId", "");
         NotificationCompat.Builder b = new NotificationCompat.Builder(getContext(), channel)
             .setSmallIcon(R.drawable.ic_stat_rulz)
             .setColor(0xFFED000D)
             .setContentTitle(call.getString("title", ""))
             .setContentText(body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(ConnectionService.openApp(getContext(), "project", id))
+            .setContentIntent(ConnectionService.openApp(getContext(), "project", computerId, id))
             .setAutoCancel(true)
             .setPriority(waiting ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(waiting ? NotificationCompat.CATEGORY_REMINDER : NotificationCompat.CATEGORY_STATUS);
         try {
-            if (waiting && id == WaitingNotification.WAITING_ID) {
-                WaitingNotification.Buttons buttons = WaitingNotification.Buttons.from(call.getObject("buttons"), call.getString("title", ""), body);
+            if (waiting && WaitingNotification.isWaitingId(id)) {
+                WaitingNotification.Buttons buttons = WaitingNotification.Buttons.from(id, call.getObject("buttons"), call.getString("title", ""), body);
                 if (buttons != null && ConnectionService.isRunning()) WaitingNotification.show(getContext(), buttons);
-                else WaitingNotification.showPlain(getContext(), b.build());
+                else WaitingNotification.showPlain(getContext(), id, computerId, b.build());
             } else {
                 NotificationManagerCompat.from(getContext()).notify(id, b.build());
             }
@@ -158,7 +162,8 @@ public class KeepAlivePlugin extends Plugin {
     @PluginMethod
     public void cancel(PluginCall call) {
         int id = call.getInt("id", 0);
-        if (id == WaitingNotification.WAITING_ID) WaitingNotification.cancel(getContext());
+        // force: a forgotten computer's notification goes even while a button press on it is being sent.
+        if (WaitingNotification.isWaitingId(id)) WaitingNotification.cancel(getContext(), id, Boolean.TRUE.equals(call.getBoolean("force", false)));
         else NotificationManagerCompat.from(getContext()).cancel(id);
         call.resolve();
     }
