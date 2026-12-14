@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
+from . import batch, civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
 from . import space as space_calc
 from . import workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
@@ -245,6 +245,7 @@ class Library:
         self._log_rotate_floor = 0  # the size actions.log must pass before it is rotated again (see _rotate_actions_log)
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
         self._current_aid: str | None = None  # id of the file action the worker is running (action_history: "running")
+        self._current_batch: str | None = None  # 0.9.0: id of the batch the worker is running (its own "running" row)
         # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
         self._notes = notes.NotesStore(self._dir)
         self._extra_rev = 0  # bumped by a notes change or a finished preview download (part of view_version)
@@ -2566,10 +2567,20 @@ class Library:
                        'when the holding folder is emptied %s.' % when)
         return out
 
+    def _hold_request(self, row: dict) -> dict:
+        """The 'hold' request of a Delete of this index row (without dry_run and verify)."""
+        side = row['side']
+        return {'path': row['path'], 'roots': self._action_roots(side), 'expect_size': row['size'],
+                'expect_mtime': row['mtime'], 'op': 'hold', 'holding': self._holding_override(side),
+                'root_id': row['root_id'], 'reason': 'delete',
+                'sha256': row['sha256'] if self._hash_ok(row) else None, 'all_roots': self._all_roots(side)}
+
     def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
-              entry: str = '', listings: dict | None = None) -> dict:
+              entry: str = '', listings: dict | None = None, hold_dry: dict | None = None) -> dict:
         """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal. listings
-        (Empty only): one call's own holding folder listings, see _fresh_entry."""
+        (Empty only): one call's own holding folder listings, see _fresh_entry. hold_dry (Delete only, the batch):
+        key -> (request, dry-run answer or the OpFailed it gave), used only when the request is the one this plan
+        makes now; otherwise the dry run is made here as usual."""
         self._refuse_if_inert()
         if op in ('rename', 'move', 'delete'):
             row = self._index.get(key or '')
@@ -2591,10 +2602,14 @@ class Library:
                             files=[{'path': f['path'], 'size': f['size'], 'model': f['model'],
                                     'ident': f.get('ident')} for f in plan['files']])
             elif op == 'delete':
-                req = dict(base, op='hold', holding=self._holding_override(side), root_id=row['root_id'],
-                           reason='delete', sha256=row['sha256'] if self._hash_ok(row) else None,
-                           all_roots=self._all_roots(side))
-                plan = self._op(side, dict(req, dry_run=True))
+                req = self._hold_request(row)
+                ready = (hold_dry or {}).get(key)
+                if ready is not None and ready[0] == req:  # the batch's one WSL run planned exactly this request
+                    if isinstance(ready[1], Exception):
+                        raise ready[1]
+                    plan = ready[1]
+                else:
+                    plan = self._op(side, dict(req, dry_run=True))
                 problem = self._win_holding_problem(plan['holding'], create=False) if side == 'wsl' else ''
                 if problem:
                     raise OpFailed('unsafe', problem)
@@ -2797,6 +2812,31 @@ class Library:
                 'entries': [i['entries'][0] for i in infos]}
         self._launch(info)
 
+    # ---- 0.9.0: many files at once (batch.py), Keep one copy of each, LoRA run view
+
+    def plan_batch(self, keys, keep: dict | None = None, include_no_space=()) -> dict:
+        """Dry run of a batch move to Holding (Delete only): {'items': [{key, name, path, side, size, keeper_key,
+        frees_no_space, refusal, warnings, model_ident, included}], 'total_bytes', 'fingerprint'}. keep: key to
+        delete -> key of the copy that is kept (Keep one copy of each). A hard link of its kept copy frees no space
+        and is left out unless its key is in include_no_space. Blocks (one agent run for the WSL files): call it off
+        the UI loop."""
+        return batch.plan_batch(self, keys, keep, include_no_space)
+
+    def delete_many(self, keys, keep: dict | None = None, include_no_space=(), fingerprint: str | None = None) -> None:
+        """Move many files to Holding, one after the other on one worker thread (op 'batch' in action_status). Every
+        file is planned again now; a fingerprint that is not the new plan's raises PlanChanged. The first failure
+        stops the batch; the files already moved stay in Holding."""
+        batch.delete_many(self, keys, keep, include_no_space, fingerprint)
+
+    def keep_one_plan(self, rule: str, root_id: str = '') -> list[dict]:
+        """Keep one copy of each duplicate group: rule 'folder' (members under root_id first, then oldest),
+        'oldest', 'newest' or 'shortest' (path). Per group: keeper_key, delete_keys, left_alone, skipped."""
+        return batch.keep_one_plan(self, rule, root_id)
+
+    def runs_view(self) -> list[dict]:
+        """The RulZ Trainer runs with at least two linked files, with each file's epoch or step (see batch.py)."""
+        return batch.runs_view(self)
+
     def _check_idle(self) -> None:
         self._refuse_if_inert()
         with self._lock:
@@ -2848,19 +2888,42 @@ class Library:
     # ---- the worker
 
     def _action_worker(self, info: dict) -> None:
+        row = info.get('row')
+        ok, message, code, result = False, '', '', None
+        try:
+            ok, message, code, result = self._run_one(info)
+        finally:
+            with self._lock:
+                self._act.update(running=False, phase='', message=message if ok else '',
+                                 error='' if ok else message, error_code=code,
+                                 last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time(),
+                                       'key': (result or {}).get('key') if ok else None,
+                                       'from_key': row['key'] if row is not None else None})
+            self._start_pickle_check()
+            self._release_index()
+
+    def _run_one(self, info: dict, batch: str | None = None) -> tuple:
+        """The body of one file action, shared by single actions and the batch (0.9.0): its own action id, the start
+        and end lines in actions.log (with 'batch' naming the batch id when it runs in one), the hash-queue release
+        and unblock for its file, the pickle-idle wait, then _do_<kind>. Returns (ok, message, code, result); never
+        raises for a failed action. The caller updates the status, restarts the pickle check and releases the
+        index."""
         aid = os.urandom(6).hex()
         self._current_aid = aid
         row = info.get('row')
         released = None
         ok, message, code, result = False, '', '', None
-        self._log_action({'event': 'start', 'action': aid, 'op': info['op'], 'kind': info['kind'],
-                          'side': info.get('side'), 'paths': [f['path'] for f in info.get('files') or []],
-                          'sizes': [f['size'] for f in info.get('files') or []], 'target': info.get('target'),
-                          'partials': info.get('partials') or [],
-                          # Empty plans entries, not files: the history names what was removed from these
-                          'entries': [{'holding': e.get('holding'), 'id': e.get('id'),
-                                       'names': [f.get('name') for f in e.get('files') or [] if f.get('present')]}
-                                      for e in info.get('entries') or []]})
+        start = {'event': 'start', 'action': aid, 'op': info['op'], 'kind': info['kind'],
+                 'side': info.get('side'), 'paths': [f['path'] for f in info.get('files') or []],
+                 'sizes': [f['size'] for f in info.get('files') or []], 'target': info.get('target'),
+                 'partials': info.get('partials') or [],
+                 # Empty plans entries, not files: the history names what was removed from these
+                 'entries': [{'holding': e.get('holding'), 'id': e.get('id'),
+                              'names': [f.get('name') for f in e.get('files') or [] if f.get('present')]}
+                             for e in info.get('entries') or []]}
+        if batch:
+            start['batch'] = batch
+        self._log_action(start)
         try:
             if row is not None:
                 with self._lock:
@@ -2881,19 +2944,15 @@ class Library:
         finally:
             if released is not None:
                 self._hash.unblock(*released)
-            self._log_action({'event': 'end', 'action': aid, 'op': info['op'], 'ok': ok, 'code': code,
-                              'message': message, 'result': result})
+            end = {'event': 'end', 'action': aid, 'op': info['op'], 'ok': ok, 'code': code, 'message': message,
+                   'result': result}
+            if batch:
+                end['batch'] = batch
+            self._log_action(end)
             self._current_aid = None
             (log.info if ok else log.warning)('file action %s %s: %s', info['op'], 'done' if ok else 'failed',
                                               message)
-            with self._lock:
-                self._act.update(running=False, phase='', message=message if ok else '',
-                                 error='' if ok else message, error_code=code,
-                                 last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time(),
-                                       'key': (result or {}).get('key') if ok else None,
-                                       'from_key': row['key'] if row is not None else None})
-            self._start_pickle_check()
-            self._release_index()
+        return ok, message, code, result
 
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
@@ -3443,7 +3502,7 @@ class Library:
     # ---- history of file actions (F10, read-only)
 
     HISTORY_LABELS = {'rename': 'Rename', 'move': 'Move', 'delete': 'Delete', 'restore': 'Restore', 'empty': 'Empty',
-                      'auto-empty': 'Removed automatically'}
+                      'auto-empty': 'Removed automatically', 'batch': 'Delete (batch)'}
 
     def action_history(self, limit: int = HISTORY_MAX) -> list[dict]:
         """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
@@ -3485,10 +3544,10 @@ class Library:
                                 actions[aid]['end'] = rec
                         elif ev == 'auto-empty':
                             rows.append(self._history_auto_row(rec))
-        running = self._current_aid
+        running = {self._current_aid, self._current_batch} - {None}
         for aid, a in actions.items():
             try:
-                rows.append(self._history_row(a['start'], a['end'], aid == running))
+                rows.append(self._history_row(a['start'], a['end'], aid in running))
             except (TypeError, AttributeError, ValueError):
                 continue
         rows.sort(key=lambda r: r['time'])
@@ -3534,7 +3593,10 @@ class Library:
             result, reason, ended = ('running' if running else 'unfinished'), '', None
         return {'time': start['time'], 'ended': ended, 'op': op, 'label': cls.HISTORY_LABELS.get(op, op.capitalize()),
                 'name': cls._history_base(first), 'from': frm, 'to': to, 'files': count, 'result': result,
-                'reason': reason, 'auto': False}
+                'reason': reason, 'auto': False,
+                # 0.9.0: a file moved in a batch names the batch's id; the batch's own row has its id here too
+                'batch': start['action'] if op == 'batch' and isinstance(start.get('action'), str)
+                else (start['batch'] if isinstance(start.get('batch'), str) else '')}
 
     @classmethod
     def _history_auto_row(cls, rec: dict) -> dict:
@@ -3542,7 +3604,7 @@ class Library:
         return {'time': rec['time'], 'ended': rec['time'], 'op': 'auto-empty', 'label': cls.HISTORY_LABELS['auto-empty'],
                 'name': str(rec.get('id') or ''), 'from': str(rec.get('holding') or ''), 'to': '', 'files': 1,
                 'result': 'done' if ok else 'failed', 'reason': '' if ok else str(rec.get('error') or ''),
-                'auto': True}
+                'auto': True, 'batch': ''}
 
     # ---- CSV export of the library list (F10)
 

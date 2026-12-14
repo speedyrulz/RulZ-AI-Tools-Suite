@@ -1811,3 +1811,80 @@ The app tells you when Civitai has a newer version of a model you have, for file
   the one-request-per-second spacing in `civitai._wait_turn`, so Civitai never gets more than one request a second.
 - A manual **Check for updates now** during a lookup run is refused with a message. The last run is kept in index
   meta (`updates_last_run`). `other_base` compares with the base model of the stored Civitai answer.
+
+
+# 0.9.0: Batch move to Holding, Keep one copy of each, LoRA run view (level 3)
+
+Deletes many files at once, so every rule below is checked again just before each file. Everything goes to Holding
+(reversible), never removed for good. No hard links are made (owner's choice).
+
+## Batch core (`batch.py`, thin methods in `service.py`)
+
+Only Delete (move to Holding). No batch rename or move.
+
+### Planning: `plan_batch(keys, keep=None, include_no_space=())` (dry run, off the UI loop)
+
+- Each key is planned with the single-file Delete plan (same refusals: source turned off or not listed, Hugging
+  Face cache look-only, broken link, WSL unavailable). A refused file is listed with its reason and left out.
+- Each item carries the single Delete's warnings (links that point at the file, workflows that use it).
+- `keep`: map key to delete -> keeper key (Keep one copy of each). For each pair:
+  - the keeper must be in the index with `hash_state` done and the same SHA-256 as the file;
+  - the keeper must not be in the delete set, not be a link, be in a turned-on folder, and carry no problem flag
+    (`damaged?`, `changed on disk`, `hash mismatch`, `unsafe pickle`); `duplicate` and `copies differ` are allowed;
+  - **same physical file check**: both paths are turned into one physical form and compared. Windows
+    `\\wsl.localhost\<distro>\x` and `\\wsl$\<distro>\x` become WSL `/x` (only for the configured distro, case kept);
+    WSL `/mnt/<d>/x` becomes Windows `<D>:\x`; Windows paths compare case-insensitively. When file and keeper
+    are the same physical file (also via `real_path`), the file is refused: "This is the kept file seen through
+    another path."
+  - a file sharing device and inode with its keeper (same side only, from the plan's `ident`) is a hard link: marked
+    `frees_no_space` and left out unless its key is in `include_no_space`.
+- Answer: `{'items': [{key, name, path, side, size, keeper_key, frees_no_space, refusal, warnings, model_ident}],
+  'total_bytes', 'fingerprint'}`. The batch fingerprint is a SHA-256 over, per included item in order: key, model
+  file path, size and ident, keeper key, plus the keeper's size and mtime. **Side files are not in the batch
+  fingerprint**: when two same-stem models share side files, those side files go with whichever model is held last;
+  the dialog says side files move with their model.
+- WSL: the dry run for many WSL files is one agent run, through a new list-taking op (`hold` dry runs for a list of
+  requests, each answered or refused on its own). Windows files are planned in this process.
+
+### Running: `delete_many(keys, keep=None, include_no_space=(), fingerprint=None)`
+
+- `_check_idle`; plan everything again (same rules); a different batch fingerprint raises `PlanChanged`.
+- One action slot (`_take_slot('batch', ...)`) and one worker thread for the whole batch. Per file, in order:
+  1. Stop when Cancel was pressed or the app is closing (checked between files only; a file in progress finishes).
+  2. For a keep pair: re-check the keeper now: index row there, hash done, same SHA-256, no problem flag, and its
+     size and modified time on disk still match the index (`same_stat`). A failed re-check stops the batch.
+  3. The per-file body shared with single actions (pulled out of `_action_worker`, not copied): its own action id,
+     start/end lines in `actions.log` (with a `batch` field naming the batch id), hash-queue release and unblock
+     for that file, the pickle-idle wait, `_do_hold` (which refuses a file whose size or modified time changed). Each
+     file becomes its own Holding entry.
+  4. For a keep pair: after the hold, check the keeper exists on disk. If it is gone, restore that file's entry at
+     once and stop the batch: "The kept copy disappeared when the other was moved: they were the same file. It was
+     put back."
+- The first failure stops the batch; files already done stay in Holding. A batch start and end line (op `batch`, own
+  id) go to `actions.log`; History shows the batch and its files.
+- Status: `_act` shows op `batch`, `done`/`total` in files and the current file's name; `_current_aid` is the
+  current file's id. At the end `last` = `{'op': 'batch', 'ok', 'message', 'time', 'done': [names], 'not_done':
+  [names], 'key': None, 'from_key': None}`. Running is cleared, the pickle check restarted and the index released
+  once, at the end of the batch.
+
+## Keep one copy of each (Duplicates tab)
+
+- `keep_one_plan(rule, root_id='')` -> one entry per duplicate group: `keeper_key`, `delete_keys`, `left_alone`
+  (members never deleted: Hugging Face cache, turned-off folders, links, flagged files, and same-physical-file
+  aliases of the keeper, each with a reason).
+- The keeper is chosen among members that may be keepers (rules above). Rules: `folder` (members under `root_id`
+  first, then oldest), `oldest` and `newest` (modified time), `shortest` (path length); ties by key. A group with no
+  possible keeper, or nothing to delete, is listed as skipped with the reason.
+- UI: choose the rule (and the folder for `folder`); groups listed with a tick each (all ticked); per group the kept
+  file and the ones going to Holding; hard-link copies listed unticked with "frees no space"; warnings shown; total
+  to free. Confirm -> `delete_many` with the dialog's fingerprint; progress with Cancel; at the end, what was and was
+  not done.
+
+## LoRA run view
+
+- `runs_view()` -> runs with at least two linked files: run id, job, started, trigger word, files (epoch or step
+  from the file name when present, size, modified time, key, side, a preview picture next to the file when there is
+  one). Sample pictures from the trainer's job folder only where the trainer's layout is confirmed in
+  `apps/RulZ-AI-Trainer`; otherwise none.
+- UI: a Runs view listing the runs; tick the epochs to keep; at least one stays ticked; Confirm -> `plan_batch` of
+  the unticked ones -> `delete_many`. Same dialog, progress and result as above.
