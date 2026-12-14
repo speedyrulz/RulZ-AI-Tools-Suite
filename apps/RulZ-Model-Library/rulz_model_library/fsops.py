@@ -2175,9 +2175,52 @@ def op_cleanup_dirs(req) -> dict:
     return {'left': left}
 
 
+def op_hold_plan(req, side: str, progress=None) -> dict:
+    """0.9.0 batch: the dry runs of many holds in one run (one agent start for a list of WSL files). Never moves
+    anything: every request is planned with dry_run forced on, whatever it says. Each request is answered or refused
+    on its own ({'ok': True, 'plan'} or {'ok': False, 'code', 'error'}); one refusal never stops the others. idents:
+    paths (the kept copies of the batch) whose ident_of is wanted, each inside 'roots' (else None); a link or a path
+    that is not there gives None. Progress after each request keeps the app's stall timer per file."""
+    reqs = req.get('requests')
+    if not isinstance(reqs, list):
+        raise OpError('invalid', 'bad requests')
+    paths = req.get('idents') or []
+    if not isinstance(paths, list):
+        raise OpError('invalid', 'bad idents')
+    results = []
+    for r in reqs:
+        try:
+            if not isinstance(r, dict) or r.get('op') != 'hold':
+                raise OpError('invalid', 'bad request: not a hold')
+            sub = dict(r, side=side, dry_run=True)
+            sub.pop('verify', None)
+            results.append({'ok': True, 'plan': run_op(sub)})
+        except (OpError, OSError) as e:
+            results.append({'ok': False, 'code': getattr(e, 'code', 'os'),
+                            'error': getattr(e, 'message', None) or str(e)})
+        except Exception as e:  # as the agent reports it for a run of its own: a bad request
+            results.append({'ok': False, 'code': 'invalid', 'error': 'bad request: %s' % e})
+        if progress is not None:
+            progress(1, 'hold-plan')
+    idents = {}
+    allowed = _roots(req)
+    for p in paths:
+        if not isinstance(p, str):
+            continue
+        try:
+            q = check_path(p, 'That file')
+            require_inside(q, allowed)
+            lst = os.lstat(q)
+            idents[p] = None if stat.S_ISLNK(lst.st_mode) else ident_of(q)
+        except (OpError, OSError, ValueError):
+            idents[p] = None
+    return {'results': results, 'idents': idents}
+
+
 def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
-    """Run one file operation. req['op'] is one of stat, rename, move, copy, hold, held-list, restore, empty,
-    cleanup-partial, cleanup-dirs, free; req['dry_run'] plans it without changing anything. Raises OpError."""
+    """Run one file operation. req['op'] is one of stat, rename, move, copy, hold, hold-plan, held-list, restore,
+    empty, cleanup-partial, cleanup-dirs, free; req['dry_run'] plans it without changing anything (hold-plan is
+    always a dry run). Raises OpError."""
     if not isinstance(req, dict):
         raise OpError('invalid', 'bad request')
     op = req.get('op')
@@ -2231,6 +2274,8 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
                 if progress is not None:
                     progress(1, 'empty')
             return {'results': results}
+        if op == 'hold-plan':
+            return op_hold_plan(req, side, progress)
         if op == 'cleanup-partial':
             path = check_path(req['path'], 'That file')
             require_inside(path, _roots(req) + _roots(req, 'dest_roots'))
