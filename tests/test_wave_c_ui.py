@@ -599,6 +599,18 @@ def test_check_config_writes_a_temporary_file_and_removes_it(tmp_path, monkeypat
     assert recommend_page._plain_error('ValueError: x y') == 'x y' and recommend_page._plain_error('') == 'no reason given.'
 
 
+def test_check_config_that_cannot_write_its_file_did_not_run(monkeypatch):
+    from rulz_optimizer import export
+
+    def broken(*a, **k):
+        raise PermissionError('denied')
+
+    monkeypatch.setattr(export, 'write', broken)
+    monkeypatch.setattr(bridge, 'validate', lambda *a: (_ for _ in ()).throw(AssertionError('must not run')))
+    ok, msg = recommend_page.check_config(object(), {'lora_rank': 8}, 'h')
+    assert not ok and 'denied' in msg and recommend_page.check_did_not_run(msg)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Runs tab: a folder mark belongs to one run of the folder
 # ---------------------------------------------------------------------------------------------------------------------

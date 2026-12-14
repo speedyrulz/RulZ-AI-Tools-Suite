@@ -52,9 +52,15 @@ def check_config(trainer: Any, cfg: dict, header: str) -> tuple[bool, str]:
     removed afterwards. Blocking: run it off the UI thread."""
     from .. import export
 
-    folder = tempfile.mkdtemp(prefix="rulz-recipe-check-")
+    folder = None
     try:
+        folder = tempfile.mkdtemp(prefix="rulz-recipe-check-")
         path = export.write(cfg, Path(folder) / "recipe-check.yaml", header)
+    except Exception as e:  # noqa: BLE001 - the check never ran: not a refusal
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+        return False, f"Could not start the check: {type(e).__name__}: {e}"
+    try:
         return bridge.validate(trainer, path)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -603,8 +609,8 @@ def build(state: AppState) -> None:
                 checking.set_visibility(True)
                 try:
                     ok, msg = await common.io(check_recipe, trainer, new_rec)
-                except Exception as e:  # noqa: BLE001
-                    ok, msg = False, str(e)
+                except Exception as e:  # noqa: BLE001 - the check never ran: not a refusal
+                    ok, msg = False, f"Could not start the check: {type(e).__name__}: {e}"
                 finally:
                     busy["on"] = False
                     if not dialog.is_deleted:

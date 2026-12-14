@@ -333,6 +333,8 @@ def _folder_aliases(records, root=None):
         # absolute (a relative one is the trainer root's): the caller stats these paths itself
         folder = Path(_abs_dir(record["job_dir"], root))
         paths.append(str(folder / "status.json"))
+        if not str(record["id"]).startswith("vast-"):
+            paths.append(str(folder / "config.yaml"))  # the alias depends on its time (_status_is_this_runs)
         rid = _read_status_run_id(folder)
         if rid and rid != str(record["id"]) and rid not in ids and _status_is_this_runs(record, folder):
             aliases[str(record["id"])] = rid

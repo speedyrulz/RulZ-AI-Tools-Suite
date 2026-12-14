@@ -301,19 +301,33 @@ def test_per_run_folder_marks(tmp_path):
     rerun = run("rerun", 90, job_dir=str(folder), started=t0 + 86_400 + 2)
     k1 = marks.folder_run_key(folder, t0 + 0.75)
     k2 = marks.folder_run_key(folder, t0 + 86_400)
-    ev = evidence(hist(first, rerun), {k1: {"mark": "bad", "started": t0}, k2: {"mark": "good"}}, "krea2", "elena")
+    ev = evidence(hist(first, rerun), {k1: {"mark": "bad", "started": t0}, k2: {"mark": "good", "started": t0 + 86_400}},
+                  "krea2", "elena")
     assert {r.id: r.mark for r in ev.runs} == {"first": "bad", "rerun": "good"}
     # a per-run mark wins over the older per-folder one; the older one still counts for the record it belongs to
-    legacy = {marks.folder_key(folder): {"mark": "ok", "started": t0}, k2: {"mark": "good"}}
+    legacy = {marks.folder_key(folder): {"mark": "ok", "started": t0}, k2: {"mark": "good", "started": t0 + 86_400}}
     assert {r.id: r.mark for r in evidence(hist(first, rerun), legacy, "krea2", "elena").runs} == \
         {"first": "ok", "rerun": "good"}
     # a per-run key whose time is near no record marks nobody
-    far = {marks.folder_run_key(folder, t0 + 40_000): {"mark": "good"}}
+    far = {marks.folder_run_key(folder, t0 + 40_000): {"mark": "good", "started": t0 + 40_000}}
     assert all(r.mark is None for r in evidence(hist(first, rerun), far, "krea2", "elena").runs)
     # the record closest to the key's time owns it
     near = run("near", 50, job_dir=str(folder), started=t0 + 60)
-    ev = evidence(hist(first, near), {marks.folder_run_key(folder, t0 + 50): {"mark": "good"}}, "krea2", "elena")
+    ev = evidence(hist(first, near), {marks.folder_run_key(folder, t0 + 50): {"mark": "good", "started": t0 + 50}},
+                  "krea2", "elena")
     assert {r.id: r.mark for r in ev.runs} == {"first": None, "near": "good"}
+
+
+def test_legacy_mark_of_a_folder_named_like_a_run_key_marks_no_other_folder(tmp_path):
+    # an older per-folder mark of "job@1700000000" is not a per-run mark of "job" at that time
+    t0 = 1_700_000_000
+    plain, odd = tmp_path / "job", tmp_path / f"job@{t0}"
+    plain.mkdir()
+    odd.mkdir()
+    rec = run("plain", 70, job_dir=str(plain), started=float(t0 + 5))
+    for value in ({"mark": "bad"}, {"mark": "bad", "started": None}, {"mark": "bad", "started": t0 + 3000.0}):
+        ev = evidence(hist(rec), {marks.folder_key(odd): value}, "krea2", "elena")
+        assert ev.runs[0].mark is None
 
 
 def test_unranked_runs_listed_last_and_counted_never_best():

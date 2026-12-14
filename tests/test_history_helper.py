@@ -231,7 +231,9 @@ def test_alias_only_for_the_newest_record_of_a_folder(tmp_path):
     assert ids["vast-new"]["alias"] == "elena-20261202-1"
     assert "alias" not in ids["vast-old"] and "alias" not in ids["r1"]
     # one read per folder; the missing status of r1's folder is listed too, so its appearing is noticed
-    assert len(out["status_files"]) == 2
+    # one read per folder; a non-vast folder's config.yaml too (its time decides the alias), so a re-run is noticed
+    assert len(out["status_files"]) == 3
+    assert str(tmp_path / "out" / "nofolder" / "config.yaml") in out["status_files"]
     assert str(tmp_path / "out" / "nofolder" / "status.json") in out["status_files"]
 
 
@@ -320,7 +322,7 @@ def test_alias_never_another_records_id_nor_for_a_running_folder(tmp_path):
                    record("r-b", job_dir=str(b), state="running")])
     _, out = run_helper(inst)
     assert not any("alias" in r for r in out["runs"])
-    assert out["status_files"] == [str(a / "status.json")]  # a running folder's status is not read
+    assert out["status_files"] == [str(a / "config.yaml"), str(a / "status.json")]  # a running folder's is not read
 
 
 def test_history_folder_chosen_in_storage_json(tmp_path, trainer_home):
