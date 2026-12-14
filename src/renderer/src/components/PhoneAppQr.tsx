@@ -9,8 +9,8 @@ import { cn, formatBytes, formatDate } from '../lib/format'
 import { useApps } from '../stores/apps'
 import { Button, Dialog } from './ui'
 
-// QR codes with the direct download links of the newest RulZ Android companion APKs (RulZ Coding Agent for Android and
-// RulZ Writer for Android). Each link comes from the newest release on GitHub, so a new release changes the code: it is
+// QR codes with the direct download links of the newest RulZ Android companion APKs (RulZ Coding Agent for Android,
+// RulZ Writer for Android and RulZ ComfyUI Android Remote). Each link comes from the newest release on GitHub, so a new release changes the code: it is
 // looked up when the launcher starts, every 30 minutes, and whenever the app list is checked again (Check for updates).
 
 const RECHECK_MS = 30 * 60_000
@@ -33,6 +33,11 @@ const PHONE_META: Record<PhoneAppId, { name: string; buttonLabel: string; descri
     name: 'RulZ Studio for Android',
     buttonLabel: 'Studio for Android',
     description: 'Start renders and browse your gallery in RulZ Studio from your phone.'
+  },
+  'comfyui-android-remote': {
+    name: 'RulZ ComfyUI Android Remote',
+    buttonLabel: 'ComfyUI Remote for Android',
+    description: 'Run the workflows saved on your ComfyUI server from your phone, over Tailscale.'
   }
 }
 
@@ -66,7 +71,8 @@ const usePhone = create<PhoneStore>((set, get) => ({
   byId: {
     'coding-agent-android': { phone: saved('coding-agent-android'), error: null },
     'writer-android': { phone: saved('writer-android'), error: null },
-    'studio-android': { phone: saved('studio-android'), error: null }
+    'studio-android': { phone: saved('studio-android'), error: null },
+    'comfyui-android-remote': { phone: saved('comfyui-android-remote'), error: null }
   },
   check: async () => {
     await Promise.all(

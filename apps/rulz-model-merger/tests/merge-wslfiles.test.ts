@@ -62,8 +62,10 @@ describe('scripts', () => {
     expect(mv).toContain("SRC='/o/a b/it'\\''s.safetensors'")
     expect(mv).toContain("DIR='/m/x y/merged'")
     expect(mv).toContain('mv -n --')
-    // Only the part file and, after a proven cross-filesystem copy, the source are ever removed (audit B9).
-    expect(mv.match(/\brm\b[^\n']*/g)?.every((m) => m === 'rm -f -- "$PART"' || m === 'rm -f -- "$PART"; exit 5' || m === 'rm -f -- "$SRC"')).toBe(true)
+    // Only the part file (and the 0.17.0 part name of the same file), and after a proven cross-filesystem copy the
+    // source, are ever removed (audit B9).
+    const removes = ['rm -f -- "$PART"', 'rm -f -- "$PART"; exit 5', 'rm -f -- "$SRC"', 'rm -f -- "$PART" "$DIRABS/.$BASE.rulz-part"']
+    expect(mv.match(/\brm\b[^\n']*/g)?.every((m) => removes.includes(m))).toBe(true)
     expect(mv).not.toContain('\r')
     const res = buildResolveModelsScript({ ...DEFAULT_SETTINGS.ownServer, modelsDir: '/m o/d' })
     expect(res).toContain("cd '/m o/d'")

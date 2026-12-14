@@ -99,6 +99,7 @@ export function HomePage({
             <PhoneAppButton appId="coding-agent-android" />
             <PhoneAppButton appId="writer-android" />
             <PhoneAppButton appId="studio-android" />
+            <PhoneAppButton appId="comfyui-android-remote" />
           </div>
         </div>
       </section>

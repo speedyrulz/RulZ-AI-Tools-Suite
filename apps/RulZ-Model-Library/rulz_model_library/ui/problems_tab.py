@@ -6,9 +6,10 @@ import copy
 from collections.abc import Callable
 from typing import Any
 
-from nicegui import ui
+from nicegui import run, ui
 
-from .common import copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label, open_in_explorer
+from .common import (copy_path, flag_label, flag_tone, fmt_date, fmt_size, kind_label, notify_error, notify_ok,
+                     open_in_explorer)
 
 
 class ProblemsTab:
@@ -20,6 +21,9 @@ class ProblemsTab:
         self._summary: Any = None
         self._list_box: Any = None
         self._drawn_sig: Any = None  # what the cards show now: they are only rebuilt when this changes
+        self._accept_dialog: Any = None
+        self._accept_text: Any = None
+        self._accept_key = ''
 
     def build(self) -> None:
         with ui.column().classes('w-full gap-3'):
@@ -85,6 +89,9 @@ class ProblemsTab:
                                     f"Hugging Face cache mismatch (expected {expected[:12]}..., got {actual[:12]}...)."
                                 ).classes('text-xs rz-err rulz-mono')
 
+                            if any(f.lower() == 'changed on disk' for f in problem_flags):
+                                self._changed_on_disk_text(rec)
+
                             if any(f.lower() == 'copies differ' for f in problem_flags):
                                 ui.label(
                                     'Another file with the same name has different contents. One copy may be incomplete or altered.'
@@ -94,9 +101,79 @@ class ProblemsTab:
                             if self.on_inspect is not None:
                                 ui.button('Inspect', icon='visibility', on_click=lambda k=key: self.on_inspect(k)) \
                                     .props('flat dense no-caps size=sm')
+                            if any(f.lower() == 'changed on disk' for f in problem_flags):
+                                if callable(getattr(self.library, 'verify_again', None)):
+                                    ui.button('Hash again', icon='refresh',
+                                              on_click=lambda k=key: self._hash_again(k)) \
+                                        .props('outline dense no-caps size=sm').tooltip(
+                                            'Read this file from the disk again, to rule out a one-off read error.')
+                                if callable(getattr(self.library, 'accept_new_contents', None)):
+                                    ui.button('Accept the new contents', icon='check',
+                                              on_click=lambda k=key: self._ask_accept(k), color=None) \
+                                        .props('unelevated dense no-caps size=sm').classes('rz-danger-btn')
                             ui.button('Open folder', icon='folder_open',
                                       on_click=lambda k=key: open_in_explorer(self.library, k)) \
                                 .props('flat dense no-caps size=sm')
                             ui.button('Copy path', icon='content_copy',
                                       on_click=lambda k=key: copy_path(self.library, k)) \
                                 .props('flat dense no-caps size=sm')
+
+    @staticmethod
+    def _changed_on_disk_text(rec: dict[str, Any]) -> None:
+        v = rec.get('verify') or {}
+        ui.label('The contents of this file changed on the disk while its size and date stayed the same. This can '
+                 'point to a failing disk or to memory errors.').classes('text-xs rz-err')
+        ui.label(f"Stored hash: {str(v.get('expected') or '')[:16]}...  Hash found at the re-check of "
+                 f"{fmt_date(v.get('checked_at'))}: {str(v.get('found') or '')[:16]}...") \
+            .classes('text-xs rulz-mono rulz-muted')
+        ui.label('The app does not repair or delete the file. If the Duplicates tab shows another copy with the old '
+                 'hash, that copy may be the good one.').classes('text-xs rulz-muted')
+
+    async def _hash_again(self, key: str) -> None:
+        try:
+            await run.io_bound(self.library.verify_again, key)
+        except ValueError as exc:
+            notify_error(str(exc))
+            return
+        except Exception as exc:
+            notify_error(f'Could not start the re-check: {exc}')
+            return
+        notify_ok('Re-checking this file now. The result shows here when it is done.')
+
+    def _ask_accept(self, key: str) -> None:
+        """Confirm first: say what happens (the hash changes, the notes are copied) and what does not (the file)."""
+        text = ('The hash found at the re-check becomes this file\'s checksum, so it is no longer reported as changed. '
+                'Notes, tags and the favourite flag of the old checksum are copied to the new one when it has none '
+                '(the old checksum keeps its own: other copies may still have the old contents). The file itself is '
+                'not repaired, moved or deleted.')
+        self._accept_key = key
+        if self._accept_dialog is None:  # made once and reused
+            with ui.dialog() as dialog, ui.card().classes('rulz-card p-4 gap-3 max-w-[560px]'):
+                ui.label('Accept the new contents?').classes('rz-title')
+                self._accept_text = ui.label(text).classes('text-sm')
+                with ui.row().classes('w-full justify-end gap-2'):
+                    ui.button('Cancel', color=None, on_click=dialog.close).props('flat dense no-caps')
+
+                    async def go(_=None) -> None:
+                        dialog.close()
+                        await self._accept(self._accept_key)
+
+                    ui.button('Accept the new contents', color=None, on_click=go).props('unelevated dense no-caps') \
+                        .classes('rz-danger-btn')
+            self._accept_dialog = dialog
+        else:
+            self._accept_text.set_text(text)
+        self._accept_dialog.open()
+
+    async def _accept(self, key: str) -> None:
+        try:
+            res = await run.io_bound(self.library.accept_new_contents, key)
+        except ValueError as exc:
+            notify_error(str(exc))
+            return
+        except Exception as exc:
+            notify_error(f'Could not accept the new contents: {exc}')
+            return
+        notify_ok(str((res or {}).get('message') or 'Done.'))
+        self._drawn_sig = None
+        self.refresh()

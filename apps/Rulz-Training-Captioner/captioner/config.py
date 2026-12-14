@@ -40,10 +40,14 @@ DEFAULT_SETTINGS = {
     "skip_existing": True,
     "prefix": "",
     "suffix": "",
+    "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
+    "folder_settings": {},  # per folder system/user/prefix/suffix/trigger overrides (folder_settings.py)
     "single_line": True,
     "disable_thinking": True,
     "thinking_budget": 1024,  # max thinking tokens when thinking is enabled; -1 = unlimited
     "flag_words": "",   # caption check: words and phrases to flag, comma separated
+    "required_words": "",  # caption check: words a caption must have (placeholders allowed), comma separated
+    "banned_words": "",    # caption check: words a caption must not have; Edit > Remove banned words, comma separated
     "review_skip": "",  # caption check: the checks switched off (codes from check.CHECKS, comma separated)
     "thumb_size": 180,
     "last_dir": "",

@@ -30,6 +30,13 @@ came out and how big it is, and one line from the notes of each release in betwe
 **Full notes** to read the rest on GitHub. Apps installed from git show **New commits** instead, which opens the list
 of changes since your copy. **Update** and **Update all** work as before.
 
+On the page of an app the launcher installed, **Other versions** lists its 10 newest releases with their dates and the first
+line of their notes, and **Install this version** puts one in place of the one you have (older or newer; settings saved by a
+newer version may not load in an older one). Any release but the newest turns **Hold** on: a held app is left out of the
+Updates chip, the tray count and Update all, shows **Held** on its tile, and its page says what is available until you
+press **Release hold**. **Hold at this version** does the same for the version you have now. Apps installed from source
+can go back to a release that has a source tag (`<app>-src-v<version>`, made by the repository's App branches workflow).
+
 | Tiles | List |
 | --- | --- |
 | ![The home page as tiles, with 16 apps installed](docs/screenshots/home-tiles.png) | ![The home page as a list](docs/screenshots/home-list.png) |
@@ -93,15 +100,17 @@ Each name opens the app's source folder; **Guide** opens its guide in the wiki.
 | [RulZ ComfyUI Launcher](apps/RulZ-ComfyUI-Launcher) | ComfyUI | Starts and stops ComfyUI servers that run inside WSL | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Launcher) |
 | [RulZ Model Merger](apps/rulz-model-merger) | ComfyUI | Merges, bakes and quantizes models through ComfyUI and compares the results in sample grids | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger) |
 | [RulZ Studio](apps/rulz-studio) | ComfyUI | Renders pictures and clips on your ComfyUI servers from recipes, edits pictures, tests LoRAs in grids and helps write prompts | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/RulZ-Studio) |
+| [RulZ Workflow to Bucket Helper](apps/RulZ-Workflow-to-Bucket-Helper) | ComfyUI | Packs a ComfyUI workflow, its models and its custom nodes into a Hugging Face bucket you download onto a cloud GPU pod | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Workflow-to-Bucket) |
 
-Two phone apps go with them. They are not installed by the launcher: press **Coding Agent for Android** or
-**Writer for Android** on its home page and scan the QR code with your phone.
+Three phone apps go with them. They are not installed by the launcher: press **Coding Agent for Android**,
+**Writer for Android** or **ComfyUI Remote for Android** on its home page and scan the QR code with your phone.
 
 | Phone app | What it does | Guide |
 | --- | --- | --- |
 | [RulZ Coding Agent for Android](apps/rulz-coding-agent-android) | Follow and steer RulZ Coding Agent from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding-Agent-Android-App) |
 | [RulZ Writer for Android](apps/rulz-writer-android) | Write in RulZ LLM Suite's Writing mode from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Writer-Android-App) |
 | [RulZ Studio for Android](apps/rulz-studio-android) | Start renders and browse your gallery in RulZ Studio from your phone | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Studio-Android-App) |
+| [RulZ ComfyUI Android Remote](apps/rulz-comfyui-android-remote) | Run the workflows saved on your ComfyUI server from your phone, with the live preview, over Tailscale | [Guide](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/ComfyUI-Android-Remote) |
 
 Every app builds and runs on its own from its folder in [`apps/`](apps).
 
@@ -120,8 +129,8 @@ npm run build:win    # installer in dist/
 Each app is released by pushing a tag named after it: `rulz-trainer-v`, `music-trainer-v`, `llm-trainer-v`,
 `trainer-optimizer-v`, `training-captioner-v`, `image-preparer-v`, `hf-manager-v`, `model-library-v`, `image-organizer-v`,
 `image-tournament-v`, `rulz-image-crawler-v`, `image-grid-v`, `pose-match-v`, `clip-extractor-v`, `llm-suite-v`, `coding-agent-v`,
-`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `coding-agent-android-v`, `writer-android-v` or `studio-android-v`, then
-the version. The
+`comfyui-launcher-v`, `model-merger-v`, `rulz-studio-v`, `workflow-to-bucket-v`, `coding-agent-android-v`, `writer-android-v`,
+`studio-android-v` or `comfyui-android-remote-v`, then the version. The
 launcher itself uses plain `v<version>` tags.
 
 Building, the code layout, releasing and adding a new app are explained in

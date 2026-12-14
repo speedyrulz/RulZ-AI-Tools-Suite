@@ -3,28 +3,36 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEventLoop, QTimer, Qt, Signal
+from PySide6.QtCore import QByteArray, QEventLoop, QTimer, Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+                               QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton,
                                QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, wsl
-from ..command import (ENV_DUMP_SCRIPT, build_introspection_script, diff_shell_env, instance_url,
-                       launch_signature, page_url, parse_env_dump, preview_command, validate,
-                       validate_together)
+from .. import APP_NAME, __version__, wsl, wslmem
+from ..comfyapi import ServerStatus, StatusPoller
+from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, diff_shell_env, instance_url,
+                       launch_signature, page_url, parse_env_dump, preview_command, resolve_least_gpu,
+                       taken_gpu_uuids, validate, validate_together)
 from ..gpus import GpuMonitor
+from ..idle import IdleTracker
 from ..instance import InstanceManager, PortWatcher, State
-from ..model import GPU_AUTO, GPU_CPU, THEME_DARK, THEME_LIGHT, ConfigStore, Profile
+from ..logfile import LogFileWriter, open_folder_path, safe_folder_name
+from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, ConfigStore, Profile)
+from ..notify import Notifier
 from ..options import Catalog, builtin_catalog, parse_introspection_output
+from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
 from .profile_editor import ProfileEditor
 from .page_opener import PageOpener
-from .widgets import ElidedLabel, GpuStrip, LogView, StatusDot, StatusPill, fit_button
+from .ram_bar import RamBar
+from .widgets import (ElidedLabel, GpuStrip, LogSearchBar, LogView, StatusDot, StatusPill,
+                      fit_button)
 
 
 def _short_gpu(name: str) -> str:
@@ -34,9 +42,35 @@ def _short_gpu(name: str) -> str:
     return name
 
 
+STATUS_INTERVAL_MS = 5000          # how often a running server's queue is read
+STATUS_INTERVAL_TRAY_MS = 15000    # the same while the window is hidden in the tray
+STATUS_FAIL_LIMIT = 3              # failed rounds in a row before "Not responding"
+STATUS_TIMEOUT_MS = 3000
+
+
+def _device_label(name: str) -> str:
+    """A card's name the way ComfyUI reports it ("cuda:0 NVIDIA GeForce RTX 4090 : cudaMallocAsync"),
+    without the device prefix and the allocator suffix."""
+    text = name.strip()
+    if text.startswith("cuda:"):
+        rest = text.partition(" ")[2]
+        if rest:
+            text = rest
+    if " : " in text:
+        text = text.split(" : ", 1)[0]
+    text = text.strip()
+    for prefix in ("NVIDIA GeForce ", "NVIDIA "):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
+    return text or "GPU"
+
+
 def gpu_summary(profile: Profile) -> str:
     if profile.gpu_mode == GPU_CPU:
         return "CPU"
+    if profile.gpu_mode == GPU_LEAST:
+        return "least used GPU"
     if profile.gpu_mode == GPU_AUTO:
         return "all GPUs"
     if not profile.gpus:
@@ -139,6 +173,56 @@ class PreferencesDialog(QDialog):
             self.close_to_tray.setEnabled(False)
             self.close_to_tray.setToolTip("No notification area is available on this system.")
         form.addRow(self.close_to_tray)
+
+        form.addRow(self._heading("Notifications"))
+        no_tray = not QSystemTrayIcon.isSystemTrayAvailable()
+        self.notify_ready = QCheckBox("Notify when a server is ready")
+        self.notify_ready.setChecked(settings.notify_ready)
+        self.notify_crash = QCheckBox("Notify when a server crashes or is restarted")
+        self.notify_crash.setChecked(settings.notify_crash)
+        self.notify_stopped = QCheckBox("Notify when a server stops")
+        self.notify_stopped.setChecked(settings.notify_stopped)
+        self.ram_notify = QCheckBox("Notify when WSL RAM runs low")
+        self.ram_notify.setChecked(settings.ram_notify)
+        for box in (self.notify_ready, self.notify_crash, self.notify_stopped, self.ram_notify):
+            if no_tray:
+                box.setEnabled(False)
+                box.setToolTip("No notification area is available on this system.")
+            form.addRow(box)
+        self.notify_ready.setToolTip(self.notify_ready.toolTip() or "A message in the notification area "
+                                     "when a server has finished starting.")
+        self.notify_crash.setToolTip(self.notify_crash.toolTip() or "A message when a server ends with an "
+                                     "error, and when the launcher restarts it or gives up.")
+        self.notify_stopped.setToolTip(self.notify_stopped.toolTip() or "A message when a server ends "
+                                       "after you pressed Stop.")
+        self.ram_notify.setToolTip(self.ram_notify.toolTip() or "A message when the free RAM of WSL drops "
+                                   "below the limit set here.")
+
+        form.addRow(self._heading("WSL memory"))
+        self.ram_warn = QSpinBox()
+        self.ram_warn.setRange(1, 50)
+        self.ram_warn.setSuffix(" %")
+        self.ram_warn.setValue(settings.ram_warn_percent)
+        self.ram_warn.setToolTip("WSL RAM counts as low when less than this share of it is available. "
+                                 "The launcher warns before a start and when it drops, but it cannot "
+                                 "stop WSL from running out.")
+        form.addRow("Warn when WSL RAM available is below", self.ram_warn)
+
+        form.addRow(self._heading("Log files"))
+        self.log_file_max_mb = QSpinBox()
+        self.log_file_max_mb.setRange(1, 500)
+        self.log_file_max_mb.setSuffix(" MB")
+        self.log_file_max_mb.setValue(settings.log_file_max_mb)
+        self.log_file_max_mb.setToolTip("A run's log file is split into a new file after this size.")
+        self.log_files_keep = QSpinBox()
+        self.log_files_keep.setRange(1, 100)
+        self.log_files_keep.setValue(settings.log_files_keep)
+        self.log_files_keep.setToolTip("How many log files are kept for each configuration. "
+                                       "Older ones are deleted.")
+        for spin in (self.ram_warn, self.log_file_max_mb, self.log_files_keep):
+            spin.lineEdit().setTextMargins(9, 0, 0, 0)
+        form.addRow("Start a new file after", self.log_file_max_mb)
+        form.addRow("Keep the last", self.log_files_keep)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setProperty("primary", True)
         buttons.accepted.connect(self.accept)
@@ -146,6 +230,12 @@ class PreferencesDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
+
+    @staticmethod
+    def _heading(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("sideTitle")
+        return label
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -162,6 +252,19 @@ class MainWindow(QMainWindow):
         theme.ensure_theme(QApplication.instance(), store.settings.theme)
         self.manager = InstanceManager(job, self)
         self.gpu_monitor = GpuMonitor(job, parent=self)
+        self.ram_monitor = WslMemoryMonitor(job, parent=self)
+        # Server status (queue and GPU memory), "not responding", and the idle stop.
+        self.status_poller = StatusPoller(STATUS_INTERVAL_MS, STATUS_TIMEOUT_MS, STATUS_FAIL_LIMIT, self)
+        self.idle = IdleTracker()
+        self._status_interval_ms = STATUS_INTERVAL_MS
+        self._statuses: dict[str, ServerStatus] = {}   # profile id -> last reading of a running server
+        self._responding: dict[str, bool] = {}         # profile id -> False while it does not answer
+        self._pending_reasons: dict[str, str] = {}     # profile id -> why this GPU was picked, logged at start
+        self.notifier: Notifier | None = None
+        self._ram_low = False                     # the last RAM reading was below the limit
+        self._writers: dict[str, LogFileWriter] = {}   # profile id -> file of the run that is active
+        self._writer_errors: set[str] = set()       # profile ids whose file error was already shown
+        self._was_active: set[str] = set()
         self.watcher = PortWatcher(parent=self)
         self.builtin = builtin_catalog()
         self.catalogs: dict[str, Catalog] = {}
@@ -205,12 +308,25 @@ class MainWindow(QMainWindow):
         self._page_opener = PageOpener(QDesktopServices.openUrl,
                                        lambda message: self.statusBar().showMessage(message, 10000), self)
         self._build_tray()
+        self.notifier = Notifier(self._tray, lambda: self.store.settings, self)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_log_search)
         self._load_catalog_cache()
 
+        self.manager.set_stagger_seconds(store.settings.stagger_seconds)
+        self.manager.set_unattended_check(self._unattended_refusal)
         self.manager.state_changed.connect(self._on_state_changed)
         self.manager.output.connect(self._on_output)
         self.manager.ready.connect(self._on_ready)
+        self.manager.crashed.connect(self._on_crashed)
+        self.manager.restart_scheduled.connect(self._on_restart_scheduled)
+        self.manager.restart_gave_up.connect(self._on_restart_gave_up)
+        self.manager.restart_refused.connect(self._on_restart_refused)
+        self.ram_monitor.updated.connect(self._on_ram)
+        self.ram_monitor.unavailable.connect(self._on_ram_unavailable)
         self.gpu_monitor.updated.connect(self._on_gpus)
+        self.status_poller.status.connect(self._on_status)
+        self.status_poller.responding.connect(self._on_responding)
+        self.status_poller.round_failed.connect(self._on_round_failed)
         self.watcher.changed.connect(self._on_port_changed)
         # Logoff / shutdown: must run before the app quits, so a direct connection.
         QGuiApplication.instance().commitDataRequest.connect(
@@ -338,6 +454,9 @@ class MainWindow(QMainWindow):
         self.notice = QLabel()
         self.notice.setObjectName("notice")
         self.notice.setVisible(False)
+        self.server_line = QLabel()   # the running server's GPU memory, one line for each card
+        self.server_line.setObjectName("hint")
+        self.server_line.setVisible(False)
         heading = QVBoxLayout()
         heading.setSpacing(2)
         name_row = QHBoxLayout()
@@ -347,6 +466,7 @@ class MainWindow(QMainWindow):
         name_row.addStretch(0)
         heading.addLayout(name_row)
         heading.addWidget(self.notice)
+        heading.addWidget(self.server_line)
         header.addLayout(heading, 1)
         self.start_button = QPushButton("Start")
         self.start_button.clicked.connect(self._start_current)
@@ -388,16 +508,30 @@ class MainWindow(QMainWindow):
         clear = QPushButton("Clear")
         clear.setProperty("controlSize", "sm")
         clear.clicked.connect(self._clear_log)
+        save = QPushButton("Save log...")
+        save.setProperty("controlSize", "sm")
+        save.setToolTip("Save what the log shows to a text file.")
+        save.clicked.connect(self._save_log)
+        self.open_logs_button = QPushButton("Open log folder")
+        self.open_logs_button.setProperty("controlSize", "sm")
+        self.open_logs_button.setToolTip("Needs 'Save the log of each run to a file' in the settings "
+                                         "of this configuration.")
+        self.open_logs_button.clicked.connect(self._open_log_folder)
         bar.addWidget(self.url_label, 1)
         bar.addWidget(wrap)
         bar.addWidget(copy)
+        bar.addWidget(save)
+        bar.addWidget(self.open_logs_button)
         bar.addWidget(clear)
         log_layout.addLayout(bar)
+        self.log_search = LogSearchBar(None)
+        log_layout.addWidget(self.log_search)
         self.log_stack = QStackedWidget()
         self._empty_log = QLabel("Nothing has been started yet.")
         self._empty_log.setObjectName("muted")
         self._empty_log.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.log_stack.addWidget(self._empty_log)
+        self.log_stack.currentChanged.connect(self._on_log_shown)
         log_layout.addWidget(self.log_stack, 1)
         self.tabs.addTab(log_page, "Log")
         column.addWidget(self.tabs, 1)
@@ -408,6 +542,8 @@ class MainWindow(QMainWindow):
 
         self.gpu_strip = GpuStrip()
         self.statusBar().addWidget(self.gpu_strip, 1)
+        self.ram_bar = RamBar()
+        self.statusBar().addWidget(self.ram_bar)
         self.statusBar().setSizeGripEnabled(False)
         self._update_theme_button()
 
@@ -496,6 +632,9 @@ class MainWindow(QMainWindow):
         state = self.manager.state(profile.id)
         if state in (State.STOPPED, State.FAILED) and self._is_external(profile):
             return "Port in use (not started here)", theme.TONE_EXTERNAL, True
+        if state == State.RUNNING and self._responding.get(profile.id, True) is False:
+            # Yellow, not red: it may only be busy loading a large model.
+            return "Not responding", theme.TONE_BUSY, False
         return state.value, theme.STATE_TONES[state], False
 
     def _refresh_row(self, profile: Profile):
@@ -504,6 +643,9 @@ class MainWindow(QMainWindow):
             return
         text, tone, external = self._display_state(profile)
         state = self.manager.state(profile.id)
+        status = self._statuses.get(profile.id)
+        if state == State.RUNNING and status is not None and self._responding.get(profile.id, True):
+            text = status.text()   # "2 running · 5 waiting · 14.2 GB" instead of the word Running
         sub = f"port {profile.port}  ·  {gpu_summary(profile)}"
         if external:
             sub = "In use  ·  " + sub
@@ -689,6 +831,7 @@ class MainWindow(QMainWindow):
         self.stop_button.setText("Force stop" if state == State.STOPPING else "Stop")
         self.restart_button.setEnabled(state in (State.STARTING, State.RUNNING))
         self.open_button.setEnabled(state == State.RUNNING or external)
+        self.open_logs_button.setEnabled(bool(profile.log_to_file))
         # One primary button in the view: Start while the configuration can be started, Open in
         # browser once it is running (or its port is served by another program).
         open_primary = self.open_button.isEnabled() and not self.start_button.isEnabled()
@@ -706,16 +849,35 @@ class MainWindow(QMainWindow):
                 notice = "Settings changed since it started. Restart to apply them."
         self.notice.setText(notice)
         self.notice.setVisible(bool(notice))
+        self._refresh_server_line()
         url = inst.url if inst is not None and inst.active else instance_url(profile)
         self.url_label.setText(page_url(url, profile.open_rulzflow))
+
+    def _refresh_server_line(self):
+        """Under the title of a running server: its GPU memory, and what is left on each card.
+        The two numbers are different things (this server's PyTorch, and the whole card)."""
+        profile = self._current
+        status = self._statuses.get(profile.id) if profile is not None else None
+        lines: list[str] = []
+        if (profile is not None and status is not None and self.manager.state(profile.id) == State.RUNNING
+                and self._responding.get(profile.id, True)):
+            gib = 1024 ** 3
+            for device in status.devices:
+                if device.vram_total <= 0:
+                    continue   # the CPU device has no card memory
+                lines.append(f"This server: {device.torch_vram_total / gib:.1f} GB on "
+                             f"{_device_label(device.name)}  ·  card free: {device.vram_free / gib:.1f} GB")
+        self.server_line.setText("\n".join(lines))
+        self.server_line.setVisible(bool(lines))
 
     def _refresh_preview(self):
         profile = self._current
         if profile is None:
             return
         catalog = self.catalog_for(profile)
+        gpus = self.gpu_monitor.gpus()
         command = preview_command(profile, catalog, self.gpu_monitor.index_by_uuid())
-        self.editor.set_preview(command, validate(profile, catalog))
+        self.editor.set_preview(command, validate(profile, catalog, gpus))
 
     def _start_current(self):
         if self._current is not None:
@@ -737,8 +899,11 @@ class MainWindow(QMainWindow):
         catalog = self.catalog_for(profile)
         # The same checks as for a start, made before the running instance is stopped.
         others = [p for p in self.manager.active_profiles() if p.id != profile.id]
-        issues = validate(profile, catalog) + validate_together([profile], others)
-        problems = [i.message for i in issues if i.level == "error"]
+        # "Least used GPU" is picked again for the new run, with this server's own card free again.
+        resolved, reasons, least_errors = self._resolve_least_gpu([profile], others)
+        issues = (validate(profile, catalog, self.gpu_monitor.gpus())
+                  + validate_together(resolved, others))
+        problems = least_errors + [i.message for i in issues if i.level == "error"]
         inst = self.manager.instance(profile.id)
         old_port = inst.profile.port if inst is not None and inst.profile is not None else None
         if profile.port != old_port and self.watcher.is_open(profile.port) \
@@ -753,7 +918,9 @@ class MainWindow(QMainWindow):
             if not self._confirm("Restart anyway?", "\n\n".join(notes) + "\n\nRestart anyway?", "Restart anyway"):
                 return
         self._save_now()
-        self.manager.restart(profile, catalog, self.store.settings.stop_timeout)
+        if profile.id in reasons:
+            self._pending_reasons[profile.id] = reasons[profile.id]
+        self.manager.restart(resolved[0], catalog, self.store.settings.stop_timeout)
 
     def _open_current(self):
         profile = self._current
@@ -784,40 +951,114 @@ class MainWindow(QMainWindow):
             return False
         return all(p.port != profile.port for p in self.manager.active_profiles())
 
-    def _start_profiles(self, profiles: list[Profile]):
-        to_start = [p for p in profiles if not self.manager.is_busy(p.id)]
-        if not to_start or self._quitting:
-            return
-        self._save_now()
+    def _start_problems(self, profiles: list[Profile]) -> tuple[list[str], list[str]]:
+        """The errors and the warnings that stand in the way of starting these profiles. One place
+        for a start the user asks for and for an unattended restart, so the two never drift."""
         errors: list[str] = []
         warnings: list[str] = []
-        for profile in to_start:
-            for issue in validate(profile, self.catalog_for(profile)):
+        gpus = self.gpu_monitor.gpus()
+        for profile in profiles:
+            for issue in validate(profile, self.catalog_for(profile), gpus):
                 (errors if issue.level == "error" else warnings).append(f"{profile.name}: {issue.message}")
             if self._is_external(profile):
                 errors.append(f"{profile.name}: port {profile.port} is already in use by a program that was "
                               "not started from this launcher, probably another ComfyUI. Stop that one "
                               "first, or pick another port.")
-        for issue in validate_together(to_start, self.manager.active_profiles()):
+        for issue in validate_together(profiles, self.manager.active_profiles()):
             (errors if issue.level == "error" else warnings).append(issue.message)
+        return errors, warnings
+
+    def _resolve_least_gpu(self, profiles: list[Profile], others: list[Profile]
+                           ) -> tuple[list[Profile], dict[str, str], list[str]]:
+        """Turn each "least used GPU" profile into one with a real card, from the live readings.
+
+        ``others`` are the servers already active. Cards picked earlier in this same list count as
+        taken too, so a batch spreads over the cards. Returns the profiles to start (same order and
+        ids; a profile whose card could not be picked is left out), why each card was picked, and the
+        errors for the ones left out."""
+        gpus = self.gpu_monitor.gpus()
+        resolved: list[Profile] = []
+        reasons: dict[str, str] = {}
+        errors: list[str] = []
+        # Cards the batch's fixed-GPU configurations will use count as taken from the start, wherever
+        # they are in the list; least-used ones picked earlier in the list are added as they go.
+        fixed = [p for p in profiles if p.gpu_mode != GPU_LEAST]
+        picked: list[Profile] = []
+        for profile in profiles:
+            if profile.gpu_mode != GPU_LEAST:
+                resolved.append(profile)
+                continue
+            snapshot, reason = resolve_least_gpu(profile, gpus, taken_gpu_uuids(others + fixed + picked, gpus))
+            if snapshot is None:
+                errors.append(f"{profile.name}: {reason}")
+                continue
+            resolved.append(snapshot)
+            picked.append(snapshot)
+            reasons[profile.id] = reason
+        return resolved, reasons, errors
+
+    def _ram_reading(self, profile: Profile):
+        """The monitor's reading when it is from the current run and at most 15 seconds old, else one
+        blocking reading (right before a start, where waking WSL is fine). None when it cannot be read."""
+        monitor = self.ram_monitor
+        info, age = monitor.last, monitor.last_age
+        if monitor.running and info is not None and age is not None and age <= 15.0:
+            return info
+        return wslmem.read_once(profile.distro, profile.user)
+
+    def _ram_warning(self, profile: Profile) -> str | None:
+        """A warning text when WSL has little RAM left, else None (also when it cannot be read)."""
+        limit = self.store.settings.ram_warn_percent
+        info = self._ram_reading(profile)
+        if info is None or not is_low(info, limit):
+            return None
+        return (f"WSL has only {info.available_gb:.1f} of {info.total_gb:.1f} GB RAM available "
+                f"(below the {limit}% set in Preferences). Starting another server may stop WSL "
+                "and every server in it.")
+
+    def _unattended_refusal(self, profile: Profile) -> str | None:
+        """The check before an automatic restart. Nobody is watching, so no dialog: anything a manual
+        start would ask about (an error or a warning) is a reason not to restart."""
+        errors, warnings = self._start_problems([profile])
+        problems = errors + warnings
+        memory = self._ram_warning(profile)
+        if memory:
+            problems.append(memory)
+        return " ".join(problems) if problems else None
+
+    def _start_profiles(self, profiles: list[Profile]):
+        to_start = [p for p in profiles if not self.manager.is_busy(p.id)]
+        if not to_start or self._quitting:
+            return
+        self._save_now()
+        # Before the checks, so they see the card that will really be used.
+        resolved, reasons, errors = self._resolve_least_gpu(to_start, self.manager.active_profiles())
+        problems, warnings = self._start_problems(resolved)
+        errors += problems
         if errors:
             QMessageBox.warning(self, "Cannot start", "\n\n".join(errors))
             return
+        memory = self._ram_warning(to_start[0])
+        if memory:
+            warnings.append(memory)
         if warnings:
             if not self._confirm("Start anyway?", "\n\n".join(warnings) + "\n\nStart anyway?", "Start anyway"):
                 return
 
         settings = self.store.settings
         items = []
+        by_id = {p.id: p for p in resolved}
         for profile in to_start:
             self._ensure_log(profile.id)
-            items.append((profile, self.catalog_for(profile)))
+            items.append((by_id[profile.id], self.catalog_for(profile)))
             if self._catalog_key(profile) not in self._catalog_tried:
                 self._request_catalog(profile, False)
+            if profile.id in reasons:
+                self._pending_reasons[profile.id] = reasons[profile.id]   # logged when it starts
         if len(items) == 1:
             profile, catalog = items[0]
             self.manager.start(profile, catalog, settings.stop_timeout)
-            if profile is self._current:
+            if self._current is not None and profile.id == self._current.id:
                 self.log_stack.setCurrentWidget(self._logs[profile.id])
                 self.tabs.setCurrentIndex(1)
         else:
@@ -841,17 +1082,80 @@ class MainWindow(QMainWindow):
         return log
 
     def _on_output(self, profile_id: str, text: str):
-        self._ensure_log(profile_id).feed(text)
+        log = self._ensure_log(profile_id)
+        log.feed(text)
+        writer = self._writers.get(profile_id)
+        if writer is not None:
+            writer.write(text)
+            if writer.error and profile_id not in self._writer_errors:
+                self._writer_errors.add(profile_id)
+                message = f"The log file could not be written: {writer.error}"
+                log.feed(f"\n{LOG_PREFIX}{message}\n")
+                self.statusBar().showMessage(message, 10000)
+
+    def _profile_name(self, profile_id: str) -> str:
+        profile = self.store.find(profile_id)
+        if profile is not None:
+            return profile.name
+        inst = self.manager.instance(profile_id)
+        return inst.profile.name if inst is not None and inst.profile is not None else "A server"
+
+    def _on_crashed(self, profile_id: str, code: int):
+        self.notifier.crashed(self._profile_name(profile_id), code)
+
+    def _on_restart_scheduled(self, profile_id: str, try_number: int, max_tries: int):
+        self.notifier.restarting(self._profile_name(profile_id), try_number, max_tries)
+
+    def _on_restart_gave_up(self, profile_id: str, tries: int):
+        self.notifier.gave_up(self._profile_name(profile_id), tries)
+
+    def _on_restart_refused(self, profile_id: str, reason: str):
+        self.notifier.refused(self._profile_name(profile_id), reason)
+
+    def _logs_dir(self) -> Path:
+        """Log files go next to the config file, so a second launcher (--config) keeps its own."""
+        return self.store.path.parent / "logs"
+
+    def _sync_log_writer(self, profile_id: str, inst):
+        """One file for each run: opened when an instance with log_to_file becomes active, closed when it ends."""
+        writer = self._writers.get(profile_id)
+        if inst is not None and inst.active:
+            if writer is None and inst.profile is not None and inst.profile.log_to_file:
+                settings = self.store.settings
+                self._writers[profile_id] = LogFileWriter(self._logs_dir(), inst.profile.name, profile_id,
+                                                          settings.log_file_max_mb, settings.log_files_keep)
+                self._writer_errors.discard(profile_id)
+        elif writer is not None:
+            writer.close()
+            del self._writers[profile_id]
 
     def _on_ready(self, profile_id: str):
         inst = self.manager.instance(profile_id)
         if inst is not None and inst.profile is not None:
+            self.notifier.ready(self._profile_name(profile_id), inst.url)
             profile = self.store.find(profile_id) or inst.profile
             if profile.auto_open:
                 self._open_page(profile_id, profile, inst, inst.url)
 
     def _on_state_changed(self, profile_id: str):
         inst = self.manager.instance(profile_id)
+        self._sync_log_writer(profile_id, inst)
+        reason = self._pending_reasons.get(profile_id)
+        if reason is not None:
+            if inst is not None and inst.active and inst.state == State.STARTING:
+                del self._pending_reasons[profile_id]
+                self._log_launcher(profile_id, reason)   # why this card, in the log of this run
+            elif not self.manager.is_busy(profile_id):
+                del self._pending_reasons[profile_id]    # the start did not happen
+        self._sync_status(profile_id, inst)
+        was_active = profile_id in self._was_active
+        is_active = inst is not None and inst.active
+        (self._was_active.add if is_active else self._was_active.discard)(profile_id)
+        if (was_active and not is_active and inst is not None and inst.stop_requested
+                and self.manager.state(profile_id) == State.STOPPED
+                and not (self._quitting or self._closing_for_real or self._session_ending)):
+            self.notifier.stopped(self._profile_name(profile_id))   # after a Stop, not a restart or an exit
+        self._sync_ram_monitor()
         if inst is not None and not inst.active and inst.profile is not None:
             # Our own server just ended: its port must not be shown as
             # "in use by another program" until the next regular check.
@@ -867,6 +1171,91 @@ class MainWindow(QMainWindow):
         self._refresh_tray_tip()
         if self._quitting and not self.manager.any_active():
             self._finish_quit()
+
+    # ======================================================================
+    # server status, "not responding" and the idle stop
+    # ======================================================================
+    def _log_launcher(self, profile_id: str, message: str):
+        """A line from the launcher in the log of an instance (and in its log file)."""
+        self._on_output(profile_id, f"\n{LOG_PREFIX}{message}\n")
+
+    def _sync_status(self, profile_id: str, inst):
+        """Read a server's status while it runs, and nothing else. The idle clock starts here too,
+        with the idle time it was started with (a later edit applies from the next start)."""
+        if inst is not None and inst.active and inst.state == State.RUNNING:
+            self.status_poller.watch(profile_id, inst.url)
+            minutes = inst.profile.idle_stop_minutes if inst.profile is not None else 0
+            if minutes > 0 and not self.idle.tracked(profile_id):
+                self.idle.start(profile_id, minutes)
+            return
+        self.status_poller.unwatch(profile_id)
+        self.idle.stop(profile_id)
+        self._statuses.pop(profile_id, None)
+        self._responding.pop(profile_id, None)
+
+    def _is_running(self, profile_id: str) -> bool:
+        inst = self.manager.instance(profile_id)
+        return inst is not None and inst.active and inst.state == State.RUNNING
+
+    def _refresh_status_views(self, profile_id: str):
+        profile = self.store.find(profile_id)
+        if profile is None:
+            return
+        self._refresh_row(profile)
+        if profile is self._current:
+            self._refresh_header()
+
+    def _on_status(self, profile_id: str, status):
+        if not self._is_running(profile_id):
+            return   # a late reading of a server that has stopped meanwhile
+        self._statuses[profile_id] = status
+        self._responding[profile_id] = True
+        self._apply_idle(profile_id, status, True)
+        self._refresh_status_views(profile_id)
+
+    def _on_round_failed(self, profile_id: str):
+        # A missed reading: the queue was unknown for that time, so it does not count as idle.
+        if self._is_running(profile_id):
+            self._apply_idle(profile_id, None, self._responding.get(profile_id, True))
+
+    def _on_responding(self, profile_id: str, responding: bool):
+        if not self._is_running(profile_id):
+            return
+        self._responding[profile_id] = responding
+        if responding:
+            self._log_launcher(profile_id, "ComfyUI answers again.")
+        else:
+            self._statuses.pop(profile_id, None)   # old numbers would only mislead
+            seconds = STATUS_FAIL_LIMIT * self._status_interval_ms // 1000
+            self._log_launcher(profile_id, f"ComfyUI has not answered for {seconds} s. It may be busy "
+                                           "loading a model, or stuck.")
+            self.notifier.not_responding(self._profile_name(profile_id))
+        # No reading counts as no idle time: the clock starts again, and a fresh reading follows.
+        self._apply_idle(profile_id, None, responding)
+        self._refresh_status_views(profile_id)
+
+    def _apply_idle(self, profile_id: str, status, responding: bool):
+        if not self.idle.tracked(profile_id):
+            return
+        verdict = self.idle.update(profile_id, status, responding)
+        if verdict is None:
+            return
+        inst = self.manager.instance(profile_id)
+        minutes = inst.profile.idle_stop_minutes if inst is not None and inst.profile is not None else 0
+        name = self._profile_name(profile_id)
+        if verdict == "warn":
+            left = max(1, minutes - 1)
+            plural = "s" if left != 1 else ""
+            self._log_launcher(profile_id, f"Idle for {left} minute{plural}: stopping in 1 minute unless "
+                                           "a job starts.")
+            self.statusBar().showMessage(f"{name} has been idle for {left} minute{plural}. It stops in "
+                                         "1 minute unless a job starts.", 10000)
+            self.notifier.idle_stopping(name)
+        elif verdict == "stop":
+            plural = "s" if minutes != 1 else ""
+            self._log_launcher(profile_id, f"Idle for {minutes} minute{plural}: stopping the server "
+                                           "(Ctrl+C).")
+            self.manager.stop(profile_id)
 
     def _sync_watched_ports(self):
         # Saved ports, plus the ports running instances were started with (the
@@ -903,6 +1292,29 @@ class MainWindow(QMainWindow):
         self.editor.set_gpus(gpus)
         if self._current is not None and self._current.gpus:
             self._refresh_preview()
+
+    def _sync_ram_monitor(self):
+        """Read WSL's memory only while something is active (a reader keeps WSL awake)."""
+        active = self.manager.active_profiles()
+        if active:
+            if not self.ram_monitor.running:
+                self.ram_monitor.start(active[0].distro, active[0].user)
+        else:
+            self.ram_monitor.stop()
+            self.ram_bar.set_idle()
+            self._ram_low = False
+
+    def _on_ram(self, info):
+        limit = self.store.settings.ram_warn_percent
+        self.ram_bar.set_info(info, limit)
+        low = is_low(info, limit)
+        if low and not self._ram_low:
+            self.notifier.ram_low(info.available_gb, info.total_gb)   # once for each drop
+        self._ram_low = low
+
+    def _on_ram_unavailable(self, _reason: str):
+        self._ram_low = False
+        self.ram_bar.set_info(None, self.store.settings.ram_warn_percent)
 
     def _on_distros(self, code: int, out: str, _err: str):
         if code == 0:
@@ -1049,6 +1461,42 @@ class MainWindow(QMainWindow):
         if log is not None:
             log.clear_log()
 
+    def _on_log_shown(self, index: int):
+        """The search bar follows whichever log the stack shows."""
+        widget = self.log_stack.widget(index)
+        self.log_search.set_log_view(widget if isinstance(widget, LogView) else None)
+
+    def _focus_log_search(self):
+        self.tabs.setCurrentIndex(1)
+        self.log_search.focus_search()
+
+    def _save_log(self):
+        profile, log = self._current, self._current_log()
+        if profile is None or log is None:
+            QMessageBox.information(self, APP_NAME, "There is no log to save yet. Start the configuration first.")
+            return
+        default = f"{safe_folder_name(profile.name)}_{datetime.now():%Y-%m-%d_%H-%M-%S}.log"
+        path, _filter = QFileDialog.getSaveFileName(self, "Save log", str(Path.home() / default),
+                                                    "Log files (*.log);;All files (*)")
+        if not path:
+            return
+        try:
+            log.save_to(Path(path))
+        except OSError as exc:
+            QMessageBox.warning(self, "Could not save the log", f"The log could not be saved:\n{exc}")
+            return
+        self.statusBar().showMessage(f"Log saved to {path}", 8000)
+
+    def _open_log_folder(self):
+        profile = self._current
+        if profile is None:
+            return
+        folder = open_folder_path(self._logs_dir(), profile.name, profile.id)
+        if not folder.is_dir():
+            self.statusBar().showMessage("No log file has been written for this configuration yet.", 8000)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     # ======================================================================
     # preferences, saving, tray, closing
     # ======================================================================
@@ -1115,6 +1563,16 @@ class MainWindow(QMainWindow):
             settings.stagger_seconds = dialog.stagger.value()
             settings.stop_timeout = dialog.stop_timeout.value()
             settings.log_max_lines = dialog.log_lines.value()
+            self.manager.set_stagger_seconds(settings.stagger_seconds)
+            settings.notify_ready = dialog.notify_ready.isChecked()
+            settings.notify_crash = dialog.notify_crash.isChecked()
+            settings.notify_stopped = dialog.notify_stopped.isChecked()
+            settings.ram_notify = dialog.ram_notify.isChecked()
+            settings.ram_warn_percent = dialog.ram_warn.value()
+            settings.log_file_max_mb = dialog.log_file_max_mb.value()
+            settings.log_files_keep = dialog.log_files_keep.value()
+            if self.ram_monitor.running and self.ram_monitor.last is not None:
+                self.ram_bar.set_info(self.ram_monitor.last, settings.ram_warn_percent)
             for log in self._logs.values():
                 log.setMaximumBlockCount(settings.log_max_lines)
             if dialog.close_to_tray.isEnabled():
@@ -1193,6 +1651,9 @@ class MainWindow(QMainWindow):
         it is stopped and started with the window."""
         starting = any(self.manager.state(p.id) == State.STARTING for p in self.store.profiles)
         self.watcher.set_interval(15000 if self._in_tray and not starting else 4000)
+        # Status reads of running servers: slower while nobody can see the numbers.
+        self._status_interval_ms = STATUS_INTERVAL_TRAY_MS if self._in_tray else STATUS_INTERVAL_MS
+        self.status_poller.set_interval(self._status_interval_ms)
 
     def _hide_to_tray(self):
         self.hide()
@@ -1316,7 +1777,12 @@ class MainWindow(QMainWindow):
                 break
         self._closing_for_real = True
         self.watcher.stop()
+        self.status_poller.unwatched_all()
         self.gpu_monitor.stop()
+        self.ram_monitor.stop()
+        for writer in self._writers.values():
+            writer.close()
+        self._writers.clear()
         if self._tray is not None:
             self._tray.hide()
         self.close()

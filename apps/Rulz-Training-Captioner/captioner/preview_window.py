@@ -1,0 +1,379 @@
+"""Large preview: one image at full size next to its caption, with the keyboard to step through the images."""
+import os
+
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtGui import QImageReader, QPainter, QPen, QPixmap, QTextCursor
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
+                               QVBoxLayout, QWidget)
+
+from .model import PathRole
+
+HINT = ("Page Down / Page Up: next / previous image.  Left / Right: the same, when the caption box is not "
+        "selected.  Ctrl+Enter: save and go to the next image.  Tab: switch between the image and the caption "
+        "box.  Esc: close.")
+
+
+class ImageView(QWidget):
+    """The image scaled to fit the area (aspect kept, smooth), or a short message when it can't be shown."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMinimumSize(200, 200)
+        self.image = None
+        self.message = ""
+        self._scaled = None  # (size, QPixmap) of the last scaling
+
+    def set_image(self, img):
+        self.image, self.message, self._scaled = img, "", None
+        self.update()
+
+    def set_message(self, text):
+        self.image, self.message, self._scaled = None, text, None
+        self.update()
+
+    def sizeHint(self):
+        return QSize(640, 480)
+
+    def resizeEvent(self, e):
+        self._scaled = None
+        super().resizeEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        area = self.rect().adjusted(6, 6, -6, -6)
+        if self.image is not None and not self.image.isNull():
+            size = self.image.size().scaled(area.size(), Qt.KeepAspectRatio)
+            if self._scaled is None or self._scaled[0] != size:
+                pm = QPixmap.fromImage(self.image.scaled(size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self._scaled = (size, pm)
+            pm = self._scaled[1]
+            p.drawPixmap(area.center().x() - pm.width() // 2, area.center().y() - pm.height() // 2, pm)
+        elif self.message:
+            p.setPen(self.palette().placeholderText().color())
+            p.drawText(area, int(Qt.AlignCenter | Qt.TextWordWrap), self.message)
+        if self.hasFocus():
+            p.setPen(QPen(self.palette().highlight().color(), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(self.rect().adjusted(1, 1, -1, -1))
+        p.end()
+
+    def focusInEvent(self, e):
+        super().focusInEvent(e)
+        self.update()
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.update()
+
+
+class PreviewWindow(QDialog):
+    """Steps through `proxy` (the grid's filtered, sorted view of `model`) in the order the grid shows."""
+
+    def __init__(self, model, proxy, start_proxy_row=0, on_error=None, parent=None):
+        super().__init__(parent)
+        self.model, self.proxy, self.on_error = model, proxy, on_error
+        self.path = None       # the image shown; rows are always looked up from it, never kept
+        self.last_row = 0      # where it was in the proxy, to find its neighbour when it leaves the list
+        self.failed_text = None  # typed text that could not be saved (a second close then asks first)
+        self.setSizeGripEnabled(True)
+        self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
+
+        self.view = ImageView()
+        self.name = QLabel()
+        self.name.setWordWrap(True)
+        self.name.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.folder = QLabel()
+        self.folder.setObjectName("hint")
+        self.folder.setWordWrap(True)
+        self.folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.edit = QPlainTextEdit()
+        self.edit.setTabChangesFocus(True)
+        self.edit.setPlaceholderText("No caption yet. Type one here.")
+        self.edit.installEventFilter(self)
+        self.issues = QLabel()
+        self.issues.setWordWrap(True)
+        self.issues.setVisible(False)
+        self.error = QLabel()
+        self.error.setWordWrap(True)
+        self.error.setVisible(False)
+        hint = QLabel(HINT)
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+
+        self.prev_btn = QPushButton("Previous")
+        self.next_btn = QPushButton("Next")
+        close = QPushButton("Close")
+        for b in (self.prev_btn, self.next_btn, close):
+            b.setAutoDefault(False)
+            b.setDefault(False)
+            b.setFocusPolicy(Qt.NoFocus)  # arrow keys must reach the dialog, not move focus between buttons
+        self.prev_btn.clicked.connect(lambda: self.step(-1))
+        self.next_btn.clicked.connect(lambda: self.step(1))
+        close.clicked.connect(self.close)
+
+        section = QLabel("CAPTION")
+        section.setObjectName("section")
+        side = QWidget()
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(8, 0, 0, 0)
+        sl.addWidget(self.name)
+        sl.addWidget(self.folder)
+        sl.addWidget(section)
+        sl.addWidget(self.edit, 1)
+        sl.addWidget(self.issues)
+        sl.addWidget(self.error)
+        sl.addWidget(hint)
+        row = QHBoxLayout()
+        row.addWidget(self.prev_btn)
+        row.addWidget(self.next_btn)
+        row.addStretch(1)
+        row.addWidget(close)
+        sl.addLayout(row)
+
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.addWidget(self.view)
+        self.splitter.addWidget(side)
+        self.splitter.setStretchFactor(0, 65)
+        self.splitter.setStretchFactor(1, 35)
+        self.splitter.setChildrenCollapsible(False)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.splitter)
+        self.setTabOrder(self.view, self.edit)
+
+        self.setMinimumSize(900, 600)
+        w, h = 1200, 800
+        if parent is not None:
+            w, h = int(parent.width() * 0.8), int(parent.height() * 0.8)
+        self.resize(max(900, w), max(600, h))
+        self.splitter.setSizes([int(self.width() * 0.65), int(self.width() * 0.35)])
+
+        self._sync_timer = QTimer(self, singleShot=True, interval=0)
+        self._sync_timer.timeout.connect(self._sync)
+        model.dataChanged.connect(self._data_changed)
+        # typing is saved before its image goes off the list, while the row can still be found
+        model.rowsAboutToBeRemoved.connect(self._rows_going, Qt.DirectConnection)
+        model.modelAboutToBeReset.connect(self._reset_coming, Qt.DirectConnection)
+        for sig in (proxy.rowsInserted, proxy.rowsRemoved, proxy.modelReset, proxy.layoutChanged):
+            sig.connect(self._schedule_sync)
+
+        n = proxy.rowCount()
+        if n == 0:
+            QTimer.singleShot(0, self.close)
+            return
+        self._show_row(max(0, min(start_proxy_row, n - 1)))
+        self.view.setFocus()
+
+    # -- where we are
+    def _proxy_row(self):
+        """The proxy row of the image shown now, or -1 when it is off the model or filtered out."""
+        src = self.model.index_of.get(self.path)
+        if src is None:
+            return -1
+        r = self.proxy.mapFromSource(self.model.index(src))
+        return r.row() if r.isValid() else -1
+
+    def _model_row(self):
+        return self.model.index_of.get(self.path)
+
+    def _path_at(self, prow):
+        return self.proxy.index(prow, 0).data(PathRole)
+
+    def _title(self):
+        row = self._proxy_row()
+        n = self.proxy.rowCount()
+        name = os.path.basename(self.path) if self.path else ""
+        self.setWindowTitle(f"Preview: {name} ({row + 1} of {n})" if row >= 0 else f"Preview: {name}")
+        self.prev_btn.setEnabled(row > 0)
+        self.next_btn.setEnabled(0 <= row < n - 1)
+
+    # -- showing an image
+    def _show_row(self, prow):
+        path = self._path_at(prow)
+        if path is None:
+            return
+        self.last_row = prow
+        self._show(path)
+
+    def _show(self, path):
+        self.path = path
+        self.name.setText(f"<b>{os.path.basename(path)}</b>")
+        self.folder.setText(os.path.dirname(path))
+        self.error.setVisible(False)
+        self._load_image(path)
+        self._load_text()
+        self._title()
+
+    def _load_image(self, path):
+        self.view.set_image(None)
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        img = reader.read()
+        if img.isNull():
+            self.view.set_message(f"This image can't be shown: {reader.errorString() or 'unreadable file'}")
+        else:
+            self.view.set_image(img)
+
+    def _warn_colour(self):
+        return "#f59e0b" if self.palette().base().color().lightness() < 128 else "#b45309"
+
+    def _load_text(self, keep_typed=False):
+        """Show the caption and the check's issues of the shown image. With keep_typed, typing stays."""
+        row = self._model_row()
+        if row is None:
+            return
+        it = self.model.items[row]
+        notes = [m for _, m in it.get("issues", ())]
+        self.issues.setText("\n".join(f"• {m}" for m in notes))
+        self.issues.setStyleSheet(f"color: {self._warn_colour()};")
+        self.issues.setVisible(bool(notes))
+        if keep_typed and self.edit.document().isModified():
+            return
+        if self.edit.toPlainText() != it["caption"] or self.edit.document().isModified():
+            self.edit.setPlainText(it["caption"])
+            self.edit.moveCursor(QTextCursor.End)
+        self.edit.document().setModified(False)
+
+    def _data_changed(self, top, bottom, roles=()):
+        if self.path is None:
+            return
+        row = self._model_row()
+        if row is not None and top.row() <= row <= bottom.row():
+            self._load_text(keep_typed=True)
+
+    # -- saving
+    def _show_error(self, msg):
+        if self.on_error:
+            self.on_error(msg)
+        else:
+            self.error.setText(msg)
+            self.error.setStyleSheet("color: #ef4444;")
+            self.error.setVisible(True)
+
+    def _rows_going(self, parent, first, last):
+        row = self._model_row()
+        if row is not None and first <= row <= last:
+            self.save_typed()
+
+    def _reset_coming(self):
+        self.save_typed()
+
+    def save_typed(self, quiet=False):
+        """Save what was typed (only that) through the model, like the grid's caption box. Returns False
+        when the save failed: the typed text stays in the box and the error is shown (not with quiet)."""
+        if self.path is None or not self.edit.document().isModified():
+            return True
+        row = self._model_row()
+        if row is None:  # the image left the list and its text could not be saved before
+            self.edit.document().setModified(False)
+            return True
+        text = self.edit.toPlainText()
+        try:
+            self.model.setData(self.model.index(row), text, Qt.EditRole)
+        except RuntimeError as e:
+            self.failed_text = text
+            if not quiet:
+                self._show_error(str(e))
+            return False
+        self.failed_text = None
+        self.edit.document().setModified(False)
+        self._load_text()  # the saved text, as the model tidied it
+        return True
+
+    # -- moving
+    def step(self, delta):
+        """Save typing, then show the next (delta 1) or previous (delta -1) image of the list."""
+        row = self._proxy_row()
+        if row < 0:
+            self._sync()
+            return
+        target = row + delta
+        if target < 0 or target >= self.proxy.rowCount():
+            return
+        target_path = self._path_at(target)
+        if not self.save_typed():
+            return  # stay here: the typed text is not lost
+        if target_path in self.model.index_of:
+            r = self.proxy.mapFromSource(self.model.index(self.model.index_of[target_path]))
+            if r.isValid():
+                self.last_row = r.row()
+                self._show(target_path)
+                return
+        self._sync()
+
+    def save_and_next(self):
+        if self.save_typed():
+            self.step(1)
+
+    def _sync(self):
+        """The list changed: keep showing the image if it is still there, else move to the nearest one."""
+        if self.path is None:
+            return
+        n = self.proxy.rowCount()
+        row = self._proxy_row()
+        if row >= 0:
+            self.last_row = row
+            self._title()
+            return
+        if not self.save_typed():  # filtered out but still on the list: keep what was typed
+            return
+        if n == 0:
+            self.close()
+            return
+        self._show_row(max(0, min(self.last_row, n - 1)))
+
+    # -- keys
+    def eventFilter(self, obj, ev):
+        if obj is self.edit and ev.type() == QEvent.KeyPress:
+            k = ev.key()
+            if k in (Qt.Key_PageDown, Qt.Key_PageUp) and not (ev.modifiers() & ~Qt.KeypadModifier):
+                self.step(1 if k == Qt.Key_PageDown else -1)
+                return True
+            if k in (Qt.Key_Return, Qt.Key_Enter) and ev.modifiers() & Qt.ControlModifier:
+                self.save_and_next()
+                return True
+        return super().eventFilter(obj, ev)
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        ctrl = bool(e.modifiers() & Qt.ControlModifier)
+        if k in (Qt.Key_Return, Qt.Key_Enter) and ctrl:
+            self.save_and_next()
+        elif k in (Qt.Key_PageDown, Qt.Key_Right):
+            self.step(1)
+        elif k in (Qt.Key_PageUp, Qt.Key_Left):
+            self.step(-1)
+        elif k in (Qt.Key_Return, Qt.Key_Enter):
+            e.accept()  # no default button: Enter does nothing
+        else:
+            super().keyPressEvent(e)  # Esc closes
+
+    def done(self, result):
+        again = self.failed_text is not None and self.failed_text == self.edit.toPlainText()
+        if not self.save_typed(quiet=again):
+            # The save failed: stay open with the text. Closing again with nothing new typed asks first.
+            if not again or QMessageBox.question(
+                    self, "Discard the typed caption?",
+                    "The caption you typed could not be saved. Close without saving it?") != QMessageBox.Yes:
+                return
+            self.edit.document().setModified(False)
+        self._disconnect()
+        super().done(result)
+
+    def _schedule_sync(self, *args):
+        self._sync_timer.start()
+
+    def _disconnect(self):
+        """Stop listening to the grid's models: the closed window is deleted, they live on."""
+        for sig, slot in ((self.model.dataChanged, self._data_changed),
+                          (self.model.rowsAboutToBeRemoved, self._rows_going),
+                          (self.model.modelAboutToBeReset, self._reset_coming),
+                          (self.proxy.rowsInserted, self._schedule_sync),
+                          (self.proxy.rowsRemoved, self._schedule_sync),
+                          (self.proxy.modelReset, self._schedule_sync),
+                          (self.proxy.layoutChanged, self._schedule_sync)):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass

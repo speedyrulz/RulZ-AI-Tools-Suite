@@ -1,0 +1,2 @@
+## Inputs
+  MEDIA       Image  [1.image]

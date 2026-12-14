@@ -409,15 +409,27 @@ export class LoraMergeService extends EventEmitter {
     this.disposed = true
     const a = this.active
     if (!a) return
-    if (a.job.status !== 'saving') {
-      try {
-        await this.cancel(a.job.id)
-        return
-      } catch {
-        // It entered the saving stage meanwhile: wait for it below.
+    const stop = async (): Promise<void> => {
+      if (a.job.status !== 'saving') {
+        try {
+          await this.cancel(a.job.id)
+          return
+        } catch {
+          // It entered the saving stage meanwhile: wait for it below.
+        }
       }
+      await a.finished.catch(() => undefined)
     }
-    // A LoRA file moves in seconds; never hold the quit for long (the move script stops cleanly when WSL is closed).
-    await Promise.race([a.finished.catch(() => undefined), new Promise<void>((r) => setTimeout(r, this.d.disposeWaitMs ?? 60_000).unref?.())])
+    // A LoRA file moves in seconds; never hold the quit for long, also when stopping the worker or removing the
+    // partial file hangs (the move script stops cleanly when WSL is closed).
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      stop().catch(() => undefined),
+      new Promise<void>((r) => {
+        timer = setTimeout(r, this.d.disposeWaitMs ?? 60_000)
+        timer.unref?.()
+      })
+    ])
+    clearTimeout(timer)
   }
 }

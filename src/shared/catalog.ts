@@ -744,7 +744,8 @@ export const CATALOG: CatalogApp[] = [
       'Sending to vast.ai needs ssh (built into Windows 10 and 11) and your ssh key in your vast.ai account.'
     ],
     worksWith: [
-      { id: 'rulz-trainer', why: 'Creates the LoRAs and model cards this app uploads.' }
+      { id: 'rulz-trainer', why: 'Creates the LoRAs and model cards this app uploads.' },
+      { id: 'workflow-to-bucket', why: 'Builds Hugging Face buckets from ComfyUI workflows, which this app manages.' }
     ],
     highlights: ['Repos and buckets in one table', 'Move, copy, rename in one commit', 'Send to vast.ai', 'Bucket sync'],
     keywords: ['hf', 'hugging face', 'hub', 'upload', 'repos', 'buckets']
@@ -776,8 +777,10 @@ export const CATALOG: CatalogApp[] = [
       { id: 'rulz-trainer', why: 'Finds your ComfyUI folder through this app to copy finished LoRAs there.' },
       { id: 'model-merger', why: 'Merges models using a ComfyUI server, including one you start here.' },
       { id: 'pose-match', why: 'Drag its matching images onto the ComfyUI page of a server started here.' },
-      { id: 'rulz-studio', why: 'Reads the servers set up here and sends its pictures to them.' }
+      { id: 'rulz-studio', why: 'Reads the servers set up here and sends its pictures to them.' },
+      { id: 'workflow-to-bucket', why: 'Packs the workflows you run here into a bucket for a cloud GPU pod.' }
     ],
+    phoneApp: 'comfyui-android-remote',
     highlights: ['Several servers at once', 'Per-server GPU and arguments', 'Live log and GPU memory', 'RulZFlow page option'],
     keywords: ['comfy', 'wsl', 'servers']
   },
@@ -857,6 +860,42 @@ export const CATALOG: CatalogApp[] = [
     ],
     highlights: ['Recipes instead of workflows', 'Batches over several servers', 'Edits, video and LoRA test grids', 'Prompt helper'],
     keywords: ['studio', 'comfy', 'recipes', 'images', 'video', 'lora test', 'gallery', 'prompt', 'ideogram', 'qwen', 'krea']
+  },
+  {
+    id: 'workflow-to-bucket',
+    name: 'RulZ Workflow to Bucket Helper',
+    tagline: 'Packs a ComfyUI workflow and its models into a Hugging Face bucket',
+    description:
+      'Upload a ComfyUI workflow and name a bucket: it finds every model the workflow loads and every custom node ' +
+      'pack it needs, looks up a Hugging Face source for each model, shows the whole plan before anything is ' +
+      'written, then builds a public Hugging Face Storage Bucket laid out like a ComfyUI folder. Download that bucket ' +
+      'into /workspace on a rented GPU pod and run its install script, and the workflow is ready to run there. ' +
+      'Models are copied server-side on Hugging Face where they can be, or uploaded from your PC.',
+    category: 'ComfyUI',
+    repo: SUITE_REPO,
+    path: 'apps/RulZ-Workflow-to-Bucket-Helper',
+    tagPrefix: 'workflow-to-bucket-v',
+    branch: 'app/workflow-to-bucket',
+    install: {
+      kind: 'source',
+      setup: [{ label: 'Installing the Python environment inside WSL', run: ['setup.bat'] }]
+    },
+    launch: { target: 'start-windows.bat', icon: 'assets\\icon.ico' },
+    requirements: [{ id: 'git', optional: true, note: 'Lets the launcher update it with git pull' }],
+    folderName: 'RulZ Workflow to Bucket Helper',
+    notes: [
+      'Needs Windows 10 or 11 with WSL 2. The app runs inside your default WSL distro, next to ComfyUI, with its own python3 (on Ubuntu: sudo apt install python3-venv). The launcher does not install WSL.',
+      'Setup creates a Python environment in ~/.venvs/comfy-wf2bucket inside WSL and installs FastAPI and huggingface_hub.',
+      'Launch opens a console window that runs the app and opens http://localhost:7865 in your browser. Close the window to stop it.',
+      'It uses the Hugging Face login of hf auth login inside WSL, or a token you paste into the page, which stays in your browser.',
+      'Your ComfyUI folder (~/ComfyUI in WSL by default) is only read, never changed. Buckets it builds are public.'
+    ],
+    worksWith: [
+      { id: 'comfyui-launcher', why: 'Starts the ComfyUI servers whose workflows you pack into a bucket here.' },
+      { id: 'hf-manager', why: 'Manages the Hugging Face buckets this app builds.' }
+    ],
+    highlights: ['Models and custom nodes found', 'Hugging Face sources per model', 'Dry-run plan first', 'Pod install script'],
+    keywords: ['bucket', 'hugging face', 'huggingface', 'workflow', 'runpod', 'pod', 'cloud', 'custom nodes', 'comfy']
   }
 ]
 

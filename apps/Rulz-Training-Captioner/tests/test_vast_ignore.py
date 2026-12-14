@@ -370,3 +370,33 @@ def test_stale_lock_that_cannot_be_renamed_gives_up_after_the_wait(ignore_file, 
         vast_ignore.add(3)
     assert time.monotonic() - started < 5
     assert lock.read_text() == "someone-else"
+
+
+def test_fresh_lock_that_replaced_the_stale_one_before_our_rename_is_put_back(ignore_file, monkeypatch):
+    """We see the lock stale, but before our rename another program takes it over and makes its own fresh lock. Our
+    rename then moves that live lock: it must go back under the lock name, and we must wait instead of writing."""
+    ignore_file.parent.mkdir(parents=True)
+    ignore_file.write_text(json.dumps({"version": 1}), encoding="utf-8")
+    lock = ignore_file.with_name(ignore_file.name + ".lock")
+    lock.write_text("dead-app")
+    old = time.time() - 60
+    os.utime(lock, (old, old))
+    real = os.replace
+    raced = []
+
+    def replace(a, b):
+        if not raced and ".stale-" in str(b):
+            raced.append(True)
+            os.remove(a)  # another program took the stale lock over first ...
+            with open(a, "w", encoding="ascii") as f:  # ... and made its own fresh lock
+                f.write("other-app")
+        return real(a, b)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(vast_ignore, "LOCK_WAIT", 0.3)
+    with pytest.raises(vast_ignore.IgnoreError, match="another program"):
+        vast_ignore.add(3)
+    assert raced
+    assert lock.read_text() == "other-app"
+    assert doc(ignore_file) == {"version": 1}
+    assert not list(ignore_file.parent.glob("*.stale-*"))

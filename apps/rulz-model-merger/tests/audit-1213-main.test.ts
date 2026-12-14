@@ -271,6 +271,20 @@ describe('B10 one failed look at a finished cell is not a lost connection', () =
     expect(done.cells.every((c) => c.status === 'done')).toBe(true)
   })
 
+  it('names a failed history read when the last looks failed, not "no image"', async () => {
+    const looks = new Map<string, number>()
+    fake.client.history = async (id) => {
+      const n = (looks.get(id) ?? 0) + 1
+      looks.set(id, n)
+      if (n <= 6) return null // not written yet
+      throw new Error('socket hang up') // the last two of eight looks fail
+    }
+    const svc = service({ historyRetryMs: 1 })
+    const done = await waitDone(svc, (await svc.start(req())).id)
+    expect(done.cells[0].error).toMatch(/history could not be read: socket hang up/)
+    expect(done.cells[0].error).not.toMatch(/without returning an image/)
+  })
+
   it('survives one viewImage() timeout without an HTTP status, but not three in a row', async () => {
     const real = fake.client.viewImage
     let calls = 0
@@ -321,6 +335,17 @@ describe('B11 favourites of a grid from an earlier session', () => {
     expect(rec.job.favourites).toEqual([{ col: 0, row: 0 }, { col: 1, row: 0 }])
     expect((await readdir(join(gridsDir, job.id))).filter((f) => f.endsWith('.tmp'))).toEqual([])
   })
+
+  it('many quick calls are saved in the order they were made: the last one wins', async () => {
+    const first = service()
+    const job = await first.start(req())
+    await waitDone(first, job.id)
+    const second = service()
+    const picks = Array.from({ length: 12 }, (_, i) => [{ col: i % 2, row: 0 }])
+    await Promise.all(picks.map((p) => second.setFavourites(job.id, p)))
+    const rec = JSON.parse(await readFile(join(gridsDir, job.id, 'grid.json'), 'utf8')) as { job: GridJob }
+    expect(rec.job.favourites).toEqual(picks[11])
+  }, 30_000) // 13 grid writes: slow on a busy machine
 })
 
 describe('B12 a model file added less than 60 s ago', () => {
@@ -345,8 +370,10 @@ describe('B12 a model file added less than 60 s ago', () => {
       LoraLoader: { input: { required: { lora_name: [['first.safetensors'], {}] } } },
       LoraLoaderModelOnly: { input: { required: { lora_name: [['first.safetensors'], {}] } } }
     }
-    await svc.start(req({ recipe: { ...recipe, loras: [lora] } })).catch(() => undefined)
+    const job = await svc.start(req({ recipe: { ...recipe, loras: [lora] } })).catch(() => null)
     expect(fake.client.objectInfoCalls).toBe(calls + 1)
+    // Let a started job finish before the temp folder is removed.
+    if (job) await waitDone(svc, job.id)
   })
 
   it('still reports a file that really is missing, after one refetch only', async () => {

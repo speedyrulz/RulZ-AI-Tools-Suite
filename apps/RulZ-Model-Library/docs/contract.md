@@ -1491,3 +1491,142 @@ styles (the design guide could not be read).
   name, worked out on the file's own side, as `headers.model_file_item` stores it). A non-link row gets that; a
   Windows file without one is resolved locally; a WSL file seen from Windows without one keeps the row's previous
   real_path (the next scan sets it right). A link row keeps its target's.
+
+# 0.6.0: Space overview and disk health re-check
+
+Two features, both read-only for model files. The only things written are the app's own index, `settings.json` and
+`notes.json` (Accept the new contents, below).
+
+## Space tab (`space.py`, `ui/space_tab.py`)
+
+`space.py` is pure: functions over the records `Library` already assembles (`_assemble()`), no disk access, no index
+writes. `Library.space()` returns:
+
+```python
+{
+  'total': {'files': int, 'bytes': int},           # each real file once: (side, real_path), as totals() counts
+  'by_source': [{'root_id', 'label', 'side', 'files', 'bytes'}],   # biggest first
+  'by_kind':   [{'kind', 'files', 'bytes'}],                       # biggest first
+  'by_base':   [{'base_model', 'files', 'bytes'}],                 # '' is shown as "Unknown"; biggest first
+  'biggest':   [{'key', 'name', 'side', 'path', 'kind', 'size'}],  # the 20 biggest real files
+  'duplicates': {'bytes': int, 'groups': int, 'top': [{'sha256', 'name', 'count', 'wasted'}]},  # top 10 by wasted
+  'holding': {'bytes': int, 'entries': int},       # exactly what Empty all would remove (the Holding tab's number)
+}
+```
+
+- Every sum counts a real file once, so a link (symlink, junction) to another indexed file adds 0 bytes, and two links
+  to one file are not a duplicate (the same rule as `totals()` and `duplicates()`). Hard links are separate real
+  paths and count as copies: a known limit, said in the README.
+- A file in several groups (a source and a kind) counts once in each group; groups within one list never overlap.
+- Only the sources that are turned on are counted (the same records as the Library).
+- `holding` reuses what the Holding tab shows; it lists the holding folders (one WSL agent run when WSL folders are
+  on), so `space()` may block: call it off the UI loop, like `held()`.
+- The tab: a totals line, then the three lists as rows with a bar (share of the total), file count and size; the 20
+  biggest files (click: open the file in the Library detail panel, as Duplicates and Problems do); the duplicates
+  line with its top 10 groups and a link to the Duplicates tab; the Holding line with a link to the Holding tab. It
+  redraws when the index revision changes, like the other tabs. Nothing on it changes a file.
+
+## Disk health re-check (`verify.py`, `hashing.py`, `wsl_agent.py`, `index.py`)
+
+Purpose: find files whose bytes changed on disk while their size and modified time did not (disk or memory damage).
+
+### Which files
+
+A file is due for a re-check when its row has a current hash (`hash_state == 'done'`, `sha_size == size`, `sha_mtime`
+within `HASH_MTIME_TOLERANCE` of `mtime`), it is in a source that is turned on, and it is not a link to another
+indexed file (the real file is checked once, through its own row). Files are taken oldest check first (never checked
+= oldest), then smallest first, until the run's byte budget is used up; the file that crosses the budget is still
+checked whole. The next run carries on with the files that were not reached.
+
+### How a file is checked
+
+- It is read again **from the disk, not the operating system's file cache**: on Windows through
+  `fsops._UncachedReader` (falling back to a normal read only when the drive refuses unbuffered reads, as the copy
+  check does); in WSL by the agent's `hash` command with a new optional flag `--nocache`, which calls
+  `posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` before reading (best effort; the agent stays standard-library only and
+  Python 3.8 compatible). A plain `hash` call without the flag behaves exactly as before.
+- The same stability checks as hashing: the opened file must be the path's file, and size and mtime must be the same
+  before and after. A file that changed while it was read gives an error result, not "changed".
+- The read happens in the hash worker (`HashQueue`), as a second kind of job: re-check jobs run only when no hash job
+  is queued (a hash job queued later goes first at the next file), share Pause and cancel with hashing, and show in
+  `hash_status()` as `{'mode': 'verify', ...}` so the UI can say "Re-checking" instead of "Hashing". A file a file
+  action has blocked is skipped, as for hashing.
+- **A re-check never calls `set_hash`.** It never changes `sha256`, `hash_state`, `sha_size` or `sha_mtime`.
+
+### What is stored
+
+A new table, added like `pickle_scans` (only when the index is opened with repair, i.e. not in the inert state):
+
+```sql
+CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, size INTEGER, mtime REAL,
+    expected TEXT, found TEXT, state TEXT, error TEXT, PRIMARY KEY (side, real_path));
+```
+
+- `state`: `ok` (found == expected), `changed` (found != expected, and size and mtime were still the row's), `error`
+  (could not be read: `error` says why).
+- A row is only written when the file's size and mtime at the read are still the index row's; otherwise nothing is
+  stored (a rescan will see the change and the file is hashed again the normal way).
+- A verify row whose (size, mtime) no longer match the file row, or whose `expected` is no longer the row's sha256, is
+  ignored (stale) and replaced at the next check.
+- `meta` keys: `verify_last_start` (time the last scheduled or manual run started).
+
+### What the user sees
+
+- A file whose valid verify row is `changed` gets the flag **`changed on disk`** (label "Changed on disk", danger
+  tone), after `damaged?` in `FLAG_ORDER`. It shows in Problems and in the Library flag filter. The record gets
+  `verify: {'state', 'checked_at', 'expected', 'found', 'error'}` (or None).
+- The Library detail panel shows "Last re-checked: <date>" (or "Never re-checked") for files with a current hash, and
+  for a changed file both hashes.
+- Problems, on a changed file:
+  - **Hash again**: re-checks just this file now (a re-check job, first in line among re-check jobs). Useful to rule
+    out a one-off read error.
+  - **Accept the new contents**: after a confirm that says what happens, stores `found` as the file's hash
+    (`Index.set_hash` with the verify row's size and mtime, so it only takes when the file is unchanged since), marks
+    the verify row `ok`, and **copies** the notes, tags and favourite of the old hash to the new one when the new hash
+    has none (the old hash keeps its notes: other copies may still have the old, good contents). If the new hash
+    already has notes, nothing is copied and the message says so. Civitai details are looked up again only as usual.
+  - The text says plainly: the app does not repair or delete the file; if the Duplicates tab shows another copy with
+    the old hash, that copy may be the good one.
+- The app never deletes, moves or rewrites a model file because of a re-check.
+
+### Settings and schedule
+
+- `Settings.verify_days: int = 0` (0 = never; otherwise 1..365) and `Settings.verify_budget_gb: int = 200`
+  (10..100000). Read like `auto_rescan_minutes`: an unreadable value falls back to its default and is reported the
+  same way.
+- The background timer that runs the automatic rescan also looks at the re-check: due when `verify_days > 0` and
+  `verify_last_start` is missing or older than `verify_days` days. It starts only when the automatic rescan would be
+  allowed to start (same busy rules: no scan, file action, hashing or queued hash, index rebuild request, start-up,
+  first minute after start, inert, closing). `verify_last_start` is set when a run starts, so a run that is stopped is
+  not retried sooner than the number of days.
+- Settings, new section **Disk health re-check**: the two numbers, a **Re-check now** button (starts a run with the
+  budget now, under the same busy rules except the schedule; refused with a message when something is running), and
+  a status line: last run (date, files checked, GB read, changed found) or "Never run", and the next due date.
+- `Library.verify_status()`: `{'running': bool, 'done': int, 'total': int, 'bytes_done': int, 'bytes_total': int,
+  'last': {'started', 'files', 'bytes', 'changed', 'errors'} | None, 'next_due': float | None}`.
+- `Library.start_verify()`, `Library.verify_again(key)`, `Library.accept_new_contents(key)`; all refuse while inert
+  (`_refuse_if_inert`).
+
+## As built (0.6.0 reviews and 0.6.1): where the code differs from the text above
+
+- **The automatic rescan is not held back by a re-check** (it can run for hours): while the worker is re-checking,
+  `_auto_rescan_busy` counts only queued hash jobs (`hash_status()['hash_queue']`, reported in verify mode) and an
+  index rebuild request. A hash job queued during a re-check still runs first at the next file.
+- **Accept the new contents checks the file on the disk first**: Windows `os.stat`, WSL a new agent command
+  `stat <path>` (one line `{"type": "stat", "size", "mtime"}` or an error line; standard library only). It refuses
+  ("The file changed since the re-check: use Hash again first.") unless size and mtime match the verify row by
+  `same_stat` (2 ms, like every other disk-versus-index check). 0.6.0 compared the mtime exactly; 0.6.1 went back to
+  `same_stat`, because the verify row holds the index row's mtime, which a rescan keeps when the disk differs by less
+  than 2 ms, so an exact compare could refuse Accept forever for such a file. Left as is: a change in the moment
+  between that stat and the hash being stored is not caught (a change that moves the mtime is seen by the next scan).
+- **The Windows re-check checks the opened file's identity**: `fsops._UncachedReader.identity()` gives the open file's
+  (volume, file index), from `GetFileInformationByHandleEx(FileIdInfo)`, else `GetFileInformationByHandle` (FAT/exFAT:
+  32-bit volume serial), else `os.fstat` after a fallback to a normal read; `hashing.same_identity` compares it with
+  `os.stat`'s `(st_dev, st_ino)` on the low 32/64 bits, after opening and again after the read loop. A mismatch is an
+  error result.
+- **Nothing of a re-check touches the index once `HashQueue.close()` has started** (`_store_guard`), and
+  `Library._verify_done` writes nothing once the Library is closing. A result stored during `Library.close()`'s wait
+  for a file action, before the queue is closed, is allowed (the index is still open).
+- **Meta keys:** `verify_last_start` (as above) and `verify_last` (JSON: `started`, `files`, `bytes`, `changed`,
+  `errors` of the last finished run).
+- A run that only re-checked does not run the after-hashing hook (relink, Civitai, pickle check).

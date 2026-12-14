@@ -1,5 +1,5 @@
-import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import extract from 'extract-zip'
 
 /**
@@ -168,6 +168,110 @@ export async function swapInto(staged: string, dir: string): Promise<void> {
     throw e
   }
   await rm(old, { recursive: true, force: true }).catch(() => undefined)
+}
+
+/** Every file below `dir`, as paths relative to it (with "/" between the folders), in no particular order. */
+export async function listFiles(dir: string): Promise<string[]> {
+  const out: string[] = []
+  const walk = async (folder: string): Promise<void> => {
+    for (const e of await readdir(folder, { withFileTypes: true })) {
+      const full = join(folder, e.name)
+      if (e.isDirectory()) await walk(full)
+      else if (e.isFile()) out.push(relative(dir, full).split(sep).join('/'))
+    }
+  }
+  await walk(dir)
+  return out
+}
+
+export interface RemoveOptions {
+  /**
+   * A folder holding the files as they were installed (the unpacked archive of the installed version). A listed file
+   * is deleted only when its bytes equal its copy there: one the user changed since is kept.
+   */
+  reference?: string
+  /** Where the files that are skipped are said. */
+  log?: (line: string) => void
+}
+
+/** `p` is `root` or below it. Windows paths compare without regard to case. */
+function within(root: string, p: string): boolean {
+  const fold = (x: string): string => (process.platform === 'win32' ? x.toLowerCase() : x)
+  const r = fold(root)
+  const q = fold(p)
+  return q === r || q.startsWith(r.endsWith(sep) ? r : r + sep)
+}
+
+/** Both files have the same bytes; false when either can't be read. */
+async function sameBytes(a: string, b: string): Promise<boolean> {
+  try {
+    const [sa, sb] = await Promise.all([stat(a), stat(b)])
+    if (!sa.isFile() || !sb.isFile() || sa.size !== sb.size) return false
+    const [ba, bb] = await Promise.all([readFile(a), readFile(b)])
+    return ba.equals(bb)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether the listed file can be deleted without going through a link: every folder on its way from `root` and the file
+ * itself are looked at with lstat, and none may be a symbolic link or a junction (a junction is a folder that points
+ * elsewhere, say a models folder the owner moved to another drive; stat, rm and rmdir would follow it). A folder lstat
+ * calls plain must also resolve to a place below the real install folder. 'missing' and 'other' (not a plain file)
+ * need no action, 'link' is reported.
+ */
+async function pathState(root: string, realRoot: string, rel: string): Promise<'file' | 'missing' | 'link' | 'other'> {
+  const parts = relative(root, resolve(root, rel)).split(sep)
+  let here = root
+  for (let i = 0; i < parts.length; i++) {
+    here = join(here, parts[i])
+    const s = await lstat(here).catch(() => null)
+    if (!s) return 'missing'
+    if (s.isSymbolicLink()) return 'link'
+    if (i === parts.length - 1) {
+      if (!s.isFile()) return 'other'
+      const real = await realpath(here).catch(() => null)
+      return real && within(realRoot, real) ? 'file' : 'link'
+    }
+    if (!s.isDirectory()) return 'other'
+    const real = await realpath(here).catch(() => null)
+    if (!real || !within(realRoot, real)) return 'link'
+  }
+  return 'other'
+}
+
+/**
+ * Deletes the listed files (paths relative to `dir`) and then the folders they leave empty, below `dir` only. Only the
+ * listed files are touched: anything else in a folder (a venv, models, the user's files) keeps the folder alive.
+ * Nothing is ever deleted through a link: a file under a symlink or junction, or a link itself, is skipped (and said).
+ * With `reference`, a file that differs from the installed copy is kept too.
+ */
+export async function removeListedFiles(dir: string, files: readonly string[], o: RemoveOptions = {}): Promise<void> {
+  const root = resolve(dir)
+  const say = o.log ?? ((): void => undefined)
+  const realRoot = await realpath(root).catch(() => null)
+  if (!realRoot) return
+  const folders = new Set<string>()
+  for (const rel of files) {
+    const full = resolve(root, rel)
+    // Paths come from an archive that was just unpacked, but a name that climbs out of the folder is never followed.
+    if (!full.startsWith(root + sep)) continue
+    const state = await pathState(root, realRoot, rel)
+    if (state === 'link') {
+      say(`kept, reached through a link: ${rel}`)
+      continue
+    }
+    if (state !== 'file') continue
+    if (o.reference && !(await sameBytes(full, resolve(o.reference, rel)))) {
+      say(`kept, changed since install: ${rel}`)
+      continue
+    }
+    await rm(full, { force: true })
+    for (let d = dirname(full); d.length > root.length; d = dirname(d)) folders.add(d)
+  }
+  // Deepest first; a folder that still holds something fails to go and stays.
+  for (const d of [...folders].sort((a, b) => b.length - a.length)) await rmdir(d).catch(() => undefined)
 }
 
 /** Copies `src` over `dir`, replacing files that exist in both and keeping everything else in `dir`. */

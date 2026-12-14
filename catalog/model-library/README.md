@@ -117,8 +117,34 @@ files under 1 MB are skipped).
   amber icon. The detail panel lists what was found. Prefer a `.safetensors` version of the model where one exists.
   A warning is no proof either way: only use files from sources you trust.
 - **Duplicates:** identical files grouped by SHA-256, biggest wasted space first, with each copy's source and path.
-- **Problems:** damaged headers (`Damaged?`), same-name files with different contents (`Copies differ`), and Hugging
-  Face cache hash mismatches (`Hash mismatch`).
+- **Problems:** damaged headers (`Damaged?`), files whose contents changed on the disk (`Changed on disk`, see
+  *Disk health re-check*), same-name files with different contents (`Copies differ`), and Hugging Face cache hash
+  mismatches (`Hash mismatch`).
+- **Space:** where the disk space goes: the total, then sizes (files, bytes and a bar for the share of the total) by
+  source, by kind and by base model (files with no base model are under *Unknown*), the 20 biggest files (click one to
+  open it in the Library), the space duplicates waste with the 10 worst groups and a link to **Duplicates**, and what
+  **Empty all** would free with a link to **Holding**. Each real file is counted once: a link (symlink or junction) to
+  another listed file adds nothing, and two links to one file are one file. **Hard links count as copies** (they are
+  separate files to the app), so they add to the total and show up as duplicates. Only the folders that are turned on
+  are counted. The tab only looks: nothing on it changes a file.
+- **Disk health re-check:** finds files whose bytes changed on the disk while their size and modified date did not
+  (a sign of a failing disk or memory errors). A file that has a current hash is read again **from the disk, not from
+  the operating system's cache** (on Windows with unbuffered reads, in WSL with `posix_fadvise` when the agent hashes)
+  and compared with its stored hash. Files are taken oldest check first, smallest first, until the run's budget
+  (**Read at most N GB**, 200 by default) is used up, and the next run carries on with the rest. The read is a second
+  kind of job in the hash worker: it runs only while no hash job is queued, shares **Pause** and cancel with hashing,
+  and the top bar says *Re-checking*. A file that changed while it was read, or could not be read, is an error result,
+  never "changed". **A re-check never changes a file**, and it never changes a stored hash: the only thing it writes is
+  its own result in the index. A file found changed gets the flag **Changed on disk** (Problems, and the Library flag
+  filter), and the detail panel shows both hashes and when it was last re-checked. In **Problems**, **Hash again**
+  re-checks just that file (to rule out a one-off read error), and **Accept the new contents** (after a confirm) makes
+  the found hash the file's hash and copies its notes, tags and favourite to the new hash when that has none; the old
+  hash keeps its own, because another copy may still have the old, good contents. The app does not repair or delete the
+  file: if **Duplicates** shows another copy with the old hash, that copy may be the good one. In **Settings**, *Disk
+  health re-check* has **Re-check every N days** (0 = never, the default; otherwise 1 to 365), the budget (10 to
+  100,000 GB), **Re-check now** and a line with the last run (date, files checked, GB read, changes found) and the
+  next due date. A scheduled run starts only when an automatic rescan could (nothing else running, not in the first
+  minute after start).
 - **Holding:** files you deleted, and the originals of files moved to another drive, with their original path, size,
   and the date they will be removed for good. **Restore** puts them back; **Empty** and **Empty all** remove them for
   good. A line says how much space **Empty all** would free, and a search box filters the list by name or original
