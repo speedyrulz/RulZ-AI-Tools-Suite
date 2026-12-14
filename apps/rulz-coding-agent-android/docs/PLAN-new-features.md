@@ -241,6 +241,12 @@ Computer side (`apps/rulz-coding-agent`):
 - Skips what the agent's file tools skip (`node_modules`, `.git` and the like); a size limit for reading (for
   example 1 MB, then "too large to show"), and binary files say so, as the diff view does.
 - Sensitive files: a fixed block list that holds whichever folder is open as the project (Decision 2).
+- Owner's decision 2026-12-14 (after the advisor found that opening a folder from the phone puts it in the
+  recent list, so "recent projects only" protected nothing): the phone may browse only projects opened or created
+  on the computer at least once (`openedHere` in the recent list; entries from before the update count). Never a
+  drive root, the user folder or an ancestor of it, its Desktop, Documents, Downloads, Pictures, Music, Videos,
+  OneDrive or anything in AppData. Checked in the handlers, not only hidden in the listing. The phone shows the
+  tab by probing `files:list`, not by a version number.
 - Added to the shared types in `src/shared/ipc.ts`, copied to the phone with `npm run sync-shared`. No change to
   the protocol number is needed (new requests, nothing changed or removed); the phone hides the tab for computers
   older than 0.28.0.

@@ -17,7 +17,8 @@ import { AttachmentStore } from './agent/attachments'
 import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
-import { broadcast, currentCaller, handle, invokeHandler, onBroadcast } from './ipc'
+import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, WINDOW_CALLER } from './ipc'
+import { projectFileHandlers } from './project/projectFiles'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
@@ -316,11 +317,15 @@ async function main(): Promise<void> {
   }
   const closeProject = (): Promise<void> => switcher.close().catch(afterFailedSwitch)
 
-  const openProject = async (path: string): Promise<ProjectState> => {
+  /** `openedHere`: this computer's window asked (only such projects can be browsed from the phone); false for anyone else. */
+  const openProject = async (path: string, opts: { openedHere: boolean } = { openedHere: false }): Promise<ProjectState> => {
     const abs = resolve(path)
     const st = await fs.stat(abs).catch(() => null)
     if (!st?.isDirectory()) throw new Error(`The folder "${abs}" doesn't exist any more.`)
-    return switcher.open(abs).catch(afterFailedSwitch)
+    const state = await switcher.open(abs).catch(afterFailedSwitch)
+    // Also when it was already open (opened from the phone first): the recent-list entry is written by then.
+    if (opts.openedHere === true) await store.markOpenedHere(abs).catch(() => undefined)
+    return state
   }
 
   /** Builds the session for `abs` and makes it the open one. Runs inside the switcher's queue, after the old one closed. */
@@ -479,6 +484,7 @@ async function main(): Promise<void> {
   handle('projects:recent', () => store.recent())
   handle('projects:current', () => currentState())
   handle('projects:create', async (name, parentDir) => {
+    const openedHere = currentCaller() === WINDOW_CALLER
     const folder = safeFolderName(name)
     const parent = resolve(parentDir ?? settings.get().projectsDir)
     const path = join(parent, folder)
@@ -487,9 +493,9 @@ async function main(): Promise<void> {
       throw new Error(`A folder named "${folder}" already exists in ${parent} and has files in it. Choose another name, or use "Open existing folder".`)
     }
     await fs.mkdir(path, { recursive: true })
-    return openProject(path)
+    return openProject(path, { openedHere })
   })
-  handle('projects:open', (path) => openProject(path))
+  handle('projects:open', (path) => openProject(path, { openedHere: currentCaller() === WINDOW_CALLER }))
   handle('projects:forget', (path) => store.forget(path))
   handle('projects:close', async () => {
     await closeProject()
@@ -511,6 +517,9 @@ async function main(): Promise<void> {
   handle('pdf:uploadChunk', (uploadId, index, base64) => pdf.uploadChunk(uploadId, index, base64))
   handle('pdf:uploadEnd', (uploadId) => pdf.uploadEnd(uploadId))
   handle('pdf:remove', (path, id) => pdf.remove(path, id))
+  const projectFiles = projectFileHandlers({ session: requireSession, openedHere: (root) => store.openedHere(root) })
+  handle('files:list', (path, dir) => projectFiles.list(path, dir))
+  handle('files:read', (path, rel) => projectFiles.read(path, rel))
   handle('task:stop', (path) => requireSession(path).stop())
   // The skills are read next to the overview, and a failed read never fails the overview: it is said in `skills.reason`.
   handle('re:overview', (model) => reOverviewWithSkills(client, typeof model === 'string' && model ? model : undefined))
