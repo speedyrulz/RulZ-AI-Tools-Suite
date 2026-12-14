@@ -85,6 +85,18 @@ export function EngineUpdateSection() {
           </div>
           <div className="text-muted">Checkout</div>
           <div>{c.checkout ? `at ${c.checkout.head}${c.checkout.branch ? ` on ${c.checkout.branch}` : ''}` : 'not found'}</div>
+          {c.generator && (
+            <>
+              <div className="text-muted">Generator</div>
+              <div>{c.generator}</div>
+            </>
+          )}
+          {c.newFolder && (
+            <>
+              <div className="text-muted">New build folder</div>
+              <div className="font-mono text-[11px] break-all">{c.newFolder}</div>
+            </>
+          )}
           <div className="text-muted">Newest release</div>
           <div>{newest ? newest.tag : <span className="text-warn">{c.newestError ?? 'unknown'}</span>}</div>
         </div>
@@ -192,7 +204,8 @@ export function EngineUpdateSection() {
             Your llama.cpp folder is fast-forwarded to {newest?.tag} and llama-server is built into a new folder. This takes about 10 to 30 minutes. The
             build in use stays as it is until you switch.
           </p>
-          <p className="font-mono text-[11px] break-all text-muted">{buildDirOf(c?.cmakeArgs ?? null)}</p>
+          <p className="font-mono text-[11px] break-all text-muted">{c?.newFolder ?? buildDirOf(c?.cmakeArgs ?? null)}</p>
+          {c?.generator && <p className="text-xs text-muted">Generator: {c.generator}</p>}
           <div className="text-xs text-muted">cmake arguments (copied from the build in use):</div>
           <pre className="max-h-48 overflow-y-auto rounded-md border border-border bg-panel-2 p-2 font-mono text-[11px] whitespace-pre-wrap">
             {(c?.cmakeArgs ?? []).map(quoted).join(' ')}

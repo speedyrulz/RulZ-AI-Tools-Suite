@@ -63,9 +63,12 @@ export function parseBuild(version: string | undefined | null): { build: number 
   return { build: m ? Number(m[1]) : null, commit: m?.[2] ?? null }
 }
 
-/** `<checkout>\build-cuda-b<N>`, or with -2, -3… when that folder exists. */
-export function nextBuildFolder(checkout: string, build: number, exists: (p: string) => boolean): string {
-  const base = join(checkout, `build-cuda-b${build}`)
+/**
+ * `<parent>\build-cuda-b<N>`, or with -2, -3… when that folder exists. `parent` is the folder that holds the build
+ * folder in use (the checkout for an in-tree build), so the new build sits beside it.
+ */
+export function nextBuildFolder(parent: string, build: number, exists: (p: string) => boolean): string {
+  const base = join(parent, `build-cuda-b${build}`)
   if (!exists(base)) return base
   for (let i = 2; ; i++) {
     const dir = `${base}-${i}`
@@ -92,40 +95,161 @@ export function parseCMakeCache(text: string): CacheEntry[] {
 
 const COPIED_TYPES = new Set(['BOOL', 'STRING', 'UNINITIALIZED'])
 /** Options outside GGML_/LLAMA_ that the build in use may depend on; copied whatever their type. */
-const COMPANIONS = new Set(['CMAKE_TOOLCHAIN_FILE', 'CMAKE_PREFIX_PATH', 'BUILD_SHARED_LIBS', 'CMAKE_CUDA_COMPILER', 'CUDAToolkit_ROOT', 'OPENSSL_ROOT_DIR', 'CURL_DIR'])
+const COMPANIONS = new Set([
+  'CMAKE_TOOLCHAIN_FILE',
+  'CMAKE_PREFIX_PATH',
+  'BUILD_SHARED_LIBS',
+  'CMAKE_BUILD_TYPE',
+  'CMAKE_MAKE_PROGRAM',
+  'CMAKE_C_COMPILER',
+  'CMAKE_CXX_COMPILER',
+  'CMAKE_CUDA_COMPILER',
+  'CMAKE_LINKER',
+  'CUDAToolkit_ROOT',
+  'OPENSSL_ROOT_DIR',
+  'CURL_DIR'
+])
+/** Results of find_program/find_package (GGML_CCACHE_FOUND…): found again by the new configure, never copied. */
+const FOUND = /_FOUND$/
 /** Types passed without a type on the command line (cmake would otherwise store an INTERNAL or STATIC entry). */
 const UNTYPED = new Set(['UNINITIALIZED', 'INTERNAL', 'STATIC'])
 /** Entries that would pin the old build's number or commit into the new one. */
 const VERSION_LIKE = /(^|_)(BUILD_NUMBER|BUILD_COMMIT|COMMIT|VERSION)(_|$)/
 
+/** A generator the updater can run, and how: multi-config ones put the exe in bin\<Config>. */
+export interface GeneratorInfo {
+  name: string
+  visualStudio: boolean
+  multiConfig: boolean
+}
+
+/** Visual Studio, Ninja (Multi-Config), NMake and Makefiles generators; null for any other. */
+export function generatorInfo(name: string): GeneratorInfo | null {
+  if (/^Visual Studio \d+/.test(name)) return { name, visualStudio: true, multiConfig: true }
+  if (name === 'Ninja Multi-Config') return { name, visualStudio: false, multiConfig: true }
+  if (/^(Ninja|NMake Makefiles|NMake Makefiles JOM|Unix Makefiles|MinGW Makefiles|MSYS Makefiles)$/.test(name)) return { name, visualStudio: false, multiConfig: false }
+  return null
+}
+
+export interface CMakeArgs {
+  args: string[]
+  cmake: string | null
+  generator: GeneratorInfo
+  /** CMAKE_BUILD_TYPE of the build in use ('' = none). */
+  buildType: string
+  /** CMAKE_CXX_COMPILER (or CMAKE_C_COMPILER) of the build in use ('' = none). */
+  compiler: string
+  /** True when cmake must run in the MSVC environment (vcvars64.bat): a generator other than Visual Studio with cl.exe. */
+  needsMsvcEnv: boolean
+}
+
 /**
  * The cmake configure arguments for a new build folder, from the build in use's CMakeCache.txt: GGML_* and LLAMA_*
- * entries of type BOOL, STRING or UNINITIALIZED, CMAKE_CUDA_ARCHITECTURES, the companion options above (any type), and
- * the generator, platform and toolset. Empty values are skipped.
- * Each value is one argument (no shell), so "q4_0-q4_0;q8_0-q8_0" stays whole. Only Visual Studio generators: cmake is
- * started directly, without the Developer Command Prompt that Ninja or NMake would need.
+ * entries of type BOOL, STRING or UNINITIALIZED, CMAKE_CUDA_ARCHITECTURES, the companion options above (any type; build
+ * type, make program and compilers included), and the generator (plus platform and toolset for Visual Studio).
+ * Empty values and *_FOUND entries are skipped.
+ * Each value is one argument (no shell), so "q4_0-q4_0;q8_0-q8_0" stays whole. Ninja and NMake builds made with cl.exe
+ * need the MSVC environment (`needsMsvcEnv`), which the updater captures from vcvars64.bat.
  */
-export function cmakeArgsFromCache(text: string, sourceDir: string, buildDir: string): { args: string[]; cmake: string | null } | { error: string } {
+export function cmakeArgsFromCache(text: string, sourceDir: string, buildDir: string): CMakeArgs | { error: string } {
   const entries = parseCMakeCache(text)
   const get = (name: string): string => entries.find((e) => e.name === name)?.value ?? ''
-  const generator = get('CMAKE_GENERATOR')
-  if (!generator) return { error: 'The CMakeCache.txt of the build in use names no generator, so its options cannot be copied.' }
-  if (!/^Visual Studio \d+/.test(generator)) {
-    return { error: `The build in use was made with the "${generator}" generator. The updater only builds with a Visual Studio generator, because it starts cmake without a Developer Command Prompt.` }
+  const name = get('CMAKE_GENERATOR')
+  if (!name) return { error: 'The CMakeCache.txt of the build in use names no generator, so its options cannot be copied.' }
+  const generator = generatorInfo(name)
+  if (!generator) {
+    return { error: `The build in use was made with the "${name}" generator, which the updater cannot run. It builds with Visual Studio, Ninja, NMake and Makefiles generators.` }
   }
-  const args = ['-S', sourceDir, '-B', buildDir, '-G', generator]
-  const platform = get('CMAKE_GENERATOR_PLATFORM')
-  if (platform) args.push('-A', platform)
-  const toolset = get('CMAKE_GENERATOR_TOOLSET')
-  if (toolset) args.push('-T', toolset)
+  const args = ['-S', sourceDir, '-B', buildDir, '-G', name]
+  if (generator.visualStudio) {
+    const platform = get('CMAKE_GENERATOR_PLATFORM')
+    if (platform) args.push('-A', platform)
+    const toolset = get('CMAKE_GENERATOR_TOOLSET')
+    if (toolset) args.push('-T', toolset)
+  }
   for (const e of entries) {
-    if (e.value === '') continue
+    if (e.value === '' || FOUND.test(e.name)) continue
     const companion = COMPANIONS.has(e.name)
     const wanted = companion || (((/^(GGML|LLAMA)_/.test(e.name) && !VERSION_LIKE.test(e.name)) || e.name === 'CMAKE_CUDA_ARCHITECTURES') && COPIED_TYPES.has(e.type))
     if (!wanted) continue
     args.push(UNTYPED.has(e.type) ? `-D${e.name}=${e.value}` : `-D${e.name}:${e.type}=${e.value}`)
   }
-  return { args, cmake: get('CMAKE_COMMAND') || null }
+  const compiler = get('CMAKE_CXX_COMPILER') || get('CMAKE_C_COMPILER')
+  const needsMsvcEnv = !generator.visualStudio && (compiler ? /(^|[\\/])(clang-)?cl\.exe$/i.test(compiler) : /^(Ninja|NMake)/.test(name))
+  return { args, cmake: get('CMAKE_COMMAND') || null, generator, buildType: get('CMAKE_BUILD_TYPE'), compiler, needsMsvcEnv }
+}
+
+/**
+ * vcvars64.bat of the Visual Studio a compiler belongs to (the folder above it that holds VC\Auxiliary\Build), and the
+ * toolset version vcvars takes (-vcvars_ver=14.44 for ...\MSVC\14.44.35207\...); null when none is found.
+ */
+export function findVcvars(compiler: string, exists: (p: string) => boolean): { bat: string; version: string | null } | null {
+  const m = /[\\/]MSVC[\\/](\d+)\.(\d+)(?:\.\d+)*[\\/]/i.exec(compiler)
+  const version = m ? `${m[1]}.${m[2]}` : null
+  let dir = dirname(compiler)
+  for (let level = 0; level < 12; level++) {
+    const bat = join(dir, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat')
+    if (exists(bat)) return { bat, version }
+    const up = dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  return null
+}
+
+/** KEY=VALUE lines of cmd's `set` (cmd's own "=C:=C:\..." entries are skipped). */
+export function parseSetOutput(text: string): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([^=\s][^=]*)=(.*)$/.exec(line)
+    if (m) env[m[1]] = m[2]
+  }
+  return env
+}
+
+/** `base` with `extra` laid over it; keys match without case, as Windows does (Path and PATH are one). */
+export function mergeEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...base }
+  for (const [k, v] of Object.entries(extra)) {
+    for (const key of Object.keys(out)) if (key.toUpperCase() === k.toUpperCase()) delete out[key]
+    out[k] = v
+  }
+  return out
+}
+
+/** Runs cmd.exe with one command line passed as it is (no quoting by node), for vcvars. */
+export type RunCmd = (commandLine: string, timeoutMs: number) => Promise<{ code: number | null; stdout: string }>
+
+export const runCmdVerbatim: RunCmd = (commandLine, timeoutMs) =>
+  new Promise((res) => {
+    let stdout = ''
+    const child = nodeSpawn('cmd.exe', [commandLine], { windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    const timer = setTimeout(() => void killTreeAsync(child.pid), timeoutMs)
+    child.stdout.on('data', (d: Buffer) => (stdout += d.toString()))
+    child.on('error', () => {
+      clearTimeout(timer)
+      res({ code: null, stdout })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      res({ code, stdout })
+    })
+  })
+
+/**
+ * The environment vcvars64.bat sets up (`cmd /d /s /c ""<bat>" -vcvars_ver=<v> >nul && set"`), or a sentence saying
+ * why it could not be had. Read-only: vcvars only sets variables in its own cmd.
+ */
+export async function captureMsvcEnv(bat: string, version: string | null, run: RunCmd = runCmdVerbatim): Promise<{ env: Record<string, string> } | { error: string }> {
+  const line = `/d /s /c ""${bat}"${version ? ` -vcvars_ver=${version}` : ''} >nul && set"`
+  const r = await run(line, 2 * MIN)
+  const what = `${bat}${version ? ` -vcvars_ver=${version}` : ''}`
+  if (r.code !== 0) return { error: `Setting up the Visual Studio build tools failed (${what}, ${r.code === null ? 'did not finish' : `exit code ${r.code}`}). Install the MSVC ${version ?? ''} build tools the build in use was made with, or rebuild it with a Visual Studio generator.`.replace('  ', ' ') }
+  const env = parseSetOutput(r.stdout)
+  if (!env.VCToolsInstallDir || !Object.keys(env).some((k) => k.toUpperCase() === 'PATH')) {
+    return { error: `Setting up the Visual Studio build tools (${what}) gave no MSVC environment. Check that the C++ build tools are installed.` }
+  }
+  return { env }
 }
 
 /** True for github.com/ggml-org/llama.cpp (or its old name ggerganov/llama.cpp) in https and ssh forms, with or without .git. */
@@ -143,27 +267,49 @@ export function parseRemotes(output: string): Map<string, string> {
   return out
 }
 
-/** The build configuration the exe sits in (bin\<Config>), and where the exe goes in a new build folder. */
-export function buildConfigOf(exeRel: string): { config: string; exeRel: string } {
+/**
+ * The build configuration and where the exe goes in a new build folder. Multi-config generators put it in
+ * bin\<Config>; single-config ones (Ninja, NMake, Makefiles) keep the folder of the build in use (bin) and build
+ * CMAKE_BUILD_TYPE.
+ */
+export function buildConfigOf(exeRel: string, multiConfig = true, buildType = ''): { config: string; exeRel: string } {
+  if (!multiConfig) return { config: buildType || 'Release', exeRel }
   const m = /^bin[\\/]([A-Za-z][\w]*)$/.exec(exeRel)
   const config = m ? m[1] : 'Release'
   return { config, exeRel: join('bin', config) }
 }
 
-/** The folder with CMakeCache.txt above the exe (the build folder) and the one with .git and CMakeLists.txt above that. */
-export function locateCheckout(exePath: string, exists: (p: string) => boolean): { checkout: string; buildDir: string } | null {
-  let dir = dirname(exePath)
-  let buildDir: string | null = null
+/** The folder with CMakeCache.txt at or above `startDir` (the build folder), or null. */
+export function findBuildDir(startDir: string, exists: (p: string) => boolean): string | null {
+  let dir = startDir
   for (let level = 0; level < 10; level++) {
-    if (!buildDir) {
-      if (exists(join(dir, 'CMakeCache.txt'))) buildDir = dir
-    } else if (exists(join(dir, '.git')) && exists(join(dir, 'CMakeLists.txt'))) {
-      return { checkout: dir, buildDir }
-    }
+    if (exists(join(dir, 'CMakeCache.txt'))) return dir
     const up = dirname(dir)
     if (up === dir) break
     dir = up
   }
+  return null
+}
+
+const isCheckout = (dir: string, exists: (p: string) => boolean): boolean => exists(join(dir, '.git')) && exists(join(dir, 'CMakeLists.txt'))
+
+/**
+ * The build folder above the exe (with CMakeCache.txt) and its llama.cpp checkout: the folder with .git and
+ * CMakeLists.txt above the build folder, or else (a build folder outside the checkout) the CMAKE_HOME_DIRECTORY its
+ * CMakeCache.txt names, when that is a checkout.
+ */
+export function locateCheckout(exePath: string, exists: (p: string) => boolean, cacheText = ''): { checkout: string; buildDir: string } | null {
+  const buildDir = findBuildDir(dirname(exePath), exists)
+  if (!buildDir) return null
+  let dir = dirname(buildDir)
+  for (let level = 0; level < 10; level++) {
+    if (isCheckout(dir, exists)) return { checkout: dir, buildDir }
+    const up = dirname(dir)
+    if (up === dir) break
+    dir = up
+  }
+  const home = parseCMakeCache(cacheText).find((e) => e.name === 'CMAKE_HOME_DIRECTORY')?.value
+  if (home && isAbsolute(home) && isCheckout(resolve(home), exists)) return { checkout: resolve(home), buildDir }
   return null
 }
 
@@ -357,6 +503,8 @@ export interface UpdaterDeps {
   fs?: UpdaterFs
   env?: () => NodeJS.ProcessEnv
   now?: () => number
+  /** Runs cmd.exe with a verbatim command line (vcvars64.bat); injectable for tests. */
+  runCmd?: RunCmd
 }
 
 /** A refusal before anything was changed: its message is shown as it is. */
@@ -604,6 +752,8 @@ export class EngineUpdater {
       newestError: null,
       upstreamRemote: null,
       cmakeArgs: null,
+      generator: null,
+      newFolder: null,
       problem: null,
       updateAvailable: false
     }
@@ -616,8 +766,17 @@ export class EngineUpdater {
     }
     const problem = async (): Promise<string | null> => {
       if (!info.ok || !info.exePath) return 'llama-server is not working now, so the build to update from is not known. Fix the engine folder first.'
-      const loc = locateCheckout(info.exePath, this.fs.exists)
-      if (!loc) return 'The llama-server in use was not built from a llama.cpp checkout (no CMakeCache.txt, .git and CMakeLists.txt above it), so it cannot be updated here.'
+      const buildDir = findBuildDir(dirname(info.exePath), this.fs.exists)
+      if (!buildDir) return 'The llama-server in use has no build folder (no CMakeCache.txt above it), so it cannot be updated here.'
+      try {
+        cacheText = await this.fs.readText(join(buildDir, 'CMakeCache.txt'))
+      } catch (err) {
+        return `The CMakeCache.txt of the build in use could not be read: ${(err as Error).message}`
+      }
+      const loc = locateCheckout(info.exePath, this.fs.exists, cacheText)
+      if (!loc) {
+        return 'The llama-server in use was not built from a llama.cpp checkout (no .git and CMakeLists.txt above its build folder or in the source folder its CMakeCache.txt names), so it cannot be updated here.'
+      }
       const exeRel = relative(loc.buildDir, dirname(info.exePath))
       if (exeRel.startsWith('..') || isAbsolute(exeRel)) return 'The llama-server in use is not inside its build folder.'
       const shallow = await this.git(loc.checkout, ['rev-parse', '--is-shallow-repository'])
@@ -629,15 +788,12 @@ export class EngineUpdater {
       check.checkout = { dir: loc.checkout, buildDir: loc.buildDir, head, branch }
       remotes = parseRemotes(await this.gitOk(loc.checkout, ['remote', '-v'], 'Listing the remotes'))
       check.upstreamRemote = [...remotes].find(([, url]) => isUpstreamUrl(url))?.[0] ?? null
-      try {
-        cacheText = await this.fs.readText(join(loc.buildDir, 'CMakeCache.txt'))
-      } catch (err) {
-        return `The CMakeCache.txt of the build in use could not be read: ${(err as Error).message}`
-      }
-      const folder = nextBuildFolder(loc.checkout, check.newest?.build ?? head, this.fs.exists)
+      const folder = nextBuildFolder(dirname(loc.buildDir), check.newest?.build ?? head, this.fs.exists)
       const cm = cmakeArgsFromCache(cacheText, loc.checkout, folder)
       if ('error' in cm) return cm.error
       check.cmakeArgs = cm.args
+      check.generator = cm.generator.name
+      check.newFolder = folder
       return null
     }
     try {
@@ -671,6 +827,8 @@ export class EngineUpdater {
           newestError: check.newestError,
           upstreamRemote: null,
           cmakeArgs: null,
+          generator: null,
+          newFolder: null,
           problem: 'The engine in use changed during the check. Press Check again.',
           updateAvailable: false
         }
@@ -746,7 +904,9 @@ export class EngineUpdater {
     const cm = cmakeArgsFromCache(cacheText, co.dir, '')
     if ('error' in cm) throw new Refusal(cm.error)
     const cmake = cm.cmake && this.fs.exists(cm.cmake) ? cm.cmake : 'cmake'
-    const { config, exeRel } = buildConfigOf(relative(co.buildDir, dirname(check.installed.exePath!)))
+    const { config, exeRel } = buildConfigOf(relative(co.buildDir, dirname(check.installed.exePath!)), cm.generator.multiConfig, cm.buildType)
+    // Ninja and NMake with cl.exe need the MSVC environment; without it nothing is changed.
+    const msvcEnv = cm.needsMsvcEnv ? await this.msvcEnv(cm.compiler) : null
     const oldDevices = (await this.readEngine()).devices.length
     // Tested again after the last wait: the engine must not have changed at any point of the preparation.
     if (gen !== this.engineGen) throw new Refusal('The engine in use changed while the update was being checked. Check again.')
@@ -754,8 +914,10 @@ export class EngineUpdater {
       target: check.newest.build,
       tag: check.newest.tag,
       checkout: co.dir,
+      parent: dirname(co.buildDir),
       exeRel,
       config,
+      msvcEnv,
       cacheText,
       remote,
       cmake,
@@ -837,13 +999,14 @@ export class EngineUpdater {
       }
 
       // ---- cmake ----
-      const dir = nextBuildFolder(plan.checkout, buildNo, this.fs.exists)
+      const dir = nextBuildFolder(plan.parent, buildNo, this.fs.exists)
       const cm = cmakeArgsFromCache(plan.cacheText, plan.checkout, dir)
       if ('error' in cm) throw new Refusal(cm.error)
       record = { dir, exeDir: join(dir, plan.exeRel), build: buildNo, commit, createdAt: (this.deps.now ?? Date.now)(), state: 'building', cmakeArgs: cm.args, note: '' }
       // Written before configuring, so a crash leaves a record Clean up finds.
       await this.saveRecord(record)
-      const env = { ...(this.deps.env?.() ?? process.env), MSBUILDDISABLENODEREUSE: '1' }
+      const base = this.deps.env?.() ?? process.env
+      const env = { ...(plan.msvcEnv ? mergeEnv(base, plan.msvcEnv) : base), MSBUILDDISABLENODEREUSE: '1' }
       this.cancelable = true
       this.setStep('Configuring (cmake)')
       this.addLog(`> ${plan.cmake} ${cm.args.map(quoteForLog).join(' ')}`)
@@ -881,6 +1044,36 @@ export class EngineUpdater {
       this.step = ''
       this.emit()
     }
+  }
+
+  /**
+   * The MSVC environment for a Ninja or NMake build: vcvars64.bat of the Visual Studio the cached compiler belongs to
+   * (with its toolset version), or of the newest Visual Studio (vswhere) when that compiler is gone. Refuses with a
+   * sentence when it cannot be had.
+   */
+  private async msvcEnv(compiler: string): Promise<Record<string, string>> {
+    let found = compiler && this.fs.exists(compiler) ? findVcvars(compiler, this.fs.exists) : null
+    if (!found) {
+      const install = await this.vswhereInstall()
+      const bat = install ? join(install, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat') : ''
+      if (bat && this.fs.exists(bat)) found = { bat, version: null }
+    }
+    if (!found) {
+      throw new Refusal(`The build in use was made with ${compiler || 'MSVC'} outside Visual Studio's own generator, and no vcvars64.bat was found to set up those build tools. Nothing was changed.`)
+    }
+    const r = await captureMsvcEnv(found.bat, found.version, this.deps.runCmd)
+    if ('error' in r) throw new Refusal(`${r.error} Nothing was changed.`)
+    return r.env
+  }
+
+  /** The installation folder of the newest Visual Studio with the C++ tools, from vswhere; null when none. */
+  private async vswhereInstall(): Promise<string | null> {
+    const vswhere = join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
+    if (!this.fs.exists(vswhere)) return null
+    const args = ['-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath']
+    const r = await this.spawn(vswhere, args, { cwd: dirname(vswhere), timeoutMs: 30_000 }).done
+    const dir = r.code === 0 ? r.stdout.trim().split(/\r?\n/)[0]?.trim() : ''
+    return dir || null
   }
 
   private async runCmake(cmake: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ProcResult | 'cancelled'> {
@@ -1090,9 +1283,21 @@ export class EngineUpdater {
   private eligible(b: EngineBuildRecord): boolean {
     if (b.state === 'building') return false
     if (this.protectedDirs().some((k) => isInside(k, b.dir))) return false
-    // Only folders the updater makes: build-* directly inside a llama.cpp checkout.
+    // Only folders the updater makes: build-* directly inside a llama.cpp checkout, or build-cuda-b<N> beside a build
+    // folder outside the checkout (in the folder that holds the build in use, the previous one or the configured one).
     const parent = dirname(b.dir)
-    return /^build-/i.test(basename(b.dir)) && this.fs.exists(join(parent, 'CMakeLists.txt')) && this.fs.exists(join(parent, '.git'))
+    if (/^build-/i.test(basename(b.dir)) && isCheckout(parent, this.fs.exists)) return true
+    return /^build-cuda-b\d+(-\d+)?$/i.test(basename(b.dir)) && this.buildParents().some((p) => samePath(p, parent))
+  }
+
+  /** The folders holding the build folders of the protected exe folders (see eligible). */
+  private buildParents(): string[] {
+    const out: string[] = []
+    for (const d of this.protectedDirs()) {
+      const build = findBuildDir(d, this.fs.exists)
+      if (build) out.push(dirname(build))
+    }
+    return out
   }
 
   private async listCleanable(): Promise<EngineCleanupItem[]> {
@@ -1178,8 +1383,12 @@ interface Plan {
   target: number
   tag: string
   checkout: string
-  /** Where llama-server.exe sits inside a build folder (bin\<config>). */
+  /** The folder the new build folder goes in: the one holding the build folder in use. */
+  parent: string
+  /** Where llama-server.exe sits inside a build folder (bin\<config>, or bin for single-config generators). */
   exeRel: string
+  /** The MSVC environment (vcvars64.bat) for Ninja and NMake builds; null for Visual Studio generators. */
+  msvcEnv: Record<string, string> | null
   /** The build configuration of the build in use (the <Config> of bin\<Config>), passed to cmake --build. */
   config: string
   cacheText: string
