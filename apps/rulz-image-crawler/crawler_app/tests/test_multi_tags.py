@@ -235,10 +235,10 @@ def test_a_format_1_run_lists_opens_and_zips_exactly_as_before(tmp_path):
 # ---- zip subfolders ------------------------------------------------------------------------------
 
 
-def _multi_storage(out, tag_ids):
+def _multi_storage(out, tag_ids, mode="any"):
     folder = out / f"2026-12-13_1200_x_{run_dir_tag(tag_ids)}"
     folder.mkdir(parents=True)
-    st = RunStorage(folder, {"format": 2, "status": "done", "started": "2026-12-13T12:00:00", "mode": "any",
+    st = RunStorage(folder, {"format": 2, "status": "done", "started": "2026-12-13T12:00:00", "mode": mode,
                              "tags": [{"id": t, "rubric": t, "threshold": 0.5, "prompt": ""} for t in tag_ids],
                              "tag": {"id": tag_ids[0], "rubric": tag_ids[0]}, "threshold": 0.5})
     return st
@@ -254,7 +254,7 @@ def test_zip_has_one_subfolder_per_description_and_a_tag_filter(tmp_path):
     both = st.save_match(img("red"), 0.9, "", {"red_shape": _res(True, 0.9), "con": _res(True, 0.6)})[0]
     only_con = st.save_match(img("blue"), 0.8, "", {"red_shape": _res(False), "con": _res(True, 0.8)})[0]
     hidden = st.save_match(img("green"), 0.9, "", {"red_shape": _res(True), "con": _res(True)})[0]
-    hidden["replaced_by"] = both["file"]
+    st.entries[-1] = {**hidden, "replaced_by": both["file"]}
     st.write_manifest()
 
     def names(**kw):
@@ -275,8 +275,45 @@ def test_zip_has_one_subfolder_per_description_and_a_tag_filter(tmp_path):
         with zipfile.ZipFile(io.BytesIO(z.content)) as zf:
             assert sorted(zf.namelist()) == sorted([f"red_shape/{both['file']}", "matches.json"])
         assert c.get(f"/api/history/{st.folder.name}/zip", params={"tag": "blue"}).status_code == 422
+        # review item 6: a tag name with a trailing line break is refused, not matched
+        assert c.get(f"/api/history/{st.folder.name}/zip", params={"tag": "con\n"}).status_code == 422
         [item] = c.get("/api/history").json()
         assert item["matches"] == 2  # the hidden one is not counted
+
+
+def test_all_mode_zip_without_a_tag_uses_the_entry_confidence_like_the_page(tmp_path):
+    """Review item 7: in an All-mode run the page's "All" view filters by each match's own (top-level,
+    weakest) confidence, so the zip without `tag` does the same, then files it under every description."""
+    st = _multi_storage(tmp_path / "out", ["red_shape", "con"], mode="all")
+    img = lambda c: check_image_bytes(f"http://x/{c}.jpg", "http://x/", _jpeg(c), 10**7)  # noqa: E731
+    strong = st.save_match(img("red"), 0.8, "", {"red_shape": _res(True, 0.9), "con": _res(True, 0.8)})[0]
+    weak = st.save_match(img("blue"), 0.6, "", {"red_shape": _res(True, 0.95), "con": _res(True, 0.6)})[0]
+    st.write_manifest()
+
+    def names(**kw):
+        with zipfile.ZipFile(io.BytesIO(b"".join(st.iter_zip(**kw)))) as zf:
+            return sorted(zf.namelist())
+
+    # 0.7: "weak" is out (0.6 overall) although its red_shape confidence (0.95) would pass on its own
+    assert names(min_confidence=0.7) == sorted([f"red_shape/{strong['file']}", f"tag-con/{strong['file']}", "matches.json"])
+    assert len(names(min_confidence=0.5)) == 5
+    # with a tag chosen, that description's own confidence counts, as the page's chip does
+    assert names(min_confidence=0.9, tag="red_shape") == sorted(
+        [f"red_shape/{strong['file']}", f"red_shape/{weak['file']}", "matches.json"])
+
+
+def test_tag_names_must_match_in_full():
+    """Review item 6: TAG_ID_RE ends in $, which also matches before a trailing line break."""
+    from crawler_app.server import TagIn, _attachment
+
+    import pydantic
+    import pytest
+
+    with pytest.raises(pydantic.ValidationError):
+        TagIn(id="red\n", rubric="red")
+    assert TagIn(id="red", rubric="red").id == "red"
+    header = _attachment("run_red\r\nX-Evil: 1.zip")
+    assert "\r" not in header and "\n" not in header
 
 
 def test_a_folder_named_for_eight_descriptions_opens_from_history(tmp_path):

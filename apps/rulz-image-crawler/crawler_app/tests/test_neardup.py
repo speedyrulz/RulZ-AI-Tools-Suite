@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 
 from crawler_app.config import AppSettings
 from crawler_app.fetcher import check_image_bytes
-from crawler_app.neardup import NearDupIndex, distance, fingerprint
+from crawler_app.neardup import MAX_DISTANCE, NearDupIndex, distance, fingerprint
 from crawler_app.runs import Run, RunOptions
 from crawler_app.server import create_app
 from crawler_app.storage import RunStorage
@@ -67,7 +67,7 @@ def test_flat_pictures_never_group():
                Image.linear_gradient("L").rotate(90).resize((800, 600))):  # left-to-right: every bit the same
         assert fingerprint(encode(im)) is None
     idx = NearDupIndex("loose")
-    assert idx.check("a", None) == (False, None) and idx.check("b", None) == (False, None) and len(idx) == 0
+    assert idx.check("a", None) == ("new", None, None) and idx.check("b", None) == ("new", None, None) and len(idx) == 0
 
 
 def test_not_an_image_is_unique_not_an_error():
@@ -92,8 +92,8 @@ def test_aspect_ratio_guard():
     a = fingerprint(encode(big))
     stretched = fingerprint(encode(big.resize((1000, 900))))  # 1.11 vs 1.33
     assert distance(a.hash, stretched.hash) <= 8  # the hash alone would call it a copy
-    assert idx.check("a", a)[0] is False
-    assert idx.check("s", stretched) == (False, 2)  # its own group
+    assert idx.check("a", a)[0] == "new"
+    assert idx.check("s", stretched) == ("new", 2, None)  # its own group
 
 
 def test_a_smaller_later_copy_is_skipped_and_a_larger_one_judged_in_the_same_group():
@@ -101,22 +101,43 @@ def test_a_smaller_later_copy_is_skipped_and_a_larger_one_judged_in_the_same_gro
     mid = fingerprint(encode(big.resize((600, 450))))
     small = fingerprint(encode(big.resize((300, 225))))
     large = fingerprint(encode(big))
-    skip, group = idx.check("mid", mid)
-    assert skip is False and group == 1
-    assert idx.check("small", small) == (True, None)  # smaller: skipped (the mid one is pending)
-    assert idx.check("same", mid) == (True, None)  # the same size: skipped too
-    assert idx.check("large", large) == (False, 1)  # larger: judged, same group
-    assert idx.check("other", fingerprint(encode(photo(2)))) == (False, 2)
-    assert NearDupIndex("off").check("x", large) == (False, None)
+    assert idx.check("mid", mid) == ("new", 1, None)
+    action, _, wait_for = idx.check("small", small)
+    assert action == "wait" and not wait_for.is_set()  # smaller, and the mid one is still being judged
+    idx.judged("mid")
+    assert wait_for.is_set()
+    assert idx.check("small", small) == ("skip", None, None)  # the mid one counts now: skipped
+    assert idx.check("same", mid) == ("skip", None, None)  # the same size: skipped too
+    assert idx.check("large", large) == ("new", 1, None)  # larger: judged, same group
+    assert idx.check("other", fingerprint(encode(photo(2)))) == ("new", 2, None)
+    assert NearDupIndex("off").check("x", large) == ("new", None, None)
 
 
 def test_a_failed_copy_leaves_the_index_so_a_later_copy_is_judged():
     big, idx = photo(1), NearDupIndex("strict")
     idx.check("large", fingerprint(encode(big)))
     small = fingerprint(encode(big.resize((300, 225))))
-    assert idx.check("small", small)[0] is True
+    action, _, wait_for = idx.check("small", small)
+    assert action == "wait"
     idx.failed("large")
-    assert idx.check("small", small)[0] is False
+    assert wait_for.is_set()  # whoever waited is woken...
+    assert idx.check("small", small)[0] == "new"  # ...and judged
+    idx.settle("small")  # judging ended without a verdict (a cancel): it leaves the index too
+    assert len(idx) == 0
+
+
+def test_grouping_is_not_transitive_in_the_index():
+    """A near B and B near C: C joins B's group only because it is near B itself."""
+    idx = NearDupIndex("loose")
+    base = fingerprint(encode(photo(1)))
+    from crawler_app.neardup import Fingerprint
+    a = Fingerprint(base.hash, 300, 225)
+    b = Fingerprint(base.hash ^ 0b11111, 600, 450)  # 5 bits from a
+    c = Fingerprint(base.hash ^ 0b1111111111, 1200, 900)  # 5 bits from b, 10 from a
+    assert idx.check("a", a)[:2] == ("new", 1)
+    assert idx.check("b", b)[:2] == ("new", 1)
+    # c is near b (5 bits), not a (10): the group only says "related"; storage hides pairwise (see below)
+    assert idx.check("c", c)[:2] == ("new", 1)
 
 
 # ---- saving ------------------------------------------------------------------------------------
@@ -130,20 +151,28 @@ def _res(passed):
     return {"match": passed, "confidence": 0.9 if passed else 0.2, "evidence": "", "passed": passed}
 
 
+def _save(st, name, data, tags, group, mode="strict"):
+    """save_match as a run calls it: with the image's fingerprint and the mode's distance."""
+    return st.save_match(_img(name, data), 0.9, "", tags, group, fingerprint(data), MAX_DISTANCE[mode])
+
+
 def test_a_larger_copy_hides_the_smaller_only_if_it_passed_every_description_the_smaller_did(tmp_path):
     big = photo(1)
     st = RunStorage(tmp_path, {"format": 2})
-    small = st.save_match(_img("small", encode(big.resize((300, 225)))), 0.9, "", {"a": _res(True), "b": _res(False)}, 1)[0]
+    small = _save(st, "small", encode(big.resize((300, 225))), {"a": _res(True), "b": _res(False)}, 1)[0]
     # Larger, but it missed "a", which the small one passed: both stay.
-    large1, hidden = st.save_match(_img("large1", encode(big.resize((600, 450)))), 0.9, "", {"a": _res(False), "b": _res(True)}, 1)
+    large1, hidden = _save(st, "large1", encode(big.resize((600, 450))), {"a": _res(False), "b": _res(True)}, 1)
     assert hidden == [] and "replaced_by" not in small and "replaced_by" not in large1
     # Larger still and passed everything: both smaller ones are hidden behind it.
-    large2, hidden = st.save_match(_img("large2", encode(big)), 0.9, "", {"a": _res(True), "b": _res(True)}, 1)
+    large2, hidden = _save(st, "large2", encode(big), {"a": _res(True), "b": _res(True)}, 1)
     assert sorted(h["file"] for h in hidden) == sorted([small["file"], large1["file"]])
-    assert small["replaced_by"] == large2["file"] and large1["replaced_by"] == large2["file"]
-    assert st.visible_count() == 1
-    # Another group is never touched.
-    other = st.save_match(_img("other", encode(photo(2, (300, 225)))), 0.9, "", {"a": _res(True), "b": _res(True)}, 2)[0]
+    assert all(h["replaced_by"] == large2["file"] for h in hidden)
+    by = {e["file"]: e for e in st.entries_copy()}
+    assert by[small["file"]]["replaced_by"] == large2["file"] and by[large1["file"]]["replaced_by"] == large2["file"]
+    assert "replaced_by" not in small  # the copies handed out are never changed afterwards
+    assert st.visible_count() == 1 == st.visible
+    # Another picture is never touched.
+    other = _save(st, "other", encode(photo(2, (300, 225))), {"a": _res(True), "b": _res(True)}, 2)[0]
     assert "replaced_by" not in other and st.visible_count() == 2
     # Hidden files stay on disk.
     assert all((tmp_path / e["file"]).is_file() for e in st.entries)
@@ -152,10 +181,34 @@ def test_a_larger_copy_hides_the_smaller_only_if_it_passed_every_description_the
 def test_a_smaller_copy_finishing_after_the_larger_is_saved_hidden(tmp_path):
     big = photo(1)
     st = RunStorage(tmp_path, {"format": 2})
-    large = st.save_match(_img("large", encode(big)), 0.9, "", {"a": _res(True)}, 1)[0]
-    small, hidden = st.save_match(_img("small", encode(big.resize((300, 225)))), 0.95, "", {"a": _res(True)}, 1)
+    large = _save(st, "large", encode(big), {"a": _res(True)}, 1)[0]
+    small, hidden = _save(st, "small", encode(big.resize((300, 225))), {"a": _res(True)}, 1)
     assert hidden == [] and small["replaced_by"] == large["file"] and "replaced_by" not in large
-    assert st.visible_count() == 1
+    assert st.visible_count() == 1 and st.is_hidden(small["sha256"])
+
+
+def test_hiding_needs_the_two_copies_near_each_other_not_just_one_group(tmp_path):
+    """Review item 2: A near B and B near C put C in A's group, but C must not hide A when C and A are
+    not near-duplicates of each other. Here: a large copy near two small ones in different groups."""
+    from crawler_app.neardup import Fingerprint
+
+    st = RunStorage(tmp_path, {"format": 2})
+    base = fingerprint(encode(photo(1))).hash
+
+    def save(name, h, size, group):
+        data = encode(photo(1, size))
+        fp = Fingerprint(h, *size)
+        return st.save_match(_img(name, data), 0.9, "", {"a": _res(True)}, group, fp, MAX_DISTANCE["loose"])
+
+    a = save("a", base, (300, 225), 1)[0]  # group 1
+    other = save("other", base ^ (0xFFF << 40), (300, 225), 2)[0]  # 12 bits from a: its own group
+    # Large and near both "a" (5 bits) and "other" (7 bits), joined to group 1: it hides both, pairwise.
+    big, hidden = save("big", base ^ (0b11111 << 40), (1200, 900), 1)
+    assert sorted(h["file"] for h in hidden) == sorted([a["file"], other["file"]])
+    # A larger copy that is in the group but 10 bits from "big" (beyond loose 8): hides nothing.
+    far, hidden = save("far", base ^ 0b1111111111, (2400, 1800), 1)
+    assert hidden == [] and "replaced_by" not in far
+    assert st.visible_count() == 2
 
 
 # ---- runs --------------------------------------------------------------------------------------
@@ -286,6 +339,207 @@ def test_events_hide_a_replaced_card_and_announce_no_hidden_match(tmp_path):
     # A smaller copy saved after its larger one is born hidden: no match event for it.
     st = RunStorage(tmp_path / "x", {"format": 2})
     (tmp_path / "x").mkdir()
-    st.save_match(_img("large", encode(big)), 0.9, "", {"pic": _res(True)}, 1)
-    entry, hidden = st.save_match(_img("small", encode(big.resize((300, 225)))), 0.9, "", {"pic": _res(True)}, 1)
+    _save(st, "large", encode(big), {"pic": _res(True)}, 1)
+    entry, hidden = _save(st, "small", encode(big.resize((300, 225))), {"pic": _res(True)}, 1)
     assert entry.get("replaced_by") and hidden == []
+
+
+# ---- review fixes (1.11.0) ---------------------------------------------------------------------
+
+
+def _direct_run(tmp_path, svc, rid, near="strict") -> Run:
+    opts = RunOptions(url="", folder=str(tmp_path), tag_id="pic", rubric="any", near_duplicates=near)
+    run = Run(rid, opts, AppSettings(output_dir=tmp_path / "out"), svc, browser=None)
+    (tmp_path / rid).mkdir()
+    run.storage = RunStorage(tmp_path / rid, {"format": 2})
+    return run
+
+
+def test_a_smaller_copy_waits_for_a_pending_larger_one_and_is_judged_if_that_fails(tmp_path):
+    """Review item 1: a copy is only skipped against one that was judged; while the larger one is still
+    being judged the smaller waits, and if the larger fails the smaller is judged after all."""
+    big = photo(1)
+    large, small = encode(big), encode(big.resize((400, 300)))
+    tags = [Tag("pic", "any")]
+
+    async def go(fail: bool):
+        fake = Fake(fail=check_image_bytes("x", "x", large, 10**8).sha256 if fail else None)
+        run = _direct_run(tmp_path, fake, f"w{int(fail)}")
+        q: asyncio.Queue = asyncio.Queue()
+        a, b = _img("large", large), _img("small", small)
+        await run._accept(a, q)
+        waiting = asyncio.ensure_future(run._accept(b, q))
+        await asyncio.sleep(0.2)
+        assert not waiting.done() and q.qsize() == 1  # the larger one is pending: the smaller waits
+        await run._classify_one(a, tags, asyncio.Semaphore(1))
+        await asyncio.wait_for(waiting, 5)
+        return run, q
+
+    run, q = asyncio.run(go(fail=True))
+    assert q.qsize() == 2 and run.stats["near_duplicates"] == 0  # judged after all
+    run, q = asyncio.run(go(fail=False))
+    assert q.qsize() == 1 and run.stats["near_duplicates"] == 1  # skipped against a real verdict
+    assert run._budget.free == run._budget.total - run._budget.cost(len(encode(big)))  # its share was given back
+
+
+def test_a_cancelled_waiter_gives_its_budget_back_and_a_cancelled_judging_leaves_the_index(tmp_path):
+    big = photo(1)
+    large, small = encode(big), encode(big.resize((400, 300)))
+
+    async def go():
+        run = _direct_run(tmp_path, Fake(), "c1")
+        q: asyncio.Queue = asyncio.Queue()
+        a, b = _img("large", large), _img("small", small)
+        await run._accept(a, q)
+        waiting = asyncio.ensure_future(run._accept(b, q))
+        await asyncio.sleep(0.2)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        assert run._budget.free == run._budget.total - run._budget.cost(len(large))  # only the large one's share
+        # The large one's judging is cancelled before a verdict: it leaves the index, so nothing waits forever.
+        gate = asyncio.Event()
+        orig = run.svc.classify
+
+        async def slow(*args, **kw):
+            await gate.wait()
+            return await orig(*args, **kw)
+
+        run.svc.classify = slow
+        judging = asyncio.ensure_future(run._classify_one(a, [Tag("pic", "any")], asyncio.Semaphore(1)))
+        await asyncio.sleep(0.05)
+        judging.cancel()
+        await asyncio.gather(judging, return_exceptions=True)
+        assert len(run._neardup) == 0
+        again = _img("small2", encode(big.resize((400, 300)), quality=70))  # (b itself now counts as seen)
+        await asyncio.wait_for(run._accept(again, q), 5)
+        assert q.qsize() == 2
+
+    asyncio.run(go())
+
+
+def test_fingerprinting_happens_inside_the_byte_budget(tmp_path, monkeypatch):
+    """Review item 4: the decode for the fingerprint counts against the in-flight byte budget, for folder
+    scans too."""
+    import crawler_app.runs as runs_mod
+
+    seen: list[tuple[int, int]] = []
+    holder: dict = {}
+    real = runs_mod.fingerprint
+
+    def spy(data):
+        b = holder["run"]._budget
+        seen.append((b.total - b.free, b.cost(len(data))))
+        return real(data)
+
+    monkeypatch.setattr(runs_mod, "fingerprint", spy)
+    orig_init = Run.__init__
+
+    def init(self, *a, **kw):
+        orig_init(self, *a, **kw)
+        holder["run"] = self
+
+    monkeypatch.setattr(Run, "__init__", init)
+    big = photo(1)
+    _scan(tmp_path, {"a.jpg": encode(big), "b.png": encode(photo(2, (600, 450)), "PNG")}, Fake())
+    assert len(seen) == 2 and all(used >= cost > 0 for used, cost in seen), seen
+
+
+def test_no_replaced_event_before_the_match_of_the_same_entry(tmp_path):
+    """Review item 5: two saves finish in threads in any order. Here the smaller copy's save is done first
+    but its task resumes last, after the larger copy hid it: the page gets only the larger one's match,
+    never a "replaced" for a card it never got, nor a late "match" for a hidden entry."""
+    import threading
+
+    big = photo(1)
+    small, large = encode(big.resize((400, 300))), encode(big)
+    tags = [Tag("pic", "any")]
+
+    async def go():
+        run = _direct_run(tmp_path, Fake(), "e1")
+        events = run.subscribe()
+        q: asyncio.Queue = asyncio.Queue()
+        a, b = _img("small", small), _img("large", large)
+        await run._accept(a, q)
+        await run._accept(b, q)  # larger: judged too, same group
+        small_saved, go_on = threading.Event(), threading.Event()
+        real = run.storage.save_match
+
+        def save_match(img, *args):
+            out = real(img, *args)
+            if img.sha256 == a.sha256:
+                small_saved.set()
+                go_on.wait(5)  # the thread is done saving, but its task resumes late
+            return out
+
+        run.storage.save_match = save_match
+        first = asyncio.ensure_future(run._classify_one(a, tags, asyncio.Semaphore(1)))
+        await asyncio.to_thread(small_saved.wait, 5)
+        await run._classify_one(b, tags, asyncio.Semaphore(1))
+        go_on.set()
+        await first
+        out = []
+        while not events.empty():
+            out.append(events.get_nowait())
+        return run, [e for e in out if e["type"] in ("match", "replaced")]
+
+    run, got = asyncio.run(go())
+    assert [(e["type"], (e.get("match") or e)["file"].split("_")[0]) for e in got] == [("match", "large")]
+    assert run.stats["matches"] == 1 and run.snapshot()["stats"]["matches"] == 1
+    snap = run.snapshot()["matches"]
+    assert sum(1 for m in snap if not m.get("replaced_by")) == 1
+
+
+def test_a_paused_run_makes_no_new_model_call_from_a_queued_one(tmp_path):
+    """Review item 3: a call waiting for a model slot re-checks Pause once it gets the slot."""
+    calls_made: list[str] = []
+
+    class Down(Fake):
+        async def classify(self, images, tags, threshold=None):
+            calls_made.append(images[0].id)
+            return await super().classify(images, tags, threshold)
+
+    async def go():
+        run = _direct_run(tmp_path, Down(), "p1", near="off")
+        run.status = "running"
+        calls = asyncio.Semaphore(1)
+        await calls.acquire()  # every slot busy
+        inp = _img("x", encode(photo(3)))
+        from image_detection import ImageInput
+
+        task = asyncio.ensure_future(run._classify_tag(ImageInput(inp.sha256, mime=inp.mime, data=inp.data), Tag("pic", "any"), calls))
+        await asyncio.sleep(0.05)
+        run.pause("Paused.")  # paused while the call waits for its slot
+        calls.release()
+        await asyncio.sleep(0.1)
+        assert calls_made == [] and not task.done()
+        assert not calls.locked()  # the slot went back for others
+        run.resume()
+        out = await asyncio.wait_for(task, 5)
+        assert out["status"] == "ok" and len(calls_made) == 1
+
+    asyncio.run(go())
+
+
+def test_a_model_down_cascade_pauses_once(tmp_path):
+    """Review item 3: several calls failing together with ModelServerDown pause the run once, so the
+    control count (which a pending Resume checks) is bumped once."""
+    from image_detection import ImageInput, ModelServerDown
+
+    class Down(Fake):
+        async def classify(self, images, tags, threshold=None):
+            raise ModelServerDown("gone")
+
+    async def go():
+        run = _direct_run(tmp_path, Down(), "p2", near="off")
+        run.status = "running"
+        calls = asyncio.Semaphore(4)
+        inps = [_img(f"i{k}", encode(photo(10 + k))) for k in range(3)]
+        tasks = [asyncio.ensure_future(run._classify_tag(ImageInput(i.sha256, mime=i.mime, data=i.data), Tag("pic", "any"), calls))
+                 for i in inps]
+        await asyncio.sleep(0.2)
+        assert run.status == "paused" and run.control_count == 1
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(go())

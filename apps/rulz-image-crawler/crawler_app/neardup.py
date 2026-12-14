@@ -15,9 +15,10 @@ copies arriving at once cannot both pass as new. The hash itself is computed bef
 
 from __future__ import annotations
 
+import asyncio
 import io
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PIL import Image, ImageOps
 
@@ -33,6 +34,17 @@ class Fingerprint:
     hash: int  # 64-bit dHash
     width: int  # after EXIF rotation
     height: int
+
+    def to_json(self) -> dict:
+        """Kept on a saved match (matches.json "dhash"), so copies are compared pairwise when saving."""
+        return {"hash": f"{self.hash:016x}", "width": self.width, "height": self.height}
+
+    @classmethod
+    def from_json(cls, d: object) -> Fingerprint | None:
+        try:
+            return cls(int(d["hash"], 16), int(d["width"]), int(d["height"]))  # type: ignore[index]
+        except (TypeError, KeyError, ValueError):
+            return None
 
     @property
     def aspect(self) -> float:
@@ -64,7 +76,8 @@ def fingerprint(data: bytes) -> Fingerprint | None:
             if w * h > MAX_FINGERPRINT_PIXELS:
                 return None
             im.seek(0)  # first frame of an animation
-            # draft(): JPEGs are decoded at a reduced scale, which is all a 9x8 hash needs
+            # draft(): JPEGs are decoded at a reduced scale, which is all a 9x8 hash needs; other formats
+            # are decoded whole (the caller holds the image's share of the in-flight byte budget meanwhile)
             im.draft(None, (max(64, w // 8), max(64, h // 8)))
             im.load()
             rotated = ImageOps.exif_transpose(im)
@@ -88,11 +101,17 @@ def similar_aspect(a: float, b: float) -> bool:
     return abs(a - b) <= ASPECT_TOLERANCE * max(a, b)
 
 
+def near(a: Fingerprint, b: Fingerprint, max_distance: int) -> bool:
+    """Near-duplicates: at most max_distance bits apart AND aspect ratios within 2%."""
+    return distance(a.hash, b.hash) <= max_distance and similar_aspect(a.aspect, b.aspect)
+
+
 @dataclass
 class _Item:
     fp: Fingerprint
     group: int
     state: str  # "pending" (being judged) or "judged"
+    done: asyncio.Event = field(default_factory=asyncio.Event)  # set once judged, or once it failed
 
 
 class NearDupIndex:
@@ -104,33 +123,53 @@ class NearDupIndex:
         self._items: dict[str, _Item] = {}  # sha256 -> item
         self._groups = itertools.count(1)
 
-    def check(self, key: str, fp: Fingerprint | None) -> tuple[bool, int | None]:
-        """(skip, group). skip: a near-duplicate at least as large is already judged or being judged.
-        Otherwise the image is added (pending) and gets the group of its nearest smaller near-duplicate,
-        or a new group; group is None when it has no usable fingerprint (or the filter is off)."""
+    def check(self, key: str, fp: Fingerprint | None) -> tuple[str, int | None, asyncio.Event | None]:
+        """(action, group, wait_for). Lookup and insert in one step (no await inside):
+        - "skip": a near-duplicate at least as large was judged already;
+        - "wait": one at least as large is still being judged: wait for `wait_for`, then check again (if
+          it fails it leaves the index, and this copy is judged instead);
+        - "new": added (pending), with the group of its nearest smaller near-duplicate or a new group;
+          group is None when it has no usable fingerprint (or the filter is off: nothing is added).
+        Only direct near-duplicates count: A near B and B near C does not make A and C copies."""
         if not self.enabled or fp is None:
-            return False, None
+            return "new", None, None
         best: tuple[int, int] | None = None  # (distance, group) of the nearest smaller near-duplicate
+        pending: asyncio.Event | None = None
         for item in self._items.values():
-            d = distance(fp.hash, item.fp.hash)
-            if d > self.max_distance or not similar_aspect(fp.aspect, item.fp.aspect):
+            if not near(fp, item.fp, self.max_distance):
                 continue
             if item.fp.area >= fp.area:
-                return True, None
+                if item.state == "judged":
+                    return "skip", None, None
+                pending = pending or item.done
+                continue
+            d = distance(fp.hash, item.fp.hash)
             if best is None or d < best[0]:
                 best = (d, item.group)
+        if pending is not None:
+            return "wait", None, pending
         group = best[1] if best is not None else next(self._groups)
         self._items[key] = _Item(fp, group, "pending")
-        return False, group
+        return "new", group, None
 
     def judged(self, key: str) -> None:
         item = self._items.get(key)
         if item is not None:
             item.state = "judged"
+            item.done.set()
 
     def failed(self, key: str) -> None:
-        """A copy that could not be judged (a model error) leaves the index, so a later copy is judged."""
-        self._items.pop(key, None)
+        """A copy that could not be judged (a model or save error, or a cancel) leaves the index, so a later
+        copy, or one waiting for it, is judged."""
+        item = self._items.pop(key, None)
+        if item is not None:
+            item.done.set()
+
+    def settle(self, key: str) -> None:
+        """Called when an image's judging ends whichever way: one still pending failed."""
+        item = self._items.get(key)
+        if item is not None and item.state == "pending":
+            self.failed(key)
 
     def __len__(self) -> int:
         return len(self._items)
