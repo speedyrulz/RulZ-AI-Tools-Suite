@@ -90,13 +90,40 @@ def test_duplicate_refs_are_listed_once():
     n2 = node('LoraLoader', ['x.safetensors'])
     n3 = node('Other', ['x.safetensors'])
     out = workflows.parse(ui_wf(n1, n2, n3), 'a.json')
-    # the widget ref (hint loras) and the properties ref are one; the plain name of the same file folds into it
-    assert [(r['name'], r['directory']) for r in out['refs']] == [('x.safetensors', 'loras')]
+    # the widget ref (hint loras) and the properties ref are one; a name with no directory is a ref of its own
+    assert [(r['name'], r['directory']) for r in out['refs']] == [('x.safetensors', 'loras'), ('x.safetensors', '')]
     assert out['refs'][0]['url'] == 'u'
     # two different directories for one name stay two refs
     n4 = node('X', models=[{'name': 'z.safetensors', 'directory': 'loras'}, {'name': 'z.safetensors', 'directory': 'vae'}])
     out = workflows.parse(ui_wf(n4), 'a.json')
     assert sorted(r['directory'] for r in out['refs']) == ['loras', 'vae']
+
+
+def test_a_ref_with_no_directory_is_not_folded_into_one_with_a_directory():
+    lora = rec('win', 'C:\\m\\models\\loras\\x.safetensors')
+    ckpt = rec('win', 'C:\\m\\models\\checkpoints\\x.safetensors')
+    wf = ui_wf(node('LoraLoader', ['x.safetensors']), node('SomeCustomNode', ['x.safetensors']))
+    refs = workflows.parse(wf, 'a.json')['refs']
+    assert [(r['name'], r['directory']) for r in refs] == [('x.safetensors', 'loras'), ('x.safetensors', '')]
+    # the other order gives the same two refs
+    refs2 = workflows.parse(ui_wf(node('SomeCustomNode', ['x.safetensors']), node('LoraLoader', ['x.safetensors'])),
+                            'a.json')['refs']
+    assert sorted(r['directory'] for r in refs2) == ['', 'loras']
+    rows = [{'name': 'a.json', 'side': 'win', 'path': 'C:\\w\\a.json', 'folder_id': 'wf-1', 'refs': refs}]
+    used = workflows.used_by_map(rows, [lora, ckpt])
+    assert [m['workflow'] for m in used[ckpt['key']]] == ['a'] and [m['workflow'] for m in used[lora['key']]] == ['a']
+
+
+def test_a_file_with_200000_distinct_names_is_read_fast_and_stops_at_the_cap():
+    import time
+    names = ['m%d.safetensors' % i for i in range(200000)]
+    for wf in (ui_wf(node('X', names)),
+               json.dumps({str(i): {'class_type': 'X', 'inputs': {'a': n}} for i, n in enumerate(names)}).encode(),
+               ui_wf(node('X', models=[{'name': n, 'directory': 'loras'} for n in names]))):
+        t = time.monotonic()
+        out = workflows.parse(wf, 'a.json')
+        assert time.monotonic() - t < 2.0
+        assert len(out['refs']) == 2000 and '2000' in out['error']
 
 
 def test_at_most_2000_refs_are_kept():

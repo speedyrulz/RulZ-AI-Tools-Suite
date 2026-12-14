@@ -628,6 +628,8 @@ class Library:
             if stored is not None or self._index.count_side('wsl'):
                 removed = self._index.delete_side('wsl')
                 log.info('WSL distro is now %s (was %s): dropped %d WSL rows', distro, stored, removed)
+            # the workflow files read through the old distro would look unchanged (same path, size, mtime) next time
+            self._index.delete_workflow_side('wsl')
             self._index.set_meta('wsl_distro', distro)
 
     def _release_index(self) -> None:
@@ -1158,11 +1160,14 @@ class Library:
             log.exception('writing the workflows of %s failed', f.id)
             note(f.path, 'could not write the workflows: %s' % e)
             complete = False
-        if complete and not problems and not self._scan_cancel.is_set():
-            with self._write_lock:
-                if self._workflow_folder_listed(f):
+        done = complete and not problems and not self._scan_cancel.is_set()
+        with self._write_lock:
+            if self._workflow_folder_listed(f):
+                if done:
                     gone = self._index.finish_workflow_folder(f.id, scan_id)
                     log.info('read workflow folder %s: %d files no longer there', f.id, gone)
+                # "scanned" is a fact about the last read, not about having files: a folder with none is scanned too
+                self._index.set_workflow_scanned(f.id, f.side, done)
 
     # ------------------------------------------------------------------ reading
 
@@ -1194,6 +1199,7 @@ class Library:
         vmap = self._index.verify_map()
         wf_on = set(sig[4])
         wf_rows = [w for w in self._index.workflow_rows() if w['folder_id'] in wf_on] if wf_on else []
+        wf_scanned = bool(wf_on & self._index.workflow_scanned_ids())  # at least one enabled folder was read fully
         used_by = workflows.used_by_map(wf_rows, rows) if wf_rows else {}
         done = [r for r in rows if r['sha256'] and r['hash_state'] == 'done']
 
@@ -1255,7 +1261,7 @@ class Library:
                 'hash_state': r['hash_state'] or 'none', 'hash_error': r.get('hash_error') or '',
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
                 'pickle': pickle, 'verify': verify.public(vres), 'notes_ok': is_done,
-                'used_by': used_by.get(r['key'], []) if wf_rows else None,
+                'used_by': used_by.get(r['key'], []) if wf_scanned else None,
                 'flags': [f for f in FLAG_ORDER if f in flags],
                 'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
                                     and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
