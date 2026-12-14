@@ -78,8 +78,12 @@ CREATE TABLE IF NOT EXISTS workflows (side TEXT, path TEXT, folder_id TEXT, name
     kind TEXT, refs TEXT, error TEXT, seen INTEGER, PRIMARY KEY (side, path));
 CREATE TABLE IF NOT EXISTS workflow_scanned (folder_id TEXT PRIMARY KEY, side TEXT);
 """
+# 0.8.0: what Civitai said about the versions of a model (json), added the same way (not in the settings-problem state).
+SCHEMA_UPDATES = """
+CREATE TABLE IF NOT EXISTS civitai_updates (model_id INTEGER PRIMARY KEY, json TEXT, checked_at REAL);
+"""
 SCHEMA_BASE = SCHEMA
-SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY + SCHEMA_WORKFLOWS
+SCHEMA = SCHEMA_BASE + SCHEMA_PICKLE + SCHEMA_VERIFY + SCHEMA_WORKFLOWS + SCHEMA_UPDATES
 
 JSON_COLUMNS = ('meta', 'hf', 'run')
 BOOL_COLUMNS = ('header_ok', 'is_link')
@@ -701,6 +705,54 @@ class Index:
                      (sha256, json.dumps(data), data.get('checked_at') or time.time()))
         conn.commit()
         self._bump()
+
+    # ---- Civitai version lists (0.8.0): one row per Civitai model number
+
+    def get_update(self, model_id: int) -> dict | None:
+        try:
+            row = self._conn().execute('SELECT json, checked_at FROM civitai_updates WHERE model_id=?',
+                                       (int(model_id),)).fetchone()
+        except sqlite3.OperationalError:  # no such table: an index that was not migrated
+            return None
+        if not row:
+            return None
+        try:
+            data = json.loads(row['json'])
+        except (ValueError, TypeError):
+            return None
+        if isinstance(data, dict):
+            data['checked_at'] = row['checked_at']
+            return data
+        return None
+
+    def put_update(self, model_id: int, data: dict, checked_at: float | None = None) -> None:
+        if not self._repair:
+            return  # the settings-problem state: the index is not changed
+        conn = self._conn()
+        try:
+            conn.execute('INSERT OR REPLACE INTO civitai_updates(model_id, json, checked_at) VALUES (?, ?, ?)',
+                         (int(model_id), json.dumps(data), checked_at or time.time()))
+            conn.commit()
+        except sqlite3.OperationalError:
+            conn.rollback()
+            return
+        self._bump()
+
+    def update_map(self) -> dict[int, dict]:
+        out: dict[int, dict] = {}
+        try:
+            rows = self._conn().execute('SELECT model_id, json, checked_at FROM civitai_updates').fetchall()
+        except sqlite3.OperationalError:
+            return out
+        for row in rows:
+            try:
+                data = json.loads(row['json'])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(data, dict):
+                data['checked_at'] = row['checked_at']
+                out[row['model_id']] = data
+        return out
 
     # ---- pickle check cache (0.3.0): one row per file key, valid while the file keeps its size and mtime
 

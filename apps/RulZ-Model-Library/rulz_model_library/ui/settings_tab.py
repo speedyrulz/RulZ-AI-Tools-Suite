@@ -43,6 +43,9 @@ class SettingsTab:
         self._hash_auto_switch: Any = None
         self._civitai_auto_switch: Any = None
         self._civitai_previews_switch: Any = None
+        self._civitai_updates_switch: Any = None
+        self._updates_button: Any = None
+        self._updates_status: Any = None
         self._remove_previews_button: Any = None
         self._root_wanted: dict[str, bool] = {}  # folder id -> the switch position to save (latest click)
         self._root_saving: set[str] = set()  # folder ids with a save running
@@ -218,6 +221,22 @@ class SettingsTab:
                     'Remove downloaded previews', icon='delete_outline', on_click=self._ask_remove_previews,
                     color=None,
                 ).props('outline dense no-caps size=sm')
+                self._civitai_updates_switch = ui.switch(
+                    'Check Civitai for newer versions',
+                    value=bool(getattr(settings, 'civitai_updates', False)),
+                    on_change=lambda e: None if self._syncing_values else
+                    self._save_bool('civitai_updates', bool(e.value), self._civitai_updates_switch),
+                )
+                ui.label('Sends the Civitai model number of files already found on Civitai to civitai.com, at most '
+                         'once a day per model.').classes('text-xs rulz-muted')
+                with ui.row().classes('items-center gap-2'):
+                    self._updates_button = ui.button(
+                        'Check for updates now', icon='system_update_alt', on_click=self._check_updates_now,
+                        color=None,
+                    ).props('outline dense no-caps size=sm')
+                self._updates_status = ui.label('').classes('text-xs rulz-muted')
+                self._updates_status.set_visibility(False)
+                ui.timer(1.0, self._poll_updates)
 
                 self._auto_rescan_input = ui.number(
                     label='Rescan automatically every N minutes (0 = never)',
@@ -352,6 +371,7 @@ class SettingsTab:
             for control in (self._detect_button, self._side_select, self._path_input, self._label_input,
                             self._add_button, self._distro_select, self._hash_auto_switch, self._civitai_auto_switch,
                             self._civitai_previews_switch, self._remove_previews_button, self._civitai_button,
+                            self._civitai_updates_switch, self._updates_button,
                             self._holding_days_input, self._auto_rescan_input, self._theme_toggle,
                             self._verify_days_input, self._verify_budget_input, self._verify_now_button):
                 if control is not None:
@@ -1152,7 +1172,8 @@ class SettingsTab:
         self._syncing_values = True
         try:
             for switch, field in ((self._hash_auto_switch, 'hash_auto'), (self._civitai_auto_switch, 'civitai_auto'),
-                                  (self._civitai_previews_switch, 'civitai_previews')):
+                                  (self._civitai_previews_switch, 'civitai_previews'),
+                                  (self._civitai_updates_switch, 'civitai_updates')):
                 if switch is not None and bool(switch.value) != bool(getattr(settings, field, False)):
                     switch.set_value(bool(getattr(settings, field, False)))
             inp = self._holding_days_input
@@ -1243,6 +1264,45 @@ class SettingsTab:
         label.set_text(text)
         label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
         label.set_visibility(bool(text))
+
+    def _poll_updates(self) -> None:
+        """The progress of the update check while it runs, else when and how the last one ended."""
+        label = self._updates_status
+        status_fn = getattr(self.library, 'updates_status', None)
+        if label is None or status_fn is None:
+            return
+        try:
+            st = status_fn() or {}
+        except Exception:
+            return
+        last = st.get('last_run') if isinstance(st.get('last_run'), dict) else None
+        stopped = str(st.get('stopped') or '')
+        if st.get('running'):
+            text = 'Checked %d of %d models' % (int(st.get('done') or 0), int(st.get('total') or 0))
+            if st.get('errors'):
+                text += ', %d failed' % int(st['errors'])
+            warn = False
+        elif last:
+            stopped = str(last.get('stopped') or '')
+            text = 'Last check: %s, %d model%s checked' % (fmt_date(last.get('at')), int(last.get('checked') or 0),
+                                                          '' if int(last.get('checked') or 0) == 1 else 's')
+            if last.get('errors'):
+                text += ', %d failed' % int(last['errors'])
+            if stopped:
+                text += '. ' + stopped
+            warn = bool(stopped)
+        else:
+            text, warn = '', False
+        label.set_text(text)
+        label.classes(add='rz-warn' if warn else 'rulz-muted', remove='rulz-muted' if warn else 'rz-warn')
+        label.set_visibility(bool(text))
+
+    def _check_updates_now(self) -> None:
+        try:
+            self.library.check_updates()
+            notify_ok('Started the check for newer versions in the background.')
+        except Exception as exc:
+            notify_error(f'Could not start the check: {exc}')
 
     async def _ask_remove_previews(self) -> None:
         """Say how many pictures and how much space, and ask before deleting. Only the pictures downloaded from Civitai
