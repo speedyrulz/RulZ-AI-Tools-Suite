@@ -970,7 +970,8 @@ def test_confirm_held_clears_only_for_its_own_entry_and_an_unchanged_keeper(libs
     keeper = lib._index.get(k(copies['models']))
     req = {'op': 'confirm-held', 'side': 'win', 'holding': holding, 'id': pend['id'], 'nonce': nonce,
            'keeper': keeper['path'], 'roots': [str(tmp_path / 'models')], 'expect_size': keeper['size'],
-           'expect_mtime': keeper['mtime']}
+           'expect_mtime': keeper['mtime'],
+           'keeper_ident': {x: fsops.ident_of(keeper['path'])[x] for x in fsops.HELD_KEYS}}  # round 4: required
     with pytest.raises(fsops.OpError):
         fsops.run_op(dict(req, nonce='0' * 32))
     ans = fsops.run_op(dict(req, expect_size=keeper['size'] + 1))

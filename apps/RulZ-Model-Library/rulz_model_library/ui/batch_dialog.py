@@ -334,6 +334,14 @@ class BatchDialog:
                 ui.label('No file was moved.').classes('text-xs rulz-muted')
         if done:
             ui.label('Restore them one at a time on the Holding tab.').classes('text-xs rulz-muted')
+        unchecked = [r for r in last.get('not_checked') or [] if r]  # 0.9.0 round 4: moved, kept copy not confirmed
+        if unchecked:
+            ui.label(f'Not checked ({len(unchecked)})').classes('text-xs font-semibold rz-warn uppercase not-checked')
+            with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
+                for ref in unchecked:
+                    self._file_line(ref_name(ref), ref_path(ref))
+            ui.label('Their kept copy could not be confirmed: they show as Not checked on the Holding tab and are '
+                     'never emptied automatically.').classes('text-xs rz-warn')
         ui.label(f'Not moved ({len(not_done)})').classes('text-xs font-semibold rulz-muted uppercase')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if not_done:

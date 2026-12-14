@@ -125,3 +125,22 @@ def test_runs_view_says_how_each_file_was_found_and_a_shared_folder(tmp_path, tr
         assert own['found'] == 'in the run folder' and own['shared_folder'] is True
     finally:
         lib.close()
+
+
+def test_a_shared_job_folder_is_found_when_the_folder_is_translated(tmp_path, trainer):
+    """0.9.0 round 4: _run_dir gives the job folder as this process opens it (a WSL job folder is a
+    \\\\wsl.localhost path on Windows); the count of runs per folder uses that same form."""
+    (trainer / '_history' / 'run-0.json').write_text(json.dumps({  # an older run in the same job folder
+        'id': 'run-0', 'job': 'job1', 'job_dir': str(trainer / 'job1'), 'started': 500.0, 'arch': 'flux2',
+        'config_all': {'trigger_word': 'ohwx'}}))
+    lib = Library(Settings(roots=[Root('t', 'Trainer', 'win', str(trainer), 'trainer')], hash_auto=False),
+                  data_dir=tmp_path / 'data')
+    try:
+        lib._local_dir = lambda path: str(tmp_path / 'translated') + '\\' + path.replace(':', '').replace('\\', '_')
+        lib.rescan()
+        wait_until(lambda: not lib.scan_status()['running'])
+        (run,) = [r for r in lib.runs_view() if r['run_id'] == 'run-1']
+        own = [f for f in run['files'] if f['name'] == 'job1_000100.safetensors'][0]
+        assert own['how'] == 'folder' and own['shared_folder'] is True
+    finally:
+        lib.close()

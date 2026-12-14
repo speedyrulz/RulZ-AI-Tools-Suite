@@ -177,7 +177,8 @@ def test_delete_many_holds_each_file_in_its_own_entry_and_logs_the_batch(libs, t
     assert last['ok'] and last['op'] == 'batch' and last['done_names'] == ['a.safetensors', 'b.safetensors', 'c.safetensors']
     assert last['not_done_names'] == [] and last['key'] is None and last['from_key'] is None
     assert set(last) == {'op', 'ok', 'message', 'code', 'time', 'done', 'not_done', 'done_names', 'not_done_names',
-                         'key', 'from_key'}
+                         'key', 'from_key', 'not_checked'}
+    assert last['not_checked'] == []
     assert last['done'][0] == {'name': 'a.safetensors', 'path': str(three / 'a.safetensors'), 'key': keys[0]}
     assert st['op'] == 'batch' and st['done'] == 3 and st['total'] == 3
     assert os.listdir(three) == []  # the side file went with its model

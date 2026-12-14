@@ -351,6 +351,10 @@ class ModelLibraryPage:
                         not_moved = [ref_name(r) for r in result_lists(last)[1]]
                         if not_moved:
                             ui.label('Not moved: ' + not_moved_text(not_moved)).classes('text-xs rz-warn break-all')
+                        unchecked = [ref_name(r) for r in last.get('not_checked') or [] if r]
+                        if unchecked:  # 0.9.0 round 4: moved, but the kept copy could not be confirmed
+                            ui.label('Not checked: ' + not_moved_text(unchecked)) \
+                                .classes('text-xs rz-warn break-all not-checked')
                 with ui.row().classes('items-center gap-1'):
                     if mismatch and self.actions.last_key:
                         ui.button('Hash the original again', icon='fingerprint', color=None,

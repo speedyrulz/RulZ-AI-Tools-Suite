@@ -92,7 +92,8 @@ def run_wsl(distro: str, req: dict, progress: Callable[[int, int, str], None] | 
         e = errors[-1]
         msg = e.get('message') or 'error'
         stopped_here = not e.get('code')  # run_agent's own error lines (timeouts) carry no code
-        if stopped_here and req.get('op') not in ('copy', 'held-list', 'stat', 'free') and not req.get('dry_run'):
+        read_only = req.get('op') in ('copy', 'held-list', 'stat', 'free', 'keeper-look')
+        if stopped_here and not read_only and not req.get('dry_run'):
             msg += ' The step may still have finished inside WSL: check the file and the Holding tab, then rescan.'
         raise OpFailed(e.get('code') or 'os', msg)
     raise OpFailed('os', 'The WSL helper gave no result (%s).' % (notes[-1] if notes else 'exit %s' % rc))
