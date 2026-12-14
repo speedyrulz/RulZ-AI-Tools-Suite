@@ -77,7 +77,8 @@ export function CodingPracticeDialog({ open, onOpenChange }: { open: boolean; on
           </div>
         ) : (
           <>
-            {active ? <RunProgress run={active} kit={kit} stopping={state.stopping} onState={set} /> : <StartBox kit={kit} runs={state.runs} onState={set} />}
+            {state.notice && <div className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">{state.notice}</div>}
+            {active ? <RunProgress run={active} kit={kit} stopping={state.stopping} onState={set} /> : !state.notice && <StartBox kit={kit} runs={state.runs} onState={set} />}
             <Scoreboard runs={state.runs} kitVersion={kit.version} />
             <RunList state={state} kit={kit} onState={set} />
           </>
@@ -140,7 +141,7 @@ function StartBox({ kit, runs, onState }: { kit: CodingKit; runs: CodingRun[]; o
       <div className="rounded-lg border border-border bg-bg px-3 py-2 text-[12.5px] text-muted">
         {CODING_GPU_NOTE}
         {avg !== null && planned > 0 && <> About {formatDuration(avg * planned)} for {planned} {planned === 1 ? 'task' : 'tasks'}, from past runs.</>} Each task runs in a new folder of
-        its own, unattended (tools are approved automatically), for at most {CODING_MINUTES_PER_TASK} minutes. Your project opens again at the end. Practice folders are deleted after 30 days.
+        its own, unattended: it may only change files in that folder (no commands, no outside tools), for at most {CODING_MINUTES_PER_TASK} minutes. Your project opens again at the end. Practice folders are deleted after 30 days.
       </div>
       {offMachine && (
         <div className="space-y-1.5 rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">

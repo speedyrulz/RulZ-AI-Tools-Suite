@@ -10,13 +10,22 @@ const LINGER_LIMIT = 6
 /** Runs the given functions one after the other. A function that fails does not stop the ones queued behind it. */
 export class TransitionQueue {
   private tail: Promise<unknown> = Promise.resolve()
+  private waiting = 0
+
+  /** True while a function runs or waits its turn. */
+  get busy(): boolean {
+    return this.waiting > 0
+  }
 
   run<T>(fn: () => Promise<T>): Promise<T> {
+    this.waiting++
     const result = this.tail.then(fn)
-    this.tail = result.then(
-      () => undefined,
-      () => undefined
-    )
+    this.tail = result
+      .then(
+        () => undefined,
+        () => undefined
+      )
+      .finally(() => this.waiting--)
     return result
   }
 }
@@ -64,6 +73,11 @@ export class ProjectSwitcher<S extends SwitchSession, R extends { stop(): Promis
   private readonly queue = new TransitionQueue()
 
   constructor(private readonly hooks: SwitchHooks<S, R, T>) {}
+
+  /** True while a project is being opened or closed (or one waits its turn): a coding practice run doesn't start then. */
+  get switching(): boolean {
+    return this.queue.busy
+  }
 
   open(abs: string, owner?: string): Promise<T> {
     return this.queue.run(async () => {

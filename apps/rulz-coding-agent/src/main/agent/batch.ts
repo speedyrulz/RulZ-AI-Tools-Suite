@@ -109,6 +109,8 @@ export interface BatchDeps {
    */
   model?: () => ModelChoice
   broadcast: (state: BatchState) => void
+  /** Throws when something else holds the lock (the queue, a coding practice run, a save to GitHub); checked again after the last await of start(). */
+  othersIdle?: () => void
   /** Milliseconds in a "minute per task"; tests make it small. */
   msPerMinute?: number
   now?: () => number
@@ -207,6 +209,7 @@ export class BatchRunner {
     if (!items.length) throw new Error('No tasks match.')
     // The overview took a moment: check again that nothing else got in.
     if (this.activeId) throw new Error('A batch run is already going.')
+    this.deps.othersIdle?.()
     if (session.isRunning || this.deps.session() !== session) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     const run: BatchRun = {
       id: randomUUID(),

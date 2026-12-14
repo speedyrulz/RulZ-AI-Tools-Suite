@@ -918,6 +918,10 @@ export interface CodingItem {
   folder?: string
   /** The folder was deleted by the 30-day clean-up. */
   folderGone?: boolean
+  /** The app's key for the folder's project data (project file, Undo snapshots): deleted with the folder. */
+  projectKey?: string
+  /** The model the task really used (checked against the run's model when the task resolved it). */
+  model?: string
   /** The project task it ran as. */
   taskRecordId?: string
   startedAt?: number
@@ -970,4 +974,6 @@ export interface CodingState {
   stopping: 'after' | 'now' | null
   /** The kit version on this computer (the scoreboard never mixes versions). */
   kitVersion: string | null
+  /** Something the owner should know about the saved runs (a file of another version, left as it is). */
+  notice?: string
 }

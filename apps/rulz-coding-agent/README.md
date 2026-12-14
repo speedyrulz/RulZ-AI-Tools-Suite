@@ -271,22 +271,28 @@ writes small web pages on its own, so you can compare models and their settings.
 
 - **What it measures**: a built-in kit of 8 tasks. Six **build** tasks (a counter, a to-do list, a temperature
   converter, a tip calculator, tabs, a sign-up form check) start from an empty folder; two **fix** tasks (a cart total,
-  a filter that drops the last item) start from a small page with a bug. Each task runs unattended (tools approved
-  automatically) for at most 15 minutes. The app then grades it itself, outside the project: it opens the page in a
-  hidden window and clicks through the task's checks. A task **works** or is **broken**; **could not grade** (the check
-  window failed) and errors are shown but not counted.
+  a filter that drops the last item) start from a small page with a bug. Each task runs unattended for at most 15
+  minutes, and may only read and change files in its own folder and look at its own page: practice tasks can't run
+  commands or use tool servers (whatever your approval level), and skills stay off. The app then grades the folder
+  itself, outside the project: it opens the page in a hidden window and clicks through the task's checks. A task
+  **works** or is **broken**; **could not grade** (the check window failed) and errors are shown but not counted.
 - **Scoreboard**: solved / tried for build and fix tasks and the average time per task, one line per model, settings
-  (mode, sampling, context size; skills off) and kit version. Runs of different kit versions are never mixed. The model
-  and its settings are read when the run starts; if the model or its settings change during the run, it stops.
+  (mode, sampling, reply length, context size, your instructions; skills and tool servers off) and kit version. Runs
+  of different kit versions are never mixed. A run that ended early shows as **stopped**, with why.
+- **What stops a run**: **Stop after this task** or **Stop now**; the model, where it runs or its settings changing
+  during the run; the model's settings not being readable within 30 seconds; three tasks in a row failing with a
+  server or connection error; a rental or OpenRouter refusing the model; a task that does not stop within a minute of
+  its time limit; the app closing.
 - **Uses the GPU**: a run keeps the model busy the whole time, like a batch run. You choose all tasks, the build or fix
   tasks, or one task, and 1 to 3 tries per task. Models on a rental or OpenRouter need their switch on, for every run.
-  Nothing else (a task, the queue, a batch run, a GitHub save) runs while it goes; **Stop after this task** and
-  **Stop now** end it.
+  Nothing else (a task, the queue, a batch run, a GitHub save) runs while it goes, and while it goes the practice
+  task can't be stopped, answered or changed from the project or the phone: stop the run in Coding practice.
 - **Folders**: each task runs in a new folder, `coding-practice\<run>\<task>-<try>` in the app's data folder
   (`%APPDATA%\RulZ Coding Agent`), opened like a project but never added to your recent projects. **Open folder**
   shows it. Your own project opens again when the run ends; if the app closes during a run, it opens again the next
   time the app starts. Practice folders, with their Undo history, are deleted when the app starts 30 days after the
-  run; the scores stay. Removing a run deletes its folders at once.
+  run; the scores stay. Removing a run deletes its folders at once (not while one of them is the open project). Data
+  that can't be deleted then (a locked file) is deleted at the next start.
 - **From the phone**: the scoreboard and the runs, read only; runs start and stop on the computer.
 
 ## Phone access

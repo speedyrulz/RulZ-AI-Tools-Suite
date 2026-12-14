@@ -9,6 +9,8 @@ export const MAX_CODING_ATTEMPTS = 3
 export const CODING_MINUTES_PER_TASK = 15
 
 export const CODING_GPU_NOTE = 'This keeps the model (GPU) busy while it runs.'
+/** A run stops after this many tasks in a row failed with a server or connection error. */
+export const CODING_MAX_ERRORS_IN_ROW = 3
 
 /** The selection as sent by a caller, cleaned: anything unknown is "all". */
 export function cleanSelection(s: unknown): CodingSelection {
@@ -140,6 +142,59 @@ export const scoreText = (s: CodingScore): string => (s.tried ? `${s.solved}/${s
 /** The average time per task from past runs (scored items), or null before there are any: the start dialog's estimate. */
 export function averageTaskMs(runs: CodingRun[]): number | null {
   return mean(runs.flatMap((r) => r.items.filter((i) => isCodingScored(i.status) && typeof i.ms === 'number').map((i) => i.ms as number)))
+}
+
+const isStr = (v: unknown): v is string => typeof v === 'string'
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const RESULTS = new Set(['works', 'broken', 'could-not-run'])
+
+/** One saved item, checked field by field: null when it can't be used; optional fields of the wrong kind are dropped. */
+export function cleanCodingItem(raw: unknown): CodingItem | null {
+  const x = raw as Record<string, unknown> | null
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null
+  if (!isStr(x.taskId) || !x.taskId || !CODING_FAMILIES.includes(x.family as CodingFamily) || !CODING_ITEM_STATUSES.includes(x.status as CodingItemStatus)) return null
+  if (!isNum(x.attempt) || !isNum(x.tier)) return null
+  const item: CodingItem = { taskId: x.taskId, family: x.family as CodingFamily, tier: x.tier, attempt: x.attempt, status: x.status as CodingItemStatus }
+  for (const k of ['folder', 'taskRecordId', 'error', 'projectKey', 'model'] as const) if (isStr(x[k])) item[k] = x[k] as string
+  for (const k of ['startedAt', 'ms', 'toolRounds'] as const) if (isNum(x[k])) item[k] = x[k] as number
+  for (const k of ['folderGone', 'timedOut'] as const) if (x[k] === true) item[k] = true
+  if (Array.isArray(x.checks)) {
+    item.checks = x.checks
+      .filter((c): c is { name: string; result: CodingItem['status']; detail: string } => !!c && typeof c === 'object' && isStr((c as Record<string, unknown>).name) && RESULTS.has((c as Record<string, unknown>).result as string))
+      .map((c) => ({ name: c.name, result: c.result as 'works' | 'broken' | 'could-not-run', detail: isStr(c.detail) ? c.detail : '' }))
+  }
+  return item
+}
+
+/** One saved run, checked: null when it can't be used; bad items are dropped (see cleanCodingItem). */
+export function cleanCodingRun(raw: unknown): CodingRun | null {
+  const x = raw as Record<string, unknown> | null
+  if (!x || typeof x !== 'object' || Array.isArray(x) || !isStr(x.id) || !isNum(x.createdAt) || !Array.isArray(x.items)) return null
+  const id = x.identity as Record<string, unknown> | null
+  if (!id || typeof id !== 'object' || !isStr(id.model) || !isStr(id.fingerprint) || !isStr(id.kitVersion)) return null
+  const status = x.status === 'running' || x.status === 'done' || x.status === 'stopped' ? x.status : 'stopped'
+  return {
+    id: x.id,
+    createdAt: x.createdAt,
+    ...(isNum(x.finishedAt) ? { finishedAt: x.finishedAt } : {}),
+    status,
+    selection: cleanSelection(x.selection),
+    attempts: cleanAttempts(x.attempts),
+    minutesPerTask: isNum(x.minutesPerTask) && x.minutesPerTask > 0 ? x.minutesPerTask : CODING_MINUTES_PER_TASK,
+    identity: {
+      model: id.model,
+      fingerprint: id.fingerprint,
+      settings: isStr(id.settings) ? id.settings : '',
+      contextSize: isNum(id.contextSize) ? id.contextSize : null,
+      kitVersion: id.kitVersion,
+      appVersion: isStr(id.appVersion) ? id.appVersion : '',
+      ...(id.rental === true ? { rental: true } : {}),
+      ...(id.cloud === true ? { cloud: true } : {})
+    },
+    items: x.items.map(cleanCodingItem).filter((i): i is CodingItem => i !== null),
+    ...(x.offMachineOk === true ? { offMachineOk: true } : {}),
+    ...(isStr(x.stopNote) ? { stopNote: x.stopNote } : {})
+  }
 }
 
 /** A run as saved: one left 'running' by a closed app is shown as stopped, its running item as stopped too. */

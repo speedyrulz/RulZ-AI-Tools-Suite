@@ -49,6 +49,7 @@ export function CodingSheet({ open, onOpenChange }: { open: boolean; onOpenChang
           </div>
         ) : (
           <>
+            {state.notice && <p className="rounded-xl border border-border bg-panel p-3 text-[13px]">{state.notice}</p>}
             {active && (
               <div className="rounded-xl border border-accent/40 bg-panel p-3 text-[14px]" data-testid="coding-active">
                 <div className="font-medium">Coding practice is running</div>

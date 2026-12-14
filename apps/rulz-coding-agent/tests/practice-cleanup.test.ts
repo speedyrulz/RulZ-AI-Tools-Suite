@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { cleanupPractice, insideRoot, PRACTICE_MAX_AGE_MS, removeInside, removeRunFolders } from '../src/main/project/practiceCleanup'
+import { CLEANUP_FILE, cleanupPractice, forgetProjectKey, insideRoot, PRACTICE_MAX_AGE_MS, removeInside, removeRunFolders, retryPendingForget } from '../src/main/project/practiceCleanup'
 import { projectKey } from '../src/main/project/store'
 
 const base = mkdtempSync(join(tmpdir(), 'rulz-agent-cleanup-'))
@@ -133,9 +133,62 @@ describe('practice folder clean-up', () => {
     expect(gone.size).toBe(0)
   })
 
-  it('knows inside from outside, case ignored', () => {
-    expect(insideRoot('C:\\Data\\coding-practice', 'c:\\data\\Coding-Practice\\x\\y')).toBe(true)
-    expect(insideRoot('C:\\Data\\coding-practice', 'C:\\Data\\coding-practice-2\\x')).toBe(false)
-    expect(insideRoot('C:\\Data\\coding-practice', 'D:\\Data\\coding-practice\\x')).toBe(false)
+  it('knows inside from outside, case ignored on Windows only', () => {
+    if (process.platform === 'win32') {
+      expect(insideRoot('C:\\Data\\coding-practice', 'c:\\data\\Coding-Practice\\x\\y', 'win32')).toBe(true)
+      expect(insideRoot('C:\\Data\\coding-practice', 'C:\\Data\\coding-practice-2\\x', 'win32')).toBe(false)
+      expect(insideRoot('C:\\Data\\coding-practice', 'D:\\Data\\coding-practice\\x', 'win32')).toBe(false)
+    }
+    // Elsewhere, folders that differ in case are different folders.
+    expect(insideRoot('/data/Root', '/data/Root/x', 'linux')).toBe(true)
+    expect(insideRoot('/data/Root', '/data/root/x', 'linux')).toBe(false)
+    expect(insideRoot('/data/Root', '/data/Root-2/x', 'linux')).toBe(false)
+    expect(insideRoot('C:\\Data\\Root', 'c:\\data\\root\\x', 'win32')).toBe(true)
+  })
+
+  it('Remove refuses a practice root or a run folder that is a link, and deletes nothing through it', async () => {
+    const userData = join(base, `ud-rootlink-${++n}`)
+    mkdirSync(userData)
+    const outside = join(base, `real-root-rm-${n}`)
+    mkdirSync(join(outside, RUN_A, 'build-counter-1'), { recursive: true })
+    writeFileSync(join(outside, RUN_A, 'build-counter-1', 'keep.txt'), 'keep')
+    symlinkSync(outside, join(userData, 'coding-practice'), 'junction')
+    await expect(removeRunFolders(userData, join(userData, 'coding-practice'), RUN_A)).rejects.toThrow(/is a link/)
+    expect(existsSync(join(outside, RUN_A, 'build-counter-1', 'keep.txt'))).toBe(true)
+    // A run folder that is a link.
+    const { userData: ud2, root } = setup()
+    const target = join(base, `real-run-${n}`)
+    mkdirSync(target)
+    writeFileSync(join(target, 'keep.txt'), 'keep')
+    symlinkSync(target, join(root, RUN_B), 'junction')
+    await expect(removeRunFolders(ud2, root, RUN_B)).rejects.toThrow(/is a link/)
+    expect(existsSync(join(target, 'keep.txt'))).toBe(true)
+  })
+
+  it('deletes the recorded project data even when the folder is gone already', async () => {
+    const { userData, root, makeRun } = setup()
+    const r = makeRun(RUN_A, 1)
+    rmSync(r.runDir, { recursive: true, force: true })
+    await removeRunFolders(userData, root, RUN_A, { keys: [r.key] })
+    expect(existsSync(join(userData, 'projects', `${r.key}.json`))).toBe(false)
+    expect(existsSync(join(userData, 'snapshots', `${r.key}.git`))).toBe(false)
+  })
+
+  it('project data that could not be deleted (a locked snapshot) is noted and deleted at the next start', async () => {
+    const { userData, root, makeRun } = setup()
+    const r = makeRun(RUN_A, 40)
+    // The snapshot is locked this time.
+    const locked = async (_ud: string, key: string): Promise<void> => {
+      throw new Error(`snapshots/${key}.git is in use`)
+    }
+    await cleanupPractice({ userData, practiceRoot: root, now: NOW, forget: locked })
+    expect(existsSync(r.runDir)).toBe(false)
+    expect(existsSync(join(userData, 'snapshots', `${r.key}.git`))).toBe(true)
+    expect(JSON.parse(readFileSync(join(userData, CLEANUP_FILE), 'utf8'))).toEqual({ v: 1, keys: [r.key] })
+    // The next start: the lock is gone.
+    expect(await retryPendingForget(userData, forgetProjectKey)).toEqual([])
+    expect(existsSync(join(userData, 'snapshots', `${r.key}.git`))).toBe(false)
+    expect(existsSync(join(userData, 'projects', `${r.key}.json`))).toBe(false)
+    expect(existsSync(join(userData, CLEANUP_FILE))).toBe(false)
   })
 })

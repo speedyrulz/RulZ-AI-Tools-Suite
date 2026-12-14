@@ -3,6 +3,7 @@
 import { promises as fs } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { CheckResultKind, CodingKit, CodingKitCheck, CodingKitTask } from '@shared/types'
+import { assertNoLinks } from '../project/practiceCleanup'
 import { parsePageActions, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { CHECK_LIMIT_MS, CHECK_WAIT_MS, checkTarget, couldNotRunReason, judgeCheck } from './savedChecks'
 
@@ -59,8 +60,11 @@ export async function loadCodingKit(dir: string): Promise<CodingKit> {
 }
 
 /** Copies a task's starter (or nothing) into a new, empty practice folder. */
-export async function prepareFolder(kitDir: string, task: CodingKitTask, folder: string): Promise<void> {
+export async function prepareFolder(kitDir: string, task: CodingKitTask, folder: string, practiceRoot?: string): Promise<void> {
+  // Never made through a link: the practice root and the run folder must be real folders of the app's own.
+  if (practiceRoot) await assertNoLinks(practiceRoot, dirname(folder))
   await fs.mkdir(dirname(folder), { recursive: true })
+  if (practiceRoot) await assertNoLinks(practiceRoot, dirname(folder))
   // Never into a folder that is there already (it is always a new one).
   if (await fs.lstat(folder).catch(() => null)) throw new Error(`${folder} is there already`)
   if (task.starter) await fs.cp(join(kitDir, 'starters', task.starter), folder, { recursive: true, errorOnExist: true, force: false })
@@ -81,6 +85,17 @@ export interface GradeResult {
  * but the model's code in it). Only a check window that could not be set up is "could not run".
  * Overall: broken when any check is broken; else could-not-run when any could not run; else works.
  */
+/** Ends with an error as soon as `signal` aborts, even when `p` never settles (a check window that hangs). */
+function untilAborted<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p
+  if (signal.aborted) return Promise.reject(new Error('stopped'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(new Error('stopped'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    p.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+  })
+}
+
 export async function gradeFolder(folder: string, checks: CodingKitCheck[], checkPage: CheckPageFn, signal?: AbortSignal): Promise<GradeResult> {
   const out: GradeResult['checks'] = []
   for (const c of checks) {
@@ -92,8 +107,9 @@ export async function gradeFolder(folder: string, checks: CodingKitCheck[], chec
     }
     let report: PageReport
     try {
-      report = await checkPage(target, CHECK_WAIT_MS, signal, c.actions as PageAction[], { limitMs: CHECK_LIMIT_MS })
+      report = await untilAborted(checkPage(target, CHECK_WAIT_MS, signal, c.actions as PageAction[], { limitMs: CHECK_LIMIT_MS }), signal)
     } catch (e) {
+      if (signal?.aborted) break
       out.push({ name: c.name, result: 'could-not-run', detail: `the check window failed (${(e as Error).message})` })
       continue
     }

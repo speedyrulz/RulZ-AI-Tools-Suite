@@ -72,6 +72,9 @@ describe('coding practice', () => {
     // Live progress, while the practice folder is the open project.
     await dialog.getByTestId('coding-progress').waitFor()
     await expect.poll(async () => (await rulz<ProjectState | null>('projects:current'))?.project.path ?? '', { timeout: 30_000 }).toContain('coding-practice')
+    // Hands off the practice task while the run goes: Stop on the task is refused (the run is stopped in Coding practice).
+    const practicePath = (await rulz<ProjectState | null>('projects:current'))!.project.path
+    await expect(rulz('task:stop', practicePath)).rejects.toThrow('A coding practice run is going. Stop it in Coding practice.')
     await page.screenshot({ path: join(shots, 'coding-practice-running.png') })
 
     // Graded by the app, then the owner's project again; the dialog stayed open throughout.
@@ -93,5 +96,22 @@ describe('coding practice', () => {
     expect(recent.map((p) => p.path)).toEqual([owner])
     const onDisk = JSON.parse(readFileSync(join(userData, 'recent-projects.json'), 'utf8')) as ProjectInfo[]
     expect(onDisk.some((p) => p.path.includes('coding-practice'))).toBe(false)
+  })
+
+  it('after a crash during a run, the next start reopens the owner\'s project and the window shows it', async () => {
+    const owner = join(projectsDir, 'Owner App')
+    await app.close()
+    // What a run leaves on disk when the app dies mid-run.
+    writeFileSync(join(userData, 'coding-return.json'), JSON.stringify({ v: 1, runId: 'cut', path: owner }))
+    const electronPath = (await import('electron')).default as unknown as string
+    app = await electron.launch({
+      executablePath: electronPath,
+      args: [appRoot],
+      env: { ...process.env, RULZ_AGENT_USER_DATA: userData, RULZ_AGENT_CANDIDATES: mock.url, ELECTRON_RENDERER_URL: '' }
+    })
+    page = await app.firstWindow()
+    await page.getByText('What should I build in “Owner App”?').waitFor()
+    expect((await rulz<ProjectState | null>('projects:current'))?.project.path).toBe(owner)
+    expect(existsSync(join(userData, 'coding-return.json'))).toBe(false)
   })
 })

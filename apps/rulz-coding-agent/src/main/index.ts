@@ -11,7 +11,7 @@ import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
 import { codingKitDir } from './agent/codingKit'
-import { CODING_ACTIVE_MESSAGE, CODING_OWNER, CodingRunner, CodingStore, readCodingIdentity } from './agent/codingRuns'
+import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, readCodingIdentity } from './agent/codingRuns'
 import { QueueRunner, queueRefusesSettings } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
@@ -19,7 +19,7 @@ import { AttachmentStore } from './agent/attachments'
 import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
-import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, WINDOW_CALLER } from './ipc'
+import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, WINDOW_CALLER } from './ipc'
 import { GithubSaver, type SaveTarget } from './github/save'
 import { ProcessRunner } from './github/tools'
 import { checkPageInWindow } from './project/pageWindow'
@@ -37,6 +37,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 /** The longest quitting waits for the running task to stop and the project to be saved. */
 const QUIT_WAIT_MS = 3000
+/** Of that, how long quitting waits for a coding practice run to wind down before the session is closed. */
+const CODING_QUIT_WAIT_MS = 1500
 
 // Tests run with their own data folder.
 if (process.env.RULZ_AGENT_USER_DATA) app.setPath('userData', resolve(process.env.RULZ_AGENT_USER_DATA))
@@ -258,6 +260,12 @@ async function main(): Promise<void> {
       return c.ok ? c.model : settings.get().model
     },
     model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
+    // Checked again right where the run takes the lock (the overview read before it takes a moment).
+    othersIdle: () => {
+      queue.assertIdle()
+      coding.assertIdle()
+      github.assertIdle()
+    },
     broadcast: (state) => broadcast('batch:changed', state)
   })
 
@@ -266,7 +274,15 @@ async function main(): Promise<void> {
     session: () => session,
     model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
     batchActive: () => batch.active,
-    otherActive: () => (coding.active ? CODING_ACTIVE_MESSAGE : null),
+    otherActive: () => {
+      if (coding.active) return CODING_ACTIVE_MESSAGE
+      try {
+        github.assertIdle()
+        return null
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e)
+      }
+    },
     broadcast: (state) => broadcast('queue:changed', state),
     sleep: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) }
   })
@@ -288,9 +304,11 @@ async function main(): Promise<void> {
       projectChanged()
     },
     currentProject: () => session?.root ?? null,
+    switching: () => switcher.switching,
     session: () => session,
     model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
-    identity: (choice, offMachineOk) => readCodingIdentity(client, choice, settings.get().modelSampling[choice.model], offMachineOk),
+    identity: (choice, offMachineOk, signal) =>
+      readCodingIdentity(client, choice, settings.get().modelSampling[choice.model], offMachineOk, { instructions: settings.get().instructions, signal }),
     checkPage: checkPageInWindow,
     // A coding run, an RE batch run, the queue and a save to GitHub never run together.
     othersIdle: () => {
@@ -300,6 +318,11 @@ async function main(): Promise<void> {
     },
     appVersion: app.getVersion(),
     broadcast: (state) => broadcast('coding:changed', state)
+  })
+  // While a coding practice run is going, nothing (this window or the phone) may change its task, project or app:
+  // the run is stopped in Coding practice. The runner's own switches go through the switcher, not these handlers.
+  setGate((channel) => {
+    if (CODING_HANDS_OFF_CHANNELS.has(channel)) coding.assertHandsOff()
   })
 
   /** Refuses while a batch run, the queue, a coding practice run or a save to GitHub runs: the handlers that start a task, change the project or its history. */
@@ -756,7 +779,7 @@ async function main(): Promise<void> {
   })
   handle('coding:delete', (id) => {
     computerOnly()
-    return coding.delete(String(id), (runId) => removeRunFolders(userData, practiceRoot, runId))
+    return coding.delete(String(id), (runId, keys) => removeRunFolders(userData, practiceRoot, runId, { keys }))
   })
 
   // ---- Lifecycle ----
@@ -764,7 +787,13 @@ async function main(): Promise<void> {
   await codingStore.load().catch((e) => console.error('[coding] could not read the runs:', e))
   await coding.recover().catch((e) => console.error('[coding] could not reopen the project after a cut-off run:', e))
   // Practice folders older than 30 days go, with their project data and Undo snapshots.
-  void cleanupPractice({ userData, practiceRoot, now: Date.now(), startedAt: (id) => codingStore.get(id)?.createdAt })
+  void cleanupPractice({
+    userData,
+    practiceRoot,
+    now: Date.now(),
+    startedAt: (id) => codingStore.get(id)?.createdAt,
+    keysOf: (id) => codingStore.get(id)?.items.flatMap((i) => (i.projectKey ? [i.projectKey] : [])) ?? []
+  })
     .then((gone) => codingStore.markFoldersGone(gone))
     .catch((e) => console.error('[coding] clean-up:', e))
   mainWindow = createWindow(settings.get().theme)
@@ -791,11 +820,15 @@ async function main(): Promise<void> {
   let readyToQuit = false
   const shutDown = async (): Promise<void> => {
     const deadline = Date.now() + QUIT_WAIT_MS
-    const s = session
     // A run going now is left as stopped, its task in progress as not tried (see BatchRunner.stop).
     batch.stop('now')
-    // The same for a coding practice run; the project to go back to stays on disk for the next start.
-    coding.stop('now')
+    // The same for a coding practice run: it reopens nothing now (the project to go back to stays on disk for the next
+    // start), and it is waited for (a while) before the session is closed, so it never works on a closed session.
+    coding.appClosing()
+    let codingTimer: NodeJS.Timeout | undefined
+    await Promise.race([coding.idle(), new Promise((r) => (codingTimer = setTimeout(r, Math.min(CODING_QUIT_WAIT_MS, Math.max(0, deadline - Date.now() - 1000)))))])
+    clearTimeout(codingTimer)
+    const s = session
     // Before the task is stopped: the queue is left paused as "the app was closed", and the computer may sleep again.
     queue.dispose()
     const closeSession = async (): Promise<void> => {
