@@ -16,6 +16,7 @@ from ..db import Database
 from ..faces import FaceEngine
 from . import dialogs, theme
 from .ai_panel import AIJobDialog
+from .albums_page import AlbumsPage
 from .common import plural
 from .library_page import LibraryPage
 from .people_page import PeoplePage
@@ -31,7 +32,7 @@ AI_REFRESH_MS = 3_000      # at most this often while AI results come in
 
 
 class MainWindow(QMainWindow):
-    PHOTOS, PEOPLE, LIBRARY = range(3)
+    PHOTOS, PEOPLE, ALBUMS, LIBRARY = range(4)
 
     def __init__(self):
         super().__init__()
@@ -63,8 +64,9 @@ class MainWindow(QMainWindow):
         self.pages.setObjectName("Content")
         self.photos = PhotosPage(self)
         self.people = PeoplePage(self)
+        self.albums = AlbumsPage(self)
         self.library = LibraryPage(self)
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):  # in the order of the sidebar buttons
             self.pages.addWidget(p)
         shell_lay.addWidget(self.pages, 1)
         self.root.addWidget(shell)
@@ -91,7 +93,8 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+1"), self, lambda: self.navigate(self.PHOTOS))
         QShortcut(QKeySequence("Ctrl+2"), self, lambda: self.navigate(self.PEOPLE))
-        QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.navigate(self.LIBRARY))
+        QShortcut(QKeySequence("Ctrl+3"), self, lambda: self.navigate(self.ALBUMS))
+        QShortcut(QKeySequence("Ctrl+4"), self, lambda: self.navigate(self.LIBRARY))
         QShortcut(QKeySequence("F5"), self, self.scanner.scan)
         QShortcut(QKeySequence("Ctrl+Shift+L"), self, lambda: self.set_theme(not theme.is_dark()))
 
@@ -131,7 +134,8 @@ class MainWindow(QMainWindow):
 
         self.nav = QButtonGroup(self)
         self.nav_buttons = []
-        for i, (text, glyph) in enumerate((("Photos", "photos"), ("People", "people"), ("Library", "library"))):
+        for i, (text, glyph) in enumerate((("Photos", "photos"), ("People", "people"), ("Albums", "album"),
+                                       ("Library", "library"))):
             btn = QPushButton(f"  {text}")
             btn.setObjectName("NavButton")
             btn.setFocusPolicy(Qt.TabFocus)  # a click doesn't ring it; Tab still reaches it
@@ -228,7 +232,7 @@ class MainWindow(QMainWindow):
         self.library.update_theme()
         # The timeline's grid paints from the palette, so retheme_widgets() above already repainted it: no
         # rebuild (50,000 photos took about a second). The other pages build colored icons and pictures.
-        for p in (self.people, self.library):
+        for p in (self.people, self.albums, self.library):
             p.dirty = True
         if self.root.currentWidget() is self.viewer:
             self.photos.dirty = True
@@ -251,15 +255,19 @@ class MainWindow(QMainWindow):
         page = self.pages.widget(index)
         if refresh and index == self.PEOPLE and self.pages.currentWidget() is self.people:
             self.people.back()  # clicking People again returns to the overview
+        if refresh and index == self.ALBUMS and self.pages.currentWidget() is self.albums:
+            self.albums.back()
         self.pages.setCurrentWidget(page)
         if refresh and (page.dirty or index == self.LIBRARY):
             page.refresh()
 
-    def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None):
+    def open_viewer(self, photo_ids: list[int], index: int, highlight_face: int | None = None,
+                    highlight_person: int | None = None):
+        """``highlight_person``: mark that person's face in every photo (a person's timeline)."""
         if not photo_ids:
             return
         self.root.setCurrentWidget(self.viewer)
-        self.viewer.open(photo_ids, index, highlight_face)
+        self.viewer.open(photo_ids, index, highlight_face, highlight_person)
 
     def _viewer_closed(self):
         self.root.setCurrentIndex(0)
@@ -270,6 +278,10 @@ class MainWindow(QMainWindow):
     def open_person(self, person_id: int):
         self.navigate(self.PEOPLE, refresh=False)  # the overview would be rebuilt just before the person opens
         self.people.open_person(person_id)
+
+    def open_album(self, album_id: int):
+        self.navigate(self.ALBUMS, refresh=False)
+        self.albums.open_album(album_id)
 
     def show_search(self, text: str):
         """Open the timeline on this search: one refresh, not one for the old search and one for the new."""
@@ -285,6 +297,40 @@ class MainWindow(QMainWindow):
         if not name:
             return
         self.show_search(name)
+
+    # ---- favourites and albums ---------------------------------------------------
+    def toggle_favorites(self, photo_ids: list[int], quiet: bool = False) -> bool:
+        """Favourite these photos, or un-favourite them when every one already is. ``quiet`` (the viewer):
+        the pages refresh when it closes. Returns True when they are favourites now."""
+        on = self.db.toggle_favorites(photo_ids)
+        self.data_changed(quiet=quiet)
+        return on
+
+    def add_to_album(self, photo_ids: list[int]) -> bool:
+        """Ask which album (or a new one), then add the photos. False if the user cancelled."""
+        ids = list(dict.fromkeys(photo_ids))
+        if not ids:
+            return False
+        album_id = dialogs.pick_album(self, self.db, len(ids))
+        if album_id is None:
+            return False
+        album = self.db.album(album_id)
+        if album is None:
+            dialogs.info(self, "Add to album", "That album was deleted, so nothing was added.")
+            self.data_changed()
+            return False
+        added = self.db.add_to_album(album_id, ids)
+        if added == len(ids):
+            self._note = f"Added {plural(added, 'photo')} to “{album.name}”."
+        elif added:
+            self._note = f"Added {plural(added, 'photo')} to “{album.name}”; {len(ids) - added:,} already in it."
+        else:
+            self._note = f"{plural(len(ids), 'photo')} already in “{album.name}”."
+        self._note_timer.start()
+        self.data_changed(quiet=self.root.currentWidget() is self.viewer)
+        if not self.scanner.running:
+            self._refresh_status()
+        return True
 
     def face_engine(self) -> FaceEngine:
         if self._engine is None:
@@ -426,7 +472,7 @@ class MainWindow(QMainWindow):
 
     def _ai_saved(self):
         self.data_version += 1
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
         if not self._ai_timer.isActive():
             self._ai_timer.start()
@@ -462,7 +508,7 @@ class MainWindow(QMainWindow):
     def data_changed(self, quiet: bool = False):
         """Called after the user edits something. ``quiet`` defers refresh (e.g. while in the viewer)."""
         self.data_version += 1
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
         if not quiet:
             self._refresh_visible()
@@ -504,7 +550,7 @@ class MainWindow(QMainWindow):
         self._refresh_visible()
 
     def _refresh_visible(self):
-        for p in (self.photos, self.people, self.library):
+        for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
         if not self.scanner.running:
             self._refresh_status()

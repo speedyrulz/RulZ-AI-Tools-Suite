@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -88,6 +88,37 @@ def _to_8bit(im: Image.Image) -> Image.Image:
     return Image.fromarray(gray, "L").convert("RGB")
 
 
+_EPOCH = datetime(1970, 1, 1)
+
+
+def _offset_seconds(month: int, day: int, hour: int, minute: int) -> float:
+    """This PC's UTC offset (local minus UTC) on that date and time of day, read from 1971, the earliest year
+    Windows answers for. An approximation for dates before 1970: today's time zone and daylight saving rules."""
+    try:
+        proxy = datetime(1971, month, min(day, 28) if month == 2 else day, hour, minute)
+        return (proxy - _EPOCH).total_seconds() - proxy.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return 0.0
+
+
+def local_timestamp(dt: datetime) -> float:
+    """Unix seconds for a naive local date and time, negative before 1970. ``datetime.timestamp()`` raises
+    OSError on Windows before 1970, so those dates are worked out by hand with this PC's UTC offset on the same
+    day of 1971 (see ``_offset_seconds``: not exact where the offset or daylight saving rules were different)."""
+    if dt >= datetime(1970, 1, 2):
+        return dt.timestamp()
+    return (dt - _EPOCH).total_seconds() - _offset_seconds(dt.month, dt.day, dt.hour, dt.minute)
+
+
+def local_datetime(ts: float) -> datetime:
+    """The naive local date and time of unix seconds ``ts``; unlike ``datetime.fromtimestamp`` it also works for
+    negative values (dates before 1970) on Windows. Raises ValueError/OverflowError for absurd values."""
+    if ts >= 86400:
+        return datetime.fromtimestamp(ts)
+    utc = _EPOCH + timedelta(seconds=ts)
+    return utc + timedelta(seconds=_offset_seconds(utc.month, utc.day, utc.hour, utc.minute))
+
+
 def _exif_date(exif) -> float | None:
     values = []
     try:
@@ -103,7 +134,7 @@ def _exif_date(exif) -> float | None:
             s = str(v).strip().replace("\x00", "")[:19]
             dt = datetime.strptime(s, "%Y:%m:%d %H:%M:%S")
             if dt.year > 1900:
-                return dt.timestamp()
+                return local_timestamp(dt)
         except (ValueError, OverflowError, OSError):
             continue
     return None

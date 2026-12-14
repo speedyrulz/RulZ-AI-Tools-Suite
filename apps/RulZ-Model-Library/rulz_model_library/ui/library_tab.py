@@ -685,6 +685,11 @@ class LibraryTab:
                     for btn in (rename_btn, move_btn, delete_btn):
                         btn.disable()
                         btn.tooltip(reason)
+                elif rec.get('move_allowed') is False:  # 0.10.0: a Downloads file that may be unfinished
+                    for btn in (rename_btn, move_btn):
+                        btn.disable()
+                        btn.tooltip('This download may be unfinished: its format does not show that the whole file '
+                                    'is there. Move it by hand if you know it is complete.')
 
             if callable(getattr(self.library, 'set_notes', None)):
                 ui.separator()

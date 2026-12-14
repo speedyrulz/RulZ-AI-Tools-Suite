@@ -1,5 +1,6 @@
 // Deleting and redoing messages in the conversation. Shared so the window can grey out the buttons
 // with the same rules the main process enforces.
+import { joinContent } from './content'
 import type { TaskRecord, TimelineItem, WireMessage } from './types'
 
 /** What the model sees in place of a reply the owner deleted (kept so roles still alternate). */
@@ -86,7 +87,7 @@ export function forModel(messages: WireMessage[]): WireMessage[] {
     for (const id of open) out.push({ role: 'tool', tool_call_id: id, content: NOT_RUN_RESULT })
     open = []
   }
-  for (const { task: _task, item: _item, ...m } of messages) {
+  for (const { task: _task, item: _item, synthetic: _synthetic, ...m } of messages) {
     if (m.role === 'tool') {
       open = open.filter((id) => id !== m.tool_call_id)
       out.push(m)
@@ -95,7 +96,7 @@ export function forModel(messages: WireMessage[]): WireMessage[] {
     closeOpen()
     const last = out[out.length - 1]
     if (m.role === 'user' && last?.role === 'user') {
-      out[out.length - 1] = { ...last, content: `${last.content}\n\n${m.content}` }
+      out[out.length - 1] = { ...last, content: joinContent(last.content, m.content) }
       continue
     }
     out.push(m)

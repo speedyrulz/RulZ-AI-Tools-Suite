@@ -1,5 +1,7 @@
 // The system prompt: the single most important piece of text in the app.
+import { contentText } from '@shared/content'
 import type { PdfAttachment } from '@shared/pdf'
+import type { ContentPart } from '@shared/types'
 import type { ReSkillSummary } from '../rulz/skills'
 import { pdfSection } from './pdfNotes'
 import { skillsPromptSection } from './reSkills'
@@ -24,6 +26,23 @@ export interface PromptInfo {
   suitePrompt?: { label: string; text: string }
   /** The project's active saved checks, read once at the start of a task that offers save_check. Absent: no section (the tool isn't offered). */
   savedChecks?: { id: string; name: string; page: string }[]
+  /** The task's model can see pictures (read once at the start of a task): adds the Pictures section. */
+  vision?: boolean
+  /** check_page offers screenshots in this task (vision, and not a "Check my app" task). */
+  screenshots?: boolean
+}
+
+/** Said only when the task's model can see pictures; the part about screenshots only when check_page offers them. */
+export function visionSection(screenshots: boolean): string {
+  return (
+    '## Pictures\n' +
+    'You can see pictures. A picture the owner attached is part of their message (a mock-up, a screenshot of a problem, a design to copy): look at it before you build.' +
+    (screenshots
+      ? ' check_page can also give you a screenshot of the page (screenshot: true) to judge the layout, spacing and colours, which its text report cannot show; ' +
+        'ask for one after a visible change, not on every call. A screenshot arrives in the message after the tool results. Only the newest screenshot is kept in view; ' +
+        'older ones are replaced by a line saying so, so write down what you noticed in your own words before you move on.'
+      : '')
+  )
 }
 
 /** The saved-checks section: how to use save_check, and the checks there are (with their ids, for `replaces`). */
@@ -114,6 +133,8 @@ export function systemPrompt(info: PromptInfo): string {
   }
   const pdfs = info.pdfs?.length ? pdfSection(info.pdfs) : ''
   if (pdfs) parts.push(pdfs)
+  // Only for a model that can see pictures: for the others nothing about pictures is said or offered.
+  if (info.vision) parts.push(visionSection(info.screenshots === true))
   // Last, as it changes most often of these: only when the notes are tidied up.
   if (info.summary?.trim()) parts.push(`## Earlier work in this project (summary)\n${info.summary.trim()}`)
   if (info.suitePrompt?.text.trim()) {
@@ -140,9 +161,9 @@ const STILL_RUNNING_END = 'Stop these with stop_background_command before starti
 export const NO_BACKGROUND_NOTE = '[Note: No commands are running in the background any more.]'
 
 /** The background note the model saw last in this history ('' for none, or for one saying none run). */
-export function lastBackgroundNoteIn(messages: { content: string }[]): string {
+export function lastBackgroundNoteIn(messages: { content: string | ContentPart[] }[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const text = messages[i].content
+    const text = contentText(messages[i].content)
     if (typeof text !== 'string') continue
     const still = text.lastIndexOf(STILL_RUNNING)
     const none = text.lastIndexOf(NO_BACKGROUND_NOTE)

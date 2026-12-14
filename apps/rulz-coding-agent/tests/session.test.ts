@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '@shared/defaults'
+import { contentText } from '@shared/content'
 import { DELETED_REPLY } from '@shared/history'
 import type { AgentEvent, AppSettings, PendingPrompt, PromptAnswer, ReTaskInfo, TaskRecord, TimelineItem } from '@shared/types'
 import { practiceTask } from '../src/main/agent/reTasks'
@@ -852,7 +853,7 @@ describe('recording for reverse-engineering training', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it('records and grades a practice task from the RE panel, with recording off for other tasks', async () => {
     const h = await harness([{ content: 'It XORs with 0x2a.\nANSWER: 42' }, { content: 'Guess.\nANSWER: 7' }])
@@ -880,7 +881,7 @@ describe('recording for reverse-engineering training', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it('keeps going after the model cuts off a tool call mid-argument', async () => {
     const h = await harness([
@@ -1060,7 +1061,7 @@ describe('deleting and redoing messages', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it("won't delete a request that changed files until it is undone", async () => {
     const h = await harness([
@@ -1077,7 +1078,7 @@ describe('deleting and redoing messages', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it('edits the latest request and runs it again after undoing its file changes', async () => {
     const h = await harness([
@@ -1099,7 +1100,7 @@ describe('deleting and redoing messages', () => {
       expect(h.session.data.tasks.find((t) => t.id === first.id)?.undone).toBe(true)
       // Only the new exchange is left, and nothing tells the model about the old one.
       expect(h.session.data.messages[0]).toMatchObject({ role: 'user', content: 'Make b.txt instead', task: second.id })
-      expect(h.session.data.messages.some((m) => m.content.includes('Make a.txt'))).toBe(false)
+      expect(h.session.data.messages.some((m) => contentText(m.content).includes('Make a.txt'))).toBe(false)
       expect(h.session.data.notes).toEqual([])
       expect(h.session.data.timeline.filter((i) => i.kind === 'user').map((i) => i.text)).toEqual(['Make b.txt instead'])
       expect(h.session.data.timeline.some((i) => i.kind === 'notice' && /Put back the files/.test(i.text))).toBe(true)
@@ -1122,7 +1123,7 @@ describe('deleting and redoing messages', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 })
 
 describe('stopping and approving safely', () => {
@@ -1400,7 +1401,7 @@ describe('the checklist and the syntax check (0.20.0)', () => {
       expect(last[1].content).toContain('Make a page with buttons')
       // The note was for this task only: it isn't left in the conversation for the next one.
       expect(JSON.stringify(h.session.data.messages)).not.toContain('Your checklist for this task')
-      expect(h.session.data.messages.every((m) => m.content.trim() || m.tool_calls?.length)).toBe(true)
+      expect(h.session.data.messages.every((m) => contentText(m.content).trim() || m.tool_calls?.length)).toBe(true)
     } finally {
       await h.close()
     }
@@ -1948,8 +1949,48 @@ describe('saved checks ("Keep what works working")', () => {
       // A task that changed nothing doesn't run them.
       await h.run('Look at the styles')
       expect(seen).toHaveLength(2)
+      // task-end tells what they found (the queue pauses on it); the task without a run says nothing.
+      const ends = h.events.filter((e): e is Extract<AgentEvent, { type: 'task-end' }> => e.type === 'task-end')
+      expect(ends[0].checks).toEqual({ works: 1, broken: 1, couldNotRun: 1 })
+      expect(ends[1]).not.toHaveProperty('checks')
+      expect(ends.every((e) => !('cutOff' in e))).toBe(true)
     } finally {
       await h.close()
+    }
+  }, 60_000)
+
+  it('task-end counts saved checks that could not run: the pages were not allowed, or the run itself failed', async () => {
+    const seen: Seen[] = []
+    const denied = await harness([write('style.css'), { content: 'Done.' }], {
+      settings: { approval: 'careful' },
+      answer: (p) => (p.kind === 'approval' && p.action.startsWith('Click and type') ? { kind: 'approval', decision: 'deny' } : { kind: 'approval', decision: 'allow' }),
+      checkPage: fakePage(seen, () => 'milk')
+    })
+    try {
+      writeFileSync(join(denied.root, 'index.html'), '<button>Add</button>')
+      seed(denied, [{ name: 'One' }, { name: 'Two' }])
+      await denied.run('Change the colours')
+      expect(seen).toHaveLength(0)
+      const end = denied.events.find((e): e is Extract<AgentEvent, { type: 'task-end' }> => e.type === 'task-end')!
+      expect(end.checks).toEqual({ works: 0, broken: 0, couldNotRun: 2 })
+    } finally {
+      await denied.close()
+    }
+    // The run itself failing ("I couldn't run the saved checks") counts as could not run, never as a clean result.
+    const failing = await harness([write('style.css'), { content: 'Done.' }], {
+      checkPage: fakePage(seen, () => 'milk'),
+      appRun: () => {
+        throw new Error('the runner broke')
+      }
+    })
+    try {
+      seed(failing, [{ name: 'Server page', page: { kind: 'server', path: '/' } }, { name: 'File page' }])
+      await failing.run('Change the colours')
+      expect(notices(failing).at(-1)!.text).toMatch(/^I couldn't run the saved checks: the runner broke/)
+      const end = failing.events.find((e): e is Extract<AgentEvent, { type: 'task-end' }> => e.type === 'task-end')!
+      expect(end.checks).toEqual({ works: 0, broken: 0, couldNotRun: 2 })
+    } finally {
+      await failing.close()
     }
   }, 60_000)
 

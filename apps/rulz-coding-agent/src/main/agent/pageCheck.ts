@@ -2,6 +2,7 @@
 // what it shows. This file holds the parts that don't need Electron (which page, and the report).
 import { promises as fs } from 'node:fs'
 import { pathToFileURL, fileURLToPath } from 'node:url'
+import type { EncodedImage } from './imageProcess'
 import { resolveInProject } from './pathGuard'
 
 export interface PageTarget {
@@ -96,6 +97,10 @@ export interface PageReport {
   changes?: { appeared: string[]; disappeared: string[] }
   popups?: PagePopup[]
   blocked?: PageBlocked[]
+  /** A picture of the page after the steps, already scaled down (only when check_page was asked for one). */
+  screenshot?: EncodedImage
+  /** Why no screenshot was made when one was asked for. */
+  screenshotProblem?: string
 }
 
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)$/i

@@ -315,6 +315,7 @@ class ViewerPage(QWidget):
         self._embed_ctx: dict[int, tuple] = {}
         self._faces: list[Face] = []
         self._ai_mode = "off"
+        self._hl_person: int | None = None  # whose face to mark in every photo (a person's timeline)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -342,8 +343,12 @@ class ViewerPage(QWidget):
                                   checkable=True)
         self.info_btn = self._tool("info", "Info (I)", self._toggle_info, checkable=True)
         self.info_btn.setChecked(True)
+        self.fav_btn = self._tool("heart", "Favourite (H)", self._toggle_favorite, checkable=True)
+        self.album_btn = self._tool("album", "Add to album…", self._add_to_album)
         bl.addWidget(self.faces_btn)
         bl.addWidget(self.add_btn)
+        bl.addWidget(self.fav_btn)
+        bl.addWidget(self.album_btn)
         bl.addWidget(self._tool("open_folder", "Show in folder", self._show_in_folder))
         bl.addWidget(self._tool("photos", "Open with default app", self._open_default))
         bl.addWidget(self.info_btn)
@@ -436,10 +441,12 @@ class ViewerPage(QWidget):
         return b
 
     # ---- navigation -----------------------------------------------------------
-    def open(self, photo_ids: list[int], index: int, highlight_face: int | None = None):
+    def open(self, photo_ids: list[int], index: int, highlight_face: int | None = None,
+             highlight_person: int | None = None):
         self.ids = list(photo_ids)
         self.index = max(0, min(index, len(self.ids) - 1))
         self.changed = False
+        self._hl_person = highlight_person
         self.canvas.highlight = highlight_face
         self.add_btn.setChecked(False)
         self.canvas.add_mode = False
@@ -488,8 +495,10 @@ class ViewerPage(QWidget):
             self.details.setText("")
             self._clear_rows()
             self.people_hint.setText("")
+            self._show_favorite(False, enabled=False)
             self.refresh_ai()
             return
+        self._show_favorite(ph.favorite)
         self.title.setText(os.path.basename(ph.path))
         self.position.setText(f"{self.index + 1:,} of {len(self.ids):,}" if len(self.ids) > 1 else "")
         # The previous photo stays up (without its face boxes) until this one is decoded.
@@ -519,9 +528,33 @@ class ViewerPage(QWidget):
         self.canvas.faces = self._faces  # the rows are already built by _load: only the boxes show now
         self.canvas.update()
 
+    # ---- favourites and albums ----------------------------------------------------
+    def _show_favorite(self, on: bool, enabled: bool = True) -> None:
+        self.fav_btn.setChecked(on)
+        self.fav_btn.setEnabled(enabled)
+        self.album_btn.setEnabled(enabled)
+        self.fav_btn.setIcon(theme.icon("heart_fill" if on else "heart", "#f2f3f7", 18))
+        self.fav_btn.setToolTip("Remove from favourites (H)" if on else "Add to favourites (H)")
+
+    def _toggle_favorite(self):
+        ph = self._photo()
+        if ph is None:
+            return
+        on = self.ctx.toggle_favorites([ph.id], quiet=True)
+        self.changed = True
+        self._show_favorite(on)
+
+    def _add_to_album(self):
+        ph = self._photo()
+        if ph is None:
+            return
+        self.ctx.add_to_album([ph.id])
+        if self.isVisible():
+            self.setFocus()  # ← / → browse again after the dialog
+
     def _set_details(self, ph):
         try:
-            taken = datetime.fromtimestamp(ph.taken_at).strftime("%A, %B %d, %Y · %I:%M %p") if ph.taken_at \
+            taken = imaging.local_datetime(ph.taken_at).strftime("%A, %B %d, %Y · %I:%M %p") if ph.taken_at \
                 else "Unknown"
         except (OSError, OverflowError, ValueError):  # Windows refuses dates before 1970 (a file-date fallback)
             taken = "Unknown"
@@ -593,6 +626,9 @@ class ViewerPage(QWidget):
         ph = self._photo()
         faces = self.ctx.db.faces_in_photo(ph.id) if ph else []
         self._faces = faces
+        if self._hl_person is not None:  # a person's timeline: their face (the biggest, if two) in each photo
+            mine = [f for f in faces if f.person_id == self._hl_person]
+            self.canvas.highlight = max(mine, key=lambda f: f.w * f.h).id if mine else None
         self.canvas.faces = [] if self._loading else faces  # boxes only over the photo they belong to
         self.canvas.hover = None
         self.canvas.update()
@@ -743,5 +779,7 @@ class ViewerPage(QWidget):
         elif k == Qt.Key_F:
             self.faces_btn.toggle()
             self._toggle_faces()
+        elif k == Qt.Key_H:
+            self._toggle_favorite()
         else:
             super().keyPressEvent(e)

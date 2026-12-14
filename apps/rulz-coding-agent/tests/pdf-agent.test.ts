@@ -344,8 +344,9 @@ describe('attachments on a message', () => {
       await expect(h.session.attachmentsFor([a.id.toUpperCase()])).rejects.toThrow(/not known/)
       await expect(h.session.attachmentsFor([elsewhere.id])).rejects.toThrow(/not known/)
       await expect(h.session.attachmentsFor(['0'.repeat(16)])).rejects.toThrow(/not known/)
-      const eleven = Array.from({ length: 11 }, (_, i) => i.toString(16).padStart(16, '0'))
-      await expect(h.session.attachmentsFor(eleven)).rejects.toThrow(/At most 10/)
+      // More than 10 PDFs plus 4 images in one message is refused before any id is looked up.
+      const fifteen = Array.from({ length: 15 }, (_, i) => i.toString(16).padStart(16, '0'))
+      await expect(h.session.attachmentsFor(fifteen)).rejects.toThrow(/At most 10 PDFs and 4 images/)
       await h.store.remove(h.root, b.id)
       await expect(h.session.attachmentsFor([a.id, b.id])).rejects.toThrow(/not known/)
       await expect(startArguments(h.session, 5, [])).rejects.toThrow(/must be text/)

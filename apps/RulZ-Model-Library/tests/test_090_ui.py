@@ -426,9 +426,9 @@ def test_the_runs_tab_lists_its_pictures_for_the_route(tmp_path) -> None:
     asyncio.run(_run())
 
 
-def test_version_is_0_9_0() -> None:
+def test_version_is_0_10_0() -> None:
     import rulz_model_library
-    assert rulz_model_library.__version__ == '0.9.0'
+    assert rulz_model_library.__version__ == '0.10.0'
 
 
 # ---------------------------------------------------------------- review fixes

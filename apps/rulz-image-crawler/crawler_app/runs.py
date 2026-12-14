@@ -32,16 +32,105 @@ from .neardup import Fingerprint, NearDupIndex, fingerprint
 from .review import CAPPED_MESSAGE, NearMissStore, is_near_miss, recheck_items
 from .seen import SeenSet, load_seen
 from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, RunStorage, make_run_dir, run_dir_tag
-from .urls import in_path_scope, link_allowed, looks_like_page, normalize_page_url, page_key, path_scope, site_key
+from .signin import CONTEXT_VIEWPORT, load_session_state
+from .urls import (
+    in_path_scope, link_allowed, looks_like_login, looks_like_page, normalize_page_url, page_key, path_scope, risky_link,
+    signin_key, site_key,
+)
 
 log = logging.getLogger("crawler_app.runs")
 
 FINAL_STATUSES = {"done", "cancelled", "failed"}
 ENGINE_DOWN_MESSAGE = "The model server is not responding. Start the model, then press Resume."
 DISK_FULL_MESSAGE = "The disk the matches are saved to is full. Free some space, then press Resume."
+SIGNED_OUT_MESSAGE = "The site seems to have signed you out; sign in again."
+SIGNED_OUT_PAGES = 3  # pages in a row sent to a sign-in page before a signed-in crawl stops
+RISKY_START_MESSAGE = (
+    "The start address looks like it could sign you out or change your account (log out, delete, remove, "
+    "unsubscribe, deactivate), so a search with your saved sign-in does not open it. Start from another page."
+)
 TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites matches.json
 CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
 READ_AHEAD = 4  # folder scans: files read in worker threads ahead of the one being judged
+
+def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
+    """A signed-in crawl's picture with every http(s) address that could sign out or change the account
+    (risky_link) dropped; None when none is left. data: pictures are kept."""
+    kept: list[str] = []
+    guesses = 0
+    for i, u in enumerate(cand.urls):
+        if u.startswith(("http://", "https://")) and risky_link(u):
+            continue
+        kept.append(u)
+        guesses += i < cand.guesses
+    if not kept:
+        return None
+    if len(kept) == len(cand.urls):
+        return cand
+    return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
+
+
+# Signed in, this script runs in every page and frame before the page's own scripts (init scripts also run in an iframe
+# a script has just appended: measured). Plain replacements (writable, configurable): a site's own instrumentation
+# that wraps fetch (Sentry, Datadog, OpenTelemetry) must still be able to.
+# - window.open does nothing. Other new windows (target=_blank forms and links, <base target>) are left alone: their
+#   page is not the crawler's own, so _guard_net aborts its every request and _on_context_page closes it, while the
+#   crawl's page stays where it is (measured, 5 runs each on Playwright 1.62 and 1.64.1: the page, its cross-site
+#   frame and its pictures all load).
+# - fetch() never sends keepalive: each request is rebuilt with the Request constructor captured here (a Request from
+#   another frame is one too), so it cannot outlive the page and be redirected after its guard is gone (measured: a held
+#   302 to /logout was followed 4 s after page.close()). fetchLater is removed. Beacons and <a ping> are "Ping"
+#   requests, failed by the guard itself (Run._guard_page, _guard_net).
+# - Workers never start: each reports an error a moment after it is made, as a worker blocked by a site's policy does,
+#   so a page's onerror fallback runs and a page without one carries on (nothing is thrown). A shared
+#   worker's requests and a dedicated worker's WebSockets are seen by neither the page's guard nor context.route /
+#   route_web_socket (measured). WebSocketStream is removed: route_web_socket does not see it (measured, Chromium 151
+#   and 156: new WebSocketStream('ws://.../logout') reached the server).
+SIGNED_IN_JS = """(() => {
+  try { window.open = function open() { return null; }; } catch (e) {}
+  const NativeRequest = window.Request, nativeFetch = window.fetch;
+  if (NativeRequest && nativeFetch) {
+    try {
+      window.fetch = function fetch(input, init) {
+        let request;
+        try {
+          request = new NativeRequest(new NativeRequest(input, init), { keepalive: false });
+        } catch (e) {
+          return Promise.reject(e);
+        }
+        return nativeFetch.call(window, request);
+      };
+    } catch (e) {}
+  }
+  for (const name of ['fetchLater', 'WebSocketStream']) {
+    try { delete window[name]; } catch (e) {}
+    try { delete Window.prototype[name]; } catch (e) {}
+  }
+  // A worker is made but never starts: it reports an error a moment later, as a worker blocked by a site's policy
+  // does, so a page's onerror fallback runs and a page without one carries on (nothing is thrown).
+  const blocked = function (shared) {
+    const w = new EventTarget();
+    w.onerror = null; w.onmessage = null; w.onmessageerror = null;
+    w.postMessage = function () {}; w.terminate = function () {};
+    if (shared) w.port = { postMessage() {}, start() {}, close() {}, addEventListener() {}, removeEventListener() {},
+                           onmessage: null };
+    setTimeout(() => {
+      const ev = new Event('error');
+      try { if (typeof w.onerror === 'function') w.onerror(ev); } catch (e) {}
+      w.dispatchEvent(ev);
+    }, 0);
+    return w;
+  };
+  try { window.Worker = function Worker() { return blocked(false); }; } catch (e) {}
+  try { window.SharedWorker = function SharedWorker() { return blocked(true); }; } catch (e) {}
+})();"""
+
+
+
+def _unwatched(e: BaseException) -> str:
+    why = str(e).splitlines()[0][:200] if str(e) else type(e).__name__
+    return f"could not watch the page's requests ({why}); not loaded with your sign-in"
+
 
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
@@ -168,6 +257,10 @@ class RunOptions:
     # stay empty). skip_seen_from: the name of an earlier run's folder: skip the pictures it saw (see seen.py).
     recheck_from: str | None = None
     skip_seen_from: str | None = None
+    # 1.13.0: crawl with the saved sign-in of `url`'s site (signin.py), worked out from `url` when the run starts.
+    # Only this flag is kept here (and so in matches.json and queue.json), never a site, cookie or state.
+    # Folder scans and re-checks ignore it.
+    use_signin: bool = False
 
     def __post_init__(self) -> None:
         if not self.tags:
@@ -233,6 +326,13 @@ class Run:
         self._cancelling = False
         self._saves: set[asyncio.Future] = set()  # matched files being written in worker threads
         self.control_count = 0  # bumped by every pause, resume and cancel (see the resume route)
+        # 1.13.0: a saved sign-in was loaded into this run's browser context. Then links that could sign the user
+        # out or change the account are not followed, and redirects to a sign-in page are watched for.
+        self._signed_in = False
+        self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
+        self._own_pages: set[Any] = set()  # signed in: the pages the crawler opened (any other one is closed)
+        self._expect_own_page = False  # load_page is opening the crawler's next page
+        self._closing_pages: set[asyncio.Task] = set()  # signed in: pages being closed in the background
 
     # ---- control ---------------------------------------------------------------------
 
@@ -468,9 +568,17 @@ class Run:
         # accept_downloads=False: a link that turns out to be a file download (a "download all" zip
         # behind /gallery/12/download) is refused, instead of streaming into a temp folder until
         # the run ends.
+        storage_state = await self._signin_state() if o.use_signin else None
+        if storage_state is not None and risky_link(o.url):
+            return "done", RISKY_START_MESSAGE
+        # Signed in, service workers are blocked: a request a service worker answers never reaches context.route.
         self._context = await self.browser.new_context(
-            user_agent=BROWSER_UA, viewport={"width": 1366, "height": 900}, accept_downloads=False
+            user_agent=BROWSER_UA, viewport=dict(CONTEXT_VIEWPORT), accept_downloads=False, storage_state=storage_state,
+            service_workers="block" if storage_state is not None else "allow",
         )
+        self._signed_in = storage_state is not None
+        if self._signed_in:
+            await self._install_guard()
         self._mark_running()
 
         fetch_q: asyncio.Queue[ImageCandidate | None] = asyncio.Queue(maxsize=200)
@@ -482,6 +590,198 @@ class Run:
         if self.stats["pages_crawled"] == 0 and not self.message:
             self.message = self.errors[-1] if self.errors else "No pages could be crawled."
         return "done", self.message
+
+    async def _signin_state(self) -> dict[str, Any] | None:
+        """The saved sign-in for the start address's site, as a Playwright storage state (kept only in the browser
+        context, never on the run); None, with a note, when there is none. The cookies go only where the browser's
+        own domain rules send them: page loads and image downloads (context.request) share that cookie jar."""
+        try:
+            site = signin_key(self.opts.url)
+            state = await asyncio.to_thread(load_session_state, self.s.sessions_dir, self.opts.url)
+        except ValueError:
+            state, site = None, self.opts.url[:200]
+        except OSError as e:
+            self._error(f"Could not read the saved sign-in: {e.strerror or type(e).__name__}; searching without it.")
+            return None
+        if state is None:
+            self._error(f"There is no saved sign-in for {site}; searching without one.")
+        return state
+
+    def _refuse(self, url: str, via: str | None = None) -> None:
+        if url not in self._refused and len(self._refused) < 200:
+            self._refused.add(url)
+            self._bump("links_filtered")
+            where = f" (a redirect from {via[:200]})" if via else ""
+            self._error(f"not opened: {url[:200]}{where} could sign you out or change your account")
+
+    # ---- signed in: the request guard ---------------------------------------------------------------------------
+    # Two layers, so that no request of a signed-in crawl's browser ever goes to a risky address (urls.risky_link),
+    # not even as a redirect hop:
+    # 1. Every page the crawler opens gets a CDP session with Fetch interception (_guard_page) before it loads
+    #    anything. Chromium pauses every request of the page, its frames (cross-site ones too) and its dedicated
+    #    workers, and every redirect hop of each: a risky one is failed, every other one continued untouched, so
+    #    redirects, CORS and cookies stay Chromium's own (measured with Playwright 1.62 and 1.64).
+    # 2. context.route is a net for what the page's session does not see: every request of a page that is not the
+    #    crawler's own (a popup) is aborted, and so are pings and risky addresses; everything else is continued
+    #    untouched. Any page the crawler did not open is closed at once (_on_context_page).
+
+    async def _install_guard(self) -> None:
+        """The context-wide parts of the guard (layer 2, and popups off); each page gets its own in _guard_page."""
+        await self._context.add_init_script(SIGNED_IN_JS)
+        self._context.on("page", self._on_context_page)
+        await self._context.route("**/*", self._guard_net)
+        # WebSocket handshakes go past both context.route and the CDP Fetch guard (measured). A page's own
+        # route_web_socket (set in _guard_page) wins over this one; any other page's WebSockets are closed here.
+        await self._context.route_web_socket("**/*", self._close_web_socket)
+
+    async def _close_web_socket(self, ws: Any) -> None:
+        log.info("run %s: closed a WebSocket of a window the crawler did not open (%s)", self.id, ws.url[:200])
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001 - the page is already gone
+            pass
+
+    async def _guard_web_socket(self, ws: Any) -> None:
+        """An own page's WebSocket: a risky address is closed before it connects; any other goes to the server
+        untouched."""
+        try:
+            if not risky_link(ws.url):
+                ws.connect_to_server()
+                return
+            self._refuse(ws.url)
+        except Exception:  # noqa: BLE001 - the check failed: never connected
+            log.exception("run %s: the WebSocket guard failed on %s", self.id, ws.url[:200])
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _guard_net(self, route: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        url = route.request.url
+        try:
+            # Fail closed: only requests of the crawler's own (guarded) pages go out, a dedicated worker's included
+            # (they come with the page: measured). A popup's, or one that cannot be placed, is aborted: a popup never
+            # gets as far as a redirect step.
+            try:
+                page = route.request.frame.page
+            except Exception:  # noqa: BLE001
+                page = None
+            if page is None or page not in self._own_pages:
+                log.info("run %s: blocked a request of a window the crawler did not open (%s)", self.id, url[:200])
+                await route.abort("blockedbyclient")
+            elif route.request.resource_type == "ping":  # sendBeacon, <a ping>: see _guard_page
+                await route.abort("blockedbyclient")
+            elif risky_link(url):
+                self._refuse(url)
+                await route.abort("blockedbyclient")
+            else:
+                await route.continue_()
+        except PlaywrightError:
+            pass  # the page or context is already gone
+        except Exception:  # noqa: BLE001 - the check itself failed: never leave the request hanging, never let it out
+            log.exception("run %s: the request guard failed on %s", self.id, url[:200])
+            try:
+                await route.abort("blockedbyclient")
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _on_context_page(self, page: Any) -> None:
+        """Any page the crawler did not open itself (a popup: a target=_blank form or link) is closed at once. Only
+        _guard_page makes a page the crawler's own. While load_page is opening one (_expect_own_page) a new page is
+        left alone here: _guard_page then closes every page that is not its own. Its requests are blocked meanwhile
+        (_guard_net)."""
+        if page in self._own_pages or self._expect_own_page:
+            return
+        await self._close_foreign(page)
+
+    async def _close_foreign(self, page: Any) -> None:
+        log.info("run %s: closing a window the page opened by itself", self.id)
+        await close_quietly("popup", page.close)
+
+    def _close_later(self, page: Any) -> None:
+        """Closes a page in the background (one whose close may hang must not hold up the next page)."""
+        task = asyncio.ensure_future(self._close_foreign(page))
+        self._closing_pages.add(task)
+        task.add_done_callback(self._closing_pages.discard)
+
+    async def _guard_page(self, page: Any) -> None:
+        """load_page's on_page hook: the page's WebSocket route and CDP Fetch interception, set up before its first
+        request (load_page calls goto only after this; a new page is about:blank and asks for nothing). Fails closed:
+        when they cannot be set up, the page is not loaded. Only once all is set up does the page become the crawler's
+        own, and the only one: every other page (a popup, or the last page when its close hung) loses that and is
+        closed, so its requests are aborted by _guard_net from then on."""
+        try:
+            await self._watch_page(page)
+            page.on("close", lambda p: self._own_pages.discard(p))
+            stale = [p for p in self._context.pages if p is not page]
+            self._own_pages.clear()
+            self._own_pages.add(page)
+        finally:
+            self._expect_own_page = False
+        for other in stale:
+            self._close_later(other)
+
+    async def _watch_page(self, page: Any) -> None:
+        try:
+            await page.route_web_socket("**/*", self._guard_web_socket)
+            cdp = await self._context.new_cdp_session(page)
+        except Exception as e:  # noqa: BLE001
+            raise PageError(_unwatched(e)) from e
+        tasks: set[asyncio.Task] = set()
+        hops: dict[str, str] = {}  # request id -> its address, to say which redirect led to a refused one
+
+        async def decide(ev: dict[str, Any]) -> None:
+            rid = ev.get("requestId", "")
+            url = (ev.get("request") or {}).get("url", "")
+            try:
+                via = hops.get(ev.get("redirectedRequestId") or "")
+                if len(hops) < 5000:
+                    hops[rid] = url
+                # Chromium pauses only network requests: data:, blob: and about: pages, pictures and fetches are never
+                # paused (measured), so they keep working. A paused address of any other scheme than http(s) or
+                # ws(s) is failed.
+                web = url.startswith(("http://", "https://", "ws://", "wss://"))
+                if ev.get("resourceType") == "Ping":
+                    # sendBeacon and <a ping> (shadow DOM ones too) never go out: one can be answered after the page
+                    # is gone, when no guard is left to stop its redirect.
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                elif risky_link(url) or not web:
+                    if web:
+                        self._refuse(url, via)
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                else:
+                    await cdp.send("Fetch.continueRequest", {"requestId": rid})
+            except Exception as e:  # noqa: BLE001 - never let a request out unchecked, never leave it hanging
+                log.info("run %s: the request guard failed on %s: %s", self.id, url[:200], type(e).__name__)
+                try:
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                except Exception:  # noqa: BLE001 - the page or the session is already gone
+                    pass
+
+        def paused(ev: dict[str, Any]) -> None:
+            task = asyncio.ensure_future(decide(ev))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        cdp.on("Fetch.requestPaused", paused)
+        try:
+            await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+        except Exception as e:  # noqa: BLE001
+            try:
+                await cdp.detach()
+            except Exception:  # noqa: BLE001
+                pass
+            raise PageError(_unwatched(e)) from e
+
+        async def detach(_: Any) -> None:
+            try:
+                await cdp.detach()
+            except Exception:  # noqa: BLE001 - closed with the page
+                pass
+
+        page.on("close", detach)
 
     async def _main_folder(self) -> tuple[str, str]:
         self._mark_running()
@@ -623,7 +923,8 @@ class Run:
     async def _crawl(self, fetch_q: asyncio.Queue) -> None:
         o, s = self.opts, self.s
         start = normalize_page_url(o.url)
-        robots = Robots(self._context, s.fetch_timeout_s, self._error) if o.respect_robots else None
+        guard = risky_link if self._signed_in else None
+        robots = Robots(self._context, s.fetch_timeout_s, self._error, guard) if o.respect_robots else None
         queue: deque[tuple[str, int]] = deque([(start, 0)]) if start else deque()
         # Page keys (see urls.page_key: www and http/https variants are one page) of everything queued
         # or read, and of the pages actually read, under the address they ended up at after redirects.
@@ -640,6 +941,7 @@ class Run:
         loaded = 0
         links_followed = 0  # links that passed the link patterns and were queued
         filtered_links: set[str] = set()  # links the link patterns left out
+        sent_to_login = 0  # signed in: pages in a row that were redirected to a sign-in page
 
         def in_crawl(u: str) -> bool:
             """Inside the site (and the folder, with Stay in this folder); anything before the start page
@@ -669,8 +971,10 @@ class Run:
                 self.current_page = url
                 self._dirty = True
                 try:
+                    self._expect_own_page = self._signed_in
                     page = await load_page(
-                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl
+                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl,
+                        on_page=self._guard_page if self._signed_in else None,
                     )
                 except PageError as e:
                     next_load_at = time.monotonic() + delay
@@ -687,6 +991,19 @@ class Run:
 
                 next_load_at = time.monotonic() + delay
                 loaded += 1
+
+                if self._signed_in:
+                    # Before the checks below: a second redirect to the same /login, or one to a sign-in provider's
+                    # site, must count too. A redirect only from http to https or to www does not.
+                    if page_key(page.url) != page_key(url) and looks_like_login(page.url):
+                        sent_to_login += 1
+                        seen_pages.add(page_key(page.url))
+                        self._error(f"page {url[:200]} sent the crawl to a sign-in page ({page.url[:200]})")
+                        if sent_to_login >= SIGNED_OUT_PAGES:
+                            self.message = SIGNED_OUT_MESSAGE
+                            break
+                        continue
+                    sent_to_login = 0
 
                 # The checks above were for the link; a redirect can land anywhere, so check where the
                 # page really is before taking its images and links. (load_page already skipped the
@@ -730,6 +1047,13 @@ class Run:
                         continue
                     if self.stats["images_found"] >= o.max_images:
                         break
+                    if self._signed_in:
+                        # an <a href="/delete/5.jpg"> is fetched as a guessed original, with the cookies: never
+                        # an address that could sign out or change the account, picture or not
+                        cand = _without_risky(cand)
+                        if cand is None:
+                            self._bump("images_blocked")
+                            continue
                     if robots:
                         cand = await self._robots_filter(robots, cand, blocked_origins)
                         if cand is None:
@@ -748,7 +1072,10 @@ class Run:
                             and in_path_scope(link, scope)
                             and looks_like_page(link)
                         ):
-                            if link_allowed(link, o.follow_include, o.follow_exclude):
+                            # signed in: never a link that could sign out or change the account (counted as filtered)
+                            if link_allowed(link, o.follow_include, o.follow_exclude) and not (
+                                self._signed_in and risky_link(link)
+                            ):
                                 seen_pages.add(key)
                                 queue.append((link, depth + 1))
                                 links_followed += 1
@@ -802,7 +1129,8 @@ class Run:
             await self._resume.wait()
             try:
                 img = await fetch_image(
-                    self._context, cand, self.s.fetch_timeout_s, self.s.max_image_bytes, self._gate
+                    self._context, cand, self.s.fetch_timeout_s, self.s.max_image_bytes, self._gate,
+                    risky_link if self._signed_in else None,
                 )
             except FetchError as e:
                 self._bump("fetch_errors")

@@ -147,7 +147,7 @@ function MessageSheet({ item, onClose }: { item: TimelineItem; onClose: () => vo
           <Textarea value={text} rows={Math.min(10, Math.max(4, text.split('\n').length))} autoFocus onChange={(e) => setText(e.target.value)} aria-label="Edit your request" />
           {!text.trim() && (
             <p className="pt-1.5 text-[12px] leading-snug text-faint">
-              Type what I should do{pdfs ? ' (the attached PDFs go with it again)' : ''}. To run it unchanged, use Run again instead.
+              Type what I should do{pdfs ? ' (the attached files go with it again)' : ''}. To run it unchanged, use Run again instead.
             </p>
           )}
         </div>

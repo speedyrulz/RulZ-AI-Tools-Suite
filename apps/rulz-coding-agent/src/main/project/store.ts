@@ -1,7 +1,7 @@
 // Recent projects and per-project history (conversation, tasks, steps), kept in the app's data folder.
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
-import type { ContextUsage, ProjectInfo, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
+import type { ContextUsage, ProjectInfo, QueueItem, QueueRunState, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
 import type { CheckRun, SavedCheck } from '../agent/savedChecks'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 
@@ -28,7 +28,15 @@ export interface ProjectData {
   /** The results of the last runs of the saved checks, per task (for "Fix these" and "This changed on purpose"). */
   checkRuns?: CheckRun[]
   /** The owner's remembered yes for starting the app for the saved checks: the exact command and its start script's key. */
+  /** The task queue: requests that run one after another (see agent/queue.ts). */
+  queue?: QueueItem[]
+  queueState?: QueueRunState
+  /** Why the queue paused, in plain words. */
+  queuePausedWhy?: string
 }
+
+/** Why a queue that was running when the app closed is paused when the project opens again. */
+export const QUEUE_CLOSED_WHY = 'The app was closed while the queue ran.'
 
 const MAX_TIMELINE = 600
 const MAX_TASKS = 60
@@ -101,6 +109,20 @@ export class ProjectStore {
         t.outcome = 'stopped'
         for (const s of t.steps) if (s.status === 'running' || s.status === 'waiting') s.status = 'skipped'
       }
+    }
+    // Nor can the queue: it is paused (never resumed on its own), and the request it was running counts as stopped.
+    if (!Array.isArray(data.queue)) delete data.queue
+    if (data.queue) {
+      for (const item of data.queue) {
+        if (item.status === 'running') {
+          item.status = 'stopped'
+          item.note = QUEUE_CLOSED_WHY
+        }
+      }
+    }
+    if (data.queueState === 'running') {
+      data.queueState = 'paused'
+      data.queuePausedWhy = QUEUE_CLOSED_WHY
     }
     return { ...emptyProject(path), ...data, path }
   }

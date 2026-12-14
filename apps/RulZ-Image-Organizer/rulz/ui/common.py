@@ -8,10 +8,12 @@ from datetime import datetime
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImageReader, QKeySequence, QPainter, QPainterPath, QPixmap,
                            QShortcut)
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QWidget
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+                               QWidget)
 
 from .. import config
 from ..db import Photo
+from ..imaging import local_datetime
 from . import theme
 from .tilegrid import Section, Tile
 
@@ -152,24 +154,35 @@ def face_image(face_id: int | None) -> str:
 
 
 def photo_tile(ph: Photo) -> Tile:
-    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph)
+    return Tile(key=ph.id, image=config.thumb_file(ph.id), fallback=ph.path, data=ph, fav=ph.favorite)
 
 
 def month_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
+    """Photos (newest first) grouped by the month they were taken: "June 2019"."""
+    return _dated_sections(photos, make_tile, "%B %Y", lambda dt: (dt.year, dt.month))
+
+
+def year_sections(photos: list[Photo], make_tile=photo_tile) -> list[Section]:
+    """Photos (newest first) grouped by the year they were taken: "2019"."""
+    return _dated_sections(photos, make_tile, "%Y", lambda dt: dt.year)
+
+
+def _dated_sections(photos: list[Photo], make_tile, fmt: str, group) -> list[Section]:
     sections: list[Section] = []
     current = None
-    labels: dict[tuple[int, int], str] = {}  # strftime is slow; format each month once
+    labels: dict = {}  # strftime is slow; format each group once
     for ph in photos:
         try:
-            dt = datetime.fromtimestamp(ph.taken_at) if ph.taken_at else None
+            dt = local_datetime(ph.taken_at) if ph.taken_at else None
         except (OSError, OverflowError, ValueError):
             dt = None
         if dt is None:
             key = "Unknown date"
         else:
-            key = labels.get((dt.year, dt.month))
+            g = group(dt)
+            key = labels.get(g)
             if key is None:
-                key = labels[(dt.year, dt.month)] = dt.strftime("%B %Y")
+                key = labels[g] = dt.strftime(fmt)
         if key != current:
             sections.append(Section(key))
             current = key
@@ -197,6 +210,22 @@ def open_default(path: str) -> None:
         os.startfile(path)
     except OSError:
         pass
+
+
+def h_scroll(content: QWidget, height: int) -> QScrollArea:
+    """A strip that scrolls sideways (the theme hides horizontal scroll bars; this one keeps a thin one)."""
+    area = QScrollArea()
+    area.setWidget(content)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setFixedHeight(height)
+    area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    theme.set_style(area, "QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget "
+                          "{ background: transparent; } QScrollBar:horizontal { height: 8px; margin: 0 2px; } "
+                          "QScrollBar::handle:horizontal { background: %(border_strong)s; border-radius: 4px; "
+                          "min-width: 40px; } QScrollBar::handle:horizontal:hover { background: %(muted)s; }")
+    return area
 
 
 def hline() -> QFrame:
