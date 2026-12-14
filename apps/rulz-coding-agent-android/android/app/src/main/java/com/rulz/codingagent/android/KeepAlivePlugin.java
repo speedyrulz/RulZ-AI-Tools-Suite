@@ -116,8 +116,9 @@ public class KeepAlivePlugin extends Plugin {
     }
 
     /**
-     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons? }. `buttons` (the
-     * waiting notification only) adds answer buttons, while the background connection runs.
+     * Shows a notification now: { id, channel: 'waiting' | 'finished', title, body, buttons?, computerId? }. `buttons`
+     * (a computer's waiting notification only, see WaitingNotification.isWaitingId) adds answer buttons, while the
+     * background connection runs. `computerId`: tapping the notification opens the app on that computer.
      */
     @PluginMethod
     public void notify(PluginCall call) {
@@ -130,21 +131,23 @@ public class KeepAlivePlugin extends Plugin {
         String channel = call.getString("channel", ConnectionService.CHANNEL_FINISHED);
         boolean waiting = ConnectionService.CHANNEL_WAITING.equals(channel);
         String body = call.getString("body", "");
+        // The computer the notification is about: tapping it opens that one.
+        String computerId = call.getString("computerId", "");
         NotificationCompat.Builder b = new NotificationCompat.Builder(getContext(), channel)
             .setSmallIcon(R.drawable.ic_stat_rulz)
             .setColor(0xFFED000D)
             .setContentTitle(call.getString("title", ""))
             .setContentText(body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(ConnectionService.openApp(getContext(), "project", id))
+            .setContentIntent(ConnectionService.openApp(getContext(), "project", computerId, id))
             .setAutoCancel(true)
             .setPriority(waiting ? NotificationCompat.PRIORITY_HIGH : NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(waiting ? NotificationCompat.CATEGORY_REMINDER : NotificationCompat.CATEGORY_STATUS);
         try {
-            if (waiting && id == WaitingNotification.WAITING_ID) {
-                WaitingNotification.Buttons buttons = WaitingNotification.Buttons.from(call.getObject("buttons"), call.getString("title", ""), body);
+            if (waiting && WaitingNotification.isWaitingId(id)) {
+                WaitingNotification.Buttons buttons = WaitingNotification.Buttons.from(id, call.getObject("buttons"), call.getString("title", ""), body);
                 if (buttons != null && ConnectionService.isRunning()) WaitingNotification.show(getContext(), buttons);
-                else WaitingNotification.showPlain(getContext(), b.build());
+                else WaitingNotification.showPlain(getContext(), id, computerId, b.build());
             } else {
                 NotificationManagerCompat.from(getContext()).notify(id, b.build());
             }
@@ -158,7 +161,7 @@ public class KeepAlivePlugin extends Plugin {
     @PluginMethod
     public void cancel(PluginCall call) {
         int id = call.getInt("id", 0);
-        if (id == WaitingNotification.WAITING_ID) WaitingNotification.cancel(getContext());
+        if (WaitingNotification.isWaitingId(id)) WaitingNotification.cancel(getContext(), id);
         else NotificationManagerCompat.from(getContext()).cancel(id);
         call.resolve();
     }

@@ -9,6 +9,40 @@ export interface Computer {
   dns?: string
   port: number
   token: string
+  /**
+   * The computer's own notification numbers (see `alertIds` in alerts.ts): given once, kept while it stays saved,
+   * so its notifications never depend on which computer is on screen. Missing on computers saved before 0.22.0
+   * (`withSlots` gives them one; the first gets 0, which keeps the numbers earlier versions used).
+   */
+  slot?: number
+  /**
+   * The computer turned this phone away (wrong pairing code, or locked after too many): it is not tried again
+   * by itself, not even after the app restarts, because each try counts towards its wrong-code limit. The owner
+   * choosing the computer or pressing Try again tries anyway; the flag is cleared once that connects, or when the
+   * computer is paired again.
+   */
+  denied?: string
+}
+
+/** Gives every computer without a slot the lowest free one, in list order. Returns the same array when nothing changed. */
+export function withSlots(computers: Computer[]): Computer[] {
+  if (computers.every((c) => Number.isInteger(c.slot) && c.slot! >= 0)) return computers
+  const used = new Set(computers.filter((c) => Number.isInteger(c.slot) && c.slot! >= 0).map((c) => c.slot!))
+  let next = 0
+  return computers.map((c) => {
+    if (Number.isInteger(c.slot) && c.slot! >= 0) return c
+    while (used.has(next)) next++
+    used.add(next)
+    return { ...c, slot: next }
+  })
+}
+
+/** The lowest slot no saved computer has. */
+export function freeSlot(computers: Pick<Computer, 'slot'>[]): number {
+  const used = new Set(computers.map((c) => c.slot))
+  let s = 0
+  while (used.has(s)) s++
+  return s
 }
 
 export const DEFAULT_PORT = 7420

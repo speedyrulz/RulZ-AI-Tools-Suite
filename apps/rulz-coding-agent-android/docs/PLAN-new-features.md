@@ -284,6 +284,12 @@ How:
   computer that needs you most, or the selected one; shared items (C) go to the selected computer.
 - Background: Decision 5 below.
 
+Built differently (2026-12-14, after the principal engineer's review): the stores are NOT keyed by computer. The
+computer on screen keeps today's connection and stores; every other saved computer gets a small *watcher* (its own
+connection) that keeps only its state: project, running task, waiting question. One notification code path serves
+all computers, each computer keeps its own notification numbers whichever is on screen, and after every reconnect
+the app compares with the computer's real state so a task that ended meanwhile is still reported once.
+
 **Team:** the advisor reads the plan first (it changes how the app's state is organized). Opus builds. Reviews:
 Codex and Antigravity, plus a background Grok review.
 
@@ -326,8 +332,8 @@ Version numbers moved on 2026-12-14: the Coding Agent features plan released Cod
 | A. Android 0.15.0 | Shipped 2026-12-13 (PR #554) |
 | B. Android 0.18.0 | Shipped 2026-12-14 (PR #567), tested on the owner's phone |
 | C. Android 0.20.0 | Shipped 2026-12-14 (PR #577; 0.19.0 was taken by PR #581, so released as 0.20.0), tested on the owner's phone |
-| D. Coding Agent (next free) + Android (next free) | Not started |
-| E. Android (next free) | Not started |
+| D. Coding Agent 0.30.0 + Android 0.21.0 | Shipped 2026-12-14 (PR #588), not tested on a phone (ships automatically) |
+| E. Android (next free) | Being built 2026-12-14; waits for the owner's phone test |
 
 ## Not covered by this plan
 

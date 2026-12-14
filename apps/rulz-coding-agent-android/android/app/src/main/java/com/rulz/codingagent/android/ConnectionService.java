@@ -64,15 +64,30 @@ public class ConnectionService extends Service {
 
     /** The intent that opens the app; `what` tells it where to go (rulzagent://open/<what>). */
     static Intent openIntent(Context context, String what) {
+        return openIntent(context, what, null);
+    }
+
+    /**
+     * The intent that opens the app on one computer's notification: rulzagent://open/<what>?c=<computer id>, so the
+     * app chooses that computer first. Different computers give different PendingIntents (the data URI differs).
+     */
+    static Intent openIntent(Context context, String what, String computerId) {
+        Uri.Builder uri = new Uri.Builder().scheme("rulzagent").authority("open").appendPath(what);
+        if (computerId != null && !computerId.isEmpty()) uri.appendQueryParameter("c", computerId);
         return new Intent(context, MainActivity.class)
             .setAction(Intent.ACTION_VIEW)
-            .setData(Uri.parse("rulzagent://open/" + what))
+            .setData(uri.build())
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
     }
 
     /** Opens the app; `what` tells it where to go (rulzagent://open/<what>). */
     static PendingIntent openApp(Context context, String what, int requestCode) {
-        return PendingIntent.getActivity(context, requestCode, openIntent(context, what), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return openApp(context, what, null, requestCode);
+    }
+
+    /** Opens the app on a computer (see openIntent). */
+    static PendingIntent openApp(Context context, String what, String computerId, int requestCode) {
+        return PendingIntent.getActivity(context, requestCode, openIntent(context, what, computerId), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     /** What the tile and the widget show: { state, project }, or null while the background connection isn't running. */

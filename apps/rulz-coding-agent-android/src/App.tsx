@@ -18,6 +18,7 @@ import { isDarkTheme, useApp } from './stores/app'
 import { useLink } from './stores/link'
 import { useModes } from './stores/modes'
 import { useUi } from './stores/ui'
+import { allLinks, setAppActive } from './stores/watchers'
 import { useWorkspace } from './stores/workspace'
 
 let started = false
@@ -32,6 +33,60 @@ function refreshModes(reconnected: boolean): void {
   const modes = useModes.getState()
   modes.forComputer(useLink.getState().currentId)
   void (reconnected ? modes.reconnected() : modes.refreshWanted())
+}
+
+/** The computer a tapped notification is about (rulzagent://open/project?c=<computer id>), if it says. */
+function notificationComputer(url: string): string | null {
+  const m = /[?&]c=([^&#]*)/.exec(url)
+  if (!m) return null
+  try {
+    return decodeURIComponent(m[1]) || null
+  } catch {
+    return null
+  }
+}
+
+/** Goes to the open project, once the workspace has it. */
+function showProject(): void {
+  if (!useWorkspace.getState().project) return
+  useUi.getState().go('workspace')
+  useUi.getState().setTab('chat')
+}
+
+/**
+ * A tapped notification: chooses its computer (if another one is on screen) and goes to its project once that
+ * computer's state has loaded. The tap can come before the saved computers have loaded (the app was started by it).
+ */
+function openFromNotification(computerId: string | null): void {
+  const links = useLink.getState()
+  if (!links.loaded) {
+    const off = useLink.subscribe((s) => {
+      if (!s.loaded) return
+      off()
+      openFromNotification(computerId)
+    })
+    return
+  }
+  const syncedAt = useWorkspace.getState().synced
+  const target = computerId && links.computers.some((c) => c.id === computerId) ? computerId : links.currentId
+  if (!target) return
+  if (target !== links.currentId) links.select(target)
+  else if (useWorkspace.getState().project) {
+    showProject()
+    return
+  }
+  // Once the computer's state has loaded (it may still be connecting, e.g. when the tap started the app). Given up after a while.
+  const off = useWorkspace.subscribe((s) => {
+    if (useLink.getState().currentId !== target) return stop()
+    if (s.synced <= syncedAt) return
+    stop()
+    showProject()
+  })
+  const timer = setTimeout(() => off(), 60_000)
+  const stop = (): void => {
+    clearTimeout(timer)
+    off()
+  }
 }
 
 /** Wires up the connection and the phone's buttons once. */
@@ -50,18 +105,26 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     refreshModes(true)
   })
   let active = true
+  // The computer on screen's connection; the watchers of the other computers follow setAppActive (stores/watchers.ts).
   const updateBackoff = (): void => { link.backgroundIdle = !active && !useWorkspace.getState().running }
+  const setActive = (isActive: boolean): void => {
+    active = isActive
+    updateBackoff()
+    setAppActive(isActive)
+  }
   useWorkspace.subscribe(updateBackoff)
-  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => { active = isActive; updateBackoff() })
-  else document.addEventListener('visibilitychange', () => { active = document.visibilityState === 'visible'; updateBackoff() })
-  onResume(() => { active = true; updateBackoff(); void link.check(); refreshModes(false) })
+  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
+  else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))
+  onResume(() => {
+    setActive(true)
+    // Every connection: a refused one (wrong code, locked) stays as it is, the others reconnect or check they still work.
+    for (const l of allLinks()) void l.check()
+    refreshModes(false)
+  })
   onPairingLink((url) => {
-    // A tapped notification (rulzagent://open/project): go to the project; a pending approval shows itself.
+    // A tapped notification (rulzagent://open/project?c=<computer>): choose that computer and go to its project; a pending approval shows itself.
     if (/^rulzagent:\/\/open\b/i.test(url)) {
-      if (useWorkspace.getState().project) {
-        useUi.getState().go('workspace')
-        useUi.getState().setTab('chat')
-      }
+      openFromNotification(notificationComputer(url))
       return
     }
     const parsed = parsePairingLink(url)
