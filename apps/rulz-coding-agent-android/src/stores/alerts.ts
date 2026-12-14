@@ -2,6 +2,7 @@ import { App } from '@capacitor/app'
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
+import { agentState, type AgentState } from '../lib/agentState'
 import { alertFor, DEFAULT_ALERT_PREFS, statusLine, WAITING_ID, type AlertAction, type AlertContext, type AlertPrefs } from '../lib/alerts'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { checkPress, waitingActions, type NotificationPress, type WaitingButtons } from '../lib/notificationAnswer'
@@ -18,9 +19,12 @@ import { useWorkspace } from './workspace'
 // can't be done from the background. That plugin only asks for permission to show notifications,
 // and shows them when the app runs in a desktop browser.
 
+/** The ongoing notification's text, plus the state and project the Quick Settings tile and the widget show. */
+type KeepAliveStatus = { title: string; text: string } & AgentState
+
 interface KeepAlive {
-  start(o: { title: string; text: string }): Promise<void>
-  update(o: { title: string; text: string }): Promise<{ running: boolean }>
+  start(o: KeepAliveStatus): Promise<void>
+  update(o: KeepAliveStatus): Promise<{ running: boolean }>
   stop(): Promise<void>
   setBusy(o: { busy: boolean }): Promise<void>
   notify(o: { id: number; channel: string; title: string; body: string; buttons?: WaitingButtons }): Promise<void>
@@ -125,10 +129,10 @@ export const useAlerts = create<AlertsState>((set, get) => {
     }
   }
 
-  const currentStatus = (): { title: string; text: string } => {
+  const currentStatus = (): KeepAliveStatus => {
     const ws = useWorkspace.getState()
     const state = useLink.getState().state
-    return statusLine({
+    const input = {
       computer: currentComputer()?.name ?? 'your computer',
       link: state.kind === 'connected' ? 'connected' : state.kind === 'connecting' ? 'connecting' : 'stopped',
       project: ws.project?.name,
@@ -136,7 +140,8 @@ export const useAlerts = create<AlertsState>((set, get) => {
       task: [...ws.tasks].reverse().find((t) => t.outcome === 'running')?.title,
       doing: ws.status.phase === 'idle' ? undefined : ws.status.text,
       prompt: ws.prompt
-    })
+    } as const
+    return { ...statusLine(input), ...agentState(input) }
   }
 
   /** Where answers from the notification's buttons go; none (tap-to-open only) unless the app stays connected in the background. */

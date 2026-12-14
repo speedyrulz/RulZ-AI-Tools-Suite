@@ -202,7 +202,8 @@ command shows in full in the pop-up and in the collapsed heads-up row (if not, l
 ### 9. Built-in QR scanner for pairing
 
 - **Scan QR code** on the Add computer page opens the camera in the app and pairs from the code, with the existing
-  typed-in fallback kept. Needs the camera permission, asked only when you press Scan.
+  typed-in fallback kept. Chosen: no native plugin; jsQR 1.4.0 (pure JavaScript) decodes frames from the WebView
+  camera, so nothing leaves the phone and no Google components are needed. Needs the camera permission, asked only when you press Scan.
 - The scanner plugin is chosen by the orchestrator before the step is handed out (an official Capacitor scanner
   if it fits). It must work in a sideloaded APK without extra Google components, and must not send anything off
   the phone.
@@ -317,8 +318,8 @@ Version numbers moved on 2026-12-14: the Coding Agent features plan released Cod
 | Release | Status |
 | --- | --- |
 | A. Android 0.15.0 | Shipped 2026-12-13 (PR #554) |
-| B. Android 0.18.0 | Built 2026-12-13, waiting for the owner's phone test |
-| C. Android 0.19.0 | Not started |
+| B. Android 0.18.0 | Shipped 2026-12-14 (PR #567), tested on the owner's phone |
+| C. Android 0.19.0 | Built 2026-12-14, waiting for the owner's phone test |
 | D. Coding Agent (next free) + Android 0.20.0 | Not started |
 | E. Android 0.21.0 | Not started |
 

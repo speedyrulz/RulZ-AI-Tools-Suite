@@ -3,6 +3,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { Toaster } from 'sonner'
 import { ApprovalSheet } from './components/ApprovalSheet'
 import { LinkBanner } from './components/LinkStatus'
+import { ShareHost } from './components/ShareHost'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
@@ -113,6 +114,7 @@ export function App() {
       {page}
       {ready && currentId && <LinkBanner />}
       {ready && currentId && <ApprovalSheet />}
+      {loaded && <ShareHost />}
       <Sheet
         open={!!pairing}
         onOpenChange={(o) => !o && setPairing(null)}
