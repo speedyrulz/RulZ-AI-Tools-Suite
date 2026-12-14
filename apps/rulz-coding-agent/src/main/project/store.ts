@@ -28,7 +28,6 @@ export interface ProjectData {
   /** The results of the last runs of the saved checks, per task (for "Fix these" and "This changed on purpose"). */
   checkRuns?: CheckRun[]
   /** The owner's remembered yes for starting the app for the saved checks: the exact command and its start script's key. */
-  checkStartYes?: { command: string; script: string }
 }
 
 const MAX_TIMELINE = 600
@@ -56,12 +55,23 @@ export const emptyProject = (path: string): ProjectData => ({
 
 /** Trims what is saved: old timeline items, old tasks, long step output. */
 export function trimForSave(data: ProjectData): ProjectData {
+  const tasks = data.tasks.slice(-MAX_TASKS)
+  // A check retired by a task still in the history stays (Undo of that task brings it back); the cap is for the rest.
+  const kept = new Set(tasks.map((t) => t.id))
+  const undoable = (c: SavedCheck): boolean => !!c.retiredBy && kept.has(c.retiredBy)
   return {
     ...data,
-    ...(data.checks ? { checks: [...data.checks.filter((c) => !c.retiredAt), ...data.checks.filter((c) => c.retiredAt).slice(-MAX_RETIRED_CHECKS)] } : {}),
+    ...(data.checks
+      ? {
+          checks: [
+            ...data.checks.filter((c) => !c.retiredAt || undoable(c)),
+            ...data.checks.filter((c) => c.retiredAt && !undoable(c)).slice(-MAX_RETIRED_CHECKS)
+          ]
+        }
+      : {}),
     ...(data.checkRuns ? { checkRuns: data.checkRuns.slice(-MAX_CHECK_RUNS) } : {}),
     timeline: data.timeline.slice(-MAX_TIMELINE),
-    tasks: data.tasks.slice(-MAX_TASKS).map((t) => ({
+    tasks: tasks.map((t) => ({
       ...t,
       steps: t.steps.map((s) => (s.output && s.output.length > MAX_STEP_OUTPUT ? { ...s, output: `…${s.output.slice(-MAX_STEP_OUTPUT)}` } : s))
     }))

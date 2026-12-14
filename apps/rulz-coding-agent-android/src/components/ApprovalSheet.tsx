@@ -56,7 +56,7 @@ export function ApprovalSheet() {
 
   const open = prompt?.kind === 'approval'
   const req = open ? prompt : null
-  const decide = (decision: 'allow' | 'allow-task' | 'allow-always' | 'deny'): void => {
+  const decide = (decision: 'allow' | 'allow-task' | 'deny'): void => {
     if (req && armedFor.current === req.id && arming.current?.isArmed()) void answer(req.id, { kind: 'approval', decision })
   }
   const dim = !armed && 'opacity-50'
@@ -74,11 +74,6 @@ export function ApprovalSheet() {
         <div className="grid w-full grid-cols-2 gap-2">
           <Button aria-disabled={!armed} className={cn(dim)} onClick={() => decide('deny')}>Don’t allow</Button>
           <Button aria-disabled={!armed} className={cn(dim)} onClick={() => decide('allow-task')}>Allow for this task</Button>
-          {req?.remember && (
-            <Button aria-disabled={!armed} className={cn('col-span-2', dim)} onClick={() => decide('allow-always')}>
-              {req.remember}
-            </Button>
-          )}
           <Button variant="primary" size="lg" aria-disabled={!armed} className={cn('col-span-2', dim)} onClick={() => decide('allow')}>
             Allow
           </Button>

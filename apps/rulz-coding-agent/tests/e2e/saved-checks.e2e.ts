@@ -73,7 +73,12 @@ beforeAll(async () => {
   // The app: no favicon (a 404 for it must not count), a working list, a broken one and a page that never answers.
   server = createServer((req, res) => {
     const path = req.url ?? ''
-    if (path.startsWith('/slow')) return void setTimeout(() => res.end(LIST(true)), 20_000)
+    if (path.startsWith('/slow')) {
+      // Cleared when the check window gives up, so nothing keeps the server (and the test) waiting.
+      const timer = setTimeout(() => res.end(LIST(true)), 20_000)
+      req.on('close', () => clearTimeout(timer))
+      return
+    }
     if (path.startsWith('/list')) {
       res.setHeader('content-type', 'text/html')
       return void res.end(LIST(!path.includes('broken')))
@@ -88,7 +93,16 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await app?.close().catch(() => undefined)
+  // Electron gets a bounded time to quit, then it is killed.
+  if (app) {
+    const closed = app.close().then(
+      () => true,
+      () => false
+    )
+    const quit = await Promise.race([closed, new Promise<boolean>((r) => setTimeout(() => r(false), 10_000))])
+    if (!quit) app.process().kill()
+  }
+  server?.closeAllConnections()
   await new Promise<void>((r) => (server ? server.close(() => r()) : r()))
   rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 })

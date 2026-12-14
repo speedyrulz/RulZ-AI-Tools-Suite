@@ -200,11 +200,10 @@ aliases, line breaks and encoded scripts are all seen through). Deleted files go
 
 Saved checks: saving one needs no approval; trying out its page the first time asks at the careful level, like the
 agent's own page checks (one question per run when the app runs them). Starting your app for them is asked like any
-command: at balanced and careful, and every time when the command has risks. A start command the safety rules refuse
-never runs, and a check that needed it says it could not run. The question offers **Always allow for saved checks**
-(only for a command with no risks): the yes is then kept for this project, tied to the exact command and the start
-script it runs (`package.json` scripts, or the size and time of the file the command names), and asked again as soon as
-either changes.
+command: at balanced and careful, and every time when the command has risks; it is never remembered, and **Allow
+for this task** on these questions counts only once (it never covers the agent's own commands). A start command the
+safety rules refuse never runs, and a check that needed it says it could not run. If the start script (`package.json`
+scripts, or the file the command names) changes between your yes and the start, the app is not started.
 
 The question starts on **Don't allow**, and its buttons wait a moment before they work, so a key pressed while
 typing can never approve anything. `Esc` in a dialog or menu only closes it; it stops the task only when nothing

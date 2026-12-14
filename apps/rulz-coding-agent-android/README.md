@@ -56,8 +56,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   what is broken without changing anything; **Fix these** then fixes it), Undo last task, Reverse engineering, History (go
   back to before any task), Notes, Settings.
 - **Saved checks**: after a task that changes files, the computer runs the project's saved checks; the phone shows the
-  notice ("3 of 4 saved checks still work.") with **Fix these** and **This changed on purpose**, and **Always allow for
-  saved checks** on the question to start the app. The Checks list itself is only on the computer.
+  notice ("3 of 4 saved checks still work.") with **Fix these** and **This changed on purpose**. The Checks list itself
+  is only on the computer.
 - **Notifications** (Settings > Notifications): when a task finishes (with the agent's last words), and when it waits
   for you: a permission request, a question or a pause. Tap one to go to the project. They come only while the app
   isn't on screen, and a waiting notification disappears once it's answered, here or on the computer. To get them

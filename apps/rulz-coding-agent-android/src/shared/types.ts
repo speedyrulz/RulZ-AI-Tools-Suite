@@ -377,8 +377,6 @@ export interface ApprovalRequest {
   risk?: string
   /** The exact command or file under "Show details". */
   detail: string
-  /** When set, a third button with this label lets the owner say yes for good (answer `allow-always`); only offered where the app can remember it. */
-  remember?: string
 }
 
 export interface QuestionRequest {
@@ -398,8 +396,7 @@ export interface StuckRequest {
 export type PendingPrompt = ApprovalRequest | QuestionRequest | StuckRequest
 
 export type PromptAnswer =
-  /** `allow-always` only counts for a question that offered it (`remember`); otherwise it is taken as `allow`. */
-  | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'allow-always' | 'deny' }
+  | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'deny' }
   | { kind: 'question'; text: string }
   | { kind: 'stuck'; decision: 'continue' | 'change' | 'stop'; text?: string }
 
