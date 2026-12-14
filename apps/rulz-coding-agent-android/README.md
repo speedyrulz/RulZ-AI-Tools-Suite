@@ -84,7 +84,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
     unlocked, Allow is one tap, but a tap within one second of the notification appearing is ignored, so a tap
     meant for something else doesn't allow by accident. Allow opens the app on the request instead of acting from
     the notification on Android 7 to 11, when the request has a risk warning, and when the command is not one short
-    line (over 200 characters, or more than one line), so Allow only acts on a command you can see in full.
+    line (over 200 characters, or more than one line) of plain characters (English letters, digits and punctuation,
+    with single spaces), so Allow only acts on a command you can see in full.
   - **Question**: **Reply** opens a text box in the notification; an empty reply sends nothing.
   - **Pause**: **Keep going** or **Stop**.
   - **Reply** and **Keep going** ask you to unlock the phone first, like Allow (Android 12 and later; on Android 7

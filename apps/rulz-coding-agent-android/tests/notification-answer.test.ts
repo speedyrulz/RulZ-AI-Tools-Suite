@@ -77,6 +77,13 @@ describe('Allow from the notification', () => {
     expect(allowFromNotification(approval({ detail: 'ls -la' }))).toBe(true)
   })
 
+  it('only for plain printable ASCII (an allow list): blank fillers and other scripts open the app', () => {
+    for (const code of [0x115f, 0x1160, 0x3164, 0xffa0, 0x2800, 0x180e, 0xad, 0x34f, 0x2060, 0x2064, 0x301, 0xe9]) {
+      expect(allowFromNotification(approval({ detail: `ls${String.fromCharCode(code)}x` })), code.toString(16)).toBe(false)
+    }
+    expect(allowFromNotification(approval({ detail: 'git commit -m "fix: a/b (c) [d] {e} ~!@#$%^&*_+=|\\;:,.<>?`' }))).toBe(true)
+  })
+
   it('not for an empty command', () => {
     expect(allowFromNotification(approval({ detail: '' }))).toBe(false)
     expect(allowFromNotification(approval({ detail: '   \n ' }))).toBe(false)

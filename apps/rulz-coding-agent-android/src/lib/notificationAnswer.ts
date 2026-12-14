@@ -25,6 +25,8 @@ const HIDDEN = new RegExp(
  * characters (no-break space U+00A0, U+1680, U+2000-U+200A, U+202F, U+205F, U+3000).
  */
 const PADDING = new RegExp('  |[' + ch(0xa0) + ch(0x1680) + range(0x2000, 0x200a) + ch(0x202f) + ch(0x205f) + ch(0x3000) + ']')
+/** What Allow may act on from the notification: printable ASCII, words separated by single spaces. */
+const PLAIN = /^[\x21-\x7e]+(?: [\x21-\x7e]+)*$/
 /** Line breaks, for the first line of a command: CR LF, LF, CR, NEL, line and paragraph separators. */
 const LINE_BREAK = new RegExp('\\r\\n|[\\n\\r' + ch(0x85) + ch(0x2028) + ch(0x2029) + ']')
 
@@ -40,8 +42,10 @@ export function detailLine(prompt: ApprovalRequest): string {
 export function allowFromNotification(prompt: ApprovalRequest): boolean {
   // Tested before trimming: trim() also removes U+FEFF, U+2028 and U+2029 at the ends.
   if (HIDDEN.test(prompt.detail)) return false
-  const detail = prompt.detail.trim()
-  return !prompt.risk?.trim() && detail.length > 0 && detail.length <= MAX_ALLOW_DETAIL && !PADDING.test(detail)
+  // Only plain ASCII spaces are trimmed; then an allow list, not a block list: printable ASCII with single
+  // spaces. Anything else (other scripts, invisible or blank fillers, padding) opens the app instead.
+  const detail = prompt.detail.replace(/^ +| +$/g, '')
+  return !prompt.risk?.trim() && detail.length > 0 && detail.length <= MAX_ALLOW_DETAIL && PLAIN.test(detail) && !PADDING.test(detail)
 }
 
 /** What the notification's buttons answer: sent to KeepAlivePlugin.notify, which puts it in each button. */

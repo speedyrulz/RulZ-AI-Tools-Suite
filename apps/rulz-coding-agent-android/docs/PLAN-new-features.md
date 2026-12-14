@@ -144,7 +144,8 @@ Safety:
   200 characters, with no markdown removed. **Allow acts from the notification only when that line is the whole
   command**: it opens the app instead when the request has a risk warning, or when the command is more than one
   line or longer than 200 characters (`MAX_ALLOW_DETAIL` in `src/lib/notificationAnswer.ts`), or is empty, or has
-  characters that hide or reorder text. While Allow acts from the notification, the collapsed (heads-up) row shows
+  anything but printable ASCII with single spaces (an allow list, so hidden, reordering, blank or padding
+  characters can't make a command look like something else). While Allow acts from the notification, the collapsed (heads-up) row shows
   that command, since it shows only one line of text next to the buttons; the expanded text keeps the action, the
   risk and the command.
 - The notification is private with a title-only public version ("Permission needed · project"). Don't allow and
