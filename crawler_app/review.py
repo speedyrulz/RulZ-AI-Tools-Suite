@@ -26,7 +26,7 @@ from image_detection.prompts import REFINE_EVIDENCE_MAX, REFINE_EXAMPLES_BUDGET,
 
 from .fetcher import FetchedImage
 from .folder import LOCAL_IMAGE_EXTS
-from .storage import REPLACE_TRIES, _plain_name, _unlink_quietly, _ZipStream, entry_tags, json_bytes, run_tags
+from .storage import REPLACE_TRIES, _plain_name, contained, _unlink_quietly, _ZipStream, entry_tags, json_bytes, run_tags
 from .urls import file_stem
 
 REVIEW_DIR = "_review"
@@ -203,19 +203,6 @@ def read_near_misses(folder: Path) -> tuple[list[dict[str, Any]], bool]:
     return out, bool(doc.get("capped"))
 
 
-def contained(path: Path | str, root: Path | str) -> Path | None:
-    """The real path of `path` (symlinks resolved) if it lies inside the real path of `root`, else None.
-    Nothing a run's json files say is trusted to point outside the folder it belongs to."""
-    try:
-        real_root = os.path.realpath(root)
-        real = os.path.realpath(path)
-        if os.path.commonpath([real_root, real]) != real_root or real == real_root:
-            return None
-    except (OSError, ValueError):  # another drive, an unusable path
-        return None
-    return Path(real)
-
-
 def scan_root_of(meta: dict[str, Any]) -> str | None:
     """The folder a folder-scan run read from, as recorded in its matches.json (`scan_root`); None for any other
     run, and for a run from before 1.12.0 (whose near-misses do not exist)."""
@@ -359,22 +346,22 @@ def wrong_examples(
 
 def recheck_items(folder: Path) -> list[dict[str, Any]]:
     """The pictures of a finished run, to be judged again: every match in matches.json (the ones hidden behind a
-    larger copy too) and every near-miss. [{path, url, page}]; `path` is where the file should be (it may be
-    missing: the run reports it). Raises OSError / ValueError when matches.json cannot be read."""
+    larger copy too) and every near-miss. [{path, url, page, name}]; `path` is where the file should be (it may be
+    missing: the run reports it), or None when the entry points outside where it may (the run reads nothing then). Raises OSError / ValueError when matches.json cannot be read."""
     doc = json.loads((folder / "matches.json").read_text(encoding="utf-8"))
     if not isinstance(doc, dict):
         raise ValueError("matches.json is not an object")
     items: list[dict[str, Any]] = []
-    outside = folder / REVIEW_DIR / "(outside this search)"  # never exists: read as a missing file, an error
     for e in doc.get("matches") or []:
         if isinstance(e, dict) and _plain_name(e.get("file")):
-            items.append({"path": contained(folder / e["file"], folder) or outside, "url": str(e.get("url") or ""),
-                          "page": str(e.get("page") or "")})
+            items.append({"path": contained(folder / e["file"], folder), "url": str(e.get("url") or ""),
+                          "page": str(e.get("page") or ""), "name": e["file"]})
     near, _ = read_near_misses(folder)
     scan_root = scan_root_of(doc)
     for nm in near:
         path = near_miss_path(folder, nm, scan_root)
-        items.append({"path": path or outside, "url": str(nm.get("url") or ""), "page": str(nm.get("page") or "")})
+        items.append({"path": path, "url": str(nm.get("url") or ""), "page": str(nm.get("page") or ""),
+                      "name": str(nm.get("file") or nm.get("source_path") or nm["key"])})
     return items
 
 

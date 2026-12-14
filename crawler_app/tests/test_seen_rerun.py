@@ -216,3 +216,47 @@ def test_a_seen_file_with_too_many_entries_is_read_as_no_list(tmp_path, monkeypa
     monkeypatch.setattr(seen_mod, "MAX_ENTRIES", 3)
     (tmp_path / "seen.json.gz").write_bytes(gzip.compress(json.dumps({"version": 1, "urls": [], "sha256": list("abcd")}).encode()))
     assert load_seen(tmp_path) is None
+
+
+# ---- second round -------------------------------------------------------------------------------------------
+
+
+def test_the_write_budget_is_under_the_read_limit_and_the_largest_file_written_is_read_back(tmp_path, monkeypatch):
+    import crawler_app.seen as seen_mod
+
+    # as shipped: every hash the writer may hold, plus the whole budget of addresses, unpacks under the read limit
+    hashes_max = seen_mod.MAX_ENTRIES * (seen_mod.MAX_SHA_LEN + 4)
+    assert hashes_max < seen_mod.WRITE_BUDGET_BYTES < seen_mod.MAX_DECOMPRESSED_BYTES
+    # the same proportions at a small scale, with the biggest content the writer accepts
+    monkeypatch.setattr(seen_mod, "MAX_ENTRIES", 400)
+    monkeypatch.setattr(seen_mod, "MAX_URL_LEN", 2000)
+    monkeypatch.setattr(seen_mod, "WRITE_BUDGET_BYTES", 600_000)
+    monkeypatch.setattr(seen_mod, "MAX_DECOMPRESSED_BYTES", 700_000)
+    s = SeenSet()
+    s.add_urls([f"https://example.com/{i:05d}/" + "x" * 1960 for i in range(400)])  # 800 KB of addresses: over budget
+    for i in range(400):
+        s.add_sha(f"{i:064x}")
+    s.write(tmp_path)
+    got = load_seen(tmp_path)
+    assert got is not None  # not dropped on reading
+    urls, shas = got
+    assert shas == s.sha256 and 0 < len(urls) < 400 and urls <= s.urls  # all hashes, as many addresses as fit
+    raw = gzip.decompress((tmp_path / "seen.json.gz").read_bytes())
+    assert len(raw) <= seen_mod.WRITE_BUDGET_BYTES < seen_mod.MAX_DECOMPRESSED_BYTES
+
+
+def test_a_second_gzip_member_or_trailing_bytes_make_the_list_unreadable(tmp_path):
+    one = gzip.compress(b'{"version":1,"urls":[],"sha256":["' + b"a" * 64 + b'"]}')
+    extra = gzip.compress(b"x" * 1000)
+    for blob in (one + extra, one + b"trailing garbage", one + b"\0" * 8):
+        (tmp_path / "seen.json.gz").write_bytes(blob)
+        assert load_seen(tmp_path) is None
+    (tmp_path / "seen.json.gz").write_bytes(one)
+    assert load_seen(tmp_path) == (set(), {"a" * 64})
+
+
+def test_a_hash_that_is_not_hash_sized_is_not_kept():
+    s = SeenSet()
+    s.add_sha("a" * 65)
+    s.add_sha("b" * 64)
+    assert s.sha256 == {"b" * 64}

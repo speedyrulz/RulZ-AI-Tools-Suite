@@ -545,3 +545,75 @@ def test_a_match_file_name_that_leaves_the_run_folder_is_skipped_by_recheck_and_
 
     paths = [str(i["path"]) for i in recheck_items(folder)]
     assert str(outside) not in paths and not any("elsewhere" in p for p in paths)
+
+
+# ---- second round: no stand-in path, and every route that serves a run file checks containment -------------
+
+
+def test_a_rejected_entry_gets_no_path_at_all_so_a_planted_link_is_never_read(tmp_path):
+    from crawler_app.review import recheck_items
+
+    folder, items, orig = _source_run(tmp_path)
+    secret = write_pic(tmp_path / "elsewhere", "secret", PURPLE)
+    # a link under the name an earlier version used as a stand-in path, if links can be made here
+    (folder / "_review").mkdir(exist_ok=True)
+    try:
+        (folder / "_review" / "(outside this search)").symlink_to(secret)
+    except OSError:
+        pass
+    _tamper(folder, "green", secret)  # the referenced original now points outside the recorded scan folder
+    got = recheck_items(folder)
+    assert [i["path"] is None for i in got].count(True) == 1  # exactly the tampered one: no path, nothing to read
+    assert all(i["path"] is None or "(outside" not in str(i["path"]) for i in got)
+    svc = PicFake()
+    with make_client(tmp_path, svc) as c:
+        tag = {"id": "red_shape", "rubric": NEW_RUBRIC, "threshold": 0.7}
+        run = wait_final(c, c.post(f"/api/history/{folder.name}/recheck", json={"tags": [tag]}).json()["run_id"])
+    assert sha_of(PURPLE) not in svc.seen
+    # two red matches and the yellow copy were judged; the tampered one and the missing original are errors
+    assert run["stats"]["fetch_errors"] == 2 and run["stats"]["images_found"] == 5
+    assert any("not inside this search" in e for e in run["errors"])
+
+
+def test_every_route_that_serves_a_run_file_refuses_one_that_resolves_outside_the_run(tmp_path, monkeypatch):
+    import os
+
+    name, keys = _review_setup(tmp_path)
+    folder = tmp_path / "out" / name
+    match = next(p for p in folder.iterdir() if p.name.startswith("red_"))
+    secret = write_pic(tmp_path / "elsewhere", "secret", PURPLE)
+    real_realpath = os.path.realpath
+
+    def planted(p, *a, **kw):  # as if that match file were a link to the secret
+        return real_realpath(secret if Path(p) == match else p, *a, **kw)
+
+    with make_client(tmp_path, PicFake()) as c:
+        assert c.get(f"/api/history/{name}/files/{match.name}").status_code == 200
+        z = c.get(f"/api/history/{name}/zip", params={"min_confidence": 0.0})
+        with zipfile.ZipFile(io.BytesIO(z.content)) as zf:
+            assert match.name in zf.namelist()
+        c.post(f"/api/history/{name}/labels", json={"tag_id": "red_shape", "key": match.name, "value": True})
+        monkeypatch.setattr(os.path, "realpath", planted)
+        assert c.get(f"/api/history/{name}/files/{match.name}").status_code == 404
+        z = c.get(f"/api/history/{name}/zip", params={"min_confidence": 0.0})
+        with zipfile.ZipFile(io.BytesIO(z.content)) as zf:
+            assert match.name not in zf.namelist() and "matches.json" in zf.namelist()
+        r = c.get(f"/api/history/{name}/labels-export", params={"tag": "red_shape"})
+        assert r.status_code == 400  # the one marked picture is outside the run: left out, so nothing to export
+        monkeypatch.undo()
+
+
+def test_a_live_run_does_not_serve_a_file_that_resolves_outside_its_folder(tmp_path, monkeypatch):
+    import os
+
+    svc = PicFake()
+    src = photos(tmp_path, red=RED)
+    secret = write_pic(tmp_path / "elsewhere", "secret", PURPLE)
+    real_realpath = os.path.realpath
+    with make_client(tmp_path, svc) as c:
+        run = wait_final(c, c.post("/api/runs", json={"folder": str(src), "tag": TAG, "threshold": 0.7}).json()["run_id"], 30)
+        file = c.get(f"/api/runs/{run['id']}").json()["matches"][0]["file"]
+        assert c.get(f"/api/runs/{run['id']}/files/{file}").status_code == 200
+        monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: real_realpath(secret if Path(p).name == file else p, *a, **k))
+        assert c.get(f"/api/runs/{run['id']}/files/{file}").status_code == 404
+        monkeypatch.undo()

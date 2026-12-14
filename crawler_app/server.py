@@ -711,11 +711,10 @@ def create_app(
     async def download_file(run_id: str, name: str, request: Request):
         run = _run(request, run_id)
         # Only names this run saved are served, so no path can escape the run folder.
-        if run.storage is None or not run.storage.has_file(name):
+        path = run.storage.file_path(name) if run.storage is not None else None  # None also for a link leaving the folder
+        if path is None or not await asyncio.to_thread(path.is_file):  # deleted by hand
             raise HTTPException(404, "no such file")
-        if not await asyncio.to_thread((run.storage.folder / name).is_file):  # deleted by hand
-            raise HTTPException(404, "no such file")
-        return FileResponse(run.storage.folder / name)
+        return FileResponse(path)
 
     # ---- history: every run folder on disk, including ones from before this app was started ----
 
@@ -752,9 +751,10 @@ def create_app(
         st = await asyncio.to_thread(_history_storage, name)
         # Only names listed in matches.json, so no path can escape; the listing is cached, so check
         # the file is still there (it may have been deleted by hand since).
-        if not st.has_file(file) or not await asyncio.to_thread((st.folder / file).is_file):
+        path = st.file_path(file)
+        if path is None or not await asyncio.to_thread(path.is_file):
             raise HTTPException(404, "no such file")
-        return FileResponse(st.folder / file)
+        return FileResponse(path)
 
     @app.get("/api/history/{name}/zip")
     async def history_zip(name: str, min_confidence: float = 0.0, tag: str | None = None):
