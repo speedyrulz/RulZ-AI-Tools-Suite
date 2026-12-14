@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { invoke } from '../lib/api'
 import { isUnknownChannel } from '../lib/modeLogic'
 import { createPdfStore, type PdfSource } from '../lib/pdfUpload'
+import { checkShared, releaseShared, sharedSources, type SharedPdf } from '../lib/share'
 import { useLink } from './link'
 import { useWorkspace } from './workspace'
 
@@ -19,6 +20,19 @@ export const sourceOf = (f: File): PdfSource => ({
   type: f.type,
   slice: async (start, end) => new Uint8Array(await f.slice(start, end).arrayBuffer())
 })
+
+/**
+ * Attaches PDFs shared from another app: the same limits and sentences as the picker. Each file is read
+ * from the phone in pieces when its upload asks for the next one. Returns the sentences for files left out.
+ */
+export function addSharedPdfs(files: SharedPdf[]): string[] {
+  const { accepted, problems } = checkShared(files, usePdf.getState().chips.length)
+  const left = files.filter((f) => !accepted.includes(f))
+  if (accepted.length) usePdf.getState().add(sharedSources(accepted))
+  // Native keeps a shared file's address only until it is not needed: the ones left out are forgotten now.
+  releaseShared(left)
+  return problems
+}
 
 /** Keeps the scope current whatever tab is showing (a project or computer switch stops uploads for the old one). */
 const syncScope = (): void => {

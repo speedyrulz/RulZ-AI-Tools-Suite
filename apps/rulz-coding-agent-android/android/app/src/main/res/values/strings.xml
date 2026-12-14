@@ -4,4 +4,10 @@
     <string name="title_activity_main">RulZ Agent</string>
     <string name="package_name">com.rulz.codingagent.android</string>
     <string name="custom_url_scheme">com.rulz.codingagent.android</string>
+    <string name="tile_label">RulZ Agent</string>
+    <string name="tile_not_connected">Open the app to connect</string>
+    <string name="widget_not_connected">Open the app to connect</string>
+    <string name="widget_description">What the agent is doing, and where. Tap to open the app.</string>
+    <string name="widget_preview_state">Working</string>
+    <string name="widget_preview_project">my-project</string>
 </resources>

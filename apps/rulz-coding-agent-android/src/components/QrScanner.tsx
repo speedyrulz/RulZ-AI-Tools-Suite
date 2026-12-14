@@ -1,0 +1,116 @@
+import jsQR from 'jsqr'
+import { useEffect, useRef, useState } from 'react'
+import { Button, Sheet, Spinner } from './ui'
+import { type Computer } from '../lib/computers'
+import { cameraProblem, frameSize, interpretScan, NOT_A_PAIRING_LINK, shouldDecode } from '../lib/qrScan'
+
+/**
+ * Full-screen camera view that reads a pairing QR code. The camera starts only when this opens (that is when Android
+ * asks for permission) and every track is stopped when it closes, unmounts or the app goes to the background.
+ * The Sheet is a dialog, so the Android back button closes it like the other dialogs.
+ */
+export function QrScanner({ open, onClose, onPair }: { open: boolean; onClose: () => void; onPair: (c: Omit<Computer, 'id'>) => void }) {
+  return (
+    <Sheet open={open} onOpenChange={(o) => !o && onClose()} title="Scan QR code" full footer={<Button onClick={onClose}>Close</Button>}>
+      {open && <Camera onPair={onPair} />}
+    </Sheet>
+  )
+}
+
+function Camera({ onPair }: { onPair: (c: Omit<Computer, 'id'>) => void }) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const onPairRef = useRef(onPair)
+  onPairRef.current = onPair
+  const [status, setStatus] = useState<'starting' | 'scanning'>('starting')
+  const [problem, setProblem] = useState('')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    let stream: MediaStream | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let stopped = false
+    let last: number | null = null
+    const canvas = document.createElement('canvas')
+
+    const stop = (): void => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+      timer = null
+      stream?.getTracks().forEach((t) => t.stop())
+      stream = null
+      const v = videoRef.current
+      if (v) v.srcObject = null
+    }
+
+    const tick = (): void => {
+      if (stopped) return
+      timer = setTimeout(tick, 100)
+      const video = videoRef.current
+      if (!video || video.readyState < 2 || !shouldDecode(Date.now(), last)) return
+      last = Date.now()
+      const { width, height } = frameSize(video.videoWidth, video.videoHeight)
+      if (!width) return
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })
+      if (!ctx) return
+      ctx.drawImage(video, 0, 0, width, height)
+      const code = jsQR(ctx.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: 'dontInvert' })
+      if (!code?.data) return
+      const result = interpretScan(code.data)
+      if (result.kind === 'other') return setNotice(NOT_A_PAIRING_LINK)
+      stop()
+      onPairRef.current(result.computer)
+    }
+
+    const onHidden = (): void => {
+      if (document.visibilityState === 'hidden') stop()
+    }
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('pagehide', stop)
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setProblem('The camera is not available here. Paste the link below instead.')
+    } else {
+      navigator.mediaDevices
+        .getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+        .then(async (s) => {
+          if (stopped) return s.getTracks().forEach((t) => t.stop())
+          stream = s
+          const video = videoRef.current
+          if (!video) return stop()
+          video.srcObject = s
+          await video.play().catch(() => undefined)
+          if (stopped) return
+          setStatus('scanning')
+          tick()
+        })
+        .catch((err: unknown) => {
+          if (!stopped) setProblem(cameraProblem(err))
+        })
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('pagehide', stop)
+      stop()
+    }
+  }, [])
+
+  return (
+    <div className="flex h-full flex-col gap-3 px-4 pb-3">
+      <div className="relative min-h-0 flex-1 overflow-hidden rounded-xl bg-bg">
+        <video ref={videoRef} className="absolute inset-0 h-full w-full object-cover" playsInline muted />
+        {!problem && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            {status === 'starting' ? <Spinner className="text-accent" /> : <div className="aspect-square w-3/4 max-w-72 rounded-2xl border-2 border-text/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />}
+          </div>
+        )}
+        {problem && <p className="absolute inset-0 flex items-center justify-center px-6 text-center text-[15px] text-muted">{problem}</p>}
+      </div>
+      <p className="text-center text-[14px] text-muted" aria-live="polite">
+        {notice || 'Point the camera at the QR code in RulZ Coding Agent’s Settings'}
+      </p>
+    </div>
+  )
+}
