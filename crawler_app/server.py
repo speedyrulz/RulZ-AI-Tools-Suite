@@ -633,6 +633,17 @@ def create_app(
         if body.use_signin and not request_is_local(request):
             raise HTTPException(403, SIGNIN_LOCAL_ONLY)
 
+    def _queue_signin_from_this_pc(request: Request) -> None:
+        """The queue's Resume and Skip, and a Cancel of any search while the queue is not paused, can make the queue start
+        its next search (it starts one whenever nothing runs). When a waiting search would use a saved sign-in, only
+        this PC may do that (403): from another device it would start a signed-in crawl nobody there may start
+        directly."""
+        if request_is_local(request):
+            return
+        if any(it.get("state") == "waiting" and isinstance(it.get("request"), dict) and it["request"].get("use_signin")
+               for it in list(queue_store.items)):
+            raise HTTPException(403, "A waiting search uses a saved sign-in: " + SIGNIN_LOCAL_ONLY)
+
     @app.post("/api/runs")
     async def create_run(body: RunIn, request: Request):
         _signin_from_this_pc(body, request)
@@ -700,6 +711,8 @@ def create_app(
     @app.post("/api/runs/{run_id}/resume")
     async def resume(run_id: str, request: Request):
         run = _run(request, run_id)
+        if run.opts.use_signin and not run.finished and not request_is_local(request):
+            raise HTTPException(403, SIGNIN_LOCAL_ONLY)  # a paused signed-in search goes on only from this PC
         if run.status == "paused":
             seen = run.control_count
             up = (await run.svc.health())["server"] == "up"
@@ -715,6 +728,8 @@ def create_app(
     @app.post("/api/runs/{run_id}/cancel")
     async def cancel(run_id: str, request: Request):
         run = _run(request, run_id)
+        if not run.finished and not queue_store.paused:
+            _queue_signin_from_this_pc(request)  # with nothing left running, the queue would start its next search
         run.cancel()
         await run.wait_bounded()  # not wait(): a hung browser must not hang this request (the run goes on ending by itself)
         return {"status": run.status}
@@ -1006,12 +1021,14 @@ def create_app(
         return _queue_view()
 
     @app.post("/api/queue/resume")
-    async def queue_resume():
+    async def queue_resume(request: Request):
+        _queue_signin_from_this_pc(request)
         queue_store.paused = False
         return _queue_view()
 
     @app.post("/api/queue/skip")
     async def queue_skip(request: Request):
+        _queue_signin_from_this_pc(request)
         runner = getattr(request.app.state, "queue_runner", None)
         if runner is None or not await runner.skip_current():
             raise HTTPException(409, "No search from the queue is running.")

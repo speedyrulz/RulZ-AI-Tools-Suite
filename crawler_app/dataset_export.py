@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import os
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -110,23 +111,27 @@ def load_saved_settings(path: Path) -> SavedSettings:
     return SavedSettings.model_validate(current)
 
 
+_SETTINGS_LOCK = threading.Lock()
+
+
 def save_settings(path: Path, value: SavedSettings) -> None:
     """Atomic: written beside the file and renamed over it (retried: on Windows a reader can hold it for a moment)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".part")
-    tmp.write_bytes(json_bytes(value.model_dump(), indent=2))
-    for attempt in range(10):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 9:
-                try:
-                    tmp.unlink()
-                except OSError:
-                    pass
-                raise
-            time.sleep(0.05)
+    with _SETTINGS_LOCK:  # two saves at once would share the .part file
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_bytes(json_bytes(value.model_dump(), indent=2))
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+                    raise
+                time.sleep(0.05)
 
 
 # ---- which pictures, and where they go -----------------------------------------------------------------
@@ -135,7 +140,7 @@ def save_settings(path: Path, value: SavedSettings) -> None:
 @dataclass(frozen=True)
 class Item:
     file: str  # the file's name in the run folder
-    path: Path  # its real path (inside the run folder)
+    path: Path | None  # its real path (inside the run folder); None: missing, or a link leaving the folder
     stem: str  # the exported files' name without extension, unique in this export
 
 
@@ -196,8 +201,8 @@ def select_items(st: RunStorage, min_confidence: float, tag: str | None) -> list
     stems = unique_stems(names)
     items = []
     for name, stem in zip(names, stems):
-        path = st.file_path(name)  # None: not one of the run's files, or a link leaving the folder
-        items.append(Item(name, path if path is not None else st.folder / name, stem))
+        # None: not one of the run's files, or a link leaving the folder; counted as failed, never read
+        items.append(Item(name, st.file_path(name), stem))
     return items
 
 
@@ -334,7 +339,9 @@ def render_image(
         src.seek(0)  # the first frame of an animated picture
         src.load()
         fmt = src.format
-        icc = src.info.get("icc_profile")
+        # a profile is kept only when the pixels stay in its colour space: a CMYK (or YCbCr, LAB) picture becomes
+        # RGB below, and RGB pixels tagged with a CMYK profile show wrong colours
+        icc = src.info.get("icc_profile") if src.mode not in ("CMYK", "YCbCr", "LAB", "HSV") else None
         img = ImageOps.exif_transpose(src)  # a copy, rotated; the format name is lost with it
     img = _normal_mode(img)
     if crop and img.width != img.height:
@@ -412,6 +419,7 @@ class Job:
     message: str = ""
     cancel_requested: bool = False
     task: asyncio.Task | None = None
+    writes: set[asyncio.Future] = field(default_factory=set)  # picture writes in progress
     started: float = field(default_factory=time.monotonic)
     finished: float | None = None
 
@@ -435,6 +443,9 @@ class Job:
 async def _export_one(job: Job, item: Item, svc: Any) -> None:
     """One picture. Counts into the job; raises only ModelServerDown (the whole export stops) and CancelledError."""
     opts = job.options
+    if item.path is None:
+        job.skipped["failed"] += 1
+        return
     try:
         data = await asyncio.to_thread(item.path.read_bytes)
         w, h, rotated = await asyncio.to_thread(inspect_image, data)
@@ -458,9 +469,14 @@ async def _export_one(job: Job, item: Item, svc: Any) -> None:
             out, ext = await asyncio.to_thread(render_image, data, opts.crop_square, box, opts.resize_long_edge)
         else:
             out, ext = data, item.path.suffix  # the original's bytes, as they are
-        await asyncio.to_thread(
-            write_pair, job.target, item.stem, ext, out, caption_text(opts.trigger, caption)
+        # shielded and tracked: a cancel (app shutdown) waits for a write in progress instead of leaving a
+        # thread writing after the export says it stopped
+        write = asyncio.ensure_future(
+            asyncio.to_thread(write_pair, job.target, item.stem, ext, out, caption_text(opts.trigger, caption))
         )
+        job.writes.add(write)
+        write.add_done_callback(job.writes.discard)
+        await asyncio.shield(write)
         job.written += 1
     except (ModelServerDown, asyncio.CancelledError):
         raise
@@ -486,6 +502,8 @@ async def _run_job(job: Job, svc: Any) -> None:
     try:
         await asyncio.gather(*(worker() for _ in range(EXPORT_PARALLEL)))
     except asyncio.CancelledError:
+        if job.writes:  # let the writes in progress finish, so nothing appears after the export stopped
+            await asyncio.gather(*list(job.writes), return_exceptions=True)
         job.status, job.message = "cancelled", "The app is shutting down."
         job.finished = time.monotonic()
         raise
@@ -598,7 +616,9 @@ def register_export_routes(app: Any, settings: AppSettings) -> None:
         return {**saved.model_dump(), "default_caption_prompt": CAPTION_PROMPT}
 
     @app.post("/api/export-settings")
-    async def export_settings_save(body: SavedSettings):
+    async def export_settings_save(body: SavedSettings, request: Request):
+        if not this_pc_only(request):  # the saved target folder and prompt are this PC's to change
+            raise HTTPException(403, "Exports can only be set up on this PC itself.")
         if not body.caption_prompt.strip():
             body = body.model_copy(update={"caption_prompt": CAPTION_PROMPT})
         try:

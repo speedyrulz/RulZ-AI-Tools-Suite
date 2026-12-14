@@ -176,6 +176,21 @@
   .pill.waiting { color: var(--muted); } .pill.skipped { color: var(--warn); }
   .hrow .hbtns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .hrow .hbtns > button { height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
+  #signinPanel { margin-top: 0; font-size: 14px; }
+  #signinPanel summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+  #signinPanel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #signinPanel .qrow > button, #exportBtnOpen { height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; }
+  .signin-state { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 12px; margin: 12px 0; }
+  .signin-state p { margin: 0 0 8px; }
+  dialog#exportDialog { background: var(--panel); color: var(--text); border: 1px solid var(--border-strong);
+                        border-radius: 12px; padding: 16px; width: min(640px, calc(100vw - 32px)); box-shadow: var(--shadow); }
+  dialog#exportDialog::backdrop { background: rgba(0, 0, 0, .6); }
+  dialog#exportDialog h2 { font-size: 15px; margin: 0 0 12px; border-left: 3px solid var(--accent); padding-left: 8px; }
+  .link-btn { height: auto; padding: 0; border: 0; background: none; color: var(--link); font-size: 13px; font-weight: 400;
+              text-decoration: underline; border-radius: 4px; }
+  .link-btn:hover:not(:disabled):not(.primary) { background: none; border-color: transparent; }
+  progress.bar { width: 100%; height: 10px; display: block; margin: 8px 0; accent-color: var(--accent); }
+  .export-note { margin: 8px 0; }
 </style>
 </head>
 <body>
@@ -209,6 +224,7 @@
       <div class="field web-only">
         <label for="url">Website address</label>
         <input id="url" type="text" placeholder="https://example.com" autocomplete="url">
+        <div id="signinUse" class="check hidden" style="margin-top:6px"><input id="useSignin" type="checkbox" checked><label for="useSignin" style="margin:0;color:inherit;font-size:inherit">Use my saved sign-in for this site</label></div>
       </div>
       <div class="field folder-only hidden">
         <label for="folderPath">Folder</label>
@@ -336,6 +352,37 @@
     <div id="queueError" class="error hidden"></div>
   </details>
 
+  <details class="panel" id="signinPanel">
+    <summary>Sign-ins <span id="signinCount" class="hint"></span></summary>
+    <div id="signinLocalOnly" class="hint hidden" role="status">Sign-ins can only be used on this PC itself.</div>
+    <div id="signinControls">
+      <p class="hint">Some sites show their pictures only to signed-in visitors. Sign in once in a window the app opens,
+        and searches of that site can use the session.</p>
+      <div class="inline-form">
+        <div class="field">
+          <label for="signinUrl">Sign in to a site</label>
+          <input id="signinUrl" type="text" placeholder="https://example.com" autocomplete="url">
+        </div>
+        <button id="signinStartBtn" type="button">Open sign-in window</button>
+      </div>
+      <div id="signinState" class="signin-state hidden" role="status">
+        <p id="signinStateText"></p>
+        <div id="signinNote" class="hint"></div>
+        <div class="actions">
+          <button id="signinSaveBtn" type="button">Save sign-in</button>
+          <button id="signinCancelBtn" type="button">Discard</button>
+        </div>
+      </div>
+      <div id="signinError" class="error hidden" role="alert"></div>
+      <div id="signinList" class="queue-list"></div>
+      <div id="signinEmpty" class="empty">No saved sign-ins.</div>
+      <div class="hint">Some sites ban accounts that crawl. CAPTCHAs and two-step sign-in still need you in the window.
+        Google and some other sign-in providers may refuse an automated browser. When a session expires the search
+        reports it; sign in again.</div>
+      <div class="hint">Saved sign-ins stay on this PC only and can't be used from another device.</div>
+    </div>
+  </details>
+
   <section class="panel hidden" id="progress">
     <h2>3. Progress</h2>
     <div class="status-line">
@@ -373,6 +420,7 @@
       <input id="minConf" type="range" min="0.7" max="1" step="0.01" value="0.7">
       <span id="shownCount" class="hint"></span>
       <a id="zipBtn" class="btn primary" href="#">Download shown as zip</a>
+      <button id="exportBtnOpen" type="button" class="hidden">Export as training dataset</button>
     </div>
     <div id="folder" class="folder hint"></div>
     <div id="patternsNote" class="folder hint"></div>
@@ -432,6 +480,60 @@
     <div id="historyEmpty" class="empty hidden">No past searches yet.</div>
   </section>
 </main>
+
+<dialog id="exportDialog" aria-labelledby="exportTitle">
+  <h2 id="exportTitle">Export as training dataset</h2>
+  <div id="exportForm">
+    <div class="field">
+      <label for="exTarget">Target folder</label>
+      <div class="folder-pick">
+        <input id="exTarget" type="text" placeholder="C:\datasets\my-set" spellcheck="false">
+        <button id="exBrowse" type="button">Browse…</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="exTrigger">Trigger word</label>
+        <input id="exTrigger" type="text" maxlength="200" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="exMinSide">Skip pictures smaller than (px, 0 = off)</label>
+        <input id="exMinSide" type="number" min="0" max="20000" value="0">
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label for="exResize">Resize long edge to (px, empty = off)</label>
+        <input id="exResize" type="number" min="64" max="16384" placeholder="off">
+      </div>
+      <div class="field">
+        <div class="check"><input id="exCrop" type="checkbox"><label for="exCrop" style="margin:0;color:inherit;font-size:inherit">Crop to square around the subject</label></div>
+      </div>
+    </div>
+    <div class="field">
+      <label for="exPrompt">Caption prompt</label>
+      <textarea id="exPrompt" spellcheck="false"></textarea>
+      <button id="exPromptReset" type="button" class="link-btn">Reset to default</button>
+    </div>
+    <div id="exEstimate" class="hint export-note" role="status"></div>
+    <div class="hint export-note">The originals are never changed. The folder must be empty or new.</div>
+    <div id="exError" class="error hidden" role="alert"></div>
+    <div class="actions" style="margin-top:12px">
+      <button id="exStart" type="button" class="primary">Start export</button>
+      <button id="exClose" type="button">Close</button>
+    </div>
+  </div>
+  <div id="exProgress" class="hidden">
+    <progress id="exBar" class="bar" max="1" value="0" aria-label="Export progress"></progress>
+    <div id="exStatus" class="export-note" role="status"></div>
+    <div id="exMessage" class="hint"></div>
+    <div id="exSummary" class="export-note"></div>
+    <div class="actions" style="margin-top:12px">
+      <button id="exCancel" type="button">Cancel</button>
+      <button id="exDone" type="button">Close</button>
+    </div>
+  </div>
+</dialog>
 
 <!-- One description (step 1) and its checklist (step 2); the page makes up to 8 of each. -->
 <template id="descRowTpl">
@@ -921,6 +1023,7 @@
       max_images: num("maxImages"), page_delay_s: num("delay"), respect_robots: $("robots").checked,
       stay_in_path: $("stayInPath").checked,
       prefer_originals: $("originals").checked, min_megapixels: num("minMp"),
+      use_signin: useSigninFlag(),
     };
     if (!folderMode) {  // folder scans ignore link patterns
       const lines = (id) => $(id).value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -1338,6 +1441,7 @@
     zip.href = view.base ? `${view.base}/zip?min_confidence=${min}${tag}` : "#";
     show(zip, view.shown > 0);
     updateTabs();
+    show($("exportBtnOpen"), exportable());
   }
   $("minConf").addEventListener("input", () => {
     $("minConfVal").textContent = Number($("minConf").value).toFixed(2);
@@ -1386,6 +1490,7 @@
   function updateTabs() {
     const on = reviewable();
     show($("resultsTabs"), on);
+    show($("exportBtnOpen"), on && view.shown > 0);
     if (!on && tab === "review") selectTab("matches");
   }
   function selectTab(t, load = true) {
@@ -1663,6 +1768,283 @@
   $("queueClearBtn").addEventListener("click", () => queueAction("clear"));
   setInterval(loadQueue, 3000);
   loadQueue();
+
+  // ---- sign-ins (1.13.0) -----------------------------------------------------------------------
+  // The saved sign-in of a site: the search form offers it (when there is one for the typed address) and the
+  // Sign-ins panel makes, lists and forgets them. Every sign-in route answers 403 from another device.
+  let signinsAllowed = true, signinPoll = null, checkTimer = null, checkSeq = 0;
+
+  function signinsLocalOnly() {
+    signinsAllowed = false;
+    show($("signinControls"), false);
+    show($("signinLocalOnly"), true);
+    show($("signinUse"), false);
+    $("signinCount").textContent = "";
+    if (signinPoll) { clearInterval(signinPoll); signinPoll = null; }
+  }
+
+  async function checkSignin() {
+    const seq = ++checkSeq, url = $("url").value.trim();
+    const box = $("signinUse");
+    if (!signinsAllowed || sourceMode() === "folder" || !url) { show(box, false); return; }
+    try {
+      const r = await api(`/api/signins/check?url=${encodeURIComponent(url)}`);
+      if (seq !== checkSeq) return;
+      const was = !box.classList.contains("hidden");
+      show(box, !!r.saved);
+      if (r.saved && !was) $("useSignin").checked = true;  // ticked by default when it appears
+    } catch (e) {
+      if (seq !== checkSeq) return;
+      if (e.status === 403) signinsLocalOnly(); else show(box, false);
+    }
+  }
+  function scheduleCheck() {
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(checkSignin, 400);
+  }
+  $("url").addEventListener("input", scheduleCheck);
+  document.querySelectorAll('input[name="source"]').forEach(r => r.addEventListener("change", scheduleCheck));
+
+  function useSigninFlag() {
+    return sourceMode() !== "folder" && !$("signinUse").classList.contains("hidden") && $("useSignin").checked;
+  }
+
+  function paintSigninState(s) {
+    const box = $("signinState");
+    show(box, !!s.active);
+    $("signinStartBtn").disabled = !!s.active;
+    if (!s.active) { $("signinNote").textContent = ""; return; }
+    $("signinStateText").textContent = s.closed
+      ? `The window was closed. Save what it had (${s.cookies} cookie${s.cookies === 1 ? "" : "s"}) or discard it?`
+      : `A Chromium window is open at ${s.site}. Sign in there yourself; the app never sees your password.`;
+    $("signinNote").textContent = s.note || "";
+  }
+  async function refreshSigninState() {
+    if (!signinsAllowed) return;
+    try {
+      const s = await api("/api/signin/state");
+      paintSigninState(s);
+      if (s.active && !signinPoll) signinPoll = setInterval(refreshSigninState, 2000);
+      if (!s.active && signinPoll) { clearInterval(signinPoll); signinPoll = null; }
+    } catch (e) {
+      if (e.status === 403) signinsLocalOnly();
+    }
+  }
+
+  async function loadSignins() {
+    if (!signinsAllowed) return;
+    let list;
+    try { list = (await api("/api/signins")).signins || []; }
+    catch (e) { if (e.status === 403) signinsLocalOnly(); return; }
+    $("signinCount").textContent = list.length ? `(${list.length})` : "";
+    show($("signinEmpty"), list.length === 0);
+    $("signinList").replaceChildren(...list.map((s) => {
+      const row = el("div", { class: "qrow" });
+      const info = el("div", { class: "qinfo" });
+      const when = (s.saved || "").replace("T", " ").slice(0, 16);
+      const bits = [when ? `saved ${when}` : "", `${s.cookies} cookie${s.cookies === 1 ? "" : "s"}`,
+                    s.expires ? `expires ${s.expires.replace("T", " ").slice(0, 16)}` : ""].filter(Boolean);
+      info.append(el("b", {}, s.site), el("div", { class: "hint" }, bits.join(" · ")));
+      const forget = el("button", { type: "button", "aria-label": `Forget the sign-in for ${s.site}` }, "Forget");
+      forget.addEventListener("click", async () => {
+        if (!confirm(`Forget the saved sign-in for ${s.site}?`)) return;
+        setError($("signinError"), "");
+        forget.disabled = true;
+        try {
+          await api("/api/signins/forget", { method: "POST", body: JSON.stringify({ site: s.site }) });
+        } catch (e) {
+          if (e.status === 403) { signinsLocalOnly(); return; }
+          setError($("signinError"), e.message);
+        }
+        await loadSignins();
+        checkSignin();
+      });
+      row.append(info, forget);
+      return row;
+    }));
+  }
+
+  async function signinAction(path, body, button) {
+    setError($("signinError"), "");
+    button.disabled = true;
+    try {
+      const s = await api(path, { method: "POST", ...(body ? { body: JSON.stringify(body) } : {}) });
+      if (path.endsWith("/start")) paintSigninState(s);
+    } catch (e) {
+      if (e.status === 403) { signinsLocalOnly(); return; }
+      setError($("signinError"), e.message);
+    } finally {
+      button.disabled = false;
+    }
+    await refreshSigninState();
+    if (!path.endsWith("/start")) { await loadSignins(); checkSignin(); }
+  }
+  $("signinStartBtn").addEventListener("click", () => {
+    const url = $("signinUrl").value.trim();
+    if (!url) { setError($("signinError"), "Enter the address of the site to sign in to."); return; }
+    signinAction("/api/signin/start", { url }, $("signinStartBtn"));
+  });
+  $("signinSaveBtn").addEventListener("click", () => signinAction("/api/signin/save", null, $("signinSaveBtn")));
+  $("signinCancelBtn").addEventListener("click", () => signinAction("/api/signin/cancel", null, $("signinCancelBtn")));
+  loadSignins();
+  refreshSigninState();
+  checkSignin();
+
+  // ---- export as a training dataset (1.13.0) ---------------------------------------------------
+  // The pictures shown (the chosen description and the confidence slider) copied to a folder as picture + .txt.
+  let exCtx = null;        // {name, min, tag} of the search the dialog was opened for
+  let exJob = null;        // id of the export being followed
+  let exTimer = null, exSeq = 0, defaultPrompt = "";
+
+  function exportable() { return reviewable() && view.shown > 0; }
+
+  function exBody() {
+    const resize = $("exResize").value.trim();
+    return {
+      trigger: $("exTrigger").value.trim(),
+      min_side: Math.max(0, Math.floor(Number($("exMinSide").value) || 0)),
+      resize_long_edge: resize === "" ? null : Math.floor(Number(resize)),
+      crop_square: $("exCrop").checked,
+      caption_prompt: $("exPrompt").value,
+    };
+  }
+
+  async function refreshEstimate() {
+    const seq = ++exSeq;
+    if (!exCtx) return;
+    $("exEstimate").textContent = "Counting the pictures…";
+    try {
+      const r = await api("/api/export/estimate", { method: "POST", body: JSON.stringify({
+        run: exCtx.name, min_confidence: exCtx.min, tag: exCtx.tag, crop_square: $("exCrop").checked }) });
+      if (seq !== exSeq) return;
+      const mins = Math.max(1, Math.round(r.estimate_s / 60));
+      $("exEstimate").textContent = r.total
+        ? `${r.total} picture${r.total === 1 ? "" : "s"}, about ${mins} min on the GPU.`
+        : "No pictures match that confidence and description.";
+    } catch (e) {
+      if (seq === exSeq) $("exEstimate").textContent = `Could not estimate: ${e.message}`;
+    }
+  }
+  $("exCrop").addEventListener("change", refreshEstimate);
+
+  async function loadExportSettings() {
+    try {
+      const s = await api("/api/export-settings");
+      defaultPrompt = s.default_caption_prompt || "";
+      $("exTarget").value = s.target || "";
+      $("exTrigger").value = s.trigger || "";
+      $("exMinSide").value = s.min_side || 0;
+      $("exResize").value = s.resize_long_edge || "";
+      $("exCrop").checked = !!s.crop_square;
+      $("exPrompt").value = s.caption_prompt || defaultPrompt;
+    } catch { /* the form keeps its defaults */ }
+  }
+
+  function exShow(progress) {
+    show($("exportForm"), !progress);
+    show($("exProgress"), progress);
+  }
+
+  async function openExport() {
+    const dlg = $("exportDialog");
+    if (exJob) { exShow(true); }  // an export is still being followed: show it again
+    else {
+      setError($("exError"), "");
+      exShow(false);
+      exCtx = { name: view.name, min: Number($("minConf").value), tag: view.chip !== null ? view.chip : null };
+      await loadExportSettings();
+      refreshEstimate();
+    }
+    if (!dlg.open) dlg.showModal();
+    (exJob ? $("exCancel") : $("exTarget")).focus();
+  }
+  $("exportBtnOpen").addEventListener("click", openExport);
+  $("exClose").addEventListener("click", () => $("exportDialog").close());
+  $("exDone").addEventListener("click", () => $("exportDialog").close());
+  $("exPromptReset").addEventListener("click", () => { $("exPrompt").value = defaultPrompt; });
+  $("exBrowse").addEventListener("click", async () => {
+    $("exBrowse").disabled = true;
+    try {
+      const r = await api("/api/pick-folder", { method: "POST" });
+      if (r.folder) $("exTarget").value = r.folder;
+    } catch (e) {
+      setError($("exError"), `${e.message} Type or paste the folder path instead.`);
+    } finally {
+      $("exBrowse").disabled = false;
+    }
+  });
+
+  function exPaint(j) {
+    const total = j.total || 0;
+    $("exBar").max = Math.max(1, total);
+    $("exBar").value = j.done || 0;
+    const sk = j.skipped || {};
+    const running = j.status === "running";
+    $("exStatus").textContent = `${j.done} of ${total} done · ${j.written} written · skipped: ${sk.small || 0} small, ` +
+      `${sk.refused || 0} refused, ${sk.failed || 0} failed`;
+    $("exMessage").textContent = j.message || "";
+    show($("exCancel"), running);
+    show($("exDone"), !running);
+    if (running) { $("exSummary").textContent = ""; return; }
+    const word = { done: "Finished", cancelled: "Cancelled", failed: "Failed" }[j.status] || j.status;
+    $("exSummary").textContent = `${word}: ${j.written} picture${j.written === 1 ? "" : "s"} written to ${j.target}`;
+  }
+
+  async function exPoll() {
+    if (!exJob) return;
+    const id = exJob;
+    try {
+      const j = await api(`/api/export/${encodeURIComponent(id)}`);
+      if (id !== exJob) return;
+      exPaint(j);
+      if (j.status !== "running") { exJob = null; return; }
+    } catch (e) {
+      if (id !== exJob) return;
+      if (e.status === 404) { exJob = null; $("exMessage").textContent = "That export is no longer known to the app."; show($("exCancel"), false); show($("exDone"), true); return; }
+      // a failed poll (the app busy or restarting) is tried again
+    }
+    exTimer = setTimeout(exPoll, 1000);
+  }
+
+  $("exStart").addEventListener("click", async () => {
+    if (!exCtx) return;
+    setError($("exError"), "");
+    const target = $("exTarget").value.trim();
+    if (!target) { setError($("exError"), "Choose the target folder."); return; }
+    const opts = exBody();
+    if (opts.resize_long_edge !== null && !(opts.resize_long_edge >= 64 && opts.resize_long_edge <= 16384)) {
+      setError($("exError"), "Resize long edge to a value from 64 to 16384, or leave it empty."); return;
+    }
+    $("exStart").disabled = true;
+    try {
+      // the options are remembered when the export starts (a failed save never stops it)
+      api("/api/export-settings", { method: "POST", body: JSON.stringify({ ...opts, target }) }).catch(() => {});
+      const r = await api(`/api/history/${encodeURIComponent(exCtx.name)}/export-dataset`, { method: "POST",
+        body: JSON.stringify({ ...opts, target, min_confidence: exCtx.min, tag: exCtx.tag }) });
+      exJob = r.id;
+      exPaint({ done: 0, total: r.total, written: 0, skipped: {}, status: "running", message: "Starting…", target });
+      exShow(true);
+      $("exCancel").focus();
+      clearTimeout(exTimer);
+      exPoll();
+    } catch (e) {
+      setError($("exError"), e.message);
+    } finally {
+      $("exStart").disabled = false;
+    }
+  });
+  $("exCancel").addEventListener("click", async () => {
+    if (!exJob) return;
+    $("exCancel").disabled = true;
+    try {
+      await api(`/api/export/${encodeURIComponent(exJob)}/cancel`, { method: "POST" });
+      $("exMessage").textContent = "Cancelling: the pictures in progress finish, files already written stay.";
+    } catch (e) {
+      $("exMessage").textContent = e.message;
+    } finally {
+      $("exCancel").disabled = false;
+    }
+  });
 
   async function rerunNew(it, btn) {
     show($("historyError"), false);

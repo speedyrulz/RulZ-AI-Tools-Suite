@@ -130,9 +130,19 @@ def signin_host(url: str) -> str:
 
 def signin_key(url: str) -> str:
     """What a saved sign-in belongs to: the address's host (signin_host) without a leading "www.". ValueError
-    for an address that is not an http(s) website."""
+    for an address that is not an http(s) website, and for one whose key would be a public suffix (www.github.io:
+    a sign-in there would take in every github.io site)."""
     host = signin_host(url)
-    return host[4:] if host.startswith("www.") and len(host) > 4 else host
+    key = host[4:] if host.startswith("www.") and len(host) > 4 else host
+    if _suffix_key(host, key):
+        raise ValueError(f"{key} is shared by many different sites; sign in at the site's own address (name.{key})")
+    return key
+
+
+def _suffix_key(host: str, key: str) -> bool:
+    """A sign-in key that is a public suffix: one in MULTI_LABEL_PUBLIC_SUFFIXES, or a one-label key reached by
+    dropping "www." (www.com gives "com"). A one-label host typed as it is (localhost, a PC on the network) is fine."""
+    return key in MULTI_LABEL_PUBLIC_SUFFIXES or ("." not in key and key != host)
 
 
 def cookie_domain_ok(domain: str, host: str) -> bool:
@@ -146,11 +156,14 @@ def cookie_domain_ok(domain: str, host: str) -> bool:
         host = _ascii_host(host)
     except ValueError:
         return False
+    key = host[4:] if host.startswith("www.") and len(host) > 4 else host
+    # No accept path below skips this: a public suffix is never a cookie domain or a sign-in key (see signin_key).
+    if d in MULTI_LABEL_PUBLIC_SUFFIXES or _suffix_key(host, key):
+        return False
     if d == host:
         return True
     if _is_ip(host) or _is_ip(d) or "." not in host:
         return False
-    key = host[4:] if host.startswith("www.") else host
     if d == key or d.endswith("." + key):
         return True
     return host.endswith("." + d) and d.count(".") >= 1 and d not in MULTI_LABEL_PUBLIC_SUFFIXES

@@ -25,7 +25,7 @@ from image_detection.preprocess import BROWSER_UA
 from playwright.async_api import Browser, BrowserContext
 
 from .config import AppSettings
-from .crawler import ImageCandidate, PageError, Robots, load_page
+from .crawler import MAX_REDIRECTS, ImageCandidate, PageError, Robots, load_page, redirect_target
 from .fetcher import FetchedImage, FetchError, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
 from .neardup import Fingerprint, NearDupIndex, fingerprint
@@ -45,6 +45,10 @@ ENGINE_DOWN_MESSAGE = "The model server is not responding. Start the model, then
 DISK_FULL_MESSAGE = "The disk the matches are saved to is full. Free some space, then press Resume."
 SIGNED_OUT_MESSAGE = "The site seems to have signed you out; sign in again."
 SIGNED_OUT_PAGES = 3  # pages in a row sent to a sign-in page before a signed-in crawl stops
+RISKY_START_MESSAGE = (
+    "The start address looks like it could sign you out or change your account (log out, delete, remove, "
+    "unsubscribe, deactivate), so a search with your saved sign-in does not open it. Start from another page."
+)
 TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites matches.json
 CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
 READ_AHEAD = 4  # folder scans: files read in worker threads ahead of the one being judged
@@ -263,6 +267,7 @@ class Run:
         # 1.13.0: a saved sign-in was loaded into this run's browser context. Then links that could sign the user
         # out or change the account are not followed, and redirects to a sign-in page are watched for.
         self._signed_in = False
+        self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
 
     # ---- control ---------------------------------------------------------------------
 
@@ -499,10 +504,16 @@ class Run:
         # behind /gallery/12/download) is refused, instead of streaming into a temp folder until
         # the run ends.
         storage_state = await self._signin_state() if o.use_signin else None
+        if storage_state is not None and risky_link(o.url):
+            return "done", RISKY_START_MESSAGE
+        # Signed in, service workers are blocked: a request a service worker answers never reaches context.route.
         self._context = await self.browser.new_context(
-            user_agent=BROWSER_UA, viewport=dict(CONTEXT_VIEWPORT), accept_downloads=False, storage_state=storage_state
+            user_agent=BROWSER_UA, viewport=dict(CONTEXT_VIEWPORT), accept_downloads=False, storage_state=storage_state,
+            service_workers="block" if storage_state is not None else "allow",
         )
         self._signed_in = storage_state is not None
+        if self._signed_in:
+            await self._context.route("**/*", self._guard_route)
         self._mark_running()
 
         fetch_q: asyncio.Queue[ImageCandidate | None] = asyncio.Queue(maxsize=200)
@@ -530,6 +541,76 @@ class Run:
         if state is None:
             self._error(f"There is no saved sign-in for {site}; searching without one.")
         return state
+
+    def _refuse(self, url: str, via: str | None = None) -> None:
+        if url not in self._refused and len(self._refused) < 200:
+            self._refused.add(url)
+            self._bump("links_filtered")
+            where = f" (a redirect from {via[:200]})" if via else ""
+            self._error(f"not opened: {url[:200]}{where} could sign you out or change your account")
+
+    async def _guard_route(self, route: Any) -> None:
+        """Signed in: every request of the browser context (pages, their pictures and scripts, their own fetches,
+        meta-refresh and script navigations) comes through here. A risky address (urls.risky_link) is aborted. The
+        rest is fetched here with redirects not followed (Chromium does not route redirect hops: measured with
+        Playwright 1.62), each hop is checked, and the browser gets the answer, or a redirect straight to the
+        chain's last address (which it then loads itself, unrouted: that one address is requested twice)."""
+        from playwright.async_api import Error as PlaywrightError
+
+        req = route.request
+        url = req.url
+        fetched: list[Any] = []  # every answer route.fetch gave: disposed at the end, whichever way this ends
+        try:
+            if risky_link(url):
+                self._refuse(url)
+                await route.abort("blockedbyclient")
+                return
+            if not url.startswith(("http://", "https://")):
+                await route.continue_()
+                return
+            timeout = self.s.page_timeout_s * 1000
+            resp = await route.fetch(max_redirects=0, timeout=timeout)
+            fetched.append(resp)
+            current, target = url, None
+            # Headers for the next hops: the first request's, minus its credentials (its Cookie header is for its own
+            # address; an empty dict would mean "the first request's headers", cookies included: measured).
+            hop_headers = {
+                k: v for k, v in req.headers.items()
+                if k.lower() not in ("cookie", "authorization", "proxy-authorization", "host", "content-length",
+                                     "content-type", "origin")
+            } or {"accept": "*/*"}
+            for _ in range(MAX_REDIRECTS + 1):
+                nxt = redirect_target(current, resp.status, resp.headers)
+                if nxt is None:
+                    break
+                if risky_link(nxt) or not nxt.startswith(("http://", "https://")):
+                    self._refuse(nxt, url)
+                    await route.abort("blockedbyclient")
+                    return
+                current = target = nxt
+                # The next hop as a plain GET (as a browser does after a redirect), without the first request's
+                # credentials: cookies come from the context's own jar, for that address only.
+                resp = await route.fetch(url=nxt, method="GET", headers=hop_headers, max_redirects=0, timeout=timeout)
+                fetched.append(resp)
+            else:
+                await route.abort("failed")
+                return
+            if target is None:
+                await route.fulfill(response=resp)
+            else:
+                await route.fulfill(status=302, headers={"location": target}, body="")
+        except PlaywrightError as e:
+            log.info("run %s: signed-in request failed: %s", self.id, str(e).splitlines()[0] if str(e) else e)
+            try:
+                await route.abort("failed")
+            except PlaywrightError:
+                pass  # the page or context is already gone
+        finally:
+            for resp in fetched:  # fulfill() has sent the body on by now
+                try:
+                    await resp.dispose()
+                except PlaywrightError:
+                    pass
 
     async def _main_folder(self) -> tuple[str, str]:
         self._mark_running()
@@ -671,7 +752,8 @@ class Run:
     async def _crawl(self, fetch_q: asyncio.Queue) -> None:
         o, s = self.opts, self.s
         start = normalize_page_url(o.url)
-        robots = Robots(self._context, s.fetch_timeout_s, self._error) if o.respect_robots else None
+        guard = risky_link if self._signed_in else None
+        robots = Robots(self._context, s.fetch_timeout_s, self._error, guard) if o.respect_robots else None
         queue: deque[tuple[str, int]] = deque([(start, 0)]) if start else deque()
         # Page keys (see urls.page_key: www and http/https variants are one page) of everything queued
         # or read, and of the pages actually read, under the address they ended up at after redirects.
@@ -874,7 +956,8 @@ class Run:
             await self._resume.wait()
             try:
                 img = await fetch_image(
-                    self._context, cand, self.s.fetch_timeout_s, self.s.max_image_bytes, self._gate
+                    self._context, cand, self.s.fetch_timeout_s, self.s.max_image_bytes, self._gate,
+                    risky_link if self._signed_in else None,
                 )
             except FetchError as e:
                 self._bump("fetch_errors")
