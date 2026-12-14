@@ -816,6 +816,7 @@ class FakeWsl:
         self.lib, self.local, self.free, self.fail_hold = lib, local, free, fail_hold
         self.calls = []
         self.devs: dict = {}
+        self.whole_seconds = False
         self.real = lib._op
         lib._op = self.op
 
@@ -844,7 +845,10 @@ class FakeWsl:
         for p, model in files:
             st = os.stat(p)
             listed.append({'path': mnt_dir + '/' + os.path.basename(p), 'size': st.st_size, 'model': model,
-                           'ident': {'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'ino': 1, 'dev': 2}})
+                           'ident': {'size': st.st_size, 'ino': 1, 'dev': 2,
+                                     # drvfs gives Linux whole-second mtimes of /mnt paths
+                                     'mtime_ns': st.st_mtime_ns // 10 ** 9 * 10 ** 9 if self.whole_seconds
+                                     else st.st_mtime_ns}})
         if req.get('dry_run'):
             return {'files': listed, 'shared': shared,
                     'partials': [req['dest_dir'] + '/' + os.path.basename(p) + '.rulz-partial-' + req['op_id']
@@ -1645,3 +1649,49 @@ def test_fixF_a_file_that_became_a_reparse_point_is_refused_on_the_fresh_look(li
     plan = lib.inbox_plan_moves(items)
     assert plan['included'] == 0 and 'cloud placeholder' in plan['items'][0]['refusal']
     assert str(dl / 'cloud.safetensors') not in lib._inbox_poller.ready
+
+
+# ---------------------------------------------------------------- review fixes (round 4: Grok)
+
+def test_fixG_an_unproven_inbox_file_is_not_moved_or_renamed_and_delete_warns(libs, tree, monkeypatch):
+    dl = tree['dl']
+    (dl / 'pickle.ckpt').write_bytes(b'\x80\x02}q\x00.' + b'\x00' * 2048)
+    lora(dl / 'fine.safetensors')
+    lib = libs()
+    ready_now(lib)
+    key = 'win:' + str(dl / 'pickle.ckpt')
+    rec = lib.file(key)
+    assert rec['move_allowed'] is False and rec['actions_allowed'] is True
+    assert lib.file('win:' + str(dl / 'fine.safetensors'))['move_allowed'] is True
+    hashed = []
+    monkeypatch.setattr(Library, '_hash_source', lambda self, *a, **k: hashed.append(a) or (_ for _ in ()).throw(
+        AssertionError('an unproven inbox file must never be hashed')))
+    p = lib.plan_action('move', key=key, root_id=COMFY, folder='checkpoints')
+    assert not p['ok'] and 'unfinished download' in p['refusal'] and 'Move it by hand' in p['refusal']
+    p = lib.plan_action('rename', key=key, new_name='other.ckpt')
+    assert not p['ok'] and 'unfinished download' in p['refusal']
+    p = lib.plan_action('delete', key=key)
+    assert p['ok'] and p['warnings'][0] == inbox.UNPROVEN_DELETE_WARNING
+    assert hashed == [] and lib.file(key)['hash_state'] != 'done'
+
+
+def test_fixH_a_same_stem_pair_to_wsl_compares_side_files_by_the_windows_look(wsl_lib, tree, tmp_path, make_gguf):
+    dl = tree['dl']
+    lora(dl / 'x.safetensors')
+    make_gguf(dl / 'x.gguf', tensor_count=0)
+    (dl / 'x.json').write_text('{}', encoding='utf-8')
+    t = os.stat(dl / 'x.json').st_mtime_ns // 10 ** 9 * 10 ** 9 + 123456789  # not a whole second
+    os.utime(dl / 'x.json', ns=(t, t))
+    lib = wsl_lib()
+    fake = FakeWsl(lib, tmp_path / 'wslfs')
+    fake.whole_seconds = True  # the agent's Linux lstat of /mnt paths on drvfs
+    ready_now(lib)
+    rows = {r['name']: r for r in lib.inbox_list()}
+    items = [{'key': rows['x.safetensors']['key'], 'root_id': 'wsl-comfy', 'folder': 'loras'},
+             {'key': rows['x.gguf']['key'], 'root_id': 'wsl-comfy', 'folder': 'loras'}]
+    plan = lib.inbox_plan_moves(items)
+    assert plan['included'] == 2, plan
+    lib.inbox_move_many(items, plan['fingerprint'])
+    last = wait_action(lib)['last']
+    assert last['ok'], last
+    assert sorted(os.listdir(tmp_path / 'wslfs' / 'loras')) == ['x.gguf', 'x.json', 'x.safetensors']

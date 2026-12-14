@@ -2413,6 +2413,19 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
 - F. `fresh_problem` lstats the file too and refuses it when it is now a link or reparse point ("a link or a cloud
   placeholder now"), as the poller skips such entries.
 
+### Grok review of the fixes
+
+- G. An inbox row that is ready but unproven (`header_ok` false: a pickle `.ckpt`, `.onnx`, an unfinished GGUF or
+  zip; `inbox.unproven`) is refused for Move and Rename in `_plan` (so `plan_action` and the action itself) with
+  "may be an unfinished download ... Move it by hand if you know it is complete", so a cross-drive or WSL move never
+  hashes it. Delete (to Holding, no hash) stays allowed; its plan's first warning says the file may still be
+  downloading. Each Library record has a new field `move_allowed` (False for such rows; `actions_allowed` is
+  unchanged and still covers Delete): the UI should hide Move and Rename when it is False.
+- H. For a same-stem pair, the side files the second file takes after its sibling moved are compared by names and
+  sizes with the plan's bound `shared_sides`, and their mtimes by the same Windows look that bound them
+  (`_stem_side_files`), not by the idents of a plan made through the WSL agent (Linux whole-second mtimes of `/mnt`
+  paths on drvfs).
+
 ## Known items after 0.10.0
 
 - A move outside the inbox (the single Move) still carries the old row's kind until a scan reads the header again
