@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -171,6 +172,149 @@ def comfy_copy(inst: TrainerInstall, src: Path, target: str, how: str) -> dict:
         return _comfy_json(inst, ["comfy-copy", str(inst.root), str(src), str(target), how])
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+
+
+DATACHECK_TIMEOUT = 3600  # the check runs on the CPU and may take many minutes on a big set (first run: model downloads)
+DATACHECK_STOPPED = "The dataset check was stopped before it finished. No report was made."
+DATACHECK_SLOW = "The dataset check took more than an hour and was stopped. No report was made."
+_PROGRESS_LINE = re.compile(r"^PROGRESS\s+([0-9.]+)\s*(.*)$")
+
+
+def dataset_check_report(inst: TrainerInstall, folder: Path | str) -> dict:
+    """The trainer's saved dataset check of a folder (helper `datacheck-report`, read-only): {"ok": True, "report":
+    {...} or None (never checked)} or {"ok": False, "message"}. The report holds count, created, stale (the photos
+    changed since), faces {available, no_face, ambiguous, too_small, cut_off (counts), size_share {bins, counts},
+    pose}, framing {headshot, upper, full, unknown}, warnings, unavailable, unreadable. Never raises."""
+    try:
+        return _helper_json(inst, ["datacheck-report", str(inst.root), str(folder)], HISTORY_TIMEOUT,
+                            "Reading the dataset check took too long.")
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+
+
+def _resolution_args(resolutions) -> list[str]:
+    values = []
+    for m in resolutions or []:
+        if isinstance(m, bool) or not isinstance(m, (int, float)) or not math.isfinite(float(m)) or float(m) <= 0:
+            continue
+        values.append(float(m))
+    return ["--resolutions", ",".join(f"{v:g}" for v in sorted(set(values)))] if values else []
+
+
+def _run_streaming(args: list[str], cwd: Path, timeout: float, env: dict, on_line, cancel) -> tuple[str, int | None, str]:
+    """Run args with its stdout read line by line. on_line(line) and cancel() are called from THIS thread, about every
+    0.2 s. Returns (state, exit code, all stdout + stderr text); state is "done", "cancelled" or "timeout" (the whole
+    process tree is killed for the last two). Raises OSError when the command cannot be started."""
+    kwargs: dict = {}
+    if IS_WINDOWS:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(args, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, **kwargs)
+    lines: queue.Queue = queue.Queue()
+    err_chunks: list[bytes] = []
+
+    def read_out():
+        try:
+            for raw in iter(proc.stdout.readline, b""):
+                lines.put(raw.decode("utf-8", "replace").rstrip("\r\n"))
+        except (OSError, ValueError):
+            pass
+
+    threads = [threading.Thread(target=read_out, daemon=True),
+               threading.Thread(target=_proc._reader, args=(proc.stderr, err_chunks), daemon=True)]
+    for t in threads:
+        t.start()
+    seen: list[str] = []
+
+    def drain():
+        while True:
+            try:
+                line = lines.get_nowait()
+            except queue.Empty:
+                return
+            seen.append(line)
+            try:
+                on_line(line)
+            except Exception:  # noqa: BLE001 - a failing callback must not stop the run
+                pass
+
+    state = "done"
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                proc.wait(timeout=0.2)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            drain()
+            try:
+                stop = bool(cancel and cancel())
+            except Exception:  # noqa: BLE001
+                stop = False
+            if stop or time.monotonic() >= deadline:
+                state = "cancelled" if stop else "timeout"
+                _proc.kill_tree(proc)
+                try:
+                    proc.wait(timeout=_proc._GRACE)
+                except subprocess.TimeoutExpired:
+                    pass
+                break
+    except BaseException:
+        _proc.kill_tree(proc)
+        raise
+    for t in threads:
+        t.join(_proc._GRACE)
+    drain()
+    err = _proc._text(err_chunks).strip()
+    return state, proc.returncode, "\n".join(x for x in ("\n".join(seen).strip(), err) if x)
+
+
+def dataset_check_run(inst: TrainerInstall, folder: Path | str, resolutions=None, progress=None, cancel=None,
+                      timeout: float = DATACHECK_TIMEOUT) -> dict:
+    """Run the trainer's own dataset check on a folder (helper `datacheck-run`) on the CPU: the trainer's Python with
+    the trainer root as working folder, CUDA_VISIBLE_DEVICES=-1, the trainer's models folder (it may download the
+    detector models on the first run) and no control folder, so the check.json it saves is the one the trainer's
+    Dataset page would make. resolutions: megapixels of the run (None: 1 MP). progress(fraction, text) and cancel()
+    are called from the calling thread about every 0.2 s; cancel() answering True kills the whole process tree.
+    Returns {"ok": True, "report": {...}} (as dataset_check_report) or {"ok": False, "message", "cancelled": bool,
+    "timed_out": bool}; a stop or timeout never gives a half report. Never raises. Call it from a worker thread."""
+    args = [str(inst.python), str(HELPER), "datacheck-run", str(inst.root), str(folder), *_resolution_args(resolutions)]
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1",
+               CUDA_VISIBLE_DEVICES="-1")  # on this PC an empty value is ignored by torch; -1 hides every GPU
+
+    def on_line(line: str) -> None:
+        m = _PROGRESS_LINE.match(line)
+        if m and progress:
+            try:
+                fraction = min(1.0, max(0.0, float(m.group(1))))
+            except ValueError:
+                return
+            progress(fraction, m.group(2).strip())
+
+    try:
+        state, code, text = _run_streaming(args, inst.root, timeout, env, on_line, cancel)
+    except OSError as e:
+        return {"ok": False, "message": f"Could not start {args[0]}: {e}"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+    if state == "cancelled":
+        return {"ok": False, "cancelled": True, "message": DATACHECK_STOPPED}
+    if state == "timeout":
+        return {"ok": False, "timed_out": True, "message": DATACHECK_SLOW}
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and "ok" in data:
+                return data
+    tail = text.strip().splitlines()[-1] if text.strip() else ""
+    return {"ok": False, "message": "The RulZ AI Trainer gave no usable answer." + (f" {tail}" if tail else "")}
 
 
 # (trainer root) -> (cache key, the helper's answer); only ok answers are kept

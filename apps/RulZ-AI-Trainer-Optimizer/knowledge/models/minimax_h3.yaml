@@ -114,6 +114,13 @@ base:
     why: "Both sides: automagic v3 is the most recommended on banodoco (the copied recipe, a no-guidance setup that worked) while users of AI Toolkit report it exploding or stalling on H3 (deterioration at about 1,000 steps) and fall back to AdamW8bit. AdamW at 1e-4 is the measured choice in RulZ AI Trainer's H3-family runs; 8-bit state saves almost nothing for a rank-16 LoRA, so full AdamW is used."
     confidence: DISP
     sources: [bano_h3_recipe_2026_08, atk_h3_automagic_2026_08, atk_h3_image_recipe_2026_08, meas_h3_clips_2026_11]
+    race_sides:
+      - name: automagic
+        why: "The copied banodoco recipe: automagic v3 at 1e-4 (rank 16/16, sigmoid), the most recommended there."
+        sources: [bano_h3_recipe_2026_08]
+        set:
+          optimizer: {value: automagic3}
+          learning_rate: {value: 1.0e-4}
   learning_rate:
     value: 1.0e-4
     why: "The standard H3 rate (two web recipes and the copied community recipe). Peak step depends on it: about 1,050 steps at 1e-4. 2e-4 is the fal default and baked later than 3e-4; one mixed run used higher."

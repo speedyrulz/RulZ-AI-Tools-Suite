@@ -5,6 +5,8 @@ import type { AdventureDesktopInvoke, AdventureIpcEvents, AdventureIpcInvoke } f
 import type { BatchOptions, BatchRun, BatchSplit } from './batch'
 import type { BenchmarkRequest, BenchmarkRun } from './benchmark'
 import type { CloudIpcEvents, CloudIpcInvoke } from './cloud'
+import type { EngineUpdateIpcEvents, EngineUpdateIpcInvoke } from './engineUpdate'
+import type { DiscoverIpcEvents, DiscoverIpcInvoke } from './discover'
 import type { GuidedIpcEvents, GuidedIpcInvoke } from './guided'
 import type { NovelIpcEvents, NovelIpcInvoke } from './novel'
 import type { PdfAttachmentResult } from './pdf'
@@ -98,7 +100,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -257,7 +259,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
-export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents {
+export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
   'models:labels': AllModelLabels

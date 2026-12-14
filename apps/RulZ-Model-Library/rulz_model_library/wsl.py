@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
@@ -29,6 +30,19 @@ def _decode(raw: bytes) -> str:
 
 class WslTimeout(Exception):
     """wsl.exe did not answer in time."""
+
+
+TEST_ROOT_ENV = 'RULZ_ML_TEST_ROOT'  # set by tests/conftest.py at import (fsops.TEST_ROOT_ENV), never in a normal run
+TEST_ALLOW_WSL_ENV = 'RULZ_ML_TEST_ALLOW_WSL'  # '1': a test that really means to start wsl.exe
+
+
+def blocked_in_tests(cmd: list) -> bool:
+    """0.9.0 round 4: under the test suite a command line that starts the real wsl.exe is refused, unless the test
+    allows it explicitly. Fakes (an agent_command patched to a local python, a patched run_agent) are not affected."""
+    if not os.environ.get(TEST_ROOT_ENV) or os.environ.get(TEST_ALLOW_WSL_ENV) == '1':
+        return False
+    exe = str(cmd[0]) if cmd else ''
+    return re.split(r'[\\/]', exe)[-1].lower() in ('wsl.exe', 'wsl')
 
 
 DISTROS_TIMEOUT = 15.0
@@ -149,6 +163,11 @@ def run_agent(distro: str, args: list[str], on_line: Callable[[dict], None],
     if input_data is not None and cancel_grace > 0:
         raise ValueError('input_data and cancel_grace both need the standard input of the agent')
     cmd = agent_command(distro, args)
+    if blocked_in_tests(cmd):
+        log.warning('test run: the real WSL agent is not started (%s)', ' '.join(args[:1]))
+        on_line({'type': 'error', 'path': '', 'code': 'unsafe',
+                 'message': 'Test run: the real WSL is never started (set %s=1 to allow it).' % TEST_ALLOW_WSL_ENV})
+        return -1
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=subprocess.PIPE if (cancel_grace > 0 or input_data is not None)

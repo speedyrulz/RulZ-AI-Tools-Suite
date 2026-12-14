@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
+from . import batch, civitai, config, fileops, fsops, hashing, notes, picklescan, previews, runs, scan, sources, updates, verify, wsl
 from . import space as space_calc
 from . import workflows
 from .config import Root, RootKind, Settings, Side, WorkflowFolder
@@ -72,6 +72,14 @@ UPDATES_QUIET = 120.0  # 0.8.0: the daily Civitai update check never starts in t
 PREVIEW_SAMPLES = previews.MAX_RUN_SAMPLES  # the linked run's pictures shown under the main one
 RUNS_CACHE_SECONDS = 30.0  # the Trainer's run records are read again after this long (a preview asks for them)
 PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let go of its file
+# 0.9.0: close() waits this long for a batch to finish its current file: every step it may still take, each at its
+# own time limit (hash release, two pickle waits, up to six WSL agent runs: keeper stat, hold, held-list, stat,
+# keeper stat, restore), plus a margin. It does not close the index while the batch is still running after that.
+# 0.9.0: Empty of a Holding entry whose kept copy (Keep one copy of each) was never confirmed after the move
+PENDING_WARNING = "This file's kept copy was never confirmed after the move. It may be the only copy."
+EMPTY_ALL_PENDING = ("Its kept copy was never confirmed after the move, so Empty all leaves it out. Check the kept "
+                     "copy, then empty this entry on its own.")
+BATCH_CLOSE_WAIT = HASH_RELEASE_TIMEOUT + 2 * PICKLE_WAIT + 6 * fileops.WSL_IDLE_TIMEOUT + 60.0
 WORKFLOW_PLAN_NAMES = 10  # a rename, move or delete plan names at most this many workflows that use the file
 PICKLE_KEEP = 200  # at most this many references of each kind are kept in the index per file
 PREVIEW_CACHE_SECONDS = 3.0  # one open file asks for its picture list ~13 times: they share one listing this long
@@ -245,6 +253,9 @@ class Library:
         self._log_rotate_floor = 0  # the size actions.log must pass before it is rotated again (see _rotate_actions_log)
         self._held_seen: dict[str, dict] = {}  # entry string -> entry, from the latest held() listing
         self._current_aid: str | None = None  # id of the file action the worker is running (action_history: "running")
+        self._current_batch: str | None = None  # 0.9.0: id of the batch the worker is running (its own "running" row)
+        self._current_check: str | None = None  # 0.9.0: id of a batch's after-move check while it runs
+        self._op_pin = threading.local()  # 0.9.0: batch.py's distro for its after-move steps while the app closes
         # 0.3.0: notes, tags and favourites live in notes.json in the data folder (outside the index, keyed by SHA-256)
         self._notes = notes.NotesStore(self._dir)
         self._extra_rev = 0  # bumped by a notes change or a finished preview download (part of view_version)
@@ -2423,7 +2434,8 @@ class Library:
         """Run one fsops operation on a side (Windows in this process, WSL through the agent)."""
         if side == 'win':
             return fileops.run_win(req, self._progress_add if track else None, cancel, notify)
-        distro = self._wsl_distro()
+        # 0.9.0: while the app closes, a batch's after-move steps for the file it just moved keep their distro
+        distro = self._wsl_distro() or getattr(self._op_pin, 'distro', '') or ''
         if not distro:
             raise OpFailed('unsupported', 'WSL did not answer.' if self._unanswered else 'WSL is not available.')
         return fileops.run_wsl(distro, req, self._progress_set if track else None, cancel, notify)
@@ -2444,6 +2456,7 @@ class Library:
             return ''
         try:
             if create:
+                fsops.guard_test_path(win)  # under the test suite this PC's real <X>:\.rulz-model-trash is never made
                 return fsops.ensure_holding(win)
             return fsops.holding_problem(win) if os.path.lexists(win) else fsops.holding_volume_problem(win)
         except (OSError, fsops.OpError) as e:
@@ -2566,10 +2579,21 @@ class Library:
                        'when the holding folder is emptied %s.' % when)
         return out
 
+    def _hold_request(self, row: dict) -> dict:
+        """The 'hold' request of a Delete of this index row (without dry_run and verify)."""
+        side = row['side']
+        return {'path': row['path'], 'roots': self._action_roots(side), 'expect_size': row['size'],
+                'expect_mtime': row['mtime'], 'op': 'hold', 'holding': self._holding_override(side),
+                'root_id': row['root_id'], 'reason': 'delete',
+                'sha256': row['sha256'] if self._hash_ok(row) else None, 'all_roots': self._all_roots(side)}
+
     def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
-              entry: str = '', listings: dict | None = None) -> dict:
+              entry: str = '', listings: dict | None = None, hold_dry: dict | None = None,
+              empty_all: bool = False) -> dict:
         """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal. listings
-        (Empty only): one call's own holding folder listings, see _fresh_entry."""
+        (Empty only): one call's own holding folder listings, see _fresh_entry. hold_dry (Delete only, the batch):
+        key -> (request, dry-run answer or the OpFailed it gave), used only when the request is the one this plan
+        makes now; otherwise the dry run is made here as usual."""
         self._refuse_if_inert()
         if op in ('rename', 'move', 'delete'):
             row = self._index.get(key or '')
@@ -2591,10 +2615,14 @@ class Library:
                             files=[{'path': f['path'], 'size': f['size'], 'model': f['model'],
                                     'ident': f.get('ident')} for f in plan['files']])
             elif op == 'delete':
-                req = dict(base, op='hold', holding=self._holding_override(side), root_id=row['root_id'],
-                           reason='delete', sha256=row['sha256'] if self._hash_ok(row) else None,
-                           all_roots=self._all_roots(side))
-                plan = self._op(side, dict(req, dry_run=True))
+                req = self._hold_request(row)
+                ready = (hold_dry or {}).get(key)
+                if ready is not None and ready[0] == req:  # the batch's one WSL run planned exactly this request
+                    if isinstance(ready[1], Exception):
+                        raise ready[1]
+                    plan = ready[1]
+                else:
+                    plan = self._op(side, dict(req, dry_run=True))
                 problem = self._win_holding_problem(plan['holding'], create=False) if side == 'wsl' else ''
                 if problem:
                     raise OpFailed('unsafe', problem)
@@ -2635,12 +2663,17 @@ class Library:
             if not self._entry_finished(e):
                 raise ValueError('The move into the holding folder did not finish for this entry, so Empty is '
                                  'switched off for it. Restore puts back the files that are there.')
+            warnings = ['This removes the files for good. It cannot be undone.']
+            if e.get('check_pending'):  # 0.9.0
+                if empty_all:
+                    raise ValueError(EMPTY_ALL_PENDING)
+                warnings.insert(0, PENDING_WARNING)
             return {'op': op, 'kind': 'empty', 'side': e['side'], 'entries': [e], 'cross': False,
                     'needs_hash': False, 'name': e['id'], 'target': e['holding'],
                     'files': [{'path': self._join(e['side'], e['holding'], e['id'], f['name']), 'size': f['size'],
                                'ident': f.get('ident'),
                                'model': bool(f.get('model'))} for f in e['files'] if f.get('present')],
-                    'warnings': ['This removes the files for good. It cannot be undone.']}
+                    'warnings': warnings}
         raise ValueError('Unknown action.')
 
     def _plan_move(self, info: dict, base: dict, root_id: str, folder: str) -> None:
@@ -2723,6 +2756,7 @@ class Library:
         if info.get('kind') == 'empty':
             data['entries'] = [[e['holding'], e['id'], e.get('state'), e.get('held_at'),
                                 [[f.get('name'), f.get('present'), f.get('ident')] for f in e.get('files') or []]]
+                               + ([True] if e.get('check_pending') else [])  # 0.9.0: older fingerprints unchanged
                                for e in info.get('entries') or []]
         raw = json.dumps(data, sort_keys=True, default=str).encode('utf-8')
         return hashlib.sha256(raw).hexdigest()
@@ -2735,14 +2769,15 @@ class Library:
         return self._plan_answer(op, self._inputs(op, key, new_name, root_id, folder, entry),
                                  lambda: self._plan(op, key, new_name, root_id, folder, entry))
 
-    def plan_empty_entries(self, entry_ids: list[str]) -> list[dict]:
+    def plan_empty_entries(self, entry_ids: list[str], empty_all: bool = False) -> list[dict]:
         """plan_action('empty', entry=e) for each entry, in order, with exactly its answer (refusal, files,
         fingerprint), but each holding folder is listed once for the whole call (one agent run on WSL), not once per
         entry. The listings are not kept after the call: the confirm lists again. Blocks for WSL entries: call it off
-        the UI loop."""
+        the UI loop. empty_all (Empty all, 0.9.0): an entry whose kept copy was never confirmed is refused
+        (EMPTY_ALL_PENDING), so it is left out; planned on its own it carries PENDING_WARNING."""
         listings: dict = {}
         return [self._plan_answer('empty', self._inputs('empty', entry=e),
-                                  lambda e=e: self._plan('empty', entry=e, listings=listings))
+                                  lambda e=e: self._plan('empty', entry=e, listings=listings, empty_all=empty_all))
                 for e in entry_ids]
 
     def _plan_answer(self, op: str, inputs: dict, plan) -> dict:
@@ -2775,7 +2810,7 @@ class Library:
     def restore(self, entry: str, new_name: str = '', fingerprint: str | None = None) -> None:
         self._start_action('restore', fingerprint, entry=entry, new_name=new_name)
 
-    def empty(self, entries: list[str], fingerprint: str | list[str] | None = None) -> None:
+    def empty(self, entries: list[str], fingerprint: str | list[str] | None = None, empty_all: bool = False) -> None:
         """Remove held entries for good (entries must come from the latest held() listing). fingerprint: one per
         entry (a list, in the same order), as plan_action('empty', entry=...) or plan_empty_entries gave them. Every
         entry is planned again now, in order, each holding folder listed once for this call (never the dialog's
@@ -2786,7 +2821,7 @@ class Library:
             raise ValueError('Choose an entry.')
         self._check_idle()
         listings: dict = {}
-        infos = [self._plan('empty', entry=e, listings=listings) for e in entries]
+        infos = [self._plan('empty', entry=e, listings=listings, empty_all=empty_all) for e in entries]
         if fingerprint is not None:
             given = [fingerprint] if isinstance(fingerprint, str) else list(fingerprint)
             now = [self._fingerprint(i, self._inputs('empty', entry=e)) for i, e in zip(infos, entries)]
@@ -2796,6 +2831,31 @@ class Library:
                                                                                   else 'ies'),
                 'entries': [i['entries'][0] for i in infos]}
         self._launch(info)
+
+    # ---- 0.9.0: many files at once (batch.py), Keep one copy of each, LoRA run view
+
+    def plan_batch(self, keys, keep: dict | None = None, include_no_space=()) -> dict:
+        """Dry run of a batch move to Holding (Delete only): {'items': [{key, name, path, side, size, keeper_key,
+        frees_no_space, refusal, warnings, model_ident, included}], 'total_bytes', 'fingerprint'}. keep: key to
+        delete -> key of the copy that is kept (Keep one copy of each). A hard link of its kept copy frees no space
+        and is left out unless its key is in include_no_space. Blocks (one agent run for the WSL files): call it off
+        the UI loop."""
+        return batch.plan_batch(self, keys, keep, include_no_space)
+
+    def delete_many(self, keys, keep: dict | None = None, include_no_space=(), fingerprint: str | None = None) -> None:
+        """Move many files to Holding, one after the other on one worker thread (op 'batch' in action_status). Every
+        file is planned again now; a fingerprint that is not the new plan's raises PlanChanged. The first failure
+        stops the batch; the files already moved stay in Holding."""
+        batch.delete_many(self, keys, keep, include_no_space, fingerprint)
+
+    def keep_one_plan(self, rule: str, root_id: str = '') -> list[dict]:
+        """Keep one copy of each duplicate group: rule 'folder' (members under root_id first, then oldest),
+        'oldest', 'newest' or 'shortest' (path). Per group: keeper_key, delete_keys, left_alone, skipped."""
+        return batch.keep_one_plan(self, rule, root_id)
+
+    def runs_view(self) -> list[dict]:
+        """The RulZ Trainer runs with at least two linked files, with each file's epoch or step (see batch.py)."""
+        return batch.runs_view(self)
 
     def _check_idle(self) -> None:
         self._refuse_if_inert()
@@ -2848,19 +2908,42 @@ class Library:
     # ---- the worker
 
     def _action_worker(self, info: dict) -> None:
+        row = info.get('row')
+        ok, message, code, result = False, '', '', None
+        try:
+            ok, message, code, result = self._run_one(info)
+        finally:
+            with self._lock:
+                self._act.update(running=False, phase='', message=message if ok else '',
+                                 error='' if ok else message, error_code=code,
+                                 last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time(),
+                                       'key': (result or {}).get('key') if ok else None,
+                                       'from_key': row['key'] if row is not None else None})
+            self._start_pickle_check()
+            self._release_index()
+
+    def _run_one(self, info: dict, batch: str | None = None, before=None) -> tuple:
+        """The body of one file action, shared by single actions and the batch (0.9.0): its own action id, the start
+        and end lines in actions.log (with 'batch' naming the batch id when it runs in one), the hash-queue release
+        and unblock for its file, the pickle-idle wait, then _do_<kind>. Returns (ok, message, code, result); never
+        raises for a failed action. The caller updates the status, restarts the pickle check and releases the
+        index. before (the batch): called after the waits, right before _do_<kind>; it raises OpFailed to refuse."""
         aid = os.urandom(6).hex()
         self._current_aid = aid
         row = info.get('row')
         released = None
         ok, message, code, result = False, '', '', None
-        self._log_action({'event': 'start', 'action': aid, 'op': info['op'], 'kind': info['kind'],
-                          'side': info.get('side'), 'paths': [f['path'] for f in info.get('files') or []],
-                          'sizes': [f['size'] for f in info.get('files') or []], 'target': info.get('target'),
-                          'partials': info.get('partials') or [],
-                          # Empty plans entries, not files: the history names what was removed from these
-                          'entries': [{'holding': e.get('holding'), 'id': e.get('id'),
-                                       'names': [f.get('name') for f in e.get('files') or [] if f.get('present')]}
-                                      for e in info.get('entries') or []]})
+        start = {'event': 'start', 'action': aid, 'op': info['op'], 'kind': info['kind'],
+                 'side': info.get('side'), 'paths': [f['path'] for f in info.get('files') or []],
+                 'sizes': [f['size'] for f in info.get('files') or []], 'target': info.get('target'),
+                 'partials': info.get('partials') or [],
+                 # Empty plans entries, not files: the history names what was removed from these
+                 'entries': [{'holding': e.get('holding'), 'id': e.get('id'),
+                              'names': [f.get('name') for f in e.get('files') or [] if f.get('present')]}
+                             for e in info.get('entries') or []]}
+        if batch:
+            start['batch'] = batch
+        self._log_action(start)
         try:
             if row is not None:
                 with self._lock:
@@ -2871,6 +2954,8 @@ class Library:
                 # the pickle check never starts a file once an action runs; one it has open is let go of first
                 if not self._pickle_idle.wait(PICKLE_WAIT):
                     raise OpFailed('busy', 'The file is still being checked for unsafe code: try again in a moment.')
+            if before is not None:
+                before()
             result, message = getattr(self, '_do_' + info['kind'])(info)
             ok = True
         except OpFailed as e:
@@ -2881,19 +2966,15 @@ class Library:
         finally:
             if released is not None:
                 self._hash.unblock(*released)
-            self._log_action({'event': 'end', 'action': aid, 'op': info['op'], 'ok': ok, 'code': code,
-                              'message': message, 'result': result})
+            end = {'event': 'end', 'action': aid, 'op': info['op'], 'ok': ok, 'code': code, 'message': message,
+                   'result': result}
+            if batch:
+                end['batch'] = batch
+            self._log_action(end)
             self._current_aid = None
             (log.info if ok else log.warning)('file action %s %s: %s', info['op'], 'done' if ok else 'failed',
                                               message)
-            with self._lock:
-                self._act.update(running=False, phase='', message=message if ok else '',
-                                 error='' if ok else message, error_code=code,
-                                 last={'op': info['op'], 'ok': ok, 'message': message, 'time': time.time(),
-                                       'key': (result or {}).get('key') if ok else None,
-                                       'from_key': row['key'] if row is not None else None})
-            self._start_pickle_check()
-            self._release_index()
+        return ok, message, code, result
 
     def _do_rename(self, info: dict) -> tuple:
         row = info['row']
@@ -2913,7 +2994,12 @@ class Library:
     def _do_hold(self, info: dict) -> tuple:
         row = info['row']
         req = self._ready_holding(info['side'], self._bound(info), info.get('holding_planned'))
+        if info.get('hold_nonce'):  # 0.9.0 batch: its token in the journal (finds this entry if no answer comes)
+            req['nonce'] = info['hold_nonce']
+        if info.get('check_pending'):  # 0.9.0 keep pair: never emptied automatically until the keeper is confirmed
+            req['check_pending'] = True
         res = self._op(info['side'], req)
+        info['held_answer'] = {'id': res.get('id'), 'holding': res.get('holding')}  # moved: the batch needs this
         self._index.delete_key(row['key'])
         result = {'id': res.get('id'), 'holding': res.get('holding')}
         msg = 'Moved to the holding folder (%s).' % res.get('holding')
@@ -3274,7 +3360,9 @@ class Library:
                             'size': sum(int(f.get('size') or 0) for f in e['files'] if f.get('present')),
                             'files': [{'name': f['name'], 'orig_path': f['orig_path'], 'size': f.get('size') or 0,
                                        'present': bool(f.get('present'))} for f in e['files']],
-                            'problem': e.get('problem') or ''})
+                            'problem': e.get('problem') or '',
+                            # 0.9.0: a Keep one copy hold whose kept copy was never confirmed after the move
+                            'check_pending': bool(e.get('check_pending'))})
         out.sort(key=lambda x: -(x['held_at'] or 0))
         self._held_seen = seen
         return out
@@ -3317,6 +3405,10 @@ class Library:
                 for e in entries:
                     t = e.get('held_at')
                     if e.get('state') != 'held' or e.get('problem') or not isinstance(t, (int, float)) or t > now:
+                        continue
+                    if e.get('check_pending') is not False:  # 0.9.0: from the journal; missing counts as pending
+                        log.warning('auto-empty: %s is left alone, its kept copy was never confirmed after the move',
+                                    e.get('id'))
                         continue
                     if t < cutoff:
                         groups.setdefault(e['holding'], []).append(e['id'])
@@ -3437,19 +3529,27 @@ class Library:
         except OSError:
             return
         for rec in open_.values():
+            if rec.get('op') == 'batch-check':
+                held = rec.get('held') if isinstance(rec.get('held'), dict) else {}
+                log.warning('a batch moved %s to Holding (entry %s in %s) but did not finish checking that the kept '
+                            'copy is still there: check it, then Restore or Empty that entry (it is not removed '
+                            'automatically)', rec.get('paths'), held.get('id'), held.get('holding'))
+                continue
             log.warning('a file action did not finish (%s %s); partial copies it may have left: %s',
                         rec.get('op'), rec.get('paths'), rec.get('partials') or 'none')
 
     # ---- history of file actions (F10, read-only)
 
     HISTORY_LABELS = {'rename': 'Rename', 'move': 'Move', 'delete': 'Delete', 'restore': 'Restore', 'empty': 'Empty',
-                      'auto-empty': 'Removed automatically'}
+                      'auto-empty': 'Removed automatically', 'batch': 'Delete (batch)',
+                      'batch-check': 'Check after move (batch)'}
 
     def action_history(self, limit: int = HISTORY_MAX) -> list[dict]:
         """The past file actions, newest first, at most `limit` (never more than HISTORY_MAX), read from actions.log.1
         and actions.log (one action = its start line and its end line). Each row: time, ended (None while there is no
         end line), op, label, name (the first file), from, to, files (how many), result ('done', 'failed', 'running'
-        for the action the worker is on now, 'unfinished' for one that started and never ended), reason (the message
+        for the action the worker is on now, 'unfinished' for one that started and never ended, 'not checked' for a
+        batch's after-move check whose kept copy could not be confirmed), reason (the message
         or error), auto (True for an entry the automatic emptying removed). Delete: from = the folder file, to = the
         holding folder; Restore: to = where the file went back; Empty: from = the file in the holding folder. A line
         that cannot be read is skipped. Never changes a file. Blocks for the read: call it off the UI loop."""
@@ -3485,10 +3585,12 @@ class Library:
                                 actions[aid]['end'] = rec
                         elif ev == 'auto-empty':
                             rows.append(self._history_auto_row(rec))
-        running = self._current_aid
+        running = {self._current_aid, self._current_batch, self._current_check} - {None}
         for aid, a in actions.items():
+            if a['start'].get('op') == 'batch-check' and a['end'] is not None and a['end'].get('ok'):
+                continue  # 0.9.0: a batch's after-move check is a row only when it failed or never finished
             try:
-                rows.append(self._history_row(a['start'], a['end'], aid == running))
+                rows.append(self._history_row(a['start'], a['end'], aid in running))
             except (TypeError, AttributeError, ValueError):
                 continue
         rows.sort(key=lambda r: r['time'])
@@ -3523,18 +3625,32 @@ class Library:
                             names += [n for n in r.get('removed') or [] if isinstance(n, str)]
                         holding = holding or (r['holding'] if isinstance(r.get('holding'), str) else '')
                 first, count, frm = (names[0] if names else ''), len(names), holding
+        elif op == 'batch-check':  # 0.9.0: to = the Holding entry folder the file is in
+            held = start.get('held') if isinstance(start.get('held'), dict) else {}
+            h, i = held.get('holding'), held.get('id')
+            sep = '\\' if start.get('side') != 'wsl' and fsops.IS_WINDOWS else '/'
+            frm, to = first, (h.rstrip('/\\') + sep + i if isinstance(h, str) and isinstance(i, str) else '')
         else:  # rename, move, delete
             frm, to = first, target
         if end is not None:
             ok = bool(end.get('ok'))
             reason = str(end.get('message') or '') or ('' if ok else str(end.get('code') or ''))
             result = 'done' if ok else 'failed'
+            if op == 'batch-check' and end.get('code') == 'unchecked':
+                result = 'not checked'  # 0.9.0 round 4: the file stays in Holding, its kept copy not confirmed
             ended = end.get('time')
         else:
             result, reason, ended = ('running' if running else 'unfinished'), '', None
+            if op == 'batch-check' and not running:
+                reason = ('The check that the kept copy is still there did not finish. The file is in Holding '
+                          '(%s); it is not removed automatically: check the kept copy, then Restore or Empty that '
+                          'entry.' % (to or 'entry unknown'))
         return {'time': start['time'], 'ended': ended, 'op': op, 'label': cls.HISTORY_LABELS.get(op, op.capitalize()),
                 'name': cls._history_base(first), 'from': frm, 'to': to, 'files': count, 'result': result,
-                'reason': reason, 'auto': False}
+                'reason': reason, 'auto': False,
+                # 0.9.0: a file moved in a batch names the batch's id; the batch's own row has its id here too
+                'batch': start['action'] if op == 'batch' and isinstance(start.get('action'), str)
+                else (start['batch'] if isinstance(start.get('batch'), str) else '')}
 
     @classmethod
     def _history_auto_row(cls, rec: dict) -> dict:
@@ -3542,7 +3658,7 @@ class Library:
         return {'time': rec['time'], 'ended': rec['time'], 'op': 'auto-empty', 'label': cls.HISTORY_LABELS['auto-empty'],
                 'name': str(rec.get('id') or ''), 'from': str(rec.get('holding') or ''), 'to': '', 'files': 1,
                 'result': 'done' if ok else 'failed', 'reason': '' if ok else str(rec.get('error') or ''),
-                'auto': True}
+                'auto': True, 'batch': ''}
 
     # ---- CSV export of the library list (F10)
 
@@ -3630,6 +3746,7 @@ class Library:
             log.exception('could not open the folder of %s', path)
 
     def close(self) -> None:
+        keep_index_open = False  # 0.9.0: never closed under a batch worker that is still running
         with self._pv_save_lock:
             self._pv_gen += 1  # a picture download still running is dropped, not saved after the close
             self._closed = True
@@ -3639,7 +3756,13 @@ class Library:
         self._act_cancel.set()  # a copy stops (its partial is removed); a hold or restore runs to its end
         act = self._act_thread
         if act is not None and act is not threading.current_thread():
-            act.join(10)
+            # a batch finishes its current file, with its keeper check and put-back (batch.py), before the index closes
+            is_batch = self._act.get('op') == 'batch'
+            act.join(BATCH_CLOSE_WAIT if is_batch else 10)
+            if is_batch and act.is_alive():
+                keep_index_open = True
+                log.error('the batch did not finish its current file in %.0f s: the index is left open; its '
+                          'unfinished check is in actions.log and is shown at the next start', BATCH_CLOSE_WAIT)
         self._hash.close()
         with self._lock:  # _closed is set: no new pickle thread starts after this list is taken
             pickle_ts = [t for t in self._pickle_threads if t is not threading.current_thread()]
@@ -3660,6 +3783,8 @@ class Library:
             wf_t.join(5)  # the workflow folder detection writes settings and meta
         if self._startup_thread is not threading.current_thread():
             self._startup_thread.join(5)
+        if keep_index_open:
+            return
         self._index.close()
         if self._scratch_dir:  # the empty stand-in index of a settings-problem run
             shutil.rmtree(self._scratch_dir, ignore_errors=True)

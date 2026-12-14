@@ -141,6 +141,9 @@ def env(tmp_path, monkeypatch):
 def with_trainer(env, tmp_path):
     trainer = SimpleNamespace(root=tmp_path / 'trainer', version='9.9', python=Path(sys.executable))
     env.monkeypatch.setattr(common, 'get_trainer', lambda: trainer)
+    # the Recommend tab reads the trainer's saved dataset check after a scan: the fake trainer has none (and must not
+    # start a real helper process)
+    env.monkeypatch.setattr(bridge, 'dataset_check_report', lambda inst, folder: {'ok': True, 'report': None})
     return trainer
 
 

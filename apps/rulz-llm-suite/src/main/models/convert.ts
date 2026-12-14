@@ -5,6 +5,7 @@ import { existsSync, promises as fs, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import type { AdapterConvertRequest, AdapterConvertResult, AdapterConverterStatus } from '@shared/types'
+import type { CheckoutLock } from '../engine/checkoutLock'
 import { killTree } from '../engine/process'
 import type { PythonCommand } from '../re/python'
 import { configModelType, fetchHfConfig, hfRepoId, isInklingType, renameInklingSafetensors, rewriteTargetModules } from './inklingAdapter'
@@ -70,6 +71,8 @@ export interface ConverterDeps {
   hfToken?: () => Promise<string | null>
   /** The folder temporary folders are made in; default is the system's temp folder. */
   tempDir?: () => string
+  /** Shared with the llama.cpp updater's git steps (src/main/engine/checkoutLock.ts); without it nothing is checked. */
+  checkoutLock?: CheckoutLock
 }
 
 const fail = (error: string, logTail: string[] = []): AdapterConvertResult => ({ ok: false, error, logTail })
@@ -193,11 +196,14 @@ export class AdapterConverter {
 
   async convert(req: AdapterConvertRequest): Promise<AdapterConvertResult> {
     if (this.busy) return fail('Another conversion is still running.')
+    const unlock = this.deps.checkoutLock?.take('convert') ?? (() => undefined)
+    if (typeof unlock === 'string') return fail(unlock)
     this.busy = true
     this.cancelPending = false
     try {
       return await this.run(req)
     } finally {
+      unlock()
       this.removeTempRoot()
       this.busy = false
       this.cancelPending = false

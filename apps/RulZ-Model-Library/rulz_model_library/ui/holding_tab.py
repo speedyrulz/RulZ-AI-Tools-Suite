@@ -8,6 +8,7 @@ from typing import Any
 
 from nicegui import background_tasks, run, ui
 
+from ..space import not_checked
 from .actions import DEBOUNCE_SECONDS, REASON_LABELS, ActionDialogs, holding_days
 from .common import fmt_date, fmt_size, notify_error
 
@@ -39,8 +40,9 @@ def emptiable(e: dict[str, Any]) -> bool:
 
 
 def empty_all_size(entries: list[dict[str, Any]]) -> int:
-    """Bytes Empty all would free: the entries it would remove (always the whole holding list)."""
-    return sum(int(e.get('size') or 0) for e in entries if emptiable(e))
+    """Bytes Empty all would free: the entries it would remove (always the whole holding list; an entry whose kept
+    copy was never confirmed is left out, 0.9.0)."""
+    return sum(int(e.get('size') or 0) for e in entries if emptiable(e) and not not_checked(e))
 
 
 def filter_entries(entries: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
@@ -65,11 +67,16 @@ def history_rows(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
             text = 'Done'
         elif result == 'failed':
             text = 'Failed: ' + (str(h.get('reason') or '') or 'no reason given')
+        elif result == 'not checked':  # 0.9.0 round 4: moved, but the kept copy could not be confirmed
+            text = 'Not checked: ' + (str(h.get('reason') or '') or 'the kept copy was not confirmed')
         elif result == 'running':
             text = 'Running'
         else:
             text = 'Never finished'
-        out.append({'id': n, 'when': fmt_date(h.get('time')), 'what': str(h.get('label') or h.get('op') or ''),
+        what = str(h.get('label') or h.get('op') or '')
+        if h.get('batch') and h.get('op') != 'batch':
+            what += ' (in a batch)'  # one file of a batch move to Holding
+        out.append({'id': n, 'when': fmt_date(h.get('time')), 'what': what,
                     'name': str(h.get('name') or ''), 'frm': str(h.get('from') or ''), 'to': str(h.get('to') or ''),
                     'result': text})
     return out
@@ -212,13 +219,20 @@ class HoldingTab:
                             .classes('rz-badge rz-muted')
                         if extra:
                             ui.label(f'+{extra} side file{"" if extra == 1 else "s"}').classes('rz-badge rz-muted')
+                        if e.get('check_pending'):  # 0.9.0: Keep one copy, kept copy never confirmed after the move
+                            with ui.row().classes('items-center gap-1 no-wrap rz-badge rz-warn') \
+                                    .tooltip("This file's kept copy was never confirmed after the move. It may be the "
+                                             'only copy. Empty all leaves it out.'):
+                                ui.icon('help_outline', size='xs')
+                                ui.label('Not checked')
                     if first.get('orig_path'):
                         ui.label(first['orig_path']).classes('text-xs rulz-mono rulz-muted break-all')
                     with ui.row().classes('items-center gap-3 flex-wrap'):
                         ui.label(fmt_size(e.get('size'))).classes('text-xs rulz-mono')
                         if e.get('held_at'):
                             ui.label(f'Held {fmt_date(e["held_at"])}').classes('text-xs rulz-faint')
-                        if unusable or e.get('problem') or (e.get('state') or 'held') != 'held':
+                        if unusable or e.get('problem') or (e.get('state') or 'held') != 'held' \
+                                or e.get('check_pending'):
                             ui.label('Not removed automatically').classes('text-xs rulz-muted')
                         elif e.get('expires_at'):
                             ui.label(f'Removed for good on {fmt_date(e["expires_at"])[:10]}').classes('text-xs rulz-muted')
@@ -326,4 +340,4 @@ class HoldingTab:
         self.actions.open_empty(entries)
 
     def _empty_all(self) -> None:
-        self.actions.open_empty(list(self.entries))
+        self.actions.open_empty(list(self.entries), all_=True)

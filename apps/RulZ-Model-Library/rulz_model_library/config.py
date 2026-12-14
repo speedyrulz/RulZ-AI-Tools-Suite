@@ -81,12 +81,28 @@ class Settings:
 
 def data_dir() -> Path:
     """%APPDATA%\\RulZ-Model-Library on Windows, ~/.config/rulz-model-library elsewhere; RULZ_ML_HOME overrides."""
+    return _test_guard(_data_dir())
+
+
+def _data_dir() -> Path:
     env = os.environ.get('RULZ_ML_HOME')
     if env:
         return Path(env)
     if IS_WINDOWS:
         return Path(os.environ.get('APPDATA') or Path.home() / 'AppData' / 'Roaming') / 'RulZ-Model-Library'
     return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'rulz-model-library'
+
+
+def _test_guard(folder: Path) -> Path:
+    """While the test suite runs (RULZ_ML_TEST_ROOT, set by tests/conftest.py at import; never in a normal run):
+    a data folder outside the test's temp folders is refused, even when a test undid its fixtures."""
+    root = os.environ.get('RULZ_ML_TEST_ROOT')
+    if root:
+        p = os.path.normcase(os.path.realpath(str(folder)))
+        r = os.path.normcase(os.path.realpath(root)).rstrip('\\/')
+        if p != r and not p.startswith(r + os.sep):
+            raise RuntimeError('Test run: the data folder %s is outside the test folders.' % folder)
+    return folder
 
 
 def settings_path(folder: Path | None = None) -> Path:

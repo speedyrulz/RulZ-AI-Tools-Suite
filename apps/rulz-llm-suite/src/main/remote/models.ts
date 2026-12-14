@@ -11,8 +11,8 @@ export const REMOTE_FOLDER = 'vast.ai'
 
 // ---------- Validation ----------
 
-const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
-const REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/
+export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
+export const REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/
 
 /** A path inside a repo: no empty, `.` or `..` parts, no backslash or control characters. Returns it without a leading slash. */
 function cleanRepoPath(raw: unknown, what: string, required: boolean): string {

@@ -5,13 +5,18 @@
     python _trainer_helper.py comfy-target <trainer_root> <src.safetensors> <arch> <filename>
     python _trainer_helper.py comfy-copy <trainer_root> <src> <target> <new|replace|keep_both>
     python _trainer_helper.py history <trainer_root>
+    python _trainer_helper.py datacheck-report <trainer_root> <folder>
+    python _trainer_helper.py datacheck-run <trainer_root> <folder> [--resolutions 0.5,1.0]
 
 Prints one line for the caller and exits 0 (fine) or 1 (refused). The trainer's code does every read and write, so the
 formats stay owned by the trainer. The two comfy-* commands print exactly one JSON object and never load a TrainConfig.
 `history` prints exactly one JSON object too and only READS: the run history and the blind-compare votes, through
 history.history_dir / list_runs / rescore and votes.load / latest_blind (nothing that imports, saves or labels runs),
 plus the status.json of each run folder's newest record (its run id: the alias; every path tried is listed).
+The two datacheck-* commands print one JSON object too (datacheck-run first prints PROGRESS <fraction> <text> lines):
+the trainer's own dataset check of a folder (datacheck.load_report reads, datacheck.run_check runs it on the CPU).
 """
+import importlib
 import json
 import os
 import re
@@ -23,6 +28,7 @@ COMFY_MISSING = "Copy to ComfyUI needs RulZ AI Trainer 4.14.0 or newer."
 COMFY_NO_FOLDER = ("No ComfyUI folder set. Set it once with Copy to ComfyUI in RulZ AI Trainer, or install ComfyUI "
                    "through the RulZ ComfyUI Launcher.")
 HISTORY_MISSING = "Your runs need a newer RulZ AI Trainer."
+DATACHECK_MISSING = "The dataset check needs RulZ AI Trainer 4.18.0 or newer."
 # the training settings a run's recipe copies (keep equal to yourruns.COPYABLE; a test checks it)
 COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warmup_steps', 'adam_beta2',
             'network_type', 'lora_rank', 'lora_alpha', 'lokr_factor', 'oft_block_size', 'boft_stages', 'dora',
@@ -417,7 +423,114 @@ def history_runs(argv):
                   "votes": votes_mod is not None, "runs": runs, "status_files": status_files})
 
 
+def _datacheck_module(root):
+    """(rulztrainer.datacheck, "") or (None, the message to give). An old trainer has no datacheck module."""
+    sys.dont_write_bytecode = True  # leave nothing behind in the trainer's folders
+    sys.path.insert(0, str(root))
+    try:
+        datacheck = importlib.import_module("rulztrainer.datacheck")
+    except ModuleNotFoundError as e:
+        if str(e.name or "").startswith("rulztrainer"):
+            return None, DATACHECK_MISSING
+        return None, f"The dataset check could not be loaded: {type(e).__name__}: {e}"
+    except Exception as e:  # noqa: BLE001
+        return None, f"The dataset check could not be loaded: {type(e).__name__}: {e}"
+    return datacheck, ""
+
+
+def _trim_report(report):
+    """What the Optimizer shows of the trainer's check report: counts, framing counts, a faces summary (counts, face
+    size shares, pose), the trainer's own warnings, whether the photos changed since. No file names."""
+    faces = report.get("faces") or {}
+    framing = report.get("framing") or {}
+
+    def count(key):
+        value = faces.get(key)
+        return len(value) if isinstance(value, (list, tuple)) else 0
+
+    return {"version": report.get("version"), "created": report.get("created"), "count": int(report.get("count") or 0),
+            "stale": bool(report.get("stale")),
+            "faces": {"available": bool(faces.get("available", True)), "no_face": count("no_face"),
+                      "ambiguous": count("ambiguous"), "too_small": count("too_small"), "cut_off": count("cut_off"),
+                      "size_share": faces.get("size_share") or {}, "pose": faces.get("pose") or {}},
+            "framing": {k: int(framing.get(k) or 0) for k in ("headshot", "upper", "full", "unknown")},
+            "warnings": [str(w) for w in report.get("warnings") or []],
+            "unavailable": [str(w) for w in report.get("unavailable") or []],
+            "unreadable": len(report.get("unreadable") or [])}
+
+
+def _folder_problem(folder):
+    return "" if Path(folder).is_dir() else f"{folder} is not a folder."
+
+
+def datacheck_report(argv):
+    """`datacheck-report <trainer_root> <folder>`: the trainer's saved dataset check of a folder (datacheck.load_report,
+    which only reads), trimmed; {"ok": true, "report": null} when the folder has none."""
+    root, folder = Path(argv[2]), argv[3]
+    datacheck, problem = _datacheck_module(root)
+    if datacheck is None:
+        return _emit({"ok": False, "message": problem})
+    problem = _folder_problem(folder)
+    if problem:
+        return _emit({"ok": False, "message": problem})
+    try:
+        report = datacheck.load_report(folder, exclude_dirs=None)
+        return _emit({"ok": True, "report": _trim_report(report) if report else None})
+    except Exception as e:  # noqa: BLE001
+        return _emit({"ok": False, "message": f"{type(e).__name__}: {e}"})
+
+
+def _parse_resolutions(text):
+    """Megapixels from "0.5,1.0"; None for an empty text; ValueError for anything but positive finite numbers."""
+    values = [float(part) for part in str(text or "").split(",") if part.strip()]
+    if any(not (v > 0 and v < 1000) for v in values):  # NaN fails both
+        raise ValueError("Resolutions are megapixels above 0.")
+    return values or None
+
+
+def datacheck_run(argv):
+    """`datacheck-run <trainer_root> <folder> [--resolutions 0.5,1.0]`: runs the trainer's own dataset check as its
+    Dataset page does (datacheck.run_check on the CPU, models in the trainer's models folder, no control folder to leave
+    out), prints `PROGRESS <fraction> <text>` lines as it goes, then one JSON object with the trimmed saved report."""
+    root, folder = Path(argv[2]), argv[3]
+    datacheck, problem = _datacheck_module(root)
+    if datacheck is None:
+        return _emit({"ok": False, "message": problem})
+    problem = _folder_problem(folder)
+    if problem:
+        return _emit({"ok": False, "message": problem})
+    resolutions = None
+    try:
+        if len(argv) > 4:
+            if len(argv) != 6 or argv[4] != "--resolutions":
+                return _emit({"ok": False, "message": "Unknown arguments."})
+            resolutions = _parse_resolutions(argv[5])
+    except ValueError as e:
+        return _emit({"ok": False, "message": str(e)})
+    folder = os.path.abspath(folder)
+    os.chdir(root)  # models_dir "models" is the trainer root's, as on the trainer's Dataset page
+
+    def progress(fraction, text):
+        print(f"PROGRESS {float(fraction):.4f} {' '.join(str(text).split())}", flush=True)
+
+    try:
+        datacheck.run_check(folder, exclude_dirs=None, resolutions=resolutions, progress=progress, device="cpu",
+                            models_dir="models", cancel=None)
+        report = datacheck.load_report(folder, exclude_dirs=None)
+    except Exception as e:  # noqa: BLE001
+        return _emit({"ok": False, "message": f"The dataset check failed: {type(e).__name__}: {e}"})
+    if not report:
+        return _emit({"ok": False, "message": "The dataset check ran but its report could not be read back."})
+    return _emit({"ok": True, "report": _trim_report(report)})
+
+
 def main(argv):
+    if len(argv) >= 4 and argv[1] == "datacheck-report":
+        return datacheck_report(argv)
+    if len(argv) >= 4 and argv[1] == "datacheck-run":
+        return datacheck_run(argv)
+    if argv[1:2] in (["datacheck-report"], ["datacheck-run"]):
+        return _emit({"ok": False, "message": "Missing arguments."})
     if len(argv) >= 3 and argv[1] == "history":
         return history_runs(argv)
     if argv[1:2] == ["history"]:

@@ -47,6 +47,11 @@
                 android:value="Keeps a connection to the owner's own computer over their private network so the app can tell them when their coding task finishes or needs their approval." />
         </service>
 
+        <!-- Buttons on the "waiting for you" notification (Allow, Don't allow, Reply, Keep going, Stop). Only this app's own notifications reach it. -->
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

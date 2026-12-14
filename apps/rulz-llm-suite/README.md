@@ -4,7 +4,7 @@ A Windows desktop app for running local LLMs, modelled on LM Studio's feature se
 llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`.
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
-Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md)).
+Document folders (RAG) and the other features still to come are planned (see [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md)).
 
 | Dark (default) | Light |
 | --- | --- |
@@ -23,6 +23,12 @@ Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/
 - **My Models** — scans a folder (default `C:\LLM`) for `.gguf` files, reads GGUF metadata (architecture,
   parameters, quantization, trained context, layers), pairs vision projectors (`mmproj`) and MTP draft files with
   their model, joins split shards, and watches the folder for changes.
+- **Discover** — searches Hugging Face for GGUF models, lists each repository's quantizations (split shards as one
+  choice, projectors and MTP draft files as extras) with a fits / partly on CPU / won't fit verdict for your GPUs,
+  read from the GGUF header before anything is downloaded, and downloads into the models folder
+  (`<models folder>\<owner>\<repo>\`): several connections per large file, pause, resume (also after a restart),
+  a free-space check, and a sha256 check against the Hub before the file is added; a file is never overwritten, and a
+  partial or bad file goes to the Recycle Bin. Gated repositories use the Hugging Face token set on the vast.ai page.
 - **Model loading** (`Ctrl+L`) — context length, GPU offload (auto-fit / all / N layers), MoE expert offload
   (`--cpu-moe` / `--n-cpu-moe`: keep all experts, or those of the first N layers, in system RAM while attention stays
   on the GPU) and custom tensor overrides (`--override-tensor`), single-GPU or split across GPUs, flash attention, KV cache quantization, threads, batch sizes, mmap/mlock, chat template override and
@@ -397,6 +403,17 @@ cmake --build C:\coding\llama.cpp\build-cuda --config Release --target llama-ser
 
 The app auto-detects `llama-server.exe` in `C:\coding\llama.cpp\build-cuda\bin\Release`, `build-cuda\bin`,
 `build\bin\Release` or `build\bin`; any other folder containing `llama-server.exe` can be set in Settings. Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so GPU numbers match nvidia-smi.
+
+**Updating the engine (0.66.0).** Settings → Engine shows the installed build, the build your checkout is at, and the
+newest `b<N>` release of ggml-org/llama.cpp. **Update** fast-forwards your checkout to that release (it adds an
+`upstream` remote once, after asking; it never merges, rebases, resets or pushes, and stops if your fork has its own
+commits or uncommitted changes), builds `llama-server` into a new folder `build-cuda-b<N>` with the same CMake options
+as the build in use (shown before you confirm), and tests the new `llama-server.exe` (`--version`, `--list-devices`).
+**Switch now** moves the app to the new build (models must be unloaded first; the dialog offers to do it), and
+**Switch back** returns to the previous build in one click. The build in use is never touched; **Clean up old builds**
+sends older updater builds to the Recycle Bin after you confirm. A build takes about 10 to 30 minutes, uses the CPU
+and the CUDA compiler, and needs Visual Studio Build Tools and the CUDA toolkit. Rentals on vast.ai install the release
+with the same build number as this PC's engine, so an update here also changes what the next rental installs.
 
 ## Development
 

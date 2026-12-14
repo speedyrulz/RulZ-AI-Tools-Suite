@@ -187,6 +187,19 @@ export class InstanceManager {
     return [...this.running.values()].map((r) => ({ ...r.info }))
   }
 
+  /**
+   * Names of the models on this PC that are loaded, loading or queued to load (the llama.cpp updater switches builds
+   * only when there are none). Rentals and OpenRouter models do not count.
+   */
+  localActivity(): string[] {
+    const names = [...this.running.values()].filter((r) => isLocalInstance(r.info) && r.info.status !== 'stopping').map((r) => r.info.modelName)
+    for (const p of this.pending) {
+      const model = this.deps.getModel(p.modelId)
+      if (!p.host && !model?.cloud) names.push(model?.name ?? p.modelId)
+    }
+    return [...new Set(names)]
+  }
+
   getLog(instanceId: string): string[] {
     return this.running.get(instanceId)?.log.slice() ?? []
   }
