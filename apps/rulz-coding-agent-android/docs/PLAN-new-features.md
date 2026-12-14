@@ -27,9 +27,9 @@ Five releases, smallest and safest first. Each is its own branch, PR, merge, ver
 | --- | --- | --- | --- | --- |
 | A. Android 0.15.0 | 2 Notes and interrupt, 3 Message actions, 6 Quick prompts | Phone only | 2 | Small |
 | B. Android 0.18.0 | 1 Answer from the notification | Phone only (incl. native Java) | 3 | Medium |
-| C. Android 0.19.0 | 4 Share into the agent, 7 Widget and tile, 9 QR scanner | Phone only (mostly native) | 2 | Medium |
-| D. Coding Agent (next free) + Android 0.20.0 | 5 Browse and read project files | Both | 3 | Medium |
-| E. Android 0.21.0 | 8 Several computers at once | Phone only | 3 | Large |
+| C. Android 0.20.0 | 4 Share into the agent, 7 Widget and tile, 9 QR scanner | Phone only (mostly native) | 2 | Medium |
+| D. Coding Agent (next free) + Android (next free) | 5 Browse and read project files | Both | 3 | Medium |
+| E. Android (next free) | 8 Several computers at once | Phone only | 3 | Large |
 
 Why this order:
 - A uses requests the computer already serves, so it ships value fast with no risk to the computer app.
@@ -176,7 +176,7 @@ command shows in full in the pop-up and in the collapsed heads-up row (if not, l
 
 ---
 
-## Release C: Android 0.19.0 (level 2)
+## Release C: Android 0.20.0 (level 2)
 
 ### 4. Share into the agent
 
@@ -219,7 +219,7 @@ and the widget and watch them change during a task; pair a computer by scanning.
 
 ---
 
-## Release D: Coding Agent (next free) + Android 0.20.0 (level 3)
+## Release D: Coding Agent (next free) + Android (next free) (level 3)
 
 ### 5. Browse and read the project's files
 
@@ -262,7 +262,7 @@ the tab is hidden.
 
 ---
 
-## Release E: Android 0.21.0 (level 3)
+## Release E: Android (next free) (level 3)
 
 ### 8. Several computers at once
 
@@ -319,9 +319,9 @@ Version numbers moved on 2026-12-14: the Coding Agent features plan released Cod
 | --- | --- |
 | A. Android 0.15.0 | Shipped 2026-12-13 (PR #554) |
 | B. Android 0.18.0 | Shipped 2026-12-14 (PR #567), tested on the owner's phone |
-| C. Android 0.19.0 | Built 2026-12-14, waiting for the owner's phone test |
-| D. Coding Agent (next free) + Android 0.20.0 | Not started |
-| E. Android 0.21.0 | Not started |
+| C. Android 0.20.0 | Shipped 2026-12-14 (PR #577; 0.19.0 was taken by PR #581, so released as 0.20.0), tested on the owner's phone |
+| D. Coding Agent (next free) + Android (next free) | Not started |
+| E. Android (next free) | Not started |
 
 ## Not covered by this plan
 
