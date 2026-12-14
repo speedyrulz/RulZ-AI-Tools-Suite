@@ -73,6 +73,16 @@ Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/
   that load. Samplers for fiction: DRY (stops the model repeating earlier passages, with sequence breakers such as
   character names), XTC (now and then skips the likeliest tokens for fresher wording) and an avoid-words list (sent as
   logit bias, so use distinctive words); DRY and XTC can also be set as a model's API defaults.
+- **Chat export and training data** (0.63.0) — **Export** in the chat header, a chat's menu or a folder's menu saves
+  chats as Markdown (thinking in a collapsed block, attachments named, tool calls summarised) or JSON into a folder you
+  pick, never over an existing file. Thumbs up or down rate a reply. **Export training data…** writes `train.jsonl` (SFT:
+  replies you rated up, kept after regenerating others, or edited, with your text), `pairs.jsonl` (DPO: the kept or
+  rated-up reply over the ones you regenerated away or rated down, and your edit over the model's text) and a
+  `manifest.json` into a new folder, in the format RulZ LLM Trainer reads. A training row keeps the earlier replies of
+  its conversation, because the Trainer learns from every assistant turn in a row, so a reply that follows one you
+  rated down, stopped, or that ended on an error or the token limit is left out of `train.jsonl` (its pairs are still
+  exported). Cut-off, stopped, errored and empty replies are never training targets; prompts with images and email
+  addresses are left out. Regenerated and edited replies are only recorded from this version on.
 - **Chat handoff** — at 85% context (or any time via the header button) the model writes a handoff summary and
   a new chat with the same settings continues from it.
 - **MCP tools** — configure servers in `mcp.json` (same format as LM Studio / Cursor; stdio `command` or remote
