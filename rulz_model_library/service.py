@@ -227,6 +227,8 @@ class Library:
         self._inbox_wake = threading.Event()
         self._inbox_clock = time.monotonic
         self._inbox_tensor_cache: dict = {}
+        # set_inbox, configure, the poller thread's start and stop, and close's stop of it run one at a time
+        self._inbox_cfg_lock = threading.RLock()
         self._distros_cache: tuple[float, list[str]] = (0.0, [])
         self._distros_busy = False
         self._distros_asked = False
@@ -426,7 +428,13 @@ class Library:
         different wsl_distro is stored in settings.json only: the distro in use never changes while the app runs
         (see active_distro / distro_restart_needed)."""
         self._refuse_if_inert()
+        # 0.10.0: the inbox is never a saved source, and its folder and target are changed only by set_inbox and
+        # set_inbox_target (with their checks): a settings object brings neither in
+        if any(r.id == inbox.ROOT_ID or r.kind == config.INBOX_KIND for r in s.roots):
+            raise ValueError('The Downloads inbox is not a source: set it with set_inbox.')
         with self._lock:
+            s = dataclasses.replace(s, inbox_path=self._settings.inbox_path,
+                                    inbox_target_root=self._settings.inbox_target_root)
             self._write_settings(s)
             self._settings = s
 
@@ -503,7 +511,8 @@ class Library:
         distro = self._wsl_distro()
         kept: list[WorkflowFolder] = []
         for f in sources.detect_workflow_folders(list(self._settings.roots), distro):
-            if find_overlap(f.side, f.path, list(self._settings.workflow_folders) + kept) is None:
+            if find_overlap(f.side, f.path, list(self._settings.workflow_folders) + kept) is None \
+                    and not inbox.overlap_refusal(self, f.side, f.path):
                 kept.append(f)
         return kept
 
@@ -1676,8 +1685,18 @@ class Library:
         with self._lock:
             if self._closed or self._inert:
                 return
-        # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked
-        self._hash.start(keys, root_ids=None if keys is not None else set(self._enabled_ids()))
+        # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked. 0.10.0: a
+        # Downloads inbox file only while it is ready now (its row and old hash stay; it is hashed once it settles)
+        if keys is not None:
+            self._hash.start([k for k in keys if not inbox.no_hash(self, self._index.get(k))])
+            return
+        enabled = set(self._enabled_ids())
+        self._hash.start(None, root_ids=enabled - {inbox.ROOT_ID})
+        if inbox.ROOT_ID in enabled:
+            ready = [r['key'] for r in inbox._rows(self)
+                     if not inbox.no_hash(self, r) and not self._hash_ok(r)]
+            if ready:
+                self._hash.start(ready)
 
     def pause_hashing(self) -> None:
         self._hash.pause()
@@ -1728,6 +1747,8 @@ class Library:
             raise ValueError('That file is not in the library any more.')
         if not rec['sha256']:
             raise ValueError('Hash this file first: Civitai is asked by SHA-256.')
+        if inbox.not_ready(self, rec):
+            raise ValueError('This download is not finished right now: look it up once it has settled.')
         if rec['hash_state'] == 'stale':
             raise ValueError('The file changed since it was hashed: hash it again first.')
         res = civitai.lookup(rec['sha256'], self._index, force=True)
@@ -1865,6 +1886,8 @@ class Library:
             seen = set()
             for r in records:
                 sha = r['sha256']
+                if inbox.not_ready(self, r):  # 0.10.0: a Downloads file that is not finished right now
+                    continue
                 if sha and r['hash_state'] == 'done' and sha not in seen:
                     seen.add(sha)
                     cached = self._index.get_civitai(sha)
@@ -2381,7 +2404,7 @@ class Library:
         out = []
         for r in self._index.all_files():
             if r['root_id'] not in enabled or r['key'] in skip or _broken_link(r) \
-                    or not picklescan.is_pickle_name(r['path']):
+                    or not picklescan.is_pickle_name(r['path']) or inbox.not_ready(self, r):
                 continue
             e = known.get(r['key'])
             if e and same_stat(e['size'], e['mtime'], r['size'], r['mtime']) and e.get('rules') == rules:
@@ -2462,6 +2485,9 @@ class Library:
             return 'That source is turned off or no longer listed.'
         if root.kind == 'hf_cache':
             return 'Hugging Face cache files are look-only.'
+        if inbox.not_ready(self, row):  # 0.10.0: kept with its hash, but nothing acts on it until it settles
+            return 'This file in the Downloads inbox is not a finished download right now: wait until it has been ' \
+                   'unchanged for a minute.'
         if _broken_link(row):
             return 'This link points to a missing file.'
         if row['side'] == 'wsl' and not self._active:
@@ -2914,18 +2940,26 @@ class Library:
         the rows of the old inbox folder (files untouched) and (re)starts the polling."""
         self._refuse_if_inert()
         path = (path or '').strip()
-        with self._lock:
-            if self._act['running'] and self._act['op'] == inbox.OP:
-                raise ValueError('A move from the Downloads inbox is running: wait for it to finish.')
-        norm = inbox.check_path(self, path) if path else ''
-        cur = self._inbox_root_obj
-        if norm and cur is not None and cur.path == norm and self._settings.inbox_path == norm:
-            return
-        with self._lock:
-            new = dataclasses.replace(self._settings, inbox_path=norm)
-            self._write_settings(new)
-            self._settings = new
-        inbox.configure(self)
+        # One at a time with configure, the poller's start/stop and close (_inbox_cfg_lock); the check and the save
+        # under self._lock, as add_root / add_workflow_folder do their overlap check and save, so neither can pass
+        # its check against the other's old state.
+        with self._inbox_cfg_lock:
+            with self._lock:
+                if self._closed:
+                    raise ValueError('The app is closing.')
+                if self._act['running'] and self._act['op'] != 'auto-empty':
+                    raise ValueError('A file action is running: wait for it to finish.')
+                if inbox.thread_alive(self) and self._inbox_stop is not None and self._inbox_stop.is_set():
+                    raise ValueError('The Downloads inbox is still finishing its last look at the folder: try again '
+                                     'in a moment.')
+                norm = inbox.check_path(self, path) if path else ''
+                cur = self._inbox_root_obj
+                if norm and cur is not None and cur.path == norm and self._settings.inbox_path == norm:
+                    return
+                new = dataclasses.replace(self._settings, inbox_path=norm)
+                self._write_settings(new)
+                self._settings = new
+            inbox.configure(self)
 
     def set_inbox_target(self, root_id: str) -> None:
         """The ComfyUI source the inbox suggests ('' = the only turned-on one)."""
@@ -3881,7 +3915,10 @@ class Library:
         self._startup_cancel.set()
         self._scan_cancel.set()
         self._act_cancel.set()  # a copy stops (its partial is removed); a hold or restore runs to its end
-        inbox.stop_thread(self)  # 0.10.0: the inbox poller writes rows: it ends before the index closes
+        # 0.10.0: the inbox poller writes rows: it ends before the index closes, else the index is left open
+        if not inbox.stop_thread(self):
+            keep_index_open = True
+            log.error('the Downloads inbox check did not end: the index is left open')
         act = self._act_thread
         if act is not None and act is not threading.current_thread():
             # a batch finishes its current file, with its keeper check and put-back (batch.py), before the index closes

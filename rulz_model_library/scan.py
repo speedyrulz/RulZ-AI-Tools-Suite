@@ -10,7 +10,7 @@ import re
 import threading
 from typing import Callable
 
-from . import headers, wsl
+from . import fsops, headers, wsl
 from .config import Root
 from .index import same_stat
 
@@ -156,6 +156,11 @@ def _scan_ready(root: Root, only: dict, emit, note, cancel, known) -> bool:
             continue  # gone since the poll: not ready any more
         if (st.st_size, st.st_mtime_ns) != tuple(only[path]):
             continue  # changed since the poll: not ready any more
+        try:
+            if fsops._is_reparse(os.lstat(path)):
+                continue  # a junction, link or cloud placeholder (OneDrive): never a candidate
+        except OSError:
+            continue
         item = headers.model_file_item(path, note, missing_ok=True)
         if item is None or item['is_link'] or item['error']:
             continue
@@ -164,12 +169,24 @@ def _scan_ready(root: Root, only: dict, emit, note, cancel, known) -> bool:
         key = 'win:' + item['path']
         old = known(key) if known else None
         if _unchanged(old, '', item['size'], item['mtime']):
-            emit(_from_row(root, old, item['path'], item['size'], item['mtime'], item['fmt'], False,
-                           item['real_path']))
+            rec = _from_row(root, old, item['path'], item['size'], item['mtime'], item['fmt'], False,
+                            item['real_path'])
+        else:
+            header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
+            if not error:
+                # inbox files only: curl and wget write the final name with no partial file, so a file is
+                # finished only when its format proves the whole payload is there
+                error = headers.inbox_unfinished(item['path'], item['fmt'])
+            rec = build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], False,
+                               item['real_path'], header, error)
+        # looked at again after the header was read: a download that resumed meanwhile is not indexed
+        try:
+            st = os.stat(path)
+        except OSError:
             continue
-        header, error = headers.inspect_file(item['path'], item['fmt'], item['size'])
-        emit(build_record(root, item['path'], item['size'], item['mtime'], item['fmt'], False, item['real_path'],
-                          header, error))
+        if (st.st_size, st.st_mtime_ns) != tuple(only[path]):
+            continue
+        emit(rec)
     return True
 
 

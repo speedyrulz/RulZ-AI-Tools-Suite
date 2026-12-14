@@ -309,7 +309,7 @@ def inspect_file(path, fmt: str, size: int = -1):
 
 # tensor name starts that belong to a VAE or a text encoder: a file with none of them is a diffusion model only
 NOT_DIFFUSION_PREFIXES = ('first_stage_model.', 'cond_stage_model.', 'conditioner.', 'vae.', 'text_encoders.',
-                          'text_model.', 'encoder.', 'decoder.')
+                          'text_encoder.', 'text_encoder_2.', 'text_model.', 'encoder.', 'decoder.')
 
 
 def bin_is_model(path) -> bool:
@@ -329,6 +329,151 @@ def bin_is_model(path) -> bool:
         return bool(read_safetensors(path)['tensors'])
     except Exception:  # noqa: BLE001 - not readable as any of them: not a model
         return False
+
+
+# ggml tensor types: (elements per block, bytes per block), for the end of a GGUF file's last tensor
+GGML_TYPES = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24), 8: (32, 34), 9: (32, 36),
+              10: (256, 84), 11: (256, 110), 12: (256, 144), 13: (256, 176), 14: (256, 210), 15: (256, 292),
+              16: (256, 66), 17: (256, 74), 18: (256, 98), 19: (256, 50), 20: (32, 18), 21: (256, 110),
+              22: (256, 82), 23: (256, 136), 24: (1, 1), 25: (1, 2), 26: (1, 4), 27: (1, 8), 28: (1, 8),
+              29: (256, 56), 30: (1, 2), 34: (256, 54), 35: (256, 66), 39: (32, 17), 40: (64, 36), 41: (128, 18),
+              42: (64, 18), 43: (1, 1)}  # checked against llama.cpp gguf-py GGML_QUANT_SIZES (2026-12-14)
+
+
+def _skip_strings_unbounded(f, count: int) -> None:
+    """_gguf_skip_strings without the 16 MB budget (gguf_data_end must reach the tensor table)."""
+    raw = f._f
+    pos = raw.tell()
+    buf, buf_at = b'', pos
+    for _ in range(count):
+        off = pos - buf_at
+        if off + 8 > len(buf):
+            raw.seek(pos)
+            buf, buf_at, off = raw.read(GGUF_BLOCK), pos, 0
+            if len(buf) < 8:
+                raise HeaderError('GGUF header is cut off')
+        (n,) = struct.unpack_from('<Q', buf, off)
+        if n > MAX_GGUF_STRING:
+            raise HeaderError('GGUF string length is not sane')
+        pos += 8 + n
+        if pos > f.size:
+            raise HeaderError('GGUF header is cut off')
+    raw.seek(pos)
+UNPROVEN = 'it may be an unfinished download: its format does not show that the whole file is there'
+
+
+def gguf_data_end(path) -> int:
+    """Where a GGUF file's tensor data ends: the whole header and tensor info table parsed, the data section start
+    aligned (general.alignment, 32 by default), plus the last tensor's offset and size. A tensor of a type not in
+    GGML_TYPES counts with its offset only. Raises HeaderError."""
+    try:
+        with open(path, 'rb') as raw:
+            f = _GgufFile(raw, os.fstat(raw.fileno()).st_size)
+            if f.read(4) != b'GGUF':
+                raise HeaderError('not a GGUF file (wrong magic)')
+            (version,) = struct.unpack('<I', _gguf_read(f, 4))
+            if version not in (2, 3):
+                raise HeaderError('unsupported GGUF version %d' % version)
+            tensor_count, kv_count = struct.unpack('<QQ', _gguf_read(f, 16))
+            if kv_count > 1000000 or tensor_count > 1000000:
+                raise HeaderError('GGUF counts are not sane')
+            align = 32
+            for _ in range(kv_count):
+                (klen,) = struct.unpack('<Q', _gguf_read(f, 8))
+                if klen > 65536:
+                    raise HeaderError('GGUF key length is not sane')
+                key = _gguf_read(f, klen).decode('utf-8', errors='replace')
+                (vtype,) = struct.unpack('<I', _gguf_read(f, 4))
+                if vtype == 9:
+                    (etype,) = struct.unpack('<I', _gguf_read(f, 4))
+                    (count,) = struct.unpack('<Q', _gguf_read(f, 8))
+                    if etype == 8:
+                        _skip_strings_unbounded(f, count)
+                    else:
+                        _gguf_skip_array(f, etype, count)
+                    continue
+                value = _gguf_value(f, vtype)
+                if key == 'general.alignment' and isinstance(value, int) and value > 0:
+                    align = value
+            end = 0
+            for _ in range(tensor_count):
+                _gguf_string(f)
+                (ndims,) = struct.unpack('<I', _gguf_read(f, 4))
+                if ndims > 8:
+                    raise HeaderError('GGUF tensor has too many dimensions')
+                dims = struct.unpack('<%dQ' % ndims, _gguf_read(f, 8 * ndims)) if ndims else ()
+                ttype, offset = struct.unpack('<IQ', _gguf_read(f, 12))
+                n = 1
+                for d in dims:
+                    n *= d
+                block = GGML_TYPES.get(ttype)
+                nbytes = (n // block[0]) * block[1] if block else 0
+                end = max(end, offset + nbytes)
+            start = f.tell()
+            start += (-start) % align
+            return start + end
+    except OSError as e:
+        raise HeaderError('cannot read the file: %s' % e)
+    except (struct.error, _Budget) as e:
+        raise HeaderError('GGUF header is damaged: %r' % e)
+
+
+def inbox_unfinished(path, fmt: str) -> str:
+    """For a Downloads inbox file only ('' = its format proves the whole payload is there): safetensors (the length
+    check of read_safetensors, done already), GGUF (gguf_data_end fits in the file), a zip (torch.save .pt/.pth/.ckpt
+    or a zip .bin: a valid end-of-central-directory record), a .bin that is safetensors or GGUF inside. Anything else
+    (a pickle .ckpt/.pt/.bin, .onnx, ...) cannot be proved: UNPROVEN. Never raises."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            head = f.read(8)
+        if fmt in ('safetensors', 'sft'):
+            read_safetensors(path)
+            return ''
+        if fmt == 'gguf' or head[:4] == b'GGUF':
+            end = gguf_data_end(path)
+            return '' if end <= size else 'the GGUF file is shorter than its tensors say (cut off?)'
+        if head[:4] == b'PK\x03\x04':
+            import zipfile
+            try:
+                with zipfile.ZipFile(path) as z:
+                    infos = z.infolist()
+            except (zipfile.BadZipFile, OSError, ValueError) as e:
+                return 'the zip has no valid end record (cut off?): %s' % e
+            if not infos:
+                return UNPROVEN
+            return ''
+        if fmt == 'bin':
+            try:
+                read_safetensors(path)
+                return ''
+            except HeaderError:
+                pass
+        return UNPROVEN
+    except HeaderError as e:
+        return str(e)
+    except Exception as e:  # noqa: BLE001
+        return '%s (%s)' % (UNPROVEN, type(e).__name__)
+
+
+def tensor_facts(path, fmt: str) -> dict:
+    """What the inbox suggestion reads from a safetensors file's tensor names: lora (a LoRA marker), diffusion (a
+    diffusion hint as classify() reads it: model.diffusion_model. names, no LoRA marker) and diffusion_only.
+    All False for other formats or an unreadable header, except diffusion_only for GGUF. Never raises."""
+    out = {'lora': False, 'diffusion': False, 'diffusion_only': fmt == 'gguf'}
+    if fmt not in ('safetensors', 'sft'):
+        return out
+    try:
+        names = list(read_safetensors(path)['tensors'])
+    except Exception:  # noqa: BLE001
+        return out
+    if not names:
+        return out
+    out['lora'] = any(m in n for n in names for m in LORA_MARKERS)
+    out['diffusion_only'] = not out['lora'] and not any(n.startswith(NOT_DIFFUSION_PREFIXES) for n in names)
+    # the same hint classify() uses: an adapter without a known marker (GLoRA, IA3, ...) is not taken for a model
+    out['diffusion'] = not out['lora'] and any(n.startswith('model.diffusion_model.') for n in names)
+    return out
 
 
 def diffusion_only(path, fmt: str) -> bool:
