@@ -14,6 +14,8 @@ import type { ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNee
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
+import { discoverHandlers } from './discover/ipc'
+import { DiscoverService } from './discover/service'
 import { exportChatDocuments, exportChatTraining } from './chat/export'
 import { EngineService } from './engine/engine'
 import { HardwareMonitor } from './engine/hardware'
@@ -340,6 +342,21 @@ async function main(): Promise<void> {
     hfToken: () => remote.hfToken()
   })
 
+  // Discover: Hugging Face search, fit verdicts and downloads into the models folder (feature-plan-2026-12.md, feature 1).
+  // A finished file is renamed into the folder the library watches; the explicit scan only saves the watcher's delay.
+  const discover = new DiscoverService({
+    fetch: (...a) => fetch(...a),
+    hfToken: () => remote.hfToken(),
+    userData,
+    modelsDir: () => settings.get().modelsDir,
+    defaultLoad: () => getDefaults('discover:probe'),
+    fit: (model, cfg) => fitEstimate(model, cfg, []),
+    trash: (path) => shell.trashItem(path),
+    onDownloaded: () => void library.scan().catch(() => undefined),
+    onChange: (list) => broadcast('discover:changed', list)
+  })
+  await discover.init()
+
   const mcpConfigPath = join(userData, 'mcp.json')
   // The RE calculator (a sandboxed Python MCP server from the RE training kit) runs when Python 3 is installed.
   const calcScript = app.isPackaged ? join(process.resourcesPath, 'calc_mcp.py') : join(__dirname, '../../resources/calc_mcp.py')
@@ -593,6 +610,9 @@ async function main(): Promise<void> {
     if (!isDir) throw new Error('Only folders can be opened this way.')
     await shell.openPath(path)
   })
+
+  const discoverTable = discoverHandlers(discover)
+  for (const channel of Object.keys(discoverTable) as (keyof typeof discoverTable)[]) handle(channel, discoverTable[channel] as never)
 
   handle('engine:info', async (refresh) => { const info = await engine.getInfo(refresh); calibrationBuild = info.version; return info })
 
@@ -1440,6 +1460,8 @@ async function main(): Promise<void> {
     void phone.access.dispose()
     hardware.stop()
     library.dispose()
+    // Running downloads stop and keep their partial files; the list is saved so they can be resumed.
+    void discover.dispose()
     // The benchmark first: it sets its stop flag and starts unloading before the servers are killed.
     void bench.stop()
     // Requests to OpenRouter that are running are aborted (their reservations are settled at the next start).

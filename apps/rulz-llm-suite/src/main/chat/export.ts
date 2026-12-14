@@ -2,43 +2,16 @@
 // as training data in the formats Writing mode and Reverse Engineering mode already export (train.jsonl, pairs.jsonl,
 // manifest.json), so RulZ LLM Trainer reads them as they are. No Electron here: the caller picks the folders.
 import { promises as fs } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { ChatMessage, Conversation, ReplacedReply, WireMessage } from '@shared/types'
 import { buildWire, partialReply } from '@shared/wire'
 import { LineSink, bump } from '../novel/records'
 import { scrub, scrubbedLine } from '../re/traces'
+import { isInside, realNearest } from '../util/realPath'
 
 // ---------------------------------------------------------------------------------------------
 // Folders and file names
 // ---------------------------------------------------------------------------------------------
-
-const WINDOWS = process.platform === 'win32'
-
-/** True when `child` is `parent` or inside it (compared case-insensitively on Windows). */
-function isInside(parent: string, child: string): boolean {
-  const norm = (p: string): string => (WINDOWS ? resolve(p).toLowerCase() : resolve(p))
-  const rel = relative(norm(parent), norm(child))
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
-}
-
-/**
- * The real path of `p` as far as it exists: the nearest existing ancestor is resolved (links, junctions, subst drives,
- * 8.3 short names) and the part that does not exist yet is added back.
- */
-async function realNearest(p: string): Promise<string> {
-  let cur = resolve(p)
-  const tail: string[] = []
-  for (;;) {
-    try {
-      return join(await fs.realpath(cur), ...tail.reverse())
-    } catch {
-      const up = dirname(cur)
-      if (up === cur) return resolve(p)
-      tail.push(basename(cur))
-      cur = up
-    }
-  }
-}
 
 /** Refuses a target inside a forbidden folder, comparing real paths (and the typed paths too). */
 async function assertOutside(dir: string, forbid: readonly string[]): Promise<void> {
