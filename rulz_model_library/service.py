@@ -430,13 +430,31 @@ class Library:
         self._refuse_if_inert()
         # 0.10.0: the inbox is never a saved source, and its folder and target are changed only by set_inbox and
         # set_inbox_target (with their checks): a settings object brings neither in
-        if any(r.id == inbox.ROOT_ID or r.kind == config.INBOX_KIND for r in s.roots):
-            raise ValueError('The Downloads inbox is not a source: set it with set_inbox.')
         with self._lock:
             s = dataclasses.replace(s, inbox_path=self._settings.inbox_path,
                                     inbox_target_root=self._settings.inbox_target_root)
+            self._check_inbox_sources(s)
             self._write_settings(s)
             self._settings = s
+
+    def _check_inbox_sources(self, new: Settings) -> None:
+        """0.10.0, under self._lock: settings saved as a whole (save_settings, update_settings) hold no source with
+        the inbox's id or kind, and no new or changed source or workflow folder overlaps the inbox (the rule of
+        add_root / add_workflow_folder). ValueError with the refusal."""
+        if any(r.id == inbox.ROOT_ID or r.kind == config.INBOX_KIND for r in new.roots):
+            raise ValueError('The Downloads inbox is not a source: set it with set_inbox.')
+        old_roots = {(r.id, r.side, r.path) for r in self._settings.roots}
+        for r in new.roots:
+            if (r.id, r.side, r.path) not in old_roots:
+                why = inbox.overlap_refusal(self, r.side, r.path, 'The source %s' % r.label)
+                if why:
+                    raise ValueError(why)
+        old_wf = {(f.id, f.side, f.path) for f in self._settings.workflow_folders}
+        for f in new.workflow_folders:
+            if (f.id, f.side, f.path) not in old_wf:
+                why = inbox.overlap_refusal(self, f.side, f.path, 'The workflow folder %s' % f.label)
+                if why:
+                    raise ValueError(why)
 
     def update_settings(self, **changes) -> None:
         """Change single settings fields on the current settings, under the lock (so nothing saved in between is
@@ -450,6 +468,7 @@ class Library:
             raise ValueError('The Downloads inbox is set with set_inbox and set_inbox_target.')
         with self._lock:
             new = dataclasses.replace(self._settings, **changes)
+            self._check_inbox_sources(new)
             self._write_settings(new)
             self._settings = new
 
@@ -1688,13 +1707,15 @@ class Library:
         # "Hash all" (no keys) keeps to the sources that are turned on; explicit keys are hashed as asked. 0.10.0: a
         # Downloads inbox file only while it is ready now (its row and old hash stay; it is hashed once it settles)
         if keys is not None:
-            self._hash.start([k for k in keys if not inbox.no_hash(self, self._index.get(k))])
+            look = inbox.Look()  # one listing of the inbox folder for the whole list
+            self._hash.start([k for k in keys if not inbox.no_hash(self, self._index.get(k), look)])
             return
         enabled = set(self._enabled_ids())
         self._hash.start(None, root_ids=enabled - {inbox.ROOT_ID})
         if inbox.ROOT_ID in enabled:
+            look = inbox.Look()
             ready = [r['key'] for r in inbox._rows(self)
-                     if not inbox.no_hash(self, r) and not self._hash_ok(r)]
+                     if not self._hash_ok(r) and not inbox.no_hash(self, r, look)]
             if ready:
                 self._hash.start(ready)
 
@@ -1884,9 +1905,10 @@ class Library:
             records, _ = self._assemble()
             shas = []
             seen = set()
+            look = inbox.Look()  # one listing of the inbox folder for the whole run
             for r in records:
                 sha = r['sha256']
-                if inbox.not_ready(self, r):  # 0.10.0: a Downloads file that is not finished right now
+                if inbox.not_ready(self, r, look):  # 0.10.0: a Downloads file that is not finished right now
                     continue
                 if sha and r['hash_state'] == 'done' and sha not in seen:
                     seen.add(sha)
@@ -2402,9 +2424,10 @@ class Library:
         known = self._index.pickle_map()
         rules = _pickle_rules()
         out = []
+        look = inbox.Look()
         for r in self._index.all_files():
             if r['root_id'] not in enabled or r['key'] in skip or _broken_link(r) \
-                    or not picklescan.is_pickle_name(r['path']) or inbox.not_ready(self, r):
+                    or not picklescan.is_pickle_name(r['path']) or inbox.not_ready(self, r, look):
                 continue
             e = known.get(r['key'])
             if e and same_stat(e['size'], e['mtime'], r['size'], r['mtime']) and e.get('rules') == rules:

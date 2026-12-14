@@ -2391,6 +2391,28 @@ The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): stat
     has `FILE_ATTRIBUTE_REPARSE_POINT` (OneDrive placeholders read as regular files to `os.stat`; a move would
     download them), as the holding folder does.
 
+### Codex re-review of the fixes
+
+- A. `gguf_data_end`: a tensor of a type not in `GGML_TYPES`, or whose element count is not a whole number of blocks,
+  makes the file unproven (`headers.Unproven` -> `maybe_unfinished`); a tensor whose offset + size is past the end of
+  the file (nonsense dims included) is "cut off".
+- B. `inbox.not_ready` now also takes the fresh look (`Poller.fresh_problem`: lstat and stat of the file, partials,
+  active downloads) wherever an inbox row is acted on: `_refusal` (Move, Delete, Rename and their plans),
+  `start_hashing` (Hash all and explicit keys), the pickle check, `civitai_lookup` and the Civitai run. A pass over
+  many rows shares one listing of the inbox folder (`inbox.Look`, `Poller.look`).
+- C. `save_settings` and `update_settings` check, under `self._lock`, every new or changed source and workflow folder
+  against the inbox with `overlap_refusal` (the `add_root` / `add_workflow_folder` rule), besides the reserved id and
+  kind (`Library._check_inbox_sources`).
+- D. The poller resets a file's settle start whenever another download in the folder is active, whatever reason it
+  shows (a file in its first minute earns no time while a `.crdownload` / `.part` grows).
+- E. The zip proof (`headers.zip_whole`) no longer trusts `zipfile`: the end record must end the file; a central
+  directory over 64 MB or 200,000 entries is unproven without being read; each entry's local header signature must
+  be at its offset and its local header, name, extra and compressed size must end before the directory (zip64 sizes
+  and offsets read from the zip64 extra field). Only the end of the file, the directory and 30 bytes per entry are
+  read.
+- F. `fresh_problem` lstats the file too and refuses it when it is now a link or reparse point ("a link or a cloud
+  placeholder now"), as the poller skips such entries.
+
 ## Known items after 0.10.0
 
 - A move outside the inbox (the single Move) still carries the old row's kind until a scan reads the header again

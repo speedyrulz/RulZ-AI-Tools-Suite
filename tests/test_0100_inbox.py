@@ -1496,3 +1496,152 @@ def test_security_a_hostile_gguf_string_count_is_refused_at_once(tree, monkeypat
     monkeypatch.setattr(headers, 'GGUF_MAX_STRING_BYTES', 32)  # the byte cap stops a long walk too
     with pytest.raises(headers.HeaderError, match='too large'):
         headers.gguf_data_end(_strings_gguf(tree['dl'] / 'long.gguf', 5, ['x' * 20] * 5))
+
+
+# ---------------------------------------------------------------- review fixes (round 3: Codex re-review)
+
+def _gguf_one(path, ttype, dims, data_len, cut=0):
+    out = b'GGUF' + struct.pack('<I', 3) + struct.pack('<QQ', 1, 0)
+    out += _gstr('w') + struct.pack('<I', len(dims)) + struct.pack('<%dQ' % len(dims), *dims)
+    out += struct.pack('<IQ', ttype, 0)
+    out += b'\x00' * ((-len(out)) % 32)
+    out += b'\x03' * data_len
+    Path(path).write_bytes(out[:-cut] if cut else out)
+    return str(path)
+
+
+def test_fixA_gguf_unknown_types_odd_block_counts_and_huge_dims_are_not_whole(tree):
+    dl = tree['dl']
+    assert headers.inbox_unfinished(_gguf_one(dl / 'f32.gguf', 0, [8], 32), 'gguf') == ''
+    # a type whose size is not known: even cut right at the start of its data it cannot pass
+    why = headers.inbox_unfinished(_gguf_one(dl / 'unk.gguf', 99, [8], 0), 'gguf')
+    assert why.startswith(headers.UNPROVEN) and 'type 99' in why
+    why = headers.inbox_unfinished(_gguf_one(dl / 'odd.gguf', 12, [300], 288), 'gguf')  # Q4_K: 256 per block
+    assert why.startswith(headers.UNPROVEN)
+    why = headers.inbox_unfinished(_gguf_one(dl / 'huge.gguf', 0, [2 ** 40, 2 ** 40], 32), 'gguf')
+    assert 'cut off' in why
+
+
+def _zip(path):
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('archive/data.pkl', b'\x80\x02}q\x00.')
+        z.writestr('archive/data/0', b'\x00' * 4096)
+    return bytearray(Path(path).read_bytes())
+
+
+def test_fixE_the_zip_proof_checks_each_entry_and_bounds_the_directory(tree, monkeypatch):
+    dl = tree['dl']
+    data = _zip(dl / 'ok.ckpt')
+    assert headers.inbox_unfinished(str(dl / 'ok.ckpt'), 'ckpt') == ''
+    eocd = data.rfind(b'PK\x05\x06')
+    cd_off = struct.unpack_from('<I', data, eocd + 16)[0]
+    # an entry whose local header offset points at nothing
+    bad = bytearray(data)
+    struct.pack_into('<I', bad, cd_off + 42, 7)
+    (dl / 'badoff.ckpt').write_bytes(bytes(bad))
+    assert 'local header' in headers.inbox_unfinished(str(dl / 'badoff.ckpt'), 'ckpt')
+    # an entry whose compressed size runs past the directory (its data is not all there)
+    bad = bytearray(data)
+    second = data.find(b'PK\x01\x02', cd_off + 4)
+    struct.pack_into('<I', bad, second + 20, 10 ** 6)
+    (dl / 'badsize.ckpt').write_bytes(bytes(bad))
+    assert 'cut off' in headers.inbox_unfinished(str(dl / 'badsize.ckpt'), 'ckpt')
+    # a directory that is too big is not read at all
+    monkeypatch.setattr(headers, 'ZIP_MAX_ENTRIES', 1)
+    assert headers.inbox_unfinished(str(dl / 'ok.ckpt'), 'ckpt').startswith(headers.UNPROVEN)
+    monkeypatch.setattr(headers, 'ZIP_MAX_ENTRIES', 200000)
+    monkeypatch.setattr(headers, 'ZIP_MAX_CD', 10)
+    assert headers.inbox_unfinished(str(dl / 'ok.ckpt'), 'ckpt').startswith(headers.UNPROVEN)
+
+
+def test_fixB_a_row_ready_by_the_last_poll_is_looked_at_again_before_anything_acts(libs, tree, monkeypatch):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lora(dl / 'b.safetensors', 2)
+    (dl / 'old.ckpt').write_bytes(b'PK\x03\x04' + b'\x00' * 100)
+    lib = libs()
+    ready_now(lib)
+    key = 'win:' + str(dl / 'a.safetensors')
+    lib._index.set_hash('win', str(dl / 'a.safetensors'), 'cd' * 32, *[lib._index.get(key)[k] for k in ('size', 'mtime')])
+    (dl / 'a.safetensors.part').write_bytes(b'x')  # it starts again between polls
+    p = lib.plan_action('delete', key=key)
+    assert not p['ok'] and 'not a finished download' in p['refusal']
+    with pytest.raises(ValueError, match='not finished'):
+        lib.civitai_lookup(key)
+    (dl / 'a.safetensors.part').unlink()
+    # Hash all, the pickle check and the Civitai run: one listing of the folder per pass
+    lib._inbox_tick(now=200)
+    lib._inbox_tick(now=300)
+    wait_hash(lib)
+    calls = []
+    real_listdir = os.listdir
+
+    me = threading.get_ident()
+
+    def counting(p='.'):  # this thread only: a pickle check started in the background may list too
+        if os.path.normcase(str(p)) == os.path.normcase(str(dl)) and threading.get_ident() == me:
+            calls.append(p)
+        return real_listdir(p)
+
+    monkeypatch.setattr(os, 'listdir', counting)
+    monkeypatch.setattr(lib, '_hash_ok', lambda r: False)
+    queued = []
+    monkeypatch.setattr(lib._hash, 'start', lambda keys=None, root_ids=None: queued.append(keys) or 0)
+    lib.start_hashing()
+    assert len(calls) == 1 and set(queued[1]) >= {key, 'win:' + str(dl / 'b.safetensors')}
+    calls.clear()
+    (dl / 'Unconfirmed 5.crdownload').write_bytes(b'growing')  # a browser download starts: nothing acts now
+    assert [r for r in lib._pickle_candidates(set()) if r['root_id'] == inbox.ROOT_ID] == [] and len(calls) == 1
+    queued.clear()
+    lib.start_hashing([key])
+    assert queued == [[]]
+
+
+def test_fixC_whole_settings_cannot_bring_in_a_source_or_workflow_folder_over_the_inbox(libs, tree):
+    lib = libs()
+    s = lib.settings()
+    (tree['dl'] / 'sub').mkdir()
+    with pytest.raises(ValueError, match='Downloads inbox'):
+        lib.save_settings(dataclasses_replace(s, roots=list(s.roots) + [
+            Root('custom-1', 'Downloads', 'win', str(tree['dl']), 'custom', detected=False)]))
+    with pytest.raises(ValueError, match='inside the Downloads inbox'):
+        lib.update_settings(roots=list(s.roots) + [Root('custom-1', 'Sub', 'win', str(tree['dl'] / 'sub'), 'custom')])
+    with pytest.raises(ValueError, match='Downloads inbox'):
+        lib.update_settings(workflow_folders=[config.WorkflowFolder('wf-1', 'WF', 'win', str(tree['dl'] / 'sub'))])
+    with pytest.raises(ValueError, match='not a source'):
+        lib.update_settings(roots=list(s.roots) + [Root(inbox.ROOT_ID, 'X', 'win', str(tree['comfy']), 'custom')])
+    assert lib.settings().roots == s.roots
+    lib.update_settings(hash_auto=True)  # unchanged sources pass
+    assert lib.settings().hash_auto is True
+
+
+def test_fixD_another_active_download_holds_back_a_file_in_its_first_minute(libs, tree):
+    dl = tree['dl']
+    lora(dl / 'a.safetensors')
+    lib = libs()
+    lib._inbox_tick(now=0)
+    cr = dl / 'Unconfirmed 7.crdownload'
+    cr.write_bytes(b'1')
+    lib._inbox_tick(now=30)
+    with open(cr, 'ab') as f:
+        f.write(b'22')
+    lib._inbox_tick(now=59)
+    lib._inbox_tick(now=70)  # the other download stopped growing: the minute starts from 59
+    assert str(dl / 'a.safetensors') not in lib._inbox_poller.ready
+    assert waiting_reasons(lib)['a.safetensors'] == 'changing'
+    lib._inbox_tick(now=120)
+    assert str(dl / 'a.safetensors') in lib._inbox_poller.ready
+
+
+def test_fixF_a_file_that_became_a_reparse_point_is_refused_on_the_fresh_look(libs, tree, monkeypatch):
+    dl = tree['dl']
+    lora(dl / 'cloud.safetensors', 3)
+    lib = libs()
+    ready_now(lib)
+    items = _items(lib.inbox_list())
+    size = os.path.getsize(dl / 'cloud.safetensors')
+    real = fsops._is_reparse
+    monkeypatch.setattr(fsops, '_is_reparse', lambda st: st.st_size == size or real(st))  # OneDrive took it over
+    plan = lib.inbox_plan_moves(items)
+    assert plan['included'] == 0 and 'cloud placeholder' in plan['items'][0]['refusal']
+    assert str(dl / 'cloud.safetensors') not in lib._inbox_poller.ready

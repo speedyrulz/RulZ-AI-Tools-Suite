@@ -374,10 +374,102 @@ def _skip_strings_unbounded(f, count: int) -> None:
 UNPROVEN = 'it may be an unfinished download: its format does not show that the whole file is there'
 
 
+class Unproven(Exception):
+    """The format cannot show that the whole file is there (inbox completeness only)."""
+
+
+ZIP_MAX_CD = 64 * 1024 * 1024  # a central directory larger than this is not read
+ZIP_MAX_ENTRIES = 200000
+
+
+def zip_whole(path) -> None:
+    """A zip (torch.save) whose end record is at the very end, whose central directory is within the bounds above,
+    and every entry of which has its local header signature at its offset and its data (local header, name, extra,
+    compressed size) inside the file before the central directory. Reads the end of the file, the central directory
+    and 30 bytes plus name/extra lengths per entry, never the data. Raises Unproven or HeaderError."""
+    with open(path, 'rb') as f:
+        size = os.fstat(f.fileno()).st_size
+        tail_len = min(size, 22 + 65535)
+        f.seek(size - tail_len)
+        tail = f.read(tail_len)
+        at = tail.rfind(b'PK\x05\x06')
+        if at < 0 or len(tail) - at < 22:
+            raise HeaderError('the zip has no end record (cut off?)')
+        eocd = size - tail_len + at
+        (_s, _d, _cd, _ed, entries, cd_size, cd_off, clen) = struct.unpack('<IHHHHIIH', tail[at:at + 22])
+        if eocd + 22 + clen != size:
+            raise HeaderError('the zip end record is not at the end of the file (cut off?)')
+        cd_end_limit = eocd
+        if entries == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
+            if eocd < 20:
+                raise HeaderError('the zip64 end record is missing (cut off?)')
+            f.seek(eocd - 20)
+            loc = f.read(20)
+            if loc[:4] != b'PK\x06\x07':
+                raise HeaderError('the zip64 end record is missing (cut off?)')
+            (z64_off,) = struct.unpack_from('<Q', loc, 8)
+            if z64_off + 56 > eocd - 20:
+                raise HeaderError('the zip64 end record is not where it should be')
+            f.seek(z64_off)
+            z = f.read(56)
+            if len(z) < 56 or z[:4] != b'PK\x06\x06':
+                raise HeaderError('the zip64 end record is damaged')
+            _on_disk, entries, cd_size, cd_off = struct.unpack_from('<QQQQ', z, 24)
+            cd_end_limit = z64_off
+        if cd_size > ZIP_MAX_CD or entries > ZIP_MAX_ENTRIES:
+            raise Unproven('a zip directory too large to check')
+        if entries == 0 or cd_off + cd_size > cd_end_limit:
+            raise HeaderError('the zip directory does not fit the file (cut off?)')
+        f.seek(cd_off)
+        cd = f.read(cd_size)
+        if len(cd) != cd_size:
+            raise HeaderError('the zip directory is cut off')
+        pos = 0
+        for _ in range(entries):
+            if pos + 46 > len(cd) or cd[pos:pos + 4] != b'PK\x01\x02':
+                raise HeaderError('the zip directory is damaged')
+            comp, uncomp = struct.unpack_from('<II', cd, pos + 20)
+            nlen, xlen, clen2 = struct.unpack_from('<HHH', cd, pos + 28)
+            (loff,) = struct.unpack_from('<I', cd, pos + 42)
+            extra = cd[pos + 46 + nlen:pos + 46 + nlen + xlen]
+            if 0xFFFFFFFF in (comp, uncomp, loff):
+                vals = _zip64_extra(extra)
+                if uncomp == 0xFFFFFFFF:
+                    uncomp = vals.pop(0)
+                if comp == 0xFFFFFFFF:
+                    comp = vals.pop(0)
+                if loff == 0xFFFFFFFF:
+                    loff = vals.pop(0)
+            pos += 46 + nlen + xlen + clen2
+            if loff + 30 > cd_off:
+                raise HeaderError('a zip entry lies past its data (cut off?)')
+            f.seek(loff)
+            lh = f.read(30)
+            if len(lh) < 30 or lh[:4] != b'PK\x03\x04':
+                raise HeaderError('a zip entry has no local header where the directory says (damaged?)')
+            lnlen, lxlen = struct.unpack_from('<HH', lh, 26)
+            if loff + 30 + lnlen + lxlen + comp > cd_off:
+                raise HeaderError('a zip entry ends past the start of the directory (cut off?)')
+        if pos > len(cd):
+            raise HeaderError('the zip directory is damaged')
+
+
+def _zip64_extra(extra: bytes) -> list:
+    i = 0
+    while i + 4 <= len(extra):
+        hid, hlen = struct.unpack_from('<HH', extra, i)
+        if hid == 1:
+            body = extra[i + 4:i + 4 + hlen]
+            return [struct.unpack_from('<Q', body, j)[0] for j in range(0, len(body) - 7, 8)]
+        i += 4 + hlen
+    raise HeaderError('a zip64 entry has no zip64 field')
+
+
 def gguf_data_end(path) -> int:
     """Where a GGUF file's tensor data ends: the whole header and tensor info table parsed, the data section start
-    aligned (general.alignment, 32 by default), plus the last tensor's offset and size. A tensor of a type not in
-    GGML_TYPES counts with its offset only. Raises HeaderError."""
+    aligned (general.alignment, 32 by default), plus the last tensor's offset and size. Raises Unproven for a tensor
+    of a type not in GGML_TYPES or an element count that is not a whole number of blocks, HeaderError otherwise
+    (a tensor that cannot fit in the file is cut off)."""
     try:
         with open(path, 'rb') as raw:
             f = _GgufFile(raw, os.fstat(raw.fileno()).st_size)
@@ -419,7 +511,13 @@ def gguf_data_end(path) -> int:
                 for d in dims:
                     n *= d
                 block = GGML_TYPES.get(ttype)
-                nbytes = (n // block[0]) * block[1] if block else 0
+                if block is None:  # its size cannot be told: the end of the file cannot be proved
+                    raise Unproven('a GGUF tensor of type %d, whose size is not known here' % ttype)
+                if n % block[0]:
+                    raise Unproven('a GGUF tensor whose element count does not fit its block type')
+                nbytes = (n // block[0]) * block[1]
+                if offset + nbytes > f.size:  # also catches nonsense dims: the file cannot hold it
+                    raise HeaderError('the GGUF file is shorter than its tensors say (cut off?)')
                 end = max(end, offset + nbytes)
             start = f.tell()
             start += (-start) % align
@@ -433,7 +531,7 @@ def gguf_data_end(path) -> int:
 def inbox_unfinished(path, fmt: str) -> str:
     """For a Downloads inbox file only ('' = its format proves the whole payload is there): safetensors (the length
     check of read_safetensors, done already), GGUF (gguf_data_end fits in the file), a zip (torch.save .pt/.pth/.ckpt
-    or a zip .bin: a valid end-of-central-directory record), a .bin that is safetensors or GGUF inside. Anything else
+    or a zip .bin: zip_whole), a .bin that is safetensors or GGUF inside. Anything else
     (a pickle .ckpt/.pt/.bin, .onnx, ...) cannot be proved: UNPROVEN. Never raises."""
     try:
         size = os.path.getsize(path)
@@ -446,14 +544,7 @@ def inbox_unfinished(path, fmt: str) -> str:
             end = gguf_data_end(path)
             return '' if end <= size else 'the GGUF file is shorter than its tensors say (cut off?)'
         if head[:4] == b'PK\x03\x04':
-            import zipfile
-            try:
-                with zipfile.ZipFile(path) as z:
-                    infos = z.infolist()
-            except (zipfile.BadZipFile, OSError, ValueError) as e:
-                return 'the zip has no valid end record (cut off?): %s' % e
-            if not infos:
-                return UNPROVEN
+            zip_whole(path)
             return ''
         if fmt == 'bin':
             try:
@@ -462,6 +553,8 @@ def inbox_unfinished(path, fmt: str) -> str:
             except HeaderError:
                 pass
         return UNPROVEN
+    except Unproven as e:
+        return '%s (%s)' % (UNPROVEN, e)
     except HeaderError as e:
         return str(e)
     except Exception as e:  # noqa: BLE001
