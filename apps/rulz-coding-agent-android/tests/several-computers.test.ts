@@ -6,7 +6,7 @@ import { freeSlot, withSlots, type Computer } from '../src/lib/computers'
 import { Notifier, type NotifyContext, type Observation } from '../src/lib/notifier'
 import type { NotificationPress } from '../src/lib/notificationAnswer'
 import { RemoteLink } from '../src/lib/remote'
-import { combinedStatus, countLine, mostNeeding, routePress, Watcher, WATCHER_MAX_BACKOFF_MS, WatcherSet, type ComputerStatus, type PressTarget, type WatcherHooks } from '../src/lib/watchers'
+import { combinedStatus, countLine, mostNeeding, routePress, selectedStatus, Watcher, WATCHER_MAX_BACKOFF_MS, WatcherSet, type ComputerStatus, type PressTarget, type WatcherHooks } from '../src/lib/watchers'
 
 // ---------- A fake computer at the other end of a socket ----------
 
@@ -547,6 +547,51 @@ describe('the waiting notification within one observation', () => {
     expect(fresh.observe('a', { ...base, running: false, runningTaskId: null, prompt: question('q2'), tasks: [] }, ctx(0, { quiet: true }))).toEqual([{ kind: 'cancel', id: WAITING_ID }])
   })
 
+  it('removes an older question’s notification when waiting notifications are off and another question comes', () => {
+    const n = new Notifier()
+    const o: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+    expect(shows(n.observe('b', o, ctx(1)))).toMatchObject([{ id: 1001 }])
+    // Waiting notifications turned off; q2 replaces q1 (seen after a reconnect).
+    const off = ctx(1, { prefs: { ...DEFAULT_ALERT_PREFS, waiting: false } })
+    expect(n.observe('b', { ...o, prompt: question('q2') }, off)).toEqual([{ kind: 'cancel', id: 1001 }])
+    // Not again for the same question.
+    expect(n.observe('b', { ...o, prompt: question('q2') }, off)).toEqual([])
+    // After a restart with a notification left over: the first question seen removes it too.
+    const fresh = new Notifier()
+    expect(fresh.observe('b', { ...o, prompt: question('q3') }, off)).toEqual([{ kind: 'cancel', id: 1001 }])
+  })
+
+  it('posts a question again after posting its notification failed', () => {
+    const n = new Notifier()
+    const o: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+    const first = n.observe('b', o, ctx(1))
+    const posted = first.find((a) => a.kind === 'show' && a.id === 1001)!
+    expect(n.observe('b', o, ctx(1))).toEqual([])
+    // Android refused it (no permission yet): the next look posts it again.
+    n.postFailed('b', posted)
+    expect(shows(n.observe('b', o, ctx(1)))).toMatchObject([{ id: 1001, channel: 'waiting' }])
+    // A failure of an older post doesn't undo a newer one.
+    const q2 = n.observe('b', { ...o, prompt: question('q2') }, ctx(1))
+    expect(shows(q2)).toMatchObject([{ id: 1001 }])
+    n.postFailed('b', posted)
+    expect(n.observe('b', { ...o, prompt: question('q2') }, ctx(1))).toEqual([])
+  })
+
+  it('asks for one more look when notifications became possible while a failed post was on its way', () => {
+    const n = new Notifier()
+    const o: Observation = { ...base, running: true, runningTaskId: 'A', prompt: question('q1'), tasks: [task('A', 'running')] }
+    const posted = n.observe('b', o, ctx(1)).find((a) => a.kind === 'show' && a.id === 1001)!
+    // The look taken when permission came back saw it as posted and skipped it.
+    expect(n.observe('b', o, ctx(1))).toEqual([])
+    // The rejection arrives afterwards: reset, and one more look is asked for.
+    expect(n.postFailed('b', posted, true)).toBe(true)
+    expect(shows(n.observe('b', o, ctx(1)))).toMatchObject([{ id: 1001, channel: 'waiting' }])
+    // No change meanwhile, or an older post failing: no extra look.
+    const second = n.observe('b', { ...o, prompt: question('q2') }, ctx(1)).find((a) => a.kind === 'show')!
+    expect(n.postFailed('b', second, false)).toBe(false)
+    expect(n.postFailed('b', posted, true)).toBe(false)
+  })
+
   it('still never cancels a question in the same observation that posts it', () => {
     const n = new Notifier()
     n.observe('a', { ...base, running: true, runningTaskId: 'A', prompt: null, tasks: [task('A', 'running')] }, ctx(0))
@@ -610,5 +655,27 @@ describe('what a computer leaving the screen showed', () => {
     set.sync(computers, null, false)
     set.sync(computers, 'b', true)
     expect(seeds.a).toBeUndefined()
+  })
+})
+
+describe('the status of the computer on screen', () => {
+  it('shows nothing of the previous computer while switching, and points at the one chosen', () => {
+    const a: ComputerStatus = { id: 'a', name: 'pc-a', input: { computer: 'pc-a', link: 'connected', project: 'Old', running: true, prompt: question('qa') } }
+    // b chosen: the app's connection is still a's, and the workspace still shows a's project and question.
+    const b: ComputerStatus = { id: 'b', name: 'pc-b', input: selectedStatus('pc-b', null, null) }
+    expect(b.input).toEqual({ computer: 'pc-b', link: 'connecting', running: false, prompt: null })
+    // Connected to b, but its state isn't loaded yet: still connecting.
+    expect(selectedStatus('pc-b', { kind: 'connected', name: 'pc-b', version: '0.31.0' } as never, null).link).toBe('connecting')
+    // a, watched now, still waits: the status and its tap are a's, never a's question under b's id.
+    expect(combinedStatus([b, { ...a }], 'b')).toMatchObject({ computerId: 'a', state: 'waiting' })
+    expect(combinedStatus([b], 'b')).toMatchObject({ computerId: 'b', state: 'offline' })
+    // Loaded: b's own work.
+    expect(selectedStatus('pc-b', { kind: 'connected', name: 'pc-b', version: '0.31.0' } as never, { project: 'New', running: false, prompt: null })).toEqual({
+      computer: 'pc-b',
+      link: 'connected',
+      project: 'New',
+      running: false,
+      prompt: null
+    })
   })
 })

@@ -46,6 +46,8 @@ export interface Tracker {
   promptId: string | null
   /** The prompt whose waiting notification was last posted (null: none since). */
   notified: string | null
+  /** The waiting notification posted for `notified`: if posting it fails, it doesn't count (see postFailed). */
+  notifiedShow: AlertAction | null
   /** The prompt whose waiting notification this side last showed (waitingActions' bookkeeping). */
   shown: string | null
   /** Notification button presses being answered: token → prompt id. */
@@ -85,7 +87,7 @@ export class Notifier {
   tracker(computerId: string): Tracker {
     let t = this.trackers.get(computerId)
     if (!t) {
-      t = { projectPath: null, running: new Set(), promptId: null, notified: null, shown: null, pressing: new Map(), finishedCount: 0, fresh: true, recheck: false }
+      t = { projectPath: null, running: new Set(), promptId: null, notified: null, notifiedShow: null, shown: null, pressing: new Map(), finishedCount: 0, fresh: true, recheck: false }
       this.trackers.set(computerId, t)
     }
     return t
@@ -137,14 +139,25 @@ export class Notifier {
     if (promptId !== t.promptId || unnotified || t.recheck) {
       const answerFrom = ctx.buttons && o.project ? { computerId, projectPath: o.project.path } : undefined
       const alert = visible(alertFor({ type: 'prompt', projectPath: o.project?.path ?? '', prompt: o.prompt }, { ...base, finishedCount: t.finishedCount, answerFrom }))
-      // On screen a new question isn't notified, so a waiting notification still up (an older question, or one
-      // left from before the app started) is about another question: it goes.
-      if (ctx.quiet && promptId !== null && t.notified !== promptId) alert.push({ kind: 'cancel', id: waitingId })
+      // A new question that gets no notification (on screen, or waiting notifications turned off): a waiting
+      // notification still up (an older question, or one left from before the app started) is about another
+      // question, so it goes.
+      const posts = alert.some((a) => a.kind === 'show' && a.id === waitingId)
+      if (promptId !== null && !posts && t.notified !== promptId && (promptId !== t.promptId || t.fresh || t.recheck)) {
+        alert.push({ kind: 'cancel', id: waitingId })
+      }
       const actions = own(alert, promptId)
       out.push(...actions)
-      if (actions.some((a) => a.kind === 'show' && a.id === waitingId)) t.notified = promptId
+      const posted = actions.find((a) => a.kind === 'show' && a.id === waitingId)
+      if (posted) {
+        t.notified = promptId
+        t.notifiedShow = posted
+      }
       // Gone only once its notification went too: a press being answered keeps it (and says how it went there).
-      else if (t.shown === null) t.notified = null
+      else if (t.shown === null) {
+        t.notified = null
+        t.notifiedShow = null
+      }
       t.promptId = promptId
       t.recheck = false
     } else if (t.fresh && promptId === null) {
@@ -163,6 +176,22 @@ export class Notifier {
   carry(computerId: string, taskIds: string[]): void {
     const t = this.tracker(computerId)
     for (const id of taskIds) t.running.add(id)
+  }
+
+  /**
+   * Posting `action` failed (no permission to show notifications, say): if it is the computer's latest waiting
+   * notification, it doesn't count as notified, so the next observation posts it again.
+   * `availabilityChanged`: notifications became possible again while the post was on its way (the look taken
+   * then still counted it as posted). Returns whether the computer should be looked at once more now; never
+   * for an older post, so a failing post can't loop.
+   */
+  postFailed(computerId: string, action: AlertAction, availabilityChanged = false): boolean {
+    const t = this.trackers.get(computerId)
+    if (!t || t.notifiedShow !== action) return false
+    t.notified = null
+    t.notifiedShow = null
+    t.shown = null
+    return availabilityChanged
   }
 
   /** A notification button press for `computerId` is being answered (until pressEnd). */

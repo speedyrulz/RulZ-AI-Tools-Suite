@@ -337,6 +337,27 @@ export function watchStatus(name: string, s: WatchSummary): StatusInput {
   return { computer: name, link: linkWord(s.link), project: s.project?.name, running: s.running, task: s.task?.title, doing: s.doing || undefined, prompt: s.prompt }
 }
 
+/** What the workspace shows of the computer on screen (see selectedStatus). */
+export interface ShownWork {
+  project?: string
+  running: boolean
+  task?: string
+  doing?: string
+  prompt: PendingPrompt | null
+}
+
+/**
+ * The status of the computer on screen. `link`: the app's connection state, or null while it belongs to another
+ * computer (just switched). `work`: what the workspace shows, or null until it was loaded for this computer on
+ * this connection: until then the computer counts as connecting with nothing to show, so another computer's
+ * project or question never appears under its name (nor sends a tap to it).
+ */
+export function selectedStatus(name: string, link: LinkState | null, work: ShownWork | null): StatusInput {
+  const word = link ? linkWord(link) : 'connecting'
+  if (!work) return { computer: name, link: word === 'connected' ? 'connecting' : word, running: false, prompt: null }
+  return { computer: name, link: word, ...work }
+}
+
 const RANK: Record<AgentState['state'], number> = { waiting: 0, paused: 1, working: 2, idle: 3, offline: 3 }
 
 /** The computer that needs the owner most: waiting for an answer, then paused, then working, then the one on screen. */

@@ -7,7 +7,7 @@ import { ShareHost } from './components/ShareHost'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
-import { isNative, loadPref, onBackButton, onPairingLink, onResume, savePref } from './lib/native'
+import { isNative, loadPrefStrict, onBackButton, onPairingLink, onResume, savePrefStrict } from './lib/native'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
 import { Settings } from './pages/Settings'
@@ -46,25 +46,58 @@ function linkParam(url: string, name: string): string | null {
   }
 }
 
-/** Taps already handled (their one-time marks), kept across restarts: Android hands the same link over again when it restores the app. */
-let handledTaps: Promise<string[]> | null = null
+/** How long after a notification was posted its tap may still try a refused computer again. */
+const TAP_RETRY_MS = 5 * 60_000
 
 /**
- * Whether a tapped link is new: true the first time its one-time mark is seen, false after (the activity restored
- * from Recents, or the link delivered twice at start), and null when it has no mark (the status: ongoing
- * notification, tile, widget; or a link from before 0.23.0), which opens the app but never tries a refused computer.
+ * Taps handled within TAP_RETRY_MS (their one-time marks), kept across restarts: Android hands the same link over
+ * again when it restores the app. Older marks need no keeping: they never try anyway.
  */
-async function firstTap(url: string): Promise<boolean | null> {
+let handledTaps: Promise<string[] | null> | null = null
+
+/** When a mark (`<id>.<ms>`, see ConnectionService.openIntent) was made, or null. */
+const markTime = (mark: string): number | null => {
+  const ms = Number(mark.slice(mark.lastIndexOf('.') + 1))
+  return mark.includes('.') && Number.isFinite(ms) && ms > 0 ? ms : null
+}
+
+/**
+ * What a tapped link may do:
+ * - `retry`: the owner's own try of a refused computer. Only a mark seen for the first time, made less than
+ *   TAP_RETRY_MS ago, and saved as handled before it counts.
+ * - `open`: opens the app on its computer without trying a refused one: no mark (the status: ongoing
+ *   notification, tile, widget; or a link from before 0.23.0), an old mark, or the handled marks can't be read
+ *   or saved. A restored launch is never a try, however many taps came since.
+ * - `ignore`: handled before (the activity restored from Recents, or the link delivered twice at start).
+ */
+async function tapKind(url: string): Promise<'retry' | 'open' | 'ignore'> {
   const mark = linkParam(url, 'tap')
-  if (!mark) return null
-  handledTaps ??= loadPref<string[]>('handledTaps', []).catch(() => [])
+  if (!mark) return 'open'
+  // Strict: a read or save that fails must not look like nothing handled, or like a kept mark.
+  handledTaps ??= loadPrefStrict<unknown>('handledTaps', []).then(
+    (v) => (Array.isArray(v) ? (v as string[]) : null),
+    () => null
+  )
   const list = await handledTaps
-  if (list.includes(mark)) return false
+  if (list === null) return 'open'
+  if (list.includes(mark)) return 'ignore'
+  const made = markTime(mark)
+  const now = Date.now()
+  const recent = made !== null && now - made < TAP_RETRY_MS && made - now < 60_000
+  if (!recent) return 'open'
   // Marked before the save: a second delivery of the same link meanwhile sees it.
   list.push(mark)
-  if (list.length > 50) list.splice(0, list.length - 50)
-  await savePref('handledTaps', list).catch(() => undefined)
-  return true
+  const keep = list.filter((m) => {
+    const t = markTime(m)
+    return t !== null && now - t < TAP_RETRY_MS
+  })
+  list.splice(0, list.length, ...keep)
+  try {
+    await savePrefStrict('handledTaps', list)
+  } catch {
+    return 'open'
+  }
+  return 'retry'
 }
 
 /** Goes to the open project, once the workspace has it. */
@@ -150,12 +183,12 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   })
   onPairingLink((url) => {
     // A tapped notification (rulzagent://open/project?c=<computer>): choose that computer and go to its project; a pending approval shows itself.
-    // Only a new tap counts as the owner's own try of a refused computer; one handled before (the app restored from
-    // Recents hands the same link over again) does nothing. The status (open/status, no mark) only opens the app.
+    // Only a fresh tap counts as the owner's own try of a refused computer (see tapKind); one handled before (the
+    // app restored from Recents hands the same link over again) does nothing. The status only opens the app.
     if (/^rulzagent:\/\/open\b/i.test(url)) {
-      void firstTap(url).then((fresh) => {
-        if (fresh === false) return
-        openFromNotification(linkParam(url, 'c'), fresh === true && !/^rulzagent:\/\/open\/status\b/i.test(url))
+      void tapKind(url).then((kind) => {
+        if (kind === 'ignore') return
+        openFromNotification(linkParam(url, 'c'), kind === 'retry' && !/^rulzagent:\/\/open\/status\b/i.test(url))
       })
       return
     }
