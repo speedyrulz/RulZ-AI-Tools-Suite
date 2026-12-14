@@ -7,8 +7,10 @@ import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import {
+  adapterCapProblem,
   allRevealed,
   applyCompareVote,
+  MAX_LOAD_ADAPTERS,
   candidateKey,
   cleanSession,
   columnsOf,
@@ -380,5 +382,42 @@ describe('deleting a session while a save is under way', () => {
     await store.save(s)
     expect(existsSync(join(dir, 'late.json'))).toBe(false)
     expect(await store.list()).toEqual([])
+  })
+})
+
+describe('adapter cap at setup', () => {
+  const many = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ id: `ad${from + i}.gguf`, scale: 1 }))
+
+  it('is the cap a load takes', async () => {
+    const { MAX_ADAPTERS } = await import('../src/main/settings/schema')
+    expect(MAX_LOAD_ADAPTERS).toBe(MAX_ADAPTERS)
+  })
+
+  it('refuses a candidate over the cap on its own, and two on one model over it together; others pass', () => {
+    expect(adapterCapProblem(cand('a', { adapters: many(17) }), cand('b'))).toBe('a uses 17 adapters; a model can load at most 16. Use fewer.')
+    const a = cand('a', { modelId: 'm.gguf', adapters: many(10) })
+    const b = cand('b', { modelId: 'm.gguf', adapters: many(10, 5) })
+    expect(adapterCapProblem(a, b)).toBeNull()
+    expect(adapterCapProblem(a, { ...b, adapters: many(10, 7) })).toBe('These two candidates use 17 adapters together; a model can load at most 16. Use fewer.')
+    expect(adapterCapProblem(a, { ...b, adapters: many(10, 8) })).toMatch(/^These two candidates use 18 adapters together/)
+    // Two models load apart; strength 0 needs no load; the same adapters in both count once.
+    expect(adapterCapProblem(cand('a', { adapters: many(10) }), cand('b', { adapters: many(10, 5) }))).toBeNull()
+    expect(adapterCapProblem(a, { ...b, adapters: [...many(10), ...many(7, 10).map((x) => ({ ...x, scale: 0 }))] })).toBeNull()
+  })
+})
+
+describe('a failed delete', () => {
+  it('marks nothing deleted, throws, and saves queued behind it still write', async () => {
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    const store = new CompareStore(mkdtempSync(join(root, 'f-')))
+    const dir = (store as unknown as { dir: string }).dir
+    mkdirSync(join(dir, 'stuck.json'), { recursive: true })
+    writeFileSync(join(dir, 'stuck.json', 'x'), 'x')
+    const s = session('stuck', cand('a'), cand('b'), ['a'])
+    await expect(store.delete('stuck')).rejects.toThrow()
+    rmSync(join(dir, 'stuck.json'), { recursive: true, force: true })
+    await store.save(s)
+    expect(existsSync(join(dir, 'stuck.json'))).toBe(true)
+    expect((await store.list())[0]).toMatchObject({ ok: true })
   })
 })

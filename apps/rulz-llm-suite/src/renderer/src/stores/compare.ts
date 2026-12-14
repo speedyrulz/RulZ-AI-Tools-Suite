@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { adaptersLoaded, requestAdapters } from '../lib/wbenchRunner'
 import { DEFAULT_LOAD_CONFIG } from '@shared/defaults'
 import {
+  adapterCapProblem,
   allRevealed,
   applyCompareVote,
   columnsOf,
@@ -195,11 +196,24 @@ export function adaptersToLoad(session: Pick<CompareSession, 'a' | 'b'>, c: Comp
   return mergeAdapters(adaptersNeeded(c), adaptersNeeded(other).filter((a) => !gone.has(a.id)))
 }
 
-/** While `signal` is aborted, cancels the loads of `modelId` (as Cancel loading does) until the returned function is called. */
-function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string | undefined): () => void {
+/** How long a stop waits for a cancelled load to be gone before it gives the gate back anyway (a load's own unload waits about as long). */
+export const CANCEL_WAIT_MS = 15_000
+
+/**
+ * While `signal` is aborted, cancels the loads of `modelId` (as Cancel loading does). The returned function ends the watch and,
+ * after an abort, waits until the unload calls have answered and no instance of the model is still loading or stopping
+ * (bounded by CANCEL_WAIT_MS), so the gate is not given back while a cancelled load is still being torn down.
+ */
+function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string | undefined): () => Promise<void> {
   let timer: ReturnType<typeof setInterval> | null = null
+  const asked = new Map<string, Promise<unknown>>()
+  const live = (): LoadedInstance[] => useModels.getState().instances.filter((i) => i.modelId === modelId && (i.status === 'loading' || i.status === 'stopping'))
   const cancel = (): void => {
-    for (const i of useModels.getState().instances) if (i.modelId === modelId && i.status === 'loading') void invoke('instances:unload', i.instanceId, token).catch(() => undefined)
+    for (const i of live()) {
+      if (i.status !== 'loading' || asked.has(i.instanceId)) continue
+      const p = invoke('instances:unload', i.instanceId, token).catch(() => undefined).finally(() => asked.delete(i.instanceId))
+      asked.set(i.instanceId, p)
+    }
   }
   const start = (): void => {
     cancel()
@@ -207,36 +221,49 @@ function cancelLoadOnAbort(signal: AbortSignal, modelId: string, token: string |
   }
   if (signal.aborted) start()
   else signal.addEventListener('abort', start, { once: true })
-  return () => {
+  return async () => {
     signal.removeEventListener('abort', start)
-    if (timer) clearInterval(timer)
+    try {
+      if (!signal.aborted) return
+      const deadline = Date.now() + CANCEL_WAIT_MS
+      for (;;) {
+        cancel()
+        await Promise.all([...asked.values()])
+        if (!live().length || Date.now() >= deadline) return
+        await new Promise((r) => setTimeout(r, 50))
+      }
+    } finally {
+      if (timer) clearInterval(timer)
+    }
   }
 }
 
 /**
  * The model of `c` ready with every adapter in `wanted` loaded: loaded when it is not, reloaded with them added when it lacks
- * some. Chat's own load path (no unload question). A failure is a sentence; null when the load was cancelled or the user was told.
+ * some. The reload goes the way the model picker's does (it asks main to check): an instance something else is using is not
+ * reloaded, and a reload that needs other models unloaded asks the user. `quiet`: a load failure is not toasted. A failure is a
+ * sentence; null when the load was cancelled or failed (and was toasted unless quiet).
  */
-export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], token?: string, signal?: AbortSignal): Promise<LoadedInstance | PrepareFailure | null> {
+export async function readyWith(c: CompareCandidate, wanted: LoadAdapter[], token?: string, signal?: AbortSignal, quiet = false): Promise<LoadedInstance | PrepareFailure | null> {
   const models = useModels.getState()
   let inst = readyInstance(c.modelId)
   if (!inst && !models.models.some((m) => m.id === c.modelId)) return { failed: `${c.modelName} is no longer in your models folder.` }
-  const stopWatching = signal ? cancelLoadOnAbort(signal, c.modelId, token) : () => undefined
+  const stopWatching = signal ? cancelLoadOnAbort(signal, c.modelId, token) : async () => undefined
   try {
     if (!inst) {
       inst = wanted.length
-        ? ((await models.load(c.modelId, { ...(await savedLoadConfig(c.modelId)), adapters: wanted }, token)) ?? undefined)
-        : ((await models.ensure(c.modelId, 'chat', token)) ?? undefined)
+        ? ((await models.load(c.modelId, { ...(await savedLoadConfig(c.modelId)), adapters: wanted }, token, false, quiet)) ?? undefined)
+        : ((await models.ensure(c.modelId, 'chat', token, quiet)) ?? undefined)
     }
     if (!inst) return null
     if (!adaptersLoaded(inst.adapters, wanted)) {
       if (inst.host || inst.cloud) return { failed: `${c.modelName} is loaded on a rental or at OpenRouter without the adapters this candidate needs. Set it up there with them first.` }
       const merged = mergeAdapters(inst.adapters.map((a) => ({ id: a.id, scale: a.scale })), wanted)
-      inst = (await models.load(c.modelId, { ...inst.config, adapters: merged }, token)) ?? undefined
+      inst = (await models.load(c.modelId, { ...inst.config, adapters: merged }, token, true, quiet)) ?? undefined
       if (!inst) return null
     }
   } finally {
-    stopWatching()
+    await stopWatching()
   }
   if (!adaptersLoaded(inst.adapters, wanted)) return { failed: `An adapter of ${c.label} could not be loaded (missing or moved), so its reply would not be its own.` }
   return inst
@@ -287,7 +314,8 @@ export const useCompare = create<CompareState>((set, get) => {
   const prepare = (session: CompareSession) => async (c: CompareCandidate, token: string | undefined, signal: AbortSignal): Promise<PreparedSide | PrepareFailure | null> => {
     const gone = missingAdapters(c)
     if (gone.length) return { failed: `${gone.length === 1 ? 'An adapter' : 'Adapters'} of ${c.label} (${gone.map((g) => g.id).join(', ')}) ${gone.length === 1 ? 'is' : 'are'} no longer in your models folder, so this side cannot answer as set up.` }
-    const r = await readyWith(c, adaptersToLoad(session, c), token, signal)
+    // A blind turn's load failures are not toasted: the toast would name the model (the column shows a sentence without names).
+    const r = await readyWith(c, adaptersToLoad(session, c), token, signal, session.blind)
     if (!r || 'failed' in r) return r
     return { adapters: requestAdapters(r.adapters, c.adapters), instanceId: r.instanceId }
   }
@@ -323,6 +351,7 @@ export const useCompare = create<CompareState>((set, get) => {
         b: current.b,
         messages: { a: sideMessages(current, 'a', turnId), b: sideMessages(current, 'b', turnId) },
         signal: ctrl.signal,
+        prepareFirst: current.blind,
         // Column order, so a blind turn's order follows the flip.
         order: (() => {
           const t = current.turns.find((x) => x.id === turnId)
@@ -391,6 +420,8 @@ export const useCompare = create<CompareState>((set, get) => {
     create: async (setup, prompt) => {
       const text = prompt.trim()
       if (!text || !get().loaded || !mayStart([setup.a, setup.b])) return
+      const capProblem = adapterCapProblem(setup.a, setup.b)
+      if (capProblem) return void toast.error(capProblem)
       setCompareRunning(true)
       const now = new Date().toISOString()
       let session = newSession({ title: sessionTitle(text), blind: setup.blind, a: setup.a, b: setup.b }, now, uid())

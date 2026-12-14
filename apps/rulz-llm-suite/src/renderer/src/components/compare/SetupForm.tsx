@@ -1,6 +1,6 @@
 import { Play } from 'lucide-react'
 import { useState } from 'react'
-import type { CompareCandidate } from '@shared/compare'
+import { adapterCapProblem, type CompareCandidate } from '@shared/compare'
 import { displayName } from '@shared/modelLabels'
 import type { LoadAdapter, ModelEntry, SamplingParams } from '@shared/types'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
@@ -120,7 +120,10 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
   const [prompt, setPrompt] = useState('')
 
   const entry = (d: Draft): ModelEntry | undefined => models.find((m) => m.id === d.modelId)
-  const ready = !!entry(a) && !!entry(b) && prompt.trim().length > 0 && !running
+  const ma0 = entry(a)
+  const mb0 = entry(b)
+  const capProblem = ma0 && mb0 ? adapterCapProblem(candidateOf(a, ma0, displayName(ma0, labels)), candidateOf(b, mb0, displayName(mb0, labels))) : null
+  const ready = !!ma0 && !!mb0 && prompt.trim().length > 0 && !running && !capProblem
   const start = (): void => {
     const ma = entry(a)
     const mb = entry(b)
@@ -134,6 +137,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
         <CandidateForm title="Candidate B" draft={b} models={models} onChange={setB} disabled={false} />
       </div>
       {a.modelId && a.modelId === b.modelId && <p className="text-[12px] text-faint">Both candidates use one model: it is loaded once and answers A, then B.</p>}
+      {capProblem && <p className="text-[12.5px] text-danger-text">{capProblem}</p>}
       <Field inline label="Blind mode" hint="The sides are shuffled and shown as A and B. You see which candidate wrote what after you vote.">
         <Switch checked={blind} onCheckedChange={setBlind} />
       </Field>

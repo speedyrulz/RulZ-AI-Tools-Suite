@@ -330,3 +330,19 @@ describe('blind turns and preparation failures', () => {
     expect(r.releases).toBe(1)
   })
 })
+
+describe('a blind turn prepares both sides first', () => {
+  it('every load happens before either side starts answering, in column order', async () => {
+    const r = rig()
+    await runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: new AbortController().signal, order: ['b', 'a'], prepareFirst: true })
+    expect(r.log).toEqual(['take', 'prepare:b', 'prepare:a', 'start:b', 'end:b', 'start:a', 'end:a', 'release'])
+  })
+
+  it('a side that failed to prepare still fails alone, and the other answers', async () => {
+    const r = rig({ prepare: async (c) => (c.modelName === 'b' ? null : { adapters: null, instanceId: 'i' }) })
+    await runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: new AbortController().signal, prepareFirst: true })
+    expect(r.replies.b.status).toBe('failed')
+    expect(r.replies.a.status).toBe('done')
+    expect(r.log.filter((l) => l.startsWith('prepare'))).toEqual(['prepare:a', 'prepare:b'])
+  })
+})

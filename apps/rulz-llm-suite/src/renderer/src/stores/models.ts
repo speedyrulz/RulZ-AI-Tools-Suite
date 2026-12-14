@@ -29,13 +29,14 @@ interface ModelsState {
    * held. `askToUnload`: when the model would only fit in GPU memory after unloading idle models, ask first (the Load and
    * Reload buttons); without it the load goes as it always did. Null after Cancel.
    */
-  load: (modelId: string, config: LoadConfig | null, gateToken?: string, askToUnload?: boolean) => Promise<LoadedInstance | null>
+  /** `quiet`: a failure is not toasted (the caller shows it; a failure text names the model). */
+  load: (modelId: string, config: LoadConfig | null, gateToken?: string, askToUnload?: boolean, quiet?: boolean) => Promise<LoadedInstance | null>
   /** The "Unload X and Y to load Z?" question that is open, if any (UnloadToLoadDialog shows it). */
   unloadPrompt: LoadNeedsUnload | null
   /** Answers the open question. */
   answerUnloadPrompt: (answer: UnloadAnswer) => void
   /** The model's loaded or loading instance whatever its settings, or a new one with its defaults. */
-  ensure: (modelId: string, mode?: AppMode, gateToken?: string) => Promise<LoadedInstance | null>
+  ensure: (modelId: string, mode?: AppMode, gateToken?: string, quiet?: boolean) => Promise<LoadedInstance | null>
   /** Reads the mode settings again (after a save); an event that arrives meanwhile is newer and wins. */
   refreshModeDefaults: () => Promise<void>
   /** Saves one model's label; null forgets it. False (after a toast) when it could not be saved. */
@@ -80,7 +81,8 @@ export const useModels = create<ModelsState>((set, get) => {
   const loadWith = async (
     modelId: string,
     run: (choice?: LoadUnloadChoice) => Promise<LoadedInstance | LoadNeedsUnload>,
-    askFirst = false
+    askFirst = false,
+    quiet = false
   ): Promise<LoadedInstance | null> => {
     set({ activeModelId: modelId })
     const token = {}
@@ -97,7 +99,7 @@ export const useModels = create<ModelsState>((set, get) => {
       }
     } catch (e) {
       const msg = errorMessage(e)
-      if (msg !== 'Load cancelled') {
+      if (msg !== 'Load cancelled' && !quiet) {
         const [first, ...rest] = msg.split('\n')
         toast.error(first, { description: rest.join('\n') || undefined, duration: 20000 })
       }
@@ -172,11 +174,11 @@ export const useModels = create<ModelsState>((set, get) => {
       }
     },
 
-    load: (modelId, config, gateToken, askToUnload) =>
-      loadWith(modelId, (choice) => (choice ? invoke('instances:load', modelId, config, gateToken, choice) : invoke('instances:load', modelId, config, gateToken)), askToUnload),
+    load: (modelId, config, gateToken, askToUnload, quiet) =>
+      loadWith(modelId, (choice) => (choice ? invoke('instances:load', modelId, config, gateToken, choice) : invoke('instances:load', modelId, config, gateToken)), askToUnload, quiet),
 
     // Never asks to unload (a chat's or a job's own load goes as it always did), so no choice is passed.
-    ensure: (modelId, mode, gateToken) => loadWith(modelId, () => invoke('instances:ensure', modelId, mode, gateToken)),
+    ensure: (modelId, mode, gateToken, quiet) => loadWith(modelId, () => invoke('instances:ensure', modelId, mode, gateToken), false, quiet),
 
     unloadPrompt: null,
 

@@ -78,8 +78,11 @@ export class CompareStore {
 
   async delete(id: string): Promise<void> {
     const file = this.path(id)
-    // Marked at once, so a save that is already waiting in the queue becomes a no-op; the file goes after the saves ahead of it.
-    this.deleted.add(id)
-    await this.enqueue(id, () => fs.rm(file, { force: true }))
+    // The id counts as deleted only once the file is gone (fs.rm with force also succeeds when it never existed). A failed delete
+    // marks nothing and throws: the session stays usable and saves queued behind it still write.
+    await this.enqueue(id, async () => {
+      await fs.rm(file, { force: true })
+      this.deleted.add(id)
+    })
   }
 }

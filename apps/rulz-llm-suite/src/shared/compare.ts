@@ -143,6 +143,26 @@ export function shownError(session: Pick<CompareSession, 'blind'>, turn: Pick<Co
   return turnRevealed(session, turn) ? reply.error : HIDDEN_ERROR
 }
 
+/** Most adapters one model can load (the same number as MAX_ADAPTERS in main/settings/schema.ts, which a test keeps equal). */
+export const MAX_LOAD_ADAPTERS = 16
+
+/**
+ * A sentence when the candidates' adapters cannot be loaded: one candidate alone needs more than the cap, or two candidates
+ * on one model need more than the cap together (the model is loaded once with both lists). Null when they fit. Checked at setup.
+ */
+export function adapterCapProblem(a: CompareCandidate, b: CompareCandidate): string | null {
+  const need = (c: CompareCandidate): string[] => c.adapters.filter((x) => x.scale !== 0).map((x) => x.id)
+  for (const c of [a, b]) {
+    const n = new Set(need(c)).size
+    if (n > MAX_LOAD_ADAPTERS) return `${c.label} uses ${n} adapters; a model can load at most ${MAX_LOAD_ADAPTERS}. Use fewer.`
+  }
+  if (a.modelId === b.modelId) {
+    const n = new Set([...need(a), ...need(b)]).size
+    if (n > MAX_LOAD_ADAPTERS) return `These two candidates use ${n} adapters together; a model can load at most ${MAX_LOAD_ADAPTERS}. Use fewer.`
+  }
+  return null
+}
+
 const iso = (ms: number): string => new Date(ms).toISOString()
 
 /**

@@ -286,6 +286,7 @@ describe('the compare store', () => {
     store.useCompare.getState().stop()
     await waitFor(() => calls.some((c) => c.channel === 'instances:unload'))
     expect(calls.find((c) => c.channel === 'instances:unload')?.args).toEqual(['i-loading', 'gate-token-1'])
+    models.useModels.setState((s) => ({ instances: s.instances.filter((i) => i.instanceId !== 'i-loading') }))
     endLoad(null)
     await run
     expect(store.useCompare.getState().running).toBe(false)
@@ -371,5 +372,76 @@ describe('the compare store', () => {
     await store.useCompare.getState().continueWith('a')
     expect(calls.some((c) => c.channel === 'conversations:save')).toBe(true)
     vi.restoreAllMocks()
+  })
+
+  it('a blind turn loads both models before the first column answers, and a load failure is not toasted with the model name', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.9)
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m')] })
+    const order: string[] = []
+    const wrapped = onChatStart
+    onChatStart = (req) => { order.push('start:' + req.modelId); wrapped(req) }
+    onEnsure = (args) => {
+      order.push('ensure')
+      const inst = instance(args[0] as string, 'i-n')
+      models.useModels.setState((s) => ({ instances: [...s.instances, inst] }))
+      return inst
+    }
+    await store.useCompare.getState().create({ blind: true, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    expect(order).toEqual(['ensure', 'start:m.gguf', 'start:n.gguf'])
+    vi.restoreAllMocks()
+    // A failing load of a blind session is quiet.
+    toastError.mockClear()
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m')] })
+    onEnsure = () => { throw new Error('n.gguf could not start') }
+    await store.useCompare.getState().send('again')
+    expect(toastError).not.toHaveBeenCalled()
+    expect(sessionNow().turns[1].b.status).toBe('failed')
+  })
+
+  it('an instance that has to be reloaded for adapters is asked about the way the picker asks, and an in-use refusal leaves it alone', async () => {
+    const tuned: CompareCandidate = { ...cand('tuned', 'm.gguf', 0.5), adapters: [{ id: 'ad1.gguf', scale: 0.6 }] }
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'ad1.gguf' }] as never })
+    onLoad = () => { throw new Error('m.gguf is in use now, so it was not reloaded. Nothing was unloaded.') }
+    await store.useCompare.getState().create({ blind: false, a: tuned, b: cand('plain', 'm.gguf', 0.5) }, 'hi')
+    const loads = calls.filter((c) => c.channel === 'instances:load')
+    expect(loads.length).toBeGreaterThan(0)
+    expect(loads.every((c) => (c.args[3] as { mode: string } | undefined)?.mode === 'ask')).toBe(true)
+    expect(calls.some((c) => c.channel === 'instances:unload')).toBe(false)
+    expect(sessionNow().turns[0].a.status).toBe('failed')
+    // Continue goes the same way and opens no chat.
+    await store.useCompare.getState().continueWith('a')
+    expect(calls.some((c) => c.channel === 'conversations:save')).toBe(false)
+    expect(models.useModels.getState().instances.map((i) => i.instanceId)).toEqual(['i-m'])
+  })
+
+  it('a stop waits for the cancelled load to be gone before the gate is given back', async () => {
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m'), { ...instance('n.gguf', 'i-loading'), status: 'loading' } as LoadedInstance] })
+    let endLoad: (v: unknown) => void = () => undefined
+    onEnsure = () => new Promise((res) => (endLoad = res))
+    let unloadAnswer: () => void = () => undefined
+    const wrapped = window.rulz.invoke
+    void wrapped
+    const run = store.useCompare.getState().create({ blind: false, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    await waitFor(() => calls.some((c) => c.channel === 'instances:ensure'))
+    store.useCompare.getState().stop()
+    await waitFor(() => calls.some((c) => c.channel === 'instances:unload'))
+    // The load promise ends, but the instance is still being torn down.
+    models.useModels.setState((s) => ({ instances: s.instances.map((i) => (i.instanceId === 'i-loading' ? ({ ...i, status: 'stopping' } as LoadedInstance) : i)) }))
+    endLoad(null)
+    await new Promise((r) => setTimeout(r, 150))
+    expect(lock.gate.heldBy()).toMatch(/^compare:/)
+    expect(store.useCompare.getState().running).toBe(true)
+    models.useModels.setState((s) => ({ instances: s.instances.filter((i) => i.instanceId !== 'i-loading') }))
+    await run
+    expect(lock.gate.heldBy()).toBeNull()
+    void unloadAnswer
+  })
+
+  it('refuses a setup over the adapter cap before anything runs', async () => {
+    const many = Array.from({ length: 17 }, (_, i) => ({ id: `ad${i}.gguf`, scale: 1 }))
+    await store.useCompare.getState().create({ blind: false, a: { ...cand('big', 'm.gguf', 0.5), adapters: many }, b: cand('plain', 'm.gguf', 0.5) }, 'hi')
+    expect(toastError).toHaveBeenCalledWith(expect.stringContaining('at most 16'))
+    expect(lock.taken).toHaveLength(0)
+    expect(store.useCompare.getState().entries).toEqual([])
   })
 })
