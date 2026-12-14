@@ -18,8 +18,8 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 
 from . import wsl
-from .command import (EXIT_NO_FOLDER, EXIT_NO_PYTHON, LOG_PREFIX, PID_PATTERN, READY_PATTERN,
-                      build_launch_script, build_signal_script, instance_url, launch_signature)
+from .command import (EXIT_NO_FOLDER, EXIT_NO_PIDFILE, EXIT_NO_PYTHON, LOG_PREFIX, PID_PATTERN,
+                      READY_PATTERN, build_launch_script, build_signal_script, instance_url, launch_signature)
 from .model import Profile
 from .options import Catalog
 from .textstream import LineSplitter, TextStream
@@ -46,15 +46,37 @@ def _now() -> float:
     return time.monotonic()
 
 
-def is_crash(exit_code: int | None) -> bool:
+def is_crash(exit_code: int | None, detached: bool = False) -> bool:
     """Whether a Failed instance with this exit code died by itself.
 
     The launcher's own start-check codes (no folder, port busy, no GPU, ...) and -1 (wsl.exe
     could not be started, or the process was killed) would only fail the same way again.
+    ``detached``: a server that keeps running when the launcher closes, whose run script has one more
+    start check (EXIT_NO_PIDFILE).
     """
     if exit_code is None or exit_code == -1:
         return False
+    if detached and exit_code == EXIT_NO_PIDFILE:
+        return False
     return not (EXIT_NO_FOLDER <= exit_code <= EXIT_NO_PYTHON)
+
+
+def delete_when_idle(obj: QObject) -> None:
+    """``deleteLater`` once no short wsl.exe call (``wsl.Command``) of ``obj`` is still running: deleting
+    the parent would delete their running QProcess with it. Each Command deletes itself when done."""
+    pending = [c for c in obj.findChildren(wsl.Command) if not c.done]
+    if not pending:
+        obj.deleteLater()
+        return
+    left = {"n": len(pending)}
+
+    def one_gone(*_args):
+        left["n"] -= 1
+        if left["n"] == 0:
+            obj.deleteLater()
+
+    for cmd in pending:
+        cmd.destroyed.connect(one_gone)
 
 
 class Instance(QObject):
@@ -397,11 +419,20 @@ class InstanceManager(QObject):
             QTimer.singleShot(0, self, checker.start)
         return [inst.profile_id for inst in made]
 
-    def release_detached(self) -> None:
-        """The launcher exits: stop watching the servers that keep running (their records stay)."""
+    def release_detached(self, unless_stopping: bool = False) -> None:
+        """The launcher exits: stop watching the servers that keep running (their records stay).
+        ``unless_stopping``: leave out the ones the user asked to stop (an exit waits for those)."""
         for inst in self._instances.values():
             if getattr(inst, "detached", False):
+                if unless_stopping and inst.active and inst.stop_requested:
+                    continue
                 inst.release()
+
+    def stopping_detached(self) -> list[str]:
+        """Servers that keep running when the launcher closes, but that the user asked to stop and that
+        have not ended yet (an exit that leaves the others running still waits for these)."""
+        return [pid for pid, inst in self._instances.items()
+                if getattr(inst, "detached", False) and inst.active and inst.stop_requested]
 
     def set_stagger_seconds(self, seconds: float) -> None:
         """The pause between queued starts (also used by automatic restarts)."""
@@ -437,10 +468,25 @@ class InstanceManager(QObject):
         return inst
 
     def _drop_instance(self, profile_id: str) -> None:
+        """Forget an instance that is not active. Its signals are disconnected at once; the object itself
+        is deleted only once the short wsl.exe calls it started have ended (deleting a running QProcess
+        blocks and warns)."""
         inst = self._instances.pop(profile_id, None)
-        if inst is not None:
-            inst.state_changed.disconnect(self._on_state_changed)
-            inst.deleteLater()
+        if inst is None:
+            return
+        links = [(inst.state_changed, self._on_state_changed), (inst.output, self.output),
+                 (inst.ready, self.ready)]
+        if getattr(inst, "detached", False):
+            links.append((inst.gone, self.detached_gone))
+        for signal, slot in links:
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        dispose = getattr(inst, "dispose", None)
+        if dispose is not None:
+            dispose()
+        delete_when_idle(inst)
 
     def start_many(self, items: list[tuple[Profile, Catalog]], stagger_seconds: float,
                    stop_timeout: int = 10, unattended: bool = False) -> None:
@@ -641,7 +687,8 @@ class InstanceManager(QObject):
             QTimer.singleShot(300, self, lambda: self._run_restart(profile_id))
         self.state_changed.emit(profile_id)
         if (inst is not None and inst.state == State.FAILED and not inst.stop_requested
-                and profile_id not in self._restart and is_crash(inst.exit_code)):
+                and profile_id not in self._restart
+                and is_crash(inst.exit_code, bool(getattr(inst, "detached", False)))):
             self._handle_crash(inst)
 
 

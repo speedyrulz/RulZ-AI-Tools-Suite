@@ -60,7 +60,8 @@ def popen_creation_time(popen) -> int | None:
 
 class ProcessHandle:
     """A process opened again by its number. ``open`` returns None when it cannot be opened or when its
-    creation time is not the expected one (the number belongs to another program now)."""
+    creation time is not the expected one (the number belongs to another program now). The handle is
+    closed by ``close``, at the end of a ``with`` block, or at the latest when the object is collected."""
 
     def __init__(self, handle: int, pid: int):
         self._handle = handle
@@ -77,13 +78,21 @@ class ProcessHandle:
             return None
         if not handle:
             return None
-        if creation_time(handle) != int(expected_creation):
-            _CloseHandle(handle)
+        try:
+            if creation_time(handle) == int(expected_creation):
+                opened = cls(handle, int(pid))
+                handle = None   # owned by ``opened`` now
+                return opened
             return None
-        return cls(handle, int(pid))
+        except (OSError, ValueError, TypeError):
+            return None
+        finally:
+            if handle:
+                _close_quietly(handle)
 
     def poll(self) -> int | None:
-        """The exit code once the process has ended, else None."""
+        """The exit code once the process has ended, else None. Once the process has ended, its exit code
+        is returned whatever it is, 259 (STILL_ACTIVE) too: a program may end with that number."""
         if not self._handle:
             return None
         if _WaitForSingleObject(self._handle, 0) != _WAIT_OBJECT_0:
@@ -92,8 +101,6 @@ class ProcessHandle:
         if not _GetExitCodeProcess(self._handle, ctypes.byref(code)):
             return None
         value = int(code.value)
-        if value == STILL_ACTIVE:
-            return None
         return value - (1 << 32) if value >= (1 << 31) else value
 
     def terminate(self) -> None:
@@ -103,4 +110,23 @@ class ProcessHandle:
     def close(self) -> None:
         handle, self._handle = self._handle, None
         if handle:
-            _CloseHandle(handle)
+            _close_quietly(handle)
+
+    def __enter__(self) -> "ProcessHandle":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:   # never raise from a finaliser (at interpreter exit ctypes may be gone)
+            pass
+
+
+def _close_quietly(handle) -> None:
+    try:
+        _CloseHandle(handle)
+    except (OSError, ValueError, TypeError, NameError):
+        pass

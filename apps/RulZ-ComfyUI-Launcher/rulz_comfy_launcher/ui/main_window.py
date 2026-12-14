@@ -23,7 +23,7 @@ from ..command import (ENV_DUMP_SCRIPT, LOG_PREFIX, build_introspection_script, 
                        launch_signature, page_url, parse_env_dump, preview_command, resolve_least_gpu,
                        taken_gpu_uuids, validate, validate_together)
 from ..control import StartResult
-from ..detachedrun import DetachedRecords, records_path
+from ..detachedrun import DetachedRecords, config_scope, records_path
 from ..gpus import GpuMonitor
 from ..gpus import read_once as read_gpus_once
 from ..httpcontrol import HttpControlService
@@ -543,6 +543,7 @@ class MainWindow(QMainWindow):
         self._autostart_ids: list[str] | None = None   # remembered by begin_autostart
         self._autostart_refused: list[str] = []
         self._quit_keeps_detached = False   # this exit leaves the servers that keep running alone
+        self._orphans_told: set[str] = set()   # re-attached servers whose configuration was deleted
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(theme.app_icon())
@@ -600,7 +601,7 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         # Servers an earlier launcher left running: busy at once, before the control service (here) or the
         # local socket and the start at sign-in (app.py, after this) can serve a command.
-        self.detached_records = DetachedRecords(records_path(self.store.path))
+        self.detached_records = DetachedRecords(records_path(self.store.path), config_scope(self.store.path))
         self.manager.set_detached_records(self.detached_records)
         self.manager.set_log_lines(self.store.settings.log_max_lines)
         self.manager.reattach_gone.connect(self._on_reattach_gone)
@@ -901,6 +902,32 @@ class MainWindow(QMainWindow):
     def _detached_inst(self, profile_id: str):
         inst = self.manager.instance(profile_id)
         return inst if inst is not None and getattr(inst, "detached", False) and inst.active else None
+
+    def _is_checking(self, profile_id: str) -> bool:
+        """A re-attached server not yet known to be running: nothing is read from WSL for it until then."""
+        inst = self.manager.instance(profile_id)
+        return inst is not None and bool(getattr(inst, "checking", False))
+
+    def _orphans(self) -> list:
+        """Active instances whose configuration is not in the list any more (a re-attached server whose
+        configuration was deleted while the launcher was closed)."""
+        found = []
+        for profile_id in self.manager.active_ids():
+            inst = self.manager.instance(profile_id)
+            if inst is not None and inst.profile is not None and self.store.find(profile_id) is None:
+                found.append(inst)
+        return found
+
+    def _tell_orphan(self, inst) -> None:
+        """Once per server: it runs from a configuration that no longer exists, so it has no line in the list."""
+        if inst.profile_id in self._orphans_told:
+            return
+        self._orphans_told.add(inst.profile_id)
+        text = (f"'{inst.profile.name}' keeps running (port {inst.profile.port}), but its configuration was "
+                "deleted, so it is not in the list. Stop all (or rcl --stop-all) stops it.")
+        self._log_launcher(inst.profile_id, text)
+        self.statusBar().showMessage(text, 30000)
+        self._tray_notice(text)
 
     def _show_load_error(self) -> None:
         if self._load_error_pending:
@@ -1515,6 +1542,8 @@ class MainWindow(QMainWindow):
         manager calls it). Nobody is watching, so no dialog: anything a manual start would ask about (an
         error or a warning) is a reason not to start. The same readings and checks as
         ``start_unattended``."""
+        if self._quitting or self._closing_for_real or self._session_ending:
+            return "the launcher is closing."
         gpus = self._unattended_gpus([profile])
         problems = self._unattended_problems(profile, None, gpus, None, _Budget(RAM_BUDGET_SECONDS))
         return " ".join(problems) if problems else None
@@ -1670,6 +1699,21 @@ class MainWindow(QMainWindow):
                 "responding": responding,
                 "checked": bool(profile.checked),
             })
+        for inst in self._orphans():
+            # A re-attached server whose configuration was deleted: listed so it can be seen and stopped.
+            running = inst.state == State.RUNNING
+            responding = self._responding.get(inst.profile_id) if running else None
+            status = self._statuses.get(inst.profile_id) if running and responding is not False else None
+            entries.append({
+                "name": f"{inst.profile.name} (configuration deleted)",
+                "id": inst.profile_id,
+                "state": self.manager.state(inst.profile_id).value.lower(),
+                "port": inst.profile.port,
+                "url": inst.url or instance_url(inst.profile),
+                "status": status.text() if status is not None else None,
+                "responding": responding,
+                "checked": False,
+            })
         return entries
 
     def _settle_start(self, check, cannot_title: str, ask_title: str, ok_text: str):
@@ -1764,6 +1808,9 @@ class MainWindow(QMainWindow):
             log.set_wrap(self._wrap.isChecked())
             self._logs[profile_id] = log
             self.log_stack.addWidget(log)
+            if (self._current is not None and self._current.id == profile_id
+                    and self.log_stack.currentWidget() is self._empty_log):
+                self.log_stack.setCurrentWidget(log)   # e.g. a re-attached server selected at start
         return log
 
     def _on_output(self, profile_id: str, text: str):
@@ -1804,7 +1851,7 @@ class MainWindow(QMainWindow):
     def _sync_log_writer(self, profile_id: str, inst):
         """One file for each run: opened when an instance with log_to_file becomes active, closed when it ends."""
         writer = self._writers.get(profile_id)
-        if inst is not None and inst.active:
+        if inst is not None and inst.active and not getattr(inst, "checking", False):
             if writer is None and inst.profile is not None and inst.profile.log_to_file:
                 settings = self.store.settings
                 self._writers[profile_id] = LogFileWriter(self._logs_dir(), inst.profile.name, profile_id,
@@ -1856,6 +1903,8 @@ class MainWindow(QMainWindow):
             self._refresh_row(profile)
             if profile is self._current:
                 self._refresh_header()
+        elif inst is not None and inst.state == State.RUNNING and inst.profile is not None:
+            self._tell_orphan(inst)
         self._refresh_start_checked()
         self._sync_watched_ports()
         self._sync_polling()
@@ -1985,8 +2034,9 @@ class MainWindow(QMainWindow):
             self._refresh_preview()
 
     def _sync_ram_monitor(self):
-        """Read WSL's memory only while something is active (a reader keeps WSL awake)."""
-        active = self.manager.active_profiles()
+        """Read WSL's memory only while something is active (a reader keeps WSL awake). A re-attached
+        server still being checked does not count: the reader would start a distro that may have stopped."""
+        active = [p for p in self.manager.active_profiles() if not self._is_checking(p.id)]
         if active:
             if not self.ram_monitor.running:
                 self.ram_monitor.start(active[0].distro, active[0].user)
@@ -2417,6 +2467,8 @@ class MainWindow(QMainWindow):
             return
         running = [p.name + (" (detached)" if self._detached_inst(p.id) is not None else "")
                    for p in self.store.profiles if self.manager.state(p.id) == State.RUNNING]
+        running += [f"{inst.profile.name} (detached, configuration deleted)" for inst in self._orphans()
+                    if inst.state == State.RUNNING]
         self._tray.setToolTip(f"{APP_NAME}\nRunning: {', '.join(running)}" if running else APP_NAME)
 
     def _on_tray_activated(self, reason):
@@ -2579,24 +2631,34 @@ class MainWindow(QMainWindow):
         self.setEnabled(False)
         self.statusBar().showMessage("Stopping all instances ...")
         if keep_detached:
+            # The servers that keep running are let go now, not at the end: no crash restart, no idle stop
+            # and no status reads for them while the others stop. One the user asked to stop is still
+            # waited for (its stop is carried out first).
+            self.manager.release_detached(unless_stopping=True)
+            for profile_id in self.manager.detached_ids():
+                if profile_id not in self.manager.stopping_detached():
+                    self.idle.stop(profile_id)
+                    self.status_poller.unwatch(profile_id)
             self.manager.stop_all(include_detached=False)
         else:
             self.manager.stop_all()
         limit = (self.store.settings.stop_timeout + 12) * 1000
-        QTimer.singleShot(limit, self._force_stop_for_quit)
-        QTimer.singleShot(limit + 5000, self._finish_quit)
+        QTimer.singleShot(limit, self, self._force_stop_for_quit)
+        QTimer.singleShot(limit + 5000, self, self._finish_quit)
         if not self._quit_still_waiting():
             self._finish_quit()
 
     def _quit_still_waiting(self) -> bool:
         """Whether an exit still waits for servers to stop (not for the ones it leaves running)."""
         if self._quit_keeps_detached:
-            return self.manager.any_active(include_detached=False)
+            return self.manager.any_active(include_detached=False) or bool(self.manager.stopping_detached())
         return self.manager.any_active()
 
     def _force_stop_for_quit(self) -> None:
         if self._quit_keeps_detached:
             self.manager.force_stop_all(include_detached=False)
+            for profile_id in self.manager.stopping_detached():
+                self.manager.force_stop(profile_id)
         else:
             self.manager.force_stop_all()
 

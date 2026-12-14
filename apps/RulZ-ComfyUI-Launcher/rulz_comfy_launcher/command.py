@@ -27,6 +27,9 @@ EXIT_PORT_BUSY = 93
 EXIT_NO_SMI = 94
 EXIT_NO_GPU = 95
 EXIT_NO_PYTHON = 96
+# Only in the run script of a server that keeps running when the launcher closes (detachedrun.py): its pid
+# file could not be written, so ComfyUI was not started. A plain server may still end with 97 by itself.
+EXIT_NO_PIDFILE = 97
 
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The only forms that bash expands inside an environment value: $NAME and ${NAME}.

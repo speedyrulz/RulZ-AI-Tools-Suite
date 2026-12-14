@@ -18,7 +18,8 @@ from PySide6.QtWidgets import QApplication
 from rulz_comfy_launcher import detached as det
 from rulz_comfy_launcher import detachedrun as run
 from rulz_comfy_launcher import wsl
-from rulz_comfy_launcher.command import EXIT_NOT_OURS, build_detached_signal_script, build_signal_script
+from rulz_comfy_launcher.command import (EXIT_NO_PIDFILE, EXIT_NOT_OURS, build_detached_signal_script,
+                                         build_signal_script)
 from rulz_comfy_launcher.detachedrun import DetachedRecords
 from rulz_comfy_launcher.instance import Instance, InstanceManager, State
 from rulz_comfy_launcher.model import ConfigStore, Profile
@@ -59,6 +60,7 @@ class FakeHelper(QObject):
         self.script, self.distro, self.user, self.job = script, distro, user, job
         self.started = False
         self.stopped = False
+        self.disposed = False
         FakeHelper.made.append(self)
 
     def start(self):
@@ -66,6 +68,10 @@ class FakeHelper(QObject):
 
     def stop(self):
         self.stopped = True
+
+    def dispose(self):
+        self.stopped = True
+        self.disposed = True
 
     def token(self) -> str:
         return re.search(r"printf 'rcl-end %s\\n' ([0-9a-f]+)", self.script).group(1)
@@ -210,14 +216,17 @@ def spin(times=5):
 
 
 # -- scripts ---------------------------------------------------------------------
-def test_run_script_logs_from_the_first_line_and_writes_the_pid_file_before_the_pid_line(catalog):
-    p = Profile(name="A", keep_running=True)
-    text = run.build_run_script(p, catalog)
+def test_run_script_logs_from_the_first_line_and_writes_the_pid_file_first(catalog):
+    p = Profile(name="A", keep_running=True, pre_commands="echo hello")
+    text = run.build_run_script(p, catalog, "0123abcdef")
     lines = text.splitlines()
-    assert lines[1] == f'RCL_DIR="$HOME"/.cache/rulz-comfy-launcher/{p.id}'
+    assert lines[1] == f'RCL_DIR="$HOME"/.cache/rulz-comfy-launcher/0123abcdef-{p.id}'
     assert lines[3] == 'exec >>"$RCL_DIR/comfyui.log" 2>&1 </dev/null'
-    pid_file = text.index('"$RCL_DIR/pid.tmp") && mv -f -- "$RCL_DIR/pid.tmp" "$RCL_DIR/pid"')
-    assert pid_file < text.index('rcl_say "pid=$$ start=') < text.index("exec \"$RCL_PY\" -u main.py")
+    # C1: the pid file comes before every start check and the configuration's own commands.
+    pid_file = text.index('&& mv -f -- "$RCL_DIR/pid.tmp" "$RCL_DIR/pid"; }')
+    assert pid_file < text.index("rcl_main() {") < text.index("echo hello")
+    assert text.index("is already in use") < text.index("echo hello")
+    assert f"exit {EXIT_NO_PIDFILE}; }}" in text
     # The private mode is only for the launcher's own files, never for what ComfyUI writes.
     assert "(umask 077; printf" in text and "\numask 077" not in text
 
@@ -240,6 +249,20 @@ def test_run_folder_name_never_takes_an_unsafe_id():
     assert run.run_folder_name("abc123def456") == "abc123def456"
     odd = run.run_folder_name("../../x y")
     assert re.fullmatch(r"id-[0-9a-f]{16}", odd)
+    assert run.run_folder_name("abc", "0a1b2c3d4e") == "0a1b2c3d4e-abc"
+    with pytest.raises(ValueError):
+        run.run_folder_name("abc", "../x")
+
+
+def test_run_folder_is_keyed_by_the_config_file_too(tmp_path, catalog):
+    # C5: two config files with the same profile id (a copied config) never share a run folder.
+    first, second = run.config_scope(tmp_path / "config.json"), run.config_scope(tmp_path / "b" / "config.json")
+    assert re.fullmatch(r"[0-9a-f]{10}", first) and first != second
+    assert run.config_scope(str(tmp_path / "config.json")) == first
+    p = Profile(name="A")
+    a = run.build_write_script(p.id, run.build_run_script(p, catalog, first), first)
+    b = run.build_write_script(p.id, run.build_run_script(p, catalog, second), second)
+    assert f"rulz-comfy-launcher/{first}-{p.id}" in a and f"rulz-comfy-launcher/{second}-{p.id}" in b
 
 
 def test_signal_script_for_detached_checks_the_boot_id_first():
@@ -253,12 +276,14 @@ def test_signal_script_for_detached_checks_the_boot_id_first():
 
 def test_parse_running_distros():
     assert run.parse_running_distros(0, "Ubuntu-24.04\r\nDebian\r\n") == {"ubuntu-24.04", "debian"}
-    # Nothing running, whatever shape wsl.exe gives it: a sentence, an error code, no output.
-    assert run.parse_running_distros(-1, "There are no running distributions.") == set()
-    assert run.parse_running_distros(1, "") == set()
-    assert run.parse_running_distros(-1, "") == set()
-    # Only a wsl.exe that never ran or did not end in time is "unknown".
+    assert run.parse_running_distros(0, "") == set()   # a clean exit and no names: none runs
+    # C6: an error code, a crash, no answer or a sentence is "not known", never "nothing runs".
+    assert run.parse_running_distros(-1, "There are no running distributions.") is None
+    assert run.parse_running_distros(0, "There are no running distributions.") is None
+    assert run.parse_running_distros(1, "") is None
+    assert run.parse_running_distros(-1, "") is None
     assert run.parse_running_distros(-1, "", no_answer=True) is None
+    assert run.parse_running_distros(0, "Ubuntu-24.04\n", no_answer=True) is None
 
 
 # -- the check script, run in Git Bash against a fake /proc -----------------------
@@ -410,6 +435,11 @@ def test_helper_ending_without_its_end_marker_is_not_an_end(rig):
     inst, helper = rig.start_running(p)
     helper.end(marker=False)
     assert inst.state == State.RUNNING and rig.crashed == [] and rig.scheduled == []
+    # Checked a moment later (A6: not at once, so a failing reader cannot loop).
+    assert rig.bash("rcl_check") == [] and inst._retry_timer.isActive()
+    assert "checking in 1 s whether it still runs" in rig.log(p.id)
+    inst._retry_timer.stop()
+    inst._check_identity()
     check = rig.bash("rcl_check")[-1]
     # WSL does not answer: everything stays, asked again later.
     check.answer(-1, "", "")
@@ -543,15 +573,32 @@ def test_reattach_keeps_checking_while_wsl_does_not_answer(rig):
     assert inst.checking and rig.mgr.is_busy(p.id) and p.id in rig.records.servers
 
 
-@pytest.mark.parametrize("code, out", [(-1, ""), (1, ""), (-1, "There are no running distributions.")])
-def test_reattach_with_nothing_running_drops_in_every_answer_shape(rig, code, out):
+def test_reattach_with_nothing_running_drops_without_starting_wsl(rig):
     p = rig.profile("Asleep")
     rig.records.put(p.id, entry(p))
     rig.mgr.reattach(lambda prof: rig.cat)
     spin()
-    rig.commands[0].answer(code, out, "")
+    rig.commands[0].answer(0, "")   # a clean exit and no names
     assert rig.bash("") == [] and p.id not in rig.records.servers
     assert rig.mgr.state(p.id) == State.STOPPED and rig.reattach_gone == [["Asleep"]]
+
+
+@pytest.mark.parametrize("code, out, no_answer", [(-1, "", False), (1, "", False),
+                                                  (-1, "There are no running distributions.", False),
+                                                  (0, "Il n'y a aucune distribution en cours.", False),
+                                                  (-1, "", True)])
+def test_reattach_with_an_unknown_running_list_checks_anyway(rig, code, out, no_answer):
+    # C6: wsl -l --running failed, crashed or said something else: not "nothing runs". The server is
+    # checked anyway and dropped only on a definite "gone".
+    p = rig.profile("Maybe")
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    spin()
+    rig.commands[0].answer(code, out, "", no_answer=no_answer)
+    check = rig.bash("rcl_check")[-1]
+    assert check.distro == "Ubuntu-24.04" and p.id in rig.records.servers and rig.reattach_gone == []
+    check.answer(0, f"alive 0 321 98765 {BOOT}\nrcl-check-done\n")
+    assert rig.mgr.state(p.id) == State.RUNNING and p.id in rig.records.servers
 
 
 def test_default_distro_server_is_checked_in_the_distro_it_was_started_in(rig):
@@ -595,13 +642,16 @@ def test_provisional_record_completed_from_the_pid_file(rig):
     assert rig.mgr.state(p.id) == State.RUNNING
 
 
-def test_provisional_record_with_no_pid_is_dropped(rig):
-    p = rig.profile("Never started")
-    rig.records.put(p.id, entry(p, pid=0, start="", boot="", run_dir=""))
+def test_provisional_record_without_a_run_folder_is_dropped_without_asking_wsl(rig):
+    # A7: the run folder is saved before every start (C4), so a record without it was never started.
+    p = Profile(name="Never started", keep_running=True, port=18991)   # default distro, no name saved
+    record = entry(p, pid=0, start="", boot="", run_dir="")
+    record["distro_name"] = ""
+    rig.records.put(p.id, record)
     rig.mgr.reattach(lambda prof: rig.cat)
     spin()
-    rig.commands[0].answer(0, "Ubuntu-24.04\n")
-    rig.bash("rcl_check")[-1].answer(0, "gone 0\nrcl-check-done\n")
+    rig.commands[0].answer(0, "Debian\n")   # another distro runs: no check in the default one
+    assert rig.bash("") == []
     assert p.id not in rig.records.servers and rig.reattach_gone == [["Never started"]]
 
 
@@ -775,3 +825,618 @@ def test_keep_running_is_saved_and_changes_the_signature_only_when_on(tmp_path, 
     on.keep_running = True
     assert launch_signature(off, catalog) != launch_signature(on, catalog)
     assert Profile.from_dict({"keep_running": "yes"}).keep_running is False
+
+
+# -- D2: fixes from the reviews of 2.0.0 -----------------------------------------
+ALIVE = f"alive 0 321 98765 {BOOT}\nrcl-check-done\n"
+GONE = "gone 0\nrcl-check-done\n"
+
+
+def _deferred(times=20):
+    """Let deleteLater happen (processEvents alone does not run deferred deletes)."""
+    from PySide6.QtCore import QEvent
+    for _ in range(times):
+        QCoreApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def _wait_until(cond, seconds=15.0):
+    import time
+    end = time.monotonic() + seconds
+    while not cond() and time.monotonic() < end:
+        _deferred(2)
+        time.sleep(0.02)
+    return cond()
+
+
+def _run_sh(bash, tmp_path, catalog, with_boot_id: bool):
+    """run.sh in Git Bash, with $HOME, its /proc/$$/stat and the boot id file pointed at test files."""
+    p = Profile(name="A", keep_running=True, comfy_dir="/rcl-test-no-such-folder", port=18991,
+                pre_commands="echo PRE-COMMAND-RAN")
+    script = run.build_run_script(p, catalog, "0123abcdef")
+    home = tmp_path / "home"
+    folder = home / ".cache" / "rulz-comfy-launcher" / f"0123abcdef-{p.id}"
+    folder.mkdir(parents=True)
+    stat = tmp_path / "stat"
+    stat.write_bytes(_stat_line(1, "98765").encode("ascii"))
+    boot = tmp_path / "boot_id"
+    if with_boot_id:
+        boot.write_bytes((BOOT + "\n").encode("ascii"))
+    script = script.replace('"$HOME"', '"' + _msys(home) + '"')
+    script = script.replace("/proc/$$/stat", _msys(stat))
+    script = script.replace("/proc/sys/kernel/random/boot_id", _msys(boot))
+    path = tmp_path / "run.sh"
+    path.write_bytes(script.encode("utf-8"))
+    return bash([_msys(path)], ""), folder
+
+
+def test_c1_run_script_writes_the_pid_file_before_the_first_start_check(bash, tmp_path, catalog):
+    result, folder = _run_sh(bash, tmp_path, catalog, with_boot_id=True)
+    assert result.returncode == 91, result.stderr   # the folder check failed, after the pid file
+    words = (folder / "pid").read_bytes().decode("ascii").split()
+    assert len(words) == 3 and words[0].isdigit() and words[1:] == ["98765", BOOT]
+    assert not (folder / "pid.tmp").exists()
+    assert "ERROR: the ComfyUI folder was not found" in (folder / "comfyui.log").read_text(encoding="utf-8")
+
+
+def test_c3_pid_file_failure_ends_with_its_own_code_and_never_starts_comfyui(bash, tmp_path, catalog):
+    result, folder = _run_sh(bash, tmp_path, catalog, with_boot_id=False)
+    assert result.returncode == EXIT_NO_PIDFILE, result.stderr
+    log = (folder / "comfyui.log").read_text(encoding="utf-8")
+    assert run.PIDFILE_ERROR in log
+    assert "folder was not found" not in log and "PRE-COMMAND-RAN" not in log
+    assert not (folder / "pid").exists()
+
+
+def test_c3_exit_97_is_a_start_check_only_for_detached_servers():
+    from rulz_comfy_launcher.instance import is_crash
+    assert is_crash(EXIT_NO_PIDFILE)                       # a plain server: as before 2.0.0
+    assert not is_crash(EXIT_NO_PIDFILE, detached=True)
+    assert is_crash(98, detached=True) and not is_crash(93, detached=True)
+
+
+def test_c3_pid_file_failure_fails_the_start_without_a_restart(rig):
+    p = rig.profile(restart=True)
+    assert rig.mgr.start(p, rig.cat)
+    rig.bash("base64 -d")[-1].answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
+    helper = FakeHelper.made[-1]
+    helper.text.emit(f"[launcher] {run.PIDFILE_ERROR}\n")
+    rig.spawned[0].code = EXIT_NO_PIDFILE
+    inst = rig.mgr.instance(p.id)
+    inst._poll_windows()
+    # C2: the end of wsl.exe alone ends nothing; the process is looked up first (through its pid file).
+    assert inst.state == State.STARTING and inst._end_timer.isActive()
+    inst._end_timer.stop()
+    inst._on_end_timer()
+    check = rig.bash("rcl_check")[-1]
+    assert "rcl_check 0 0 '' '' /home/u/r" in check.script
+    check.answer(0, GONE)
+    assert inst.state == State.FAILED and inst.exit_code == EXIT_NO_PIDFILE
+    assert rig.crashed == [] and rig.scheduled == [] and p.id not in rig.records.servers
+    assert run.PIDFILE_ERROR in rig.log(p.id)
+
+
+def test_c1_start_check_failure_after_the_pid_file_is_a_failed_start(rig):
+    p = rig.profile(restart=True)
+    assert rig.mgr.start(p, rig.cat)
+    rig.bash("base64 -d")[-1].answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
+    helper = FakeHelper.made[-1]
+    helper.report.emit(f"rcl-pid 321 98765 {BOOT}")   # the pid file is there from the first line on
+    assert rig.records.servers[p.id]["linux_pid"] == 321
+    helper.text.emit("[launcher] ERROR: port 18991 is already in use.\n")
+    rig.spawned[0].code = 93
+    helper.end(marker=True)
+    inst = rig.mgr.instance(p.id)
+    assert inst.state == State.FAILED and inst.exit_code == 93
+    assert p.id not in rig.records.servers and rig.crashed == [] and rig.scheduled == []
+
+
+def test_c2_wsl_exe_ending_is_checked_first_and_a_live_server_keeps_running(rig):
+    p = rig.profile(restart=True)
+    inst, helper = rig.start_running(p)
+    rig.spawned[0].code = 1
+    inst._poll_windows()
+    assert inst.state == State.RUNNING and inst._end_timer.isActive()
+    inst._end_timer.stop()
+    inst._on_end_timer()
+    rig.bash("rcl_check")[-1].answer(0, ALIVE)
+    assert inst.state == State.RUNNING and p.id in rig.records.servers and rig.crashed == []
+    # Hours later the server ends: the old wsl.exe's code is not its exit code (no crash restart on it).
+    helper.end(marker=True)
+    assert inst.state == State.FAILED and inst.exit_code is None
+    assert rig.crashed == [] and rig.scheduled == [] and rig.gone == [p.id]
+
+
+def test_c2_wsl_exe_ending_and_a_gone_check_keep_the_exit_code(rig):
+    p = rig.profile(restart=True)
+    inst, _helper = rig.start_running(p)
+    rig.spawned[0].code = 137
+    inst._poll_windows()
+    inst._end_timer.stop()
+    inst._on_end_timer()
+    rig.bash("rcl_check")[-1].answer(0, GONE)
+    assert inst.state == State.FAILED and inst.exit_code == 137
+    assert rig.crashed == [(p.id, 137)] and rig.scheduled == [p.id]
+    rig.mgr._queue_timer.stop()
+
+
+def test_c4_run_folder_not_saved_means_no_spawn(rig, monkeypatch):
+    p = rig.profile()
+    assert rig.mgr.start(p, rig.cat)
+
+    def broken(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rig.records, "update", broken)
+    rig.bash("base64 -d")[-1].answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
+    assert rig.spawned == [] and rig.mgr.state(p.id) == State.FAILED
+    assert "could not be saved (disk full), so the server was not started" in rig.log(p.id)
+
+
+def test_c4_provisional_record_not_saved_means_no_start(rig, monkeypatch):
+    p = rig.profile()
+
+    def broken(*_a, **_k):
+        raise OSError("read-only folder")
+
+    monkeypatch.setattr(rig.records, "put", broken)
+    rig.mgr.start(p, rig.cat)
+    assert rig.commands == [] and rig.spawned == [] and rig.mgr.state(p.id) == State.FAILED
+    assert "could not be saved (read-only folder), so the server was not started" in rig.log(p.id)
+
+
+def test_default_distro_without_a_name_from_wsl_is_not_started(rig):
+    p = Profile(name="Default", keep_running=True, port=18992)
+    assert rig.mgr.start(p, rig.cat)
+    rig.bash("base64 -d")[-1].answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=\n")
+    assert rig.spawned == [] and rig.mgr.state(p.id) == State.FAILED and p.id not in rig.records.servers
+    assert "WSL_DISTRO_NAME is empty" in rig.log(p.id)
+
+
+def test_c5_start_uses_the_config_scope_in_the_run_folder(rig):
+    rig.records.scope = "0a1b2c3d4e"
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    write = rig.bash("base64 -d")[-1]
+    assert f'RCL_D="$HOME"/.cache/rulz-comfy-launcher/0a1b2c3d4e-{p.id}' in write.script
+
+
+def test_c6_command_crash_counts_as_no_answer(qapp):
+    from PySide6.QtCore import QProcess
+    cmd = wsl.Command("C:/rcl-test-no-such-program.exe", [], None, 5000)
+    got = []
+    cmd.finished.connect(lambda code, out, err: got.append((code, cmd.no_answer)))
+    cmd._on_finished(3, QProcess.ExitStatus.CrashExit)
+    assert got == [(-1, True)]
+    _deferred()
+
+
+def test_a1_checking_servers_start_no_wsl_reader_or_log_file(qapp, tmp_path, monkeypatch, fakes):
+    import ui_support
+    p = Profile(name="Kept", distro="Ubuntu-24.04", keep_running=True, port=18994, log_to_file=True)
+    window = _window(tmp_path, monkeypatch, [p], {p.id: entry(p)})
+    try:
+        spin()
+        assert window.manager.is_busy(p.id)
+        assert not window.ram_monitor.running and p.id not in window._writers
+        assert not (tmp_path / "logs").exists()
+        fakes.commands[0].answer(0, "Ubuntu-24.04\n")
+        fakes.bash("rcl_check")[-1].answer(0, ALIVE)
+        assert window.ram_monitor.running and p.id in window._writers
+    finally:
+        window.manager.release_detached()
+        ui_support.close_window(window)
+
+
+def test_a1_a_server_found_gone_never_started_a_reader(qapp, tmp_path, monkeypatch, fakes):
+    import ui_support
+    p = Profile(name="Kept", distro="Ubuntu-24.04", keep_running=True, port=18994, log_to_file=True)
+    window = _window(tmp_path, monkeypatch, [p], {p.id: entry(p)})
+    try:
+        spin()
+        fakes.commands[0].answer(0, "Ubuntu-24.04\n")
+        fakes.bash("rcl_check")[-1].answer(0, GONE)
+        assert not window.ram_monitor.running and not window._writers
+        assert not (tmp_path / "logs").exists()
+    finally:
+        ui_support.close_window(window)
+
+
+def test_a2_command_killed_after_its_timeout_is_deleted_only_once_ended(qapp):
+    import sys
+    cmd = wsl.Command(sys.executable, ["-c", "import time; time.sleep(30)"], None, 400)
+    order, got = [], []
+    cmd.finished.connect(lambda code, out, err: got.append((code, cmd.no_answer)))
+    cmd._proc.finished.connect(lambda *_: order.append("ended"))
+    cmd.destroyed.connect(lambda *_: order.append("deleted"))
+    assert _wait_until(lambda: "deleted" in order)
+    assert got == [(-1, True)] and order == ["ended", "deleted"]
+
+
+def test_a2_delete_when_idle_waits_for_running_calls(qapp):
+    import sys
+    from rulz_comfy_launcher.instance import delete_when_idle
+    parent = QObject()
+    cmd = wsl.Command(sys.executable, ["-c", "import time; time.sleep(30)"], None, 400, parent)
+    order = []
+    cmd._proc.finished.connect(lambda *_: order.append("ended"))
+    parent.destroyed.connect(lambda *_: order.append("parent deleted"))
+    delete_when_idle(parent)
+    _deferred(3)
+    assert order == []   # still running: not deleted with its QProcess
+    assert _wait_until(lambda: "parent deleted" in order)
+    assert order == ["ended", "parent deleted"]
+
+
+def test_a2_a_dropped_instance_is_disconnected_and_its_helper_disposed(rig):
+    p = rig.profile()
+    inst, helper = rig.start_running(p)
+    rig.spawned[0].code = 0
+    helper.end(marker=True)
+    assert inst.state == State.STOPPED
+    changes = []
+    rig.mgr.state_changed.connect(changes.append)
+    plain = p.snapshot()
+    plain.keep_running = False
+    rig.mgr.start(plain, rig.cat)   # the option was switched off: the other kind of instance
+    assert type(rig.mgr.instance(p.id)) is Instance
+    changes.clear()
+    before = len(rig.logs)
+    inst.state_changed.emit(p.id)
+    inst.output.emit(p.id, "late text")
+    inst.gone.emit(p.id)
+    assert changes == [] and len(rig.logs) == before and rig.gone == []
+
+
+def test_a2_a_replaced_helper_is_disposed(rig):
+    p = rig.profile()
+    inst, helper = rig.start_running(p)
+    inst._start_helper(0)
+    assert helper.disposed and FakeHelper.made[-1] is not helper
+
+
+def test_a3_pid_only_from_the_pid_file_report_and_ready_waits_for_it(rig):
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    rig.bash("base64 -d")[-1].answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
+    helper = FakeHelper.made[-1]
+    inst = rig.mgr.instance(p.id)
+    # A configuration command prints a line like the launcher's pid line; ComfyUI's ready line (stdout)
+    # comes before the helper's report (stderr).
+    helper.text.emit("[launcher] pid=999 start=1\nTo see the GUI go to: http://127.0.0.1:18991\n")
+    assert inst.linux_pid == 0 and inst.state == State.STARTING
+    helper.report.emit(f"rcl-pid 321 98765 {BOOT}")
+    assert (inst.linux_pid, inst.boot_id) == (321, BOOT) and inst.state == State.RUNNING
+    rig.mgr.stop(p.id)
+    signal = rig.bash("kill -s INT")[-1]
+    assert "321" in signal.script and "999" not in signal.script
+
+
+def test_a4_exit_keeping_detached_lets_them_go_at_once(qapp, tmp_path, monkeypatch, fakes):
+    import ui_support
+    p = Profile(name="Kept", distro="Ubuntu-24.04", keep_running=True, port=18996, restart_on_crash=True)
+    plain = Profile(name="Plain", port=18995, comfy_dir="/tmp/rcl-test-not-there")
+    window = _window(tmp_path, monkeypatch, [p, plain], {p.id: entry(p)})
+    try:
+        spin()
+        fakes.commands[0].answer(0, "Ubuntu-24.04\n")
+        fakes.bash("rcl_check")[-1].answer(0, ALIVE)
+        inst = window.manager.instance(p.id)
+        window.manager.start(plain, window.catalog_for(plain))   # a fake start: it stays "starting"
+        window._begin_quit(keep_detached=True)
+        # Still waiting for the plain one; the detached one is let go already.
+        assert not window._closing_for_real and inst.released
+        assert p.id not in window.status_poller.urls and not window.idle.tracked(p.id)
+        window.manager.stop(p.id)   # e.g. an idle stop now: nothing happens
+        assert fakes.bash("kill -s") == [] and inst.state == State.RUNNING
+        assert window._unattended_refusal(p) == "the launcher is closing."
+        assert p.id in json.loads((tmp_path / "config.detached.json").read_text(encoding="utf-8"))["servers"]
+    finally:
+        ui_support.close_window(window)
+
+
+def test_a5_stop_that_finds_the_process_still_there_kills_again_and_rechecks(rig):
+    p = rig.profile()
+    inst, _helper = rig.start_running(p)
+    rig.mgr.stop(p.id)
+    for _ in range(4):
+        inst._stop_timer.stop()
+        inst._advance_stop()
+    kills = len(rig.bash("kill -s KILL"))
+    rig.bash("rcl_check")[-1].answer(0, ALIVE)
+    assert inst.state == State.STOPPING and len(rig.bash("kill -s KILL")) == kills + 1
+    assert inst._retry_timer.isActive() and "sending SIGKILL again" in rig.log(p.id)
+    first = inst._retry_timer.interval()
+    inst._retry_timer.stop()
+    inst._check_identity()
+    rig.bash("rcl_check")[-1].answer(0, ALIVE)
+    assert inst._retry_timer.interval() == 2 * first and inst.state == State.STOPPING
+    # Force stop stays possible, and once the process has gone the stop ends.
+    terminated = rig.spawned[0].terminated
+    rig.mgr.force_stop(p.id)
+    assert rig.spawned[0].terminated == terminated + 1
+    inst._retry_timer.stop()
+    inst._stop_timer.stop()
+    inst._advance_stop()
+    rig.bash("rcl_check")[-1].answer(0, GONE)
+    assert inst.state == State.STOPPED and p.id not in rig.records.servers
+
+
+def test_a6_a_failing_log_reader_is_restarted_with_backoff_then_given_up(rig):
+    p = rig.profile()
+    inst, _helper = rig.start_running(p)
+    delays = []
+    for _ in range(det.HELPER_MAX_FAILS):
+        current = FakeHelper.made[-1]
+        current.end(marker=False)
+        assert current.disposed
+        delays.append(inst._retry_timer.interval())
+        inst._retry_timer.stop()
+        inst._check_identity()
+        rig.bash("rcl_check")[-1].answer(0, ALIVE)
+    assert delays == [1000, 2000, 4000, 8000, 16000]
+    made = len(FakeHelper.made)
+    FakeHelper.made[-1].end(marker=False)
+    assert inst._retry_timer.interval() == det.HELPER_POLL_MS and "could not be followed" in rig.log(p.id)
+    inst._retry_timer.stop()
+    inst._check_identity()
+    rig.bash("rcl_check")[-1].answer(0, ALIVE)
+    assert len(FakeHelper.made) == made and inst._retry_timer.interval() == det.HELPER_POLL_MS
+    assert inst.state == State.RUNNING and rig.crashed == []
+
+
+def test_a7_a_check_that_does_not_answer_starts_again_with_the_running_list(rig):
+    p = rig.profile()
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    spin()
+    rig.commands[0].answer(0, "Ubuntu-24.04\n")
+    rig.bash("rcl_check")[-1].answer(-1, "", "")
+    checker = rig.mgr._reattach_checker
+    assert checker._timer.isActive() and rig.mgr.instance(p.id).checking
+    checker._timer.stop()
+    checker._ask_running()
+    running = [c for c in rig.commands if c.kind == "running"]
+    assert len(running) == 2
+    running[-1].answer(0, "Debian\n")   # its distro stopped meanwhile: not started again by a check
+    assert len(rig.bash("rcl_check")) == 1 and p.id not in rig.records.servers
+
+
+def test_provisional_record_whose_wsl_exe_still_runs_waits_for_its_pid_file(rig):
+    p = rig.profile()
+    rig.records.put(p.id, entry(p, pid=0, start="", boot=""))
+    rig.handle = FakeHandle()   # the earlier launcher's wsl.exe still runs: WSL may still be starting
+    rig.mgr.reattach(lambda prof: rig.cat)
+    spin()
+    rig.commands[0].answer(0, "Ubuntu-24.04\n")
+    rig.bash("rcl_check")[-1].answer(0, GONE)
+    inst = rig.mgr.instance(p.id)
+    assert inst.checking and p.id in rig.records.servers and rig.reattach_gone == []
+    assert rig.handle.closed
+    checker = rig.mgr._reattach_checker
+    assert checker._timer.isActive()
+    checker._timer.stop()
+    checker._ask_running()
+    [c for c in rig.commands if c.kind == "running"][-1].answer(0, "Ubuntu-24.04\n")
+    rig.handle = FakeHandle()
+    rig.handle.code = 1          # it has ended now: the same answer is final
+    rig.bash("rcl_check")[-1].answer(0, GONE)
+    assert p.id not in rig.records.servers and rig.reattach_gone == [[p.name]]
+
+
+def test_provisional_record_without_a_saved_wsl_exe_waits_a_little(rig):
+    import time
+    p = rig.profile()
+    record = entry(p, pid=0, start="", boot="", win_pid=0, win_created=0)
+    record["started_at"] = time.time()   # the launcher died right after the spawn
+    rig.records.put(p.id, record)
+    rig.mgr.reattach(lambda prof: rig.cat)
+    spin()
+    rig.commands[0].answer(0, "Ubuntu-24.04\n")
+    rig.bash("rcl_check")[-1].answer(0, GONE)
+    inst = rig.mgr.instance(p.id)
+    assert inst.checking and p.id in rig.records.servers
+    inst.started_at -= det.PROVISIONAL_GRACE_S + 1
+    assert inst.check_result(("gone",)) and p.id not in rig.records.servers
+
+
+def test_live_server_without_pid_is_not_ended_while_its_wsl_exe_runs(rig):
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    rig.bash("base64 -d")[-1].answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
+    inst = rig.mgr.instance(p.id)
+    first = FakeHelper.made[-1]
+    first.end(marker=False)
+    inst._retry_timer.stop()
+    inst._check_identity()
+    rig.bash("rcl_check")[-1].answer(0, GONE)   # no pid file yet
+    assert inst.state == State.STARTING and p.id in rig.records.servers
+    assert FakeHelper.made[-1] is not first and FakeHelper.made[-1].started
+
+
+def test_a8_force_stop_while_the_run_folder_is_prepared(rig):
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    write = rig.bash("base64 -d")[-1]
+    rig.mgr.force_stop(p.id)
+    assert rig.mgr.state(p.id) == State.STOPPED and p.id not in rig.records.servers
+    assert not rig.records.path.exists()
+    write.answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
+    assert rig.spawned == [] and rig.bash("rcl_check") == []
+    assert "WSL did not answer" not in rig.log(p.id) and "Stopped before it was started." in rig.log(p.id)
+
+
+def test_a8_exit_while_the_run_folder_is_prepared_leaves_no_record(rig):
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    assert p.id in rig.records.servers
+    rig.mgr.release_detached()
+    assert p.id not in rig.records.servers and not rig.records.path.exists()
+
+
+def test_a9_reattached_server_selected_at_start_shows_its_log(qapp, tmp_path, monkeypatch, fakes):
+    import ui_support
+    p = Profile(name="Kept", distro="Ubuntu-24.04", keep_running=True, port=18994)
+    window = _window(tmp_path, monkeypatch, [p], {p.id: entry(p)})
+    try:
+        assert window._current is not None and window._current.id == p.id
+        assert window.log_stack.currentWidget() is window._logs[p.id]
+    finally:
+        window.manager.release_detached()
+        ui_support.close_window(window)
+
+
+class FakeTray:
+    def __init__(self):
+        self.tip = ""
+
+    def setToolTip(self, text):
+        self.tip = text
+
+    def hide(self):
+        pass
+
+    def showMessage(self, *args):
+        pass
+
+
+def test_a10_server_of_a_deleted_configuration_is_listed_and_stoppable(qapp, tmp_path, monkeypatch, fakes):
+    import ui_support
+    deleted = Profile(name="Deleted one", distro="Ubuntu-24.04", keep_running=True, port=18993)
+    other = Profile(name="A", port=18995)
+    notices = []
+    monkeypatch.setattr("rulz_comfy_launcher.ui.main_window.MainWindow._tray_notice",
+                        lambda self, text: notices.append(text))
+    window = _window(tmp_path, monkeypatch, [other], {deleted.id: entry(deleted)})
+    try:
+        window._tray = FakeTray()
+        spin()
+        fakes.commands[0].answer(0, "Ubuntu-24.04\n")
+        fakes.bash("rcl_check")[-1].answer(0, ALIVE)
+        status = {e["id"]: e for e in window.control_status()}
+        assert status[deleted.id]["name"] == "Deleted one (configuration deleted)"
+        assert status[deleted.id]["state"] == "running" and status[deleted.id]["port"] == 18993
+        assert [n for n in notices if "configuration was deleted" in n and "Stop all" in n]
+        window._refresh_tray_tip()
+        assert "Deleted one (detached, configuration deleted)" in window._tray.tip
+        # Not stopped by itself; Stop all (and rcl --stop-all) stops it.
+        assert fakes.bash("kill -s") == []
+        window.stop_all_by_command()
+        assert fakes.bash("kill -s INT")
+    finally:
+        window._tray = None
+        window.manager.release_detached()
+        ui_support.close_window(window)
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="Windows only")
+def test_a11_process_handle_gives_exit_code_259_and_closes():
+    import subprocess
+    import sys
+    from rulz_comfy_launcher import winproc
+    popen = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(259)"])
+    try:
+        popen.wait(30)   # Popen still holds its handle, so the number is not given to another process
+        created = winproc.popen_creation_time(popen)
+        assert winproc.ProcessHandle.open(popen.pid, created + 1) is None
+        handle = winproc.ProcessHandle.open(popen.pid, created)
+        assert handle is not None
+        with handle:
+            assert handle.poll() == 259   # ended with 259: not "still running"
+        assert handle._handle is None
+    finally:
+        popen.wait(30)
+
+
+def test_g4_force_stop_while_checking_kills_at_once_with_the_identity_checks(rig):
+    p = rig.profile()
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    rig.mgr.force_stop(p.id)
+    kill = rig.bash("kill -s KILL")
+    assert len(kill) == 1
+    assert kill[0].script.startswith(f'[ "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" = "{BOOT}" ]')
+    spin()
+    [c for c in rig.commands if c.kind == "running"][0].answer(0, "Ubuntu-24.04\n")
+    rig.bash("rcl_check")[-1].answer(0, GONE)
+    assert rig.mgr.state(p.id) == State.STOPPED and p.id not in rig.records.servers
+    assert "Stopped." in rig.log(p.id)
+
+
+def test_g4_stop_asked_while_checking_is_carried_out_and_the_window_told(rig):
+    p = rig.profile()
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    rig.mgr.stop(p.id)
+    changes = []
+    rig.mgr.state_changed.connect(changes.append)
+    spin()
+    rig.commands[0].answer(0, "Ubuntu-24.04\n")
+    rig.bash("rcl_check")[-1].answer(0, ALIVE)
+    inst = rig.mgr.instance(p.id)
+    assert not inst.checking and inst.state == State.STOPPING and p.id in changes
+    assert rig.bash("kill -s INT")
+
+
+def test_g4_stop_pending_when_the_launcher_closes_keeps_the_record_and_says_so(rig):
+    p = rig.profile()
+    rig.records.put(p.id, entry(p))
+    rig.mgr.reattach(lambda prof: rig.cat)
+    rig.mgr.stop(p.id)
+    rig.mgr.release_detached()
+    assert p.id in rig.records.servers
+    assert "closed before the stop was carried out" in rig.log(p.id)
+
+
+def test_g4_exit_keeping_detached_still_waits_for_one_being_stopped(qapp, tmp_path, monkeypatch, fakes):
+    import ui_support
+    from rulz_comfy_launcher.ui import main_window
+    p = Profile(name="Kept", distro="Ubuntu-24.04", keep_running=True, port=18996)
+    window = _window(tmp_path, monkeypatch, [p], {p.id: entry(p)})
+    try:
+        monkeypatch.setattr(main_window.QApplication, "quit", staticmethod(lambda: None))
+        spin()
+        fakes.commands[0].answer(0, "Ubuntu-24.04\n")
+        fakes.bash("rcl_check")[-1].answer(0, ALIVE)
+        inst = window.manager.instance(p.id)
+        window.manager.stop(p.id)
+        window._begin_quit(keep_detached=True)
+        assert not window._closing_for_real and not inst.released
+        window._force_stop_for_quit()
+        assert fakes.bash("kill -s KILL")
+        FakeHelper.made[-1].end(marker=True)
+        assert inst.state == State.STOPPED and window._closing_for_real
+        assert not (tmp_path / "config.detached.json").exists()
+    finally:
+        ui_support.close_window(window)
+
+
+def test_a5_a_check_during_the_ctrl_c_grace_time_does_not_kill_early(rig):
+    p = rig.profile()
+    inst, _helper = rig.start_running(p)
+    rig.mgr.stop(p.id)
+    assert rig.bash("kill -s INT") and inst._stop_timer.isActive()
+    inst._check_identity()   # e.g. from the wsl.exe-exit timer or the slow poll
+    rig.bash("rcl_check")[-1].answer(0, ALIVE)
+    assert rig.bash("kill -s KILL") == [] and inst.state == State.STOPPING and inst._stop_timer.isActive()
+
+
+def test_a6_a_server_still_starting_without_a_reader_is_checked_at_the_slow_pace(rig):
+    p = rig.profile()
+    rig.mgr.start(p, rig.cat)
+    rig.bash("base64 -d")[-1].answer(0, "RCL_DIR=/home/u/r\nRCL_DISTRO=Ubuntu-24.04\n")
+    inst = rig.mgr.instance(p.id)
+    for _ in range(det.HELPER_MAX_FAILS):
+        FakeHelper.made[-1].end(marker=False)
+        inst._retry_timer.stop()
+        inst._check_identity()
+        rig.bash("rcl_check")[-1].answer(0, GONE)   # no pid file yet, wsl.exe still runs
+    made = len(FakeHelper.made)
+    FakeHelper.made[-1].end(marker=False)   # one failure too many: the log is not followed any more
+    assert inst._retry_timer.interval() == det.HELPER_POLL_MS
+    for _ in range(2):
+        inst._retry_timer.stop()
+        inst._check_identity()
+        rig.bash("rcl_check")[-1].answer(0, GONE)
+        assert inst._retry_timer.isActive() and inst._retry_timer.interval() == det.HELPER_POLL_MS
+    assert len(FakeHelper.made) == made and inst.state == State.STARTING and p.id in rig.records.servers

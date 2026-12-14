@@ -66,9 +66,11 @@ class Command(QObject):
 
     ``finished`` gives (exit code, stdout, stderr). The exit code is -1 when the
     program could not be started, crashed, or took longer than the timeout.
-    ``no_answer`` is True (when ``finished`` is emitted) only for the first and the last of these: the
-    program never ran, or it did not end in time.
+    ``no_answer`` is True (when ``finished`` is emitted) for all three: the program never ran, crashed, or
+    did not end in time. A program killed for taking too long is waited for (a few seconds at most) before
+    this object is deleted, so a running QProcess is never deleted.
     """
+    KILL_WAIT_MS = 5000
     finished = Signal(int, str, str)
 
     def __init__(self, program: str, args: list[str], stdin_text: str | None = None,
@@ -95,6 +97,11 @@ class Command(QObject):
             self._proc.write(self._stdin.encode("utf-8"))
         self._proc.closeWriteChannel()
 
+    @property
+    def done(self) -> bool:
+        """``finished`` has been emitted."""
+        return self._done
+
     def _finish(self, code: int):
         if self._done:
             return
@@ -103,9 +110,19 @@ class Command(QObject):
         out = decode(self._proc.readAllStandardOutput().data())
         err = decode(self._proc.readAllStandardError().data())
         self.finished.emit(code, out, err)
-        self.deleteLater()
+        if self._proc.state() == QProcess.ProcessState.NotRunning:
+            self.deleteLater()
+        else:
+            # Killed after the timeout and not gone yet: deleted once it has ended (_on_finished), or
+            # after a bound.
+            QTimer.singleShot(self.KILL_WAIT_MS, self, self.deleteLater)
 
     def _on_finished(self, code, status):
+        if self._done:
+            self.deleteLater()   # the process killed after the timeout has ended now
+            return
+        if status != QProcess.ExitStatus.NormalExit:
+            self.no_answer = True   # crashed: says nothing about what it was asked
         self._finish(code if status == QProcess.ExitStatus.NormalExit else -1)
 
     def _on_error(self, error):

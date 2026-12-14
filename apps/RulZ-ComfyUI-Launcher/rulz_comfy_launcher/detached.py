@@ -12,9 +12,11 @@ same way. What differs is how the server runs:
 - A record file next to the config file (``detachedrun.DetachedRecords``) lists such servers, so the next
   launcher can re-attach to them (``ReattachChecker``).
 
-Only the identity of the Linux process (pid, start time, boot id) decides whether a server still runs.
-A helper that ends without its end marker proves nothing; then the identity is checked again, and while WSL
-does not answer, the server keeps its state and the check is retried.
+Only the identity of the Linux process (pid, start time, boot id) decides whether a server still runs, and
+the pid comes only from the pid file run.sh writes first thing (through the helper's report or a check),
+never from the log. A helper that ends without its end marker, or a wsl.exe that ends, proves nothing by
+itself; then the identity is checked, and while WSL does not answer, the server keeps its state and the
+check is retried. The exit code of wsl.exe is kept when the server is found gone.
 """
 from __future__ import annotations
 
@@ -27,8 +29,8 @@ from typing import Callable
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from . import winproc, wsl
-from .command import (LOG_PREFIX, PID_PATTERN, READY_PATTERN, build_detached_signal_script, instance_url,
-                      is_boot_id, launch_signature)
+from .command import (LOG_PREFIX, READY_PATTERN, build_detached_signal_script, instance_url, is_boot_id,
+                      launch_signature)
 from .detachedrun import (DetachedRecords, build_check_script, build_helper_script, build_run_script,
                           build_write_script, is_run_dir, parse_check_output, parse_running_distros,
                           parse_write_output)
@@ -50,6 +52,12 @@ RETRY_FIRST_MS = 2000          # WSL did not answer a check: first retry, double
 RETRY_MAX_MS = 60000           # ... up to this
 WRITE_TIMEOUT_MS = 30000
 CHECK_TIMEOUT_MS = 20000
+STOP_RECHECK_FIRST_MS = 5000   # still there after every stop step: SIGKILL again and look again after this, doubled
+HELPER_RETRY_FIRST_MS = 1000   # the log reader ended without its end report: check after this, doubled ...
+HELPER_MAX_FAILS = 5           # ... this many times in a row; then the log is not followed any more
+HELPER_POLL_MS = 60000         # without a log reader: how often the process is checked
+HELPER_KILL_WAIT_MS = 5000     # a stopped reader is deleted once its wsl.exe has ended, or after this
+PROVISIONAL_GRACE_S = 120      # a record without pid whose wsl.exe cannot be looked at: "gone" counts after this
 
 
 def _neutral_folder() -> str | None:
@@ -99,6 +107,7 @@ class Helper(QObject):
         self._job = job
         self._stopped = False
         self._done = False
+        self._disposed = False
         self._stream = TextStream()
         self._errors = LineSplitter()
         proc = QProcess(self)
@@ -119,6 +128,16 @@ class Helper(QObject):
         self._stopped = True
         if self._proc.state() != QProcess.ProcessState.NotRunning:
             self._proc.kill()
+
+    def dispose(self) -> None:
+        """Stop it and delete it once its wsl.exe has ended (deleting a running QProcess blocks and warns);
+        after HELPER_KILL_WAIT_MS it is deleted anyway."""
+        self.stop()
+        self._disposed = True
+        if self._proc.state() == QProcess.ProcessState.NotRunning:
+            self.deleteLater()
+        else:
+            QTimer.singleShot(HELPER_KILL_WAIT_MS, self, self.deleteLater)
 
     def _on_started(self):
         if self._stopped:
@@ -151,10 +170,14 @@ class Helper(QObject):
 
     def _on_finished(self, _code, _status):
         self._finish()
+        if self._disposed:
+            self.deleteLater()
 
     def _on_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
             self._finish()
+            if self._disposed:
+                self.deleteLater()
 
 
 class DetachedInstance(QObject):
@@ -184,16 +207,23 @@ class DetachedInstance(QObject):
         self.started_at = 0.0
         self._job = job
         self._records = records
+        self._scope = getattr(records, "scope", "") if records is not None else ""
         self._log_lines = int(log_lines)
         self._gen = 0                  # each run (and each re-attach) has its own number
+        self._writing = False          # the run folder is being prepared: nothing has been started yet
         self._popen = None             # the detached wsl.exe started here
         self._handle = None            # ... or the one of an earlier launcher, opened again
         self._win_pid = 0
         self._win_created: int | None = None
         self._win_exit: int | None = None
         self._helper: Helper | None = None
+        self._helper_fails = 0         # helpers in a row that ended without reporting anything
+        self._no_helper = False        # gave up following the log: only the identity is checked
+        self._identity_pending = False
+        self._record_error = ""
         self._token = ""
         self._end_seen = False
+        self._ready_seen = False       # the "ready" line came before the pid (separate channels)
         self._seen_output = False
         self._released = False
         self._stream = TextStream()
@@ -201,6 +231,7 @@ class DetachedInstance(QObject):
         self._stop_requested = False
         self._stop_stage = 0
         self._stop_timeout_ms = 10000
+        self._stop_recheck_ms = STOP_RECHECK_FIRST_MS
         self._force_pending = False
         self._retry_ms = RETRY_FIRST_MS
         self._stop_timer = QTimer(self)
@@ -211,7 +242,7 @@ class DetachedInstance(QObject):
         self._poll_timer.timeout.connect(self._poll_windows)
         self._end_timer = QTimer(self)
         self._end_timer.setSingleShot(True)
-        self._end_timer.timeout.connect(self._server_ended)
+        self._end_timer.timeout.connect(self._on_end_timer)
         self._retry_timer = QTimer(self)
         self._retry_timer.setSingleShot(True)
         self._retry_timer.timeout.connect(self._check_identity)
@@ -224,6 +255,10 @@ class DetachedInstance(QObject):
     @property
     def stop_requested(self) -> bool:
         return self._stop_requested
+
+    @property
+    def released(self) -> bool:
+        return self._released
 
     @property
     def stop_timeout(self) -> int:
@@ -250,7 +285,8 @@ class DetachedInstance(QObject):
         self._stop_timeout_ms = max(1, int(stop_timeout)) * 1000
         self.started_at = time.time()
         try:
-            script = build_run_script(self.profile, catalog)
+            script = build_run_script(self.profile, catalog, self._scope)
+            write = build_write_script(self.profile.id, script, self._scope)
         except ValueError as exc:
             return self._fail_start(f"ERROR: the launch script could not be made ({exc}).")
         self._set_state(State.STARTING)
@@ -259,10 +295,10 @@ class DetachedInstance(QObject):
         # The record first: a launcher that crashes from here on leaves it behind for the next one.
         if not self._save_record(self._entry()):
             return self._fail_start("ERROR: the list of servers that keep running could not be saved "
-                                    f"({self._records.save_error}), so the server was not started.")
+                                    f"({self._record_error}), so the server was not started.")
         gen = self._gen
-        cmd = wsl.run_bash(build_write_script(self.profile.id, script), self.profile.distro, self.profile.user,
-                           timeout_ms=WRITE_TIMEOUT_MS, parent=self)
+        self._writing = True
+        cmd = wsl.run_bash(write, self.profile.distro, self.profile.user, timeout_ms=WRITE_TIMEOUT_MS, parent=self)
         cmd.finished.connect(lambda code, out, err, gen=gen: self._on_written(gen, code, out, err))
         return True
 
@@ -297,10 +333,12 @@ class DetachedInstance(QObject):
         """(pid, start time, boot id, run folder) for the re-attach check."""
         return self.linux_pid, self._linux_start, self.boot_id, self.run_dir
 
-    def check_result(self, result: tuple) -> None:
-        """The answer of the re-attach check: ("alive", pid, start, boot) or ("gone",)."""
+    def check_result(self, result: tuple) -> bool:
+        """The answer of the re-attach check: ("alive", pid, start, boot) or ("gone",). Returns False when
+        the answer cannot be relied on yet and the check must be asked again: "gone" for a record without
+        its pid while that server's wsl.exe may still be starting (it has not written its pid file yet)."""
         if not self.checking or self._released:
-            return
+            return True
         if result and result[0] == "alive":
             self.checking = False
             _word, self.linux_pid, self._linux_start, self.boot_id = result
@@ -311,12 +349,16 @@ class DetachedInstance(QObject):
             name = self.profile.name if self.profile else "The server"
             self._start_helper(self._log_lines)
             if self._stop_requested:
-                # Stop was pressed while it was being checked.
+                # Stop was pressed while it was being checked: carried out now, with all identity checks.
+                self.state_changed.emit(self.profile_id)   # no longer "checking"
+                self._say(f"'{name}' still runs; carrying out the stop asked for during the check ...")
                 self._begin_stop(force=self._force_pending)
-                return
+                return True
             self._say(f"'{name}' kept running while the launcher was closed. It is watched again.")
             self._set_state(State.RUNNING)
-            return
+            return True
+        if not self.linux_pid and not self._saved_start_is_over():
+            return False
         name = self.profile.name if self.profile else "The server"
         self._say(f"'{name}' was not running any more when the launcher started.")
         requested = self._stop_requested
@@ -325,10 +367,11 @@ class DetachedInstance(QObject):
         if requested:
             self._say("Stopped.")
         self._set_state(State.STOPPED)
+        return True
 
     def stop(self) -> None:
         """Ask ComfyUI to stop. Escalates by itself if it does not."""
-        if self.state not in (State.STARTING, State.RUNNING):
+        if self._released or self.state not in (State.STARTING, State.RUNNING):
             return
         self._stop_requested = True
         self._stop_stage = 0
@@ -340,13 +383,20 @@ class DetachedInstance(QObject):
 
     def force_stop(self) -> None:
         """Skip the waiting: kill it now."""
-        if not self.active:
+        if self._released or not self.active:
             return
         self._stop_requested = True
         if self.state in (State.STARTING, State.RUNNING):
             self._set_state(State.STOPPING)
         if self.checking:
             self._force_pending = True
+            if self._identity_known():
+                # The saved identity is complete: SIGKILL now. The signal script itself checks the boot id
+                # and the start time, so a pid used by another process meanwhile is never touched.
+                self._say("Force stop: sending SIGKILL now (only if it is still the same process).")
+                self._signal("KILL")
+            else:
+                self._say("It is killed once the check is done.")
             return
         self._begin_stop(force=True)
 
@@ -357,15 +407,26 @@ class DetachedInstance(QObject):
 
     def release(self) -> None:
         """The launcher exits and leaves this server running: stop watching it, keep its record."""
+        if self._released:
+            return
         self._released = True
         for timer in (self._stop_timer, self._poll_timer, self._end_timer, self._retry_timer):
             timer.stop()
-        helper, self._helper = self._helper, None
-        if helper is not None:
-            helper.stop()
+        self._dispose_helper()
         if self._handle is not None:
             self._handle.close()
             self._handle = None
+        if self._writing:
+            # Its run folder was still being prepared: nothing was started, so nothing keeps running.
+            self._writing = False
+            self._drop_record()
+        elif self.active and self._stop_requested:
+            self._say("The launcher closed before the stop was carried out; the server may still be running. "
+                      "Its record is kept, so the next launcher finds it again (Stop it there).")
+
+    def dispose(self) -> None:
+        """The manager forgets this instance (it is not active): stop every timer and the helper."""
+        self.release()
 
     # -- starting -----------------------------------------------------------
     def _new_run(self) -> None:
@@ -373,6 +434,7 @@ class DetachedInstance(QObject):
         self._cleanup(drop_record=False)
         self._stop_requested = False
         self._stop_stage = 0
+        self._stop_recheck_ms = STOP_RECHECK_FIRST_MS
         self._force_pending = False
         self._released = False
         self.exit_code = None
@@ -383,7 +445,10 @@ class DetachedInstance(QObject):
         self._win_created = None
         self._win_exit = None
         self._end_seen = False
+        self._ready_seen = False
         self._seen_output = False
+        self._helper_fails = 0
+        self._no_helper = False
         self._retry_ms = RETRY_FIRST_MS
         self._stream = TextStream()
         self._lines = LineSplitter()
@@ -413,16 +478,21 @@ class DetachedInstance(QObject):
         try:
             self._records.put(self.profile_id, entry)
             return True
-        except OSError:
+        except OSError as exc:
+            self._record_error = str(exc)
             return False
 
-    def _update_record(self, **fields) -> None:
+    def _update_record(self, quiet: bool = False, **fields) -> bool:
         if self._records is None or self.profile_id not in self._records.servers:
-            return
+            return True
         try:
             self._records.update(self.profile_id, **fields)
+            return True
         except OSError as exc:
-            self._say(f"Note: the list of servers that keep running could not be saved ({exc}).")
+            self._record_error = str(exc)
+            if not quiet:
+                self._say(f"Note: the list of servers that keep running could not be saved ({exc}).")
+            return False
 
     def _drop_record(self) -> None:
         if self._records is None:
@@ -435,6 +505,7 @@ class DetachedInstance(QObject):
     def _on_written(self, gen: int, code: int, out: str, err: str) -> None:
         if gen != self._gen or self._released:
             return
+        self._writing = False
         if self._stop_requested:
             self._cleanup(drop_record=True)
             self._say("Stopped.")
@@ -446,9 +517,19 @@ class DetachedInstance(QObject):
             self._fail_start(f"ERROR: the run folder inside WSL could not be prepared (exit code {code}). "
                              f"{detail[0]}".rstrip())
             return
+        distro = distro or self.profile.distro
+        if not distro:
+            # Without the distro's name a launcher started later could not find the server again.
+            self._fail_start("ERROR: WSL did not say which distro is the default one (WSL_DISTRO_NAME is "
+                             "empty), so the server was not started. Pick the distro in the configuration.")
+            return
         self.run_dir = folder
-        self.distro_name = distro or self.profile.distro
-        self._update_record(run_dir=self.run_dir, distro_name=self.distro_name)
+        self.distro_name = distro
+        # Saved before the spawn: a server is only started once its record says where to find it again.
+        if not self._update_record(quiet=True, run_dir=self.run_dir, distro_name=self.distro_name):
+            self._fail_start("ERROR: the list of servers that keep running could not be saved "
+                             f"({self._record_error}), so the server was not started.")
+            return
         args = [wsl.WSL_EXE, *wsl.base_args(self.wsl_distro(), self.profile.user),
                 "--exec", "bash", f"{folder}/run.sh"]
         flags = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP
@@ -474,11 +555,15 @@ class DetachedInstance(QObject):
         self._start_helper(None)
 
     # -- the helper ---------------------------------------------------------
+    def _dispose_helper(self) -> None:
+        helper, self._helper = self._helper, None
+        if helper is not None:
+            helper.dispose()
+
     def _start_helper(self, tail_lines: int | None) -> None:
         if self._released or self.profile is None or not is_run_dir(self.run_dir):
             return
-        if self._helper is not None:
-            self._helper.stop()
+        self._dispose_helper()
         self._token = secrets.token_hex(8)
         self._end_seen = False
         script = build_helper_script(self.run_dir, self._token, tail_lines, self.linux_pid, self._linux_start,
@@ -495,15 +580,14 @@ class DetachedInstance(QObject):
         if gen != self._gen or self._released or not text:
             return
         self._seen_output = True
+        # The pid comes only from the helper's report (the pid file), never from the log: a command of the
+        # configuration could print a line that looks like the launcher's own pid line.
         for line in self._lines.feed(text):
-            if not self.linux_pid:
-                match = PID_PATTERN.match(line)
-                if match:
-                    self.linux_pid = int(match.group(1))
-                    self._linux_start = match.group(2) or ""
-                    continue
             if self.state == State.STARTING and READY_PATTERN.search(line):
-                self.mark_ready()
+                if self.linux_pid:
+                    self.mark_ready()
+                else:
+                    self._ready_seen = True
         self.output.emit(self.profile_id, text)
 
     def _on_report(self, gen: int, line: str) -> None:
@@ -513,11 +597,14 @@ class DetachedInstance(QObject):
         if words[:1] == ["rcl-pid"] and len(words) == 4 and words[1].isdigit() and words[2].isdigit() \
                 and is_boot_id(words[3]):
             pid, start, boot = int(words[1]), words[2], words[3]
-            if not self.linux_pid or (self.linux_pid == pid and not self.boot_id):
-                self.linux_pid, self._linux_start = pid, start
-            if self.linux_pid == pid:
-                self.boot_id = boot
+            if not self.linux_pid:
+                self.linux_pid, self._linux_start, self.boot_id = pid, start, boot
                 self._update_record(linux_pid=pid, linux_start=start, boot_id=boot)
+            if self.linux_pid == pid:
+                self._helper_fails = 0
+                if self._ready_seen and self.state == State.STARTING:
+                    self._ready_seen = False
+                    self.mark_ready()
         elif words[:1] == ["rcl-end"] and len(words) == 2 and words[1] == self._token:
             self._end_seen = True
 
@@ -525,58 +612,114 @@ class DetachedInstance(QObject):
         if gen != self._gen or self._released or helper is not self._helper:
             return
         self._helper = None
-        helper.deleteLater()
+        helper.dispose()
         if not self.active or self.checking:
             return
-        if self._end_seen and self._windows_exit() is None and (self._popen is not None or self._handle is not None):
-            # The process has gone; its wsl.exe is about to end and gives the exit code (see _poll_windows).
-            self._end_timer.start(LATE_END_GRACE_MS)
-            return
-        if self._end_seen or self._windows_exit() is not None:
+        if self._end_seen:
+            if self._windows_exit() is None and (self._popen is not None or self._handle is not None):
+                # The process has gone; its wsl.exe is about to end and gives the exit code (_poll_windows).
+                self._end_timer.start(LATE_END_GRACE_MS)
+                return
             self._server_ended()
             return
-        # Ended without its end report (WSL restarted, wsl.exe killed, ...): that proves nothing.
-        self._say("The log of the server is not followed any more; checking whether it still runs ...")
-        self._check_identity()
+        # Ended without its end report (WSL restarted, wsl.exe killed, ...): that proves nothing. Check the
+        # process itself, a little later each time it happens again, and stop following the log after a few.
+        self._helper_fails += 1
+        if self._helper_fails > HELPER_MAX_FAILS:
+            if not self._no_helper:
+                self._no_helper = True
+                self._say(f"The log of the server could not be followed (its reader ended {HELPER_MAX_FAILS} "
+                          f"times in a row). Whether it still runs is checked every "
+                          f"{HELPER_POLL_MS // 1000} s; Stop still works.")
+            self._retry_timer.start(HELPER_POLL_MS)
+            return
+        delay = HELPER_RETRY_FIRST_MS * (2 ** (self._helper_fails - 1))
+        self._say(f"The log of the server is not followed any more; checking in {max(1, delay // 1000)} s "
+                  "whether it still runs ...")
+        self._retry_timer.start(delay)
 
     def _check_identity(self) -> None:
         """Is the server's process still there? Alive: follow its log again. Gone: it has ended. No answer
-        (WSL busy or not running): keep everything as it is and ask again later."""
-        if self._released or not self.active or self.checking or self.profile is None:
-            return
-        if not self.linux_pid:
-            if self._windows_exit() is not None:
-                self._server_ended()
-            elif self._popen is not None or self._handle is not None:
-                self._start_helper(0 if self._seen_output else None)
-            else:
-                self._retry_later()
+        (WSL busy or not running): keep everything as it is and ask again later. A server whose pid is not
+        known yet is looked up through its pid file (written first thing by run.sh)."""
+        if (self._released or not self.active or self.checking or self.profile is None or self._writing
+                or self._identity_pending or not is_run_dir(self.run_dir)):
             return
         gen = self._gen
         script = build_check_script([(0, self.linux_pid, self._linux_start, self.boot_id, self.run_dir)])
         cmd = wsl.run_bash(script, self.wsl_distro(), self.profile.user, timeout_ms=CHECK_TIMEOUT_MS,
                            parent=self)
+        self._identity_pending = True
         cmd.finished.connect(lambda code, out, _err, gen=gen: self._on_identity(gen, code, out))
 
     def _on_identity(self, gen: int, code: int, out: str) -> None:
-        if gen != self._gen or self._released or not self.active:
+        if gen != self._gen:
+            return
+        self._identity_pending = False
+        if self._released or not self.active or self.checking:
             return
         results = parse_check_output(out) if code == 0 else None
         result = results.get(0) if results else None
         if result is None:
             self._retry_later()
             return
-        self._retry_ms = RETRY_FIRST_MS
-        if result[0] == "alive":
-            if self._helper is None:
-                self._start_helper(0)
-        else:
+        if result[0] != "alive":
+            if not self.linux_pid and self._windows_exit() is None and (
+                    self._popen is not None or self._handle is not None):
+                # No pid file yet and its wsl.exe still runs: it is still starting. Its reader waits for the
+                # pid file (without a reader: looked at again at the slow pace).
+                if self._no_helper:
+                    self._retry_timer.start(HELPER_POLL_MS)
+                elif self._helper is None:
+                    self._start_helper(0 if self._seen_output else None)
+                return
             self._server_ended()
+            return
+        self._retry_ms = RETRY_FIRST_MS
+        _word, pid, start, boot = result
+        if not self.linux_pid:
+            self.linux_pid, self._linux_start, self.boot_id = pid, start, boot
+            self._update_record(linux_pid=pid, linux_start=start, boot_id=boot)
+        if self._windows_exit() is not None:
+            # Its wsl.exe has ended but the server runs on: that exit code says nothing about how the server
+            # ends later, so it is not kept.
+            self._forget_windows_process()
+        if self.state == State.STOPPING and self._stop_requested and self._stop_stage >= 4:
+            # Every stop step is over (a check from elsewhere during Ctrl+C's grace time changes nothing).
+            self._still_running_after_stop()
+            return
+        if self._ready_seen and self.state == State.STARTING:
+            self._ready_seen = False
+            self.mark_ready()
+        if self._no_helper:
+            self._retry_timer.start(HELPER_POLL_MS)
+        elif self._helper is None:
+            self._start_helper(0 if self._seen_output else None)
 
     def _retry_later(self) -> None:
         self._say(f"WSL did not answer; asking again in {self._retry_ms // 1000} s.")
         self._retry_timer.start(self._retry_ms)
         self._retry_ms = min(RETRY_MAX_MS, self._retry_ms * 2)
+
+    def _saved_start_is_over(self) -> bool:
+        """For a record saved before its pid was known, whose check found no pid file: True when that can
+        only mean the server is not running. Its wsl.exe may still be starting WSL (a cold start takes
+        seconds) and write the pid file a moment later; then the answer must wait."""
+        if not self.run_dir:
+            return True   # never started: the run folder is saved before every start
+        handle = open_windows_process(self._win_pid, self._win_created) if self._win_pid else None
+        if handle is not None:
+            try:
+                ended = handle.poll() is not None
+            except OSError:
+                ended = False
+            finally:
+                handle.close()
+            return ended
+        if self._win_pid and self._win_created:
+            return True   # its wsl.exe cannot be opened any more: it has ended
+        # The launcher ended right after the start, before the wsl.exe's number was saved.
+        return time.time() - self.started_at > PROVISIONAL_GRACE_S
 
     # -- the Windows process ------------------------------------------------
     def _windows_exit(self) -> int | None:
@@ -593,6 +736,14 @@ class DetachedInstance(QObject):
             self._win_exit = int(code)
         return self._win_exit
 
+    def _forget_windows_process(self) -> None:
+        self._poll_timer.stop()
+        if self._handle is not None:
+            self._handle.close()
+            self._handle = None
+        self._popen = None
+        self._win_exit = None
+
     def _poll_windows(self) -> None:
         if self._released:
             self._poll_timer.stop()
@@ -600,14 +751,20 @@ class DetachedInstance(QObject):
         if self._windows_exit() is None:
             return
         self._poll_timer.stop()
-        if not self.active:
+        if not self.active or self.checking:
             return
         if self._end_seen and self._helper is None:
             self._server_ended()
             return
-        # wsl.exe has ended, so its Linux side has ended too. The helper reports the end of a server whose
-        # pid it knows; one that never got that far (a start check failed) only needs its last log lines.
+        # wsl.exe has ended. That alone does not prove the server has (WSL may only have lost its Windows
+        # side): give the helper time for its end report and the last log lines, then check the process.
         self._end_timer.start(EARLY_END_GRACE_MS if not self.linux_pid else LATE_END_GRACE_MS)
+
+    def _on_end_timer(self) -> None:
+        if self._end_seen:
+            self._server_ended()
+        else:
+            self._check_identity()
 
     def _end_windows_process(self) -> None:
         proc = self._popen if self._popen is not None else self._handle
@@ -644,10 +801,7 @@ class DetachedInstance(QObject):
     def _cleanup(self, drop_record: bool) -> None:
         for timer in (self._stop_timer, self._poll_timer, self._end_timer, self._retry_timer):
             timer.stop()
-        helper, self._helper = self._helper, None
-        if helper is not None:
-            helper.stop()
-            helper.deleteLater()
+        self._dispose_helper()
         if self._handle is not None:
             self._handle.close()
             self._handle = None
@@ -656,11 +810,23 @@ class DetachedInstance(QObject):
         self._linux_start = ""
         self.boot_id = ""
         self.checking = False
+        self._writing = False
+        self._identity_pending = False
         if drop_record:
             self._drop_record()
 
     # -- stopping -----------------------------------------------------------
+    def _identity_known(self) -> bool:
+        return bool(self.linux_pid) and bool(self._linux_start) and is_boot_id(self.boot_id)
+
     def _begin_stop(self, force: bool) -> None:
+        if self._writing:
+            # The run folder is still being prepared: nothing has been started. Its answer is ignored.
+            self._gen += 1
+            self._cleanup(drop_record=True)
+            self._say("Stopped before it was started.")
+            self._set_state(State.STOPPED)
+            return
         if force:
             if self.linux_pid:
                 self._signal("KILL")
@@ -672,17 +838,17 @@ class DetachedInstance(QObject):
             self._say("Stopping (Ctrl+C) ...")
             self._signal("INT")
             self._stop_timer.start(self._stop_timeout_ms)
-        elif self._popen is not None or self._handle is not None:
-            # ComfyUI has not started yet; ending wsl.exe ends the script.
+        else:
+            # ComfyUI has not started yet; ending wsl.exe ends the script (or, without one, the check finds
+            # its process through the pid file).
             self._stop_stage = 3
             self._end_windows_process()
             self._stop_timer.start(_KILL_GRACE_MS)
-        # Otherwise the run folder is still being prepared: the start ends there (_on_written).
 
     def _signal(self, name: str) -> None:
         """Send a signal to ComfyUI's process group, only if its pid, start time and WSL boot are still
         the ones it was started with (see build_detached_signal_script)."""
-        if not self.linux_pid or not self._linux_start or not is_boot_id(self.boot_id) or self.profile is None:
+        if not self._identity_known() or self.profile is None:
             return
         script = build_detached_signal_script(self.linux_pid, self._linux_start, self.boot_id, name)
         wsl.run_bash(script, self.wsl_distro(), self.profile.user, timeout_ms=8000, parent=self)
@@ -706,6 +872,16 @@ class DetachedInstance(QObject):
             # Still no end report: look for the process itself.
             self._check_identity()
 
+    def _still_running_after_stop(self) -> None:
+        """The last stop step is over and the process is still there: SIGKILL again (with all identity
+        checks) and look again later, each time a little later. Force stop stays possible meanwhile."""
+        delay = self._stop_recheck_ms
+        self._stop_recheck_ms = min(RETRY_MAX_MS, delay * 2)
+        self._say(f"Still running after the stop; sending SIGKILL again and checking again in "
+                  f"{max(1, delay // 1000)} s.")
+        self._signal("KILL")
+        self._retry_timer.start(delay)
+
     # -- internals ----------------------------------------------------------
     def _set_state(self, state: State) -> None:
         if state != self.state:
@@ -719,9 +895,13 @@ class DetachedInstance(QObject):
 class ReattachChecker(QObject):
     """At launcher start: which of the re-attached servers still run.
 
-    First ``wsl -l --running`` (it does not start WSL): a server whose distro is not running is gone. Then
-    one short wsl.exe per distro and user checks each server's pid, start time and boot id. A distro that
-    does not answer is asked again later; its servers stay "checking" meanwhile.
+    First ``wsl -l --running`` (it does not start WSL): a server whose distro is known not to run is gone.
+    Then one short wsl.exe per distro and user checks each server's pid, start time and boot id. When the
+    list of running distros is not known (wsl.exe failed or said something else), every server is checked
+    anyway (that may start its distro). A record saved before its run folder was ready was never started
+    (the folder is saved before every start): it is gone without asking WSL. A check that does not answer,
+    or an answer that cannot be relied on yet, is asked again later, starting again with the list of running
+    distros (a distro that has stopped meanwhile is not started by a check); its servers stay "checking".
 
     ``finished_group`` gives the names of the servers found gone in one answer (for one tray message)."""
     finished_group = Signal(list)
@@ -733,71 +913,87 @@ class ReattachChecker(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._ask_running)
-        self._group_retry: dict[tuple[str, str], int] = {}
+        self._asking = False
+        self._inflight: set[tuple[str, str]] = set()
 
     def start(self) -> None:
         self._ask_running()
 
     def _waiting(self) -> list[DetachedInstance]:
-        return [i for i in self._instances if i.checking and not i._released]
+        return [i for i in self._instances if i.checking and not i.released]
+
+    def _again(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start(self._retry_ms)
+            self._retry_ms = min(RETRY_MAX_MS, self._retry_ms * 2)
 
     def _ask_running(self) -> None:
-        if not self._waiting():
+        if self._asking or not self._waiting():
             return
+        self._asking = True
         cmd = wsl.list_running(self)
         cmd.finished.connect(lambda code, out, err, cmd=cmd:
                              self._on_running(code, out, err, bool(getattr(cmd, "no_answer", False))))
 
     def _on_running(self, code: int, out: str, _err: str, no_answer: bool = False) -> None:
-        waiting = self._waiting()
-        running = parse_running_distros(code, out, no_answer)
-        if running is None:
-            self._timer.start(self._retry_ms)
-            self._retry_ms = min(RETRY_MAX_MS, self._retry_ms * 2)
-            return
+        self._asking = False
+        running = parse_running_distros(code, out, no_answer)   # None: not known
         gone: list[str] = []
         groups: dict[tuple[str, str], list[DetachedInstance]] = {}
-        for inst in waiting:
+        again = False
+        for inst in self._waiting():
             name = (inst.distro_name or (inst.profile.distro if inst.profile else "")).strip()
-            # A record without the distro's name (made before the run folder was ready) is checked when
-            # any distro runs; with none running it is gone.
-            if (name and name.casefold() not in running) or not running:
-                gone.append(self._name(inst))
-                inst.check_result(("gone",))
+            never_started = not inst.run_dir
+            distro_down = running is not None and (not running or (name and name.casefold() not in running))
+            if never_started or distro_down:
+                if inst.check_result(("gone",)):
+                    gone.append(self._name(inst))
+                else:
+                    again = True   # its wsl.exe may still be starting the distro
                 continue
             key = (inst.wsl_distro(), inst.profile.user)
+            if key in self._inflight:
+                continue
             groups.setdefault(key, []).append(inst)
         if gone:
             self.finished_group.emit(gone)
         for key, members in groups.items():
             self._check_group(key, members)
+        if again:
+            self._again()
 
     def _check_group(self, key: tuple[str, str], members: list[DetachedInstance]) -> None:
-        members = [m for m in members if m.checking and not m._released]
+        members = [m for m in members if m.checking and not m.released]
         if not members:
             return
         entries = [(index, *m.check_entry()) for index, m in enumerate(members)]
+        self._inflight.add(key)
         cmd = wsl.run_bash(build_check_script(entries), key[0], key[1], timeout_ms=CHECK_TIMEOUT_MS, parent=self)
         cmd.finished.connect(lambda code, out, _err, key=key, members=members:
                              self._on_group(key, members, code, out))
 
     def _on_group(self, key, members: list[DetachedInstance], code: int, out: str) -> None:
+        self._inflight.discard(key)
         results = parse_check_output(out) if code == 0 else None
         if results is None or any(index not in results for index in range(len(members))):
-            delay = self._group_retry.get(key, RETRY_FIRST_MS)
-            self._group_retry[key] = min(RETRY_MAX_MS, delay * 2)
-            QTimer.singleShot(delay, self, lambda key=key, members=members: self._check_group(key, members))
+            self._again()
             return
-        self._group_retry.pop(key, None)
         gone = []
+        again = False
         for index, inst in enumerate(members):
             if not inst.checking:
                 continue
-            if results[index][0] != "alive":
-                gone.append(self._name(inst))
-            inst.check_result(results[index])
+            if inst.check_result(results[index]):
+                if results[index][0] != "alive":
+                    gone.append(self._name(inst))
+            else:
+                again = True
         if gone:
             self.finished_group.emit(gone)
+        if again:
+            self._again()
+        elif not self._waiting():
+            self._retry_ms = RETRY_FIRST_MS
 
     @staticmethod
     def _name(inst: DetachedInstance) -> str:
