@@ -1,7 +1,8 @@
-import { ChevronDown, Laptop, Plus, QrCode, Trash2 } from 'lucide-react'
+import { ChevronDown, Laptop, Plus, QrCode, ScanLine, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { linkProblem } from '../components/LinkStatus'
 import { LogoWordmark } from '../components/Logo'
+import { QrScanner } from '../components/QrScanner'
 import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
 import { cleanHost, DEFAULT_PORT, parsePairingLink, validHost, validPort, type Computer } from '../lib/computers'
 import { cn } from '../lib/format'
@@ -83,6 +84,7 @@ export function Computers() {
 function AddComputer({ onDone }: { onDone: () => void }) {
   const add = useLink((s) => s.add)
   const [manual, setManual] = useState(false)
+  const [scanning, setScanning] = useState(false)
   const [linkText, setLinkText] = useState('')
   const [host, setHost] = useState('')
   const [port, setPort] = useState(String(DEFAULT_PORT))
@@ -117,8 +119,23 @@ function AddComputer({ onDone }: { onDone: () => void }) {
         <li>
           On the computer, open RulZ Coding Agent, then <b className="text-text">Settings</b>. Under <b className="text-text">Phone access</b>, turn on <b className="text-text">Let my phone connect</b>.
         </li>
-        <li>Scan the QR code it shows with this phone's camera and tap the link.</li>
+        <li>
+          Tap <b className="text-text">Scan QR code</b> below and point the camera at the QR code it shows.
+        </li>
       </ol>
+
+      <Button variant="primary" size="lg" className="w-full" onClick={() => setScanning(true)}>
+        <ScanLine size={18} /> Scan QR code
+      </Button>
+      <QrScanner
+        open={scanning}
+        onClose={() => setScanning(false)}
+        onPair={(parsed) => {
+          setScanning(false)
+          void add(parsed)
+          onDone()
+        }}
+      />
 
       <button className="flex items-center gap-1 py-1 text-[14px] text-muted" onClick={() => setManual(!manual)}>
         <ChevronDown size={16} className={cn('transition-transform', !manual && '-rotate-90')} /> No camera? Type it in instead

@@ -47,6 +47,7 @@ import { createRemoteService } from './remote/service'
 import { BenchmarkRunner } from './bench/runner'
 import { BenchStore } from './bench/store'
 import { WritingBenchStore } from './wbench/store'
+import { CompareStore } from './compare/store'
 import { gradePractice, listPractice, preparePractice, prunePracticeFolders } from './re/practice'
 import { SetGenerator, setFolder } from './re/generate'
 import { buildOverview, MAX_OVERVIEW_SESSIONS } from './re/overview'
@@ -406,6 +407,7 @@ async function main(): Promise<void> {
   benchStore.onChange = (runs) => { sampleIndex = samplesFromRuns(runs) }
   void benchStore.list().then((runs) => { sampleIndex = samplesFromRuns(runs) }).catch(() => undefined)
   const writingBenchStore = new WritingBenchStore(userData)
+  const compareStore = new CompareStore(userData)
   // One model job at a time on the whole computer (docs/guided-writing-design.md, section 3): main's own jobs take it
   // directly, the window over gate:take (below).
   const modelGate = new ModelGate()
@@ -721,12 +723,14 @@ async function main(): Promise<void> {
       throw err
     }
   }
-  handleFrom('instances:load', (sender, modelId, config, gateToken, choice) =>
+  // refuseReloadInUse: the load is refused (nothing unloaded) while it would replace an instance something is using.
+  const guardOpts = (guard: unknown): Pick<LoadOptions, 'refuseReloadInUse'> => ((guard as { refuseReloadInUse?: unknown } | undefined)?.refuseReloadInUse === true ? { refuseReloadInUse: true } : {})
+  handleFrom('instances:load', (sender, modelId, config, gateToken, choice, guard) =>
     gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), () =>
       askedLoad(async () => {
         const autoUnload = autoUnloadOf(choice)
         // Checked like saved settings, so a bad value from the page can't reach the command line.
-        const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null, undefined, undefined, autoUnload ? { autoUnload } : undefined)
+        const inst = await instances.load(modelId, config ? parseLoadConfig(config) : null, undefined, undefined, { ...(autoUnload ? { autoUnload } : {}), ...guardOpts(guard) })
         // Loading it yourself makes it yours, even if the API server started it: no idle-unload.
         apiServer.forget(inst.instanceId)
         return inst
@@ -735,11 +739,11 @@ async function main(): Promise<void> {
   )
   // A chat that needs its model: an instance already loading (from the picker, with other settings)
   // is waited for rather than replaced by one with the saved defaults.
-  handleFrom('instances:ensure', (sender, modelId, mode, gateToken, choice) =>
+  handleFrom('instances:ensure', (sender, modelId, mode, gateToken, choice, guard) =>
     gateIpc.guardLoad(sender, gateToken, isCloudTarget(modelId), () =>
       askedLoad(async () => {
         const autoUnload = autoUnloadOf(choice)
-        const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined, autoUnload ? { autoUnload } : undefined)
+        const { instance } = await instances.ensure(modelId, isMode(mode) ? mode : undefined, { ...(autoUnload ? { autoUnload } : {}), ...guardOpts(guard) })
         apiServer.forget(instance.instanceId)
         return instance
       })
@@ -1086,6 +1090,9 @@ async function main(): Promise<void> {
   handle('wbench:delete', (id) => writingBenchStore.delete(id))
   handle('wbench:prompts', () => writingBenchStore.prompts())
   handle('wbench:savePrompts', (prompts) => writingBenchStore.savePrompts(prompts))
+  handle('compare:list', () => compareStore.list())
+  handle('compare:save', (session) => compareStore.save(session))
+  handle('compare:delete', (id) => compareStore.delete(id))
   handle('bench:start', (req) => {
     if (pool.busy) throw new Error('A batch run is in progress. Wait for it or stop it first.')
     // The benchmark unloads every model on this PC; one that is answering something would be killed mid-reply.

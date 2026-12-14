@@ -848,6 +848,12 @@ export interface LoadNeedsUnload {
  * How a load from the window treats a model that would not fit: 'ask' answers LoadNeedsUnload instead of loading,
  * 'unload' unloads exactly these idle instances first (checked again in the load's turn), 'anyway' loads as before.
  */
+/** Extra checks a window load asks main for (instances:load / instances:ensure). */
+export interface LoadGuard {
+  /** Refuse, with nothing unloaded, a load that would replace an instance something is using. */
+  refuseReloadInUse?: boolean
+}
+
 export type LoadUnloadChoice = { mode: 'ask' } | { mode: 'unload'; instanceIds: string[] } | { mode: 'anyway' }
 
 export interface GpuStat {

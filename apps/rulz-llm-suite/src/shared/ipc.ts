@@ -13,6 +13,7 @@ import type { PdfAttachmentResult } from './pdf'
 import type { PhoneIpcEvents, PhoneIpcInvoke, WritingIpcEvents, WritingIpcInvoke } from './phone'
 import type { BatchTarget, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
 import type { WritingBenchIpcInvoke } from './writingBench'
+import type { CompareIpcInvoke } from './compare'
 import type {
   AdapterConvertRequest,
   AdapterConvertResult,
@@ -34,6 +35,7 @@ import type {
   LoadConfig,
   LoadedInstance,
   LoadNeedsUnload,
+  LoadGuard,
   LoadUnloadChoice,
   McpConfigState,
   McpServerStatus,
@@ -100,7 +102,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -151,9 +153,9 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   'instances:list': () => LoadedInstance[]
   // `choice` (VRAM-aware auto-unload): with { mode: 'ask' } a load that would only fit after unloading idle models answers
   // LoadNeedsUnload and changes nothing; the window then loads again with { mode: 'unload', instanceIds } or 'anyway'.
-  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string, choice?: LoadUnloadChoice) => LoadedInstance | LoadNeedsUnload
+  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   /** The model's running or loading instance whatever its settings, or else a new one with its defaults for the mode. */
-  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice) => LoadedInstance | LoadNeedsUnload
+  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   'instances:unload': (instanceId: string, gateToken?: string) => void
   'instances:unloadAll': (gateToken?: string) => void
   'instances:log': (instanceId: string) => string[]
@@ -162,8 +164,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
 
   /**
    * The one model gate (src/main/modelGate.ts): a window job takes it for its whole job and gets a token, which its
-   * requests to a model on this PC or a rental carry (ChatRequest.gateToken). `holder` starts with chat:, editor: or
-   * wbench:. The window's tokens are released when it reloads, crashes or closes.
+   * requests to a model on this PC or a rental carry (ChatRequest.gateToken). `holder` starts with chat:, editor:, wbench: or
+   * compare:. The window's tokens are released when it reloads, crashes or closes.
    */
   'gate:take': (holder: string) => GateTakeResult
   'gate:release': (token: string) => void

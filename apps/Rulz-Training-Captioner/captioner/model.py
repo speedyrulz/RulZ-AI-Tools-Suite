@@ -12,13 +12,14 @@ from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, QRunnable,
                             Qt, QThreadPool, QTimer, Signal)
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
-from . import check, folder_settings, placeholders, terms
-from .config import IMAGE_EXTS
+from . import check, folder_settings, placeholders, terms, video
+from .config import MEDIA_EXTS
 
 PathRole = Qt.UserRole + 1
 StatusRole = Qt.UserRole + 2
 HasFileRole = Qt.UserRole + 3
 ReviewRole = Qt.UserRole + 4  # what the caption check found, in a word or two each; "" when nothing
+IsVideoRole = Qt.UserRole + 5  # True for a video clip (the grid draws a "clip" mark on it)
 THUMB_GEN = 256
 RECHECK_MS = 500   # the caption check runs at most this often while captions change (a job, typing)
 LOOK_SLICE = 0.04  # seconds of looking at new captions per pass of the check, then
@@ -128,7 +129,7 @@ def caption_path(img_path):
 
 
 def caption_clashes(paths):
-    """Groups of images that share one caption file, e.g. photo.png and photo.jpg -> photo.txt."""
+    """Groups of files (images and clips) that share one caption file, e.g. photo.png and photo.jpg -> photo.txt."""
     groups = {}
     for p in paths:
         groups.setdefault(os.path.normcase(caption_path(p)), []).append(p)
@@ -222,12 +223,16 @@ def _stamp(img_path):
         return None
 
 
-def _is_image(name):
-    return os.path.splitext(name)[1].lower() in IMAGE_EXTS
+def _is_media(name):
+    """An image or a video clip (2.0.0): what the list holds."""
+    return os.path.splitext(name)[1].lower() in MEDIA_EXTS
+
+
+_is_image = _is_media  # the old name
 
 
 def collect_images(paths, recursive=False, unreadable=None, listing=None):
-    """Image files in `paths` (files, or folders and optionally their subfolders). Folders that can't
+    """Image and video clip files in `paths` (files, or folders and optionally their subfolders). Folders that can't
     be listed are skipped and appended to `unreadable` when given. When `listing` is a dict, it gets
     {normcase(folder): normcase'd names of everything in it} for every folder listed, which
     load_entries() uses to skip opening caption files that don't exist."""
@@ -236,7 +241,7 @@ def collect_images(paths, recursive=False, unreadable=None, listing=None):
     for p in paths:
         if os.path.isdir(p):
             folders.append(p)
-        elif _is_image(p) and os.path.isfile(p):
+        elif _is_media(p) and os.path.isfile(p):
             out.append(p)
     while folders:
         d = folders.pop()
@@ -248,7 +253,7 @@ def collect_images(paths, recursive=False, unreadable=None, listing=None):
                     names.add(os.path.normcase(e.name))
                     try:
                         if e.is_file():
-                            if _is_image(e.name):
+                            if _is_media(e.name):
                                 out.append(e.path)
                         elif recursive and e.is_dir(follow_symlinks=False):
                             folders.append(e.path)
@@ -323,6 +328,12 @@ class _ThumbJob(QRunnable):
         self.signals.done.emit(self.path, img)
 
     def _load(self):
+        if video.is_video(self.path):
+            # the clip's middle frame; a null image (no ffmpeg, an unreadable clip) shows a plain placeholder
+            try:
+                return QImage.fromData(video.middle_frame(self.path, THUMB_GEN))
+            except Exception:  # noqa: BLE001
+                return QImage()
         r = QImageReader(self.path)
         r.setAutoTransform(True)
         sz = r.size()
@@ -390,6 +401,8 @@ class ImageModel(QAbstractListModel):
             return it["status"]
         if role == HasFileRole:
             return it["has_file"]
+        if role == IsVideoRole:
+            return video.is_video(it["path"])
         if role == Qt.DecorationRole:
             p = it["path"]
             pm = self.cache.get(p)

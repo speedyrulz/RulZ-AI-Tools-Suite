@@ -52,7 +52,9 @@ public class KeepAlivePlugin extends Plugin {
     public void start(PluginCall call) {
         Intent intent = new Intent(getContext(), ConnectionService.class)
             .putExtra(ConnectionService.EXTRA_TITLE, call.getString("title", "Connected"))
-            .putExtra(ConnectionService.EXTRA_TEXT, call.getString("text", ""));
+            .putExtra(ConnectionService.EXTRA_TEXT, call.getString("text", ""))
+            .putExtra(ConnectionService.EXTRA_STATE, call.getString("state", "idle"))
+            .putExtra(ConnectionService.EXTRA_PROJECT, call.getString("project", ""));
         try {
             ContextCompat.startForegroundService(getContext(), intent);
             call.resolve();
@@ -65,7 +67,7 @@ public class KeepAlivePlugin extends Plugin {
     /** Changes what the ongoing notification says: { title, text }. Works in the background. */
     @PluginMethod
     public void update(PluginCall call) {
-        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""));
+        boolean running = ConnectionService.update(getContext(), call.getString("title", ""), call.getString("text", ""), call.getString("state", "idle"), call.getString("project", ""));
         JSObject result = new JSObject();
         result.put("running", running);
         call.resolve(result);

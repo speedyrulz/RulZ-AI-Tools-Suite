@@ -1,0 +1,153 @@
+// Share into the agent: what Android's share sheet hands over (a link or text, or PDFs) and the plain rules for using it.
+// The native side is SharePlugin.java; the rules live here as plain code so they can be tested without a phone.
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { checkPicked, type PdfSource } from './pdfUpload'
+
+/** A PDF someone shared: native keeps the content URI under `id` and reads it in pieces. */
+export interface SharedPdf {
+  id: string
+  name: string
+  size: number
+  type?: string
+}
+
+export type SharedItem = { kind: 'text'; text: string } | { kind: 'pdfs'; files: SharedPdf[] }
+
+interface SharePlugin {
+  /** The share the app was opened with or received since, once; null when there is none. */
+  takePending(): Promise<{ item: unknown }>
+  /** `length` bytes of a shared PDF from `offset`, as base64 (native caps the length at 1 MB). */
+  readChunk(o: { id: string; offset: number; length: number }): Promise<{ data: string; bytes: number }>
+  /** Native forgets these shared files (the phone's read permission is only needed until they are uploaded). */
+  release(o: { ids: string[] }): Promise<void>
+  addListener(event: 'shared', listener: () => void): Promise<PluginListenerHandle>
+}
+const Share = registerPlugin<SharePlugin>('Share')
+
+/** One piece per native call: a 50 MB PDF never sits in memory or in one bridge message whole. */
+export const SHARE_CHUNK_BYTES = 512 * 1024
+
+/** Checks what native sent; anything that doesn't look right is dropped. */
+export function parseShared(raw: unknown): SharedItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as { kind?: unknown; text?: unknown; files?: unknown }
+  if (r.kind === 'text') return typeof r.text === 'string' && r.text.trim() ? { kind: 'text', text: r.text.trim() } : null
+  if (r.kind === 'pdfs' && Array.isArray(r.files)) {
+    const files: SharedPdf[] = []
+    for (const f of r.files as Record<string, unknown>[]) {
+      if (f && typeof f.id === 'string' && f.id) {
+        files.push({
+          id: f.id,
+          name: typeof f.name === 'string' && f.name ? f.name : 'shared.pdf',
+          size: typeof f.size === 'number' && f.size >= 0 ? f.size : 0,
+          type: typeof f.type === 'string' ? f.type : undefined
+        })
+      }
+    }
+    return files.length ? { kind: 'pdfs', files } : null
+  }
+  return null
+}
+
+/** The text put in the message box: on its own line after what is already typed; never sent. */
+export function mergeSharedText(draft: string, text: string): string {
+  const add = text.trim()
+  if (!add) return draft
+  const have = draft.replace(/\s+$/, '')
+  return have ? `${have}\n${add}` : add
+}
+
+/** Which shared PDFs fit (same limits and sentences as the picker); `have` is how many PDFs the message already has. */
+export function checkShared(files: SharedPdf[], have: number): { accepted: SharedPdf[]; problems: string[] } {
+  const { accepted, problems } = checkPicked(
+    files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+    have
+  )
+  return { accepted: accepted.map((i) => files[i]), problems }
+}
+
+/** Decodes base64 from native. */
+export function bytesOfBase64(b64: string): Uint8Array {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+/**
+ * A PdfSource that reads a range of a shared file in pieces of at most `piece` bytes, one native call each.
+ * `read` is the native call: (offset, length) -> base64 and the byte count.
+ */
+export function sharedSource(file: SharedPdf, read: (offset: number, length: number) => Promise<{ data: string; bytes: number }>, piece = SHARE_CHUNK_BYTES): PdfSource {
+  return {
+    name: file.name,
+    size: file.size,
+    type: file.type || 'application/pdf',
+    slice: async (start, end) => {
+      const out = new Uint8Array(Math.max(0, end - start))
+      let at = 0
+      while (start + at < end) {
+        const want = Math.min(piece, end - (start + at))
+        const r = await read(start + at, want)
+        if (!(r.bytes > 0)) throw new Error(`${file.name} could not be read from this phone.`)
+        const bytes = bytesOfBase64(r.data)
+        // Never more than asked, even if the provider hands back extra.
+        const n = Math.min(bytes.length, want)
+        if (n === 0) throw new Error(`${file.name} could not be read from this phone.`)
+        out.set(n === bytes.length ? bytes : bytes.subarray(0, n), at)
+        at += n
+      }
+      return out
+    }
+  }
+}
+
+/** The shared files as sources for the PDF upload (native reads each piece when the upload asks for it). */
+export const sharedSources = (files: SharedPdf[]): PdfSource[] => files.map((f) => sharedSource(f, (offset, length) => Share.readChunk({ id: f.id, offset, length })))
+
+export const releaseShared = (files: SharedPdf[]): void => {
+  if (files.length) void Share.release({ ids: files.map((f) => f.id) }).catch(() => undefined)
+}
+
+/** What the notice says while a shared item waits, in plain words; null when it can be used now. */
+export function waitingFor(item: SharedItem, s: { connected: boolean; hasProject: boolean; busy: boolean; hasComputer?: boolean }): string | null {
+  const what = item.kind === 'text' ? (/^https?:\/\/\S+$/i.test(item.text) ? 'the shared link' : 'the shared text') : item.files.length === 1 ? 'the shared PDF' : 'the shared PDFs'
+  if (s.hasComputer === false) return `Add a computer to use ${what}.`
+  if (!s.connected) return `Connect to your computer to add ${what}.`
+  if (!s.hasProject) return `Open a project to add ${what}.`
+  if (item.kind === 'pdfs' && s.busy) return `Waiting for the current task to finish before adding ${what}.`
+  return null
+}
+
+/**
+ * Calls `fn` for each share that arrives (now or later); the share itself is taken with takeShared.
+ * `ready` settles once the listener is registered: take only after that, so no share is missed in between.
+ */
+export function onShared(fn: () => void): { ready: Promise<void>; stop: () => void } {
+  let handle: PluginListenerHandle | null = null
+  let gone = false
+  const ready = Share.addListener('shared', fn).then(
+    (h) => {
+      if (gone) void h.remove()
+      else handle = h
+    },
+    () => undefined
+  )
+  return {
+    ready,
+    stop: () => {
+      gone = true
+      void handle?.remove()
+    }
+  }
+}
+
+/** The pending share from native, once. */
+export async function takeShared(): Promise<SharedItem | null> {
+  try {
+    return parseShared((await Share.takePending()).item)
+  } catch {
+    // A plain browser (no native plugin): nothing is ever shared.
+    return null
+  }
+}

@@ -29,13 +29,13 @@ interface ModelsState {
    * held. `askToUnload`: when the model would only fit in GPU memory after unloading idle models, ask first (the Load and
    * Reload buttons); without it the load goes as it always did. Null after Cancel.
    */
-  load: (modelId: string, config: LoadConfig | null, gateToken?: string, askToUnload?: boolean) => Promise<LoadedInstance | null>
+  load: (modelId: string, config: LoadConfig | null, gateToken?: string, askToUnload?: boolean, opts?: LoadCallOptions) => Promise<LoadedInstance | null>
   /** The "Unload X and Y to load Z?" question that is open, if any (UnloadToLoadDialog shows it). */
   unloadPrompt: LoadNeedsUnload | null
   /** Answers the open question. */
   answerUnloadPrompt: (answer: UnloadAnswer) => void
   /** The model's loaded or loading instance whatever its settings, or a new one with its defaults. */
-  ensure: (modelId: string, mode?: AppMode, gateToken?: string) => Promise<LoadedInstance | null>
+  ensure: (modelId: string, mode?: AppMode, gateToken?: string, opts?: LoadCallOptions) => Promise<LoadedInstance | null>
   /** Reads the mode settings again (after a save); an event that arrives meanwhile is newer and wins. */
   refreshModeDefaults: () => Promise<void>
   /** Saves one model's label; null forgets it. False (after a toast) when it could not be saved. */
@@ -43,6 +43,16 @@ interface ModelsState {
   unload: (instanceId: string) => Promise<void>
   unloadAll: () => Promise<void>
   setActive: (modelId: string) => void
+}
+
+/** What a caller can add to a load. */
+export interface LoadCallOptions {
+  /** A failure is not toasted (the caller shows it; a failure text names the model). */
+  quiet?: boolean
+  /** Main refuses the load while it would replace an instance something is using (LoadGuard.refuseReloadInUse). */
+  refuseReloadInUse?: boolean
+  /** Aborting it while the unload question is open (or before) closes the question and does not load. */
+  signal?: AbortSignal
 }
 
 /** The answer to "Unload X and Y to load Z?". */
@@ -65,11 +75,25 @@ let loadingToken: object | null = null
 
 export const useModels = create<ModelsState>((set, get) => {
   /** Shows the unload question and waits for the answer. */
-  const ask = (plan: LoadNeedsUnload): Promise<UnloadAnswer> =>
+  const ask = (plan: LoadNeedsUnload, signal?: AbortSignal): Promise<UnloadAnswer> =>
     new Promise((resolve) => {
       unloadAnswer?.('cancel')
-      unloadAnswer = resolve
+      const done = (a: UnloadAnswer): void => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve(a)
+      }
+      // An abort closes this question (if it is still the open one) and declines it.
+      const onAbort = (): void => {
+        if (unloadAnswer === done) {
+          unloadAnswer = null
+          set({ unloadPrompt: null })
+        }
+        done('cancel')
+      }
+      unloadAnswer = done
       set({ unloadPrompt: plan })
+      if (signal?.aborted) onAbort()
+      else signal?.addEventListener('abort', onAbort, { once: true })
     })
 
   /**
@@ -80,7 +104,8 @@ export const useModels = create<ModelsState>((set, get) => {
   const loadWith = async (
     modelId: string,
     run: (choice?: LoadUnloadChoice) => Promise<LoadedInstance | LoadNeedsUnload>,
-    askFirst = false
+    askFirst = false,
+    { quiet = false, signal }: LoadCallOptions = {}
   ): Promise<LoadedInstance | null> => {
     set({ activeModelId: modelId })
     const token = {}
@@ -89,15 +114,17 @@ export const useModels = create<ModelsState>((set, get) => {
     try {
       let choice: LoadUnloadChoice | undefined = askFirst ? { mode: 'ask' } : undefined
       for (;;) {
+        if (signal?.aborted) return null
         const r = await run(choice)
         if (!isNeedsUnload(r)) return r
-        const answer = await ask(r)
+        if (signal?.aborted) return null
+        const answer = await ask(r, signal)
         if (answer === 'cancel') return null
         choice = answer === 'anyway' ? { mode: 'anyway' } : { mode: 'unload', instanceIds: r.unload.map((u) => u.instanceId) }
       }
     } catch (e) {
       const msg = errorMessage(e)
-      if (msg !== 'Load cancelled') {
+      if (msg !== 'Load cancelled' && !quiet) {
         const [first, ...rest] = msg.split('\n')
         toast.error(first, { description: rest.join('\n') || undefined, duration: 20000 })
       }
@@ -172,11 +199,19 @@ export const useModels = create<ModelsState>((set, get) => {
       }
     },
 
-    load: (modelId, config, gateToken, askToUnload) =>
-      loadWith(modelId, (choice) => (choice ? invoke('instances:load', modelId, config, gateToken, choice) : invoke('instances:load', modelId, config, gateToken)), askToUnload),
+    load: (modelId, config, gateToken, askToUnload, opts) => {
+      const guard = opts?.refuseReloadInUse ? { refuseReloadInUse: true } : undefined
+      return loadWith(
+        modelId,
+        (choice) => (guard ? invoke('instances:load', modelId, config, gateToken, choice, guard) : choice ? invoke('instances:load', modelId, config, gateToken, choice) : invoke('instances:load', modelId, config, gateToken)),
+        askToUnload,
+        opts
+      )
+    },
 
     // Never asks to unload (a chat's or a job's own load goes as it always did), so no choice is passed.
-    ensure: (modelId, mode, gateToken) => loadWith(modelId, () => invoke('instances:ensure', modelId, mode, gateToken)),
+    ensure: (modelId, mode, gateToken, opts) =>
+      loadWith(modelId, () => (opts?.refuseReloadInUse ? invoke('instances:ensure', modelId, mode, gateToken, undefined, { refuseReloadInUse: true }) : invoke('instances:ensure', modelId, mode, gateToken)), false, opts),
 
     unloadPrompt: null,
 
