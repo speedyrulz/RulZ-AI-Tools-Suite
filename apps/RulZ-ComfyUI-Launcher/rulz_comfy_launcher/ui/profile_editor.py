@@ -15,6 +15,9 @@ from .options_panel import OptionsPanel
 from .widgets import Card, EnvTable, GpuSelector, NoWheelComboBox, NoWheelSpinBox
 
 DEFAULT_IDLE_MINUTES = 30   # what ticking "Stop when idle for" starts at
+KEEP_RUNNING_HELP = ("The server keeps running after the launcher closes or crashes. While the launcher is "
+                     "closed there is no crash restart, idle stop or notification; the launcher catches up "
+                     "when it opens again.")
 
 _LISTEN_CHOICES = [
     ("127.0.0.1", "127.0.0.1   (this PC only)"),
@@ -133,6 +136,8 @@ class ProfileEditor(QWidget):
         idle_layout.addWidget(self.idle_stop_minutes)
         idle_layout.addWidget(_label("minutes", idle_tip))
         idle_layout.addStretch(1)
+        self.keep_running = QCheckBox("Keep running when the launcher closes")
+        self.keep_running.setToolTip(KEEP_RUNNING_HELP)
         self.log_to_file =QCheckBox("Save the log of each run to a file")
         self.log_to_file.setToolTip(
             "Writes what the server prints to a file in the 'logs' folder next to the launcher's "
@@ -161,6 +166,12 @@ class ProfileEditor(QWidget):
         grid.addWidget(self.restart_row, 7, 0, 1, 4)
         grid.addWidget(self.idle_row, 8, 0, 1, 4)
         grid.addWidget(self.log_to_file, 9, 0, 1, 4)
+        grid.addWidget(self.keep_running, 10, 0, 1, 4)
+        self.keep_running_hint = QLabel(KEEP_RUNNING_HELP)
+        self.keep_running_hint.setObjectName("hint")
+        self.keep_running_hint.setWordWrap(True)
+        self.keep_running_hint.setContentsMargins(24, 0, 0, 0)
+        grid.addWidget(self.keep_running_hint, 11, 0, 1, 4)
         card.body().addLayout(grid)
         column.addWidget(card)
 
@@ -246,6 +257,7 @@ class ProfileEditor(QWidget):
         self.idle_stop.toggled.connect(self._on_idle_toggled)
         self.idle_stop_minutes.valueChanged.connect(self._on_field)
         self.log_to_file.toggled.connect(self._on_field)
+        self.keep_running.toggled.connect(self._on_field)
         self.gpus.changed.connect(self.changed)
         self.options.changed.connect(self.changed)
         self.options.refresh_requested.connect(self.refresh_catalog_requested)
@@ -292,6 +304,7 @@ class ProfileEditor(QWidget):
         self.idle_stop_minutes.setValue(p.idle_stop_minutes or DEFAULT_IDLE_MINUTES)
         self.idle_stop_minutes.setEnabled(p.idle_stop_minutes > 0)
         self.log_to_file.setChecked(p.log_to_file)
+        self.keep_running.setChecked(p.keep_running)
         self.extra_args.setText(p.extra_args)
         self.pre_commands.setPlainText(p.pre_commands)
         self.env.set_rows(p.env)
@@ -386,6 +399,7 @@ class ProfileEditor(QWidget):
         p.restart_window_minutes = self.restart_window_minutes.value()
         p.idle_stop_minutes = self.idle_stop_minutes.value() if self.idle_stop.isChecked() else 0
         p.log_to_file = self.log_to_file.isChecked()
+        p.keep_running = self.keep_running.isChecked()
         p.extra_args = self.extra_args.text()
         p.pre_commands = self.pre_commands.toPlainText()
         p.env = self.env.rows()
