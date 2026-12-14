@@ -377,15 +377,8 @@ describe('the compare store', () => {
     vi.restoreAllMocks()
   })
 
-  it('a blind turn runs the sides in column order, loading each right before it answers (even when loading B evicts A), and shows nothing per column until both are done', async () => {
+  it('a blind turn of one model runs the sides in column order and shows nothing per column until both are done; a quiet reload for adapters is fine', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.1)
-    models.useModels.setState({ instances: [instance('m.gguf', 'i-m')] })
-    // Loading a model unloads the other one ("unload the previous model").
-    onEnsure = (args) => {
-      const inst = instance(args[0] as string, 'i-' + (args[0] as string))
-      models.useModels.setState({ instances: [inst] })
-      return inst
-    }
     const seen: { a: string; b: string; notes: number }[] = []
     const wrapped = onChatStart
     onChatStart = (req) => {
@@ -393,22 +386,68 @@ describe('the compare store', () => {
       seen.push({ a: t.a.status + t.a.text, b: t.b.status + t.b.text, notes: Object.keys(store.useCompare.getState().notes).length })
       wrapped(req)
     }
-    await store.useCompare.getState().create({ blind: true, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    await store.useCompare.getState().create({ blind: true, a: cand('cold', 'm.gguf', 0.1), b: cand('hot', 'm.gguf', 1.4) }, 'hi')
     vi.restoreAllMocks()
     const t = sessionNow().turns[0]
-    expect(t.a).toMatchObject({ status: 'done', text: 'm.gguf@0.7' })
-    expect(t.b).toMatchObject({ status: 'done', text: 'n.gguf@0.7' })
-    // The first request (the second request is for the other column) saw nothing yet in either column, and no notes.
+    expect(t.a).toMatchObject({ status: 'done', text: 'm.gguf@0.1' })
+    expect(t.b).toMatchObject({ status: 'done', text: 'm.gguf@1.4' })
     expect(seen).toEqual([{ a: 'pending', b: 'pending', notes: 0 }, { a: 'pending', b: 'pending', notes: 0 }])
-    // flip: column A is candidate b here, so it answered first.
-    expect(calls.filter((c) => c.channel === 'chat:start').map((c) => (c.args[0] as ChatRequest).modelId)).toEqual(['n.gguf', 'm.gguf'])
-    // A load failure of a blind turn is quiet.
+    // flip: column A is candidate b (hot), so it answered first.
+    expect(calls.filter((c) => c.channel === 'chat:start').map((c) => (c.args[0] as ChatRequest).sampling.temperature)).toEqual([1.4, 0.1])
+    // The same model reloaded for an adapter in a blind turn is allowed, and a failing load is not toasted.
     toastError.mockClear()
-    models.useModels.setState({ instances: [instance('m.gguf', 'i-m')] })
-    onEnsure = () => { throw new Error('n.gguf could not start') }
-    await store.useCompare.getState().send('again')
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'ad.gguf' }] as never })
+    const tuned: CompareCandidate = { ...cand('tuned', 'm.gguf', 0.5), adapters: [{ id: 'ad.gguf', scale: 1 }] }
+    onLoad = () => { throw new Error('m.gguf could not start') }
+    await store.useCompare.getState().create({ blind: true, a: tuned, b: cand('plain', 'm.gguf', 0.5) }, 'again')
     expect(toastError).not.toHaveBeenCalled()
-    expect(sessionNow().turns[1].b.status).toBe('failed')
+    expect(store.useCompare.getState().entries[0]).toMatchObject({ ok: true })
+  })
+
+  it('a blind compare of two different models runs no load: both must be loaded first, with the adapters each needs', async () => {
+    await store.useCompare.getState().create({ blind: true, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    expect(toastError).toHaveBeenCalledWith(store.BLIND_LOAD_FIRST)
+    expect(lock.taken).toHaveLength(0)
+    expect(calls.some((c) => c.channel === 'instances:ensure' || c.channel === 'instances:load')).toBe(false)
+    expect(store.useCompare.getState().entries).toEqual([])
+    // A loaded model without the adapter its candidate needs counts as not loaded.
+    toastError.mockClear()
+    models.useModels.setState({ instances: [instance('m.gguf', 'i-m'), instance('n.gguf', 'i-n')] })
+    await store.useCompare.getState().create({ blind: true, a: { ...cand('m', 'm.gguf', 0.7), adapters: [{ id: 'x.gguf', scale: 1 }] }, b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    expect(toastError).toHaveBeenCalledWith(store.BLIND_LOAD_FIRST)
+    // Both loaded: it runs, and not at the same time (always one after the other, in column order).
+    toastError.mockClear()
+    vi.spyOn(Math, 'random').mockReturnValue(0.1)
+    const pending: ChatRequest[] = []
+    onChatStart = (req) => { pending.push(req) }
+    const run = store.useCompare.getState().create({ blind: true, a: cand('m', 'm.gguf', 0.7), b: cand('n', 'n.gguf', 0.7) }, 'hi')
+    await waitFor(() => pending.length === 1)
+    await new Promise((r) => setTimeout(r, 30))
+    expect(pending).toHaveLength(1)
+    expect(pending[0].modelId).toBe('n.gguf')
+    emit({ type: 'done', requestId: pending[0].requestId, stats: { stopReason: 'stop' } })
+    await waitFor(() => pending.length === 2)
+    expect(pending[1].modelId).toBe('m.gguf')
+    emit({ type: 'done', requestId: pending[1].requestId, stats: { stopReason: 'stop' } })
+    await run
+    vi.restoreAllMocks()
+    expect(sessionNow().turns[0].a.status).toBe('done')
+    expect(calls.some((c) => c.channel === 'instances:ensure' || c.channel === 'instances:load')).toBe(false)
+  })
+
+  it('a stop ends the run within the bound even when the load call never answers', async () => {
+    store.cancelWait.ms = 200
+    const tuned: CompareCandidate = { ...cand('tuned', 'n.gguf', 0.5), adapters: [{ id: 'ad.gguf', scale: 1 }] }
+    models.useModels.setState({ scanned: true, adapters: [{ id: 'ad.gguf' }] as never, instances: [instance('m.gguf', 'i-m')] })
+    onLoad = () => new Promise(() => undefined)
+    const run = store.useCompare.getState().create({ blind: false, a: cand('m', 'm.gguf', 0.7), b: tuned }, 'hi')
+    await waitFor(() => calls.some((c) => c.channel === 'instances:load'))
+    const t0 = Date.now()
+    store.useCompare.getState().stop()
+    await run
+    expect(Date.now() - t0).toBeLessThan(3000)
+    expect(lock.gate.heldBy()).toBeNull()
+    expect(store.useCompare.getState().running).toBe(false)
   })
 
   it('an instance that has to be reloaded for adapters is asked about the way the picker asks, and an in-use refusal leaves it alone', async () => {

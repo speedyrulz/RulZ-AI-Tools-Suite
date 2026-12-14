@@ -627,13 +627,6 @@ export class InstanceManager {
 
     const existing = [...this.running.values()].find((r) => r.info.modelId === modelId && runKey(r) === key && r.info.status !== 'stopping')
     if (existing && (reuseAny || sameConfig(existing.info.config, cfg))) return { ready: existing.ready, started: false }
-    if (opts?.refuseReloadInUse) {
-      if (existing && existing.users > 0) throw new Error(`${model.name} is in use now, so it was not reloaded. Nothing was unloaded.`)
-      if (this.deps.unloadPreviousOnLoad()) {
-        const busy = [...this.running.values()].find((r) => runKey(r) === key && r.users > 0 && !(opts.keep ?? []).includes(r.info.modelId) && r.info.status !== 'stopping')
-        if (busy) throw new Error(`${busy.info.modelName} is in use now, so ${model.name} was not loaded. Nothing was unloaded.`)
-      }
-    }
     // Models the caller keeps (never the one being loaded) are left alone by "unload the previous model".
     const kept = (opts?.keep ?? []).filter((id) => id !== modelId)
     const goes = (r: Running): boolean => runKey(r) === key && !kept.includes(r.info.modelId)
@@ -658,6 +651,20 @@ export class InstanceManager {
       throw new Error(`${model.name} is in use now, so it was not reloaded. Nothing was unloaded.`)
     }
     if (room) this.recheckRoom(model, room, kept)
+    // refuseReloadInUse: the in-use check of the model's own instance and of every instance "unload the previous model" will
+    // evict, and the start of all their stops, are ONE synchronous step (nothing awaited between), so a request cannot
+    // acquire one of them after the check: what is checked is what is marked stopping.
+    let guarded: Promise<void> | null = null
+    if (opts?.refuseReloadInUse) {
+      const victims = [...this.running.values()].filter((r) => r.info.status !== 'stopping' && (r === existing || (this.deps.unloadPreviousOnLoad() && goes(r))))
+      const busy = victims.find((r) => r.users > 0)
+      if (busy) {
+        throw new Error(busy === existing ? `${model.name} is in use now, so it was not reloaded. Nothing was unloaded.` : `${busy.info.modelName} is in use now, so ${model.name} was not loaded. Nothing was unloaded.`)
+      }
+      guarded = this.unloadWhere((r) => victims.includes(r))
+      // Awaited below; a failure must not count as unhandled meanwhile.
+      guarded.catch(() => undefined)
+    }
     const making = room ? this.unloadForRoom(model, room) : null
     // Awaited below; a failure must not count as unhandled while the old instance is being unloaded.
     making?.catch(() => undefined)
@@ -665,6 +672,7 @@ export class InstanceManager {
     // Quitting during any of these waits must not leave a llama-server running after the app is gone.
     // (Only while auto-unload planned can it have been ejected meanwhile; then it is not stopped twice.)
     else if (existing && existing.info.status !== 'stopping') await this.unload(existing.info.instanceId)
+    if (guarded) await guarded
     const madeRoom = making ? await making : null
     this.checkDisposed()
     // Only the previous models of the same host go: a rental's model never makes room on this PC, nor the reverse.

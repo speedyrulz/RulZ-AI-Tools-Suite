@@ -72,6 +72,8 @@ export interface CompareRunInput {
    * in a blind session the order follows the random flip and gives nothing away. Default: a, then b.
    */
   order?: [CompareSlot, CompareSlot]
+  /** Never run the two sides at the same time, even when both are ready on two instances (blind turns: timing must say nothing). */
+  sequential?: boolean
 }
 
 export interface CompareRunResult {
@@ -167,7 +169,7 @@ export async function runCompareTurn(deps: CompareRunDeps, input: CompareRunInpu
 
     const instanceA = deps.readyInstanceId(input.a)
     const instanceB = deps.readyInstanceId(input.b)
-    if (runsInParallel(instanceA, instanceB)) {
+    if (!input.sequential && runsInParallel(instanceA, instanceB)) {
       await Promise.all([runSide('a'), runSide('b')])
       return { mode: 'parallel' }
     }

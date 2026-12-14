@@ -330,3 +330,12 @@ describe('blind turns and preparation failures', () => {
     expect(r.releases).toBe(1)
   })
 })
+
+describe('sequential only', () => {
+  it('two ready instances still answer one after the other, in column order, when the turn must be sequential', async () => {
+    const r = rig({ ready: { 'a.gguf': 'i1', 'b.gguf': 'i2' } })
+    const res = await runCompareTurn(r.deps, { a: cand('a'), b: cand('b'), messages: msgs, signal: new AbortController().signal, order: ['b', 'a'], sequential: true })
+    expect(res.mode).toBe('sequential')
+    expect(r.log).toEqual(['take', 'prepare:b', 'start:b', 'end:b', 'prepare:a', 'start:a', 'end:a', 'release'])
+  })
+})

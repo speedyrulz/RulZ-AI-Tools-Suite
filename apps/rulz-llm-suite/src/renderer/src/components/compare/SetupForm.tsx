@@ -6,7 +6,7 @@ import type { LoadAdapter, ModelEntry, SamplingParams } from '@shared/types'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { chatDefaultsFor } from '../../lib/modes'
 import { useApp } from '../../stores/app'
-import { useCompare } from '../../stores/compare'
+import { blindLoadProblem, useCompare } from '../../stores/compare'
 import { modeDefaultsOf, useModels } from '../../stores/models'
 import { AdapterPicker } from '../models/AdapterPicker'
 import { Button, Field, Input, NumberInput, Select, Switch, Textarea } from '../ui'
@@ -123,7 +123,10 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
   const ma0 = entry(a)
   const mb0 = entry(b)
   const capProblem = ma0 && mb0 ? adapterCapProblem(candidateOf(a, ma0, displayName(ma0, labels)), candidateOf(b, mb0, displayName(mb0, labels))) : null
-  const ready = !!ma0 && !!mb0 && prompt.trim().length > 0 && !running && !capProblem
+  // Re-read when instances load or unload (a blind compare of two models needs both loaded).
+  useModels((s) => s.instances)
+  const blindProblem = ma0 && mb0 ? blindLoadProblem(blind, candidateOf(a, ma0, ''), candidateOf(b, mb0, '')) : null
+  const ready = !!ma0 && !!mb0 && prompt.trim().length > 0 && !running && !capProblem && !blindProblem
   const start = (): void => {
     const ma = entry(a)
     const mb = entry(b)
@@ -138,6 +141,7 @@ export function SetupForm({ onCancel }: { onCancel: () => void }) {
       </div>
       {a.modelId && a.modelId === b.modelId && <p className="text-[12px] text-faint">Both candidates use one model: it is loaded once and answers A, then B.</p>}
       {capProblem && <p className="text-[12.5px] text-danger-text">{capProblem}</p>}
+      {blindProblem && <p className="text-[12.5px] text-danger-text">{blindProblem}</p>}
       <Field inline label="Blind mode" hint="The sides are shuffled and shown as A and B. You see which candidate wrote what after you vote.">
         <Switch checked={blind} onCheckedChange={setBlind} />
       </Field>
