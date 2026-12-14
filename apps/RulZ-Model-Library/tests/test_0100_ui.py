@@ -722,3 +722,24 @@ def test_rapid_target_selections_save_one_at_a_time_and_the_latest_wins() -> Non
             h['client'].__exit__(None, None, None)
 
     asyncio.run(_run())
+
+
+def test_a_saved_target_that_is_gone_does_not_break_the_page() -> None:
+    """Grok review: a saved "Put models into" source that was turned off or removed made the select refuse its
+    value at page build, so the page never opened. It is shown as no longer available, and showing saves nothing."""
+    async def _run() -> None:
+        lib = Lib100()
+        lib.inbox_path = DL
+        lib.target_root = 'gone-root'
+        lib.target_why = 'The ComfyUI folder chosen for the inbox is turned off or no longer listed.'
+        async with user_simulation() as user:
+            h = await _page(user, lib)
+            sel = h['page'].settings_tab._inbox_target_select
+            assert sel.value == 'gone-root'
+            assert 'No longer available' in sel.options['gone-root']
+            h['page'].settings_tab._sync_inbox()
+            await asyncio.sleep(0.05)
+            assert lib.target_calls == []  # nothing was saved by showing it
+            h['client'].__exit__(None, None, None)
+
+    asyncio.run(_run())
