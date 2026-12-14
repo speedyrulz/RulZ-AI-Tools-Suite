@@ -209,6 +209,7 @@ body {
 
 /* text helpers */
 .rulz-muted { color: var(--rz-muted); }
+.rulz-faint { color: var(--rz-faint); }
 .rz-warn { color: var(--rz-warn-text); }
 .rz-ok { color: var(--rz-ok-text); }
 .rz-err { color: var(--rz-err-text); }

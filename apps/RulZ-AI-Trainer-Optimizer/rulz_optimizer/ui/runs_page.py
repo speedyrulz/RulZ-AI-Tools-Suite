@@ -8,7 +8,7 @@ from typing import Any
 
 from nicegui import ui
 
-from .. import bridge, runs, settings
+from .. import bridge, runs
 from . import common, theme
 from .common import AppState, Output
 
@@ -104,12 +104,7 @@ def build(state: AppState) -> None:
         found_label = ui.label("").classes("text-xs rulz-muted")
 
     def roots() -> list[Path]:
-        trainer = common.get_trainer()
-        out = list(runs.default_roots(trainer.root if trainer else None))
-        out += [Path(p).expanduser() for p in settings.get().run_roots if p]
-        if extra.value:
-            out.append(Path(common.clean_path(extra.value)).expanduser())
-        return out
+        return common.run_roots(extra.value or "")
 
     async def find() -> None:
         find_btn.disable()
@@ -170,6 +165,66 @@ def build(state: AppState) -> None:
     def model_of(run: Any) -> str | None:
         return run.arch or run.config.get("model_arch")
 
+    async def ask_copy_choice(name: str, folder: str) -> str | None:
+        """A file with this name but other content is already there: "keep_both", "replace" or None (cancel)."""
+        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4"):
+            ui.label("A file with this name exists").classes("rz-dialog-title")
+            ui.label(f"A different file named {name} is already in {folder}.").classes("text-sm rulz-muted rz-pre")
+            with ui.row().classes("w-full justify-end gap-2"):
+                common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
+                common.secondary_button("Keep both", on_click=lambda: dialog.submit("keep_both"))
+                # the danger look: danger wash, danger border and danger text (theme.py, .bg-negative)
+                ui.button("Replace", color="negative", on_click=lambda: dialog.submit("replace")) \
+                    .props("unelevated no-caps")
+        try:
+            result = await dialog
+        finally:
+            if not dialog.is_deleted:
+                dialog.delete()
+        return result if result in ("keep_both", "replace") else None
+
+    async def copy_to_comfy(run: Any, ck: Any, step: int | None, kind: str, btn: Any) -> None:
+        """Copy a best checkpoint into the ComfyUI loras folder through the trainer's own code (RulZ AI Trainer 4.14.0+)."""
+        trainer = common.get_trainer()
+        if trainer is None:
+            ui.notify("Set the RulZ AI Trainer folder under Settings first.", type="warning")
+            return
+        btn.disable()
+        try:
+            name = bridge.comfy_name(run.job, step, kind)
+            info = await common.io(bridge.comfy_target, trainer, ck.path, model_of(run) or "", name)
+            if not info.get("ok"):
+                ui.notify(info.get("message") or "Could not find the ComfyUI folder.", type="negative")
+                return
+            target = info.get("target", "")
+            if info.get("state") == "same":
+                ui.notify(f"Already in ComfyUI: {target}", type="info")
+                return
+            how = "new"
+            if info.get("state") == "differs":
+                how = await ask_copy_choice(Path(target).name, str(info.get("folder") or Path(target).parent))
+                if how is None:
+                    return
+            done = await common.io(bridge.comfy_copy, trainer, ck.path, target, how)
+            if not done.get("ok"):
+                ui.notify(done.get("message") or "Could not copy the file.", type="negative")
+                return
+            where = done.get("target") or target
+            if done.get("result") == "same":
+                ui.notify(f"Already in ComfyUI: {where}", type="info")
+                return
+            parts = [f"Copied to {where}"]
+            if info.get("note"):
+                parts.append(str(info["note"]))
+            if info.get("found_by") == "launcher":
+                parts.append("Found through the RulZ ComfyUI Launcher; set the folder in RulZ AI Trainer to keep it.")
+            ui.notify(" ".join(parts), type="positive")
+        except Exception as e:  # noqa: BLE001
+            ui.notify(f"Could not copy to ComfyUI: {e}", type="negative")
+        finally:
+            if not btn.is_deleted:
+                btn.enable()
+
     def render_run(run: Any, findings: list[Any]) -> None:
         mid = model_of(run)
         note = chart_note(run) if run.probes else ""
@@ -210,8 +265,16 @@ def build(state: AppState) -> None:
                     ck = _checkpoint_near(run, p.step)
                     step_key, images = best_images(run, p)
                     with ui.column().classes("gap-1 w-full"):
-                        ui.label(f"Best {name}: step {p.step}, score {common.fmt_num(value)}"
-                                 + (f" | checkpoint {ck.path.name}" if ck else "")).classes("text-sm font-semibold")
+                        with ui.row().classes("items-center gap-3"):
+                            ui.label(f"Best {name}: step {p.step}, score {common.fmt_num(value)}"
+                                     + (f" | checkpoint {ck.path.name}" if ck else "")) \
+                                .classes("text-sm font-semibold")
+                            if ck and ck.path.suffix.lower() == ".safetensors":
+                                copy_btn = common.secondary_button("Copy to ComfyUI", "content_copy", small=True)
+                                # the file is the nearest saved checkpoint, so its own step names it
+                                ck_step = ck.step if ck.step is not None else p.step
+                                copy_btn.on_click(lambda run=run, ck=ck, s=ck_step, name=name, copy_btn=copy_btn:
+                                                  copy_to_comfy(run, ck, s, name, copy_btn))
                         if step_key is not None and step_key != p.step:
                             ui.label(f"(probe images from the nearest saved step, {step_key})") \
                                 .classes("text-xs rulz-muted")
