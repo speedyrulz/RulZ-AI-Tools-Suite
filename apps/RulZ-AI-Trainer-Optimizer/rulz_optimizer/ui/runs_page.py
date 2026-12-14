@@ -374,7 +374,7 @@ class FlawSpotter:
     def update_count(self) -> None:
         self.count.set_text(f"{len(self.picked())} of {MAX_AI_IMAGES} images chosen.")
 
-    async def confirm(self, picked: list[Path], label: str) -> bool:
+    async def confirm(self, picked: list[Path], label: str, company: str) -> bool:
         """The send confirmation, every time: the exact images, the provider and where they go."""
         n = len(picked)
         with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("max-width: 92vw"):
@@ -385,7 +385,7 @@ class FlawSpotter:
                     if url is not None:
                         common.image_element(url, img.name)
             ui.label(f"{'These ' + str(n) + ' images leave' if n != 1 else 'This image leaves'} this PC and go"
-                     f"{'es' if n == 1 else ''} to {label}'s servers. Only the images and the flaw list are sent.") \
+                     f"{'es' if n == 1 else ''} to {company}'s servers ({label}). Only the images and the flaw list are sent.") \
                 .classes("text-sm")
             with ui.row().classes("w-full justify-end gap-2"):
                 common.secondary_button("Cancel", on_click=lambda: dialog.submit(False)).props("autofocus")
@@ -415,7 +415,7 @@ class FlawSpotter:
         self.busy = True  # before the confirm: a second click while it is open must not open another
         self.ask_btn.disable()
         try:
-            sure = await self.confirm(picked, label)
+            sure = await self.confirm(picked, label, advisor.PROVIDER_COMPANY.get(prov, label))
         except BaseException:
             self.busy = False
             if not self.box.is_deleted:
@@ -612,7 +612,12 @@ def chart_options(run: Any, light: bool = False) -> dict:
 def chart_note(run: Any) -> str:
     """For a race: whose probes the chart shows. Empty for a run without a race."""
     names = sorted({p.racer for p in runs.main_probes(run) if p.racer})
-    return f"the chart shows the winning configuration: {names[0]}" if names else ""
+    if not names:
+        return ""
+    if not (run.race or {}).get('winner'):  # no pick recorded yet: rows take turns
+        return f"the chart shows the probes of {names[0]}, the row that probed last"
+    return (f"the chart shows the configuration RulZ AI Trainer picked (its best probe): {names[0]}; the race verdict "
+            "below says whether it really is ahead")
 
 
 def best_images(run: Any, point: Any) -> tuple[int | None, list[Path]]:
@@ -659,14 +664,12 @@ def build(state: AppState) -> None:
         run_select.set_visibility(False)
         found_label = ui.label("").classes("text-xs rulz-muted")
 
-    def roots() -> list[Path]:
-        return common.run_roots(extra.value or "")
-
     async def find() -> None:
         find_btn.disable()
         spinner.set_visibility(True)
         try:
-            paths = await common.io(runs.find_runs, roots())
+            folders = extra.value or ""
+            paths = await common.io(lambda: runs.find_runs(common.run_roots(folders)))  # listing folders can be slow
         except Exception as e:  # noqa: BLE001
             ui.notify(f"Search failed: {e}", type="negative")
             return
