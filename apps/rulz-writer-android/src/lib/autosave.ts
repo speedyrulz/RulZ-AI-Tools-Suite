@@ -68,6 +68,15 @@ export function isDirty(b: Buffer): boolean {
   return b.text !== b.savedText || b.unconfirmed
 }
 
+/**
+ * The phone holds something the computer has not confirmed: unsaved text, a conflict waiting for the owner's answer,
+ * or a text on screen that differs from the save in flight (an undo while the typed text is being saved). Such a
+ * buffer keeps its draft and is never replaced by an automatic reload.
+ */
+export function mustKeep(b: Buffer): boolean {
+  return isDirty(b) || b.conflict !== null || (b.saving !== null && b.saving !== b.text)
+}
+
 export function edit(b: Buffer, text: string): Buffer {
   return b.readOnly ? b : { ...b, text }
 }
@@ -102,6 +111,8 @@ export function afterSave(b: Buffer, sent: string, result: NovelSaveResult): Buf
     }
     return saved
   }
+  // The disk already holds what was sent (an earlier save landed but its answer was lost): that is a saved text.
+  if (result.reason === 'conflict' && result.diskText === sent) return afterSave(b, sent, { ok: true, hash: result.diskHash })
   // An answer: what the disk holds is known now (the conflict sheet shows it), so an earlier lost save no longer matters.
   if (result.reason === 'conflict') return { ...base, conflict: { diskHash: result.diskHash, diskText: result.diskText }, error: null, unconfirmed: false }
   if (result.reason === 'readOnly') return { ...base, readOnly: true, error: 'This file can’t be saved from here (it isn’t plain UTF-8 text).' }
@@ -130,7 +141,8 @@ export function onChanged(b: Buffer, change: NovelChange): { buffer: Buffer; act
   if (change.hash === b.baseHash) return { buffer: b, action: 'ignore' }
   // A save of ours is in flight: remember the newest hash; the save's answer decides whether it is a change.
   if (b.saving !== null) return { buffer: { ...b, pendingChangeHash: change.hash }, action: 'ignore' }
-  if (!isDirty(b)) return { buffer: b, action: 'reload' }
+  // Unsaved text or a conflict waiting for an answer is never replaced: the banner shows instead.
+  if (!mustKeep(b)) return { buffer: b, action: 'reload' }
   return { buffer: { ...b, changedOnDisk: 'changed' }, action: 'banner' }
 }
 

@@ -5,7 +5,7 @@ import type { BibleEntry, BibleKind } from '@shared/novel'
 import { entryPath } from '../lib/outlineOps'
 import { errorMessage } from '../lib/format'
 import { link } from '../lib/remote'
-import { discardDraftFor, useEntry } from '../stores/editor'
+import { discardDraftFor, historyLocked, useEntry } from '../stores/editor'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { BufferTextarea, ConflictSheet, EditorBanners, SaveBadge } from './EditorParts'
@@ -117,6 +117,7 @@ function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void })
   const buffer = useEntry((s) => s.buffer)
   const canUndo = useEntry((s) => s.canUndo)
   const canRedo = useEntry((s) => s.canRedo)
+  const historyOff = useEntry(historyLocked)
   const [confirm, setConfirm] = useState(false)
   const setCharacter = useUi((s) => s.setCharacter)
   const setTab = useUi((s) => s.setTab)
@@ -149,10 +150,10 @@ function EntrySheet({ id, onClose }: { id: string | null; onClose: () => void })
           <div className="flex items-center gap-2 px-4 pb-2">
             <SaveBadge store={useEntry} />
             <div className="flex-1" />
-            <IconButton label="Undo" className="size-9" disabled={!canUndo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useEntry.getState().undo()}>
+            <IconButton label="Undo" className="size-9" disabled={!canUndo || historyOff} onClick={() => useEntry.getState().undo()}>
               <Undo2 size={17} />
             </IconButton>
-            <IconButton label="Redo" className="size-9" disabled={!canRedo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useEntry.getState().redo()}>
+            <IconButton label="Redo" className="size-9" disabled={!canRedo || historyOff} onClick={() => useEntry.getState().redo()}>
               <Redo2 size={17} />
             </IconButton>
             {entry?.kind === 'character' && (

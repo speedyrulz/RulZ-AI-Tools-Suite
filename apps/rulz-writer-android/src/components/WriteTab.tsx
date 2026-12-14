@@ -7,7 +7,7 @@ import { cn, formatNumber } from '../lib/format'
 import { neighbourScene } from '../lib/outlineOps'
 import { actionProblem, findAction, PROSE_ACTIONS, type EditorSnapshot } from '../lib/runs'
 import { startProse } from '../stores/actions'
-import { useScene } from '../stores/editor'
+import { historyLocked, useScene } from '../stores/editor'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
 import { BufferTextarea, EditorBanners } from './EditorParts'
@@ -26,6 +26,7 @@ export function WriteTab() {
   const buffer = useScene((s) => s.buffer)
   const canUndo = useScene((s) => s.canUndo)
   const canRedo = useScene((s) => s.canRedo)
+  const historyOff = useScene(historyLocked)
   const ta = useRef<HTMLTextAreaElement>(null)
   /** The last selection seen in the text (kept because tapping a button can collapse the live one). */
   const sel = useRef<{ path: string; start: number; end: number } | null>(null)
@@ -78,10 +79,10 @@ export function WriteTab() {
         <IconButton className="size-9" label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
           <ChevronLeft size={18} />
         </IconButton>
-        <IconButton className="size-9" label="Undo" disabled={!canUndo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useScene.getState().undo()}>
+        <IconButton className="size-9" label="Undo" disabled={!canUndo || historyOff} onClick={() => useScene.getState().undo()}>
           <Undo2 size={18} />
         </IconButton>
-        <IconButton className="size-9" label="Redo" disabled={!canRedo || !buffer || buffer.readOnly || !!buffer.conflict} onClick={() => useScene.getState().redo()}>
+        <IconButton className="size-9" label="Redo" disabled={!canRedo || historyOff} onClick={() => useScene.getState().redo()}>
           <Redo2 size={18} />
         </IconButton>
         <IconButton className="size-9" label="Earlier versions" disabled={!buffer} onClick={() => setHistoryOpen(true)}>

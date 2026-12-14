@@ -11,6 +11,7 @@ import {
   isDirty,
   keepMine,
   loadBuffer,
+  mustKeep,
   onChanged,
   reload,
   RETRY_MS,
@@ -82,6 +83,21 @@ export interface EditorState {
 
 export type EditorStore = UseBoundStore<StoreApi<EditorState>>
 
+/**
+ * Undo and redo do nothing now (whatever the history holds): no file, read-only, in conflict, a draft offer waiting,
+ * the file being left, or a replacement being saved. The Undo and Redo buttons use it too.
+ */
+export function historyLocked(s: Pick<EditorState, 'buffer' | 'offer' | 'leaving' | 'applying'>): boolean {
+  const b = s.buffer
+  return !b || b.readOnly || !!b.conflict || !!s.offer || s.leaving || s.applying
+}
+
+/** What an operation captured before it waited: the editor epoch and, for a replacement (accept, restore), its token. */
+interface Claim {
+  at: number
+  token: number | null
+}
+
 let draftsCache: DraftMap | null = null
 let draftWrite: ReturnType<typeof setTimeout> | null = null
 
@@ -118,7 +134,8 @@ const computerId = (): string => currentComputer()?.id ?? ''
 async function storeDraft(b: Buffer): Promise<void> {
   const map = await drafts()
   const key = draftKey(b.folder, b.path, computerId())
-  if (isDirty(b)) map[key] = { text: b.text, baseHash: b.baseHash, savedAt: Date.now() }
+  // Kept while the phone holds anything the computer has not confirmed (see mustKeep), not only unsaved text.
+  if (mustKeep(b)) map[key] = { text: b.text, baseHash: b.baseHash, savedAt: Date.now() }
   else delete map[key]
   persistDrafts()
 }
@@ -163,11 +180,22 @@ export function createEditor(now: () => number = Date.now): EditorStore {
     let wanted: { folder: string; path: string } | null = null
     /** Counts open() calls, so an older one that was waiting for leave() gives up. */
     let openId = 0
+    /** The restore in progress (from its first save to its end), so a second tap is refused. */
+    let restoring: Claim | null = null
+
+    /** Captures what an operation owns before it waits. */
+    const claim = (token: number | null = null): Claim => ({ at: epoch, token })
+    /**
+     * Whether the operation that took `c` still owns the editor: nothing was dropped, left or opened since, and (for a
+     * replacement) it is still the replacement in progress. Checked after every wait, before the buffer is read,
+     * anything is sent or any state is set.
+     */
+    const owns = (c: Claim): boolean => c.at === epoch && (c.token === null || op?.token === c.token)
 
     /** Puts text into the buffer the way typing does: draft kept, autosave scheduled. Refused (nothing happens) while read-only, in conflict or locked. */
     const stepHistory = (step: typeof undoStep): void => {
       const b = get().buffer
-      if (!b || b.readOnly || b.conflict || !editable()) return
+      if (!b || historyLocked(get())) return
       const r = step(history, b.text)
       if (!r) return
       setHistory(r.history)
@@ -203,57 +231,71 @@ export function createEditor(now: () => number = Date.now): EditorStore {
      * replaces unsaved text that was there when the read began.
      */
     const refetch = async (b0: Buffer, discard: boolean): Promise<void> => {
-      const at = epoch
+      const c = claim()
       const gen = ++readGen
       const rev0 = revision
       let file: NovelTextFile
       try {
         file = await link.invoke('novel:readFile', b0.folder, b0.path)
       } catch (e) {
-        if (discard) toast.error(errorMessage(e))
+        if (discard && owns(c)) toast.error(errorMessage(e))
         return
       }
       const now = get().buffer
-      if (at !== epoch || gen !== readGen || !now || now.folder !== b0.folder || now.path !== b0.path) return
+      if (!owns(c) || gen !== readGen || !now || now.folder !== b0.folder || now.path !== b0.path) return
       if (now.saving !== null || now.baseHash !== b0.baseHash) return
+      // A draft waits for the owner's answer: the screen stays as it was offered and the draft is never forgotten
+      // here. Restoring it saves on the base it was offered on, so a change on the computer shows as a conflict.
+      if (get().offer) return
       if (revision !== rev0) {
         // The owner typed while this was being read: their text stays, and they decide.
         if (isDirty(now) && file.hash !== now.baseHash) set({ buffer: { ...now, changedOnDisk: 'changed' } })
         return
       }
-      if (isDirty(now) && !discard) {
-        if (file.hash !== now.baseHash) set({ buffer: { ...now, changedOnDisk: 'changed' } })
+      if (mustKeep(now) && !discard) {
+        // Unsaved text or a conflict waiting for an answer is never replaced; the banner shows for unsaved text.
+        if (isDirty(now) && file.hash !== now.baseHash) set({ buffer: { ...now, changedOnDisk: 'changed' } })
         return
       }
       clearTimer()
       const next = reload(now, file)
-      clearHistory()
+      // The same text keeps its undo steps; only a text that changed starts a new history.
+      if (next.text !== now.text) clearHistory()
       set({ buffer: next })
       void forgetDraft(next.folder, next.path)
+    }
+
+    /**
+     * Keeps the draft of a saved-or-not buffer. While a replacement is in progress the buffer holds its text, which
+     * is not the owner's until it is saved: the draft of the owner's text stays, and the replacement stores the
+     * right one when it settles (its rollback stores the old text).
+     */
+    const keepDraft = (b: Buffer): void => {
+      if (!op) void storeDraft(b)
     }
 
     const runSave = async (): Promise<void> => {
       const b = get().buffer
       const req = b && saveRequest(b)
       if (!b || !req) return
-      const at = epoch
+      const c = claim()
       set({ buffer: saving(b) })
       let next: Buffer
       try {
         const result = await link.invoke('novel:saveFile', req)
-        if (at !== epoch) return
+        if (!owns(c)) return
         next = afterSave(get().buffer!, req.text, result)
       } catch (e) {
-        if (at !== epoch) return
+        if (!owns(c)) return
         next = saveFailed(get().buffer!, errorMessage(e))
         set({ buffer: next })
-        void storeDraft(next)
+        keepDraft(next)
         schedule(RETRY_MS)
         return
       }
       set({ buffer: next })
       if (next.error) {
-        void storeDraft(next)
+        keepDraft(next)
         return
       }
       if (next.needsReload) {
@@ -263,31 +305,50 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         void refetch(get().buffer!, false)
         return
       }
-      if (isDirty(next) && !next.conflict) schedule(AUTOSAVE_MS)
-      else if (!next.conflict) void forgetDraft(next.folder, next.path)
+      if (next.conflict) {
+        // The conflict holds the owner's text back until they answer: its draft stays.
+        keepDraft(next)
+        return
+      }
+      if (isDirty(next)) {
+        // Still unsaved (typed, or undone, while this save was in flight): the draft is kept on the new base.
+        keepDraft(next)
+        schedule(AUTOSAVE_MS)
+      } else void forgetDraft(next.folder, next.path)
     }
 
-    /** Only applyText calls this directly: it does not wait for the replacement in progress (its own). */
-    const saveQueued = async (): Promise<void> => {
+    /**
+     * One save at a time: waits for the one in flight, then sends whatever is unsaved by then. Only applyText calls
+     * this directly (it does not wait for the replacement in progress, its own). `c` is the caller's claim: an
+     * operation that lost the editor while it waited sends nothing.
+     */
+    const saveQueued = async (c: Claim): Promise<void> => {
       clearTimer()
-      // One save at a time: wait for the one in flight, then send whatever is unsaved by then.
-      while (inflight) await inflight
+      while (inflight) {
+        await inflight
+        if (!owns(c)) return
+      }
+      if (!owns(c)) return
       inflight = runSave().finally(() => (inflight = null))
       await inflight
       // Text typed while that save was in flight is still unsaved; the timer set by runSave sends it.
     }
 
     /** Waits for a replacement in progress to settle (rolled back or kept), so nothing it took back out is sent. */
-    const settleOp = async (): Promise<void> => {
-      while (op) await op.done
+    const settleOp = async (c: Claim): Promise<void> => {
+      while (op && owns(c)) await op.done
     }
 
     const saveNow = async (): Promise<void> => {
+      const c = claim()
       clearTimer()
       // A replacement owns the save until it is settled. Re-checked after every wake-up: a replacement may start
       // while this waits for a save in flight, and its text must not be sent from here.
-      while (op || inflight) await (op ? op.done : inflight)
-      await saveQueued()
+      while (op || inflight) {
+        await (op ? op.done : inflight)
+        if (!owns(c)) return
+      }
+      await saveQueued(c)
     }
 
     /**
@@ -295,18 +356,19 @@ export function createEditor(now: () => number = Date.now): EditorStore {
      * (false) while a conflict waits for an answer: the ConflictSheet must be shown, not skipped.
      */
     const release = async (): Promise<boolean> => {
-      const at = epoch
+      // After every wait: when the file was let go (drop) or another one opened meanwhile, nothing of this file is
+      // left to release, and nothing here may touch what is open now (its buffer, history or flags).
+      const c = claim()
       clearTimer()
       if (op) {
         // A replacement in progress is settled first (kept, or rolled back), so its text is never sent from here.
         set({ leaving: true })
         try {
-          await settleOp()
+          await settleOp(c)
         } finally {
-          if (at === epoch) set({ leaving: false })
+          if (owns(c)) set({ leaving: false })
         }
-        // The file was let go (drop) or another one opened meanwhile: nothing of this file is left to release.
-        if (at !== epoch) return true
+        if (!owns(c)) return true
       }
       const b = get().buffer
       clearTimer()
@@ -316,29 +378,36 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         set({ leaving: true })
         try {
           // A save in flight counts: an undo back to the saved text reads clean while the computer is about to hold the typed text.
-          if ((isDirty(b) || b.saving !== null) && !b.readOnly && !get().offer) await saveNow()
+          if ((isDirty(b) || b.saving !== null) && !b.readOnly && !get().offer) {
+            await saveNow()
+            if (!owns(c)) return true
+          }
           // Re-read: the save (or the owner, before the flag) may have left something unsaved.
           const after = get().buffer
           if (after?.conflict) return false
-          if (after && isDirty(after) && !get().offer) {
+          if (after && mustKeep(after) && !get().offer) {
             try {
               await storeDraft(after)
+              if (!owns(c)) return true
               await flushDrafts()
+              if (!owns(c)) return true
             } catch (e) {
+              if (!owns(c)) return true
               // Neither the computer nor the phone holds it: the file stays open, so the text is not lost.
               toast.error(`Your unsaved text couldn’t be kept: ${errorMessage(e)} It stays open here; try again when your computer is reachable.`)
               return false
             }
           }
         } finally {
-          set({ leaving: false })
+          if (owns(c)) set({ leaving: false })
         }
       }
+      // No wait since the last check: this file is still the open one.
       epoch++
       revision++
       op = null
       clearHistory()
-      set({ buffer: null, offer: null, applying: false, loadError: '', pendingSelection: null })
+      set({ buffer: null, offer: null, applying: false, loadError: '', pendingSelection: null, loading: false })
       return true
     }
 
@@ -361,27 +430,35 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         wanted = { folder, path }
         const mine = ++openId
         const released = await release()
-        if (mine !== openId) return false
+        // A newer open, or a drop / leave (nothing or another file wanted now), took over while this waited.
+        if (mine !== openId || wanted?.folder !== folder || wanted?.path !== path) return false
         if (!released) {
           // A conflict on the open file needs an answer first; that file stays the current one.
           wanted = previous
           return false
         }
-        const at = ++epoch
+        ++epoch
+        const c = claim()
         revision++
         op = null
         clearHistory()
         set({ buffer: null, loading: true, loadError: '', offer: null, applying: false, pendingSelection: null })
         try {
+          // A save of a file that was let go without waiting (drop) may still be on its way: read after it is
+          // answered, so the read already holds it and a draft that matches the read is really on the computer.
+          while (inflight) {
+            await inflight
+            if (!owns(c)) return false
+          }
           const file: NovelTextFile = await link.invoke('novel:readFile', folder, path)
-          if (at !== epoch) return false
+          if (!owns(c)) return false
           const offer = draftToOffer(findDraft(await drafts(), folder, path, computerId()), file)
-          if (at !== epoch) return false
+          if (!owns(c)) return false
           set({ buffer: loadBuffer(folder, file), loading: false, offer })
           if (!offer) void forgetDraft(folder, path)
           return true
         } catch (e) {
-          if (at !== epoch) return false
+          if (!owns(c)) return false
           wanted = null
           set({ loading: false, loadError: errorMessage(e) })
           return false
@@ -429,19 +506,19 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         const historyBefore = history
         // This operation owns the save until it is settled; saveNow() and release() wait for `done`.
         const token = ++opSeq
-        const at = epoch
         let settle = (): void => undefined
         const done = new Promise<void>((resolve) => (settle = resolve))
         op = { token, done }
         /** Still this operation's: not dropped, left or replaced by another file or another replacement. */
-        const mine = (): boolean => op?.token === token && epoch === at
+        const c = claim(token)
+        const mine = (): boolean => owns(c)
         // No typing, undo or redo until this is settled, so a failed replacement can always be taken back out cleanly.
         set({ applying: true })
         try {
           revision++
           setHistory(recordStep(history, previous, text))
           update((b) => withSnapshot(edit(b, text)))
-          await saveQueued()
+          await saveQueued(c)
           // Outdated (the file was let go, maybe opened again with another replacement): touch nothing.
           if (!mine()) return false
           const b = get().buffer
@@ -478,16 +555,28 @@ export function createEditor(now: () => number = Date.now): EditorStore {
         const b0 = get().buffer
         if (!b0 || b0.path !== path) return 'Another scene is open now, so nothing was restored.'
         if (b0.readOnly) return 'This scene is read-only, so nothing was restored.'
+        // A second tap while a restore is still saving the unsaved typing first: that restore goes on, this one stops.
+        if (restoring && owns(restoring)) return 'A restore is already under way, so this one was not started.'
         if (!editable()) return 'The scene is busy, so nothing was restored. Try again.'
-        // Unsaved typing is not on the computer yet: save it first so the restore's snapshot keeps it.
-        await saveNow()
-        const b = get().buffer
-        if (!b || b.path !== path) return 'Another scene is open now, so nothing was restored.'
-        if (b.conflict) return 'The scene is in conflict with the computer: choose which text to keep first.'
-        // A stale error on a clean buffer (nothing left to send) is not a reason to refuse.
-        if (b.saving !== null || isDirty(b)) return 'Your latest changes could not be saved yet, so nothing was restored.'
-        if (b.text.replace(/\r\n/g, '\n') === text.replace(/\r\n/g, '\n')) return null
-        return (await get().applyText(text)) ? null : 'The restored text could not be saved, so the scene is unchanged.'
+        const c = claim()
+        const folder = b0.folder
+        restoring = c
+        try {
+          // Unsaved typing is not on the computer yet: save it first so the restore's snapshot keeps it.
+          await saveNow()
+          const b = get().buffer
+          // Dropped and opened again (even the same scene) while that save waited: the restore belonged to the old one.
+          if (!owns(c) || !b || b.folder !== folder || b.path !== path) return 'The scene was closed or changed meanwhile, so nothing was restored.'
+          if (b.conflict) return 'The scene is in conflict with the computer: choose which text to keep first.'
+          // A stale error on a clean buffer (nothing left to send) is not a reason to refuse.
+          if (b.saving !== null || isDirty(b)) return 'Your latest changes could not be saved yet, so nothing was restored.'
+          if (b.text.replace(/\r\n/g, '\n') === text.replace(/\r\n/g, '\n')) return null
+          const restored = await get().applyText(text)
+          if (!owns(c)) return 'The scene was closed while the restored text was being saved.'
+          return restored ? null : 'The restored text could not be saved, so the scene is unchanged.'
+        } finally {
+          if (restoring === c) restoring = null
+        }
       },
 
       useDisk: () => {
@@ -525,7 +614,8 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       resync: async () => {
         const b = get().buffer
         if (!b || get().offer) return
-        if (isDirty(b)) {
+        // Something the computer has not confirmed (unsaved text, a conflict, an undo during a save) is sent, never reloaded over.
+        if (mustKeep(b)) {
           if (!b.conflict) await saveNow()
           return
         }
