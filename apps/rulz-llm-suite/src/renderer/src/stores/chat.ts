@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { toast } from 'sonner'
 import type {
   Attachment,
+  ChatExportScope,
   ChatMessage,
   Conversation,
   FileToolScope,
@@ -9,6 +10,7 @@ import type {
   ConversationSummary,
   Preset,
   ReOutcome,
+  ReplacedReply,
   ReSession,
   SamplingParams,
   StreamEvent,
@@ -16,6 +18,7 @@ import type {
   ToolResult,
   WireMessage
 } from '@shared/types'
+import { editedReply, replacedRepliesOf } from '@shared/types'
 import { DEFAULT_SAMPLING } from '@shared/defaults'
 import { type AllModeDefaults, modePromptExtra, modeSampling, withPromptExtra } from '@shared/modes'
 import { errorMessage, invoke, on } from '../lib/api'
@@ -159,6 +162,12 @@ interface ChatState {
   editMessage: (messageId: string, content: string, resend: boolean) => Promise<void>
   deleteMessage: (messageId: string) => void
   branchFrom: (messageId: string) => Promise<void>
+  /** Thumbs up or down on an assistant reply; the same rating again takes it back. */
+  rateMessage: (messageId: string, rating: 'up' | 'down') => void
+  /** Exports a chat, a folder of chats or all chats as Markdown or JSON files into a folder the user picks. */
+  exportChats: (scope: ChatExportScope, format: 'markdown' | 'json') => Promise<void>
+  /** Exports rated, edited and regenerated replies as train.jsonl, pairs.jsonl and manifest.json into a new folder. */
+  exportTraining: (scope: ChatExportScope) => Promise<void>
   stop: () => void
   rename: (id: string, title: string) => Promise<void>
   togglePin: (id: string) => Promise<void>
@@ -246,6 +255,17 @@ function reCopy(re: ReSession | undefined): ReSession | undefined {
 /** Last part of a path. */
 function baseName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+}
+
+/**
+ * The replies a regenerate removed, waiting for the new reply to carry them (chat export uses them as the rejected side of
+ * a pair). Only the new reply for the same prompt (the message `afterId`) takes them.
+ */
+let replacedPending: { afterId: string; replies: ReplacedReply[] } | null = null
+
+/** Saves every chat whose save is still waiting, so an export reads what the window shows. */
+async function flushUnsaved(): Promise<void> {
+  await Promise.all([...unsaved.values()].map((c) => persistNow(c)))
 }
 
 // ---- Persistence (debounced per conversation) ----
@@ -809,9 +829,11 @@ export const useChat = create<ChatState>((set, get) => {
     } else {
       history = conv.messages
       messageId = uid()
+      const replaced = replacedPending && replacedPending.afterId === history.at(-1)?.id ? replacedPending.replies : []
+      replacedPending = null
       conv = {
         ...conv,
-        messages: [...conv.messages, { id: messageId, role: 'assistant', content: '', createdAt: Date.now() }]
+        messages: [...conv.messages, { id: messageId, role: 'assistant', content: '', ...(replaced.length ? { replacedReplies: replaced } : {}), createdAt: Date.now() }]
       }
     }
     conv = { ...conv, modelId, updatedAt: Date.now() }
@@ -1180,6 +1202,9 @@ export const useChat = create<ChatState>((set, get) => {
       const idx = cur.messages.findIndex((m) => m.id === messageId)
       if (idx < 0) return
       const keep = cur.messages[idx].role === 'assistant' ? idx : idx + 1
+      // The reply this removes becomes the rejected side of a pair for the new one.
+      const replies = replacedRepliesOf(cur.messages[keep])
+      replacedPending = replies.length && keep > 0 ? { afterId: cur.messages[keep - 1].id, replies } : null
       await startGeneration({ ...cur, messages: cur.messages.slice(0, keep) }, 'new')
     },
 
@@ -1205,7 +1230,8 @@ export const useChat = create<ChatState>((set, get) => {
         if (refusal) return void toast(refusal)
         await startGeneration({ ...cur, messages: editMessages(cur.messages, messageId, content, true) }, 'new')
       } else {
-        get().mutateCurrent((c) => ({ ...c, messages: editMessages(c.messages, messageId, content, false) }))
+        // An assistant reply keeps the model's own text the first time the user changes it (a pair for training data).
+        get().mutateCurrent((c) => ({ ...c, messages: c.messages.map((m) => (m.id === messageId ? editedReply(m, content) : m)) }))
       }
     },
 
@@ -1251,6 +1277,45 @@ export const useChat = create<ChatState>((set, get) => {
       set({ current: branch, tokenCount: null })
       get().refreshTokenCount()
       toast.success('Branched into a new chat')
+    },
+
+    rateMessage: (messageId, rating) => {
+      get().mutateCurrent((c) => ({
+        ...c,
+        messages: c.messages.map((m) => {
+          if (m.id !== messageId || m.role !== 'assistant') return m
+          const { rating: _old, ...rest } = m
+          return m.rating === rating ? rest : { ...rest, rating }
+        })
+      }))
+    },
+
+    exportChats: async (scope, format) => {
+      try {
+        await flushUnsaved()
+        const r = await invoke('chatExport:docs', { scope, format })
+        if (!r) return
+        const dir = r.outDir
+        toast.success(`Exported ${r.files.length} ${r.files.length === 1 ? 'chat' : 'chats'}`, { action: { label: 'Show folder', onClick: () => void invoke('shell:showItem', dir) } })
+        if (r.skipped.length) toast.warning(`${r.skipped.length} ${r.skipped.length === 1 ? 'chat was' : 'chats were'} left out because they could not be read.`)
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
+    },
+
+    exportTraining: async (scope) => {
+      try {
+        await flushUnsaved()
+        const r = await invoke('chatExport:training', { scope })
+        if (!r) return
+        const dir = r.outDir
+        toast.success(`Exported ${r.train} training ${r.train === 1 ? 'row' : 'rows'} and ${r.pairs} ${r.pairs === 1 ? 'pair' : 'pairs'}`, {
+          action: { label: 'Show folder', onClick: () => void invoke('shell:showItem', dir) }
+        })
+        if (!r.train && !r.pairs) toast('Nothing was marked for training in these chats yet. Rate replies with the thumbs, edit them or regenerate them first.')
+      } catch (e) {
+        toast.error(errorMessage(e))
+      }
     },
 
     stop: () => stopTurn(),

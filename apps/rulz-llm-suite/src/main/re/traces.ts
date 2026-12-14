@@ -359,7 +359,12 @@ export function scrub(text: string): string {
  * invalid "\u" escape behind.
  */
 export function sampleLine(sample: TrainingSample): string {
-  return JSON.stringify(sample, (_key, value: unknown) => (typeof value === 'string' ? scrub(value) : value))
+  return scrubbedLine(sample)
+}
+
+/** Any value as one JSON line, with email addresses replaced in its strings (the rule of sampleLine). */
+export function scrubbedLine(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => (typeof v === 'string' ? scrub(v) : v))
 }
 
 /** A session to export: a chat with its RE details, or an API session (`source` names the app). */

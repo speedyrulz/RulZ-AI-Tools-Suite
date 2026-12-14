@@ -863,7 +863,76 @@ export interface ChatMessage {
   toolCalls?: ToolCall[]
   /** The user stopped this reply to add a note (Send now); the next user message carries its thinking. */
   interrupted?: boolean
+  /** The user's verdict on this assistant reply (thumbs up or down). Absent = unrated, which is what chats saved before ratings read as. */
+  rating?: 'up' | 'down'
+  /** The model's own text of this assistant reply, kept when the user first edited it (`content` is then the edited text). */
+  originalContent?: string
+  /** Replies to the same prompt that the user regenerated away before this one (oldest first, at most REPLACED_REPLIES_MAX). */
+  replacedReplies?: ReplacedReply[]
   createdAt: number
+}
+
+/** A reply the user regenerated away: what chat export needs to use it as the rejected side of a pair. */
+export interface ReplacedReply {
+  id: string
+  content: string
+  reasoning?: string
+  rating?: 'up' | 'down'
+  /** The reply ended on an error, was stopped, or hit the token limit, so it never counts as a rejected answer. */
+  incomplete?: boolean
+  createdAt: number
+}
+
+/** The most replaced replies one reply keeps. */
+export const REPLACED_REPLIES_MAX = 8
+
+/** What a regenerate keeps of the reply it removes (and of the ones that reply had already replaced); [] when it is not a plain text reply. */
+export function replacedRepliesOf(removed: ChatMessage | undefined): ReplacedReply[] {
+  if (!removed || removed.role !== 'assistant' || removed.toolCalls?.length || (!removed.content.trim() && !removed.reasoning?.trim())) return []
+  const incomplete = !!removed.error || !!removed.interrupted || removed.stats?.stopReason === 'stopped' || removed.stats?.stopReason === 'length'
+  const mine: ReplacedReply = {
+    id: removed.id,
+    content: removed.content,
+    ...(removed.reasoning ? { reasoning: removed.reasoning } : {}),
+    ...(removed.rating ? { rating: removed.rating } : {}),
+    ...(incomplete ? { incomplete: true } : {}),
+    createdAt: removed.createdAt
+  }
+  return [...(removed.replacedReplies ?? []), mine].slice(-REPLACED_REPLIES_MAX)
+}
+
+/** The message after the user edited its text: an assistant reply keeps the model's own text the first time it changes. */
+export function editedReply(m: ChatMessage, content: string): ChatMessage {
+  const keep = m.role === 'assistant' && !m.toolCalls?.length && m.originalContent === undefined && m.content !== content
+  return { ...m, content, ...(keep ? { originalContent: m.content } : {}) }
+}
+
+/** Where a chat export reads its chats from. */
+export type ChatExportScope = { type: 'chat'; id: string } | { type: 'folder'; folder: string } | { type: 'all' }
+
+export interface ChatDocsExportRequest {
+  scope: ChatExportScope
+  format: 'markdown' | 'json'
+}
+
+export interface ChatDocsExportResult {
+  /** The folder the files went into. */
+  outDir: string
+  files: string[]
+  /** Chats that could not be read (id and why), left out. */
+  skipped: { id: string; reason: string }[]
+}
+
+export interface ChatTrainingExportRequest {
+  scope: ChatExportScope
+}
+
+export interface ChatTrainingExportResult {
+  outDir: string
+  train: number
+  pairs: number
+  chats: number
+  dropped: Record<string, number>
 }
 
 export interface Conversation {
