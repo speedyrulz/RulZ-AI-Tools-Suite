@@ -23,13 +23,19 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from image_detection import DetectionService, ModelError, ModelServerDown
 from image_detection.rubrics import TAG_ID_RE
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, ValidationError, field_validator, model_validator
 
 from .checklists import ChecklistError, ChecklistStore
 from .config import AppSettings
 from .folder import pick_folder
+from .review import (
+    CAPPED_MESSAGE, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path, public_near_miss, scan_root_of,
+    read_near_misses, wrong_examples,
+)
 from .runs import FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
-from .storage import RunStorage, is_visible, json_bytes, run_tags, sweep_zips
+from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
+from .seen import SEEN_FILE
+from .storage import RUN_FOLDER_RE, RunStorage, is_visible, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
 
 log = logging.getLogger("crawler_app.server")
@@ -192,6 +198,103 @@ class RunIn(BaseModel):
         ]
 
 
+class LabelIn(BaseModel):
+    tag_id: str = Field(max_length=64)
+    key: str = Field(min_length=1, max_length=300)  # a match's file name, or "nm:<sha256>" for a near-miss
+    value: StrictBool | None  # true = it really matches the description, false = it does not, null = clear the mark
+
+
+class SuggestIn(BaseModel):
+    tag_id: str = Field(max_length=64)
+    rubric: str | None = Field(default=None, max_length=2000)  # the checklist to improve; default: the run's own
+
+
+class RecheckIn(BaseModel):
+    """A re-check of an earlier search's pictures: the descriptions to use (their checklists replace the old
+    ones), and optionally another mode / near-duplicate setting."""
+
+    tags: list[TagIn] = Field(min_length=1, max_length=MAX_TAGS)
+    mode: Literal["any", "all"] | None = None
+    near_duplicates: Literal["off", "strict", "loose"] | None = None
+
+    @model_validator(mode="after")
+    def _unique(self) -> RecheckIn:
+        ids = [t.id for t in self.tags]
+        if len(set(ids)) != len(ids):
+            raise ValueError("each description needs its own tag name")
+        return self
+
+
+class QueueMoveIn(BaseModel):
+    id: str = Field(max_length=64)
+    direction: Literal["up", "down"]
+
+
+class QueueIdIn(BaseModel):
+    id: str = Field(max_length=64)
+
+
+def run_options(body: RunIn, folder: str | None, **extra: Any) -> RunOptions:
+    return RunOptions(
+        url=body.url or "",
+        folder=folder,
+        recursive=body.recursive,
+        tags=body.run_tags(),
+        mode=body.mode,
+        near_duplicates=body.near_duplicates,
+        threshold=body.threshold,
+        max_pages=body.max_pages,
+        max_depth=body.max_depth,
+        max_images=body.max_images,
+        respect_robots=body.respect_robots,
+        stay_in_path=body.stay_in_path,
+        page_delay_s=body.page_delay_s,
+        prefer_originals=body.prefer_originals,
+        min_megapixels=body.min_megapixels,
+        scheme_guessed=body.scheme_guessed,
+        follow_include=body.follow_include,
+        follow_exclude=body.follow_exclude,
+        **extra,
+    )
+
+
+def _source_key(o: RunOptions) -> str:
+    """What a search reads, for telling apart searches that would do the same work."""
+    if o.recheck_from is not None:
+        return f"recheck:{o.recheck_from}"
+    return os.path.normcase(o.folder) if o.folder else o.url
+
+
+def run_in_from_meta(meta: dict[str, Any]) -> RunIn:
+    """A finished run's own start request, rebuilt from its matches.json (format 1 runs too), for "Run again".
+    ValueError when it cannot be: a re-check has no source of its own, and a damaged file may not validate."""
+    if meta.get("source") == "recheck":
+        raise ValueError("A re-check has nothing of its own to run again; run the original search again instead.")
+    opts = meta.get("options") if isinstance(meta.get("options"), dict) else {}
+    data: dict[str, Any] = {
+        k: opts[k] for k in RunIn.model_fields
+        if k in opts and k not in ("url", "folder", "tag", "tags", "mode", "near_duplicates", "scheme_guessed")
+    }
+    data["tags"] = [
+        {"id": t["id"], "rubric": t.get("rubric", ""), "threshold": t.get("threshold"), "prompt": t.get("prompt") or ""}
+        for t in run_tags(meta)
+    ]
+    data["mode"] = meta.get("mode") if meta.get("mode") in ("any", "all") else "any"
+    # a run from before 1.11.0 had no near-duplicate filter: "the same settings" means off
+    data["near_duplicates"] = meta.get("near_duplicates") if meta.get("near_duplicates") in ("off", "strict", "loose") else "off"
+    start = meta.get("start_url")
+    if meta.get("source") == "folder":
+        data["folder"] = opts.get("folder") or start
+    else:
+        data["url"] = opts.get("url") or start
+    try:
+        body = RunIn(**data)
+    except ValidationError as e:
+        raise ValueError(f"That search's settings cannot be read: {e.errors()[0]['msg']}") from e
+    body.scheme_guessed = bool(opts.get("scheme_guessed"))
+    return body
+
+
 def resolve_folder(folder: str) -> str:
     """The folder to scan as an absolute path; ValueError if it isn't one. Touches the disk: call it
     in a worker thread."""
@@ -201,7 +304,7 @@ def resolve_folder(folder: str) -> str:
     return str(path.resolve())
 
 
-_FOLDER_RE = re.compile(r"^[\w.-]{1,200}$")
+_FOLDER_RE = RUN_FOLDER_RE
 
 
 def _summary(name: str, doc: dict[str, Any]) -> dict[str, Any]:
@@ -287,7 +390,9 @@ class HistoryIndex:
                     hit = (stamp, summary)
                     with self._lock:
                         self._summaries[folder.name] = hit
-                items.append(dict(hit[1]))  # a copy: callers add the live run's state to it
+                # a copy: callers add the live run's state to it. has_seen is not cached with the summary: a run's
+                # seen.json.gz is written before its matches.json ends, but a stat is cheap and always right.
+                items.append({**hit[1], "has_seen": (folder / SEEN_FILE).is_file()})
         with self._lock:
             for gone in set(self._summaries) - found:
                 del self._summaries[gone]
@@ -330,6 +435,8 @@ def create_app(
     hosts = LOOPBACK_HOSTS | {h.strip().lower() for h in allowed_hosts if h.strip()}
     history = HistoryIndex(settings.output_dir)
     checklists = ChecklistStore(settings.checklists_path)
+    queue_store = QueueStore(settings.queue_path)
+    labels_store = LabelStore()
     zip_dir = settings.output_dir / ZIP_DIR_NAME
 
     @asynccontextmanager
@@ -350,9 +457,17 @@ def create_app(
             relaunch = launch_chromium
             b = await relaunch()
         app.state.manager = RunManager(settings, svc, b, relaunch=relaunch)
+        runner = QueueRunner(
+            queue_store, start_queue_item, lambda: app.state.manager.runs, tick_s=settings.queue_tick_s
+        )
+        app.state.queue_runner = runner
+        runner.start_task()
         try:
             yield
         finally:
+            # The queue first: a search it started is cancelled by the manager below and must stay "running"
+            # in queue.json, so that it waits again after the next start.
+            await runner.stop()
             await app.state.manager.shutdown()
             if pw is not None:
                 await close_quietly("browser", app.state.manager.browser.close)  # a hung Chromium must not hold up shutdown
@@ -459,58 +574,50 @@ def create_app(
         await _checklist_call(checklists.delete, body.name)
         return {"deleted": body.name}
 
-    @app.post("/api/runs")
-    async def create_run(body: RunIn, request: Request):
-        mgr = _manager(request)
-        folder = None
-        if body.folder:
-            try:
-                folder = await asyncio.to_thread(resolve_folder, body.folder)
-            except (ValueError, OSError) as e:
-                raise HTTPException(422, str(e))
+    async def _folder_of(body: RunIn) -> str | None:
+        """The folder to scan, checked on disk (422 if it isn't one); None for a website."""
+        if not body.folder:
+            return None
+        try:
+            return await asyncio.to_thread(resolve_folder, body.folder)
+        except (ValueError, OSError) as e:
+            raise HTTPException(422, str(e))
+
+    async def _begin(mgr: RunManager, opts: RunOptions, queue_start: bool = False) -> Run:
+        """Starts a search: the model must be up, Chromium running (websites), and no search already running
+        the same work (409). Every way of starting one goes through here: Start, Run again, Re-check, the queue.
+        A queue start (`queue_start`) is also checked, in the same step that registers the run, for the queue
+        not being paused and for no search of any kind running: a manual start that came in during the awaits
+        above is seen, and the item waits instead."""
         if (await mgr.svc.health())["server"] != "up":
             raise ModelServerDown("health check failed")
-        if not folder:
+        if not opts.folder and opts.recheck_from is None:
             await mgr.ensure_browser()
         # No await from here to create(): two identical Start clicks cannot both pass. A page reloaded
         # during a slow start would otherwise start a second run on the same GPUs.
-        source = os.path.normcase(folder) if folder else body.url
-        wanted = sorted((t.id, t.rubric) for t in body.tags)
+        if queue_start and (queue_store.paused or any(r.status not in FINAL_STATUSES for r in mgr.runs.values())):
+            raise QueueNotNow()
+        source = _source_key(opts)
+        wanted = sorted((t["id"], t["rubric"]) for t in opts.tags)
         for other in mgr.runs.values():
             if (
                 other.status not in FINAL_STATUSES
-                and (os.path.normcase(other.opts.folder) if other.opts.folder else other.opts.url) == source
-                and other.opts.mode == body.mode
+                and _source_key(other.opts) == source
+                and other.opts.mode == opts.mode
                 and sorted((t["id"], t["rubric"]) for t in other.opts.tags) == wanted
-                # link patterns tell website searches apart; folder scans ignore them
+                # link patterns tell website searches apart; folder scans (and re-checks) ignore them
                 and (
-                    folder is not None
-                    or (other.opts.follow_include == body.follow_include and other.opts.follow_exclude == body.follow_exclude)
+                    bool(opts.folder) or opts.recheck_from is not None
+                    or (other.opts.follow_include == opts.follow_include and other.opts.follow_exclude == opts.follow_exclude)
                 )
             ):
                 raise HTTPException(409, "This search is already running.")
-        run = mgr.create(
-            RunOptions(
-                url=body.url or "",
-                folder=folder,
-                recursive=body.recursive,
-                tags=body.run_tags(),
-                mode=body.mode,
-                near_duplicates=body.near_duplicates,
-                threshold=body.threshold,
-                max_pages=body.max_pages,
-                max_depth=body.max_depth,
-                max_images=body.max_images,
-                respect_robots=body.respect_robots,
-                stay_in_path=body.stay_in_path,
-                page_delay_s=body.page_delay_s,
-                prefer_originals=body.prefer_originals,
-                min_megapixels=body.min_megapixels,
-                scheme_guessed=body.scheme_guessed,
-                follow_include=body.follow_include,
-                follow_exclude=body.follow_exclude,
-            )
-        )
+        return mgr.create(opts)
+
+    @app.post("/api/runs")
+    async def create_run(body: RunIn, request: Request):
+        folder = await _folder_of(body)
+        run = await _begin(_manager(request), run_options(body, folder))
         return {"run_id": run.id}
 
     @app.post("/api/pick-folder")
@@ -613,11 +720,10 @@ def create_app(
     async def download_file(run_id: str, name: str, request: Request):
         run = _run(request, run_id)
         # Only names this run saved are served, so no path can escape the run folder.
-        if run.storage is None or not run.storage.has_file(name):
+        path = run.storage.file_path(name) if run.storage is not None else None  # None also for a link leaving the folder
+        if path is None or not await asyncio.to_thread(path.is_file):  # deleted by hand
             raise HTTPException(404, "no such file")
-        if not await asyncio.to_thread((run.storage.folder / name).is_file):  # deleted by hand
-            raise HTTPException(404, "no such file")
-        return FileResponse(run.storage.folder / name)
+        return FileResponse(path)
 
     # ---- history: every run folder on disk, including ones from before this app was started ----
 
@@ -654,14 +760,245 @@ def create_app(
         st = await asyncio.to_thread(_history_storage, name)
         # Only names listed in matches.json, so no path can escape; the listing is cached, so check
         # the file is still there (it may have been deleted by hand since).
-        if not st.has_file(file) or not await asyncio.to_thread((st.folder / file).is_file):
+        path = st.file_path(file)
+        if path is None or not await asyncio.to_thread(path.is_file):
             raise HTTPException(404, "no such file")
-        return FileResponse(st.folder / file)
+        return FileResponse(path)
 
     @app.get("/api/history/{name}/zip")
     async def history_zip(name: str, min_confidence: float = 0.0, tag: str | None = None):
         st = await asyncio.to_thread(_history_storage, name)
         return _send_zip(st, min_confidence, tag)
+
+    # ---- review and teach (1.12.0): near-misses, marks, a tighter checklist, re-check, export ----------------
+    # All of these work on a run folder by its name, through the history, so they serve a run that has just
+    # finished and one from last month alike. matches.json is never changed by any of them.
+
+    async def _in_thread(fn, *args):
+        """Runs blocking work (disk reads, with HTTPException refusals inside) in a worker thread."""
+        return await asyncio.to_thread(fn, *args)
+
+    def _tag_of(st: RunStorage, tag_id: str) -> dict[str, Any]:
+        tag = next((t for t in run_tags(st.meta) if t["id"] == tag_id), None)
+        if tag is None:
+            raise HTTPException(422, "that search has no description with this tag name")
+        return tag
+
+    @app.get("/api/history/{name}/review")
+    async def review_data(name: str):
+        def work():
+            st = _history_storage(name)
+            near, capped = read_near_misses(st.folder)
+            return {
+                "near_misses": [public_near_miss(n) for n in near],
+                "near_misses_capped": capped,
+                "capped_message": CAPPED_MESSAGE,
+                "labels": labels_store.read(st.folder),
+            }
+
+        return await _in_thread(work)
+
+    @app.get("/api/history/{name}/near-miss/{sha256}")
+    async def near_miss_file(name: str, sha256: str):
+        def work():
+            st = _history_storage(name)
+            near, _ = read_near_misses(st.folder)
+            entry = next((n for n in near if n["sha256"] == sha256), None)  # only hashes listed in near_misses.json
+            path = near_miss_path(st.folder, entry, scan_root_of(st.meta)) if entry is not None else None
+            if path is None or not path.is_file():
+                raise HTTPException(404, "no such file")
+            return path
+
+        return FileResponse(await _in_thread(work))
+
+    @app.post("/api/history/{name}/labels")
+    async def review_label(name: str, body: LabelIn):
+        def work():
+            st = _history_storage(name)
+            _tag_of(st, body.tag_id)
+            near, _ = read_near_misses(st.folder)
+            keys = {e["file"] for e in st.entries_copy()} | {n["key"] for n in near}
+            if body.key not in keys:  # also keeps any made-up key (a path, say) out of labels.json
+                raise HTTPException(422, "that picture is not part of this search")
+            try:
+                return labels_store.set(st.folder, body.tag_id, body.key, body.value)
+            except LabelError as e:
+                raise HTTPException(e.status, e.message)
+
+        return {"tag_id": body.tag_id, "marks": await _in_thread(work)}
+
+    @app.post("/api/history/{name}/suggest")
+    async def review_suggest(name: str, body: SuggestIn, request: Request):
+        def prepare():
+            st = _history_storage(name)
+            tag = _tag_of(st, body.tag_id)
+            near, _ = read_near_misses(st.folder)
+            wrong = wrong_examples(body.tag_id, labels_store.read(st.folder), st.meta, st.entries_copy(), near)
+            return tag, wrong
+
+        tag, wrong = await _in_thread(prepare)
+        if not wrong:
+            raise HTTPException(
+                400, "Nothing is marked wrong for this description yet: mark a match as Wrong, or a near-miss as Right."
+            )
+        rubric = (body.rubric if body.rubric is not None else tag.get("rubric")) or ""
+        if not rubric.strip():
+            raise HTTPException(422, "This description has no checklist to improve.")
+        try:
+            new = await _manager(request).svc.refine_rubric(
+                rubric, [(kind, text) for kind, text, _ in wrong], tag.get("prompt") or ""
+            )
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        except ModelError as e:
+            raise HTTPException(502, str(e))
+        return {
+            "rubric": new[:2000],
+            "examples": len(wrong),
+            "false_positives": sum(1 for k, _, _ in wrong if k == "false_positive"),
+            "missed": sum(1 for k, _, _ in wrong if k == "missed"),
+        }
+
+    @app.post("/api/history/{name}/recheck")
+    async def review_recheck(name: str, body: RecheckIn, request: Request):
+        mgr = _manager(request)
+
+        def prepare():
+            st = _history_storage(name)
+            return dict(st.meta), run_tags(st.meta)
+
+        meta, old = await _in_thread(prepare)
+        if any(r.storage is not None and r.storage.folder.name == name and not r.finished for r in mgr.runs.values()):
+            raise HTTPException(409, "That search is still running; wait until it has finished.")
+        old_thr = {t["id"]: t.get("threshold") for t in old}
+        default_thr = meta.get("threshold") if isinstance(meta.get("threshold"), (int, float)) else 0.7
+        tags = [
+            {"id": t.id, "rubric": t.rubric, "prompt": t.prompt,
+             "threshold": t.threshold if t.threshold is not None
+             else (old_thr.get(t.id) if isinstance(old_thr.get(t.id), (int, float)) else default_thr)}
+            for t in body.tags
+        ]
+        opts = meta.get("options") if isinstance(meta.get("options"), dict) else {}
+        mp = opts.get("min_megapixels")
+        near_dup = body.near_duplicates or (
+            meta.get("near_duplicates") if meta.get("near_duplicates") in ("off", "strict", "loose") else "off"
+        )
+        mode = body.mode or (meta.get("mode") if meta.get("mode") in ("any", "all") else "any")
+        run = await _begin(
+            mgr,
+            RunOptions(
+                url="", folder=None, recheck_from=name, tags=tags, mode=mode, near_duplicates=near_dup,
+                threshold=tags[0]["threshold"], max_images=1_000_000,
+                min_megapixels=float(mp) if isinstance(mp, (int, float)) and mp >= 0 else 0.0,
+            ),
+        )
+        return {"run_id": run.id}
+
+    @app.get("/api/history/{name}/labels-export")
+    async def review_export(name: str, tag: str):
+        def work():
+            st = _history_storage(name)
+            _tag_of(st, tag)
+            near, _ = read_near_misses(st.folder)
+            spec, files = export_labels(st.folder, st.meta, tag, labels_store.read(st.folder), st.entries_copy(), near)
+            if not spec["images"]:
+                raise HTTPException(400, "Nothing is marked for this description yet: mark some pictures Right or Wrong first.")
+            return st, spec, files
+
+        st, spec, files = await _in_thread(work)
+        return StreamingResponse(
+            iter_export_zip(spec, files),
+            media_type="application/zip",
+            headers={"Content-Disposition": _attachment(f"{st.folder.name}_{tag}_labels.zip")},
+        )
+
+    @app.post("/api/history/{name}/rerun-new")
+    async def rerun_new(name: str, request: Request):
+        """"Run again, new images only": a new search with this one's source, settings, descriptions and
+        checklists that skips what this one saw."""
+        def prepare():
+            st = _history_storage(name)
+            return run_in_from_meta(dict(st.meta))
+
+        try:
+            body = await _in_thread(prepare)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        folder = await _folder_of(body)
+        run = await _begin(_manager(request), run_options(body, folder, skip_seen_from=name))
+        return {"run_id": run.id}
+
+    # ---- the search queue (1.12.0) ----------------------------------------------------------------------------
+
+    def _queue_label(body: RunIn, folder: str | None) -> str:
+        what = ", ".join((t.prompt or t.id.replace("_", " ")).strip() for t in body.tags or [])
+        where = f"folder {folder}" if folder else (urlsplit(body.url or "").netloc or body.url or "?")
+        return f"{what} in {where}"
+
+    async def start_queue_item(item: dict[str, Any]) -> Run:
+        try:
+            body = RunIn.model_validate(item["request"])
+        except ValidationError as e:
+            raise HTTPException(422, f"The saved search cannot be read: {e.errors()[0]['msg']}")
+        body.scheme_guessed = bool(item.get("scheme_guessed"))
+        folder = await _folder_of(body)
+        return await _begin(app.state.manager, run_options(body, folder), queue_start=True)
+
+    def _queue_view() -> dict[str, Any]:
+        runner = getattr(app.state, "queue_runner", None)
+        return {**queue_store.snapshot(), "note": runner.note if runner is not None else ""}
+
+    async def _queue_call(fn, *args):
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except QueueError as e:
+            raise HTTPException(e.status, e.message)
+
+    @app.get("/api/queue")
+    async def queue_list():
+        return _queue_view()
+
+    @app.post("/api/queue")
+    async def queue_add(body: RunIn):
+        # Checked as starting would (the request model's 422s, the folder), but not started.
+        folder = await _folder_of(body)
+        request = body.model_dump(mode="json", exclude={"tag"})
+        if folder:
+            request["folder"] = folder
+        await _queue_call(queue_store.add, request, body.scheme_guessed, _queue_label(body, folder))
+        return _queue_view()
+
+    @app.post("/api/queue/move")
+    async def queue_move(body: QueueMoveIn):
+        await _queue_call(queue_store.move, body.id, body.direction)
+        return _queue_view()
+
+    @app.post("/api/queue/remove")
+    async def queue_remove(body: QueueIdIn):
+        await _queue_call(queue_store.remove, body.id)
+        return _queue_view()
+
+    @app.post("/api/queue/pause")
+    async def queue_pause():
+        queue_store.paused = True  # the search running now carries on; nothing new starts
+        return _queue_view()
+
+    @app.post("/api/queue/resume")
+    async def queue_resume():
+        queue_store.paused = False
+        return _queue_view()
+
+    @app.post("/api/queue/skip")
+    async def queue_skip(request: Request):
+        runner = getattr(request.app.state, "queue_runner", None)
+        if runner is None or not await runner.skip_current():
+            raise HTTPException(409, "No search from the queue is running.")
+        return _queue_view()
+
+    @app.post("/api/queue/clear")
+    async def queue_clear():
+        await _queue_call(queue_store.clear_finished)
+        return _queue_view()
 
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="ui")

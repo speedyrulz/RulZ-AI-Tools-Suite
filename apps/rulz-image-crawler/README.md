@@ -137,6 +137,48 @@ which may be another site than the page's (an image CDN). A blocked full-size or
 own copy; a picture with no allowed address is not downloaded and counts as *pictures skipped (robots.txt)*.
 Problems names each site that blocked a picture, once.
 
+**Review and teach** (since 1.12.0): on a finished search, the results have a **Matches** and a **Review** tab. Review
+shows what was kept and what was *nearly* kept side by side. A **near-miss** is a picture the model judged without
+error that was not saved as a match, where some description had at least a 0.2 chance of being a yes (a "no" at
+confidence 0.8 counts, one at 0.81 does not; a "yes" under your slider counts). Website searches copy near-misses
+into `<run>\_review\`; folder scans keep only a reference (path, hash, size) and read the original when you open
+it, so a moved or deleted original shows as missing. The list is `_review\near_misses.json`, never `matches.json`.
+At most 1,000 near-misses or 2 GB per search are kept; after that no more are added and the search says
+*Near-miss limit reached (1,000 pictures or 2 GB); no more are kept for review.* Each picture has **Right** and
+**Wrong** buttons (does it really match this description?); marks are per description, saved in
+`<run>\labels.json` (`{"version":1,"labels":{description:{picture:true|false}}}`), and work on older searches too
+(their `matches.json` is never changed). **Suggest a tighter checklist** sends the description's checklist and the
+model's own words for the pictures you marked wrong (at most 50 examples, about 4,000 characters) to the model in
+one text call and shows the old and new checklist side by side; the new one can be edited. **Re-check this
+search** judges the pictures on disk again with the (edited) checklist into a **new** search folder named
+`<date>_recheck_<first description>`; the old search is not touched. A folder scan's original that is gone is
+skipped and counted under errors. **Export marked pictures** downloads a zip in the format
+`image_detection\scripts\eval_labeled.py` reads (`labels.json` plus the pictures, for one description):
+
+```powershell
+Expand-Archive "<the zip>" labeled
+python image_detection\scripts\eval_labeled.py --dir labeled   # precision and recall against your marks
+```
+
+**Only new images** (since 1.12.0): every search writes `seen.json.gz` (the addresses and picture hashes it came
+across, including ones it skipped) in its folder. **Run again, new images only** in Past searches starts a new
+search with the same settings that skips an address seen before without downloading it, and a picture whose hash
+was seen before without judging it (*seen before, skipped*). Skipped addresses don't count toward Max images.
+**Folder re-runs skip by hash only** (the app reads each file to find its hash). A search made before 1.12.0 has no
+list, so its pictures are downloaded again (ones the model already checked are instant, from the cache); the page
+says so.
+
+**Search queue** (since 1.12.0): **Add to queue** puts the search on the page, as filled in, into `queue.json` (next
+to `checklists.json`; `CRAWLER_QUEUE`). Searches run one at a time in order, each starting when no search at all is
+running (a search you start by hand is allowed and the queue waits for it). The queue panel shows each item's
+state (waiting, running, done, failed, skipped), and can move waiting items up or down, remove them, **Pause**
+and **Resume**, **Skip current** and **Clear finished**. After a restart the queue is paused (press Resume) and
+an item that was running waits again. An item the app refuses to start (for example the same search is running)
+is marked failed with the reason and the queue goes on; if the model isn't running the queue waits for it. The
+page learns of changes by asking for the queue every 3 seconds while it is open (no push connection). A `queue.json`
+that can't be read is moved aside as `queue.json.bad-<time>`; one written by a newer version is shown but never
+changed.
+
 **Confidence** is the model's own probability for its yes/no answer, so clear-cut images score ~1.00 and
 borderline ones lower; the slider is most useful for subtle prompts.
 
@@ -154,6 +196,7 @@ Expect roughly 1–2 s per new image for each description; images checked before
 | `image_detection/` | the detection engine and the model files (`LLM/`, downloaded by `scripts/download_model.py`); see its README for the API and tuning knobs |
 | `output/` | saved matches, one folder per run |
 | `checklists.json` | your saved checklists (made when you save the first one) |
+| `queue.json` | the search queue (made when you add the first search) |
 | `logs/` | `llama-server-gpu<N>.log(.err)` and `crawler-app.log` from the launcher |
 | `llama.cpp/` | the llama-server build the model runs in (optional: LM Studio's is used otherwise) |
 | `.venv/` | the app's Python environment |
@@ -168,6 +211,8 @@ number falls back to the default. The detection engine's own knobs (model server
 |---|---|---|
 | `CRAWLER_OUTPUT` | `output` here | where each run's folder is saved |
 | `CRAWLER_CHECKLISTS` | `checklists.json` here | the file the saved checklists are kept in |
+| `CRAWLER_QUEUE` | `queue.json` here | the file the search queue is kept in |
+| `CRAWLER_QUEUE_TICK_S` | `1` | how often the queue looks for the next search to start (seconds) |
 | `CRAWLER_FETCH_CONCURRENCY` | `6` | image downloads at once (still at most two per site) |
 | `CRAWLER_FETCH_TIMEOUT_S` | `20` | seconds before one image download gives up |
 | `CRAWLER_MAX_IMAGE_BYTES` | `41943040` (40 MB) | larger images are skipped |
@@ -181,8 +226,8 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 190 tests, real Chromium + a fake model; no GPU needed
-python -m pytest image_detection    # 120 engine tests, no GPU needed
+python -m pytest crawler_app        # 260 tests, real Chromium + a fake model; no GPU needed
+python -m pytest image_detection    # 126 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import threading
 import time
 import zipfile
@@ -19,6 +20,21 @@ from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
 
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
+# A run folder's name, as the history routes and re-checks take it: plain characters only, never a path.
+RUN_FOLDER_RE = re.compile(r"^[\w.-]{1,200}$")
+
+
+def contained(path: Path | str, root: Path | str) -> Path | None:
+    """The real path of `path` (symlinks resolved) if it lies strictly inside the real path of `root`, else None.
+    Nothing a run's json files say is trusted to point outside the folder it belongs to."""
+    try:
+        real_root = os.path.realpath(root)
+        real = os.path.realpath(path)
+        if os.path.commonpath([real_root, real]) != real_root or real == real_root:
+            return None
+    except (OSError, ValueError):  # another drive, an unusable path
+        return None
+    return Path(real)
 
 
 def json_bytes(doc: Any, **kwargs: Any) -> bytes:
@@ -331,6 +347,13 @@ class RunStorage:
     def has_file(self, name: str) -> bool:
         return name in self._names
 
+    def file_path(self, name: str) -> Path | None:
+        """The real path of a file this run saved, or None when it is not one of them or resolves (through a
+        symlink) to somewhere outside the run folder."""
+        if name not in self._names:
+            return None
+        return contained(self.folder / name, self.folder)
+
     def tag_ids(self) -> list[str]:
         return [t["id"] for t in run_tags(self.meta)]
 
@@ -376,8 +399,11 @@ class RunStorage:
                     # download that has already started.
                     names = [e["file"]] if isinstance(conf, (int, float)) and conf >= min_confidence else []
                 for name in names:
+                    real = contained(self.folder / e["file"], self.folder)
+                    if real is None:  # a link that leaves the run folder is never zipped
+                        break
                     try:
-                        zf.write(self.folder / e["file"], name)
+                        zf.write(real, name)
                     except OSError:  # deleted (or locked) by hand since it was saved
                         break
                     yield out.take()
