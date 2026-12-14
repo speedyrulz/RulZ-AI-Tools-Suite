@@ -1199,7 +1199,10 @@ class Library:
         vmap = self._index.verify_map()
         wf_on = set(sig[4])
         wf_rows = [w for w in self._index.workflow_rows() if w['folder_id'] in wf_on] if wf_on else []
-        wf_scanned = bool(wf_on & self._index.workflow_scanned_ids())  # at least one enabled folder was read fully
+        # complete: at least one enabled folder was read fully (only then can a file be "never used"); the names a
+        # folder read only in part gave are still shown, never hidden
+        wf_complete = bool(wf_on & self._index.workflow_scanned_ids())
+        wf_scanned = wf_complete or bool(wf_rows)
         used_by = workflows.used_by_map(wf_rows, rows) if wf_rows else {}
         done = [r for r in rows if r['sha256'] and r['hash_state'] == 'done']
 
@@ -1262,6 +1265,7 @@ class Library:
                 'hf': hf, 'civitai': civ.get(sha) if is_done else None, 'run': r.get('run'),
                 'pickle': pickle, 'verify': verify.public(vres), 'notes_ok': is_done,
                 'used_by': used_by.get(r['key'], []) if wf_scanned else None,
+                'used_by_complete': wf_complete,
                 'flags': [f for f in FLAG_ORDER if f in flags],
                 'actions_allowed': (root_kinds.get(r['root_id']) not in (None, 'hf_cache')
                                     and not _broken_link(r) and not (r['side'] == 'wsl' and not self._active)),
@@ -1307,7 +1311,7 @@ class Library:
                 continue
             if linked_only and not r['run']:
                 continue
-            if never_used and r.get('used_by') != []:  # None: no workflow folder is read, so nothing is known
+            if never_used and (r.get('used_by') != [] or not r.get('used_by_complete')):  # None: no workflow folder is read, so nothing is known
                 continue
             e = items.get(r['sha256']) if r.get('notes_ok') and r.get('sha256') else None
             if favourites_only and not (e and e['favourite']):
@@ -1344,7 +1348,7 @@ class Library:
         out = {'kinds': {}, 'base_models': {}, 'roots': {}, 'flags': {}, 'tags': {}, 'favourites': 0}
         items = self._notes.items()
         spelled: dict[str, str] = {}
-        if any(r.get('used_by') is not None for r in records):  # a workflow folder is on and has been read
+        if any(r.get('used_by_complete') for r in records):  # a workflow folder is on and has been read fully
             out['workflows'] = {'never_used': sum(1 for r in records if r.get('used_by') == [])}
         for r in records:
             e = items.get(r['sha256']) if r.get('notes_ok') and r.get('sha256') else None

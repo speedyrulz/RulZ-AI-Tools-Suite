@@ -665,7 +665,11 @@ def test_the_scanned_marker_goes_with_off_removed_and_an_incomplete_read(world):
     assert lib._index.workflow_scanned_ids() == {'wf-1'}
     lib._settings.workflow_folders[0] = WorkflowFolder('wf-1', 'Workflows', 'win', str(wfdir / 'gone'))
     scanned(lib)  # cannot be read: no longer "scanned", the rows stay
-    assert lib._index.workflow_scanned_ids() == set() and used(lib, 'plain.safetensors') is None
+    assert lib._index.workflow_scanned_ids() == set()
+    # 0.7.0 review: the names already read stay visible, but nothing counts as "never used" without a full read
+    assert used(lib, 'plain.safetensors') is not None
+    assert lib.files(never_used=True) == [] and 'workflows' not in lib.facets()
+    assert not any(r['used_by_complete'] for r in lib.files())
     lib._settings.workflow_folders[0] = WorkflowFolder('wf-1', 'Workflows', 'win', str(wfdir))
     scanned(lib)
     assert lib._index.workflow_scanned_ids() == {'wf-1'}

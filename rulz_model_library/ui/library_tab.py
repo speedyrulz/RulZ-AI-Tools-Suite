@@ -813,7 +813,9 @@ class LibraryTab:
             return
         ui.label('Used by').classes('text-xs font-semibold rulz-muted uppercase mt-1')
         if not used:
-            ui.label('Not used by any workflow in your workflow folders').classes('text-xs rulz-muted')
+            ui.label('Not used by any workflow in your workflow folders' if rec.get('used_by_complete') else
+                     'Not found in the workflows read so far: a workflow folder could not be read fully'
+                     ).classes('text-xs rulz-muted')
             return
         n = len(used)
         ui.label(f'Used by {n} workflow{"" if n == 1 else "s"}').classes('text-sm font-medium')
