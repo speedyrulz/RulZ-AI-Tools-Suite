@@ -404,6 +404,17 @@ cmake --build C:\coding\llama.cpp\build-cuda --config Release --target llama-ser
 The app auto-detects `llama-server.exe` in `C:\coding\llama.cpp\build-cuda\bin\Release`, `build-cuda\bin`,
 `build\bin\Release` or `build\bin`; any other folder containing `llama-server.exe` can be set in Settings. Child processes get `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so GPU numbers match nvidia-smi.
 
+**Updating the engine (0.66.0).** Settings → Engine shows the installed build, the build your checkout is at, and the
+newest `b<N>` release of ggml-org/llama.cpp. **Update** fast-forwards your checkout to that release (it adds an
+`upstream` remote once, after asking; it never merges, rebases, resets or pushes, and stops if your fork has its own
+commits or uncommitted changes), builds `llama-server` into a new folder `build-cuda-b<N>` with the same CMake options
+as the build in use (shown before you confirm), and tests the new `llama-server.exe` (`--version`, `--list-devices`).
+**Switch now** moves the app to the new build (models must be unloaded first; the dialog offers to do it), and
+**Switch back** returns to the previous build in one click. The build in use is never touched; **Clean up old builds**
+sends older updater builds to the Recycle Bin after you confirm. A build takes about 10 to 30 minutes, uses the CPU
+and the CUDA compiler, and needs Visual Studio Build Tools and the CUDA toolkit. Rentals on vast.ai install the release
+with the same build number as this PC's engine, so an update here also changes what the next rental installs.
+
 ## Development
 
 The source lives in `apps/rulz-llm-suite` of the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite)
