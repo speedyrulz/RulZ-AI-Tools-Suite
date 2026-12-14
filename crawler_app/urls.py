@@ -200,14 +200,21 @@ def whatwg_clean(url: str) -> str:
     return url[:cut].replace("\\", "/") + url[cut:]
 
 
+# A file of these kinds is a page's script, style, font, picture or video, not an action: its name may say "logout"
+# (logout-modal.chunk.js, remove-bg.png) and blocking it can break the page. Only its query can make it risky.
+_STATIC_FILE = re.compile(r"\.(?:js|mjs|css|map|woff2?|ttf|otf|png|jpe?g|gif|webp|avif|svg|ico|mp4|webm)$")
+
+
 def risky_link(url: str) -> bool:
     """A link a signed-in crawl must not open (sign out, delete, remove, unsubscribe, deactivate). Read as a browser
-    reads it (whatwg_clean); an address that cannot be read counts as risky."""
+    reads it (whatwg_clean); an address that cannot be read counts as risky. A static file (_STATIC_FILE: its last path
+    segment's ending) is risky only by its query (`/a.js?action=logout`)."""
     try:
         p = urlsplit(whatwg_clean(url))
     except ValueError:
         return True
-    text = unquote(p.path + "?" + p.query).lower()
+    last = unquote(p.path).rsplit("/", 1)[-1].lower()
+    text = unquote(p.query if _STATIC_FILE.search(last) else p.path + "?" + p.query).lower()
     return bool(_RISKY_LINK.search(text))
 
 

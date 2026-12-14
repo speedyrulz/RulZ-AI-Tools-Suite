@@ -71,84 +71,45 @@ def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
 
 
 # Signed in, this script runs in every page and frame before the page's own scripts (init scripts also run in an iframe
-# a script has just appended: measured):
-# - No windows of its own (a popup's requests are not watched by the page's request guard, see Run._guard_page):
-#   window.open does nothing, and a form or link that would open a new window (target _blank, its own or the page's
-#   <base target>, or a name that is no frame of this page) opens in the same one. One aimed at a frame of the page
-#   (a hidden iframe a form posts into) or at _parent/_top keeps its target: those stay in the tab.
-# - Nothing sent after the page is gone: sendBeacon sends nothing, fetch() drops keepalive, fetchLater is removed,
-#   links lose ping. Such a request can be answered after the page closed, when no guard of the page is left to stop
-#   its redirect (measured: a held 302 to /logout was followed 4 s after page.close()).
-# - Workers are inert stand-ins: a shared worker's requests and a dedicated worker's WebSockets are seen by neither
-#   the page's guard nor context.route / route_web_socket (measured, Playwright 1.62 and 1.64.1).
+# a script has just appended: measured). Plain replacements (writable, configurable): a site's own instrumentation
+# that wraps fetch (Sentry, Datadog, OpenTelemetry) must still be able to.
+# - window.open does nothing. Other new windows (target=_blank forms and links, <base target>) are left alone: their
+#   page is not the crawler's own, so _guard_net aborts its every request and _on_context_page closes it, while the
+#   crawl's page stays where it is (measured, 5 runs each on Playwright 1.62 and 1.64.1: the page, its cross-site
+#   frame and its pictures all load).
+# - fetch() never sends keepalive: each request is rebuilt with the Request constructor captured here (a Request from
+#   another frame is one too), so it cannot outlive the page and be redirected after its guard is gone (measured: a held
+#   302 to /logout was followed 4 s after page.close()). fetchLater is removed. Beacons and <a ping> are "Ping"
+#   requests, failed by the guard itself (Run._guard_page, _guard_net).
+# - Workers cannot be made (SecurityError, as when a browser does not allow them), so a page's fallback runs: a shared
+#   worker's requests and a dedicated worker's WebSockets are seen by neither the page's guard nor context.route /
+#   route_web_socket (measured). WebSocketStream is removed: route_web_socket does not see it (measured, Chromium 151
+#   and 156: new WebSocketStream('ws://.../logout') reached the server).
 SIGNED_IN_JS = """(() => {
-  const fix = (obj, name, value) => {
-    try { Object.defineProperty(obj, name, { value, writable: false, configurable: false }); } catch (e) {
-      try { obj[name] = value; } catch (e2) {}
-    }
-  };
-  fix(window, 'open', function () { return null; });
-  const isFrameName = (n) => {
-    let w = window;
-    for (let i = 0; i < 50; i++) {
-      try { if (w.name === n) return true; } catch (e) {}
-      try { const c = w.frames[n]; if (c && c.window === c && c !== w) return true; } catch (e) {}
-      let p = null;
-      try { p = w.parent; } catch (e) {}
-      if (!p || p === w) return false;
-      w = p;
-    }
-    return false;
-  };
-  const opensWindow = (el) => {
-    let t = el.getAttribute('target');
-    if (t === null || t === '') {
-      const base = document.querySelector('base[target]');
-      t = base ? base.getAttribute('target') : '';
-    }
-    t = (t || '').trim();
-    const l = t.toLowerCase();
-    if (!t || l === '_self' || l === '_parent' || l === '_top') return false;
-    return l === '_blank' || !isFrameName(t);
-  };
-  const keep = (el) => { try { if (el && opensWindow(el)) el.target = '_self'; } catch (e) {} };
-  const sub = HTMLFormElement.prototype.submit, req = HTMLFormElement.prototype.requestSubmit;
-  fix(HTMLFormElement.prototype, 'submit', function () { keep(this); return sub.apply(this, arguments); });
-  if (req) fix(HTMLFormElement.prototype, 'requestSubmit', function () { keep(this); return req.apply(this, arguments); });
-  document.addEventListener('submit', (e) => keep(e.target), true);
-  document.addEventListener('click', (e) => {
-    const a = e.target && e.target.closest && e.target.closest('a, area');
-    if (a) { keep(a); try { a.removeAttribute('ping'); } catch (err) {} }
-  }, true);
-  const no = function () { return false; };
-  fix(Navigator.prototype, 'sendBeacon', no);
-  fix(navigator, 'sendBeacon', no);
-  const realFetch = window.fetch;
-  if (realFetch) {
-    fix(window, 'fetch', function fetch(input, init) {
-      try {
-        if (input instanceof Request && input.keepalive) input = new Request(input, { keepalive: false });
-        if (init && init.keepalive) init = Object.assign({}, init, { keepalive: false });
-      } catch (e) { return Promise.reject(e); }
-      return realFetch.call(this, input, init);
-    });
+  try { window.open = function open() { return null; }; } catch (e) {}
+  const NativeRequest = window.Request, nativeFetch = window.fetch;
+  if (NativeRequest && nativeFetch) {
+    try {
+      window.fetch = function fetch(input, init) {
+        let request;
+        try {
+          request = new NativeRequest(new NativeRequest(input, init), { keepalive: false });
+        } catch (e) {
+          return Promise.reject(e);
+        }
+        return nativeFetch.call(window, request);
+      };
+    } catch (e) {}
   }
-  try { delete window.fetchLater; } catch (e) {}
-  try { delete Window.prototype.fetchLater; } catch (e) {}
-  fix(window, 'fetchLater', undefined);
-  const noop = function () {};
-  function Worker() { this.onmessage = null; this.onmessageerror = null; this.onerror = null; }
-  Worker.prototype.postMessage = noop; Worker.prototype.terminate = noop;
-  Worker.prototype.addEventListener = noop; Worker.prototype.removeEventListener = noop;
-  Worker.prototype.dispatchEvent = function () { return true; };
-  function SharedWorker() {
-    this.onerror = null;
-    this.port = { onmessage: null, postMessage: noop, start: noop, close: noop, addEventListener: noop,
-                  removeEventListener: noop, dispatchEvent: function () { return true; } };
+  for (const name of ['fetchLater', 'WebSocketStream']) {
+    try { delete window[name]; } catch (e) {}
+    try { delete Window.prototype[name]; } catch (e) {}
   }
-  SharedWorker.prototype.addEventListener = noop; SharedWorker.prototype.removeEventListener = noop;
-  fix(window, 'Worker', Worker);
-  fix(window, 'SharedWorker', SharedWorker);
+  const refuse = function () {
+    throw new DOMException('Workers are turned off in a search with a saved sign-in.', 'SecurityError');
+  };
+  try { window.Worker = function Worker() { refuse(); }; } catch (e) {}
+  try { window.SharedWorker = function SharedWorker() { refuse(); }; } catch (e) {}
 })();"""
 
 
@@ -647,9 +608,9 @@ class Run:
     #    anything. Chromium pauses every request of the page, its frames (cross-site ones too) and its dedicated
     #    workers, and every redirect hop of each: a risky one is failed, every other one continued untouched, so
     #    redirects, CORS and cookies stay Chromium's own (measured with Playwright 1.62 and 1.64).
-    # 2. context.route is a net for what the page's session does not see (a popup's first request): risky ones are
-    #    aborted, everything else continued untouched. Popups are turned off by SIGNED_IN_JS and any page the crawler
-    #    did not open is closed at once (_on_context_page).
+    # 2. context.route is a net for what the page's session does not see: every request of a page that is not the
+    #    crawler's own (a popup) is aborted, and so are pings and risky addresses; everything else is continued
+    #    untouched. Any page the crawler did not open is closed at once (_on_context_page).
 
     async def _install_guard(self) -> None:
         """The context-wide parts of the guard (layer 2, and popups off); each page gets its own in _guard_page."""
@@ -697,6 +658,8 @@ class Run:
             if page is None or page not in self._own_pages:
                 log.info("run %s: blocked a request of a window the crawler did not open (%s)", self.id, url[:200])
                 await route.abort("blockedbyclient")
+            elif route.request.resource_type == "ping":  # sendBeacon, <a ping>: see _guard_page
+                await route.abort("blockedbyclient")
             elif risky_link(url):
                 self._refuse(url)
                 await route.abort("blockedbyclient")
@@ -712,7 +675,7 @@ class Run:
                 pass
 
     async def _on_context_page(self, page: Any) -> None:
-        """Any page the crawler did not open itself (a popup that got past SIGNED_IN_JS) is closed at once. Only
+        """Any page the crawler did not open itself (a popup: a target=_blank form or link) is closed at once. Only
         _guard_page makes a page the crawler's own. While load_page is opening one (_expect_own_page) a new page is
         left alone here: _guard_page then closes every page that is not its own. Its requests are blocked meanwhile
         (_guard_net)."""
@@ -767,7 +730,11 @@ class Run:
                 # paused (measured), so they keep working. A paused address of any other scheme than http(s) or
                 # ws(s) is failed.
                 web = url.startswith(("http://", "https://", "ws://", "wss://"))
-                if risky_link(url) or not web:
+                if ev.get("resourceType") == "Ping":
+                    # sendBeacon and <a ping> (shadow DOM ones too) never go out: one can be answered after the page
+                    # is gone, when no guard is left to stop its redirect.
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                elif risky_link(url) or not web:
                     if web:
                         self._refuse(url, via)
                     await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})

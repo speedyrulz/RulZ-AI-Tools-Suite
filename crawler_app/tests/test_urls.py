@@ -213,3 +213,14 @@ def test_rate_limited_host_falls_back_and_skips_originals_while_cooling():
     second = asyncio.run(fetch_image(Context(), cand(2), 5, 10**7, gate))
     assert second.url == "https://s.com/t/2.jpg"
     assert "https://s.com/orig/2.jpg" not in calls  # not even tried while the host cools down
+
+
+def test_risky_link_lets_static_files_through_unless_their_query_is_risky():
+    from crawler_app.urls import risky_link
+
+    for u in ("/static/logout-modal.chunk.js", "/img/remove-bg.png", "/fonts/delete-icon.woff2", "/a/signout.css",
+              "/js/logout.mjs", "/x/logout.js.map", "/v/unsubscribe.mp4", "/i/delete.JPEG", "/p/remove.svg"):
+        assert not risky_link("https://example.com" + u), u
+    for u in ("/logout", "/a.js?action=logout", "/img/x.png?do=delete", "/logout.php", "/remove/", "/logout.png/",
+              "/logout.png;x", "/static/logout-modal.chunk.js/../../logout"):
+        assert risky_link("https://example.com" + u), u

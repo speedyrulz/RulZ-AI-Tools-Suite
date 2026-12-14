@@ -645,10 +645,11 @@ def test_signed_in_picture_addresses_that_could_sign_out_are_dropped():
     from crawler_app.crawler import ImageCandidate
     from crawler_app.runs import _without_risky
 
-    c = ImageCandidate(url="https://x.example/delete/5.jpg", page="https://x.example/", fallbacks=("https://x.example/img/5.jpg",), guesses=1)
+    c = ImageCandidate(url="https://x.example/delete/5", page="https://x.example/", fallbacks=("https://x.example/img/5.jpg",), guesses=1)
     kept = _without_risky(c)
     assert kept is not None and kept.urls == ("https://x.example/img/5.jpg",) and kept.guesses == 0
-    assert _without_risky(ImageCandidate(url="https://x.example/logout.png", page="https://x.example/")) is None
+    assert _without_risky(ImageCandidate(url="https://x.example/logout", page="https://x.example/")) is None
+    assert _without_risky(ImageCandidate(url="https://x.example/i.png?do=logout", page="https://x.example/")) is None
     plain = ImageCandidate(url="https://x.example/a.jpg", page="https://x.example/")
     assert _without_risky(plain) is plain
 
@@ -935,13 +936,20 @@ class _Hops(http.server.BaseHTTPRequestHandler):
             "/plain": "ok",
             "/logout": "signed out",
             "/p2": "posted",
-            "/beaconpage": (
-                "<script>const sent = navigator.sendBeacon('/held?b', 'x');"
+            "/beaconpage": (  # (the iframe gives a Request of another frame)
+                "<iframe src='/plain?inner'></iframe><script>onload = () => {"
+                "navigator.sendBeacon('/held?b', 'x');"
                 "fetch('/held?k', {keepalive: true}).catch(() => {});"
                 "fetch(new Request('/held?r', {keepalive: true})).catch(() => {});"
+                "fetch(new frames[0].Request('/held?xr', {keepalive: true})).catch(() => {});"
                 "const d = Object.getOwnPropertyDescriptor(window, 'fetch');"
-                "fetch('/plain?beacon-' + sent + '-' + typeof window.fetchLater + '-'"
-                " + (d && !d.configurable && !d.writable ? 'locked' : 'open'))</script>"
+                "fetch('/plain?beacon-' + ('fetchLater' in window) + '-' + typeof WebSocketStream + '-'"
+                " + (d && d.writable && d.configurable ? 'plain' : 'locked'))}</script>"
+            ),
+            "/pingpage": (  # a beacon and a link's ping, the link inside an open shadow root
+                "<div id=h></div><script>const r = document.getElementById('h').attachShadow({mode: 'open'});"
+                "r.innerHTML = \"<a id=p href='/plain?pinged-nav' ping='/held?ping'>x</a>\";"
+                "navigator.sendBeacon('/held?b2', 'x'); r.getElementById('p').click()</script>"
             ),
             "/iframeform": (
                 "<iframe name=hid></iframe>"
@@ -964,16 +972,18 @@ class _Hops(http.server.BaseHTTPRequestHandler):
                 "</script>"
             ),
             "/popchain": "<script>window.open('/r-logout'); window.open('/n1'); fetch('/plain?pop-done')</script>",
-            "/workerpage": (
-                "<script>const w = new Worker('/w.js'); w.postMessage(1); w.terminate();"
-                "const s = new SharedWorker('/sw.js'); s.port.start(); s.port.postMessage(1);"
-                "fetch('/plain?worker-done')</script>"
+            "/workerpage": (  # a page with a fallback for browsers that do not allow workers
+                "<script>let how = '';"
+                "try { new Worker('/w.js'); how = 'worker' } catch (e) { how = 'fallback-' + e.name }"
+                "try { new SharedWorker('/sw.js'); how += '-shared' } catch (e) { how += '-' + e.name }"
+                "fetch('/plain?worker-' + how)</script>"
             ),
             "/wspage": (
                 "<script>const ws = (p) => new WebSocket('ws://' + location.host + p);"
                 "const bad = ws('/logout-ws'); bad.onclose = () => fetch('/plain?ws-refused');"
                 "const ok = ws('/echo-ws'); ok.onopen = () => ok.send('hi');"
-                "ok.onmessage = (e) => fetch('/plain?ws-echo-' + e.data)</script>"
+                "ok.onmessage = (e) => fetch('/plain?ws-echo-' + e.data);"
+                "fetch('/plain?wss-' + typeof WebSocketStream)</script>"
             ),
         }
         if path == "/dir/pic.jpg":
@@ -1114,19 +1124,22 @@ def test_guard_stops_popups_and_closes_foreign_pages(tmp_path, fake_service, hop
     assert "/r-logout" not in _paths()  # window.open does nothing at all
 
 
-def test_guard_keeps_an_auto_submitted_blank_form_in_the_same_tab(tmp_path, fake_service, hops_port):
+def test_guard_keeps_the_crawl_page_when_a_form_opens_a_new_window(tmp_path, fake_service, hops_port):
+    """An auto-submitted target=_blank form (an ad, say) opens a window that is not the crawler's: nothing of it leaves
+    the browser, it is closed, and the crawl's page stays where it is."""
+    a = f"http://127.0.0.1:{hops_port}"
+
     async def body(run):
         page = await _own_page(run)
-        await page.goto(f"http://127.0.0.1:{hops_port}/formblank", timeout=10_000)
-        await asyncio.sleep(1.0)
-        assert run._context.pages == [page]
-        await page.goto(f"http://127.0.0.1:{hops_port}/formblank2", timeout=10_000)
-        await _until(lambda: "/plain?landed=1" in _paths(), timeout=10)
-        await page.wait_for_url("**/plain?landed=1", timeout=10_000)  # the same tab went there
-        assert run._context.pages == [page]
+        for path in ("/formblank", "/formblank2"):
+            await page.goto(a + path, timeout=10_000)
+            await asyncio.sleep(1.0)
+            await _until(lambda: run._context.pages == [page], timeout=10)
+            assert page.url == a + path
 
     _with_guard(tmp_path, fake_service, body)
     assert _risky_hits() == [], _Hops.log
+    assert "/plain?landed=1" not in _paths(), _Hops.log
 
 
 def test_guard_lets_chromium_redirect_posts_pages_and_relative_pictures(tmp_path, fake_service, hops_port):
@@ -1237,16 +1250,15 @@ def test_guarded_get_reads_locations_as_a_browser_does(tmp_path, hops_port):
     assert _risky_hits() == [], _Hops.log
 
 
-def test_guard_keeps_base_target_links_in_the_same_tab(tmp_path, fake_service, hops_port):
+def test_guard_keeps_the_crawl_page_when_a_base_target_link_opens_a_new_window(tmp_path, fake_service, hops_port):
     async def body(run):
         page = await _open(run, f"http://127.0.0.1:{hops_port}/basepage", "base-done")
-        await _until(lambda: "/safe-b" in _paths(), timeout=10)  # followed in the same tab: its next step is blocked
-        await asyncio.sleep(0.5)
-        assert run._context.pages == [page]
+        await _until(lambda: run._context.pages == [page], timeout=10)
+        assert page.url.endswith("/basepage")
 
-    run = _with_guard(tmp_path, fake_service, body)
+    _with_guard(tmp_path, fake_service, body)
     assert _risky_hits() == [], _Hops.log
-    assert any("/logout?base" in e and "(a redirect from" in e for e in run.errors)
+    assert "/safe-b" not in _paths(), _Hops.log  # the new window never asked for it, so never reached its redirect
 
 
 def test_guard_blocks_every_request_of_a_popup_that_gets_through(tmp_path, fake_service, hops_port, monkeypatch):
@@ -1282,11 +1294,12 @@ def test_guard_blocks_every_request_of_a_popup_that_gets_through(tmp_path, fake_
     assert popup_firsts and all(w != "own" for w in popup_firsts), placed
 
 
-def test_guard_turns_workers_into_inert_stand_ins(tmp_path, fake_service, hops_port):
+def test_guard_refuses_workers_so_a_page_falls_back(tmp_path, fake_service, hops_port):
     async def body(run):
-        await _open(run, f"http://127.0.0.1:{hops_port}/workerpage", "worker-done")  # the page's script ran on
+        await _open(run, f"http://127.0.0.1:{hops_port}/workerpage", "/plain?worker-")
 
     _with_guard(tmp_path, fake_service, body)
+    assert "/plain?worker-fallback-SecurityError-SecurityError" in _paths(), _paths()
     assert "/w.js" not in _paths() and "/sw.js" not in _paths(), _Hops.log
 
 
@@ -1303,22 +1316,25 @@ def test_guard_checks_web_sockets(tmp_path, fake_service, hops_port):
         await other.wait_for_function("document.title === 'closed'", timeout=10_000)
 
     run = _with_guard(tmp_path, fake_service, body)
+    assert "/plain?wss-undefined" in _paths(), _paths()  # WebSocketStream (unseen by route_web_socket) is gone
     assert "/logout-ws" not in _paths() and "/echo-ws?foreign" not in _paths(), _Hops.log
     assert _paths().count("/echo-ws") == 1
     assert any("not opened" in e and "/logout-ws" in e for e in run.errors)
 
 
 def test_guard_sends_nothing_after_the_page_is_gone(tmp_path, fake_service, hops_port):
-    """Beacons and keepalive fetches answered (302 to /logout) only after the page closed: nothing reaches /logout."""
+    """Beacons and pings never go out (a shadow-DOM link's ping too), and keepalive fetches, a Request of another frame
+    included, are plain ones: answered (302 to /logout) only after the page closed, nothing reaches /logout."""
     async def body(run):
+        await _open(run, f"http://127.0.0.1:{hops_port}/pingpage", "/plain?pinged-nav")
         page = await _open(run, f"http://127.0.0.1:{hops_port}/beaconpage", "beacon-")
-        await _until(lambda: "/held?k" in _paths() and "/held?r" in _paths(), timeout=10)
+        await _until(lambda: all(f"/held?{q}" in _paths() for q in ("k", "r", "xr")), timeout=10)
         await page.close()
         await asyncio.sleep(HELD_S + 2.5)  # the held answers go out now, to a closed page
 
     _with_guard(tmp_path, fake_service, body)
-    assert "/plain?beacon-false-undefined-locked" in _paths(), _paths()
-    assert "/held?b" not in _paths()  # sendBeacon sent nothing
+    assert "/plain?beacon-false-undefined-plain" in _paths(), _paths()  # fetch can still be wrapped by the site
+    assert not {"/held?b", "/held?b2", "/held?ping"} & set(_paths()), _Hops.log
     assert _risky_hits() == [], _Hops.log
 
 
@@ -1333,11 +1349,12 @@ def test_guard_lets_a_form_post_into_a_frame_of_the_page(tmp_path, fake_service,
                                      " === '?into-frame'", timeout=10_000)
         await asyncio.sleep(0.3)
         assert page.url == f"{a}/iframeform"  # the crawl's page stayed where it was
-        await page.goto(f"{a}/namedwin", timeout=10_000)  # a name that is no frame: same tab, not a new window
-        await page.wait_for_url(f"{a}/plain?named", timeout=10_000)
-        assert run._context.pages == [page]
+        await page.goto(f"{a}/namedwin", timeout=10_000)  # a name that is no frame: a new window, blocked and closed
+        await _until(lambda: run._context.pages == [page], timeout=10)
+        assert page.url == f"{a}/namedwin"
 
     _with_guard(tmp_path, fake_service, body)
+    assert "/plain?named" not in _paths(), _Hops.log
 
 
 def test_guard_owns_only_the_new_page_when_the_last_close_hung(tmp_path, fake_service, hops_port, monkeypatch):
