@@ -12,15 +12,17 @@ import { cameraProblem, frameSize, interpretScan, NOT_A_PAIRING_LINK, shouldDeco
 export function QrScanner({ open, onClose, onPair }: { open: boolean; onClose: () => void; onPair: (c: Omit<Computer, 'id'>) => void }) {
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()} title="Scan QR code" full footer={<Button onClick={onClose}>Close</Button>}>
-      {open && <Camera onPair={onPair} />}
+      {open && <Camera onPair={onPair} onClose={onClose} />}
     </Sheet>
   )
 }
 
-function Camera({ onPair }: { onPair: (c: Omit<Computer, 'id'>) => void }) {
+function Camera({ onPair, onClose }: { onPair: (c: Omit<Computer, 'id'>) => void; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const onPairRef = useRef(onPair)
   onPairRef.current = onPair
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const [status, setStatus] = useState<'starting' | 'scanning'>('starting')
   const [problem, setProblem] = useState('')
   const [notice, setNotice] = useState('')
@@ -64,7 +66,11 @@ function Camera({ onPair }: { onPair: (c: Omit<Computer, 'id'>) => void }) {
     }
 
     const onHidden = (): void => {
-      if (document.visibilityState === 'hidden') stop()
+      // The camera stops; close the view too, so coming back is one tap on Scan QR code and not a dead picture.
+      if (document.visibilityState === 'hidden') {
+        stop()
+        onCloseRef.current()
+      }
     }
     document.addEventListener('visibilitychange', onHidden)
     window.addEventListener('pagehide', stop)

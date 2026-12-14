@@ -110,25 +110,35 @@ export const releaseShared = (files: SharedPdf[]): void => {
 }
 
 /** What the notice says while a shared item waits, in plain words; null when it can be used now. */
-export function waitingFor(item: SharedItem, s: { connected: boolean; hasProject: boolean; busy: boolean }): string | null {
+export function waitingFor(item: SharedItem, s: { connected: boolean; hasProject: boolean; busy: boolean; hasComputer?: boolean }): string | null {
   const what = item.kind === 'text' ? (/^https?:\/\/\S+$/i.test(item.text) ? 'the shared link' : 'the shared text') : item.files.length === 1 ? 'the shared PDF' : 'the shared PDFs'
+  if (s.hasComputer === false) return `Add a computer to use ${what}.`
   if (!s.connected) return `Connect to your computer to add ${what}.`
   if (!s.hasProject) return `Open a project to add ${what}.`
   if (item.kind === 'pdfs' && s.busy) return `Waiting for the current task to finish before adding ${what}.`
   return null
 }
 
-/** Calls `fn` for each share that arrives (now or later); the share itself is taken with takeShared. */
-export function onShared(fn: () => void): () => void {
+/**
+ * Calls `fn` for each share that arrives (now or later); the share itself is taken with takeShared.
+ * `ready` settles once the listener is registered: take only after that, so no share is missed in between.
+ */
+export function onShared(fn: () => void): { ready: Promise<void>; stop: () => void } {
   let handle: PluginListenerHandle | null = null
   let gone = false
-  void Share.addListener('shared', fn).then(
-    (h) => (gone ? void h.remove() : (handle = h)),
+  const ready = Share.addListener('shared', fn).then(
+    (h) => {
+      if (gone) void h.remove()
+      else handle = h
+    },
     () => undefined
   )
-  return () => {
-    gone = true
-    void handle?.remove()
+  return {
+    ready,
+    stop: () => {
+      gone = true
+      void handle?.remove()
+    }
   }
 }
 

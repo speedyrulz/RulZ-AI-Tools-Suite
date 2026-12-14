@@ -39,19 +39,26 @@ public class AgentTileService extends TileService {
         Tile tile = getQsTile();
         if (tile == null) return;
         String[] now = ConnectionService.agentState();
-        tile.setLabel(getString(R.string.tile_label));
+        String label = getString(R.string.tile_label);
+        String word;
         if (now == null) {
             tile.setState(Tile.STATE_INACTIVE);
-            setSubtitle(tile, getString(R.string.tile_not_connected));
+            word = getString(R.string.tile_not_connected);
         } else {
             tile.setState(Tile.STATE_ACTIVE);
-            setSubtitle(tile, stateWord(now[0]));
+            word = stateWord(now[0]);
+        }
+        String project = now == null || now.length < 2 ? null : now[1];
+        boolean hasProject = project != null && !project.trim().isEmpty();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // The subtitle holds the state and the project on one line.
+            tile.setLabel(label);
+            tile.setSubtitle(hasProject ? word + " · " + project.trim() : word);
+        } else {
+            // Android 7-9 have no subtitle: the label itself carries the state.
+            tile.setLabel(word);
         }
         tile.updateTile();
-    }
-
-    private static void setSubtitle(Tile tile, String subtitle) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) tile.setSubtitle(subtitle);
     }
 
     @Override

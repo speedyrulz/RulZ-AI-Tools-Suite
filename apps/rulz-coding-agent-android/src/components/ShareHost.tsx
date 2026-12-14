@@ -21,6 +21,7 @@ const forget = (item: SharedItem | null): void => {
 export function ShareHost() {
   const pending = useComposer((s) => s.pendingShare)
   const connected = useLink((s) => s.state.kind === 'connected')
+  const hasComputer = useLink((s) => !!s.currentId)
   const project = useWorkspace((s) => s.project?.path ?? null)
   const busy = useWorkspace((s) => s.running || !!s.prompt)
   const older = usePdf((s) => s.older)
@@ -36,17 +37,18 @@ export function ShareHost() {
       forget(useComposer.getState().pendingShare)
       useComposer.getState().setPendingShare(item)
     }
+    // Listen first, then take: a share arriving in between is announced and found by the take.
     const off = onShared(() => void take())
-    void take()
+    void off.ready.then(take)
     return () => {
       on = false
-      off()
+      off.stop()
     }
   }, [])
 
   // Use it as soon as it can be used.
   useEffect(() => {
-    if (!pending || waitingFor(pending, { connected, hasProject: !!project, busy }) || !project) return
+    if (!pending || waitingFor(pending, { connected, hasProject: !!project, busy, hasComputer }) || !project) return
     useComposer.getState().setPendingShare(null)
     if (pending.kind === 'text') {
       useComposer.getState().appendShared(project, pending.text)
@@ -58,10 +60,10 @@ export function ShareHost() {
     }
     useUi.getState().go('workspace')
     useUi.getState().setTab('chat')
-  }, [pending, connected, project, busy, older])
+  }, [pending, connected, hasComputer, project, busy, older])
 
   if (!pending) return null
-  const why = waitingFor(pending, { connected, hasProject: !!project, busy })
+  const why = waitingFor(pending, { connected, hasProject: !!project, busy, hasComputer })
   if (!why) return null
   const what = pending.kind === 'text' ? pending.text : pending.files.map((f) => f.name).join(', ')
   return (

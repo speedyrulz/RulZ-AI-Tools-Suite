@@ -114,7 +114,7 @@ export function App() {
       {page}
       {ready && currentId && <LinkBanner />}
       {ready && currentId && <ApprovalSheet />}
-      {ready && currentId && <ShareHost />}
+      {loaded && <ShareHost />}
       <Sheet
         open={!!pairing}
         onOpenChange={(o) => !o && setPairing(null)}

@@ -127,6 +127,11 @@ describe('waitingFor', () => {
     expect(waitingFor({ kind: 'text', text: 'some words' }, { connected: true, hasProject: false, busy: false })).toBe('Open a project to add the shared text.')
     expect(waitingFor({ kind: 'pdfs', files: [pdf('a.pdf', 1)] }, { connected: true, hasProject: true, busy: true })).toBe('Waiting for the current task to finish before adding the shared PDF.')
   })
+  it('asks for a computer first when none is paired or chosen', () => {
+    expect(waitingFor(link, { connected: false, hasProject: false, busy: false, hasComputer: false })).toBe('Add a computer to use the shared link.')
+    expect(waitingFor({ kind: 'pdfs', files: [pdf('a.pdf', 1), pdf('b.pdf', 1)] }, { connected: false, hasProject: false, busy: false, hasComputer: false })).toBe('Add a computer to use the shared PDFs.')
+    expect(waitingFor(link, { connected: false, hasProject: false, busy: false, hasComputer: true })).toBe('Connect to your computer to add the shared link.')
+  })
   it('is null when it can be used, and text does not wait for a running task', () => {
     expect(waitingFor(link, { connected: true, hasProject: true, busy: true })).toBeNull()
     expect(waitingFor({ kind: 'pdfs', files: [pdf('a.pdf', 1), pdf('b.pdf', 1)] }, { connected: true, hasProject: true, busy: false })).toBeNull()

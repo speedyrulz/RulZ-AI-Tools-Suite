@@ -21,9 +21,10 @@ and [Phone Access](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Coding
    and open it (allow installing from that source). The QR code always points at the newest release; the APKs are also on the suite's
    [Releases](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases) page, tagged `coding-agent-android-v<version>`.
    Or build it yourself, see *Building* below.
-4. Scan the QR code from the computer's Settings with the phone's camera and tap the link, or tap **Add computer**, then
-   **No camera? Type it in instead**, and paste the pairing link or type the address, port and pairing code shown next
-   to the QR code.
+4. Tap **Add computer**, then **Scan QR code** and point the camera at the QR code in the computer's Settings (the app
+   asks for camera access the first time). You can also scan it with the phone's camera app and tap the link, or tap
+   **No camera? Type it in instead** and paste the pairing link or type the address, port and pairing code shown next
+   to the QR code. The scanner reads the code on the phone; no picture leaves it.
 
 The app remembers the computer and reconnects by itself, also after the phone sleeps or switches networks
 (more slowly while the app is in the background, to save battery). After a wrong pairing code it doesn't try again
@@ -100,6 +101,14 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   - After a press the notification says "Sending your answer…" and goes away once your computer has it. If it can't
     be answered from there (not connected, already answered, or Android closed the app), it says why; tap it to
     open the app.
+- **Share into the agent** (0.19.0): RulZ Agent is in Android's share menu for text, links and PDFs. Shared text
+  goes on a new line in the open project's message box; it is not sent until you press the arrow. Shared PDFs are
+  attached like ones from the paperclip (up to 10, 50 MB each; PDFs need RulZ Coding Agent 0.23.0) once no task is
+  running. If no computer is connected or no project is open, a strip says what the shared item is waiting for, with
+  an X to drop it.
+- **Widget and Quick Settings tile** (0.19.0): a home-screen widget and a tile in the pull-down panel show what the
+  agent is doing (working, waiting for you, paused, idle, not connected) and the project; tap to open the app. They
+  stay current only while **Stay connected in the background** is on; otherwise they say "Open the app to connect".
 - **Model quick switch**: tap the model under the project name to switch models (not during a task), with a shortcut to
   Model settings.
 - **Model settings** (Settings > AI model): the same as on the computer. **How it writes** covers temperature, top P,
@@ -219,8 +228,7 @@ access listens there, and add the computer as `127.0.0.1`.
 ## Later
 
 Not in this version: notifications after Android stops the app
-(push notifications would need a cloud service), a built-in QR scanner (the phone's camera app does it), several
-computers at once.
+(push notifications would need a cloud service), several computers at once.
 
 ## License
 

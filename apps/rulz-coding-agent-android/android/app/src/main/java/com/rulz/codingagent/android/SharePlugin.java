@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -23,6 +25,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Share into the agent: a link or text, or PDFs, handed over by Android's share sheet (SEND / SEND_MULTIPLE).
@@ -39,12 +43,15 @@ public class SharePlugin extends Plugin {
     /** One bridge call never carries more than this many bytes of a file. */
     private static final int MAX_CHUNK = 1024 * 1024;
     /** Shared file addresses kept at once; the oldest are forgotten beyond this. */
-    private static final int MAX_KEPT = 40;
+    private static final int MAX_KEPT = 120;
 
     private final Object lock = new Object();
     private JSObject pending;
     private long counter = 0;
     private final Map<String, Uri> uris = new LinkedHashMap<>();
+    /** Reads the name and size of shared PDFs off the main thread (content providers can block). */
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override
     public void load() {
@@ -61,6 +68,7 @@ public class SharePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        worker.shutdownNow();
         synchronized (lock) {
             uris.clear();
             pending = null;
@@ -78,6 +86,19 @@ public class SharePlugin extends Plugin {
 
         String type = intent.getType();
         JSObject item = null;
+        if (type != null && type.equals("application/pdf")) {
+            // The intent is read here, on the main thread; the provider queries run on the worker.
+            final List<Uri> found = urisOf(intent);
+            try {
+                worker.execute(() -> {
+                    JSObject pdfs = pdfItem(found);
+                    if (pdfs != null) main.post(() -> publish(pdfs));
+                });
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                // Destroyed meanwhile.
+            }
+            return;
+        }
         if (type != null && type.startsWith("text/")) {
             CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
             if (text != null) {
@@ -89,18 +110,21 @@ public class SharePlugin extends Plugin {
                     item.put("text", s);
                 }
             }
-        } else if (type != null && type.equals("application/pdf")) {
-            item = pdfItem(intent);
         }
         if (item == null) return;
+        publish(item);
+    }
+
+    /** Keeps the share and announces it; the event is retained until a listener takes it, so timing never matters. Main thread. */
+    private void publish(JSObject item) {
         synchronized (lock) {
             pending = item;
         }
-        if (notify) notifyListeners("shared", new JSObject());
+        notifyListeners("shared", new JSObject(), true);
     }
 
-    /** The PDFs of a share: content: addresses only, named and sized through OpenableColumns. */
-    private JSObject pdfItem(Intent intent) {
+    /** The content addresses an intent carries (main thread: reads the intent only). */
+    private static List<Uri> urisOf(Intent intent) {
         List<Uri> found = new ArrayList<>();
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             Uri one = streamOf(intent);
@@ -118,6 +142,11 @@ public class SharePlugin extends Plugin {
                 }
             }
         }
+        return found;
+    }
+
+    /** The PDFs of a share: content: addresses only, named and sized through OpenableColumns. Runs on the worker. */
+    private JSObject pdfItem(List<Uri> found) {
         ContentResolver resolver = getContext().getContentResolver();
         JSArray files = new JSArray();
         int taken = 0;
