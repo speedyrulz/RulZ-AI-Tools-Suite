@@ -208,14 +208,23 @@ _STATIC_FILE = re.compile(r"\.(?:js|mjs|css|map|woff2?|ttf|otf|png|jpe?g|gif|web
 def risky_link(url: str) -> bool:
     """A link a signed-in crawl must not open (sign out, delete, remove, unsubscribe, deactivate). Read as a browser
     reads it (whatwg_clean); an address that cannot be read counts as risky. A static file (_STATIC_FILE: its last path
-    segment's ending) is risky only by its query (`/a.js?action=logout`)."""
+    segment's ending) whose name is more than a risky word is not risky by that name; its folders and query still
+    count (`/account/delete/5.jpg`, `/a.js?action=logout`, `/logout.js` stay risky)."""
     try:
         p = urlsplit(whatwg_clean(url))
     except ValueError:
         return True
-    last = unquote(p.path).rsplit("/", 1)[-1].lower()
-    text = unquote(p.query if _STATIC_FILE.search(last) else p.path + "?" + p.query).lower()
-    return bool(_RISKY_LINK.search(text))
+    path = unquote(p.path).lower()
+    if ";" in path:  # path parameters (`/logout;x=1.js`): read differently by servers, so never let through
+        return True
+    folders, _, last = path.rpartition("/")
+    if _STATIC_FILE.search(last):
+        # A static file is let through by its name only when the name is more than a risky word with an ending
+        # (`logout-modal.chunk.js`, not `logout.js` or `sign_out.json.js`): its folders and query are still checked.
+        stem = last.split(".", 1)[0]
+        if not _RISKY_LINK.fullmatch(stem):
+            last = ""
+    return bool(_RISKY_LINK.search(folders + "/" + last + "?" + unquote(p.query).lower()))
 
 
 _LOGIN_SEGMENTS = frozenset({"login", "log-in", "log_in", "signin", "sign-in", "sign_in", "auth"})
