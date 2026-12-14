@@ -253,9 +253,14 @@ jobs:
           python -c "import torch; print('torch', torch.__version__, 'CPU capability:', torch.backends.cpu.get_cpu_capability())"
       # CUDA_VISIBLE_DEVICES '' is ignored by torch on Windows; -1 really hides the GPUs. --durations=25 puts the
       # slowest tests in every log, so a slow shard can be rebalanced from the log alone.
+      # ONEDNN_MAX_CPU_ISA: an Intel Xeon Platinum 8573C runner (PR 558, twice, shard 4) crashed with 0xc000001d in
+      # test_anima_model.py::test_bf16_forward, inside a bf16 Linear: that CPU has AMX, which oneDNN uses for bf16 matrix
+      # work, and the hosted Windows VM does not let a process run it. AVX512_CORE_BF16 is the level just below AMX: the
+      # same results through the AVX-512 bf16 kernels. AMD EPYC runners are not affected either way.
       - name: Run this shard's tests
         env:
           CUDA_VISIBLE_DEVICES: '-1'
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
         run: |
           $files = @(python ../../.github/scripts/trainer_shard.py --shard ${{ matrix.shard }} --of ${{ needs.plan.outputs.trainer_shard_count }})
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
