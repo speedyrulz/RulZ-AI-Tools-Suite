@@ -1,0 +1,152 @@
+"""1.12.0 feature 6: every run writes seen.json.gz, and "Run again, new images only" skips what an earlier run saw."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+
+from review_support import BLUE, GREEN, PURPLE, RED, YELLOW, PicFake, make_client, photos, run_folder, settings, sha_of, wait_final, wait_until, write_pic
+
+from crawler_app.runs import Run, RunOptions
+from crawler_app.seen import SeenSet, load_seen
+from review_support import TAG
+
+
+def _seen(folder):
+    return json.loads(gzip.decompress((folder / "seen.json.gz").read_bytes()).decode("utf-8"))
+
+
+def test_a_finished_run_writes_seen_json_gz_with_every_hash_it_read(tmp_path):
+    src = photos(tmp_path, red=RED, green=GREEN, blue=BLUE)
+    run = run_folder(tmp_path, PicFake(), src)
+    doc = _seen(run.storage.folder)
+    assert doc["version"] == 1 and doc["urls"] == []  # a folder scan keeps no addresses
+    assert sorted(doc["sha256"]) == sorted(sha_of(c) for c in (RED, GREEN, BLUE))
+    assert not list(run.storage.folder.glob("*.part"))
+    assert load_seen(run.storage.folder) == (set(), set(doc["sha256"]))
+
+
+def test_a_cancelled_run_has_a_seen_file_too(tmp_path):
+    src = photos(tmp_path, red=RED, green=GREEN)
+    svc = PicFake()
+    run = Run("t1", RunOptions(url="", folder=str(src), tags=[dict(TAG, threshold=0.7)]), settings(tmp_path), svc, browser=None)
+
+    async def go():
+        svc.gate = asyncio.Event()  # the model never answers
+        run.start()
+        while run.stats["images_fetched"] < 2:
+            await asyncio.sleep(0.02)
+        run.cancel()
+        await asyncio.wait_for(run.wait(), 30)
+
+    asyncio.run(go())
+    assert run.status == "cancelled"
+    assert sorted(_seen(run.storage.folder)["sha256"]) == sorted([sha_of(RED), sha_of(GREEN)])
+
+
+def test_seen_set_is_bounded_and_keeps_only_web_addresses(tmp_path):
+    s = SeenSet()
+    s.add_urls(["https://a/x.png", "data:image/png;base64,AAAA", "ftp://x", "https://a/" + "x" * 3000, "https://a/x.png"])
+    assert s.urls == {"https://a/x.png"} and s.dirty
+    s.write(tmp_path)
+    assert not s.dirty and load_seen(tmp_path) == ({"https://a/x.png"}, set())
+    assert load_seen(tmp_path / "nowhere") is None  # a run from before 1.12.0
+    (tmp_path / "seen.json.gz").write_bytes(b"not gzip")
+    assert load_seen(tmp_path) is None
+
+
+def test_run_again_skips_pictures_seen_by_hash_and_chains(tmp_path):
+    src = photos(tmp_path, red=RED, green=GREEN, blue=BLUE)
+    svc = PicFake()
+    first = run_folder(tmp_path, svc, src)
+    name = first.storage.folder.name
+    assert len(svc.seen) == 3
+    write_pic(src, "yellow", YELLOW)  # one new picture
+    with make_client(tmp_path, svc) as c:
+        item = next(i for i in c.get("/api/history").json() if i["id"] == name)
+        assert item["has_seen"] is True
+        r = c.post(f"/api/history/{name}/rerun-new")
+        assert r.status_code == 200, r.text
+        second = wait_final(c, r.json()["run_id"])
+        assert second["status"] == "done"
+        assert second["stats"]["seen_before"] == 3 and second["stats"]["classified"] == 1
+        assert second["options"]["skip_seen_from"] == name and second["options"]["folder"] == str(src.resolve())
+        assert len(svc.seen) == 4 and svc.seen[-1] == sha_of(YELLOW)  # only the new one was judged
+        assert second["folder"] != first.storage.folder.name
+        # its own list includes what it skipped, so the chain goes on
+        name2 = second["folder"].replace("\\", "/").rsplit("/", 1)[1]
+        assert sorted(_seen(first.storage.folder.parent / name2)["sha256"]) == sorted(sha_of(x) for x in (RED, GREEN, BLUE, YELLOW))
+        third = wait_final(c, c.post(f"/api/history/{name2}/rerun-new").json()["run_id"])
+        assert third["stats"]["seen_before"] == 4 and third["stats"]["classified"] == 0
+    assert len(svc.seen) == 4
+    # the old run is as it was
+    assert sorted(_seen(first.storage.folder)["sha256"]) == sorted(sha_of(x) for x in (RED, GREEN, BLUE))
+
+
+def test_a_run_from_before_1_12_downloads_everything_again(tmp_path):
+    src = photos(tmp_path, red=RED, green=GREEN)
+    svc = PicFake()
+    first = run_folder(tmp_path, svc, src)
+    (first.storage.folder / "seen.json.gz").unlink()  # as a 1.11.0 run is
+    with make_client(tmp_path, svc) as c:
+        item = next(i for i in c.get("/api/history").json() if i["id"] == first.storage.folder.name)
+        assert item["has_seen"] is False
+        r = c.post(f"/api/history/{item['id']}/rerun-new")
+        assert r.status_code == 200
+        second = wait_final(c, r.json()["run_id"])
+    assert second["status"] == "done" and second["stats"]["seen_before"] == 0 and second["stats"]["classified"] == 2
+
+
+def test_run_again_keeps_the_duplicate_guard_and_refuses_a_recheck(tmp_path):
+    src = photos(tmp_path, red=RED)
+    svc = PicFake()
+    first = run_folder(tmp_path, svc, src)
+    name = first.storage.folder.name
+    with make_client(tmp_path, svc) as c:
+        svc.gate = asyncio.Event()
+        a = c.post(f"/api/history/{name}/rerun-new")
+        assert a.status_code == 200
+        b = c.post(f"/api/history/{name}/rerun-new")
+        assert b.status_code == 409 and "already running" in b.json()["detail"]
+        c.post(f"/api/runs/{a.json()['run_id']}/cancel")
+        svc.gate = None
+        # a re-check has no source of its own
+        folder = first.storage.folder.parent / "2026-12-13_1000_recheck_red-shape"
+        folder.mkdir()
+        (folder / "matches.json").write_text(json.dumps({"source": "recheck", "start_url": name, "tags": [], "matches": [],
+                                                       "tag": {"id": "red_shape", "rubric": "x"}, "started": "2026-12-13T10:00:00"}),
+                                             encoding="utf-8")
+        r = c.post(f"/api/history/{folder.name}/rerun-new")
+        assert r.status_code == 422 and "re-check" in r.json()["detail"]
+
+
+def test_run_again_on_a_website_skips_addresses_before_downloading(tmp_path, site_url, fake_service):
+    """Real Chromium: with Max images 3, the first run takes the first three pictures; the re-run skips those by
+    address (not downloaded, not counted toward its limit) and takes the next three."""
+    from crawler_app.server import create_app
+    from fastapi.testclient import TestClient
+    from review_support import LOCAL
+
+    app = create_app(settings(tmp_path, fetch_concurrency=3, max_scroll_steps=15), service=fake_service)
+    body = {"url": site_url, "tag": {"id": "red_shape", "rubric": "red"}, "threshold": 0.7, "max_pages": 1,
+            "page_delay_s": 0.0, "max_images": 3, "near_duplicates": "off"}
+    with TestClient(app, base_url=LOCAL) as c:
+        first = wait_final(c, c.post("/api/runs", json=body).json()["run_id"], 90)
+        assert first["status"] == "done" and first["stats"]["images_found"] == 3
+        before = list(fake_service.seen_ids)
+        name = first["folder"].replace("\\", "/").rsplit("/", 1)[1]
+        doc = _seen(first_folder := __import__("pathlib").Path(first["folder"]))
+        assert len(doc["urls"]) >= 3 and all(u.startswith("http") for u in doc["urls"])
+        second = wait_final(c, c.post(f"/api/history/{name}/rerun-new").json()["run_id"], 90)
+        assert second["status"] == "done", second["message"]
+        assert second["stats"]["seen_before"] >= 3  # skipped by address, before any download
+        assert second["stats"]["images_found"] == 3  # the next three, not the same three
+        new_ids = fake_service.seen_ids[len(before):]
+        assert new_ids and not set(new_ids) & set(before)
+        assert second["stats"]["images_fetched"] == second["stats"]["images_found"] - second["stats"]["duplicates"]
+        # a pre-1.12 run: no list, so the same three pictures come again
+        (first_folder / "seen.json.gz").unlink()
+        third = wait_final(c, c.post(f"/api/history/{name}/rerun-new").json()["run_id"], 90)
+        assert third["stats"]["seen_before"] == 0 and third["stats"]["images_found"] == 3
+        assert set(fake_service.seen_ids[len(before) + len(new_ids):]) == set(before)

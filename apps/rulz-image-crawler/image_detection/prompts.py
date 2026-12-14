@@ -88,3 +88,60 @@ EXPAND_SCHEMA = {
     },
     "required": ["id", "rubric"],
 }
+
+
+# ---- checklist refinement (Review and teach) ----------------------------------------------------
+# One text call: the current checklist plus the model's own evidence text for each picture a person marked
+# wrong. Sizes keep the whole prompt inside the 4,096-token context of one model slot.
+REFINE_RUBRIC_MAX = 2000  # characters of the current checklist
+REFINE_MAX_EXAMPLES = 50
+REFINE_EVIDENCE_MAX = 120  # characters of one evidence text
+REFINE_EXAMPLES_BUDGET = 4000  # characters of evidence text in all
+
+REFINE_USER_TEMPLATE = """Current checklist:
+{rubric}
+
+An image classifier used this checklist. A person looked at its results and marked the mistakes below.
+Each line is what the classifier wrote about one picture.
+
+Pictures the classifier ACCEPTED but that do NOT match (false positives):
+{false_positives}
+
+Pictures the classifier REJECTED but that DO match (missed):
+{missed}
+
+Rewrite the checklist so these mistakes are avoided and what was already right stays right. Keep the four labeled parts:
+SUBJECT: who or what must be present.
+REQUIRE: every condition that must be visibly true, all for the same subject.
+EXCLUDE: near-misses that must NOT count. Add the look-alikes the false positives show.
+FALSE IF: situations where the answer is false because the evidence is not visible.
+
+Guidance:
+- Change only what the mistakes call for; do not make the checklist longer than 1500 characters.
+- Do not mention these examples or the word "classifier" in the new checklist.
+Return exactly: {{"rubric":"SUBJECT: ... REQUIRE: ... EXCLUDE: ... FALSE IF: ..."}}"""
+
+REFINE_SCHEMA = {
+    "type": "object",
+    "properties": {"rubric": {"type": "string", "maxLength": 2000}},
+    "required": ["rubric"],
+}
+
+
+def build_refine_message(rubric: str, wrong: Sequence[tuple[str, str]]) -> str:
+    """wrong: (kind, evidence) pairs, kind "false_positive" or "missed". Capped here as well (the caller
+    already picked the examples): at most REFINE_MAX_EXAMPLES, each evidence cut to REFINE_EVIDENCE_MAX
+    characters, all together at most REFINE_EXAMPLES_BUDGET; the checklist is cut to REFINE_RUBRIC_MAX."""
+    budget = REFINE_EXAMPLES_BUDGET
+    lines: dict[str, list[str]] = {"false_positive": [], "missed": []}
+    for kind, evidence in list(wrong)[:REFINE_MAX_EXAMPLES]:
+        text = " ".join(str(evidence).split())[:REFINE_EVIDENCE_MAX] or "(no evidence text)"
+        if kind not in lines or len(text) > budget:
+            continue
+        budget -= len(text)
+        lines[kind].append(f"- {text}")
+    return REFINE_USER_TEMPLATE.format(
+        rubric=" ".join(rubric.split())[:REFINE_RUBRIC_MAX],
+        false_positives="\n".join(lines["false_positive"]) or "- (none)",
+        missed="\n".join(lines["missed"]) or "- (none)",
+    )

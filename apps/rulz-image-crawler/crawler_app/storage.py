@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import threading
 import time
 import zipfile
@@ -19,6 +20,8 @@ from .neardup import Fingerprint, near
 from .urls import file_stem, site_key, slug
 
 REPLACE_TRIES = 10  # matches.json replace attempts, 50 ms apart
+# A run folder's name, as the history routes and re-checks take it: plain characters only, never a path.
+RUN_FOLDER_RE = re.compile(r"^[\w.-]{1,200}$")
 
 
 def json_bytes(doc: Any, **kwargs: Any) -> bytes:
