@@ -973,10 +973,10 @@ class _Hops(http.server.BaseHTTPRequestHandler):
             ),
             "/popchain": "<script>window.open('/r-logout'); window.open('/n1'); fetch('/plain?pop-done')</script>",
             "/workerpage": (  # a page with a fallback for browsers that do not allow workers
-                "<script>let how = '';"
-                "try { new Worker('/w.js'); how = 'worker' } catch (e) { how = 'fallback-' + e.name }"
-                "try { new SharedWorker('/sw.js'); how += '-shared' } catch (e) { how += '-' + e.name }"
-                "fetch('/plain?worker-' + how)</script>"
+                "<script>let n = 0; const done = (how) => { if (++n === 2) fetch('/plain?worker-' + how) };"
+                "const w = new Worker('/w.js'); w.onerror = () => done('fallback');"
+                "new SharedWorker('/sw.js').addEventListener('error', () => done('fallback-shared'));"
+                "fetch('/plain?worker-went-on')</script>"
             ),
             "/wspage": (
                 "<script>const ws = (p) => new WebSocket('ws://' + location.host + p);"
@@ -1296,10 +1296,12 @@ def test_guard_blocks_every_request_of_a_popup_that_gets_through(tmp_path, fake_
 
 def test_guard_refuses_workers_so_a_page_falls_back(tmp_path, fake_service, hops_port):
     async def body(run):
-        await _open(run, f"http://127.0.0.1:{hops_port}/workerpage", "/plain?worker-")
+        await _open(run, f"http://127.0.0.1:{hops_port}/workerpage", "/plain?worker-went-on")
+        await _until(lambda: any(x.startswith("/plain?worker-fallback") for x in _paths()), timeout=10)
 
     _with_guard(tmp_path, fake_service, body)
-    assert "/plain?worker-fallback-SecurityError-SecurityError" in _paths(), _paths()
+    assert "/plain?worker-went-on" in _paths(), _paths()  # nothing thrown: the rest of the script ran
+    assert any(x.startswith("/plain?worker-fallback") for x in _paths()), _paths()  # both reported an error
     assert "/w.js" not in _paths() and "/sw.js" not in _paths(), _Hops.log
 
 
