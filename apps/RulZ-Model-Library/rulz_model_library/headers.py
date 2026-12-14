@@ -340,12 +340,22 @@ GGML_TYPES = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (3
               42: (64, 18), 43: (1, 1)}  # checked against llama.cpp gguf-py GGML_QUANT_SIZES (2026-12-14)
 
 
+GGUF_MAX_STRINGS = 10_000_000  # far above any real vocabulary (~1M); a hostile count stops here
+GGUF_MAX_STRING_BYTES = 512 * 1024 * 1024  # string arrays walked per file, at most
+
+
 def _skip_strings_unbounded(f, count: int) -> None:
-    """_gguf_skip_strings without the 16 MB budget (gguf_data_end must reach the tensor table)."""
+    """_gguf_skip_strings without the 16 MB budget (gguf_data_end must reach the tensor table), but with its own
+    caps on the number of strings and bytes walked, so a hostile header cannot keep the inbox busy for minutes."""
+    if count > GGUF_MAX_STRINGS:
+        raise HeaderError('GGUF string array is not sane')
     raw = f._f
     pos = raw.tell()
+    start = pos
     buf, buf_at = b'', pos
     for _ in range(count):
+        if pos - start > GGUF_MAX_STRING_BYTES:
+            raise HeaderError('GGUF string arrays are too large to check')
         off = pos - buf_at
         if off + 8 > len(buf):
             raw.seek(pos)
@@ -359,6 +369,8 @@ def _skip_strings_unbounded(f, count: int) -> None:
         if pos > f.size:
             raise HeaderError('GGUF header is cut off')
     raw.seek(pos)
+
+
 UNPROVEN = 'it may be an unfinished download: its format does not show that the whole file is there'
 
 
