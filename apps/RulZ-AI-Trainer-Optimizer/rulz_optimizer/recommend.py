@@ -227,6 +227,10 @@ def recommend(k: Knowledge, model_id: str, scan: DatasetScan | None, goals: Goal
             for key in ('sample_every', 'probe_every'):
                 if key not in settings and key != reference and (key != 'probe_every' or folders):
                     put(key, choices[reference].value, choices[reference].why, origin='rule:' + rule.id)
+    probe_every = choices['probe_every'].value if 'probe_every' in choices else 0
+    if isinstance(probe_every, (int, float)) and not isinstance(probe_every, bool) and probe_every > 0 \
+            and 'likeness_patience' not in choices:
+        wizard('likeness_patience', 5, "Stops the run after five probes without a new best, so it does not erode past its peak (the trainer's own wizard sets 5).")
     if 'keep_checkpoints' not in choices:
         wizard('keep_checkpoints', 0 if steps // max(1, choices['save_every'].value) <= 10 else 8,
                'Keep all checkpoints when there are at most ten; otherwise keep the newest eight.')

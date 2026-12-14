@@ -524,6 +524,15 @@ def create_app(
         what = "" if count == 0 else ("A search or folder scan" if count == 1 else f"{count} searches or folder scans")
         return {"busy": count > 0, "what": what, "urls": []}
 
+    @app.post("/_rulz/quit")
+    def rulz_quit(request: Request):
+        """The tray's Quit: a graceful stop (the lifespan's cleanup runs: runs saved, Chromium closed), see
+        rulz_quit_allowed. 503 when this app is not run by main() (nothing to stop it with): the tray then ends it."""
+        server = getattr(request.app.state, "uvicorn_server", None)
+        if server is None and rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+            return SafeJSONResponse(status_code=503, content={"error": "not run by uvicorn.Server"})
+        return rulz_quit_answer(request, lambda: setattr(server, "should_exit", True))
+
     @app.post("/api/rubric")
     async def rubric(body: RubricIn, request: Request):
         try:
@@ -1002,6 +1011,60 @@ def create_app(
     return app
 
 
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
 def main() -> None:
     import argparse
 
@@ -1020,7 +1083,16 @@ def main() -> None:
     extra = os.environ.get("CRAWLER_ALLOWED_HOSTS", "").split(",")
     if args.host not in LOOPBACK_HOSTS:
         extra.append("*" if args.host in ("0.0.0.0", "::") else args.host)
-    uvicorn.run(create_app(allowed_hosts=extra), host=args.host, port=args.port, log_level=args.log_level)
+    app = create_app(allowed_hosts=extra)
+    # uvicorn.Server, not uvicorn.run: POST /_rulz/quit (the tray's Quit) stops it gracefully through this handle
+    # timeout_graceful_shutdown: an open tab's progress stream (/api/runs/{id}/events) never ends by itself, and
+    # uvicorn would wait for it forever before the lifespan's cleanup (saving runs, closing Chromium) could run
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level=args.log_level,
+                                           timeout_graceful_shutdown=5))
+    app.state.uvicorn_server = server
+    server.run()
+    if not server.started:  # (as uvicorn.run: the port was taken, or the start failed)
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

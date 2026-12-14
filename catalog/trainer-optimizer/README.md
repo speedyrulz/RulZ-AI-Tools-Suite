@@ -20,6 +20,8 @@ can ask an AI assistant on your PC for a second opinion.
    *Show files* list of the file names. Under *Queue locally* and *Queue on vast.ai* a line says how long the run will
    train (and, on vast.ai, about what it costs), worked out from your own earlier runs of the same model. With no
    earlier run it says so; it is never made up. It reads the training clock of runs from RulZ AI Trainer 4.10.0 or newer.
+   With likeness probes on, the recommendation also sets `likeness_patience` to 5, the trainer's own early stop (it stops
+   the run after five probes without a new best); every recent RulZ AI Trainer has it.
 2. **Runs**: read RulZ AI Trainer run folders, see likeness over steps, the best checkpoint by face, body and combined
    with its probe images, the samples of any step, the flaws the numbers show (including out-of-memory errors in the
    log), tick the flaws you see in the images, and get a corrected next config. **Copy to ComfyUI** puts a best
@@ -107,9 +109,35 @@ The Runs tab searches the trainer's `output` folder, pulled vast.ai runs (`~/.ru
 - a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...),
 - proposed fixes with their confidence, each with a checkbox, and **Export the next config** for the ticked ones. When
   two fixes change the same setting, the second is shown indented under the first as an alternative, unticked;
-  ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`).
+  ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
+- **Did the fix work?** for a run whose config was exported from this tab (see below),
+- a **Live check** for a run that is not finished (see below).
 
 ![Samples of one step, with the best checkpoint's step marked](docs/screenshots/07-samples.png)
+
+### Did the fix work?
+
+Every time you save, validate or queue a next config from the Runs tab, the app adds one line to `exports.jsonl`, beside
+`settings.json`: the new job name, the run it was made from, the fixes you ticked and the config file. When you later
+open the run with that job name, a **Did the fix work?** section sits under its chart. It finds the parent run (the
+folder in the log, else a folder you found under **Find runs** with that name) and shows a verdict, a Before / After /
+Change table for face, body, combined likeness and the best step, the fixes applied in words, and the settings that
+differ (40 rows at most). The verdict says **Better** or **Worse** when the best combined likeness moved by 4 points
+or more (more when the probes disagree with each other by more than that), **Too close to call** below that, and says
+so when a run has too few probes or the two scores are on different scales. A run that is still going is compared as it
+is so far. If the parent's folder cannot be found, the section says which job it was made from and asks you to add its
+folder under **Find runs**. A run with no log line shows no section. If the log cannot be written, the export still
+succeeds and a small line says so. To see both runs' likeness on one chart, open them on RulZ AI Trainer's Previous Runs
+page.
+
+### Live check
+
+A run that is not finished gets a **Live check** section above its chart: how old its newest data is, and warning
+lines, each with a word (Warning or Problem) and an icon. There are four warnings: likeness peaked and is now falling,
+a loss that is not a number (NaN or infinite), an out-of-memory error, and a collapsed Automagic learning rate. The view
+re-reads the run every minute and updates only this section, so the flaws and fixes you have ticked stay; **Reload run**
+re-opens the run in full. When the run is seen finished it says so and stops checking. These are warnings only: stopping
+a run stays in RulZ AI Trainer's Monitor and Fleet pages. A run on vast.ai is only as fresh as its last pull to this PC.
 
 Only images inside a run folder the app has found are ever served to the browser.
 

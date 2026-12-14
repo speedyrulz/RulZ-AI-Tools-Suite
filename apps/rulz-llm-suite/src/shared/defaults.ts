@@ -120,7 +120,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     cors: true,
     idleUnloadMinutes: 10,
     defaultModelId: '',
-    unknownModelFallback: true
+    unknownModelFallback: true,
+    autoUnloadIdle: false
   },
   re: DEFAULT_RE_SETTINGS
 }
