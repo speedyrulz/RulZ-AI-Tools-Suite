@@ -25,7 +25,7 @@ from image_detection.preprocess import BROWSER_UA
 from playwright.async_api import Browser, BrowserContext
 
 from .config import AppSettings
-from .crawler import MAX_REDIRECTS, ImageCandidate, PageError, Robots, load_page, redirect_target
+from .crawler import ImageCandidate, PageError, Robots, load_page
 from .fetcher import FetchedImage, FetchError, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
 from .neardup import Fingerprint, NearDupIndex, fingerprint
@@ -70,14 +70,25 @@ def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
     return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
 
 
-# Requests a page makes in CORS mode (its own fetch(), XHR, EventSource): signed in, one redirected to another site is
-# not followed (see Run._guard_route). Pictures, scripts, styles and media are no-cors and may follow such a redirect.
-_CORS_TYPES = frozenset({"fetch", "xhr", "eventsource"})
+# Signed in: a page may not open windows of its own (a popup's requests are not watched by the page's request guard,
+# see Run._guard_page). window.open does nothing, and forms and links aimed at another window open in the same one.
+POPUPS_OFF_JS = """(() => {
+  window.open = function () { return null; };
+  const keep = (f) => { try { if (f && f.target && f.target !== '_self') f.target = '_self'; } catch (e) {} };
+  const sub = HTMLFormElement.prototype.submit, req = HTMLFormElement.prototype.requestSubmit;
+  HTMLFormElement.prototype.submit = function () { keep(this); return sub.apply(this, arguments); };
+  if (req) HTMLFormElement.prototype.requestSubmit = function () { keep(this); return req.apply(this, arguments); };
+  document.addEventListener('submit', (e) => keep(e.target), true);
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest && e.target.closest('a[target]');
+    if (a) a.target = '_self';
+  }, true);
+})();"""
 
 
-def _origin(url: str) -> tuple[str, str, int | None]:
-    p = urlsplit(url)
-    return p.scheme, p.hostname or "", p.port
+def _unwatched(e: BaseException) -> str:
+    why = str(e).splitlines()[0][:200] if str(e) else type(e).__name__
+    return f"could not watch the page's requests ({why}); not loaded with your sign-in"
 
 
 def _duration(s: float) -> str:
@@ -278,6 +289,8 @@ class Run:
         # out or change the account are not followed, and redirects to a sign-in page are watched for.
         self._signed_in = False
         self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
+        self._own_pages: set[Any] = set()  # signed in: the pages the crawler opened (any other one is closed)
+        self._expect_own_page = False  # load_page is opening the crawler's next page
 
     # ---- control ---------------------------------------------------------------------
 
@@ -523,7 +536,7 @@ class Run:
         )
         self._signed_in = storage_state is not None
         if self._signed_in:
-            await self._context.route("**/*", self._guard_route)
+            await self._install_guard()
         self._mark_running()
 
         fetch_q: asyncio.Queue[ImageCandidate | None] = asyncio.Queue(maxsize=200)
@@ -552,12 +565,23 @@ class Run:
             self._error(f"There is no saved sign-in for {site}; searching without one.")
         return state
 
-    def _cross_site(self, url: str, target: str) -> None:
-        log.debug("run %s: %s redirected to another site (%s); not followed", self.id, url[:200], target[:200])
-        key = "cross:" + url
-        if key not in self._refused and len(self._refused) < 200:
-            self._refused.add(key)
-            self._error(f"not followed: a request of the page ({url[:200]}) redirected to another site ({target[:200]})")
+    def _refuse(self, url: str, via: str | None = None) -> None:
+        if url not in self._refused and len(self._refused) < 200:
+            self._refused.add(url)
+            self._bump("links_filtered")
+            where = f" (a redirect from {via[:200]})" if via else ""
+            self._error(f"not opened: {url[:200]}{where} could sign you out or change your account")
+
+    # ---- signed in: the request guard ---------------------------------------------------------------------------
+    # Two layers, so that no request of a signed-in crawl's browser ever goes to a risky address (urls.risky_link),
+    # not even as a redirect hop:
+    # 1. Every page the crawler opens gets a CDP session with Fetch interception (_guard_page) before it loads
+    #    anything. Chromium pauses every request of the page, its frames (cross-site ones too) and its dedicated
+    #    workers, and every redirect hop of each: a risky one is failed, every other one continued untouched, so
+    #    redirects, CORS and cookies stay Chromium's own (measured with Playwright 1.62 and 1.64).
+    # 2. context.route is a net for what the page's session does not see (a popup's first request): risky ones are
+    #    aborted, everything else continued untouched. Popups are turned off by POPUPS_OFF_JS and any page the crawler
+    #    did not open is closed at once (_on_context_page).
 
     def _refuse(self, url: str, via: str | None = None) -> None:
         if url not in self._refused and len(self._refused) < 200:
@@ -566,98 +590,104 @@ class Run:
             where = f" (a redirect from {via[:200]})" if via else ""
             self._error(f"not opened: {url[:200]}{where} could sign you out or change your account")
 
-    async def _guard_route(self, route: Any) -> None:
-        """Signed in: every request of the browser context (pages, their pictures and scripts, their own fetches,
-        meta-refresh and script navigations) comes through here. A risky address (urls.risky_link) is aborted. The
-        rest is fetched here with redirects not followed (Chromium does not route redirect hops: measured with
-        Playwright 1.62), each hop is checked, and the browser gets the answer, or a redirect straight to the
-        chain's last address (which it then loads itself, unrouted: that one address is requested twice)."""
+    async def _install_guard(self) -> None:
+        """The context-wide parts of the guard (layer 2, and popups off); each page gets its own in _guard_page."""
+        await self._context.add_init_script(POPUPS_OFF_JS)
+        self._context.on("page", self._on_context_page)
+        await self._context.route("**/*", self._guard_net)
+
+    async def _guard_net(self, route: Any) -> None:
         from playwright.async_api import Error as PlaywrightError
 
-        req = route.request
-        url = req.url
-        fetched: list[Any] = []  # every answer route.fetch gave: disposed at the end, whichever way this ends
+        url = route.request.url
         try:
             if risky_link(url):
                 self._refuse(url)
                 await route.abort("blockedbyclient")
-                return
-            if not url.startswith(("http://", "https://")):
+            else:
                 await route.continue_()
-                return
-            timeout = self.s.page_timeout_s * 1000
-            resp = await route.fetch(max_redirects=0, timeout=timeout)
-            fetched.append(resp)
-            current, target = url, None
-            # Headers for the next hops: the first request's, minus its credentials (its Cookie header is for its own
-            # address; an empty dict would mean "the first request's headers", cookies included: measured).
-            hop_headers = {
-                k: v for k, v in req.headers.items()
-                if k.lower() not in ("cookie", "authorization", "proxy-authorization", "host", "content-length",
-                                     "content-type", "origin")
-            } or {"accept": "*/*"}
-            method, body = req.method, req.post_data_buffer
-            keeps_method = False  # a 307/308 chain: the browser must send the same method and body to the last address
-            for _ in range(MAX_REDIRECTS + 1):
-                nxt = redirect_target(current, resp.status, resp.headers)
-                if nxt is None:
-                    break
-                if resp.status in (307, 308) and _origin(nxt) == _origin(url):
-                    keeps_method = method not in ("GET", "HEAD")
-                else:  # (a form's data never follows a redirect to another site: the browser's own rules may refuse it)  # 301/302/303: the next hop is a GET without a body, as browsers do
-                    method, body, keeps_method = ("HEAD" if method == "HEAD" else "GET"), None, False
-                if risky_link(nxt) or not nxt.startswith(("http://", "https://")):
-                    self._refuse(nxt, url)
-                    await route.abort("blockedbyclient")
-                    return
-                if req.resource_type in _CORS_TYPES and _origin(nxt) != _origin(url):
-                    # A page's own fetch()/XHR redirected to another site: its answer would be handed over as if from
-                    # the first address, out of the browser's cross-site (CORS) checks. Not followed (nor requested).
-                    self._cross_site(url, nxt)
-                    await route.abort("blockedbyclient")
-                    return
-                current = target = nxt
-                # The next hop without the first request's credentials: cookies come from the context's own jar,
-                # for that address only. 307/308 keep the method, the body and its content type.
-                headers = dict(hop_headers)
-                if body is not None and req.headers.get("content-type"):
-                    headers["content-type"] = req.headers["content-type"]
-                resp = await route.fetch(
-                    url=nxt, method=method, headers=headers, post_data=body, max_redirects=0, timeout=timeout
-                )
-                fetched.append(resp)
-            else:
-                await route.abort("failed")
-                return
-            if target is not None and req.is_navigation_request() and req.method not in ("GET", "HEAD") \
-                    and _origin(target) != _origin(url):
-                # A form sent to one site and redirected to another: never shown under the first site's address (the
-                # other site's page would run as the first site). A 303 sends the browser there with a plain GET; the
-                # form itself is not sent again (a cross-site hop always drops it, see above).
-                await route.fulfill(status=303, headers={"location": target}, body="")
-            elif target is None or not req.is_navigation_request() or req.method not in ("GET", "HEAD"):
-                # Pictures, scripts, the page's own fetches, and any request that is not a GET or HEAD (a form sent by
-                # POST: the guard has sent it already, the browser must never send it again): the checked answer
-                # itself, so nothing is asked twice. A page sent this way keeps its first address.
-                await route.fulfill(response=resp)
-            else:
-                # A page load is sent on to the chain's last address so that the page knows its real address (its
-                # links, the signed-out check). The browser asks for that address again, unrouted: a site that answers
-                # it differently the second time (a redirect to a risky address) is the one case this cannot stop.
-                await route.fulfill(status=307 if keeps_method else 302, headers={"location": target}, body="")
-        except PlaywrightError as e:
-            log.info("run %s: signed-in request failed: %s", self.id, str(e).splitlines()[0] if str(e) else e)
+        except PlaywrightError:
+            pass  # the page or context is already gone
+        except Exception:  # noqa: BLE001 - the check itself failed: never leave the request hanging, never let it out
+            log.exception("run %s: the request guard failed on %s", self.id, url[:200])
             try:
-                await route.abort("failed")
-            except PlaywrightError:
-                pass  # the page or context is already gone
-        finally:
-            for resp in fetched:  # fulfill() has sent the body on by now
+                await route.abort("blockedbyclient")
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _on_context_page(self, page: Any) -> None:
+        """Any page the crawler did not open itself (a popup that got past POPUPS_OFF_JS) is closed at once. The
+        crawler's own page is the one that appears while load_page is opening it (_expect_own_page: pages are opened
+        one at a time, after the last one was closed); _guard_page registers it too, whichever of the two runs first.
+        Decided before any await, so the two cannot cross."""
+        if page in self._own_pages:
+            return
+        if self._expect_own_page:
+            self._expect_own_page = False
+            self._own_pages.add(page)
+            return
+        log.info("run %s: closing a window the page opened by itself", self.id)
+        await close_quietly("popup", page.close)
+
+    async def _guard_page(self, page: Any) -> None:
+        """load_page's on_page hook: the page's CDP Fetch interception, set up before its first request. Fails closed:
+        when it cannot be set up, the page is not loaded."""
+        self._own_pages.add(page)
+        self._expect_own_page = False
+        page.on("close", lambda p: self._own_pages.discard(p))
+        try:
+            cdp = await self._context.new_cdp_session(page)
+        except Exception as e:  # noqa: BLE001
+            raise PageError(_unwatched(e)) from e
+        tasks: set[asyncio.Task] = set()
+        hops: dict[str, str] = {}  # request id -> its address, to say which redirect led to a refused one
+
+        async def decide(ev: dict[str, Any]) -> None:
+            rid = ev.get("requestId", "")
+            url = (ev.get("request") or {}).get("url", "")
+            try:
+                via = hops.get(ev.get("redirectedRequestId") or "")
+                if len(hops) < 5000:
+                    hops[rid] = url
+                # Chromium pauses only network requests: data:, blob: and about: pages, pictures and fetches are never
+                # paused (measured), so they keep working. A paused address of any other scheme than http(s) or
+                # ws(s) is failed.
+                web = url.startswith(("http://", "https://", "ws://", "wss://"))
+                if risky_link(url) or not web:
+                    if web:
+                        self._refuse(url, via)
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                else:
+                    await cdp.send("Fetch.continueRequest", {"requestId": rid})
+            except Exception as e:  # noqa: BLE001 - never let a request out unchecked, never leave it hanging
+                log.info("run %s: the request guard failed on %s: %s", self.id, url[:200], type(e).__name__)
                 try:
-                    await resp.dispose()
-                except PlaywrightError:
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                except Exception:  # noqa: BLE001 - the page or the session is already gone
                     pass
 
+        def paused(ev: dict[str, Any]) -> None:
+            task = asyncio.ensure_future(decide(ev))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        cdp.on("Fetch.requestPaused", paused)
+        try:
+            await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+        except Exception as e:  # noqa: BLE001
+            try:
+                await cdp.detach()
+            except Exception:  # noqa: BLE001
+                pass
+            raise PageError(_unwatched(e)) from e
+
+        async def detach(_: Any) -> None:
+            try:
+                await cdp.detach()
+            except Exception:  # noqa: BLE001 - closed with the page
+                pass
+
+        page.on("close", detach)
     async def _main_folder(self) -> tuple[str, str]:
         self._mark_running()
         classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
@@ -846,8 +876,10 @@ class Run:
                 self.current_page = url
                 self._dirty = True
                 try:
+                    self._expect_own_page = self._signed_in
                     page = await load_page(
-                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl
+                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl,
+                        on_page=self._guard_page if self._signed_in else None,
                     )
                 except PageError as e:
                     next_load_at = time.monotonic() + delay

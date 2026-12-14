@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 from urllib.parse import quote, urljoin, urlsplit
 
 from playwright.async_api import BrowserContext
@@ -19,6 +19,7 @@ from .urls import (
     normalize_image_url,
     normalize_page_url,
     original_candidates,
+    whatwg_clean,
 )
 
 log = logging.getLogger("crawler_app.crawler")
@@ -103,11 +104,15 @@ MAX_REDIRECTS = 20  # as Playwright's own default for context.request
 
 
 def redirect_target(url: str, status: int, headers: dict[str, str]) -> str | None:
-    """Where a 3xx answer sends the request (absolute), or None when it is not a redirect."""
+    """Where a 3xx answer sends the request (absolute), or None when it is not a redirect. The Location header is read
+    as a browser reads it (urls.whatwg_clean: `\\logout` is `/logout`). ValueError for one that cannot be read."""
     loc = headers.get("location")
     if not (300 <= status < 400) or status == 304 or not loc:
         return None
-    return urljoin(url, loc)
+    target = urljoin(whatwg_clean(url), whatwg_clean(loc))
+    p = urlsplit(target)
+    p.port  # noqa: B018 - raises ValueError for a port that is not a number
+    return target
 
 
 async def guarded_get(api: Any, url: str, guard: Callable[[str], bool], **kwargs: Any) -> Any:
@@ -117,13 +122,18 @@ async def guarded_get(api: Any, url: str, guard: Callable[[str], bool], **kwargs
         if guard(url):
             raise RiskyAddress(url)
         resp = await api.get(url, max_redirects=0, **kwargs)
-        target = redirect_target(url, resp.status, resp.headers)
+        try:
+            target = redirect_target(url, resp.status, resp.headers)
+        except ValueError:  # a Location nobody can read: a failed fetch, never an exception past the caller
+            target = ""
         if target is None:
             return resp
         try:
             await resp.dispose()
         except PlaywrightError:  # pragma: no cover - the context is closing
             pass
+        if not target:
+            raise PlaywrightError("redirected to an address that cannot be read")
         if not target.startswith(("http://", "https://")):
             raise PlaywrightError(f"redirected to an unsupported address: {target[:200]}")
         url = target
@@ -251,11 +261,15 @@ async def load_page(
     max_scroll_steps: int,
     prefer_originals: bool = True,
     keep: Callable[[str], bool] | None = None,
+    on_page: Callable[[Any], Awaitable[None]] | None = None,
 ) -> PageResult:
     """`keep(final_url)` False (a redirect left the crawl): the page is returned empty, without the
-    scrolling and waiting, which are the slow part."""
+    scrolling and waiting, which are the slow part. `on_page(page)` (a signed-in crawl's request guard) is awaited
+    before the page loads anything; when it raises, the page is closed and not loaded (PageError)."""
     page = await context.new_page()
     try:
+        if on_page is not None:
+            await on_page(page)
         try:
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_s * 1000)
         except PlaywrightError as e:

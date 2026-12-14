@@ -19,6 +19,7 @@ from playwright.async_api import async_playwright
 
 from crawler_app import signin as signin_mod
 from crawler_app.config import AppSettings
+from crawler_app.crawler import load_page
 from crawler_app.runs import RISKY_START_MESSAGE, SIGNED_OUT_MESSAGE, Run, RunOptions
 from crawler_app.server import create_app, from_this_pc
 from crawler_app.signin import (
@@ -822,18 +823,15 @@ def test_signed_in_redirects_keep_methods_and_ask_once(tmp_path, fake_service, s
     _Site.posts.clear()
     run = asyncio.run(_crawl(tmp_path, fake_service, url, use_signin=True))
     assert run.status == "done", run.message
-    # (a) the page's own fetch() POST, answered 307: /form2 gets the same method, body and content type
-    assert ("/form", b"a=1&b=2", "application/x-www-form-urlencoded") in _Site.posts
-    # ...exactly once: the guard sent it while checking the chain, the browser never sends it again
+    # (a) the page's own fetch() POST, answered 307: /form2 gets the same method, body and content type, once
+    assert _Site.posts.count(("/form", b"a=1&b=2", "application/x-www-form-urlencoded")) == 1, _Site.posts
     assert _Site.posts.count(("/form2", b"a=1&b=2", "application/x-www-form-urlencoded")) == 1, _Site.posts
     # the same for a form sent by POST as a page load
     assert _Site.posts.count(("/form", b"f=1", "application/x-www-form-urlencoded")) == 1, _Site.posts
     assert _Site.posts.count(("/form2", b"f=1", "application/x-www-form-urlencoded")) == 1, _Site.posts
-    # the page's fetch() redirected to another site is not followed; a picture redirected there is, once
-    assert "/cors" in _Site.hits and "/data" not in _Site.hits
-    assert any("redirected to another site" in e for e in run.errors)
+    # redirects are Chromium's own: a picture redirected to another site is followed, once by the page
     assert _Site.hits.count("/xpic") == 1 and _Site.hits.count("/real-small2.jpg") == 1, " ".join(_Site.hits)
-    # (b) a picture whose address redirects: the final file is requested once (not again by the browser)
+    # (b) a picture whose address redirects: the page asks for the final file once
     assert _Site.hits.count("/pic/1.jpg") == 1 and _Site.hits.count("/real-small.jpg") == 1, _Site.hits
     # (c) a page-load redirect chain (302 then 301) lands on the right address: its picture is listed as found there
     (match,) = run.matches
@@ -851,6 +849,316 @@ def test_signed_in_form_post_redirected_to_another_site_lands_there_by_get(tmp_p
     # the form was sent once; the other site's page was only ever asked for with GET
     assert [p for p in _Site.posts if p[0] == "/xform"] == [("/xform", b"x=9", "application/x-www-form-urlencoded")]
     assert not [p for p in _Site.posts if p[0] == "/xlanding"]
-    # the browser itself went there (a navigation to 127.0.0.1, after the guard's own check of that address),
-    # instead of showing that page under the first site's address
-    assert (f"127.0.0.1:{site_port}", "navigate") in _Site.landings, _Site.landings
+    # the browser itself went there (Chromium's own redirect: a navigation to 127.0.0.1), once
+    assert _Site.landings == [(f"127.0.0.1:{site_port}", "navigate")], _Site.landings
+
+
+# ---- the signed-in request guard: Chromium's own interception (per-page CDP Fetch + context.route net) -----------
+# Each test drives a guarded page against _Hops and asserts on that server's own log: no risky address ever arrives.
+
+
+class _Hops(http.server.BaseHTTPRequestHandler):
+    log: list[tuple[str, str, str, bytes]] = []  # (method, host, path, body) of every request that reached the server
+
+    def log_message(self, *args) -> None:
+        pass
+
+    def _go(self, method: str) -> None:
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else b""
+        host = (self.headers.get("Host") or "").split(":")[0]
+        type(self).log.append((method, host, self.path, body))
+        port = self.server.server_address[1]
+        a, b = f"http://127.0.0.1:{port}", f"http://localhost:{port}"
+        path = urlsplit(self.path).path
+        redirects = {
+            "/n1": (302, "/n2"), "/n2": (302, "/logout?nav"),
+            "/i1": (302, "/i2"), "/i2": (302, "/logout?img"),
+            "/f1": (302, "/logout?fetch"),
+            "/fr1": (302, f"{a}/logout?xdoc"),
+            "/rx": (302, f"{a}/logout?xhop"),
+            "/r-logout": (302, "/logout?open2"),
+            "/p307": (307, "/p2"),
+            "/prgpost": (302, "/done"),
+            "/rel1": (302, "/dir/page"),
+            "/bs": (302, "\\logout?bs"),
+            "/bs2": (302, f"{a}\\logout?bs2"),
+            "/bs3": (302, "/lo\tgout?bs3"),
+            "/badport": (302, "http://127.0.0.1:notaport/x"),
+        }
+        if path in redirects:
+            status, loc = redirects[path]
+            self.send_response(status)
+            self.send_header("Location", loc)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        pages = {
+            "/imgpage": "<img src='/i1'><img src='/plain?img-done'>",
+            "/fetchpage": "<script>fetch('/f1').catch(() => {}).finally(() => fetch('/plain?fetch-done'))</script>",
+            "/framepage": f"<iframe src='{b}/xframe'></iframe><iframe src='{b}/fr1'></iframe>",
+            "/xframe": (  # served by the other site (localhost): its own requests
+                f"<img src='{a}/logout?ximg'><img src='{b}/rx?ximg2'>"
+                f"<script>fetch('{a}/logout?xfetch', {{mode: 'no-cors'}}).catch(() => {{}});"
+                "fetch('/rx?xfetch2', {mode: 'no-cors'}).catch(() => {});"
+                "fetch('/plain?xframe-done').catch(() => {})</script>"
+            ),
+            "/openpage": (
+                f"<a id=l target=_blank href='{a}/logout?link'>x</a>"
+                f"<script>window.open('{a}/logout?open1'); window.open('{a}/r-logout');"
+                "fetch('/plain?open-done'); setTimeout(() => document.getElementById('l').click(), 50)</script>"
+            ),
+            "/formblank": (
+                "<form target=_blank method=post action='/logout?form1'><input name=a value=1></form>"
+                "<script>document.forms[0].submit()</script>"
+            ),
+            "/formblank2": (
+                "<form target=_blank method=get action='/plain'><input name=landed value=1></form>"
+                "<script>document.forms[0].submit()</script>"
+            ),
+            "/postpage": "<script>fetch('/p307', {method: 'POST', body: 'a=1'})</script>",
+            "/prg": "<form method=post action='/prgpost'><input name=q value=7></form><script>document.forms[0].submit()</script>",
+            "/done": "done",
+            "/dir/page": "<img src='pic.jpg'>",
+            "/plain": "ok",
+            "/logout": "signed out",
+            "/p2": "posted",
+        }
+        if path == "/dir/pic.jpg":
+            data, ctype = _SMALL, "image/jpeg"
+        elif path in pages:
+            data, ctype = f"<!doctype html><html><body>{pages[path]}</body></html>".encode(), "text/html"
+        else:
+            data, ctype = b"", "text/plain"
+        self.send_response(200 if path in pages or path == "/dir/pic.jpg" else 404)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._go("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._go("POST")
+
+
+@pytest.fixture(scope="module")
+def hops_port():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Hops)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+
+
+def _risky_hits() -> list[tuple[str, str, str, bytes]]:
+    return [e for e in _Hops.log if "logout" in e[2] and not e[2].startswith("/r-logout")]
+
+
+def _paths() -> list[str]:
+    return [e[2] for e in _Hops.log]
+
+
+def _with_guard(tmp_path, service, body, timeout=45.0) -> Run:
+    """Runs `body(run)` with a signed-in run's guarded browser context (the same setup as a crawl's); bounded."""
+    async def go() -> Run:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            try:
+                opts = RunOptions(url="http://127.0.0.1/", tag_id="red_shape", rubric="red", threshold=0.8,
+                                  use_signin=True)
+                run = Run("g", opts, _settings(tmp_path), service, browser)
+                run._context = await browser.new_context(service_workers="block")
+                run._signed_in = True
+                await run._install_guard()
+                await asyncio.wait_for(body(run), timeout)
+                return run
+            finally:
+                await browser.close()
+
+    _Hops.log.clear()
+    return asyncio.run(go())
+
+
+async def _own_page(run: Run):
+    """A page opened the way load_page opens one, with its guard set up before it loads anything."""
+    run._expect_own_page = True
+    page = await run._context.new_page()
+    await run._guard_page(page)
+    return page
+
+
+async def _open(run: Run, url: str, done: str):
+    page = await _own_page(run)
+    try:
+        await page.goto(url, wait_until="commit", timeout=10_000)
+    except Exception:  # noqa: BLE001 - a navigation the guard blocked
+        pass
+    await _until(lambda: any(done in p for p in _paths()), timeout=10)
+    await asyncio.sleep(0.5)  # anything still in flight would show now
+    return page
+
+
+def test_guard_blocks_risky_hops_of_navigations_pictures_and_fetches(tmp_path, fake_service, hops_port):
+    a = f"http://127.0.0.1:{hops_port}"
+
+    async def body(run):
+        page = await _own_page(run)
+        with pytest.raises(Exception):  # noqa: B017 - 302 -> 302 -> /logout: the last hop is blocked
+            await page.goto(f"{a}/n1", timeout=10_000)
+        assert "/n2" in _paths()
+        await _open(run, f"{a}/imgpage", "img-done")
+        await _until(lambda: "/i2" in _paths(), timeout=10)
+        await _open(run, f"{a}/fetchpage", "fetch-done")
+        assert "/f1" in _paths()
+
+    run = _with_guard(tmp_path, fake_service, body)
+    assert _risky_hits() == [], _Hops.log
+    assert any("not opened" in e and "/logout?nav" in e and "(a redirect from" in e and "/n2" in e for e in run.errors)
+    assert sum("/logout?nav" in e for e in run.errors) == 1  # told once per address
+    assert run.stats["links_filtered"] >= 3
+
+
+def test_guard_covers_a_cross_site_frame_and_its_own_requests(tmp_path, fake_service, hops_port):
+    async def body(run):
+        await _open(run, f"http://127.0.0.1:{hops_port}/framepage", "xframe-done")
+        await _until(lambda: _paths().count("/rx?ximg2") + _paths().count("/rx?xfetch2") == 2, timeout=10)
+        assert "/fr1" in _paths()
+
+    _with_guard(tmp_path, fake_service, body)
+    assert _risky_hits() == [], _Hops.log
+    assert ("GET", "localhost", "/xframe", b"") in _Hops.log  # the frame itself came from the other site
+
+
+def test_guard_stops_popups_and_closes_foreign_pages(tmp_path, fake_service, hops_port):
+    async def body(run):
+        page = await _open(run, f"http://127.0.0.1:{hops_port}/openpage", "open-done")
+        await asyncio.sleep(0.5)  # the link click comes 50 ms later
+        assert run._context.pages == [page]
+
+    _with_guard(tmp_path, fake_service, body)
+    assert _risky_hits() == [], _Hops.log
+    assert "/r-logout" not in _paths()  # window.open does nothing at all
+
+
+def test_guard_keeps_an_auto_submitted_blank_form_in_the_same_tab(tmp_path, fake_service, hops_port):
+    async def body(run):
+        page = await _own_page(run)
+        await page.goto(f"http://127.0.0.1:{hops_port}/formblank", timeout=10_000)
+        await asyncio.sleep(1.0)
+        assert run._context.pages == [page]
+        await page.goto(f"http://127.0.0.1:{hops_port}/formblank2", timeout=10_000)
+        await _until(lambda: "/plain?landed=1" in _paths(), timeout=10)
+        await page.wait_for_url("**/plain?landed=1", timeout=10_000)  # the same tab went there
+        assert run._context.pages == [page]
+
+    _with_guard(tmp_path, fake_service, body)
+    assert _risky_hits() == [], _Hops.log
+
+
+def test_guard_lets_chromium_redirect_posts_pages_and_relative_pictures(tmp_path, fake_service, hops_port):
+    a = f"http://127.0.0.1:{hops_port}"
+    found: list = []
+
+    async def body(run):
+        await _open(run, f"{a}/postpage", "/p2")
+        page = await _own_page(run)
+        await page.goto(f"{a}/prg", timeout=10_000)
+        await page.wait_for_url(f"{a}/done", timeout=10_000)  # the page knows its real address
+        run._expect_own_page = True  # as Run._crawl does before load_page
+        found.append(await load_page(run._context, f"{a}/rel1", 10, 0, on_page=run._guard_page))
+
+    _with_guard(tmp_path, fake_service, body)
+    assert [e for e in _Hops.log if e[2] in ("/p307", "/p2")] == [("POST", "127.0.0.1", "/p307", b"a=1"),
+                                                                    ("POST", "127.0.0.1", "/p2", b"a=1")]
+    assert [e for e in _Hops.log if e[2] in ("/prgpost", "/done")] == [("POST", "127.0.0.1", "/prgpost", b"q=7"),
+                                                                        ("GET", "127.0.0.1", "/done", b"")]
+    (result,) = found
+    assert result.url == f"{a}/dir/page"
+    assert [c.url for c in result.images] == [f"{a}/dir/pic.jpg"]
+    assert "/dir/pic.jpg" in _paths()  # the browser read the relative address against the redirected page
+
+
+def test_guard_fails_a_request_when_the_check_raises(tmp_path, fake_service, hops_port, monkeypatch):
+    import crawler_app.runs as runs_mod
+
+    real = runs_mod.risky_link
+
+    def broken(url):
+        if "/plain?boom" in url:
+            raise RuntimeError("check failed")
+        return real(url)
+
+    monkeypatch.setattr(runs_mod, "risky_link", broken)
+
+    async def body(run):
+        page = await _own_page(run)
+        t0 = time.monotonic()
+        with pytest.raises(Exception, match="ERR_BLOCKED_BY_CLIENT"):  # noqa: B017
+            await page.goto(f"http://127.0.0.1:{hops_port}/plain?boom", timeout=10_000)
+        assert time.monotonic() - t0 < 5  # failed at once, not left hanging until the timeout
+        page = await _own_page(run)  # (the first one shows Chromium's error page)
+        await page.goto(f"http://127.0.0.1:{hops_port}/plain?fine", timeout=10_000)  # the guard still works
+
+    _with_guard(tmp_path, fake_service, body)
+    assert "/plain?boom" not in _paths() and "/plain?fine" in _paths()
+
+
+def test_guard_setup_failure_means_the_page_is_not_loaded(tmp_path, fake_service, hops_port):
+    from crawler_app.crawler import PageError
+
+    class _NoEnable:
+        def on(self, *_):
+            pass
+
+        async def send(self, method, params=None):
+            raise RuntimeError(f"{method} refused")
+
+        async def detach(self):
+            pass
+
+    async def body(run):
+        async def no_session(page):
+            raise RuntimeError("no CDP here")
+
+        async def bad_session(page):
+            return _NoEnable()
+
+        for fake, why in ((no_session, "no CDP here"), (bad_session, "Fetch.enable refused")):
+            run._context.new_cdp_session = fake
+            run._expect_own_page = True
+            with pytest.raises(PageError, match=f"could not watch the page's requests \\({why}\\)"):
+                await load_page(run._context, f"http://127.0.0.1:{hops_port}/plain?unguarded", 10, 0,
+                                on_page=run._guard_page)
+        assert run._context.pages == []  # load_page closed it
+
+    _with_guard(tmp_path, fake_service, body)
+    assert "/plain?unguarded" not in _paths()
+
+
+def test_guarded_get_reads_locations_as_a_browser_does(tmp_path, hops_port):
+    from playwright.async_api import Error as PlaywrightError
+
+    from crawler_app.crawler import RiskyAddress, guarded_get, redirect_target
+
+    assert redirect_target("http://h/a", 302, {"location": "\\logout"}) == "http://h/logout"
+    assert redirect_target("http://h/a", 302, {"location": " /lo\tg\nout "}) == "http://h/logout"
+    assert risky_link("http://h\\logout") and risky_link("http://h/log\tout") and risky_link("\\\\h\\sign-out")
+    with pytest.raises(ValueError):
+        redirect_target("http://h/a", 302, {"location": "http://h:port/"})
+
+    async def go():
+        async with async_playwright() as pw:
+            api = await pw.request.new_context()
+            try:
+                for path in ("/bs", "/bs2", "/bs3"):
+                    with pytest.raises(RiskyAddress):
+                        await guarded_get(api, f"http://127.0.0.1:{hops_port}{path}", risky_link)
+                with pytest.raises(PlaywrightError, match="cannot be read"):  # not a ValueError past the caller
+                    await guarded_get(api, f"http://127.0.0.1:{hops_port}/badport", risky_link)
+            finally:
+                await api.dispose()
+
+    _Hops.log.clear()
+    asyncio.run(go())
+    assert _risky_hits() == [], _Hops.log

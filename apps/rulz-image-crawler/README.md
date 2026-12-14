@@ -191,9 +191,11 @@ pages in a row that send it to a sign-in page, the search stops with "The site s
 in again." **Forget** deletes a saved sign-in. Sign-ins can only be made or used from this PC itself, never from a
 phone or another device (also with `--host 0.0.0.0`). Limits: some sites ban accounts that crawl; CAPTCHAs and
 two-step sign-in still need you in the window; Google and some other providers may refuse an automated browser;
-sign-in at a shared address such as `github.io` is refused. Known limit: after a checked redirect, a page load
-asks for the final address once more; a site that answers that address differently the second time is not
-checked again.
+sign-in at a shared address such as `github.io` is refused. Every request of a signed-in page, its frames and its
+workers is checked by the browser itself, each redirect step included. While signed in, a page cannot open windows of
+its own (links and forms meant for a new window open in the same one, and any window that still appears is closed at
+once). Known limit: a window that slips through is checked only for its first address, not its redirects, until it is
+closed a moment later.
 
 **Export as training dataset** (since 1.13.0): on a finished search, **Export as training dataset** copies the shown
 pictures (the chosen description and **Show confidence**, as the zip) into an empty or new folder, each with a
