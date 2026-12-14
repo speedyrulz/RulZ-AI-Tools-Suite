@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from nicegui import run, ui
+from nicegui import background_tasks, run, ui
 
 from .common import fmt_date, fmt_size, notify_error, notify_ok
 from .theme import PageLook
@@ -76,6 +76,14 @@ class SettingsTab:
         self._verify_status_label: Any = None
         self._civitai_button: Any = None
         self._civitai_status: Any = None
+        self._inbox_input: Any = None  # Downloads inbox (0.10.0): the folder
+        self._inbox_downloads_button: Any = None
+        self._inbox_save_button: Any = None
+        self._inbox_off_button: Any = None
+        self._inbox_target_select: Any = None
+        self._inbox_why: Any = None
+        self._inbox_shown = ''  # the saved folder the field was last brought in line with
+        self._syncing_inbox = False
         self._syncing_theme = False
         self._notes_box: Any = None  # info lines from the Library (a folder id that settings.json holds twice)
         self._notes_sig: tuple = ()
@@ -270,6 +278,10 @@ class SettingsTab:
                 self._civitai_status.set_visibility(False)
                 ui.timer(1.0, self._poll_civitai)
 
+            # Downloads inbox (0.10.0)
+            if callable(getattr(self.library, 'inbox_settings', None)):
+                self._build_inbox_card()
+
             # Deleted files
             with ui.card().classes('w-full rulz-card p-4 gap-3'):
                 with ui.row().classes('items-center gap-2'):
@@ -373,7 +385,9 @@ class SettingsTab:
                             self._civitai_previews_switch, self._remove_previews_button, self._civitai_button,
                             self._civitai_updates_switch, self._updates_button,
                             self._holding_days_input, self._auto_rescan_input, self._theme_toggle,
-                            self._verify_days_input, self._verify_budget_input, self._verify_now_button):
+                            self._verify_days_input, self._verify_budget_input, self._verify_now_button,
+                            self._inbox_input, self._inbox_downloads_button, self._inbox_save_button,
+                            self._inbox_off_button, self._inbox_target_select):
                 if control is not None:
                     control.disable()
         self._show_notes()
@@ -557,6 +571,7 @@ class SettingsTab:
         self._show_notes()
         self._show_index_state()
         self._sync_values()
+        self._sync_inbox()
         self._refresh_distro_options()
         self._refresh_workflow_folders()
         if self._roots_box is None:
@@ -1164,6 +1179,143 @@ class SettingsTab:
             await self._save_fields({'auto_rescan_minutes': minutes}, revert=lambda: inp.set_value(saved))
         self._auto_shown = self._saved_auto_rescan()
         self._show_auto_state()
+
+    # ---- Downloads inbox (0.10.0)
+
+    def _build_inbox_card(self) -> None:
+        info = self._inbox_info()
+        with ui.card().classes('w-full rulz-card p-4 gap-3 inbox-card'):
+            with ui.row().classes('items-center gap-2'):
+                ui.icon('download').classes('rz-sec-icon')
+                with ui.column().classes('gap-0'):
+                    ui.label('Downloads inbox').classes('rz-title')
+                    ui.label('Finished model downloads in this folder show on the Inbox tab, with a suggested '
+                             'ComfyUI folder for each. Files are only moved when you confirm; a download that is '
+                             'still being written is ignored until it has been unchanged for 60 seconds.') \
+                        .classes('text-xs rulz-muted')
+            self._inbox_shown = str(info.get('path') or '')
+            self._inbox_input = ui.input(label='Downloads folder', value=self._inbox_shown,
+                                         placeholder=r'C:\Users\you\Downloads') \
+                .props('dense outlined stack-label').classes('w-full rulz-mono inbox-folder-input')
+            self._inbox_input.on('keydown.enter', lambda _=None: self._save_inbox())
+            with ui.row().classes('items-center gap-2 flex-wrap'):
+                self._inbox_save_button = ui.button('Save folder', icon='check', on_click=self._save_inbox,
+                                                    color=None).props('outline dense no-caps color=primary')
+                self._inbox_downloads_button = ui.button('Use my Downloads folder', icon='download',
+                                                         on_click=self._use_downloads_folder, color=None) \
+                    .props('outline dense no-caps')
+                self._inbox_off_button = ui.button('Turn off', icon='power_settings_new', on_click=self._turn_off_inbox,
+                                                   color=None).props('outline dense no-caps')
+            self._inbox_target_select = ui.select(options=self._inbox_target_options(info),
+                                                  value=str(info.get('target_root') or ''), label='Put models into') \
+                .props('dense outlined stack-label options-dense').classes('w-full max-w-[420px] inbox-target')
+            self._inbox_target_select.on_value_change(lambda e: self._on_inbox_target(str(e.value or '')))
+            self._inbox_why = ui.label('').classes('text-xs rz-warn inbox-target-why')
+            self._inbox_why.set_visibility(False)
+        self._show_inbox_state(info)
+
+    def _inbox_info(self) -> dict[str, Any]:
+        try:
+            return dict(self.library.inbox_settings() or {})
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _inbox_target_options(info: dict[str, Any]) -> dict[str, str]:
+        options = {'': 'Automatic (the only ComfyUI folder)'}
+        for c in info.get('target_choices') or []:
+            options[str(c.get('id'))] = str(c.get('label') or c.get('id'))
+        return options
+
+    def _show_inbox_state(self, info: dict[str, Any]) -> None:
+        if self._inbox_off_button is not None and not self._settings_problem():
+            if info.get('on'):
+                self._inbox_off_button.enable()
+            else:
+                self._inbox_off_button.disable()
+        why = self._inbox_why
+        if why is not None:
+            text = str(info.get('target_why') or '') if not info.get('target_root_effective') else ''
+            why.set_text(text)
+            why.set_visibility(bool(text))
+
+    def _sync_inbox(self) -> None:
+        """Show what the Library has now. A folder being typed is left alone; showing writes nothing."""
+        if self._inbox_input is None:
+            return
+        info = self._inbox_info()
+        saved = str(info.get('path') or '')
+        self._syncing_inbox = True
+        try:
+            if (self._inbox_input.value or '') == self._inbox_shown and self._inbox_input.value != saved:
+                self._inbox_input.set_value(saved)
+            self._inbox_shown = saved
+            sel = self._inbox_target_select
+            if sel is not None:
+                options = self._inbox_target_options(info)
+                if sel.options != options:
+                    sel.set_options(options)
+                want = str(info.get('target_root') or '')
+                if want not in options:
+                    want = ''
+                if sel.value != want:
+                    sel.set_value(want)
+        finally:
+            self._syncing_inbox = False
+        self._show_inbox_state(info)
+
+    async def _use_downloads_folder(self) -> None:
+        try:
+            folder = await run.io_bound(self.library.downloads_folder)
+        except Exception as exc:
+            notify_error(f'Could not find the Downloads folder: {exc}')
+            return
+        if not folder:
+            notify_error('This PC has no Downloads folder that could be found: type the folder instead.')
+            return
+        if self._inbox_input is not None:
+            self._inbox_input.set_value(str(folder))  # filled in only: Save folder turns the inbox on
+
+    async def _save_inbox(self) -> None:
+        path = (self._inbox_input.value or '').strip() if self._inbox_input is not None else ''
+        if not path:
+            notify_error('Enter the Downloads folder, or press Use my Downloads folder.')
+            return
+        await self._set_inbox(path, 'The Downloads inbox is on.')
+
+    async def _turn_off_inbox(self) -> None:
+        if await self._set_inbox('', 'The Downloads inbox is off.') and self._inbox_input is not None:
+            self._inbox_input.set_value('')
+
+    async def _set_inbox(self, path: str, done: str) -> bool:
+        try:
+            await run.io_bound(self.library.set_inbox, path)  # checks the folder on disk
+        except ValueError as exc:
+            notify_error(str(exc))
+            return False
+        except Exception as exc:
+            notify_error(f'Could not save: {exc}')
+            return False
+        notify_ok(done)
+        self._sync_inbox()
+        if self.on_roots_changed:
+            self.on_roots_changed()
+        return True
+
+    def _on_inbox_target(self, root_id: str) -> None:
+        if not self._syncing_inbox:  # a value the page is only showing is not a choice (an async handler runs later)
+            background_tasks.create(self._save_inbox_target(root_id), name='inbox-target')
+
+    async def _save_inbox_target(self, root_id: str) -> None:
+        try:
+            await run.io_bound(self.library.set_inbox_target, root_id)
+        except ValueError as exc:
+            notify_error(str(exc))
+        except Exception as exc:
+            notify_error(f'Could not save: {exc}')
+        self._sync_inbox()  # shows what is saved (a refused choice goes back)
+        if self.on_roots_changed:
+            self.on_roots_changed()
 
     def _sync_values(self) -> None:
         """Show what the Library has now (another browser tab may have saved something since this one was built).
