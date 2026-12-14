@@ -41,7 +41,7 @@ class CompareRunner(QObject):
         self._cancel = threading.Event()  # a fresh flag: a worker of an older run can't see this one
         self._closed = False
         if not total or not endpoints:
-            self._close()
+            self._close(self._cancel)
             return
         # one worker per slot, dealt out over the endpoints in turns, at most MAX_WORKERS
         slots = {ep["name"]: max(1, int(ep.get("slots", 1))) for ep in endpoints}
@@ -52,8 +52,10 @@ class CompareRunner(QObject):
                     slots[ep["name"]] -= 1
                     plan.append(ep)
         run = {"tasks": tasks, "cancel": self._cancel, "paths": list(paths), "variants": list(variants),
-               "s": dict(s), "b64": {}, "b64_lock": threading.Lock(), "running": len(plan),
+               "s": dict(s), "b64": {}, "b64_lock": threading.Lock(), "running": len(plan), "by_ep": {},
                "down": set(), "names": {ep["name"] for ep in endpoints}}
+        for ep in plan:
+            run["by_ep"][ep["name"]] = run["by_ep"].get(ep["name"], 0) + 1
         self._threads = [threading.Thread(target=self._worker, args=(ep, run), daemon=True) for ep in plan]
         for t in self._threads:
             t.start()
@@ -61,13 +63,16 @@ class CompareRunner(QObject):
     def cancel(self):
         """Stop at once: requests already sent are abandoned, and finished is emitted now."""
         self._cancel.set()
-        self._close()
+        self._close(None)
 
     # ------------------------------------------------------------------ internals
 
-    def _close(self):
-        """Emit finished once. Under the lock, so a result can't slip in behind it."""
+    def _close(self, token):
+        """Emit finished once. Under the lock, so a result can't slip in behind it. `token` is the
+        run's cancel flag: a worker of an older run closes nothing of a newer one (None = the current run)."""
         with self._lock:
+            if token is not None and token is not self._cancel:
+                return
             was_open = not self._closed
             self._closed = True
         if was_open:
@@ -79,6 +84,13 @@ class CompareRunner(QObject):
             if cancel.is_set() or self._closed or cancel is not self._cancel:
                 return
             signal.emit(*args)
+
+    @staticmethod
+    def _leave(run, ep):
+        """Take a worker off the running counts (the lock is held). Returns True."""
+        run["running"] -= 1
+        run["by_ep"][ep["name"]] -= 1
+        return True
 
     def _image(self, run, i):
         with run["b64_lock"]:
@@ -95,12 +107,17 @@ class CompareRunner(QObject):
     def _worker(self, ep, run):
         cancel, tasks, s = run["cancel"], run["tasks"], run["s"]
         session = backend.local_session(ep["url"])
+        left = False  # this worker already took itself off the running count
         try:
             while not cancel.is_set():
-                try:
-                    i, v = tasks.get_nowait()
-                except queue.Empty:
-                    return
+                with self._lock:
+                    # looking and leaving are one step, so a worker retiring with a cell (below) can't
+                    # put it back after the last one that could take it has gone
+                    try:
+                        i, v = tasks.get_nowait()
+                    except queue.Empty:
+                        left = self._leave(run, ep)
+                        return
                 self._emit(cancel, self.started, i, v)
                 try:
                     b64 = self._image(run, i)
@@ -117,10 +134,11 @@ class CompareRunner(QObject):
                         return
                     with self._lock:
                         run["down"].add(ep["name"])
-                        others = bool(run["names"] - run["down"])
-                    if others:
-                        tasks.put((i, v))  # another server takes it
-                        return
+                        # hand the cell on only if a worker of a live server is still running to take it
+                        if any(n not in run["down"] and c > 0 for n, c in run["by_ep"].items()):
+                            tasks.put((i, v))
+                            left = self._leave(run, ep)
+                            return
                     self._emit(cancel, self.failed, i, v, str(e))
                     continue
                 except Exception as e:  # noqa: BLE001
@@ -130,7 +148,8 @@ class CompareRunner(QObject):
         finally:
             session.close()
             with self._lock:
-                run["running"] -= 1
+                if not left:
+                    self._leave(run, ep)
                 last = run["running"] == 0
             if last:
                 if not cancel.is_set() and not tasks.empty():
@@ -141,5 +160,4 @@ class CompareRunner(QObject):
                         except queue.Empty:
                             break
                         self._emit(cancel, self.failed, i, v, "No server is responding")
-                if cancel is self._cancel:
-                    self._close()
+                self._close(cancel)

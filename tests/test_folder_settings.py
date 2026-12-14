@@ -1,5 +1,6 @@
 """Per-folder prompts, prefix, suffix and trigger word (1.13.0)."""
 import copy
+import os
 import time
 
 import pytest
@@ -248,10 +249,13 @@ def test_the_dialog_lists_folders_with_counts_and_marks_custom_ones(tmp_path):
     table = _table(tmp_path, anna=dict(trigger="anna"))
     folders = [(str(tmp_path / "anna"), 3), (str(tmp_path / "bob"), 1)]
     d = folder_dialog.FolderSettingsDialog(table, folders, MAIN)
-    assert d.list.count() == 2
-    assert "3 images" in d.list.item(0).text() and "custom" in d.list.item(0).text()
-    assert "1 image)" in d.list.item(1).text() and "custom" not in d.list.item(1).text()
-    assert d.list.item(0).font().bold() and not d.list.item(1).font().bold()
+    # the common parent comes first (4 images below it), then the two folders, indented, by name
+    assert d.list.count() == 3
+    assert "(4 images)" in d.list.item(0).text() and "custom" not in d.list.item(0).text()
+    assert d.list.item(1).text() == "    anna  (3 images)  - custom"
+    assert d.list.item(2).text() == "    bob  (1 image)"
+    assert d.list.item(1).toolTip() == str(tmp_path / "anna")
+    assert d.list.item(1).font().bold() and not d.list.item(2).font().bold()
     assert d.windowTitle() == "Folder settings"
 
 
@@ -260,6 +264,7 @@ def test_the_dialog_edits_a_field_and_returns_a_new_table(tmp_path):
     before = copy.deepcopy(table)
     folders = [(str(tmp_path / "anna"), 3), (str(tmp_path / "bob"), 1)]
     d = folder_dialog.FolderSettingsDialog(table, folders, MAIN)
+    d.list.setCurrentRow(1)
     # anna: the trigger is overridden and shown; the prefix is greyed out and shows the main value
     assert d.checks["trigger"].isChecked() and d.edits["trigger"].text() == "anna"
     assert not d.checks["prefix"].isChecked() and d.edits["prefix"].text() == "m, " and not d.edits["prefix"].isEnabled()
@@ -269,7 +274,7 @@ def test_the_dialog_edits_a_field_and_returns_a_new_table(tmp_path):
     d.edits["prefix"].setText("A: ")
     d.checks["system"].setChecked(True)
     d.edits["system"].setPlainText("Anna system")
-    d.list.setCurrentRow(1)  # bob: nothing overridden, the main values show
+    d.list.setCurrentRow(2)  # bob: nothing overridden, the main values show
     assert not d.checks["trigger"].isChecked() and d.edits["trigger"].text() == "main"
     d.checks["suffix"].setChecked(True)
     d.edits["suffix"].setText("")  # overriding to empty is an override
@@ -284,6 +289,7 @@ def test_the_dialog_edits_a_field_and_returns_a_new_table(tmp_path):
 def test_switching_an_override_off_drops_the_field_and_the_last_one_drops_the_folder(tmp_path):
     table = _table(tmp_path, anna=dict(trigger="anna"))
     d = folder_dialog.FolderSettingsDialog(table, [(str(tmp_path / "anna"), 2)], MAIN)
+    assert d.list.count() == 1
     d.checks["trigger"].setChecked(False)
     assert d.edits["trigger"].text() == "main" and "custom" not in d.list.item(0).text()
     assert d.result_table() == {}
@@ -310,3 +316,45 @@ def test_a_folder_with_settings_but_no_images_is_listed_and_can_be_removed(tmp_p
 def test_the_dialog_with_no_images_and_no_settings_has_nothing_to_pick(tmp_path):
     d = folder_dialog.FolderSettingsDialog({}, [], MAIN)
     assert d.list.count() == 0 and d.result_table() == {} and not d.remove_btn.isEnabled()
+
+
+def test_parent_folders_above_several_listed_folders_are_offered(tmp_path):
+    folders = [str(tmp_path / "set" / "person1"), str(tmp_path / "set" / "person2"),
+               str(tmp_path / "other" / "x" / "p3")]
+    got = fs.common_parents(folders)
+    # "set" holds two listed folders and the common root (tmp_path) holds all three; "other" and "x" hold one
+    assert got == [str(tmp_path), str(tmp_path / "set")]
+    assert fs.common_parents(folders[:1]) == [] and fs.common_parents([]) == []
+    assert fs.common_parents([str(tmp_path / "a"), str(tmp_path / "a")]) == []  # one folder twice
+    assert all(fs.key_of(p) != fs.key_of(os.path.splitdrive(p)[0] + os.sep) for p in got)  # never a drive root
+
+
+def test_the_common_root_stops_at_the_deepest_folder_holding_them_all(tmp_path):
+    got = fs.common_parents([str(tmp_path / "a" / "b" / "c" / "1"), str(tmp_path / "a" / "b" / "c" / "2")])
+    assert got == [str(tmp_path / "a" / "b" / "c")]  # not a/b, a, or anything above
+
+
+def test_the_dialog_sets_a_parent_with_no_images_of_its_own_and_lookup_uses_it(tmp_path):
+    folders = [(str(tmp_path / "set" / "person1"), 2), (str(tmp_path / "set" / "person2"), 3)]
+    d = folder_dialog.FolderSettingsDialog({}, folders, MAIN)
+    assert [d.list.item(i).text() for i in range(3)] == ["set  (5 images)", "    person1  (2 images)",
+                                                          "    person2  (3 images)"]
+    d.checks["trigger"].setChecked(True)
+    d.edits["trigger"].setText("both")
+    assert d.list.item(0).text().endswith("- custom")
+    table = d.result_table()
+    assert fs.for_image(str(tmp_path / "set" / "person2" / "a.png"), table) == {"trigger": "both"}
+    assert fs.for_image(str(tmp_path / "elsewhere" / "a.png"), table) == {}
+
+
+def test_a_saved_parent_with_no_images_of_its_own_counts_what_is_below(tmp_path):
+    table = _table(tmp_path, set=dict(prefix="s, "))
+    d = folder_dialog.FolderSettingsDialog(table, [(str(tmp_path / "set" / "p1"), 2)], MAIN)
+    assert d.list.item(0).text() == "set  (2 images)  - custom"  # not "(not in the list)"
+
+
+def test_remove_settings_is_not_a_primary_or_default_button(tmp_path):
+    d = folder_dialog.FolderSettingsDialog({}, [(str(tmp_path / "a"), 1)], MAIN)
+    assert d.remove_btn.objectName() != "primary" and not d.remove_btn.autoDefault() and not d.remove_btn.isDefault()
+    ok = d.buttons.button(folder_dialog.QDialogButtonBox.Ok)
+    assert ok.objectName() == "primary" and ok.isDefault()

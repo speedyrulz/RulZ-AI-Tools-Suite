@@ -126,6 +126,53 @@ def test_spread_over_endpoints(fake):
     assert seen == {"a", "b"}
 
 
+def test_down_server_cell_is_not_lost_when_the_healthy_worker_has_left(monkeypatch, fake):
+    eps = [dict(EP, name="a", slots=1), dict(EP, name="b", slots=1)]
+
+    def req(ep, b64, system, user, s, session, wait=None):
+        if ep["name"] == "a":
+            time.sleep(0.3)
+            raise backend.EndpointDown("a is down")
+        return "ok " + user, "stop"
+
+    monkeypatch.setattr(backend, "request_with_retry", req)
+    r, got, bad, order = run_runner(["a.png"], [("", "x"), ("", "y")], settings(), endpoints=eps)
+    assert len(got) + len(bad) == 2  # every cell is answered one way or the other
+    assert not any("No server is responding" in m for m in bad.values())
+    assert any("a is down" in m for m in bad.values())
+
+
+def test_down_server_cell_goes_to_the_live_worker_still_running(monkeypatch, fake):
+    eps = [dict(EP, name="a", slots=1), dict(EP, name="b", slots=1)]
+
+    def req(ep, b64, system, user, s, session, wait=None):
+        if ep["name"] == "a":
+            raise backend.EndpointDown("a is down")
+        time.sleep(0.3)
+        return "ok " + user, "stop"
+
+    monkeypatch.setattr(backend, "request_with_retry", req)
+    r, got, bad, order = run_runner(["a.png"], [("", "x"), ("", "y")], settings(), endpoints=eps)
+    assert set(got) == {(0, 0), (0, 1)} and not bad
+
+
+def test_an_old_run_cannot_finish_a_new_one(fake):
+    fake["delay"] = 0.1
+    r = CompareRunner()
+    order = []
+    r.result.connect(lambda *a: order.append("result"))
+    r.finished.connect(lambda: order.append("finished"))
+    r.start(["a.png"], [("", "x")], [EP], settings())
+    time.sleep(0.03)
+    r.cancel()
+    fake["delay"] = 0.6
+    r.start(["a.png"], [("", "y")], [EP], settings())
+    time.sleep(0.3)  # the first run's worker has come back by now
+    QApplication.processEvents()
+    assert r.active and order == ["finished"]
+    assert pump(lambda: order == ["finished", "result", "finished"], 3)
+
+
 # ---------------------------------------------------------------- the window
 
 PROMPTS = [{"name": "Short", "system": "S1", "user": "short"}, {"name": "Long", "system": "S2", "user": "long"}]
@@ -231,7 +278,7 @@ def test_no_endpoints_message_and_no_run(boxes, fake):
     d = make(boxes, fake, endpoints=())
     d.run()
     assert not d.running and "not loaded" in d.message.text()
-    assert d.cells == {}
+    assert all(c[0].text() == "Not run yet" for c in d.cells.values())
 
 
 def test_get_endpoints_reason_is_shown(boxes, fake):
@@ -254,3 +301,39 @@ def test_save_shows_errors_then_closes(boxes, fake, monkeypatch):
     d.save()
     assert shown and "disk full" in shown[0] and "a.txt" in shown[0]
     assert d.result() == QDialog.Accepted
+
+
+def test_rows_are_shown_before_the_first_run(boxes, fake):
+    d = make(boxes, fake)
+    assert len(d.cells) == 4 and not d.running
+    assert d.cells[(0, 0)][0].text() == "Not run yet"
+    assert not d.cells[(0, 0)][2].isEnabled()
+    d.count.setValue(3)
+    assert len(d.cells) == 6
+
+
+def test_columns_default_to_different_saved_prompts(boxes, fake):
+    d = make(boxes, fake)
+    assert d.boxes[0].combo.currentData() is None
+    assert d.boxes[1].combo.currentData() == 0 and d.boxes[2].combo.currentData() == 1
+    assert d.variants()[0] != d.variants()[1]
+    assert "second prompt" not in d.hint.text()
+
+
+def test_a_saved_prompt_equal_to_the_current_one_is_skipped(boxes, fake):
+    d = CompareDialog(["a.png"], [1], ["x"], PROMPTS, ("S1", "short"), lambda: [EP], lambda c, l: (0, [], []),
+                      settings())
+    assert d.boxes[1].combo.currentData() == 1
+
+
+def test_no_saved_prompt_keeps_current_and_hints(boxes, fake):
+    d = CompareDialog(["a.png"], [1], ["x"], [], ("S", "u"), lambda: [EP], lambda c, l: (0, [], []), settings())
+    assert d.boxes[1].combo.currentData() is None
+    assert "Pick or edit a second prompt to compare" in d.hint.text()
+
+
+def test_one_primary_button_run_then_save(boxes, fake):
+    d = make(boxes, fake)
+    assert d.run_btn.objectName() == "primary" and d.save_btn.objectName() != "primary"
+    run_dialog(d)
+    assert d.save_btn.objectName() == "primary" and d.run_btn.objectName() != "primary"
