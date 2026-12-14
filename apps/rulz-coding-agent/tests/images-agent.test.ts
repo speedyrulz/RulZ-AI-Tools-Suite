@@ -14,7 +14,7 @@ import { ProjectSession, type SessionDeps } from '../src/main/agent/session'
 import { CopySnapshots } from '../src/main/project/snapshots'
 import { emptyProject, ProjectStore } from '../src/main/project/store'
 import { RulzClient } from '../src/main/rulz/client'
-import { startMockRulz, type MockTurn } from './helpers/mockRulz'
+import { startMockRulz, type MockOptions, type MockTurn } from './helpers/mockRulz'
 import { fakeDecoder, fakePng, fakeShot } from './helpers/imageBuilder'
 import { InProcessPdfReader } from './helpers/pdfBuilder'
 
@@ -27,8 +27,8 @@ type Msg = { role: string; content: unknown }
 const partsOf = (m: Msg): { type: string; text?: string; image_url?: { url: string } }[] => (Array.isArray(m.content) ? (m.content as never) : [])
 const imagesIn = (messages: Msg[] | undefined): string[] => (messages ?? []).flatMap((m) => partsOf(m).filter((p) => p.type === 'image_url').map((p) => p.image_url!.url))
 
-async function harness(turns: MockTurn[], opts: { vision?: boolean; checkPage?: SessionDeps['checkPage'] } = {}) {
-  const mock = await startMockRulz({ turns, vision: opts.vision })
+async function harness(turns: MockTurn[], opts: { vision?: boolean | (() => boolean); checkPage?: SessionDeps['checkPage']; propsFor?: MockOptions['propsFor'] } = {}) {
+  const mock = await startMockRulz({ turns, vision: opts.vision, propsFor: opts.propsFor })
   const n = ++counter
   const root = join(base, `project-${n}`)
   mkdirSync(root, { recursive: true })
@@ -163,13 +163,14 @@ describe('page screenshots from check_page', () => {
       const schema = JSON.stringify((h.requests[0].body.tools as { function: { name: string } }[]).find((t) => t.function.name === 'check_page'))
       expect(schema).toContain('screenshot')
       expect(JSON.stringify(h.requests[0].body.messages![0].content)).toContain('Pictures')
-      // Step 2 request: three tool results, then ONE user message with the two pictures.
+      // Step 2 request: three tool results, then ONE user message for the two screenshots; only the step's last goes as a picture.
       const second = h.requests[1].body.messages!
       const roles = second.map((m) => m.role)
       const firstTool = roles.indexOf('tool')
       expect(roles.slice(firstTool, firstTool + 4)).toEqual(['tool', 'tool', 'tool', 'user'])
       expect(second.filter((m) => m.role === 'user' && imagesIn([m]).length).length).toBe(1)
-      expect(imagesIn(second)).toHaveLength(2)
+      expect(imagesIn(second)).toHaveLength(1)
+      expect(JSON.stringify(second)).toContain('no longer shown')
       expect(second[firstTool].content).toContain('Screenshot taken; it is in the next message.')
       for (const url of imagesIn(second)) expect(url.length).toBeGreaterThan(40)
       // Step 3: only the newest step's picture is sent; the earlier two are text now.
@@ -219,6 +220,74 @@ describe('page screenshots from check_page', () => {
       await h.session.deleteItem(item.id)
       expect(await h.folder()).toEqual([])
       expect(h.session.data.messages).toEqual([])
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+})
+
+describe('review fixes 2026-12-14', () => {
+  const shotCall = (extra: object = {}) => call('check_page', { page: 'index.html', screenshot: true, ...extra })
+  const hasShotOption = (tools: unknown[] | undefined): boolean => JSON.stringify(tools ?? []).includes('"screenshot"')
+
+  it('asks the model again at task start, so a model reloaded without its vision projector gets no pictures', async () => {
+    let vision = true
+    const h = await harness([{ content: 'One.' }, { content: 'Two.' }, { content: 'never' }], { vision: () => vision, checkPage: page({ n: 0 }) })
+    try {
+      await h.run('First')
+      expect(hasShotOption(h.requests[0].body.tools)).toBe(true)
+      // Reloaded with the same context but without the projector: the cached "vision: true" must not be used.
+      vision = false
+      await h.run('Second')
+      expect(hasShotOption(h.requests[1].body.tools)).toBe(false)
+      await expect(h.session.requireVision()).rejects.toThrow(NO_VISION_SENTENCE)
+      const att = await h.attach('pic.png')
+      const third = await h.run('Look at this', [att])
+      expect(third.outcome).toBe('error')
+      expect(h.session.data.timeline.some((i) => i.kind === 'notice' && i.text === NO_VISION_SENTENCE)).toBe(true)
+      expect(h.requests).toHaveLength(2)
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('counts a model whose properties cannot be read at task start as one that cannot see', async () => {
+    let broken = false
+    const h = await harness([{ content: 'One.' }, { content: 'Two.' }], {
+      vision: true,
+      checkPage: page({ n: 0 }),
+      propsFor: () => (broken ? { status: 500, error: 'props broke' } : undefined)
+    })
+    try {
+      await h.run('First')
+      expect(hasShotOption(h.requests[0].body.tools)).toBe(true)
+      broken = true
+      await h.run('Second')
+      expect(hasShotOption(h.requests[1].body.tools)).toBe(false)
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('removes the screenshots of a step that was stopped before they got their place in the history', async () => {
+    const seen = { n: 0 }
+    let session: ProjectSession | null = null
+    const shoot = page(seen)!
+    const h = await harness([{ content: 'Look.', toolCalls: [shotCall(), shotCall()] }, { content: 'never' }], {
+      vision: true,
+      checkPage: async (t, w, s, a, o) => {
+        const report = await shoot(t, w, s, a, o)
+        if (seen.n === 2) session?.stop()
+        return report
+      }
+    })
+    session = h.session
+    try {
+      const task = await h.run('Check the page')
+      expect(task.outcome).toBe('stopped')
+      expect(seen.n).toBe(2)
+      expect(h.session.data.messages.some((m) => m.synthetic === 'screenshot')).toBe(false)
+      expect(await h.folder()).toEqual([])
     } finally {
       await h.close()
     }

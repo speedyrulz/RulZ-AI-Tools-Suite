@@ -9,7 +9,7 @@ import { CLOUD_NEEDS_YES, RENTAL_NEEDS_YES } from '@shared/modes'
 import type { AgentEvent, AppSettings, ModelInfo, PendingPrompt, PromptAnswer, ReTaskInfo, StuckRequest, TaskRecord } from '@shared/types'
 import { AttachmentStore } from '../src/main/agent/attachments'
 import { practiceTask } from '../src/main/agent/reTasks'
-import { ProjectSession, type SessionDeps } from '../src/main/agent/session'
+import { helperNote, ProjectSession, type SessionDeps } from '../src/main/agent/session'
 import { CopySnapshots, type Snapshotter } from '../src/main/project/snapshots'
 import { emptyProject, ProjectStore } from '../src/main/project/store'
 import { RulzClient } from '../src/main/rulz/client'
@@ -416,6 +416,157 @@ describe('switching models for the rest of a task', () => {
       const task = await h.run('Read it')
       expect(task.outcome).toBe('stopped')
       expect(h.prompts).toHaveLength(1)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+})
+
+describe('review fixes 2026-12-14', () => {
+  it('counts any failure to read the helper as a failed load, not just a 503, and restores the old correction', async () => {
+    const scales: unknown[] = []
+    const h = await harness({
+      turns: mainStuck,
+      propsFor: (m) => (m === HELP ? { status: 500, error: 'Internal error' } : undefined),
+      answers: (_p, n) => (n === 0 ? helper(HELP) : stop),
+      onEvent: (e, s) => {
+        const x = s as unknown as Record<string, unknown>
+        if (e.type === 'prompt' && e.prompt) {
+          scales.push(x.scale)
+          if (scales.length === 1) x.scale = 2.5
+        }
+      }
+    })
+    try {
+      const task = await h.run('Read it')
+      expect(task.outcome).toBe('stopped')
+      expect(h.prompts).toHaveLength(2)
+      expect(h.notices().some((t) => t.startsWith(`I couldn't load ${HELP}`))).toBe(true)
+      expect(h.notices().some((t) => t.startsWith('Switched to') || t.startsWith('Recording'))).toBe(false)
+      expect(scales[1]).toBe(2.5)
+      expect(h.streamed().every((r) => r.body.model === MAIN)).toBe(true)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it("starts the next task with a fresh token correction, not the helper's", async () => {
+    const h = await harness({
+      turns: (req) => (JSON.stringify(req.body.messages?.at(-1) ?? '').includes('Second task') ? { content: 'Fine.' } : mainStuck(req)),
+      answers: () => helper(HELP)
+    })
+    try {
+      await h.run('Read it')
+      const x = h.session as unknown as Record<string, unknown>
+      expect(x.scaleModel).toBe(HELP)
+      // What the helper's counts taught (the mock sends none, so it is set here).
+      x.scale = 3
+      await h.run('Second task')
+      expect(x.scale).toBe(1)
+      expect(x.scaleModel).toBe(MAIN)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('unloads extra tools that no longer fit a smaller context after a switch, and says which', async () => {
+    const small = SPECS.map((s) => (s.id === HELP ? { ...s, loaded_context_length: 16384 } : s))
+    const tool = (i: number) => ({ qualifiedName: `rea__tool_${i}`, server: 'rea', name: `tool_${i}`, description: 'x'.repeat(4000), inputSchema: { type: 'object' }, destructive: false })
+    const h = await harness({
+      specs: small,
+      turns: mainStuck,
+      answers: () => helper(HELP),
+      onEvent: (e, s) => {
+        const x = s as unknown as { loaded: Map<string, unknown> }
+        if (e.type === 'prompt' && e.prompt?.kind === 'stuck') for (let i = 0; i < 5; i++) x.loaded.set(`rea__tool_${i}`, tool(i))
+      }
+    })
+    try {
+      const task = await h.run('Read it')
+      expect(task.outcome).toBe('done')
+      const loaded = (h.session as unknown as { loaded: Map<string, unknown> }).loaded
+      expect([...loaded.keys()]).toEqual(['rea__tool_4'])
+      const gone = 'rea__tool_0, rea__tool_1, rea__tool_2, rea__tool_3'
+      expect(h.notices()).toContain(`To fit ${HELP}'s smaller working memory, these extra tools were unloaded: ${gone}.`)
+      const first = h.streamed().find((r) => r.body.model === HELP)!
+      expect(JSON.stringify(first.body.messages)).toContain(gone)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('commits nothing when Stop is pressed while the helper is being prepared', async () => {
+    let armed = false
+    const h = await harness({
+      turns: mainStuck,
+      answers: () => {
+        armed = true
+        return helper(HELP)
+      },
+      settings: { reRecording: true },
+      // The same context as the model list says, so prepareModel asks for nothing more after the list (no request that sees the signal).
+      propsFor: (m) => (m === HELP ? { nCtx: 32768 } : undefined)
+    })
+    const client = h.session['deps'].client
+    const list = client.listModels.bind(client)
+    // Stop lands while prepareModel reads the model list (a request that takes no signal).
+    client.listModels = async () => {
+      if (armed) h.session.stop()
+      return list()
+    }
+    try {
+      const task = await h.run('Read it')
+      expect(task.outcome).toBe('stopped')
+      expect(h.notices().some((t) => t.startsWith('Switched to') || t.startsWith('Recording for training stopped'))).toBe(false)
+      expect(h.streamed().every((r) => r.body.model === MAIN)).toBe(true)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('keeps the first model\'s cached properties and vision when asking for it again fails after a failed switch', async () => {
+    let armed = false
+    const seen: { vision?: unknown; template?: unknown }[] = []
+    const h = await harness({
+      turns: mainStuck,
+      propsFor: (m) => (m === HELP ? { status: 503, error: 'Loading the model failed' } : m === MAIN ? (armed ? { status: 500, error: 'Internal error' } : { vision: true }) : undefined),
+      answers: (_p, n) => {
+        if (n === 0) {
+          armed = true
+          return helper(HELP)
+        }
+        return stop
+      },
+      onEvent: (e, s) => {
+        if (e.type === 'prompt' && e.prompt) {
+          const x = s as unknown as { taskVision: boolean; deps: { client: { props: Map<string, { chatTemplate?: string }> } } }
+          seen.push({ vision: x.taskVision, template: x.deps.client.props.get(MAIN)?.chatTemplate })
+        }
+      }
+    })
+    try {
+      const task = await h.run('Read it')
+      expect(task.outcome).toBe('stopped')
+      expect(h.prompts).toHaveLength(2)
+      expect(seen[0].vision).toBe(true)
+      // After the failed switch and a failed request for the first model: still seeing, and the template still cached.
+      expect(seen[1]).toEqual(seen[0])
+      expect(typeof seen[1].template).toBe('string')
+      const props = h.mock.headerLog.filter((l) => l.path === '/props').map((l) => l.model)
+      expect(props.lastIndexOf(MAIN)).toBeGreaterThan(props.indexOf(HELP))
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('tells the new model it takes over, without showing that as a message of the owner', async () => {
+    const h = await harness({ turns: mainStuck, answers: () => helper(HELP) })
+    try {
+      await h.run('Read it')
+      const first = h.streamed().find((r) => r.body.model === HELP)!
+      expect(JSON.stringify(first.body.messages)).toContain(JSON.stringify(helperNote()).slice(1, -1))
+      expect(helperNote()).toBe('[Another model worked on this task before you and got stuck: read the conversation, then try a different approach.]')
+      expect(h.session.data.timeline.filter((i) => i.kind === 'user').map((i) => (i as { text: string }).text)).toEqual(['Read it'])
     } finally {
       await h.close()
     }

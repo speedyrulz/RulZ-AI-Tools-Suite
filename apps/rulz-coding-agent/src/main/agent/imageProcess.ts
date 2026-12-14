@@ -35,6 +35,8 @@ export const JPEG_QUALITY = 85
 /** A lossless picture stays a PNG when it is at most this many times the size of the JPEG, and at most MAX_PNG_BYTES. */
 export const PNG_OVER_JPEG = 3
 export const MAX_PNG_BYTES = 4 * 1024 * 1024
+/** A see-through picture is not scaled below this (long side) to fit MAX_PNG_BYTES; it is refused instead. */
+export const MIN_ALPHA_SIDE = 64
 
 /** PNG, JPEG or WebP by the first bytes of the file, or null for anything else (whatever the file is called). */
 export function sniffImage(b: Uint8Array): ImageFormat | null {
@@ -114,7 +116,8 @@ export function fitInside(width: number, height: number, maxSide: number): { wid
 
 /**
  * Scales a picture down to maxSide and picks how it is stored:
- * - a picture with see-through parts is always a PNG (a JPEG would turn them black);
+ * - a picture with see-through parts is always a PNG (a JPEG would turn them black); one that is bigger than MAX_PNG_BYTES that
+ *   way is scaled down further until it fits, so the store never gets a file it would refuse;
  * - a picture that was a JPEG stays a JPEG (quality JPEG_QUALITY);
  * - a lossless picture (PNG, WebP, a page screenshot) stays a PNG while that is not much bigger than the JPEG would be
  *   (at most PNG_OVER_JPEG times, and at most MAX_PNG_BYTES), because flat colours and text stay exact in a PNG.
@@ -126,7 +129,19 @@ export function encodeRaster(img: Raster, opts: { maxSide: number; lossless: boo
   const out = { width: scaled.width, height: scaled.height }
   const asPng = (png: Buffer): EncodedImage => ({ bytes: png, mime: 'image/png', ext: 'png', ...out })
   const asJpeg = (jpeg: Buffer): EncodedImage => ({ bytes: jpeg, mime: 'image/jpeg', ext: 'jpg', ...out })
-  if (scaled.hasAlpha()) return asPng(scaled.png())
+  if (scaled.hasAlpha()) {
+    let png = scaled.png()
+    let side = Math.max(scaled.width, scaled.height)
+    let fitted = scaled
+    while (png.length > MAX_PNG_BYTES) {
+      side = Math.floor(side * 0.75)
+      if (side < MIN_ALPHA_SIDE) throw new Error('That picture has too much detail to store. Save it as a JPEG, or use a smaller one.')
+      const t = fitInside(img.width, img.height, side)
+      fitted = img.resize(t.width, t.height)
+      png = fitted.png()
+    }
+    return { bytes: png, mime: 'image/png', ext: 'png', width: fitted.width, height: fitted.height }
+  }
   if (!opts.lossless) return asJpeg(scaled.jpeg(JPEG_QUALITY))
   const png = scaled.png()
   const jpeg = scaled.jpeg(JPEG_QUALITY)

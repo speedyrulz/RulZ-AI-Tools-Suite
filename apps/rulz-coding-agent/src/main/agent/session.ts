@@ -233,6 +233,12 @@ const CHECK_REFUSED: ReadonlySet<string> = new Set(['write_file', 'edit_file', '
 const CHECK_NAMED_FILES = 10
 
 /** What ask_user gets back in a batch task. */
+/** What a model that takes over a stuck task is told first. */
+export function helperNote(unloaded: string[] = []): string {
+  const tools = unloaded.length ? ` These extra tools were unloaded to fit your working memory (load them again if you need them): ${unloaded.join(', ')}.` : ''
+  return `[Another model worked on this task before you and got stuck: read the conversation, then try a different approach.${tools}]`
+}
+
 const UNATTENDED_ANSWER = 'Nobody is watching: this task runs unattended as part of a batch run. Decide this yourself and carry on.'
 
 /** Ends the task without counting as an error (owner chose Stop in a prompt, or pressed Stop). */
@@ -315,6 +321,8 @@ export class ProjectSession {
   private statusNow: AgentStatus = { phase: 'idle' }
   /** Real tokens per estimated token, learnt from the server's counts (see tokenScale). */
   private scale = 1
+  /** The model `scale` was learnt on: a task on another model starts again from 1. */
+  private scaleModel: string | null = null
   private warnedSmallContext = false
   /** Tool servers set up in RulZ LLM Suite, read at the start of each task. */
   private extraServers: string[] = []
@@ -591,9 +599,8 @@ export class ProjectSession {
     const headers = modeHeaders('coding', choice.rental, !!choice.cloud)
     let props: Awaited<ReturnType<RulzClient['modelProps']>>
     try {
-      props = await this.deps.client.modelProps(choice.model, undefined, headers)
-      // A model reloaded with a vision projector since the properties were read: ask again before saying no.
-      if (!props.vision) props = await this.deps.client.modelProps(choice.model, undefined, headers, true)
+      // Always asked anew: the model may have been reloaded with or without a vision projector since the properties were read.
+      props = await this.deps.client.modelProps(choice.model, undefined, headers, true)
     } catch {
       return
     }
@@ -902,17 +909,23 @@ export class ProjectSession {
       const choice = this.resolveModel()
       const model = choice.model
       this.taskModel = { model, rental: choice.rental, cloud: !!choice.cloud }
+      // The token-count correction is the model's own (a task before may have switched to another model).
+      if (this.scaleModel !== model) {
+        this.scale = 1
+        this.scaleModel = model
+      }
       // Read before the first request and kept for the whole task, so the system prompt stays stable.
       this.taskMode = await this.readModes(task, model, choice.rental, !!choice.cloud, signal)
+      const images = pdfs.filter(isImageAttachment)
+      // When pictures may go to the model (this message has some, or check_page could bring back screenshots), whether it sees them
+      // is asked now, never taken from the cache: a model reloaded without its vision projector (same context) must not get pictures.
+      // prepareModel counts a properties request that fails as "no vision".
+      const picturesPossible = images.length > 0 || (!!this.deps.pdf && !check && !task.re?.practice)
+      if (picturesPossible) this.deps.client.forgetProps(model)
       const nCtx = await this.prepareModel(model, signal)
       this.nCtx = nCtx
-      // Pictures go only to a model that can see them (a model reloaded since the start is asked again before this says no).
-      const images = pdfs.filter(isImageAttachment)
-      if (images.length && !this.taskVision) {
-        const fresh = await this.deps.client.modelProps(model, signal, this.requestHeaders(), true).catch(() => undefined)
-        this.taskVision = fresh?.vision === true
-        if (!this.taskVision) throw new FriendlyError(NO_VISION_SENTENCE)
-      }
+      // Pictures go only to a model that can see them.
+      if (images.length && !this.taskVision) throw new FriendlyError(NO_VISION_SENTENCE)
       this.extraServers = (await this.deps.toolServers?.configured().catch(() => [])) ?? []
       // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
       for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
@@ -1560,10 +1573,14 @@ export class ProjectSession {
   }
 
   /** Makes sure the model is loaded and learns its context length and chat template. */
-  private async prepareModel(model: string, signal: AbortSignal, named = false): Promise<number> {
+  /**
+   * `named`: the loading status names the model. `strict` (a switch to another model mid-task): ANY failure to read the model's
+   * properties counts as a failed load, since announcing a switch to a model that can't answer would end the task at its first turn.
+   */
+  private async prepareModel(model: string, signal: AbortSignal, opts: { named?: boolean; strict?: boolean } = {}): Promise<number> {
     const info = this.deps.models().find((m) => m.id === model)
     if (!info?.loaded) {
-      this.setStatus({ phase: 'loading', text: `Loading ${named ? shortModelName(model) : 'the model'}… (this can take a minute)` })
+      this.setStatus({ phase: 'loading', text: `Loading ${opts.named ? shortModelName(model) : 'the model'}… (this can take a minute)` })
       this.deps.activity('loading')
     }
     let nCtx: number | undefined
@@ -1575,8 +1592,8 @@ export class ProjectSession {
     } catch (e) {
       if (signal.aborted) throw e
       const status = (e as { status?: number }).status
-      // A 503 means loading failed, a 409 that a rental said no; other errors only cost us the extra details.
-      if (status === 503 || isModelTrouble(e)) throw e
+      // A 503 means loading failed, a 409 that a rental said no; other errors only cost us the extra details (not in a switch).
+      if (status === 503 || isModelTrouble(e) || opts.strict) throw e
     }
     this.deps.activity('working')
     this.deps.refreshModels()
@@ -1589,7 +1606,8 @@ export class ProjectSession {
     if (fresh?.loadedContext && nCtx !== undefined && fresh.loadedContext !== nCtx) {
       this.deps.client.forgetProps(model)
       // Fetched again: the chat template in them decides the tool-argument fix for this task.
-      vision = (await this.deps.client.modelProps(model, signal, this.requestHeaders()).catch(() => undefined))?.vision ?? vision
+      const again = this.deps.client.modelProps(model, signal, this.requestHeaders())
+      vision = (await (opts.strict ? again : again.catch(() => undefined)))?.vision ?? vision
     }
     this.taskVision = vision
     const size = [fresh?.loadedContext, nCtx, info?.loadedContext].find((n): n is number => typeof n === 'number' && n > 0) ?? DEFAULT_CTX
@@ -1686,26 +1704,33 @@ export class ProjectSession {
       this.shotsThisStep = 0
       /** Screenshots this step took: they go in one message after ALL the tool results (never between them). */
       const shots: { id: string; name: string }[] = []
-      for (const call of calls) {
-        if (signal.aborted) break
-        const { result, title, quiet } = await this.execute(task, call, signal, snap, turn)
-        this.data.messages.push({ role: 'tool', tool_call_id: call.id, content: result.text })
-        if (result.screenshot) shots.push(result.screenshot)
-        if (quiet) {
-          // Keeping the checklist up to date isn't a step of the work: it doesn't use up the step
-          // limit, and it is kept from the guard, where a checklist update between two tries of
-          // the same failing command would make them look like progress. Nothing but checklist
-          // updates is going round in circles too.
-          if (++planOnly >= PLAN_ONLY_LIMIT) planLoop = true
-          continue
+      let shotsKept = false
+      try {
+        for (const call of calls) {
+          if (signal.aborted) break
+          const { result, title, quiet } = await this.execute(task, call, signal, snap, turn)
+          this.data.messages.push({ role: 'tool', tool_call_id: call.id, content: result.text })
+          if (result.screenshot) shots.push(result.screenshot)
+          if (quiet) {
+            // Keeping the checklist up to date isn't a step of the work: it doesn't use up the step
+            // limit, and it is kept from the guard, where a checklist update between two tries of
+            // the same failing command would make them look like progress. Nothing but checklist
+            // updates is going round in circles too.
+            if (++planOnly >= PLAN_ONLY_LIMIT) planLoop = true
+            continue
+          }
+          planOnly = 0
+          steps++
+          lastTitle = title
+          trip = guard.record(call.function.name, call.function.arguments, result.isError, result.text) ?? trip
         }
-        planOnly = 0
-        steps++
-        lastTitle = title
-        trip = guard.record(call.function.name, call.function.arguments, result.isError, result.text) ?? trip
+        if (signal.aborted) throw new StopTask()
+        if (shots.length) await this.pushScreenshots(shots)
+        shotsKept = true
+      } finally {
+        // Stopped (or failed) before the screenshots got their place in the history: nothing would ever remove their files.
+        if (!shotsKept && shots.length) await this.removeAttachments(shots.map((s) => s.id))
       }
-      if (signal.aborted) throw new StopTask()
-      if (shots.length) await this.pushScreenshots(shots)
 
       if (trip || planLoop) {
         const message =
@@ -1740,8 +1765,14 @@ export class ProjectSession {
         ...shots.map((s) => ({ type: 'image' as const, attachment: s.id, name: s.name }))
       ]
     })
+    // Only the step's last screenshot is shown to the model (selectImages): the others of this step go too.
+    await this.removeAttachments([...imageIds(older), ...shots.slice(0, -1).map((s) => s.id)])
+  }
+
+  /** Deletes stored pictures by id (screenshots nothing shows any more); a failure is ignored. */
+  private async removeAttachments(ids: string[]): Promise<void> {
     const store = this.deps.pdf?.attachments
-    if (store) for (const id of imageIds(older)) await store.remove(this.root, id).catch(() => undefined)
+    if (store) for (const id of ids) await store.remove(this.root, id).catch(() => undefined)
   }
 
   /** Puts the waiting notes into the conversation (and the timeline, where they now apply). */
@@ -1822,7 +1853,7 @@ export class ProjectSession {
    */
   private async switchModel(task: TaskRecord, id: string, signal: AbortSignal): Promise<boolean> {
     const info = this.deps.models().find((m) => m.id === id)
-    const before = { model: this.taskModel!, mode: this.taskMode, nCtx: this.nCtx, vision: this.taskVision, scale: this.scale }
+    const before = { model: this.taskModel!, mode: this.taskMode, nCtx: this.nCtx, vision: this.taskVision, scale: this.scale, scaleModel: this.scaleModel }
     const name = shortModelName(id)
     this.setStatus({ phase: 'loading', text: `Loading ${name}… (this can take a minute)` })
     try {
@@ -1831,28 +1862,50 @@ export class ProjectSession {
       this.taskMode = await this.readModes(task, id, !!info?.rental, !!info?.cloud, signal)
       // Asked, not taken from the cache: properties cached by an earlier task say nothing about whether it loads now.
       this.deps.client.forgetProps(id)
-      this.nCtx = await this.prepareModel(id, signal, true)
+      this.nCtx = await this.prepareModel(id, signal, { named: true, strict: true })
+      // Stop pressed while the model list or the properties were read (not every request there takes the signal): nothing is committed.
+      if (signal.aborted) throw new StopTask()
     } catch (e) {
       if (signal.aborted) throw new StopTask()
       this.taskModel = before.model
       this.taskMode = before.mode
       this.taskVision = before.vision
+      this.nCtx = before.nCtx
       this.scale = before.scale
+      this.scaleModel = before.scaleModel
       const why = e instanceof FriendlyError ? e.message : friendlyServerError(e)
       this.notice(`I couldn't load ${name} (${why}), so this task stays with ${shortModelName(before.model.model)}.`, 'warn', task.id)
-      // The Suite may have unloaded the first model to make room: it is asked again, not taken from the cache, and prepared
-      // again (an error here ends the task as usual).
-      this.deps.client.forgetProps(before.model.model)
-      this.nCtx = await this.prepareModel(before.model.model, signal, true)
+      // The Suite may have unloaded the first model to make room: it is asked again (which loads it). Its cached properties (the
+      // chat template behind the tool-argument fix, and vision) are replaced only by an answer: a failed request keeps them and the
+      // vision flag just restored. A model that fails to load (503) or a rental that says no ends the task as usual.
+      const old = before.model.model
+      const refreshed = await this.deps.client.modelProps(old, signal, this.requestHeaders(), true).then(
+        () => true,
+        (err: unknown) => {
+          if (signal.aborted || (err as { status?: number }).status === 503 || isModelTrouble(err)) throw err
+          return false
+        }
+      )
+      this.nCtx = await this.prepareModel(old, signal, { named: true })
+      if (!refreshed) this.taskVision = before.vision
       return false
     }
     // The correction learnt from the old model's token counts says nothing about the new one's.
     this.scale = 1
+    this.scaleModel = id
+    // Loaded extra tools were capped by the old context: their definitions alone could fill a smaller one, and tidying up the
+    // history can't shrink them.
+    const unloaded = this.loadTools([])
     if (this.recorded(task) && !this.recordingStopped) {
       this.notice('Recording for training stopped: this task now uses two models.', 'info', task.id)
     }
     this.recordingStopped = true
     this.notice(`Switched to ${name} for the rest of this task.`, 'info', task.id)
+    if (unloaded.length) {
+      this.notice(`To fit ${name}'s smaller working memory, these extra tools were unloaded: ${unloaded.map((t) => t.qualifiedName).join(', ')}.`, 'info', task.id)
+    }
+    // The new model is told it takes over (for the model only, not shown as a message of the owner's).
+    this.data.messages.push({ role: 'user', content: helperNote(unloaded.map((t) => t.qualifiedName)) })
     return true
   }
 

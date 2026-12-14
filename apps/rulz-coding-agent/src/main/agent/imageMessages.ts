@@ -7,7 +7,8 @@ import type { WireMessage } from '@shared/types'
 /**
  * Which pictures go along with this request:
  * - every picture the owner attached in the CURRENT task (from `taskStart` on) is sent;
- * - of the page screenshots only the newest one (a message made up for them, `synthetic`) of the current task is sent;
+ * - of the page screenshots only the newest one of the current task is sent: the last picture of the newest message made up for
+ *   them (`synthetic`; one step can take several, and only its last goes along);
  * - every other picture (earlier tasks, older screenshots) becomes a line of text saying it is no longer shown;
  * - when the model cannot see pictures, every picture becomes that line.
  * The returned messages are the same ones, in the same places (indexes line up with the history), with markers replaced.
@@ -23,7 +24,8 @@ export function selectImages(messages: WireMessage[], taskStart: number, vision:
   return messages.map((m, i) => {
     if (typeof m.content === 'string') return m
     const shown = vision && (m.synthetic ? i === newestShot : i >= taskStart)
-    const content = withImages(m.content, () => shown)
+    const last = m.synthetic && shown ? m.content.filter((p) => p.type === 'image').at(-1) : undefined
+    const content = withImages(m.content, (p) => shown && (!m.synthetic || p === last))
     return content === m.content ? m : { ...m, content }
   })
 }

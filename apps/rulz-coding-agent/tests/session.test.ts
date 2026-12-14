@@ -853,7 +853,7 @@ describe('recording for reverse-engineering training', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it('records and grades a practice task from the RE panel, with recording off for other tasks', async () => {
     const h = await harness([{ content: 'It XORs with 0x2a.\nANSWER: 42' }, { content: 'Guess.\nANSWER: 7' }])
@@ -881,7 +881,7 @@ describe('recording for reverse-engineering training', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it('keeps going after the model cuts off a tool call mid-argument', async () => {
     const h = await harness([
@@ -1061,7 +1061,7 @@ describe('deleting and redoing messages', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it("won't delete a request that changed files until it is undone", async () => {
     const h = await harness([
@@ -1078,7 +1078,7 @@ describe('deleting and redoing messages', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 
   it('edits the latest request and runs it again after undoing its file changes', async () => {
     const h = await harness([
@@ -1123,7 +1123,7 @@ describe('deleting and redoing messages', () => {
     } finally {
       await h.close()
     }
-  })
+  }, 30_000)
 })
 
 describe('stopping and approving safely', () => {

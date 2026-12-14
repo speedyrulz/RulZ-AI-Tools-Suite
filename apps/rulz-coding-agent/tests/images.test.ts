@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AttachmentStore } from '../src/main/agent/attachments'
 import { contentTokens, messageTokens, mechanicalSummary, transcript } from '../src/main/agent/context'
-import { encodeRaster, fitInside, MAX_PNG_BYTES, processImage, readDimensions, sniffImage } from '../src/main/agent/imageProcess'
+import { encodeRaster, fitInside, MAX_PNG_BYTES, processImage, readDimensions, sniffImage, type Raster } from '../src/main/agent/imageProcess'
 import { selectImages, toSentMessages } from '../src/main/agent/imageMessages'
 import { appendText, contentText, imageIds, imagePlaceholder } from '../src/shared/content'
 import { forModel } from '../src/shared/history'
@@ -92,6 +92,29 @@ describe('downscaling and encoding', () => {
     expect(encodeRaster(new FakeRaster(10, 10, false, 5000, 100), { maxSide: 100, lossless: true }).mime).toBe('image/jpeg')
     expect(encodeRaster(new FakeRaster(10, 10, false, MAX_PNG_BYTES + 1, MAX_PNG_BYTES), { maxSide: 100, lossless: true }).mime).toBe('image/jpeg')
   })
+  it('scales a see-through picture down until its PNG fits, and refuses one that never does', () => {
+    /** A PNG as big as its raw pixels (a detailed picture with transparency). */
+    class Detailed implements Raster {
+      constructor(public width: number, public height: number, private fixed?: number) {}
+      resize(w: number, h: number): Raster {
+        return new Detailed(w, h, this.fixed)
+      }
+      png(): Buffer {
+        return Buffer.alloc(this.fixed ?? this.width * this.height * 4)
+      }
+      jpeg(): Buffer {
+        return Buffer.alloc(10)
+      }
+      hasAlpha(): boolean {
+        return true
+      }
+    }
+    const out = encodeRaster(new Detailed(1536, 1024), { maxSide: 1536, lossless: true })
+    expect(out.mime).toBe('image/png')
+    expect(out.bytes.length).toBeLessThanOrEqual(MAX_PNG_BYTES)
+    expect([out.width, out.height]).toEqual([1152, 768])
+    expect(() => encodeRaster(new Detailed(1536, 1024, MAX_PNG_BYTES + 1), { maxSide: 1536, lossless: true })).toThrow(/too much detail/)
+  })
   it('stores a processed picture with its size, drops the original bytes, and reads it back', async () => {
     const { store, dir } = await setup()
     const item = await upload(store, 'Photo.PNG', fakePng(3000, 1000))
@@ -146,6 +169,16 @@ describe('what the model is sent', () => {
     expect(contentText(view[3].content)).toContain('no longer shown')
     // the history itself is untouched
     expect(imageIds(messages)).toEqual(['old1', 'now1', 's1', 's2'])
+  })
+  it('sends only the last picture of a step that took several screenshots', () => {
+    const several: WireMessage = {
+      role: 'user',
+      synthetic: 'screenshot',
+      content: [{ type: 'text', text: '[shots]' }, { type: 'image', attachment: 'x1', name: 'a' }, { type: 'image', attachment: 'x2', name: 'b' }, { type: 'image', attachment: 'x3', name: 'c' }]
+    }
+    const view = selectImages([owner('a1'), shot('s1'), several], 0, true)
+    expect(imageIds(view)).toEqual(['a1', 'x3'])
+    expect(contentText(view[2].content).match(/no longer shown/g)).toHaveLength(2)
   })
   it('sends no picture at all to a model that cannot see them', () => {
     const view = selectImages([owner('a1'), shot('s1')], 0, false)
