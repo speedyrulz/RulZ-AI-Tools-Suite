@@ -8,24 +8,33 @@ import type { AlertAction } from './alerts'
 /** Allow works from the notification only for a command or file name of at most this many characters, on one line. Longer ones open the app. */
 export const MAX_ALLOW_DETAIL = 200
 
-/** Control characters, and the ones that reorder text on screen, could make a command look like something else. */
-const HIDDEN = new RegExp(
-  '[\\x00-\\x1f\\x7f' +
-    String.fromCharCode(0x200e, 0x200f) +
-    String.fromCharCode(0x202a) + '-' + String.fromCharCode(0x202e) +
-    String.fromCharCode(0x2066) + '-' + String.fromCharCode(0x2069) +
-    ']'
-)
+const ch = (code: number): string => String.fromCharCode(code)
+const range = (from: number, to: number): string => `${ch(from)}-${ch(to)}`
 
-/** The command or file name the notification shows for an approval, as the Allow check tested it. */
+/**
+ * Characters that break a line, hide, or reorder text on screen: they could make a command look like something
+ * else. C0 and C1 controls (C1 includes NEL, U+0085), DEL, the Arabic letter mark (U+061C), zero-width
+ * characters and direction marks (U+200B-U+200F), the line and paragraph separators (U+2028, U+2029),
+ * direction embeddings and overrides (U+202A-U+202E), direction isolates (U+2066-U+2069), and U+FEFF.
+ */
+const HIDDEN = new RegExp(
+  '[\\x00-\\x1f\\x7f' + range(0x80, 0x9f) + ch(0x061c) + range(0x200b, 0x200f) + range(0x2028, 0x202e) + range(0x2066, 0x2069) + ch(0xfeff) + ']'
+)
+/** Line breaks, for the first line of a command: CR LF, LF, CR, NEL, line and paragraph separators. */
+const LINE_BREAK = new RegExp('\\r\\n|[\\n\\r' + ch(0x85) + ch(0x2028) + ch(0x2029) + ']')
+
+/** The command or file name the notification shows for an approval (its first line), as the Allow check tested it. */
 export function detailLine(prompt: ApprovalRequest): string {
-  return prompt.detail.trim().split(/\r?\n/)[0] ?? ''
+  return prompt.detail.trim().split(LINE_BREAK)[0] ?? ''
 }
 
-/** Allow may act from the notification: no risk warning, and the whole command or file name fits on one short line that shows in full. */
+/**
+ * Allow may act from the notification: no risk warning, and the whole command or file name is there, on one
+ * short line that shows in full, with nothing hidden in it. An empty one opens the app instead.
+ */
 export function allowFromNotification(prompt: ApprovalRequest): boolean {
   const detail = prompt.detail.trim()
-  return !prompt.risk?.trim() && detail.length <= MAX_ALLOW_DETAIL && !HIDDEN.test(detail)
+  return !prompt.risk?.trim() && detail.length > 0 && detail.length <= MAX_ALLOW_DETAIL && !HIDDEN.test(detail)
 }
 
 /** What the notification's buttons answer: sent to KeepAlivePlugin.notify, which puts it in each button. */

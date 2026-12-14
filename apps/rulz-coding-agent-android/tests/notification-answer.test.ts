@@ -4,6 +4,7 @@ import { alertFor, DEFAULT_ALERT_PREFS, WAITING_ID, type AlertAction, type Alert
 import {
   allowFromNotification,
   checkPress,
+  detailLine,
   MAX_ALLOW_DETAIL,
   waitingActions,
   waitingButtons,
@@ -55,6 +56,23 @@ describe('Allow from the notification', () => {
     expect(allowFromNotification(approval({ detail: 'echo a\tb' }))).toBe(false)
     expect(allowFromNotification(approval({ detail: `echo ${String.fromCharCode(0x202e)}gnp.exe` }))).toBe(false)
     expect(allowFromNotification(approval({ detail: `echo ${String.fromCharCode(0x2067)}x` }))).toBe(false)
+  })
+
+  it('not for line breaks, C1 controls and invisible characters of any kind', () => {
+    for (const code of [0x85, 0x2028, 0x2029, 0x80, 0x9f, 0x061c, 0x200b, 0x200c, 0x200d, 0xfeff]) {
+      expect(allowFromNotification(approval({ detail: `npm install${String.fromCharCode(code)}rm -rf x` })), code.toString(16)).toBe(false)
+    }
+  })
+
+  it('not for an empty command', () => {
+    expect(allowFromNotification(approval({ detail: '' }))).toBe(false)
+    expect(allowFromNotification(approval({ detail: '   \n ' }))).toBe(false)
+  })
+
+  it('shows only the first line, whatever breaks it', () => {
+    for (const br of ['\n', '\r\n', '\r', String.fromCharCode(0x85), String.fromCharCode(0x2028), String.fromCharCode(0x2029)]) {
+      expect(detailLine(approval({ detail: `npm install${br}rm -rf x` }))).toBe('npm install')
+    }
   })
 
   it('the buttons say whether Allow acts here', () => {

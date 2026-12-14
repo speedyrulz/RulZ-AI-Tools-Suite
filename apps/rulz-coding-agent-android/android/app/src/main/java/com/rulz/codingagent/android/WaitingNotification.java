@@ -112,14 +112,30 @@ final class WaitingNotification {
 
     // ---------- Writes from the web part (KeepAlivePlugin.notify / cancel) ----------
 
-    /** Shows a prompt with its buttons. */
+    /** The prompt of the press being sent now, or null. */
+    private static String sendingPrompt() {
+        // Caller holds the lock.
+        if (showing != Showing.SENDING || showingToken == null) return null;
+        Press p = presses.get(showingToken);
+        return p == null ? null : p.promptId;
+    }
+
+    /** Shows a prompt with its buttons. The prompt being sent from the notification is not shown again over "Sending". */
     static synchronized void show(Context context, Buttons b) {
+        if (b.promptId.equals(sendingPrompt())) return;
+        showingToken = null;
+        // Checked here too, under this lock: the background connection may have just stopped (see backgroundStopped).
+        if (!ConnectionService.isRunning()) {
+            current = null;
+            showing = Showing.APP;
+            NotificationManagerCompat.from(context).notify(WAITING_ID, buildPlain(context, b, false));
+            return;
+        }
         postedAt.remove(b.promptId);
         postedAt.put(b.promptId, SystemClock.elapsedRealtime());
         trim(postedAt);
         current = b;
         showing = Showing.BUTTONS;
-        showingToken = null;
         NotificationManagerCompat.from(context).notify(WAITING_ID, buildButtons(context, b, false));
     }
 
@@ -131,7 +147,9 @@ final class WaitingNotification {
         NotificationManagerCompat.from(context).notify(WAITING_ID, n);
     }
 
+    /** Removes the notification, except while a press is being sent: it stays until actionDone (or the time runs out). */
     static synchronized void cancel(Context context) {
+        if (showing == Showing.SENDING) return;
         current = null;
         showing = Showing.NONE;
         showingToken = null;
@@ -148,24 +166,24 @@ final class WaitingNotification {
         String decision = param(data, "d");
         KeepAlivePlugin plugin = KeepAlivePlugin.live();
         JSObject event;
+        String token;
         synchronized (WaitingNotification.class) {
-            // A fresh process (Android closed the app) knows nothing of the notification: say so first.
+            // First: is the press for the prompt shown with buttons now? An old press must never hide what is
+            // shown (newer buttons, "Sending", or a notice about another press).
+            if (current == null || !current.promptId.equals(promptId) || showing != Showing.BUTTONS) {
+                // Nothing of ours is shown (as in a fresh process after Android closed the app, where the old
+                // notification outlived it): say why the press did nothing. Otherwise ignore it.
+                if (showing == Showing.NONE || showing == Showing.APP) {
+                    fallback(context, null, plugin == null ? "The app was closed by Android." : "Open the app to answer this one.");
+                }
+                return;
+            }
             if (plugin == null) {
                 fallback(context, null, "The app was closed by Android.");
                 return;
             }
             if (!ConnectionService.isRunning()) {
                 fallback(context, null, "Stay connected in the background is off.");
-                return;
-            }
-            if (!plugin.listening()) {
-                fallback(context, null, "The app isn't ready to answer yet.");
-                return;
-            }
-            if (showing != Showing.BUTTONS || current == null || !current.promptId.equals(promptId)) {
-                // Never shown by this process: the notification outlived an app Android closed and reopened. Say so.
-                if (!postedAt.containsKey(promptId)) fallback(context, null, "Open the app to answer this one.");
-                // Otherwise a second press while the first is answered, or a prompt already replaced: nothing to do.
                 return;
             }
             if ("allow".equals(decision)) {
@@ -184,9 +202,10 @@ final class WaitingNotification {
                 reshow(context);
                 return;
             }
-            String token = UUID.randomUUID().toString();
+            token = UUID.randomUUID().toString();
+            final String pressToken = token;
             Press p = new Press(promptId);
-            p.timer = () -> timedOut(context, token);
+            p.timer = () -> timedOut(context, pressToken);
             presses.put(token, p);
             trimPresses();
             showing = Showing.SENDING;
@@ -202,8 +221,11 @@ final class WaitingNotification {
             event.put("decision", decision);
             event.put("text", text == null ? "" : text);
         }
-        plugin.sendAction(event);
+        // On the plugin thread (see KeepAlivePlugin.sendAction); a failure there ends the press with NOT_READY.
+        plugin.sendAction(context, token, event);
     }
+
+    static final String NOT_READY = "The app isn't ready to answer yet.";
 
     // ---------- How it went ----------
 
@@ -213,16 +235,15 @@ final class WaitingNotification {
         if (p == null) return;
         main.removeCallbacks(p.timer);
         boolean mine = token.equals(showingToken);
+        String reason = message == null || message.trim().isEmpty() ? "Your computer didn't take the answer." : message;
         if (!p.timedOut) {
             if (showing != Showing.SENDING || !mine) return;
-            if (ok) {
-                cancelLocked(context);
-            } else {
-                fallback(context, token, message == null || message.trim().isEmpty() ? "Your computer didn't take the answer." : message);
-            }
-        } else if (ok && showing == Showing.FALLBACK && mine) {
-            // A late success still removes the "no answer yet" notice.
-            cancelLocked(context);
+            if (ok) cancelLocked(context);
+            else fallback(context, token, reason);
+        } else if (showing == Showing.FALLBACK && mine) {
+            // A late result still counts: success removes the "no answer yet" notice, a failure puts its real reason there (silently).
+            if (ok) cancelLocked(context);
+            else fallback(context, token, reason);
         }
     }
 
@@ -240,6 +261,28 @@ final class WaitingNotification {
             p.timedOut = true;
         }
         if (showing == Showing.SENDING) fallback(context, showingToken, "The app was closed by Android.");
+    }
+
+    /**
+     * The background connection stopped (Stay connected turned off, or Android stopped it): buttons must not stay.
+     * A prompt shown with buttons is shown again silently without them (tap to open).
+     */
+    static synchronized void backgroundStopped(Context context) {
+        if (showing != Showing.BUTTONS || current == null) return;
+        Buttons b = current;
+        current = null;
+        showing = Showing.APP;
+        showingToken = null;
+        notifySafely(context, buildPlain(context, b, true));
+    }
+
+    /** The prompt's notification without buttons: tap to open the app. */
+    private static Notification buildPlain(Context context, Buttons b, boolean quiet) {
+        NotificationCompat.Builder n = base(context, b.title, b.body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPublicVersion(publicVersion(context, b.title));
+        if (quiet) n.setOnlyAlertOnce(true).setSilent(true);
+        return n.build();
     }
 
     // ---------- Building ----------

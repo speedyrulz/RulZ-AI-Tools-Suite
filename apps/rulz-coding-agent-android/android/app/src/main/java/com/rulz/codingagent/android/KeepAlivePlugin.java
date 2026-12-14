@@ -2,6 +2,7 @@ package com.rulz.codingagent.android;
 
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -83,14 +84,26 @@ public class KeepAlivePlugin extends Plugin {
         call.resolve();
     }
 
-    /** Whether the web part listens for notification button presses. */
-    boolean listening() {
-        return hasListeners(WaitingNotification.EVENT);
-    }
-
-    /** Hands a notification button press to the web part, which answers it and calls actionDone. */
-    void sendAction(JSObject press) {
-        notifyListeners(WaitingNotification.EVENT, press);
+    /**
+     * Hands a notification button press to the web part, which answers it and calls actionDone. Capacitor
+     * changes a plugin's listeners on its plugin thread (addListener / removeListener calls run there), so the
+     * listeners are read and notified there too, never from the receiver's main thread. If the web part isn't
+     * listening, or anything fails, the press ends at once with WaitingNotification.NOT_READY.
+     */
+    void sendAction(Context context, String token, JSObject press) {
+        Runnable fail = () -> WaitingNotification.done(context, token, false, WaitingNotification.NOT_READY);
+        try {
+            getBridge().execute(() -> {
+                try {
+                    if (!hasListeners(WaitingNotification.EVENT)) fail.run();
+                    else notifyListeners(WaitingNotification.EVENT, press);
+                } catch (RuntimeException e) {
+                    fail.run();
+                }
+            });
+        } catch (RuntimeException e) {
+            fail.run();
+        }
     }
 
     /** { token, ok, message }: how answering a notification button press went. */

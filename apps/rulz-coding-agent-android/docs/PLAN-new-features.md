@@ -150,8 +150,10 @@ Safety:
   (`ProjectSession.answer()` in `apps/rulz-coding-agent/src/main/agent/session.ts`), and requests for a project
   that isn't open are refused (`requireSession()` in `src/main/index.ts`). A phone test checks a stale button press.
 
-Files: `android/.../KeepAlivePlugin.java`, `android/.../ConnectionService.java`, maybe a new
-`NotificationActionReceiver.java`, `AndroidManifest.xml`, `src/stores/alerts.ts`, `src/lib/native.ts`, tests.
+Files: `android/.../WaitingNotification.java` (new), `android/.../NotificationActionReceiver.java` (new),
+`android/.../KeepAlivePlugin.java`, `android/.../ConnectionService.java`, `AndroidManifest.xml`,
+`src/lib/notificationAnswer.ts` (new), `src/lib/alerts.ts`, `src/stores/alerts.ts`, `src/stores/workspace.ts`,
+tests (`tests/notification-answer.test.ts`).
 
 **Team:** the advisor (Fable) reads this plan before building, as a level 3 security-sensitive
 change. Opus builds. Reviews: Codex and Antigravity, plus a background Grok review.

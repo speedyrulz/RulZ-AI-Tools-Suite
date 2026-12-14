@@ -149,6 +149,8 @@ public class ConnectionService extends Service {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
             wakeLock = null;
         }
+        // Outside the lock above: WaitingNotification takes its own lock and may ask isRunning().
+        WaitingNotification.backgroundStopped(getApplicationContext());
         super.onDestroy();
     }
 
