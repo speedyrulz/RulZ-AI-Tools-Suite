@@ -20114,9 +20114,12 @@ def build_fleet_tab(form_config=None, charts: list | None = None, sends_card=Non
         refresh(force=True)
 
     def look_once():
-        if not fl.hold():
-            return "Another program (a daemon or a wait) is doing the looking: this page shows what it sees."
-        fl.tick()
+        try:  # a damaged state file (StateDamaged) is said, never looked past
+            if not fl.hold():
+                return "Another program (a daemon or a wait) is doing the looking: this page shows what it sees."
+            fl.tick()
+        except rulz_fleet.Refused as e:
+            return str(e)
         return ""
 
     async def look_now():
