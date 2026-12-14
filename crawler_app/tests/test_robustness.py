@@ -245,16 +245,16 @@ def test_a_file_that_cannot_be_saved_loses_only_that_match(tmp_path, fake_servic
     src.mkdir()
     for name, red in (("red-1", 200), ("red-2", 220), ("red-3", 240)):
         _shape(src / f"{name}.jpg", "circle", (red, 0, 0))
-    real = RunStorage.save
+    real = RunStorage._write_file  # the file write
     refused: list[str] = []
 
-    def save(self, img, confidence, evidence):
+    def save(self, img):
         if "red-2" in img.url:
             refused.append(img.url)
             raise PermissionError(13, "Access is denied", img.url)
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", save)
+    monkeypatch.setattr(RunStorage, "_write_file", save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)
@@ -272,15 +272,15 @@ def test_a_full_disk_pauses_the_run_and_keeps_the_match(tmp_path, fake_service, 
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real = RunStorage.save
+    real = RunStorage._write_file  # the file write
     full = {"on": True}
 
-    def save(self, img, confidence, evidence):
+    def save(self, img):
         if full["on"]:
             raise OSError(errno.ENOSPC, "No space left on device")
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", save)
+    monkeypatch.setattr(RunStorage, "_write_file", save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)
@@ -303,15 +303,15 @@ def test_cancel_waits_for_a_save_in_progress_before_the_last_manifest(tmp_path, 
     src = tmp_path / "photos"
     src.mkdir()
     _shape(src / "red.jpg", "circle", "red")
-    real = RunStorage.save
+    real = RunStorage._write_file  # the file write
     started = threading.Event()
 
-    def slow_save(self, img, confidence, evidence):
+    def slow_save(self, img):
         started.set()
         time.sleep(0.5)  # still writing when Cancel arrives
-        return real(self, img, confidence, evidence)
+        return real(self, img)
 
-    monkeypatch.setattr(RunStorage, "save", slow_save)
+    monkeypatch.setattr(RunStorage, "_write_file", slow_save)
 
     async def go():
         run = _folder_run(tmp_path, fake_service, src)

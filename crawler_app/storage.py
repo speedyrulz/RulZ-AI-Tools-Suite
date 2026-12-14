@@ -122,9 +122,13 @@ class RunStorage:
         self.visible = 0  # entries not hidden behind a larger copy (an int: read without the lock)
         self._hidden: set[str] = set()  # sha256 of entries hidden behind a larger copy
         self._names: set[str] = set()
-        # Saves come from several classify batches at once (in worker threads); one writer at a time.
-        self._lock = threading.RLock()
-        self._dirty = False
+        # Saves come from several classify batches at once (in worker threads). The list lock guards the
+        # entries (and meta) and is never held across disk I/O, so the event loop's reads never wait for a
+        # slow disk; the write lock lets one matches.json writer at a time.
+        self._list_lock = threading.Lock()
+        self._write_lock = threading.RLock()
+        self._version = 0  # bumped by every change matches.json should show
+        self._written = 0  # the version last written to matches.json
 
     @classmethod
     def load(cls, folder: Path) -> RunStorage:
@@ -146,9 +150,9 @@ class RunStorage:
         return st
 
     def save(self, img: FetchedImage, confidence: float, evidence: str) -> dict[str, Any]:
-        """Content-hash naming means one file per distinct image; the caller already dedupes by hash."""
-        with self._lock:
-            return self._save(img, confidence, evidence)
+        """Content-hash naming means one file per distinct image; the caller already dedupes by hash.
+        Returns a copy of the entry."""
+        return self.save_match(img, confidence, evidence)[0]
 
     def save_match(
         self,
@@ -168,21 +172,33 @@ class RunStorage:
         smaller one passed; otherwise both stay. The new entry itself can be the one hidden (a smaller copy
         that finished after the larger). Hidden files stay on disk.
 
-        Entries are never changed once in the list: a hidden one is replaced by an updated copy, all under
-        the lock, so readers that copy the list under the lock (snapshot(), the zip, matches.json) never see
-        a half-built or changing entry."""
-        with self._lock:  # re-entrant: held across save() (which writes the file) and the rest
-            entry = dict(self.save(img, confidence, evidence))
-            if tags is not None:
-                entry["tags"] = tags
-            if group is not None:
-                entry["group"] = group
-            if fp is not None:
-                entry["dhash"] = fp.to_json()
-            hidden: list[dict[str, Any]] = []
+        Locking: the image file is written first, with no lock held. Then, under the list lock (never held
+        across disk I/O), the finished entry is added and the hiding decided in one step. Entries are never
+        changed once in the list (a hidden one is replaced by an updated copy), so readers copy the list
+        under that lock and never see a half-built or changing entry, nor wait for a slow disk."""
+        name = self._write_file(img)
+        entry: dict[str, Any] = {
+            "file": name,
+            "url": img.url if not img.url.startswith("data:") else "(inline data: image)",
+            "page": img.page,
+            "confidence": round(confidence, 4),
+            "evidence": evidence,
+            "sha256": img.sha256,
+            "width": img.width,
+            "height": img.height,
+            "original": img.is_original,
+        }
+        if tags is not None:
+            entry["tags"] = tags
+        if group is not None:
+            entry["group"] = group
+        if fp is not None:
+            entry["dhash"] = fp.to_json()
+        hidden: list[dict[str, Any]] = []
+        with self._list_lock:
             if fp is not None and max_distance > 0:
                 pairs = [
-                    (k, other) for k, other in enumerate(self.entries[:-1])
+                    (k, other) for k, other in enumerate(self.entries)
                     if is_visible(other)
                     and (ofp := Fingerprint.from_json(other.get("dhash"))) is not None
                     and near(fp, ofp, max_distance)
@@ -198,29 +214,55 @@ class RunStorage:
                             hidden.append(dict(self.entries[k]))
                             self._hidden.add(other.get("sha256"))
                             self.visible -= 1
-            self.entries[-1] = entry  # the finished entry in place of the one save() appended
-            if not is_visible(entry):
-                self.visible -= 1
+            self.entries.append(entry)
+            if is_visible(entry):
+                self.visible += 1
+            else:
                 self._hidden.add(entry.get("sha256"))
-            return dict(entry), hidden
+            # matches.json is rewritten by flush() (the run's ticker, twice a second, and at the end),
+            # not once per match: rewriting the whole list per match is O(n^2) bytes on big runs.
+            self._version += 1
+        return dict(entry), hidden
+
+    def _write_file(self, img: FetchedImage) -> str:
+        """Writes the image into the run folder (no lock held: the slow part of a save); its file name."""
+        name = f"{file_stem(img.url)}_{img.sha256[:10]}{img.ext}"
+        if name not in self._names:
+            path = self.folder / name
+            tmp = path.with_suffix(path.suffix + ".part")
+            try:
+                tmp.write_bytes(img.data)
+                os.replace(tmp, path)
+            except BaseException:
+                _unlink_quietly(tmp)  # no half-written .part left behind (disk full, path too long)
+                raise
+            with self._list_lock:
+                self._names.add(name)
+        return name
+
+    def state(self) -> tuple[list[dict[str, Any]], int]:
+        """(the entries, how many are visible), read together in one step: a count that fits the list."""
+        with self._list_lock:
+            return list(self.entries), self.visible
 
     def entries_copy(self) -> list[dict[str, Any]]:
-        """The entries as they are now (the list copied under the lock; entries are never changed in place)."""
-        with self._lock:
+        """The entries as they are now (the list copied under the list lock; entries are never changed in
+        place). Never waits for disk I/O."""
+        with self._list_lock:
             return list(self.entries)
 
     def visible_count(self) -> int:
-        with self._lock:
-            return sum(1 for e in self.entries if is_visible(e))
+        with self._list_lock:
+            return self.visible
 
     def is_hidden(self, sha256: str) -> bool:
-        """Hidden behind a larger copy (a set lookup: no lock, so the event loop never waits on a flush)."""
+        """Hidden behind a larger copy (a set lookup: no lock)."""
         return sha256 in self._hidden
 
     def view(self) -> dict[str, Any]:
         """The run as the API gives it: format-1 runs read as one description ("tags", "mode", and each
         entry's "tags" filled in). Nothing on disk changes."""
-        with self._lock:
+        with self._list_lock:
             meta = dict(self.meta)
             entries = list(self.entries)
         if not isinstance(meta.get("tags"), list):
@@ -229,46 +271,27 @@ class RunStorage:
         meta["matches"] = [e if isinstance(e.get("tags"), dict) else {**e, "tags": entry_tags(e, meta)} for e in entries]
         return meta
 
-    def _save(self, img: FetchedImage, confidence: float, evidence: str) -> dict[str, Any]:
-        name = f"{file_stem(img.url)}_{img.sha256[:10]}{img.ext}"
-        path = self.folder / name
-        if name not in self._names:
-            tmp = path.with_suffix(path.suffix + ".part")
-            try:
-                tmp.write_bytes(img.data)
-                os.replace(tmp, path)
-            except BaseException:
-                _unlink_quietly(tmp)  # no half-written .part left behind (disk full, path too long)
-                raise
-            self._names.add(name)
-        entry = {
-            "file": name,
-            "url": img.url if not img.url.startswith("data:") else "(inline data: image)",
-            "page": img.page,
-            "confidence": round(confidence, 4),
-            "evidence": evidence,
-            "sha256": img.sha256,
-            "width": img.width,
-            "height": img.height,
-            "original": img.is_original,
-        }
-        self.entries.append(entry)
-        self.visible += 1
-        # matches.json is rewritten by flush() (the run's ticker, twice a second, and at the end),
-        # not once per match: rewriting the whole list per match is O(n^2) bytes on big runs.
-        self._dirty = True
-        return entry
-
     def _doc(self) -> dict[str, Any]:
-        return {**self.meta, "matches": list(self.entries)}
+        """matches.json's content, copied under the list lock (meta, and the list of entries)."""
+        with self._list_lock:
+            return {**self.meta, "matches": list(self.entries)}
+
+    def update_meta(self, **values: Any) -> None:
+        with self._list_lock:
+            self.meta.update(values)
+            self._version += 1
 
     def write_manifest(self) -> None:
         """Rewrites matches.json. Marked clean only once the new file is in place: on Windows the
         replace fails while anyone has the old file open (the history list reading it), and the next
-        flush has to try again rather than believe it was written."""
-        with self._lock:
+        flush has to try again rather than believe it was written. One writer at a time (the write
+        lock); saves and readers only wait for the moment the list is copied, never for the disk."""
+        with self._write_lock:
+            with self._list_lock:
+                version = self._version
+            doc = self._doc()
             tmp = self.folder / "matches.json.part"
-            tmp.write_bytes(json_bytes(self._doc(), indent=2))
+            tmp.write_bytes(json_bytes(doc, indent=2))
             target = self.folder / "matches.json"
             for attempt in range(REPLACE_TRIES):
                 try:
@@ -279,16 +302,17 @@ class RunStorage:
                         _unlink_quietly(tmp)
                         raise
                     time.sleep(0.05)
-            self._dirty = False
+            # a save made while this was written leaves it dirty: written by the next flush
+            self._written = max(self._written, version)
 
     @property
     def dirty(self) -> bool:
-        return self._dirty
+        return self._version != self._written
 
     def flush(self) -> bool:
         """Write matches.json if a match was saved since the last write. True when it wrote."""
-        with self._lock:
-            if not self._dirty:
+        with self._write_lock:
+            if not self.dirty:
                 return False
             self.write_manifest()
             return True
@@ -309,10 +333,9 @@ class RunStorage:
         confidence. Several descriptions: one subfolder per description (zip_folder_name), holding each
         file that passed it with at least min_confidence, so a file can be in two subfolders; `tag` keeps
         only that description's subfolder. Matches hidden behind a larger copy are never included."""
-        # Snapshot under the lock, zip outside it: saves (and the manifest flush) carry on meanwhile.
+        # Snapshot under the list lock, zip outside it: saves (and the manifest flush) carry on meanwhile.
         # Saved image files are never rewritten, so reading them unlocked is safe.
-        with self._lock:
-            doc = self._doc()  # a copy of the list; entries themselves are never changed in place
+        doc = self._doc()  # a copy of the list; entries themselves are never changed in place
         several = len(run_tags(doc)) > 1
         # All mode, every description: an entry is in when its own (top-level) confidence, the lowest of
         # its descriptions', reaches min_confidence, as the page's "All" chip shows it; then it goes in

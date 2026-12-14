@@ -196,7 +196,6 @@ class Run:
         self._neardup = NearDupIndex(opts.near_duplicates)
         self._groups: dict[str, int] = {}  # sha256 -> near-duplicate group, for images being judged
         self._fingerprints: dict[str, Fingerprint] = {}  # sha256 -> fingerprint, for images being judged
-        self._announced: set[str] = set()  # sha256 of matches sent to the page as "match" events
         # image bytes queued for or being judged by the model (see ByteBudget)
         self._budget = ByteBudget(settings.max_inflight_mb * 1024 * 1024)
         self._gate = HostGate(
@@ -300,16 +299,21 @@ class Run:
         return {"type": "stats", "stats": dict(self.stats), "current_page": self.current_page}
 
     def snapshot(self) -> dict[str, Any]:
+        # The entries and their visible count from one read of the storage, so the two always agree
+        # (the live stats are updated a moment after a save changes what is visible).
+        stats = dict(self.stats)
+        matches: list[dict[str, Any]] = []
+        if self.storage is not None:
+            matches, stats["matches"] = self.storage.state()
         return {
             "id": self.id,
             "status": self.status,
             "message": self.message,
             "options": asdict(self.opts),
             "folder": str(self.storage.folder) if self.storage else None,
-            "stats": dict(self.stats),
+            "stats": stats,
             "current_page": self.current_page,
-            # copied under the storage's lock; saved entries are never changed in place
-            "matches": self.storage.entries_copy() if self.storage is not None else [],
+            "matches": matches,  # saved entries are never changed in place
             "errors": list(self.errors),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -467,7 +471,7 @@ class Run:
             # Saves that finished after a Cancel never reached _bump (the task waiting on them was cancelled).
             # Matches hidden behind a larger copy (replaced_by) are not counted.
             self.stats["matches"] = self.storage.visible_count()
-            self.storage.meta.update(
+            self.storage.update_meta(
                 status=status, message=message, stats=dict(self.stats), finished=time.strftime("%Y-%m-%dT%H:%M:%S")
             )
             try:
@@ -854,16 +858,16 @@ class Run:
             self.stats["matches"] = self.storage.visible  # visible matches, as the storage counts them
             self._dirty = True
             # Event order: two saves finish in worker threads and their tasks resume in any order, so a
-            # later save may already have hidden this entry. A "match" goes out only for an entry still
-            # visible now, and a "replaced" only for one whose "match" went out; so the page never gets
-            # a "replaced" before the "match" of the same entry.
+            # later save may already have hidden this entry: a "match" goes out only for an entry still
+            # visible now (once hidden, an entry never shows again). A "replaced" goes out for every entry
+            # a save hid, even one whose "match" was not sent yet: the page may have its card from a
+            # snapshot, and ignores a "replaced" for a card it does not have. Either way no hidden card
+            # stays on the page once both events are in.
             if not entry.get("replaced_by") and not self.storage.is_hidden(entry["sha256"]):
-                self._announced.add(entry["sha256"])
                 self._publish({"type": "match", "match": entry})
             for h in hidden:  # smaller copies a larger one now stands for: their cards go
-                if h["sha256"] in self._announced:
-                    self._publish({"type": "replaced", "sha256": h["sha256"], "file": h["file"],
-                                   "replaced_by": h["replaced_by"]})
+                self._publish({"type": "replaced", "sha256": h["sha256"], "file": h["file"],
+                               "replaced_by": h["replaced_by"]})
 
 
 class RunManager:

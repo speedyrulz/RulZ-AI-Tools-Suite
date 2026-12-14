@@ -181,7 +181,7 @@ number falls back to the default. The detection engine's own knobs (model server
 ## Tests
 
 ```powershell
-python -m pytest crawler_app        # 186 tests, real Chromium + a fake model; no GPU needed
+python -m pytest crawler_app        # 188 tests, real Chromium + a fake model; no GPU needed
 python -m pytest image_detection    # 120 engine tests, no GPU needed
 python image_detection\scripts\eval_labeled.py   # accuracy on your labeled images (see image_detection\README.md)
 ```
