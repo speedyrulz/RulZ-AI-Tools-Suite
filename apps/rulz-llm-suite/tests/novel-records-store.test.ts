@@ -507,8 +507,10 @@ describe('novel:exportRecords', () => {
     seed(p, [request(1), outcomeOf(1, 'accepted')])
     const a = await p.store.exportRecords(p.folder, p.out, { editPairs: false })
     const b = await p.store.exportRecords(p.folder, p.out, { editPairs: false })
-    // exportRecords resolves the folder with realpath (on a Windows runner tmpdir is an 8.3 name like RUNNER~1)
-    const outReal = realpathSync(p.out)
+    // exportRecords resolves the folder with fs.promises.realpath, which asks the OS and expands an 8.3 name (a GitHub
+    // Windows runner's tmpdir is C:\Users\RUNNER~1\..., which becomes runneradmin). realpathSync.native is the same OS
+    // call; plain realpathSync is a JS walk that keeps the short name.
+    const outReal = realpathSync.native(p.out)
     expect(a.outDir).toBe(join(outReal, `${name}-2`))
     expect(b.outDir).toBe(join(outReal, `${name}-3`))
     expect(read(join(p.out, name, 'train.jsonl'))).toBe('keep me')
