@@ -42,6 +42,8 @@ DEFAULT_SETTINGS = {
     "suffix": "",
     "trigger": "",  # fills {trigger} in prompts, prefix, suffix and required words
     "folder_settings": {},  # per folder system/user/prefix/suffix/trigger overrides (folder_settings.py)
+    "trainer_dir": "",  # RulZ Trainer's folder (has rulztrainer/config.py); blank = look next to this app
+    "export": {},  # Export dataset: parent folder, metadata, leave_out_flagged, repeats {folder key: N}
     "single_line": True,
     "disable_thinking": True,
     "thinking_budget": 1024,  # max thinking tokens when thinking is enabled; -1 = unlimited
