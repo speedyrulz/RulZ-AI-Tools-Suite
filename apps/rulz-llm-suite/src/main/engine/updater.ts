@@ -4,7 +4,7 @@
 // touched, and the engine setting only changes once the new build has started and reported itself.
 // Everything that runs a program, reads the disk or the network is injected, so the tests fake git, cmake and the exe.
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
-import { existsSync, promises as fsp } from 'node:fs'
+import { existsSync, promises as fsp, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type {
   EngineBuildRecord,
@@ -40,6 +40,24 @@ const TRASH_TRIES = 3
 const TRASH_WAIT_MS = 2000
 
 // ---------- Pure helpers ----------
+
+/**
+ * Creates `<parent>\build-cuda-b<N>` (or -2, -3… when taken) with a non-recursive mkdir, so the folder is new and
+ * the updater's own: a folder that is already there (EEXIST) is never used.
+ */
+export async function reserveBuildFolder(parent: string, build: number, mkdir: (p: string) => Promise<void>): Promise<string> {
+  const base = join(parent, `build-cuda-b${build}`)
+  for (let i = 1; i <= 100; i++) {
+    const dir = i === 1 ? base : `${base}-${i}`
+    try {
+      await mkdir(dir)
+      return dir
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw new Error(`The new build folder ${dir} could not be created: ${(err as Error).message}`)
+    }
+  }
+  throw new Error(`No free build-cuda-b${build} folder name was found in ${parent}.`)
+}
 
 /** The highest b<N> release in a GitHub releases list; drafts and other tag series (v1.1.1) are skipped. */
 export function pickNewestBuildRelease(list: unknown): { tag: string; build: number } | null {
@@ -95,20 +113,14 @@ export function parseCMakeCache(text: string): CacheEntry[] {
 
 const COPIED_TYPES = new Set(['BOOL', 'STRING', 'UNINITIALIZED'])
 /** Options outside GGML_/LLAMA_ that the build in use may depend on; copied whatever their type. */
-const COMPANIONS = new Set([
-  'CMAKE_TOOLCHAIN_FILE',
-  'CMAKE_PREFIX_PATH',
-  'BUILD_SHARED_LIBS',
-  'CMAKE_BUILD_TYPE',
-  'CMAKE_MAKE_PROGRAM',
-  'CMAKE_C_COMPILER',
-  'CMAKE_CXX_COMPILER',
-  'CMAKE_CUDA_COMPILER',
-  'CMAKE_LINKER',
-  'CUDAToolkit_ROOT',
-  'OPENSSL_ROOT_DIR',
-  'CURL_DIR'
-])
+const COMPANIONS = new Set(['CMAKE_TOOLCHAIN_FILE', 'CMAKE_PREFIX_PATH', 'BUILD_SHARED_LIBS', 'CMAKE_CUDA_COMPILER', 'CUDAToolkit_ROOT', 'OPENSSL_ROOT_DIR', 'CURL_DIR'])
+/**
+ * Copied for generators other than Visual Studio only (a Visual Studio generator picks its own tools and configuration):
+ * the build type and the tools the build in use ran with.
+ */
+const SINGLE_TOOL_COMPANIONS = new Set(['CMAKE_BUILD_TYPE', 'CMAKE_MAKE_PROGRAM', 'CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER', 'CMAKE_LINKER'])
+/** Tool paths that must still exist for a build with a generator other than Visual Studio. */
+const TOOL_PATHS = ['CMAKE_C_COMPILER', 'CMAKE_CXX_COMPILER', 'CMAKE_CUDA_COMPILER', 'CMAKE_LINKER', 'CMAKE_MAKE_PROGRAM']
 /** Results of find_program/find_package (GGML_CCACHE_FOUND…): found again by the new configure, never copied. */
 const FOUND = /_FOUND$/
 /** Types passed without a type on the command line (cmake would otherwise store an INTERNAL or STATIC entry). */
@@ -141,6 +153,8 @@ export interface CMakeArgs {
   compiler: string
   /** True when cmake must run in the MSVC environment (vcvars64.bat): a generator other than Visual Studio with cl.exe. */
   needsMsvcEnv: boolean
+  /** The copied tool paths (compilers, linker, make program) that must still exist; empty for Visual Studio. */
+  toolPaths: { name: string; path: string }[]
 }
 
 /**
@@ -169,32 +183,40 @@ export function cmakeArgsFromCache(text: string, sourceDir: string, buildDir: st
   }
   for (const e of entries) {
     if (e.value === '' || FOUND.test(e.name)) continue
-    const companion = COMPANIONS.has(e.name)
+    const companion = COMPANIONS.has(e.name) || (!generator.visualStudio && SINGLE_TOOL_COMPANIONS.has(e.name))
     const wanted = companion || (((/^(GGML|LLAMA)_/.test(e.name) && !VERSION_LIKE.test(e.name)) || e.name === 'CMAKE_CUDA_ARCHITECTURES') && COPIED_TYPES.has(e.type))
     if (!wanted) continue
     args.push(UNTYPED.has(e.type) ? `-D${e.name}=${e.value}` : `-D${e.name}:${e.type}=${e.value}`)
   }
   const compiler = get('CMAKE_CXX_COMPILER') || get('CMAKE_C_COMPILER')
   const needsMsvcEnv = !generator.visualStudio && (compiler ? /(^|[\\/])(clang-)?cl\.exe$/i.test(compiler) : /^(Ninja|NMake)/.test(name))
-  return { args, cmake: get('CMAKE_COMMAND') || null, generator, buildType: get('CMAKE_BUILD_TYPE'), compiler, needsMsvcEnv }
+  const toolPaths = generator.visualStudio ? [] : TOOL_PATHS.map((n) => ({ name: n, path: get(n) })).filter((t) => t.path !== '')
+  return { args, cmake: get('CMAKE_COMMAND') || null, generator, buildType: get('CMAKE_BUILD_TYPE'), compiler, needsMsvcEnv, toolPaths }
 }
 
 /**
  * vcvars64.bat of the Visual Studio a compiler belongs to (the folder above it that holds VC\Auxiliary\Build), and the
- * toolset version vcvars takes (-vcvars_ver=14.44 for ...\MSVC\14.44.35207\...); null when none is found.
+ * full toolset version folder it sits in (-vcvars_ver=14.44.35207). The compiler path is first expanded to its long
+ * form (a cached 8.3 path such as C:/PROGRA~1/... would hide both), so `realpath` must be given the path as it is.
  */
-export function findVcvars(compiler: string, exists: (p: string) => boolean): { bat: string; version: string | null } | null {
-  const m = /[\\/]MSVC[\\/](\d+)\.(\d+)(?:\.\d+)*[\\/]/i.exec(compiler)
-  const version = m ? `${m[1]}.${m[2]}` : null
-  let dir = dirname(compiler)
+export function findVcvars(compiler: string, exists: (p: string) => boolean, realpath: (p: string) => string): { bat: string; version: string } | { error: string } {
+  let long: string
+  try {
+    long = realpath(compiler)
+  } catch {
+    return { error: `The compiler the build in use was made with (${compiler}) is no longer installed.` }
+  }
+  const m = /[\\/]MSVC[\\/](\d+\.\d+\.\d+)[\\/]/i.exec(long)
+  if (!m) return { error: `The MSVC version of the compiler the build in use was made with could not be read from ${long}.` }
+  let dir = dirname(long)
   for (let level = 0; level < 12; level++) {
     const bat = join(dir, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat')
-    if (exists(bat)) return { bat, version }
+    if (exists(bat)) return { bat, version: m[1] }
     const up = dirname(dir)
     if (up === dir) break
     dir = up
   }
-  return null
+  return { error: `No vcvars64.bat was found above the compiler the build in use was made with (${long}).` }
 }
 
 /** KEY=VALUE lines of cmd's `set` (cmd's own "=C:=C:\..." entries are skipped). */
@@ -217,36 +239,50 @@ export function mergeEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>)
   return out
 }
 
-/** Runs cmd.exe with one command line passed as it is (no quoting by node), for vcvars. */
-export type RunCmd = (commandLine: string, timeoutMs: number) => Promise<{ code: number | null; stdout: string }>
+/**
+ * Runs cmd.exe with one command line passed as it is (no quoting by node) and `env` added to its environment, for
+ * vcvars; stdout comes back as raw bytes.
+ */
+export type RunCmd = (commandLine: string, env: Record<string, string>, timeoutMs: number) => Promise<{ code: number | null; stdout: Buffer }>
 
-export const runCmdVerbatim: RunCmd = (commandLine, timeoutMs) =>
+export const runCmdVerbatim: RunCmd = (commandLine, env, timeoutMs) =>
   new Promise((res) => {
-    let stdout = ''
-    const child = nodeSpawn('cmd.exe', [commandLine], { windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    const chunks: Buffer[] = []
+    const child = nodeSpawn('cmd.exe', [commandLine], { env: { ...process.env, ...env }, windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'ignore'] })
     const timer = setTimeout(() => void killTreeAsync(child.pid), timeoutMs)
-    child.stdout.on('data', (d: Buffer) => (stdout += d.toString()))
+    child.stdout.on('data', (d: Buffer) => chunks.push(d))
     child.on('error', () => {
       clearTimeout(timer)
-      res({ code: null, stdout })
+      res({ code: null, stdout: Buffer.concat(chunks) })
     })
     child.on('close', (code) => {
       clearTimeout(timer)
-      res({ code, stdout })
+      res({ code, stdout: Buffer.concat(chunks) })
     })
   })
 
+/** The command line for vcvars: the bat and the version come from the environment, never from the line itself. */
+export const VCVARS_COMMAND_LINE = '/d /u /s /c ""%__RZ_VCVARS%" -vcvars_ver=%__RZ_VCVER% >nul && set"'
+
+const hasKey = (env: Record<string, string>, name: string): boolean => Object.keys(env).some((k) => k.toUpperCase() === name.toUpperCase() && !!env[k])
+
 /**
- * The environment vcvars64.bat sets up (`cmd /d /s /c ""<bat>" -vcvars_ver=<v> >nul && set"`), or a sentence saying
- * why it could not be had. Read-only: vcvars only sets variables in its own cmd.
+ * The environment vcvars64.bat sets up, or a sentence saying why it could not be had. The bat and the version reach
+ * cmd as variables (__RZ_VCVARS, __RZ_VCVER), and `cmd /u` makes `set` write UTF-16, so values with any characters
+ * come back whole. Read-only: vcvars only sets variables in its own cmd.
  */
-export async function captureMsvcEnv(bat: string, version: string | null, run: RunCmd = runCmdVerbatim): Promise<{ env: Record<string, string> } | { error: string }> {
-  const line = `/d /s /c ""${bat}"${version ? ` -vcvars_ver=${version}` : ''} >nul && set"`
-  const r = await run(line, 2 * MIN)
-  const what = `${bat}${version ? ` -vcvars_ver=${version}` : ''}`
-  if (r.code !== 0) return { error: `Setting up the Visual Studio build tools failed (${what}, ${r.code === null ? 'did not finish' : `exit code ${r.code}`}). Install the MSVC ${version ?? ''} build tools the build in use was made with, or rebuild it with a Visual Studio generator.`.replace('  ', ' ') }
-  const env = parseSetOutput(r.stdout)
-  if (!env.VCToolsInstallDir || !Object.keys(env).some((k) => k.toUpperCase() === 'PATH')) {
+export async function captureMsvcEnv(bat: string, version: string, run: RunCmd = runCmdVerbatim): Promise<{ env: Record<string, string> } | { error: string }> {
+  if (bat.includes('"') || version.includes('"') || !/^\d+\.\d+(\.\d+)?$/.test(version)) {
+    return { error: `The Visual Studio build tools cannot be set up from ${bat} with version ${version}.` }
+  }
+  const r = await run(VCVARS_COMMAND_LINE, { __RZ_VCVARS: bat, __RZ_VCVER: version }, 2 * MIN)
+  const what = `${bat} -vcvars_ver=${version}`
+  if (r.code !== 0) {
+    return { error: `Setting up the Visual Studio build tools failed (${what}, ${r.code === null ? 'did not finish' : `exit code ${r.code}`}). Install the MSVC ${version} build tools the build in use was made with, or reconfigure the build once by hand.` }
+  }
+  const env = parseSetOutput(r.stdout.toString('utf16le').replace(/^\uFEFF/, ''))
+  for (const k of Object.keys(env)) if (k.toUpperCase().startsWith('__RZ_')) delete env[k]
+  if (!hasKey(env, 'VCToolsInstallDir') || !hasKey(env, 'PATH')) {
     return { error: `Setting up the Visual Studio build tools (${what}) gave no MSVC environment. Check that the C++ build tools are installed.` }
   }
   return { env }
@@ -293,24 +329,41 @@ export function findBuildDir(startDir: string, exists: (p: string) => boolean): 
 
 const isCheckout = (dir: string, exists: (p: string) => boolean): boolean => exists(join(dir, '.git')) && exists(join(dir, 'CMakeLists.txt'))
 
+/** A llama.cpp source tree: a checkout with include/llama.h and ggml/CMakeLists.txt (true of every llama.cpp release). */
+export function isLlamaCheckout(dir: string, exists: (p: string) => boolean): boolean {
+  return isCheckout(dir, exists) && exists(join(dir, 'include', 'llama.h')) && exists(join(dir, 'ggml', 'CMakeLists.txt'))
+}
+
+/** A path on a local drive (C:\...), not a share (\\host\...) or a rooted path without a drive (\foo). */
+export function isLocalDrivePath(p: string): boolean {
+  return process.platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(p) : p.startsWith('/') && !p.startsWith('//')
+}
+
 /**
- * The build folder above the exe (with CMakeCache.txt) and its llama.cpp checkout: the folder with .git and
- * CMakeLists.txt above the build folder, or else (a build folder outside the checkout) the CMAKE_HOME_DIRECTORY its
- * CMakeCache.txt names, when that is a checkout.
+ * The build folder above the exe (with CMakeCache.txt) and its llama.cpp checkout. The CMAKE_HOME_DIRECTORY the
+ * CMakeCache.txt names is the source the build was made from, so it decides when it is there (it must be a llama.cpp
+ * checkout on a local drive); only a cache without one falls back to the checkout above the build folder.
  */
-export function locateCheckout(exePath: string, exists: (p: string) => boolean, cacheText = ''): { checkout: string; buildDir: string } | null {
+export function locateCheckout(exePath: string, exists: (p: string) => boolean, cacheText = ''): { checkout: string; buildDir: string } | { error: string } {
   const buildDir = findBuildDir(dirname(exePath), exists)
-  if (!buildDir) return null
+  if (!buildDir) return { error: 'The llama-server in use has no build folder (no CMakeCache.txt above it), so it cannot be updated here.' }
+  const home = parseCMakeCache(cacheText).find((e) => e.name === 'CMAKE_HOME_DIRECTORY')?.value ?? ''
+  if (home) {
+    if (!isLocalDrivePath(home)) return { error: `The build in use was made from ${home}, which is not a folder on a local drive, so it cannot be updated here.` }
+    const checkout = resolve(home)
+    if (!isLlamaCheckout(checkout, exists)) {
+      return { error: `The build in use was made from ${checkout}, which is not a llama.cpp git checkout (.git, CMakeLists.txt, include/llama.h and ggml), so it cannot be updated here.` }
+    }
+    return { checkout, buildDir }
+  }
   let dir = dirname(buildDir)
   for (let level = 0; level < 10; level++) {
-    if (isCheckout(dir, exists)) return { checkout: dir, buildDir }
+    if (isLlamaCheckout(dir, exists)) return { checkout: dir, buildDir }
     const up = dirname(dir)
     if (up === dir) break
     dir = up
   }
-  const home = parseCMakeCache(cacheText).find((e) => e.name === 'CMAKE_HOME_DIRECTORY')?.value
-  if (home && isAbsolute(home) && isCheckout(resolve(home), exists)) return { checkout: resolve(home), buildDir }
-  return null
+  return { error: 'The llama-server in use was not built from a llama.cpp checkout (no .git and CMakeLists.txt above its build folder), so it cannot be updated here.' }
 }
 
 /** Same folder or file, Windows-style (case and slashes ignored). */
@@ -476,6 +529,10 @@ export interface UpdaterFs {
   exists: (p: string) => boolean
   readText: (p: string) => Promise<string>
   dirSize: (p: string) => Promise<number>
+  /** The canonical long path (8.3 names and junctions resolved); throws when the path does not exist. */
+  realpath: (p: string) => string
+  /** Creates one folder, not its parents; rejects with code EEXIST when it is there already. */
+  mkdir: (p: string) => Promise<void>
 }
 
 export interface UpdaterDeps {
@@ -505,6 +562,15 @@ export interface UpdaterDeps {
   now?: () => number
   /** Runs cmd.exe with a verbatim command line (vcvars64.bat); injectable for tests. */
   runCmd?: RunCmd
+}
+
+/** Words for the tool paths in sentences. */
+const TOOL_NAMES: Record<string, string> = {
+  CMAKE_C_COMPILER: 'C compiler',
+  CMAKE_CXX_COMPILER: 'C++ compiler',
+  CMAKE_CUDA_COMPILER: 'CUDA compiler',
+  CMAKE_LINKER: 'linker',
+  CMAKE_MAKE_PROGRAM: 'make program'
 }
 
 /** A refusal before anything was changed: its message is shown as it is. */
@@ -558,7 +624,13 @@ export class EngineUpdater {
   private readonly sleep: (ms: number) => Promise<void>
 
   constructor(private readonly deps: UpdaterDeps) {
-    this.fs = deps.fs ?? { exists: existsSync, readText: (p) => fsp.readFile(p, 'utf8'), dirSize: dirSizeOf }
+    this.fs = deps.fs ?? {
+      exists: existsSync,
+      readText: (p) => fsp.readFile(p, 'utf8'),
+      dirSize: dirSizeOf,
+      realpath: (p) => realpathSync.native(p),
+      mkdir: (p) => fsp.mkdir(p).then(() => undefined)
+    }
     this.spawn = deps.spawn ?? spawnProc
     this.runExe = deps.runExe ?? ((exe, args, cwd) => runCapture(exe, args, cwd, 30_000))
     this.killTree = deps.killTree ?? killTreeAsync
@@ -774,9 +846,7 @@ export class EngineUpdater {
         return `The CMakeCache.txt of the build in use could not be read: ${(err as Error).message}`
       }
       const loc = locateCheckout(info.exePath, this.fs.exists, cacheText)
-      if (!loc) {
-        return 'The llama-server in use was not built from a llama.cpp checkout (no .git and CMakeLists.txt above its build folder or in the source folder its CMakeCache.txt names), so it cannot be updated here.'
-      }
+      if ('error' in loc) return loc.error
       const exeRel = relative(loc.buildDir, dirname(info.exePath))
       if (exeRel.startsWith('..') || isAbsolute(exeRel)) return 'The llama-server in use is not inside its build folder.'
       const shallow = await this.git(loc.checkout, ['rev-parse', '--is-shallow-repository'])
@@ -791,6 +861,11 @@ export class EngineUpdater {
       const folder = nextBuildFolder(dirname(loc.buildDir), check.newest?.build ?? head, this.fs.exists)
       const cm = cmakeArgsFromCache(cacheText, loc.checkout, folder)
       if ('error' in cm) return cm.error
+      // A Ninja or NMake build runs the exact tools it was configured with; a Visual Studio update can remove them.
+      const gone = cm.toolPaths.find((t) => !this.fs.exists(t.path))
+      if (gone) {
+        return `The ${TOOL_NAMES[gone.name] ?? gone.name} the build in use was made with (${gone.path}) is no longer installed (Visual Studio or CUDA was probably updated). Reconfigure the build once by hand with cmake, then update here.`
+      }
       check.cmakeArgs = cm.args
       check.generator = cm.generator.name
       check.newFolder = folder
@@ -999,7 +1074,8 @@ export class EngineUpdater {
       }
 
       // ---- cmake ----
-      const dir = nextBuildFolder(plan.parent, buildNo, this.fs.exists)
+      // Created here, atomically: only a folder the updater made itself is recorded, built into and trashed on cancel.
+      const dir = await reserveBuildFolder(plan.parent, buildNo, this.fs.mkdir)
       const cm = cmakeArgsFromCache(plan.cacheText, plan.checkout, dir)
       if ('error' in cm) throw new Refusal(cm.error)
       record = { dir, exeDir: join(dir, plan.exeRel), build: buildNo, commit, createdAt: (this.deps.now ?? Date.now)(), state: 'building', cmakeArgs: cm.args, note: '' }
@@ -1047,33 +1123,16 @@ export class EngineUpdater {
   }
 
   /**
-   * The MSVC environment for a Ninja or NMake build: vcvars64.bat of the Visual Studio the cached compiler belongs to
-   * (with its toolset version), or of the newest Visual Studio (vswhere) when that compiler is gone. Refuses with a
-   * sentence when it cannot be had.
+   * The MSVC environment for a Ninja or NMake build: vcvars64.bat of the Visual Studio the cached compiler belongs to,
+   * with that compiler's full toolset version. Never another Visual Studio: a gone compiler was refused by the check.
+   * Refuses with a sentence when it cannot be had.
    */
   private async msvcEnv(compiler: string): Promise<Record<string, string>> {
-    let found = compiler && this.fs.exists(compiler) ? findVcvars(compiler, this.fs.exists) : null
-    if (!found) {
-      const install = await this.vswhereInstall()
-      const bat = install ? join(install, 'VC', 'Auxiliary', 'Build', 'vcvars64.bat') : ''
-      if (bat && this.fs.exists(bat)) found = { bat, version: null }
-    }
-    if (!found) {
-      throw new Refusal(`The build in use was made with ${compiler || 'MSVC'} outside Visual Studio's own generator, and no vcvars64.bat was found to set up those build tools. Nothing was changed.`)
-    }
+    const found = findVcvars(compiler, this.fs.exists, this.fs.realpath)
+    if ('error' in found) throw new Refusal(`${found.error} Reconfigure the build once by hand with cmake, then update here. Nothing was changed.`)
     const r = await captureMsvcEnv(found.bat, found.version, this.deps.runCmd)
     if ('error' in r) throw new Refusal(`${r.error} Nothing was changed.`)
     return r.env
-  }
-
-  /** The installation folder of the newest Visual Studio with the C++ tools, from vswhere; null when none. */
-  private async vswhereInstall(): Promise<string | null> {
-    const vswhere = join(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
-    if (!this.fs.exists(vswhere)) return null
-    const args = ['-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath']
-    const r = await this.spawn(vswhere, args, { cwd: dirname(vswhere), timeoutMs: 30_000 }).done
-    const dir = r.code === 0 ? r.stdout.trim().split(/\r?\n/)[0]?.trim() : ''
-    return dir || null
   }
 
   private async runCmake(cmake: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ProcResult | 'cancelled'> {
@@ -1282,18 +1341,30 @@ export class EngineUpdater {
   /** Whether a record may be trashed now (checked when listing and again right before each trash). */
   private eligible(b: EngineBuildRecord): boolean {
     if (b.state === 'building') return false
-    if (this.protectedDirs().some((k) => isInside(k, b.dir))) return false
+    // Compared as canonical paths, so an 8.3 alias or a junction cannot hide a protected folder.
+    const dir = this.canon(b.dir)
+    const kept = this.protectedDirs().map((d) => this.canon(d))
+    if (kept.some((k) => isInside(k, dir) || isInside(dir, k))) return false
     // Only folders the updater makes: build-* directly inside a llama.cpp checkout, or build-cuda-b<N> beside a build
     // folder outside the checkout (in the folder that holds the build in use, the previous one or the configured one).
-    const parent = dirname(b.dir)
-    if (/^build-/i.test(basename(b.dir)) && isCheckout(parent, this.fs.exists)) return true
-    return /^build-cuda-b\d+(-\d+)?$/i.test(basename(b.dir)) && this.buildParents().some((p) => samePath(p, parent))
+    const parent = dirname(dir)
+    if (/^build-/i.test(basename(dir)) && isCheckout(parent, this.fs.exists)) return true
+    return /^build-cuda-b\d+(-\d+)?$/i.test(basename(dir)) && this.buildParents(kept).some((p) => samePath(p, parent))
+  }
+
+  /** A path in its canonical long form; as given (resolved) when it does not exist. */
+  private canon(p: string): string {
+    try {
+      return this.fs.realpath(p)
+    } catch {
+      return resolve(p)
+    }
   }
 
   /** The folders holding the build folders of the protected exe folders (see eligible). */
-  private buildParents(): string[] {
+  private buildParents(kept: string[]): string[] {
     const out: string[] = []
-    for (const d of this.protectedDirs()) {
+    for (const d of kept) {
       const build = findBuildDir(d, this.fs.exists)
       if (build) out.push(dirname(build))
     }
