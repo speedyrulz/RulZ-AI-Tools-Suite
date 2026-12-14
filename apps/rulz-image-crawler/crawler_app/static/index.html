@@ -1039,6 +1039,7 @@
   }
 
   $("startBtn").addEventListener("click", async () => {
+    await signinChecked();  // the "Use my saved sign-in" box must describe the address being started
     const req = buildRequest();
     if (!req) return;
     const { body, folderMode } = req;
@@ -1053,6 +1054,7 @@
   });
 
   $("queueBtn").addEventListener("click", async () => {
+    await signinChecked();
     const req = buildRequest();
     if (!req) return;
     $("queueBtn").disabled = true;
@@ -1791,6 +1793,7 @@
       const r = await api(`/api/signins/check?url=${encodeURIComponent(url)}`);
       if (seq !== checkSeq) return;
       const was = !box.classList.contains("hidden");
+      box.dataset.url = url;  // the address this answer is about
       show(box, !!r.saved);
       if (r.saved && !was) $("useSignin").checked = true;  // ticked by default when it appears
     } catch (e) {
@@ -1800,13 +1803,22 @@
   }
   function scheduleCheck() {
     clearTimeout(checkTimer);
+    checkSeq++;  // an answer still on its way is about the old address
     checkTimer = setTimeout(checkSignin, 400);
+  }
+  // Before a search starts: when the box's answer is not about the address as it is now, ask again at once.
+  async function signinChecked() {
+    if (sourceMode() === "folder" || $("signinUse").dataset.url === $("url").value.trim()) return;
+    clearTimeout(checkTimer);
+    await checkSignin();
   }
   $("url").addEventListener("input", scheduleCheck);
   document.querySelectorAll('input[name="source"]').forEach(r => r.addEventListener("change", scheduleCheck));
 
   function useSigninFlag() {
-    return sourceMode() !== "folder" && !$("signinUse").classList.contains("hidden") && $("useSignin").checked;
+    const box = $("signinUse");
+    return sourceMode() !== "folder" && !box.classList.contains("hidden") && $("useSignin").checked
+      && box.dataset.url === $("url").value.trim();
   }
 
   function paintSigninState(s) {
@@ -1917,9 +1929,10 @@
       const r = await api("/api/export/estimate", { method: "POST", body: JSON.stringify({
         run: exCtx.name, min_confidence: exCtx.min, tag: exCtx.tag, crop_square: $("exCrop").checked }) });
       if (seq !== exSeq) return;
-      const mins = Math.max(1, Math.round(r.estimate_s / 60));
+      const secs = Math.max(1, Math.round(r.estimate_s));
+      const time = secs < 90 ? `${secs} s` : `${Math.round(secs / 60)} min`;
       $("exEstimate").textContent = r.total
-        ? `${r.total} picture${r.total === 1 ? "" : "s"}, about ${mins} min on the GPU.`
+        ? `${r.total} picture${r.total === 1 ? "" : "s"}, about ${time} on the GPU.`
         : "No pictures match that confidence and description.";
     } catch (e) {
       if (seq === exSeq) $("exEstimate").textContent = `Could not estimate: ${e.message}`;
