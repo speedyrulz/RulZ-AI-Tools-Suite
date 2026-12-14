@@ -1,5 +1,6 @@
 // Types shared by the main process, the preload bridge and the renderer.
 import type { CloudModelTag } from './cloud'
+import type { EngineBuildRecord } from './engineUpdate'
 import type { RemoteHost } from './remote'
 
 export type Theme = 'dark' | 'light' | 'system'
@@ -213,6 +214,10 @@ export interface AppSettings {
   apiServer: ApiServerSettings
   /** Reverse engineering mode. */
   re: ReSettings
+  /** Builds the llama.cpp updater made (src/main/engine/updater.ts); main only, never set by the window. */
+  engineBuilds: EngineBuildRecord[]
+  /** The llama-server folder Switch back returns to ('' = none); main only. */
+  previousEngineDir: string
 }
 
 // ---------- Reverse engineering mode ----------

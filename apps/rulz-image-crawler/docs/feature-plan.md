@@ -117,6 +117,7 @@ builds, Codex and Antigravity review, Grok in the background.
   and save. When crop is on, the box and the caption come from one call where they fit. GPU: about
   1 to 2 s per image (more with the crop). The page shows the estimate before you start.
 - Never overwrites a file already in the target folder; it refuses and asks for an empty folder.
+- Measured 2026-12-14 (Qwen3-VL-8B Q8_0, RTX 5060 Ti, 10 past matches): the subject box comes back in 0-1000 coordinates relative to the picture (a pixel reading was wrong on all 10). Caption and box in one call made captions about 30% shorter (95 vs 140 words), so 1.13.0 asks separately: caption about 4 s on one slot, box 0.55 s.
 
 **9. Sites that need a sign-in.** Level 3 (security): Opus builds, Codex and Antigravity review,
 Grok in the background.

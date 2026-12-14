@@ -6,11 +6,11 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from nicegui import background_tasks, ui
 
-from .. import bridge, caption_check, estimate as estimate_mod, marks, settings, yourruns
+from .. import bridge, caption_check, estimate as estimate_mod, framing, marks, race, settings, trainer_keys, yourruns
 from . import common
 from .common import AppState, Output
 
@@ -75,6 +75,205 @@ def _trigger_from(folders: list[Path]) -> str:
     if not folders:
         return ""
     return re.sub(r"[^a-z0-9_]+", "", folders[0].name.lower().replace(" ", ""))
+
+
+# "Race these": the lines of the dialog
+RACE_TWIN_LINE = ("An identical row shows how far two equal runs drift apart, so only a gap bigger than that (at "
+                  "least 4 points) counts.")
+RACE_COST_LINE = "Every row trains all the steps, so the race costs as much as one run per row."
+RACE_NOT_COUNTED_LINE = "Probe renders, model loading and downloads are extra and not counted."
+RACE_WEAK_LINE = ("A race on one seed is weak evidence. The Runs tab shows the verdict; repeat it on the second seed "
+                  "before trusting a row.")
+RACE_SECOND_LINE = "Also save a second-seed copy"
+PAGE_CHANGED_LINE = "The page changed: nothing more was done."
+# the dataset check under the scan
+NO_CHECK_LINE = "No dataset check yet."
+CHECK_STALE_LINE = "The photos changed since this check."
+CHECK_NO_TRAINER_LINE = "RulZ AI Trainer not found: set its folder in Settings to read or run its dataset check."
+CHECK_READING_LINE = "Reading the trainer's saved dataset check..."
+CHECK_CONFIRM = ("It runs on the CPU (no GPU) and can take many minutes. It writes a .rulz_cache folder inside the "
+                 "dataset folder, as the trainer's Dataset page does, and may download the face and pose detector "
+                 "models the first time.")
+FRAME_WORDS = (("headshot", "Headshots"), ("upper", "Waist-up"), ("full", "Full body"), ("unknown", "Unknown"))
+
+
+def race_blocker(rec: Any) -> str:
+    """Why this recommendation cannot be raced (no probes, no face or body references, resume, ...), else ""."""
+    try:
+        race.race_config(rec.config(), [{"name": race.CURRENT}, {"name": race.TWIN}])
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
+class DatasetCheck:
+    """The trainer's dataset check under the scan: for each dataset folder its saved report (framing counts, the
+    trainer's own warnings, the knowledge's rules that apply) and a button that runs the check. Everything that blocks
+    runs off the UI thread. `alive()` turns false when the dataset or the page changed: nothing more is drawn then and
+    a running check is cancelled."""
+
+    def __init__(self, box: Any, folders: list[Path], trainer: Any, knowledge: Any,
+                 resolutions: Callable[[], list | None], alive: Callable[[], bool]) -> None:
+        self.box, self.folders, self.trainer, self.knowledge = box, list(folders), trainer, knowledge
+        self.resolutions, self.alive = resolutions, alive
+        self.cols: dict[str, Any] = {}
+        self.results: dict[str, dict] = {}  # folder -> the last answer that holds a report (or the reading error)
+        self.notes: dict[str, str] = {}  # folder -> why the last run gave no report
+        self.running: str | None = None
+        self.cancel_flag = False
+        self.prog: dict[str, Any] = {"fraction": 0.0, "text": ""}
+        self.bar = self.ptext = self.timer = None
+        with self.box:
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                ui.icon("fact_check").classes("rz-sec-icon")
+                ui.label("Dataset check").classes("text-sm font-semibold")
+            ui.label("The trainer's own check of the photos: framing, face size and its warnings.") \
+                .classes("text-xs rulz-muted")
+            for folder in self.folders:
+                self.cols[str(folder)] = ui.column().classes("w-full gap-1")
+        self.redraw_all()
+
+    def live(self) -> bool:
+        return self.alive() and not self.box.is_deleted
+
+    def redraw_all(self) -> None:
+        for key in self.cols:
+            self.draw(key)
+
+    async def load(self) -> None:
+        """Read the saved report of every folder (off the UI thread), drawing each as it arrives."""
+        for folder in self.folders:
+            key = str(folder)
+            try:
+                res = await common.io(bridge.dataset_check_report, self.trainer, folder)
+            except Exception as e:  # noqa: BLE001
+                res = {"ok": False, "message": f"Could not read the dataset check: {e}"}
+            if not self.live():
+                return
+            if self.running == key or key in self.results:
+                continue  # a check was run meanwhile: its report is newer
+            self.results[key] = res if isinstance(res, dict) else {"ok": False, "message": "No answer."}
+            self.draw(key)
+
+    def draw(self, key: str) -> None:
+        col = self.cols.get(key)
+        if col is None or col.is_deleted:
+            return
+        col.clear()
+        res = self.results.get(key)
+        with col:
+            if len(self.folders) > 1:
+                ui.label(Path(key).name or key).classes("text-sm font-semibold")
+            if res is None:
+                ui.label(CHECK_READING_LINE).classes("text-xs rulz-muted")
+                return
+            if not res.get("ok"):
+                ui.label(str(res.get("message") or "The dataset check could not be read.")).classes("text-sm rulz-muted")
+                return
+            view = framing.framing_view(res.get("report"), self.knowledge)
+            if not view.has_report:
+                ui.label(NO_CHECK_LINE).classes("text-sm")
+            else:
+                self.draw_report(view)
+            note = self.notes.get(key)
+            if note:
+                ui.label(note).classes("text-sm rz-warn")
+            self.draw_controls(key)
+
+    def draw_report(self, view: Any) -> None:
+        when = f" on {view.created}" if view.created else ""
+        ui.label(f"{view.count} photos checked{when}.").classes("text-xs rulz-muted")
+        if view.stale:
+            with ui.row().classes("items-center gap-2 no-wrap"):
+                ui.icon("warning").classes("rz-warn")
+                ui.label(CHECK_STALE_LINE).classes("text-sm rz-warn")
+        with ui.row().classes("gap-6"):
+            for key, label in FRAME_WORDS:
+                with ui.column().classes("gap-0"):
+                    ui.label(f"{view.framing.get(key, 0)} ({view.shares.get(key, 0.0):.0%})").classes("rz-stat-value")
+                    ui.label(label).classes("rz-stat-sub")
+        if not view.faces_available:
+            ui.label("The trainer could not look for faces in this check.").classes("text-xs rulz-muted")
+        elif view.measured_faces:
+            ui.label(f"{view.small_faces} of {view.measured_faces} measured faces are under "
+                     f"{framing.SMALL_FACE_BELOW:.0%} of the picture's height (a distant shot).") \
+                .classes("text-xs rulz-muted")
+        for text in view.unavailable:
+            ui.label(text).classes("text-xs rulz-muted")
+        for text in view.warnings:
+            with ui.row().classes("items-start gap-2 no-wrap"):
+                ui.icon("warning").classes("rz-warn")
+                ui.label(text).classes("text-sm rz-warn min-w-0")
+        for rule in view.rules:
+            with ui.row().classes("items-start gap-2 no-wrap"):
+                ui.icon("rule").classes("rulz-muted")
+                with ui.column().classes("gap-0 min-w-0"):
+                    ui.label(rule.text).classes("text-sm")
+                    ui.label(rule.why).classes("text-xs rulz-muted")
+
+    def draw_controls(self, key: str) -> None:
+        if self.running == key:
+            self.bar = ui.linear_progress(value=float(self.prog["fraction"]), show_value=False).classes("w-full")
+            self.ptext = ui.label(str(self.prog["text"])).classes("text-xs rulz-muted")
+            common.secondary_button("Cancel", "close", self.cancel, small=True)
+            return
+        btn = common.secondary_button("Run the trainer's dataset check", "play_arrow",
+                                      lambda k=key: self.run(k), small=True)
+        if self.running is not None:
+            btn.disable()
+
+    def cancel(self) -> None:
+        self.cancel_flag = True
+        self.prog = {"fraction": self.prog["fraction"], "text": "Cancelling..."}
+
+    def tick(self) -> None:
+        """Show the worker's progress (the worker only stores it: widgets are touched from the UI thread alone)."""
+        if self.bar is not None and not self.bar.is_deleted:
+            self.bar.set_value(max(0.0, min(1.0, float(self.prog["fraction"]))))
+        if self.ptext is not None and not self.ptext.is_deleted:
+            self.ptext.set_text(str(self.prog["text"]))
+
+    async def run(self, key: str) -> None:
+        if self.running is not None:
+            return
+        wanted = await common.confirm("Run the trainer's dataset check?", "Run the check",
+                                      f"{Path(key).name or key}\n\n{CHECK_CONFIRM}")
+        if not wanted or not self.live() or self.running is not None:
+            return
+        resolutions = self.resolutions()
+        self.running, self.cancel_flag = key, False
+        self.prog = {"fraction": 0.0, "text": "Starting the dataset check..."}
+        self.notes.pop(key, None)
+        with self.box:
+            self.timer = ui.timer(0.3, self.tick)
+        self.redraw_all()
+
+        def progress(fraction: float, text: str) -> None:
+            self.prog = {"fraction": fraction, "text": text}
+
+        def cancelled() -> bool:
+            return self.cancel_flag or not self.alive() or self.box.is_deleted  # a closed page stops the check too
+
+        try:
+            res = await common.io(bridge.dataset_check_run, self.trainer, Path(key), resolutions, progress, cancelled)
+        except Exception as e:  # noqa: BLE001
+            res = {"ok": False, "message": f"The dataset check failed: {e}"}
+        finally:
+            self.running = None
+            self.bar = self.ptext = None
+            if self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+        if not self.live():
+            return
+        res = res if isinstance(res, dict) else {}
+        if res.get("ok") and isinstance(res.get("report"), dict):
+            self.results[key] = {"ok": True, "report": res["report"]}
+        elif res.get("cancelled"):
+            self.notes[key] = "Cancelled: nothing was changed."
+        else:
+            self.notes[key] = str(res.get("message") or "The dataset check gave no report.")
+        self.redraw_all()
 
 
 def build(state: AppState) -> None:
@@ -147,6 +346,8 @@ def build(state: AppState) -> None:
         scan_box = ui.column().classes("w-full gap-2")
         caption_box = ui.column().classes("w-full gap-2")  # the caption issues of the scan, under its results
         caption_slot = {"n": 0}  # the newest caption check: an older, slower one is dropped
+        check_box = ui.column().classes("w-full gap-2")  # the trainer's dataset check of the scanned folders
+        check_slot = {"n": 0}  # the newest drawing of it: an older one stops (and cancels a running check)
 
         def show_scan() -> None:
             scan_box.clear()
@@ -172,6 +373,30 @@ def build(state: AppState) -> None:
                         ui.icon("warning").classes("rz-warn")
                         ui.label(w).classes("text-sm rz-warn")
             refresh_captions()
+            refresh_check()
+
+        def refresh_check() -> None:
+            """Draw the trainer's dataset check of the scanned folders under the scan results. A new scan (or a reset)
+            draws it again; the one before stops, and a check it was running is cancelled."""
+            check_slot["n"] += 1
+            mine = check_slot["n"]
+            check_box.clear()
+            if state.scan is None or not state.folders:
+                return
+            trainer = common.get_trainer()
+            if trainer is None:
+                with check_box:
+                    ui.label(CHECK_NO_TRAINER_LINE).classes("text-xs rulz-muted")
+                return
+
+            def resolutions() -> list | None:
+                rec = state.rec
+                value = rec.config().get("resolutions") if rec is not None else None
+                return value if isinstance(value, list) else None
+
+            view = DatasetCheck(check_box, state.folders, trainer, knowledge, resolutions,
+                                lambda: check_slot["n"] == mine)
+            background_tasks.create(view.load())
 
         def refresh_captions() -> None:
             """Show the caption issues of the current scan under its results. Called after a scan and when the trigger
@@ -222,6 +447,8 @@ def build(state: AppState) -> None:
             scan_btn.disable()
             rec_btn.disable()  # a recommendation made while the scan runs would be for the old dataset
             reset_result()  # and the old Export card is for the old dataset: hide it while the scan runs
+            check_slot["n"] += 1  # the old dataset's check stops, and goes
+            check_box.clear()
             scan_spinner.set_visibility(True)
             try:
                 missing = await common.io(_missing_folders, folders)
@@ -407,6 +634,8 @@ def build(state: AppState) -> None:
                     ui.label(n).classes("text-sm rulz-muted")
                 k = knowledge
                 rows = []
+                raceable = race.raceable(k, rec.model_id) if k else {}
+                blocked = race_blocker(rec) if raceable else ""
                 for key, c in rec.choices.items():
                     srcs = []
                     for sid in c.sources:
@@ -419,8 +648,11 @@ def build(state: AppState) -> None:
                         srcs.append(common.WIZARD_SOURCE)
                     mine_run = c.origin == yourruns.YOUR_RUN
                     note = yourruns.setting_line(ev, key, c.value) if ev is not None else None
+                    race_info = None
+                    if key in raceable and c.confidence == "DISP" and not mine_run:
+                        race_info = {"blocked": blocked} if blocked else {"on_click": lambda key=key: ask_race(rec, key)}
                     rows.append((key, common.fmt_value(c.value), c.why or "", c.confidence, "; ".join(srcs), note,
-                                 (getattr(c, "run_job", "") or "") if mine_run else None))
+                                 (getattr(c, "run_job", "") or "") if mine_run else None, race_info))
                 common.settings_table(rows)
             with common.section("Your runs", "history",
                                 "Earlier runs of this model and subject in RulZ AI Trainer's history."):
@@ -726,6 +958,58 @@ def build(state: AppState) -> None:
     def export_path(job: str) -> Path:
         return common.export_dir() / f"{job}.yaml"
 
+    async def export_one(kind: str, job: str, write: Callable[[Path, bool], Path], still: Callable[[], bool] | None = None,
+                         vast_folders: list[Path] | None = None, validate_vast: bool = False) -> tuple[str, bool | None]:
+        """Write one config the way Save does (never replacing a file without asking) and, for validate / local / vast,
+        hand it to the trainer. Returns (the text to show, ok); never raises. still(): false once the page changed (it
+        is asked after the write and before each trainer call: then nothing more is done). vast_folders: the datasets
+        to copy for the vast.ai queue (default: the page's). validate_vast: validate the file before the vast.ai queue."""
+        class _PageChanged(Exception):
+            pass
+
+        def guarded(p: Path, overwrite: bool) -> Path:
+            # asked again right before the file is written (after any Replace dialog): a page that changed meanwhile
+            # writes nothing
+            if still is not None and not still():
+                raise _PageChanged()
+            return write(p, overwrite)
+
+        try:
+            path = await common.io(export_path, job)
+            try:
+                path = await common.write_config(guarded, path, written)
+            except _PageChanged:
+                return PAGE_CHANGED_LINE, None
+            if path is None:
+                return "Not saved: the existing file was kept.", None
+            if still is not None and not still():
+                return PAGE_CHANGED_LINE, False
+            trainer = common.get_trainer()
+            if kind == "save":
+                return f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True
+            if trainer is None:
+                return (f"Saved {path}\nRulZ AI Trainer not found: set its folder in Settings to "
+                        "validate or queue."), False
+            if kind == "validate":
+                ok, msg = await common.io(bridge.validate, trainer, path)
+            elif kind == "local":
+                ok, msg = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
+            else:
+                folders = list(vast_folders) if vast_folders is not None else \
+                    list(state.scan.folders) if state.scan else common.parse_folders(folders_box.value)
+                if not folders:
+                    return "Scan the dataset folders first: the vast.ai queue copies them to the instance.", False
+                if validate_vast:  # the fleet tool does not validate: a bad race would only fail on the rented machine
+                    ok, msg = await common.io(bridge.validate, trainer, path)
+                    if not ok:
+                        return f"{path}\n{msg}\nNot queued: RulZ AI Trainer does not accept this config.", False
+                    if still is not None and not still():
+                        return PAGE_CHANGED_LINE, False
+                ok, msg = await common.io(bridge.queue_vast, trainer, path, job, folders)
+            return f"{path}\n{msg}", ok
+        except Exception as e:  # noqa: BLE001
+            return f"Failed: {e}", False
+
     async def act(kind: str) -> None:
         rec = state.rec
         if rec is None:
@@ -736,39 +1020,35 @@ def build(state: AppState) -> None:
         if problem:
             ui.notify(problem, type="warning")
             return
-        buttons = (save_btn, val_btn, q_local, q_vast)
-        for b in buttons:
-            b.disable()
+        if export_lock["n"]:  # a click already on its way while another export runs: one at a time
+            ui.notify("An export is still running.", type="warning")
+            return
+        hold_buttons()
         try:
-            path = await common.io(export_path, job)
-            path = await common.write_config(lambda p, overwrite: save_yaml(rec, job, p, overwrite), path, written)
-            if path is None:
-                out.show("Not saved: the existing file was kept.", None)
-                return
-            trainer = common.get_trainer()
-            if kind == "save":
-                out.show(f"Saved {path}\nLoad it in the RulZ AI Trainer WebUI with 'Config file' -> Load.", True)
-                return
-            if trainer is None:
-                out.show(f"Saved {path}\nRulZ AI Trainer not found: set its folder in Settings to "
-                         "validate or queue.", False)
-                return
-            if kind == "validate":
-                ok, msg = await common.io(bridge.validate, trainer, path)
-            elif kind == "local":
-                ok, msg = await common.io(bridge.queue_local, trainer, path, "RulZ AI Trainer Optimizer")
-            else:
-                folders = list(state.scan.folders) if state.scan else common.parse_folders(folders_box.value)
-                if not folders:
-                    out.show("Scan the dataset folders first: the vast.ai queue copies them to the instance.", False)
-                    return
-                ok, msg = await common.io(bridge.queue_vast, trainer, path, job, folders)
-            out.show(f"{path}\n{msg}", ok)
-        except Exception as e:  # noqa: BLE001
-            out.show(f"Failed: {e}", False)
+            text, ok = await export_one(kind, job, lambda p, overwrite: save_yaml(rec, job, p, overwrite))
+            out.show(text, ok)
         finally:
-            for b in buttons:
-                b.enable()
+            release_buttons()
+
+    export_lock: dict[str, Any] = {"n": 0, "held": []}  # exports in flight; the buttons they switched off
+
+    def hold_buttons() -> None:
+        """An export starts: the page's export buttons and every "Race these" button go off until the last one ends."""
+        export_lock["n"] += 1
+        if export_lock["n"] == 1:
+            race_btns = [e for e in result_box.descendants() if isinstance(e, ui.button) and e.text == "Race these"]
+            held = [b for b in (save_btn, val_btn, q_local, q_vast, *race_btns) if b.enabled]
+            for b in held:
+                b.disable()
+            export_lock["held"] = held
+
+    def release_buttons() -> None:
+        export_lock["n"] = max(0, export_lock["n"] - 1)
+        if export_lock["n"] == 0:
+            for b in export_lock["held"]:
+                if not b.is_deleted:
+                    b.enable()
+            export_lock["held"] = []
 
     async def open_trainer() -> None:
         await common.start_webui(webui_btn, out)
@@ -778,6 +1058,210 @@ def build(state: AppState) -> None:
     q_local.on_click(lambda: act("local"))
     q_vast.on_click(lambda: act("vast"))
     webui_btn.on_click(open_trainer)
+
+    # ------------------------------------------------------------------ race these
+    async def ask_race(rec: Any, key: str) -> None:
+        """The "Race these" dialog of a disputed setting: pick the sides, see the rows, the cost and the notes, then
+        save the race config or hand it to the trainer by the page's own Save / Validate / Queue paths."""
+        if state.rec is not rec:
+            ui.notify("Press Recommend again: the model or dataset changed.", type="warning")
+            return
+        if export_lock["n"]:
+            ui.notify("An export is still running: wait for it to finish.", type="warning")
+            return
+        sides = race.sides_of(knowledge, rec.model_id, key)
+        current = rec.choices.get(key)
+        page_gen = newest["n"]
+        folders = list(state.scan.folders) if state.scan else common.parse_folders(folders_box.value)
+        flow = {"gen": 0, "plan": None}
+        side_boxes: dict[str, Any] = {}
+        buttons: list[Any] = []
+
+        def side_rows() -> dict[str, tuple[dict | None, str]]:
+            """For each side its row (the keys it changes) or the reason it cannot be raced. Blocking."""
+            found: dict[str, tuple[dict | None, str]] = {}
+            for side in sides:
+                try:
+                    found[side.name] = (race.race_rows(knowledge, rec, key, [side.name], twin=False)[1], "")
+                except ValueError as e:
+                    found[side.name] = (None, str(e))
+                except Exception as e:  # noqa: BLE001
+                    found[side.name] = (None, f"{type(e).__name__}: {e}")
+            return found
+
+        def make_plan(job: str, picked: list[str], twin: bool) -> dict:
+            """The rows, the race config (and its second-seed copy), the notes and the estimates. Blocking. Raises
+            ValueError with the plain reason when there is nothing to race."""
+            problem = common.job_name_problem(job)
+            if problem:
+                raise ValueError("Fix the job name in the Export section first. " + problem)
+            race_job = f"{job}_race_{key}"
+            problem = common.job_name_problem(race_job)
+            if problem:
+                raise ValueError(problem)
+            rows = race.race_rows(knowledge, rec, key, picked, twin)
+            cfg = build_cfg(rec, race_job)
+            first, notes = race.race_config(cfg, rows)
+            second, _ = race.race_config(cfg, rows, seed=race.second_seed(first.get("seed", trainer_keys.DEFAULTS.get("seed"))))
+            second["job_name"] = race_job + "_s2"
+            total = race.race_cost(rows, first["steps"])
+            arch, _steps, resolution, batch, name = estimate_inputs(rec)
+            try:
+                est = estimate_both(arch, total, resolution, batch, name, yours["arch_of"])
+                est_failed = ""
+            except Exception as e:  # noqa: BLE001
+                est, est_failed = (None, None), f"Could not estimate the time: {e}"
+            names = [str(r["name"]) for r in rows]
+            return {"rows": rows, "names": names, "cfg": first, "second": second, "notes": notes, "steps": first["steps"],
+                    "total": total, "est": est, "est_failed": est_failed, "job": race_job, "folders": folders,
+                    "header": header(rec) + f"\nRace of {key}: {', '.join(names)}"}
+
+        with ui.dialog() as dialog, ui.card().classes("rulz-card gap-3 p-4").style("width: 720px; max-width: 92vw"):
+            ui.label(f"Race these: {key}").classes("rz-dialog-title")
+            ui.label(f"The recommendation uses {key} = {common.fmt_value(current.value) if current else '?'} (the "
+                     "current row). Each side below trains as its own row on the same images and the same noise, and "
+                     "the likeness probes say which one is ahead.").classes("text-sm rulz-muted")
+            sides_box = ui.column().classes("w-full gap-2")
+            with sides_box:
+                ui.label("Working out the rows...").classes("text-sm rulz-muted")
+            twin_cb = ui.checkbox("Add a twin row (the noise ruler)", value=True)
+            ui.label(RACE_TWIN_LINE).classes("text-xs rulz-muted")
+            second_cb = ui.checkbox(RACE_SECOND_LINE, value=False)
+            plan_box = ui.column().classes("w-full gap-1")
+            ui.label(RACE_WEAK_LINE).classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2 flex-wrap"):
+                common.secondary_button("Cancel", on_click=lambda: dialog.submit(None)).props("autofocus")
+                for kind, text, icon in (("save", "Save race config", "save"), ("validate", "Validate", "rule"),
+                                         ("local", "Queue locally", "playlist_add"),
+                                         ("vast", "Queue on vast.ai", "cloud_upload")):
+                    btn = common.primary_button(text, icon) if kind == "save" else common.secondary_button(text, icon)
+                    btn.on_click(lambda kind=kind: choose(kind))
+                    btn.disable()
+                    buttons.append(btn)
+
+        def choose(kind: str) -> None:
+            plan = flow["plan"]
+            if plan is None:
+                return
+            dialog.submit((kind, plan, bool(second_cb.value)))
+
+        async def refresh() -> None:
+            flow["gen"] += 1
+            mine = flow["gen"]
+            flow["plan"] = None
+            for btn in buttons:
+                btn.disable()
+            plan_box.clear()
+            with plan_box:
+                ui.label("Working out the cost...").classes("text-sm rulz-muted")
+            picked = [name for name, box in side_boxes.items() if box.value]
+            job = (job_in.value or "").strip()
+            problem, plan = "", None
+            try:
+                plan = await common.io(make_plan, job, picked, bool(twin_cb.value))
+            except ValueError as e:
+                problem = str(e)
+            except Exception as e:  # noqa: BLE001
+                problem = f"Could not set up the race: {type(e).__name__}: {e}"
+            if mine != flow["gen"] or dialog.is_deleted:
+                return  # the sides changed while this was worked out
+            plan_box.clear()
+            with plan_box:
+                if plan is None:
+                    with ui.row().classes("items-start gap-2 no-wrap"):
+                        ui.icon("warning").classes("rz-warn")
+                        ui.label(problem).classes("text-sm rz-warn min-w-0")
+                    return
+                ui.label("Rows: " + ", ".join(plan["names"]) + f". Job name: {plan['job']}.").classes("text-sm")
+                for note in plan["notes"]:
+                    ui.label(note).classes("text-sm rulz-muted")
+                ui.label(RACE_COST_LINE).classes("text-sm")
+                local, vast = plan["est"]
+                if plan["est_failed"]:
+                    ui.label(plan["est_failed"]).classes("text-xs rulz-muted")
+                for where, est in (("This PC", local), ("vast.ai", vast)):
+                    if est is not None:
+                        ui.label(f"{where}: {est.text}").classes("text-xs rulz-muted")
+                ui.label(RACE_NOT_COUNTED_LINE).classes("text-xs rulz-faint")
+            flow["plan"] = plan
+            for btn in buttons:
+                btn.enable()
+
+        def schedule() -> None:
+            # at once, before the new plan is worked out: a click on Save must not send the plan of the old boxes
+            flow["gen"] += 1
+            flow["plan"] = None
+            for btn in buttons:
+                btn.disable()
+            background_tasks.create(refresh())
+
+        async def setup() -> None:
+            try:
+                info = await common.io(side_rows)
+            except Exception as e:  # noqa: BLE001
+                info = {side.name: (None, f"{type(e).__name__}: {e}") for side in sides}
+            if dialog.is_deleted:
+                return
+            sides_box.clear()
+            with sides_box:
+                for side in sides:
+                    row, why_not = info.get(side.name, (None, "Not checked."))
+                    with ui.column().classes("w-full gap-0"):
+                        box = ui.checkbox(side.name, value=row is not None)
+                        if row is None:
+                            box.disable()
+                        else:
+                            box.on_value_change(lambda _: schedule())
+                        side_boxes[side.name] = box
+                        ui.label(side.why).classes("text-xs rulz-muted")
+                        if row is not None:
+                            changes = ", ".join(f"{k_} = {common.fmt_value(v)}" for k_, v in row.items() if k_ != "name")
+                            ui.label(f"Changes: {changes}").classes("text-xs rulz-mono")
+                        else:
+                            ui.label(why_not).classes("text-xs rz-warn")
+            await refresh()
+
+        twin_cb.on_value_change(lambda _: schedule())
+        background_tasks.create(setup())
+        try:
+            result = await dialog
+        finally:
+            flow["gen"] += 1
+            if not dialog.is_deleted:
+                dialog.delete()
+        if result is None:
+            return
+        kind, plan, with_second = result
+        if state.rec is not rec or newest["n"] != page_gen:
+            ui.notify("The recommendation changed meanwhile: nothing was saved.", type="warning")
+            return
+        await run_race_export(kind, plan, with_second, lambda: state.rec is rec and newest["n"] == page_gen)
+
+    async def run_race_export(kind: str, plan: dict, with_second: bool, still: Callable[[], bool]) -> None:
+        """Save the race config (and the second-seed copy) the way Save does, then Validate / Queue it when asked.
+        still() turns false when the recommendation or the page changed: nothing more is done then."""
+        if export_lock["n"]:
+            ui.notify("An export is still running: wait for it to finish.", type="warning")
+            return
+        hold_buttons()
+        try:
+            cfg, text_header = plan["cfg"], plan["header"]
+            text, ok = await export_one(kind, cfg["job_name"],
+                                        lambda p, overwrite: export.write(cfg, p, text_header, overwrite=overwrite),
+                                        still, vast_folders=plan["folders"], validate_vast=True)
+            if with_second and ok is True and still():  # only after the primary was written and its action worked
+                second = plan["second"]
+                text2, ok2 = await export_one("save", second["job_name"],
+                                              lambda p, overwrite: export.write(second, p, text_header,
+                                                                                overwrite=overwrite), still)
+                text += "\n\nSecond-seed copy: " + text2
+                ok = ok2 if ok2 is not True else True
+            if not still():
+                text, ok = PAGE_CHANGED_LINE, False
+            out.show(text, ok)
+            ui.notify(text.splitlines()[0], type="positive" if ok else "warning")
+        finally:
+            release_buttons()
 
 
 def _default_job(state: AppState) -> str:

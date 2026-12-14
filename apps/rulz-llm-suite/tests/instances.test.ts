@@ -298,3 +298,37 @@ describe('InstanceManager.ensure with a mode', () => {
     await expect(ensured).rejects.toThrow(/cancelled/)
   })
 })
+
+describe('InstanceManager.localActivity (the llama.cpp updater switches only when it is empty)', () => {
+  it('counts loading and queued loads on this PC, not rentals or OpenRouter models', async () => {
+    const events: string[] = []
+    let releaseExe!: () => void
+    const exeGate = new Promise<void>((r) => (releaseExe = r))
+    const mgr = manager(events, {
+      unloadPreviousOnLoad: () => false,
+      engine: { resolveExe: async () => (await exeGate, 'C:\\llama\\llama-server.exe') } as unknown as EngineService,
+      getModel: (id) => ({ ...model, id, name: id, ...(id === 'cloudy' ? { cloud: { provider: 'openrouter' } } : {}) }) as ModelEntry
+    })
+    expect(mgr.localActivity()).toEqual([])
+    // Queued: waiting in the load queue (only in `pending`, not yet in the list).
+    mgr.load('a', null).catch(() => undefined)
+    await vi.waitFor(() => expect(mgr.localActivity()).toEqual(['a']))
+    expect(mgr.list()).toEqual([])
+    // Loading: spawned, never ready.
+    releaseExe()
+    await vi.waitFor(() => expect(events).toEqual(['spawn a']))
+    expect(mgr.list().map((i) => i.status)).toEqual(['loading'])
+    expect(mgr.localActivity()).toEqual(['a'])
+    // A rental's instance and a queued OpenRouter load do not count.
+    const internals = mgr as unknown as { running: Map<string, { info: Record<string, unknown> }>; pending: { modelId: string; host?: unknown }[] }
+    internals.running.set('r1', { info: { instanceId: 'r1', modelId: 'r', modelName: 'rental model', status: 'ready', host: { rentalId: 1 } } })
+    internals.running.set('c1', { info: { instanceId: 'c1', modelId: 'cloudy', modelName: 'cloud model', status: 'ready', cloud: { provider: 'openrouter', free: true } } })
+    internals.pending.push({ modelId: 'cloudy' }, { modelId: 'r', host: { rentalId: 1 } })
+    expect(mgr.localActivity()).toEqual(['a'])
+    internals.running.delete('r1')
+    internals.running.delete('c1')
+    internals.pending.splice(-2)
+    await mgr.unloadAll()
+    expect(mgr.localActivity()).toEqual([])
+  })
+})

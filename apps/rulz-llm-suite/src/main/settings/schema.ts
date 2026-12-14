@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { clampScale } from '@shared/adapters'
 import { DEFAULT_LOAD_CONFIG, DEFAULT_SAMPLING, DEFAULT_SETTINGS } from '@shared/defaults'
+import type { EngineBuildRecord } from '@shared/engineUpdate'
 import { APP_MODES, modeDefaultsEmpty, type AllModeDefaults, type ModeDefaults, type ModelModeDefaults } from '@shared/modes'
 import { KV_CACHE_TYPES, REASONING_EFFORTS, type AppSettings, type LoadAdapter, type LoadConfig, type Preset, type SamplingParams } from '@shared/types'
 
@@ -171,8 +172,30 @@ export const settingsSchema = z.object({
       skillsDir: z.string().catch(D.re.skillsDir),
       practiceSkills: z.boolean().catch(D.re.practiceSkills)
     })
-    .catch(D.re)
+    .catch(D.re),
+  engineBuilds: z.unknown().transform(parseEngineBuilds).catch([]),
+  previousEngineDir: z.string().catch(D.previousEngineDir)
 })
+
+const engineBuildSchema = z.object({
+  dir: z.string().min(1),
+  exeDir: z.string().min(1),
+  build: z.number().int().min(0),
+  commit: z.string().catch(''),
+  createdAt: z.number().catch(0),
+  state: z.enum(['building', 'ready', 'failed', 'cancelled']),
+  cmakeArgs: z.array(z.string()).catch([]),
+  note: z.string().catch('')
+})
+
+/** The updater's build records: a bad entry is dropped on its own, so it never costs the others. */
+export function parseEngineBuilds(raw: unknown): EngineBuildRecord[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((r) => {
+    const p = engineBuildSchema.safeParse(r)
+    return p.success ? [p.data as EngineBuildRecord] : []
+  })
+}
 
 export const presetSchema = z.object({
   id: z.string().min(1),

@@ -14,7 +14,7 @@ const ASYNC_FIRST_READ = 8 << 20
 type Loader = (pos: number, want: number, need: number) => Buffer
 
 /** Thrown by a prefetched loader when the header runs past the bytes read so far. */
-class NeedMoreBytes extends Error {}
+export class NeedMoreBytes extends Error {}
 
 /** Sequential reader with a sliding window over the file. */
 class Reader {
@@ -268,6 +268,44 @@ export async function readGgufHeaderAsync(path: string, firstRead = ASYNC_FIRST_
   } finally {
     await fh.close()
   }
+}
+
+/**
+ * Parses the header of a GGUF from its first bytes in memory (a ranged download of the start of a remote file).
+ * `fileSize` is the size of the whole file: the last tensor runs to its end. Throws NeedMoreBytes when the bytes end
+ * inside the header (read more and call again), and another error when they are not a GGUF header.
+ */
+export function parseGgufBuffer(bytes: Buffer, fileSize: number): GgufHeader {
+  const load: Loader = (pos, want, need) => {
+    if (pos + need > bytes.length) throw new NeedMoreBytes()
+    return bytes.subarray(pos, Math.min(pos + want, bytes.length))
+  }
+  return parseHeader(new Reader(load, fileSize))
+}
+
+/**
+ * The GGUF info of a model from the headers of its files: `first` is the header of the first (or only) file, `others`
+ * those of the other shards (null = a shard whose header could not be read). The same merge the model library makes
+ * for split models on disk: expert and tensor sizes are only given when every shard was read.
+ */
+export function infoFromHeaders(first: GgufHeader, others: (GgufHeader | null)[], fileName: string): GgufInfo {
+  if (!others.length) return toGgufInfo(first.kv, fileName, first.hasNextn, first.expertBytes, first.tensorSizes)
+  let hasNextn = first.hasNextn
+  const experts = [...(first.expertBytes ?? [])]
+  let sizes: TensorSizes | undefined = first.tensorSizes ? mergeTensorSizes({}, first.tensorSizes) : undefined
+  let complete = true
+  for (const h of others) {
+    if (!h) {
+      complete = false
+      continue
+    }
+    hasNextn ||= h.hasNextn
+    h.expertBytes?.forEach((b, i) => (experts[i] = (experts[i] ?? 0) + b))
+    if (sizes && h.tensorSizes) mergeTensorSizes(sizes, h.tensorSizes)
+    else sizes = undefined
+  }
+  const expertBytes = complete && experts.length ? Array.from(experts, (b) => b ?? 0) : undefined
+  return toGgufInfo(first.kv, fileName, hasNextn, expertBytes, complete ? sizes : undefined)
 }
 
 /**

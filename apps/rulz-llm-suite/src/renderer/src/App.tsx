@@ -21,7 +21,7 @@ import { VastPage } from './pages/VastPage'
 import { useRemote } from './stores/remote'
 import { OpenRouterPage } from './pages/OpenRouterPage'
 import { useCloud } from './stores/cloud'
-import { ComingSoonPage } from './pages/ComingSoonPage'
+import { DiscoverPage } from './pages/DiscoverPage'
 import { useShortcuts } from './hooks/useShortcuts'
 import { useApp } from './stores/app'
 import { useChat } from './stores/chat'
@@ -94,7 +94,7 @@ export function App() {
             {page === 'models' && <ModelsPage />}
             {page === 'mcp' && <McpPage />}
             {page === 'settings' && <SettingsPage />}
-            {page === 'discover' && <ComingSoonPage title="Discover" what="Search Hugging Face for GGUF models, pick a quantization that fits your GPUs, and download it straight into your models folder." />}
+            {page === 'discover' && <DiscoverPage />}
             {page === 'developer' && <DeveloperPage />}
             {page === 'vast' && <VastPage />}
             {page === 'openrouter' && <OpenRouterPage />}
