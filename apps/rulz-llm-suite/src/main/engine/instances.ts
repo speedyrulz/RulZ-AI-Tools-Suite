@@ -615,7 +615,8 @@ export class InstanceManager {
     // to awaits nothing here, so its `refuse` and first unload stay one synchronous step as before.
     const autoUnload = opts?.autoUnload
     let room: Running[] | null = null
-    if (this.autoUnloadApplies(model, cfg, host, existing, autoUnload)) {
+    const planned = this.autoUnloadApplies(model, cfg, host, existing, autoUnload)
+    if (planned) {
       // Asked before planning too, so a load that would be refused anyway never asks about unloading.
       const early = refuse?.()
       if (early) throw new Error(early)
@@ -625,8 +626,9 @@ export class InstanceManager {
     // at once, not one after another. From here to the first stop nothing is awaited.
     const why = refuse?.()
     if (why) throw new Error(why)
-    // A confirmed reload: the old instance may have started serving a chat or a request while the question was open.
-    if (typeof autoUnload === 'object' && existing && existing.users > 0) {
+    // A reload that planned: the old instance may have started serving a chat or a request while the question was open,
+    // or while free memory was read (even when no question was needed). The window passes no `refuse`, so it is asked here.
+    if (planned && existing && existing.users > 0) {
       throw new Error(`${model.name} is in use now, so it was not reloaded. Nothing was unloaded.`)
     }
     if (room) this.recheckRoom(model, room, kept)

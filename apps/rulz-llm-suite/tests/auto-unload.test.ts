@@ -490,6 +490,21 @@ describe('auto-unload in the load path', () => {
     release()
   })
 
+  it('a reload that fits but starts being used while free memory is read is refused, and nothing is unloaded', async () => {
+    // Grok review: no question is needed, but the reload still waits for nvidia-smi before stopping the old instance.
+    const r = new Rig({ needs: { a: [{ index: 0, bytes: 3 * G }], b: [{ index: 0, bytes: 3 * G }] }, free: { 0: 10 * G } })
+    await loaded(r, ['a', 'b'], ['b', 'a'])
+    const cfg = { ...DEFAULT_LOAD_CONFIG, contextLength: 4321 }
+    let release: (() => void) | null = null
+    r.onRefresh = () => {
+      if (!release) release = r.mgr.acquire(r.id('a'))
+    }
+    const err = await caught(r.mgr.load('a', cfg, undefined, undefined, { autoUnload: 'ask' }))
+    expect((err as Error).message).toBe('a is in use now, so it was not reloaded. Nothing was unloaded.')
+    expect(r.events).toEqual(['spawn a', 'spawn b'])
+    release!()
+  })
+
   it('when nvidia-smi cannot be read before deciding, the load goes as before', async () => {
     // Review item 4: a failed read repeats the old reading, so nothing is decided on it.
     const r = new Rig({ needs: { a: [{ index: 0, bytes: 4 * G }], z: [{ index: 0, bytes: 8 * G }] }, free: { 0: 10 * G } })
