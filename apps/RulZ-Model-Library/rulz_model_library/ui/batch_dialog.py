@@ -48,6 +48,11 @@ def ref_path(ref: Any) -> str:
     return str(ref.get('path') or '') if isinstance(ref, dict) else ''
 
 
+def stopped_by_user(last: dict[str, Any]) -> bool:
+    """The batch stopped because the user cancelled it or the app is closing (code 'cancelled'): not an error."""
+    return not last.get('ok') and last.get('code') == 'cancelled'
+
+
 def result_lists(last: dict[str, Any]) -> tuple[list[Any], list[Any]]:
     """(done, not_done) of a batch's `last` answer; older answers only have names (done_names, not_done_names)."""
     done = last.get('done')
@@ -310,9 +315,16 @@ class BatchDialog:
         ok = bool(last.get('ok'))
         done, not_done = result_lists(last)
         message = str(last.get('message') or '') or ('Done.' if ok else 'The batch stopped.')
+        stopped = stopped_by_user(last)
         with ui.row().classes('w-full items-start gap-2 no-wrap'):
-            ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
-            ui.label(message).classes('text-sm break-all')
+            if stopped:  # a Cancel (or the app closing) is not an error: a neutral status
+                ui.icon('info').classes('rulz-muted result-icon-stopped')
+                with ui.column().classes('gap-0 min-w-0'):
+                    ui.label('Stopped').classes('text-sm font-semibold')
+                    ui.label(message).classes('text-sm break-all')
+            else:
+                ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
+                ui.label(message).classes('text-sm break-all')
         ui.label(f'Moved to Holding ({len(done)})').classes('text-xs font-semibold rulz-muted uppercase')
         with ui.column().classes('w-full rz-box p-2 gap-0 max-h-48 overflow-auto'):
             if done:

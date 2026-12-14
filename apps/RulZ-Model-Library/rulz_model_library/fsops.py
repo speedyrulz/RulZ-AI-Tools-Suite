@@ -1239,6 +1239,27 @@ def ensure_holding(holding: str) -> str:
 
 # ------------------------------------------------------------------ the holding folder
 
+TEST_ROOT_ENV = 'RULZ_ML_TEST_ROOT'  # set by tests/conftest.py at import, never in a normal run
+
+
+def outside_test_root(path: str) -> bool:
+    """While the test suite runs: path is not inside the folder the suite allows (the temp folder its tmp_paths
+    are made in). Always False in a normal run."""
+    root = os.environ.get(TEST_ROOT_ENV)
+    if not root:
+        return False
+    p = os.path.normcase(os.path.realpath(path))
+    r = os.path.normcase(os.path.realpath(root)).rstrip('\\/')
+    return p != r and not p.startswith(r + os.sep)
+
+
+def guard_test_path(path: str) -> None:
+    """A hard stop for the test suite (0.9.0 round 3): a holding folder outside the test's temp folders is never
+    listed, used or changed, even when a test undid its fixtures (monkeypatch.undo())."""
+    if outside_test_root(path):
+        raise OpError('unsafe', 'Test run: the holding folder %s is outside the test folders.' % path)
+
+
 def default_holding(path: str) -> str:
     """The holding folder for a file: <drive>:\\.rulz-model-trash on Windows; on Linux /mnt/<x>/.rulz-model-trash
     when the file's real folder is under /mnt/<x>, else ~/.rulz-model-trash when it is on the home folder's
@@ -1271,6 +1292,7 @@ def _holding_ok(holding: str, path: str, all_roots, create: bool) -> str:
     """Check (and with create, make privately) the holding folder for path: not inside any root (by real path, the
     folder itself resolved), a private plain folder, on the same filesystem as the file."""
     holding = check_path(holding, 'The holding folder')
+    guard_test_path(holding)
     real = real_folder(holding)
     for r, rr in _root_reals(all_roots):
         if is_inside(real, rr):
@@ -1445,11 +1467,13 @@ def _verifier(paths, verify):
 
 
 def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots, all_roots, expect_size,
-         expect_mtime, dry: bool = False, verify=None, nonce=None) -> dict:
+         expect_mtime, dry: bool = False, verify=None, nonce=None, check_pending=False) -> dict:
     """Move a model file and its side files into a new holding entry (journal first, state moving -> held).
 
     nonce (0.9.0, optional): a token of the caller's, written in the journal and listed by held-list, so the caller
     can tell the entry its own hold made (a batch whose hold gave no answer) from any other.
+    check_pending (0.9.0, optional): a Keep one copy hold. The journal says so from its first write, before any file
+    moves, and keeps saying so until confirm_held clears it: such an entry is never emptied automatically.
 
     verify: the exact files a verified copy was made of ([{'name','size','mtime_ns', 'ino'?, 'dev'?}]). Then the
     files found now must be exactly those, each unchanged, checked again right before it moves; anything changed,
@@ -1487,6 +1511,8 @@ def hold(path: str, holding, side: str, root_id: str, reason: str, sha256, roots
                'root_id': root_id or '', 'files': files}
     if isinstance(nonce, str) and _match(NONCE, nonce):
         journal['nonce'] = nonce
+    if check_pending is True:
+        journal['check_pending'] = True
     try:
         _write_journal(holding, eid, journal, create=True)
     except BaseException:
@@ -1557,6 +1583,7 @@ def held_list(holdings, side: str) -> list:
     Nothing is cleaned up."""
     out = []
     for holding in holdings or []:
+        guard_test_path(holding)  # raises: under the test suite a real holding folder is never even listed
         try:
             holding = check_path(holding, 'The holding folder')
             names = sorted(os.listdir(holding))
@@ -1619,7 +1646,8 @@ def held_list(holdings, side: str) -> list:
                         'reason': j.get('reason') or '', 'root_id': j.get('root_id') or '',
                         'held_at': held_at if _finite_time(held_at) else None, 'files': files,
                         'problem': problem,
-                        'nonce': j['nonce'] if isinstance(j.get('nonce'), str) and _match(NONCE, j['nonce']) else ''})
+                        'nonce': j['nonce'] if isinstance(j.get('nonce'), str) and _match(NONCE, j['nonce']) else '',
+                        'check_pending': _pending(j)})
         for n in names:  # entry folders with no journal: shown, never touched
             if _match(ENTRY_ID, n) and n not in journals and _plain_dir(os.path.join(holding, n)):
                 files = _dir_files(os.path.join(holding, n))
@@ -1636,6 +1664,7 @@ def restore(holding: str, side: str, eid, new_name, roots, dry: bool = False, ve
     be inside one of roots (its real folder, links and junctions resolved); refused as a whole when any target
     exists. A missing parent folder is recreated inside its root."""
     holding = check_path(holding, 'The holding folder')
+    guard_test_path(holding)
     problem = holding_problem(holding)
     if problem:
         raise OpError('unsafe', problem)
@@ -1767,6 +1796,8 @@ def _check_eligible(j: dict, older_than, lstat_name) -> list:
     if j.get('state') != 'held' or not _finite_time(t) or not _finite_time(older_than) or t > older_than \
             or t > time.time():
         raise OpError('changed', 'The entry changed since it was listed: left alone.')
+    if _pending(j):
+        raise OpError('pending', 'The kept copy of this file was never confirmed after the move: left alone.')
     held = []
     for f in j['files']:
         name = _plain(f['name'])
@@ -1783,6 +1814,76 @@ def _check_eligible(j: dict, older_than, lstat_name) -> list:
     return held
 
 
+def _pending(j: dict) -> bool:
+    """0.9.0: the journal of a Keep one copy hold whose kept copy was not confirmed yet. Anything but an explicit
+    false counts as pending once the key is there; an older journal without the key is not pending."""
+    return 'check_pending' in j and j.get('check_pending') is not False
+
+
+def confirm_held(req: dict, side: str) -> dict:
+    """0.9.0, after a Keep one copy hold: look at the kept copy (keeper) and, only when it is there as the very file
+    that was planned, clear the entry's check_pending in its journal. One run: the look and the clear.
+
+    req: holding, id, nonce (the entry must be this hold's), keeper (path), roots (the keeper's side), expect_size,
+    expect_mtime (the index's), keeper_ident (optional {size, mtime_ns, ino}: the keeper's at plan time).
+    Answers {'exists', 'size', 'mtime', 'confirmed', 'cleared', 'reason'}: confirmed only when the keeper is a
+    regular file at its path, not a link, with that size and time (and identity when given). cleared False with
+    confirmed True: the journal could not be updated (it stays pending, which is safe). keeper_seen True with no
+    keeper: the caller looked at a keeper on the other side; only the clear runs here."""
+    holding = check_path(req['holding'], 'The holding folder')
+    guard_test_path(holding)
+    eid = req.get('id')
+    j = load_journal(holding, eid, side)
+    nonce = req.get('nonce')
+    if not (isinstance(nonce, str) and _match(NONCE, nonce) and j.get('nonce') == nonce):
+        raise OpError('changed', 'That holding entry is not the one this move made.')
+    if j.get('state') != 'held':
+        raise OpError('incomplete', 'The move into the holding folder did not finish for this entry.')
+    out = {'exists': False, 'size': None, 'mtime': None, 'confirmed': False, 'cleared': False, 'reason': ''}
+    if req.get('keeper_seen') is True and req.get('keeper') is None:
+        # a keeper on the other side (Windows file, WSL keeper or the other way): the caller looked at it there
+        out.update(exists=True, confirmed=True)
+        return _clear_pending(holding, eid, j, out)
+    keeper = check_path(req['keeper'], 'The kept copy')
+    require_inside(keeper, _roots(req) + _roots(req, 'all_roots'))
+    try:
+        lst = os.lstat(keeper)
+    except FileNotFoundError:
+        out['reason'] = 'The kept copy is not there.'
+        return out
+    out['exists'] = True
+    if stat.S_ISLNK(lst.st_mode) or _is_reparse(lst) or not stat.S_ISREG(lst.st_mode):
+        out['reason'] = 'The kept copy is not a plain file.'
+        return out
+    out.update(size=lst.st_size, mtime=lst.st_mtime)
+    size, mtime = req.get('expect_size'), req.get('expect_mtime')
+    if size is None or mtime is None or int(size) != lst.st_size or abs(float(mtime) - lst.st_mtime) >= MTIME_TOLERANCE:
+        out['reason'] = 'The kept copy changed.'
+        return out
+    want = req.get('keeper_ident')
+    if isinstance(want, dict) and all(_is_int(want.get(k)) for k in HELD_KEYS) and not _is_held_file(lst, want):
+        out['reason'] = 'The kept copy is not the file that was planned.'
+        return out
+    # (a hard link of the held file is a real second name: the user may have chosen to hold one, so the inode of
+    # the entry's file is not compared; an alias of the held file is gone from its path now, which the look sees)
+    out['confirmed'] = True
+    return _clear_pending(holding, eid, j, out)
+
+
+def _clear_pending(holding: str, eid: str, j: dict, out: dict) -> dict:
+    if not _pending(j):
+        out['cleared'] = True
+        return out
+    j = dict(j)
+    j.pop('check_pending', None)
+    try:
+        _write_journal(holding, eid, j, create=False)
+        out['cleared'] = True
+    except OSError as e:
+        out['reason'] = 'The holding journal could not be updated: %s' % e
+    return out
+
+
 def empty(holding: str, side: str, eid, older_than=None, expect=None) -> dict:
     """The only permanent delete: unlink the files the journal lists, directly inside the entry folder, never
     following a link; then rmdir the entry folder and unlink the journal. The whole entry is checked before the
@@ -1792,6 +1893,7 @@ def empty(holding: str, side: str, eid, older_than=None, expect=None) -> dict:
     held (journal size, mtime_ns and inode), else it is left alone. expect (Empty by the user): the
     files present must be exactly the ones the user confirmed, unchanged."""
     holding = check_path(holding, 'The holding folder')
+    guard_test_path(holding)
     if not _match(ENTRY_ID, eid):
         raise OpError('invalid', 'That is not a holding entry.')
     problem = holding_problem(holding)
@@ -2248,7 +2350,9 @@ def run_op(req: dict, progress=None, cancel=None, notify=None) -> dict:
             return hold(req['path'], req.get('holding') or None, side, req.get('root_id') or '',
                         req.get('reason') or 'delete', req.get('sha256'), _roots(req),
                         _roots(req, 'all_roots') or _roots(req), req.get('expect_size'), req.get('expect_mtime'),
-                        dry, req.get('verify'), req.get('nonce'))
+                        dry, req.get('verify'), req.get('nonce'), req.get('check_pending') is True)
+        if op == 'confirm-held':
+            return confirm_held(req, side)
         if op == 'held-list':
             holdings = req.get('holdings')
             if not holdings:

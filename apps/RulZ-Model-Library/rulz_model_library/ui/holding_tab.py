@@ -39,8 +39,9 @@ def emptiable(e: dict[str, Any]) -> bool:
 
 
 def empty_all_size(entries: list[dict[str, Any]]) -> int:
-    """Bytes Empty all would free: the entries it would remove (always the whole holding list)."""
-    return sum(int(e.get('size') or 0) for e in entries if emptiable(e))
+    """Bytes Empty all would free: the entries it would remove (always the whole holding list; an entry whose kept
+    copy was never confirmed is left out, 0.9.0)."""
+    return sum(int(e.get('size') or 0) for e in entries if emptiable(e) and not e.get('check_pending'))
 
 
 def filter_entries(entries: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
@@ -215,13 +216,20 @@ class HoldingTab:
                             .classes('rz-badge rz-muted')
                         if extra:
                             ui.label(f'+{extra} side file{"" if extra == 1 else "s"}').classes('rz-badge rz-muted')
+                        if e.get('check_pending'):  # 0.9.0: Keep one copy, kept copy never confirmed after the move
+                            with ui.row().classes('items-center gap-1 no-wrap rz-badge rz-warn') \
+                                    .tooltip("This file's kept copy was never confirmed after the move. It may be the "
+                                             'only copy. Empty all leaves it out.'):
+                                ui.icon('help_outline', size='xs')
+                                ui.label('Not checked')
                     if first.get('orig_path'):
                         ui.label(first['orig_path']).classes('text-xs rulz-mono rulz-muted break-all')
                     with ui.row().classes('items-center gap-3 flex-wrap'):
                         ui.label(fmt_size(e.get('size'))).classes('text-xs rulz-mono')
                         if e.get('held_at'):
                             ui.label(f'Held {fmt_date(e["held_at"])}').classes('text-xs rulz-faint')
-                        if unusable or e.get('problem') or (e.get('state') or 'held') != 'held':
+                        if unusable or e.get('problem') or (e.get('state') or 'held') != 'held' \
+                                or e.get('check_pending'):
                             ui.label('Not removed automatically').classes('text-xs rulz-muted')
                         elif e.get('expires_at'):
                             ui.label(f'Removed for good on {fmt_date(e["expires_at"])[:10]}').classes('text-xs rulz-muted')
@@ -329,4 +337,4 @@ class HoldingTab:
         self.actions.open_empty(entries)
 
     def _empty_all(self) -> None:
-        self.actions.open_empty(list(self.entries))
+        self.actions.open_empty(list(self.entries), all_=True)

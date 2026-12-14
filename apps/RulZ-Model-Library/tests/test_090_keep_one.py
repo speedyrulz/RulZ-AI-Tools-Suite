@@ -544,17 +544,15 @@ def test_a_hold_that_moved_but_gave_no_answer_is_found_in_holding(libs, tmp_path
 def test_an_error_in_the_after_move_check_puts_the_file_back(libs, tmp_path, copies, monkeypatch):
     lib = ready(libs, tmp_path)
     a, b = k(copies['models']), k(copies['more'])
-    real = batch._disk_state
-    calls = {'n': 0}
+    real_op = lib._op
 
-    def disk_state(lib_, row):
-        calls['n'] += 1
-        if calls['n'] == 2:  # the first is the re-check before the move, the second the check after it
+    def op(side, req, *args, **kw):
+        if req.get('op') == 'confirm-held':  # the look after the move
             raise RuntimeError('boom (test)')
-        return real(lib_, row)
+        return real_op(side, req, *args, **kw)
 
     fp = fp_of(lib, [b], {b: a})
-    monkeypatch.setattr(batch, '_disk_state', disk_state)
+    monkeypatch.setattr(lib, '_op', op)
     lib.delete_many([b], keep={b: a}, fingerprint=fp)
     last = wait_action(lib)['last']
     assert not last['ok'] and 'could not be looked at after the other was moved' in last['message']
@@ -697,15 +695,10 @@ def test_an_unfinished_batch_check_shows_and_holds_back_the_auto_empty(libs, tmp
     lib.delete_many([b], keep={b: a}, fingerprint=fp)
     wait_action(lib)
     (entry,) = lib.held()
+    assert entry['check_pending']
     hist = [r for r in lib.action_history() if r['op'] == 'batch-check']
     assert [r['result'] for r in hist] == ['unfinished']
-    lib.close()
-    edit_journal(entry, held_at=time.time() - 40 * 86400)
-    monkeypatch.setattr(Library, 'AUTO_EMPTY', True)
-    lib2 = libs(roots3(tmp_path), holding_days=30)
-    import threading
-    assert lib2._unchecked_entries()
-    wait_until(lambda: not any(x.name == 'ml-auto-empty' for x in threading.enumerate()))
+    aged_auto_empty(lib, libs, tmp_path, entry, monkeypatch)
     assert journal_path(entry).exists() and not copies['more'].exists()
     assert not [x for x in log_lines(tmp_path) if x.get('event') == 'auto-empty']
 
@@ -813,3 +806,174 @@ def test_an_unfinished_batch_check_names_its_holding_entry(libs, tmp_path, copie
     (row,) = [r for r in lib2.action_history() if r['op'] == 'batch-check']
     assert row['result'] == 'unfinished' and row['to'] == folder and row['from'] == str(copies['more'])
     assert folder in row['reason'] and 'not removed automatically' in row['reason']
+
+
+# ---------------------------------------------------------------- round 3: the pending flag in the Holding journal
+
+def aged_auto_empty(lib, libs, tmp_path, entry, monkeypatch):
+    """Close lib, make the entry 40 days old, start a Library with auto-empty on (30 days) and wait for it."""
+    import threading
+    lib.close()
+    edit_journal(entry, held_at=time.time() - 40 * 86400)
+    monkeypatch.setattr(Library, 'AUTO_EMPTY', True)
+    lib2 = libs(roots3(tmp_path), holding_days=30)
+    wait_until(lambda: not any(x.name == 'ml-auto-empty' for x in threading.enumerate()))
+    return lib2
+
+
+def journal_of(entry):
+    return json.loads(journal_path(entry).read_text(encoding='utf-8'))
+
+
+def keeper_gone_on_hold(lib, monkeypatch, copies, tmp_path, refuse_restore=False, kill=False):
+    """The real hold, then: the kept copy goes away (refuse_restore: and putting back is refused), or (kill) the
+    worker dies right after the move, before anything else runs."""
+    real_op = lib._op
+
+    class Killed(BaseException):
+        pass
+
+    def op(side, req, *args, **kw):
+        if refuse_restore and req.get('op') == 'restore' and not req.get('dry_run'):
+            raise batch.OpFailed('os', 'restore refused (test)')
+        out = real_op(side, req, *args, **kw)
+        if req.get('op') == 'hold' and not req.get('dry_run'):
+            if kill:
+                raise Killed()
+            shutil.move(str(copies['models']), str(tmp_path / 'away.safetensors'))
+        return out
+
+    monkeypatch.setattr(lib, '_op', op)
+
+
+def test_a_kill_right_after_the_move_leaves_the_entry_pending(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    fp = fp_of(lib, [b], {b: a})
+    keeper_gone_on_hold(lib, monkeypatch, copies, tmp_path, kill=True)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    wait_until(lambda: not lib._act_thread.is_alive())
+    assert not [x for x in log_lines(tmp_path) if x.get('op') == 'batch-check']  # died before any log line
+    (entry,) = lib.held()
+    assert journal_of(entry)['check_pending'] is True and entry['check_pending']
+    aged_auto_empty(lib, libs, tmp_path, entry, monkeypatch)
+    assert journal_path(entry).exists() and not copies['more'].exists()
+
+
+def test_an_unwritable_actions_log_still_leaves_the_entry_pending(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    fp = fp_of(lib, [b], {b: a})
+    monkeypatch.setattr(lib, '_log_action', lambda rec: None)  # every write to actions.log fails (swallowed)
+    keeper_gone_on_hold(lib, monkeypatch, copies, tmp_path, refuse_restore=True)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'Putting' in last['message']
+    (entry,) = lib.held()
+    assert entry['check_pending']
+    aged_auto_empty(lib, libs, tmp_path, entry, monkeypatch)
+    assert journal_path(entry).exists() and not copies['more'].exists()
+
+
+def test_a_failed_put_back_leaves_the_entry_pending(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    fp = fp_of(lib, [b], {b: a})
+    keeper_gone_on_hold(lib, monkeypatch, copies, tmp_path, refuse_restore=True)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    last = wait_action(lib)['last']
+    assert not last['ok'] and 'Putting %s back failed' % copies['more'] in last['message']
+    (entry,) = lib.held()
+    assert entry['check_pending']
+    checks = [x for x in log_lines(tmp_path) if x.get('op') == 'batch-check']
+    assert [x['event'] for x in checks] == ['start']  # a stuck file stays an unfinished check in History
+    aged_auto_empty(lib, libs, tmp_path, entry, monkeypatch)
+    assert journal_path(entry).exists() and not copies['more'].exists()
+
+
+def test_a_confirmed_keep_pair_is_not_pending_and_auto_empties(libs, tmp_path, copies, monkeypatch):
+    lib = ready(libs, tmp_path)
+    a, b = k(copies['models']), k(copies['more'])
+    lib.delete_many([b], keep={b: a}, fingerprint=fp_of(lib, [b], {b: a}))
+    assert wait_action(lib)['last']['ok']
+    (entry,) = lib.held()
+    assert not entry['check_pending'] and 'check_pending' not in journal_of(entry)
+    aged_auto_empty(lib, libs, tmp_path, entry, monkeypatch)
+    wait_until(lambda: not journal_path(entry).exists())
+    assert copies['models'].exists()
+
+
+def pending_and_plain(libs, tmp_path, copies, monkeypatch):
+    """One pending entry (x from more, kill after the move) and one plain held entry (y)."""
+    lib = ready(libs, tmp_path)
+    a, b, y = k(copies['models']), k(copies['more']), k(copies['other'])
+    fp = fp_of(lib, [b], {b: a})
+    real_op = lib._op
+    keeper_gone_on_hold(lib, monkeypatch, copies, tmp_path, kill=True)
+    lib.delete_many([b], keep={b: a}, fingerprint=fp)
+    wait_until(lambda: not lib._act_thread.is_alive())
+    monkeypatch.setattr(lib, '_op', real_op)
+    lib.delete(y)
+    assert wait_action(lib)['last']['ok']
+    held = {e['files'][0]['name']: e for e in lib.held()}
+    return lib, held['x.safetensors'], held['y.safetensors']
+
+
+def test_empty_all_leaves_pending_entries_out(libs, tmp_path, copies, monkeypatch):
+    from rulz_model_library import service
+    from rulz_model_library.ui.actions import plan_empty
+    lib, pend, plain = pending_and_plain(libs, tmp_path, copies, monkeypatch)
+    ids = [pend['entry'], plain['entry']]
+    answers = lib.plan_empty_entries(ids, empty_all=True)
+    assert not answers[0]['ok'] and answers[0]['refusal'] == service.EMPTY_ALL_PENDING and answers[1]['ok']
+    merged = plan_empty(lib, ids, all_=True)
+    assert merged['entry_ids'] == [plain['entry']] and [s['entry'] for s in merged['skipped']] == [pend['entry']]
+    assert any('never confirmed' in w for w in merged['warnings'])
+    with pytest.raises(ValueError, match='never confirmed'):
+        lib.empty([pend['entry']], empty_all=True)
+    lib.empty([plain['entry']], merged['fingerprint'], empty_all=True)
+    wait_action(lib)
+    assert [e['entry'] for e in lib.held()] == [pend['entry']]
+
+
+def test_a_single_empty_of_a_pending_entry_carries_the_warning(libs, tmp_path, copies, monkeypatch):
+    from rulz_model_library import service
+    lib, pend, plain = pending_and_plain(libs, tmp_path, copies, monkeypatch)
+    ans = lib.plan_action('empty', entry=pend['entry'])
+    assert ans['ok'] and ans['warnings'][0] == service.PENDING_WARNING
+    assert service.PENDING_WARNING not in lib.plan_action('empty', entry=plain['entry'])['warnings']
+    lib.empty([pend['entry']], [ans['fingerprint']])
+    assert wait_action(lib)['last']['ok']
+    assert not journal_path(pend).exists()
+
+
+def test_an_old_journal_without_the_field_is_not_pending(libs, tmp_path, copies):
+    from rulz_model_library import fsops
+    lib = ready(libs, tmp_path)
+    lib.delete(k(copies['other']))
+    assert wait_action(lib)['last']['ok']
+    (entry,) = lib.held()
+    assert 'check_pending' not in journal_of(entry) and entry['check_pending'] is False
+    holding = holding_of(entry)
+    assert fsops.held_list([holding], 'win')[0]['check_pending'] is False
+    edit_journal(entry, check_pending=True, held_at=time.time() - 40 * 86400)
+    assert fsops.held_list([holding], 'win')[0]['check_pending'] is True
+    with pytest.raises(fsops.OpError) as ei:
+        fsops.empty(holding, 'win', entry['id'], older_than=time.time() - 30 * 86400)
+    assert ei.value.code == 'pending'
+
+
+def test_confirm_held_clears_only_for_its_own_entry_and_an_unchanged_keeper(libs, tmp_path, copies, monkeypatch):
+    from rulz_model_library import fsops
+    lib, pend, _plain = pending_and_plain(libs, tmp_path, copies, monkeypatch)
+    holding, nonce = holding_of(pend), journal_of(pend)['nonce']
+    keeper = lib._index.get(k(copies['models']))
+    req = {'op': 'confirm-held', 'side': 'win', 'holding': holding, 'id': pend['id'], 'nonce': nonce,
+           'keeper': keeper['path'], 'roots': [str(tmp_path / 'models')], 'expect_size': keeper['size'],
+           'expect_mtime': keeper['mtime']}
+    with pytest.raises(fsops.OpError):
+        fsops.run_op(dict(req, nonce='0' * 32))
+    ans = fsops.run_op(dict(req, expect_size=keeper['size'] + 1))
+    assert ans['exists'] and not ans['confirmed'] and journal_of(pend)['check_pending'] is True
+    ans = fsops.run_op(req)
+    assert ans['confirmed'] and ans['cleared'] and 'check_pending' not in journal_of(pend)

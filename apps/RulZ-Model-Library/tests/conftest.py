@@ -9,6 +9,24 @@ APP = Path(__file__).resolve().parents[1]
 if str(APP) not in sys.path:
     sys.path.insert(0, str(APP))
 
+# A hard guard (0.9.0 round 3), set here at import and never through monkeypatch, so a test that undoes its
+# fixtures still cannot reach this PC's real holding folders or data folder: fsops refuses any holding folder and
+# config.data_dir any data folder outside the temp folder the tests' tmp_paths are made in.
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+os.environ['RULZ_ML_TEST_ROOT'] = os.path.realpath(tempfile.gettempdir())
+
+
+@pytest.fixture(autouse=True, scope='session')
+def _ml_test_guard():
+    """The guard is on for the whole session and trips on this PC's real holding folder."""
+    from rulz_model_library import fsops
+    assert os.environ.get('RULZ_ML_TEST_ROOT')
+    real = ('C:\\' if sys.platform.startswith('win') else '/') + fsops.HOLDING_NAME
+    assert fsops.outside_test_root(real)
+    yield
+
 
 @pytest.fixture(autouse=True)
 def _ml_home(tmp_path, tmp_path_factory, monkeypatch):
