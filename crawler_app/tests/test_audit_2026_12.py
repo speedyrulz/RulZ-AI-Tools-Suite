@@ -77,7 +77,8 @@ def test_routes_and_events_survive_a_lone_surrogate_in_a_match_url(tmp_path, fak
     out = tmp_path / "out"
     app = create_app(AppSettings(output_dir=out), service=fake_service, browser=object())
     with TestClient(app, base_url=LOCAL) as c:
-        body = {"folder": str(src), "tag": {"id": "red_shape", "rubric": "red"}, "threshold": 0.8}
+        body = {"folder": str(src), "tag": {"id": "red_shape", "rubric": "red"}, "threshold": 0.8,
+                "near_duplicates": "off"}  # its pictures are the same red circle
         run_id = c.post("/api/runs", json=body).json()["run_id"]
         run = app.state.manager.get(run_id)
         for _ in range(300):
