@@ -6,7 +6,8 @@
     POST /stop-all                    stop everything
 
 Every request needs ``Authorization: Bearer <token>``. The token lives in its own file next to the config file
-(``<config stem>.control-token``), never in the config, a log or an address.
+(``<config stem>.control-token``), never in the config, a log or an address. That file is readable by the
+current Windows user only (privatefile.py); when that cannot be made so, the service stays off.
 
 A web page open in a browser must not be able to drive it, so the parser is strict and refuses rather than
 guesses: the ``Host`` header must name this service exactly (no DNS rebinding), any ``Origin`` header is refused,
@@ -32,9 +33,11 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QAbstractSocket, QHostAddress, QTcpServer, QTcpSocket
 
 from . import control
+from .privatefile import PrivateFileError, restrict_to_user  # noqa: F401 - PrivateFileError for callers
 
 MAX_HEAD = 8 * 1024          # request line and headers
 MAX_BODY = 16 * 1024
+READ_BUFFER = MAX_HEAD + MAX_BODY + 1   # Qt never holds more unread bytes of one connection than this
 DEADLINE_MS = 5000           # time to send the whole request
 LINGER_MS = 5000             # time for the response to be written before the connection is cut
 MAX_CONNECTIONS = 8          # open at the same time; more are closed at once
@@ -71,20 +74,54 @@ def read_token(path: Path) -> str | None:
     return text if _TOKEN_RE.fullmatch(text) else None
 
 
+def make_token() -> str:
+    """A new random token, not saved anywhere yet."""
+    return secrets.token_urlsafe(32)
+
+
 def new_token(path: Path) -> str:
-    """Make a new token and save it (replacing the old one). Raises OSError when it cannot be saved."""
-    token = secrets.token_urlsafe(32)
+    """Make a new token and save it (replacing the old one) in a file only the current user can read.
+    Raises OSError when it cannot be saved, and PrivateFileError (an OSError) when the file cannot be made
+    private; the old file is left as it was then."""
+    return save_token(path, make_token())
+
+
+def save_token(path: Path, token: str) -> str:
+    """Save ``token`` (replacing the old one) the way ``new_token`` does. Returns it."""
+    if not _TOKEN_RE.fullmatch(token):
+        raise ValueError("Not a usable token.")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="ascii", newline="\n") as handle:
-        handle.write(token + "\n")
-    os.replace(tmp, path)
+    try:
+        tmp.unlink()            # a left-over (or someone else's) file is never written into
+    except FileNotFoundError:
+        pass
+    # Made empty and private first, so the token is never in a file other users can read.
+    os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600))
+    try:
+        restrict_to_user(tmp)
+        with open(tmp, "w", encoding="ascii", newline="\n") as handle:
+            handle.write(token + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    restrict_to_user(path)      # checks the file as it is now in place
     return token
 
 
 def ensure_token(path: Path) -> str:
-    """The saved token, made the first time it is needed."""
-    return read_token(path) or new_token(path)
+    """The saved token, made the first time it is needed. A saved one is made private again each time (the
+    file may have been copied or its folder's permissions changed): when that fails this raises
+    PrivateFileError and the token must not be used."""
+    token = read_token(path)
+    if token is None:
+        return new_token(path)
+    restrict_to_user(path)
+    return token
 
 
 # ---------------------------------------------------------------------- parsing
@@ -168,7 +205,8 @@ def command_for(method: str, path: str, body: bytes) -> dict:
     if body.strip():
         try:
             data = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            # RecursionError: deeply nested arrays or objects ("[[[[..."), which is not a ValueError.
             raise HttpError(400, "The body is not valid JSON.") from None
     if not isinstance(data, dict):
         raise HttpError(400, "The body must be a JSON object.")
@@ -199,15 +237,32 @@ class _HttpConnection(QObject):
         socket.disconnected.connect(self._release)
         self.timer.start(owner.deadline_ms)
 
+    def _allowance(self) -> int:
+        """How many more bytes this request may still have: the rest of the head, then the rest of the body.
+        One more is read than allowed, so a request that goes over is seen at once."""
+        if self.request is None:
+            return MAX_HEAD - len(self.buffer) + 1
+        return self.body_start + self.request.content_length - len(self.buffer) + 1
+
     def _on_ready(self):
-        data = bytes(self.socket.readAll().data())
+        # Never readAll() into the buffer: a local program could send megabytes before any check runs. Only
+        # the allowance is kept. Loop, because Qt signals readyRead only for new data. Qt's own read buffer
+        # is capped (READ_BUFFER), so whatever is read is bounded too.
         if self.done:
+            self.socket.read(READ_BUFFER)   # dropped; lets a client that sends too much still get its answer
             return
-        self.buffer += data
-        try:
-            self._examine()
-        except HttpError as exc:
-            self.respond(exc.status, _error_body(exc.message))
+        while not self.done:
+            room = self._allowance()
+            if room <= 0:
+                break
+            data = bytes(self.socket.read(room).data())
+            if not data:
+                break
+            self.buffer += data
+            try:
+                self._examine()
+            except HttpError as exc:
+                self.respond(exc.status, _error_body(exc.message))
 
     def _on_deadline(self):
         if not self.done:
@@ -282,10 +337,16 @@ class HttpControlService(QObject):
         self._server.newConnection.connect(self._on_new_connection)
         self._wanted_port = 0
         self._error = ""
+        self._off_reason = ""
 
     # -- control --------------------------------------------------------------
     def set_token(self, token: str) -> None:
         self._token = token or ""
+
+    @property
+    def token(self) -> str:
+        """The token requests are checked against now."""
+        return self._token
 
     def start(self, port: int) -> bool:
         """Listen on 127.0.0.1:port. False (and ``error``) when that port cannot be used; no other port
@@ -298,10 +359,19 @@ class HttpControlService(QObject):
         self.state_changed.emit()
         return not self._error
 
+    def fail(self, reason: str) -> None:
+        """Stay off for a reason other than the port (the token file could not be made private): stopped,
+        and ``state_text`` / ``error`` say why until the next start or stop."""
+        self.stop(notify=False)
+        self._error = ""
+        self._off_reason = reason
+        self.state_changed.emit()
+
     def stop(self, notify: bool = True) -> None:
         was = self._server.isListening()
         self._server.close()
         self._error = ""
+        self._off_reason = ""
         for connection in list(self._connections):
             connection.socket.abort()
             connection._release()
@@ -317,11 +387,13 @@ class HttpControlService(QObject):
 
     @property
     def error(self) -> str:
-        return self._error
+        return self._error or self._off_reason
 
     def state_text(self) -> str:
         if self.is_listening():
             return f"Listening on 127.0.0.1:{self.port}"
+        if self._off_reason:
+            return f"Off: {self._off_reason}"
         if self._error:
             return f"Not listening: 127.0.0.1:{self._wanted_port} could not be used ({self._error})"
         return "Off"
@@ -345,6 +417,7 @@ class HttpControlService(QObject):
                 socket.abort()
                 socket.deleteLater()
                 continue
+            socket.setReadBufferSize(READ_BUFFER)
             connection = _HttpConnection(self, socket)
             self._connections.append(connection)
             if socket.bytesAvailable():

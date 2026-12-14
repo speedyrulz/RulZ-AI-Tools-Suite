@@ -8,7 +8,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEventLoop, QObject, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import QByteArray, QEvent, QEventLoop, QObject, QTimer, Qt, QUrl, Signal
+from PySide6.QtGui import QWindowStateChangeEvent
 from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -30,7 +31,7 @@ from ..instance import InstanceManager, PortWatcher, State
 from ..logfile import LogFileWriter, open_folder_path, safe_folder_name
 from ..model import (GPU_AUTO, GPU_CPU, GPU_LEAST, THEME_DARK, THEME_LIGHT, ConfigStore, Profile,
                      default_config_dir)
-from ..notify import Notifier
+from ..notify import Notifier, autostart_refused_text
 from ..options import Catalog, builtin_catalog, parse_introspection_output
 from ..wslmem import WslMemoryMonitor, is_low
 from . import theme
@@ -64,6 +65,70 @@ def probe_port(port: int, timeout: float = 0.3) -> bool:
             return True
     except OSError:
         return False
+
+
+# Blocking readings in the GUI thread (right before a start nobody is watching, or a manual start's RAM
+# check) run in a worker thread with a hard deadline, a little longer than the subprocess's own timeout:
+# on Windows subprocess.run waits for the killed process with no timeout, and a wsl.exe that does not die
+# would otherwise freeze the window for good.
+GPU_READ_SECONDS = 5.0        # nvidia-smi's own timeout
+GPU_READ_DEADLINE = 6.0       # the most the window waits for it
+RAM_READ_SECONDS = 5.0        # wsl.exe cat /proc/meminfo
+RAM_READ_DEADLINE = 6.0
+RAM_BUDGET_SECONDS = 12.0     # all RAM readings of one command or batch together
+# So one command from rcl or the control service (one configuration) blocks the window for at most
+# GPU_READ_DEADLINE + RAM_READ_DEADLINE + one 0.3 s port probe = about 12.3 s (rcl waits 30 s); a batch at
+# sign-in for at most GPU_READ_DEADLINE + RAM_BUDGET_SECONDS + 0.3 s per configuration. A queued start and
+# a crash restart each run one check: at most the same 12.3 s (no GPU reading is needed there: their card
+# is already fixed).
+
+WAITING_FOR_ANSWER = "The launcher is waiting for an answer in its window."
+
+
+class DeadlineReader:
+    """Runs a blocking reading in a daemon thread and waits for it at most a given time.
+
+    A reading that misses its deadline counts as unavailable and its thread is left behind (a daemon: it
+    never holds up quitting). While that thread is still stuck, the same reading (same key) is not started
+    again: it would only pile up threads and make every check wait the full deadline."""
+
+    def __init__(self):
+        self._stuck: dict[str, threading.Thread] = {}
+
+    def read(self, key: str, fn, deadline: float) -> tuple[bool, object]:
+        """(True, value) when ``fn`` returned in time (an exception counts as None), else (False, None)."""
+        old = self._stuck.get(key)
+        if old is not None:
+            if old.is_alive():
+                return False, None
+            del self._stuck[key]
+        if deadline <= 0:
+            return False, None
+        box: dict = {}
+
+        def work():
+            try:
+                box["value"] = fn()
+            except Exception:   # noqa: BLE001 - a failed reading is an unavailable one
+                box["value"] = None
+
+        thread = threading.Thread(target=work, name=f"rulz-read-{key}", daemon=True)
+        thread.start()
+        thread.join(deadline)
+        if thread.is_alive():
+            self._stuck[key] = thread
+            return False, None
+        return True, box.get("value")
+
+
+class _Budget:
+    """Seconds left for the RAM readings of one command or batch."""
+
+    def __init__(self, seconds: float):
+        self._end = time.monotonic() + seconds
+
+    def left(self) -> float:
+        return max(0.0, self._end - time.monotonic())
 
 
 # The log line written when a start came from outside the window.
@@ -160,12 +225,17 @@ class _WslWaiter(QObject):
     with a queued signal."""
     answered = Signal(bool)
 
+    def __init__(self, parent=None, distros: list[str] | None = None):
+        super().__init__(parent)
+        # Every distro the checked configurations use ("" is the default one): all must answer.
+        self.distros = list(distros) if distros else [""]
+
     def start(self) -> None:
         threading.Thread(target=self._run, name="wait-for-wsl", daemon=True).start()
 
     def _run(self) -> None:
         try:
-            ok = bool(startup.wait_for_wsl())
+            ok = bool(startup.wait_for_wsl(distros=self.distros))
         except Exception:
             ok = False
         try:
@@ -324,8 +394,9 @@ class PreferencesDialog(QDialog):
         self.copy_token.clicked.connect(self._copy_token)
         self.new_token_button = QPushButton("Make a new one")
         self.new_token_button.setProperty("controlSize", "sm")
-        self.new_token_button.setToolTip("Replace the token now. Programs that use the old one are refused "
-                                         "from now on.")
+        self.new_token_button.setToolTip("Replace the token now, also in the running service, even if you "
+                                         "press Cancel. Programs that use the old one are refused from now "
+                                         "on.")
         self.new_token_button.clicked.connect(lambda: self._make_token(replace=True))
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -337,7 +408,11 @@ class PreferencesDialog(QDialog):
         self.control_state.setObjectName("hint")
         self.control_state.setWordWrap(True)
         form.addRow(self.control_state)
-        self._token = httpcontrol.read_token(self.token_file) or ""
+        # The token shown and copied is the one the running service really uses; otherwise the saved one.
+        running = self.control_service.token if self.control_service.is_listening() else ""
+        self._token = running or httpcontrol.read_token(self.token_file) or ""
+        # A token made by ticking the box: only in memory until OK (Cancel leaves no file behind).
+        self.pending_token = ""
         self._refresh_control()
 
     # -- start with Windows ---------------------------------------------------
@@ -365,17 +440,22 @@ class PreferencesDialog(QDialog):
 
     def _on_control_toggled(self, on: bool):
         if on and not self._token:
-            self._make_token(replace=False)   # made the first time the service is switched on
+            # Made now so it can be copied, but saved only when the dialog is accepted (the window then
+            # writes it with httpcontrol.save_token before the service starts).
+            self._token = self.pending_token = httpcontrol.make_token()
         self._refresh_control()
 
     def _make_token(self, replace: bool):
         try:
             token = (httpcontrol.new_token(self.token_file) if replace
                      else httpcontrol.ensure_token(self.token_file))
+        except httpcontrol.PrivateFileError as exc:
+            self._token_error = f"The token file could not be made readable only by you: {exc}"
         except OSError as exc:
             self._token_error = f"The token could not be saved: {exc}"
         else:
             self._token, self._token_error = token, ""
+            self.pending_token = ""                  # saved now; nothing waits for OK any more
             self.control_service.set_token(token)   # a running service takes the new one at once
         self._refresh_control()
 
@@ -442,6 +522,8 @@ class MainWindow(QMainWindow):
         self._items: dict[str, QListWidgetItem] = {}
         self._logs: dict[str, LogView] = {}
         self._quitting = False
+        self._finishing_quit = False
+        self._ever_shown = False         # the window has been on screen once (its layout is real)
         self._closing_for_real = False
         self._exit_requested = False     # Exit from the tray menu: skip close-to-tray
         self._in_tray = False            # the window is hidden to the tray: poll less
@@ -450,6 +532,12 @@ class MainWindow(QMainWindow):
         self._save_error = ""
         self._tray: QSystemTrayIcon | None = None
         self._focus_cleared = False
+        self._readings = DeadlineReader()   # blocking GPU and RAM readings, with a hard deadline
+        self._start_questions = 0           # "Start anyway?" / "Restart anyway?" boxes open now
+        # The start at sign-in: configurations still waiting in the queue, and the names refused so far.
+        # The one tray message about refusals is sent when nothing waits any more.
+        self._autostart_waiting: set[str] = set()
+        self._autostart_refused: list[str] = []
 
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(theme.app_icon())
@@ -489,6 +577,7 @@ class MainWindow(QMainWindow):
         self.manager.restart_scheduled.connect(self._on_restart_scheduled)
         self.manager.restart_gave_up.connect(self._on_restart_gave_up)
         self.manager.restart_refused.connect(self._on_restart_refused)
+        self.manager.queued_start_refused.connect(self._on_queued_start_refused)
         self.ram_monitor.updated.connect(self._on_ram)
         self.ram_monitor.unavailable.connect(self._on_ram_unavailable)
         self.gpu_monitor.updated.connect(self._on_gpus)
@@ -757,7 +846,9 @@ class MainWindow(QMainWindow):
         box nobody is there to answer: a tray message now, the box the first time the window opens."""
         if not self._load_error_pending:
             return
-        if self.quiet_start and not self.isVisible():
+        if self.quiet_start:
+            # Shown only when the user brings the window up (show_and_raise, or restoring it from
+            # minimized), never by a show the launcher makes itself at start.
             self._load_error_deferred = True
             self._tray_notice("The configuration file could not be read; see the window for details.")
         else:
@@ -779,7 +870,8 @@ class MainWindow(QMainWindow):
         if self._autostart_waiter is not None or not any(p.checked for p in self.store.profiles):
             return
         self.statusBar().showMessage("Waiting for WSL, then the checked configurations start...", 0)
-        waiter = _WslWaiter(self)
+        distros = list(dict.fromkeys(p.distro.strip() for p in self.store.profiles if p.checked))
+        waiter = _WslWaiter(self, distros)
         waiter.answered.connect(self._on_autostart_wsl)
         self._autostart_waiter = waiter
         waiter.start()
@@ -799,6 +891,8 @@ class MainWindow(QMainWindow):
             return
         result = self.start_unattended(checked, control.SOURCE_AUTOSTART)
         if result.unavailable:
+            if result.message:   # a start question is open in the window; closing says nothing
+                self._tray_notice(f"Nothing was started at sign-in: {result.message}")
             return
         names = []
         for profile in checked:
@@ -806,10 +900,31 @@ class MainWindow(QMainWindow):
             if reasons:
                 names.append(profile.name)
                 self._on_output(profile.id, f"\n{LOG_PREFIX}Not started at sign-in: {' '.join(reasons)}\n")
-        if names and self.notifier is not None:
-            self.notifier.autostart_refused(names)
+        # A batch starts one after the other and each queued one is checked again right before it starts
+        # (it can still be refused then): the tray message waits until none is waiting any more.
+        self._autostart_waiting = {pid for pid in result.started if self.manager.state(pid) == State.QUEUED}
+        self._autostart_refused = names
+        self._autostart_notice_if_done()
         if result.started:
             self.statusBar().showMessage(f"Started at sign-in: {len(result.started)}.", 10000)
+
+    def _autostart_notice_if_done(self) -> None:
+        """The one tray message about configurations the start at sign-in did not start. Always shown
+        (the user asked for these starts), and kept until the tray icon exists."""
+        if self._autostart_waiting or not self._autostart_refused:
+            return
+        names, self._autostart_refused = self._autostart_refused, []
+        self._tray_notice(autostart_refused_text(names))
+
+    def _on_queued_start_refused(self, profile_id: str, _reason: str) -> None:
+        """A queued start nobody is watching was refused right before it would have started (the manager
+        has written "Not started: <reasons>" in its log)."""
+        if profile_id in self._autostart_waiting:
+            self._autostart_waiting.discard(profile_id)
+            profile = self.store.find(profile_id)
+            self._autostart_refused.append(profile.name if profile is not None
+                                           else self._profile_name(profile_id))
+            self._autostart_notice_if_done()
 
     def start_hidden(self) -> bool:
         """Start in the tray (``--minimized``), without the "still running here" hint. False when there is
@@ -1162,26 +1277,28 @@ class MainWindow(QMainWindow):
         if profile is None or self._quitting:
             return
         catalog = self.catalog_for(profile)
-        # The same checks as for a start, made before the running instance is stopped.
-        others = [p for p in self.manager.active_profiles() if p.id != profile.id]
-        # "Least used GPU" is picked again for the new run, with this server's own card free again.
-        resolved, reasons, least_errors = self._resolve_least_gpu([profile], others)
-        issues = (validate(profile, catalog, self.gpu_monitor.gpus())
-                  + validate_together(resolved, others))
-        problems = least_errors + [i.message for i in issues if i.level == "error"]
-        inst = self.manager.instance(profile.id)
-        old_port = inst.profile.port if inst is not None and inst.profile is not None else None
-        if profile.port != old_port and self.watcher.is_open(profile.port) \
-                and all(p.port != profile.port for p in others):
-            problems.append(f"Port {profile.port} is already in use by a program that was not started "
-                            "from this launcher.")
-        if problems:
-            QMessageBox.warning(self, "Cannot restart", "\n\n".join(problems))
+
+        def check():
+            # The same checks as for a start, made before the running instance is stopped.
+            others = [p for p in self.manager.active_profiles() if p.id != profile.id]
+            # "Least used GPU" is picked again for the new run, with this server's own card free again.
+            resolved, reasons, least_errors = self._resolve_least_gpu([profile], others)
+            issues = (validate(profile, catalog, self.gpu_monitor.gpus())
+                      + validate_together(resolved, others))
+            problems = least_errors + [i.message for i in issues if i.level == "error"]
+            inst = self.manager.instance(profile.id)
+            old_port = inst.profile.port if inst is not None and inst.profile is not None else None
+            if profile.port != old_port and self.watcher.is_open(profile.port) \
+                    and all(p.port != profile.port for p in others):
+                problems.append(f"Port {profile.port} is already in use by a program that was not started "
+                                "from this launcher.")
+            notes = [(i.message, i.message) for i in issues if i.level == "warning"]
+            return problems, notes, (resolved, reasons)
+
+        settled = self._settle_start(check, "Cannot restart", "Restart anyway?", "Restart anyway")
+        if settled is None:
             return
-        notes = [i.message for i in issues if i.level == "warning"]
-        if notes:
-            if not self._confirm("Restart anyway?", "\n\n".join(notes) + "\n\nRestart anyway?", "Restart anyway"):
-                return
+        resolved, reasons = settled
         self._save_now()
         if profile.id in reasons:
             self._pending_reasons[profile.id] = reasons[profile.id]
@@ -1271,19 +1388,26 @@ class MainWindow(QMainWindow):
             reasons[profile.id] = reason
         return resolved, reasons, errors
 
-    def _ram_reading(self, profile: Profile):
+    def _ram_reading(self, profile: Profile, budget: _Budget | None = None):
         """The monitor's reading when it is from the current run and at most 15 seconds old, else one
-        blocking reading (right before a start, where waking WSL is fine). None when it cannot be read."""
+        blocking reading (right before a start, where waking WSL is fine), waited for at most
+        RAM_READ_DEADLINE (and what is left of ``budget``). None when it cannot be read in time."""
         monitor = self.ram_monitor
         info, age = monitor.last, monitor.last_age
         if monitor.running and info is not None and age is not None and age <= 15.0:
             return info
-        return wslmem.read_once(profile.distro, profile.user)
+        deadline = RAM_READ_DEADLINE if budget is None else min(RAM_READ_DEADLINE, budget.left())
+        distro, user = profile.distro, profile.user
+        # wslmem.read_once is looked up when it runs, so tests can replace it.
+        _done, info = self._readings.read(
+            f"ram:{distro}:{user}",
+            lambda: wslmem.read_once(distro, user, timeout_seconds=RAM_READ_SECONDS), deadline)
+        return info
 
-    def _ram_warning(self, profile: Profile) -> str | None:
+    def _ram_warning(self, profile: Profile, budget: _Budget | None = None) -> str | None:
         """A warning text when WSL has little RAM left, else None (also when it cannot be read)."""
         limit = self.store.settings.ram_warn_percent
-        info = self._ram_reading(profile)
+        info = self._ram_reading(profile, budget)
         if info is None or not is_low(info, limit):
             return None
         return (f"WSL has only {info.available_gb:.1f} of {info.total_gb:.1f} GB RAM available "
@@ -1291,28 +1415,41 @@ class MainWindow(QMainWindow):
                 "and every server in it.")
 
     def _unattended_problems(self, profile: Profile, others: list[Profile] | None = None,
-                             gpus: list | None = None, memory: dict | None = None) -> list[str]:
+                             gpus: list | None = None, memory: dict | None = None,
+                             budget: _Budget | None = None) -> list[str]:
         """Everything that stops a start nobody is watching: each error and each warning a manual start
-        would show or ask about, and low WSL RAM. The one rule for a crash restart and for a start by
-        rcl, the control service or sign-in. ``memory`` keeps the RAM answer per distro and user, so a
-        batch reads it once."""
+        would show or ask about, low WSL RAM, and a port another program has opened. The one rule for a
+        crash restart, a queued start nobody is watching, and a start by rcl, the control service or
+        sign-in (``_unattended_refusal`` and ``start_unattended`` both come here). ``memory`` keeps the RAM
+        answer per distro and user, so a batch reads it once; ``budget`` caps the time all its RAM
+        readings may take together."""
         errors, warnings = self._start_problems([profile], gpus, others)
         problems = errors + warnings
         key = (profile.distro, profile.user)
         if memory is not None and key in memory:
             warning = memory[key]
         else:
-            warning = self._ram_warning(profile)
+            warning = self._ram_warning(profile, budget)
             if memory is not None:
                 memory[key] = warning
         if warning:
             problems.append(warning)
+        # The port watcher may not have looked at this port yet (right after start-up) or only long ago
+        # (in the tray): a port it does not know to be open is looked at now, unless our own server uses
+        # it. Its own answer is not permission.
+        port = profile.port
+        if (not self.watcher.is_open(port) and all(p.port != port for p in self.manager.active_profiles())
+                and probe_port(port)):
+            problems.append(self._external_port_text(profile))
         return problems
 
     def _unattended_refusal(self, profile: Profile) -> str | None:
-        """The check before an automatic restart. Nobody is watching, so no dialog: anything a manual
-        start would ask about (an error or a warning) is a reason not to restart."""
-        problems = self._unattended_problems(profile)
+        """The check right before an automatic restart and before a queued start nobody is watching (the
+        manager calls it). Nobody is watching, so no dialog: anything a manual start would ask about (an
+        error or a warning) is a reason not to start. The same readings and checks as
+        ``start_unattended``."""
+        gpus = self._unattended_gpus([profile])
+        problems = self._unattended_problems(profile, None, gpus, None, _Budget(RAM_BUDGET_SECONDS))
         return " ".join(problems) if problems else None
 
     # ---- starts and stops from outside the window (rcl, the control service, sign-in) ----------
@@ -1323,14 +1460,27 @@ class MainWindow(QMainWindow):
     def control_profiles(self) -> list[Profile]:
         return list(self.store.profiles)
 
-    def _unattended_gpus(self) -> list:
+    def _unattended_gpus(self, profiles: list[Profile]) -> list:
         """GPU readings for a start nobody is watching. In the tray the monitor is stopped and its readings
         are old, and right after start-up it has none yet: then one fresh reading is taken. A reading that
-        fails counts as no readings at all, never as permission to use old ones."""
+        fails counts as no readings at all, never as permission to use old ones.
+
+        Readings only matter for "least used GPU" (the pick, and its allowed cards); without such a
+        profile none is taken. A reading that does not finish within GPU_READ_DEADLINE (nvidia-smi or the
+        driver hangs) is given up: the monitor's last readings are used then, and each profile's log says
+        so."""
         gpus = self.gpu_monitor.gpus()
+        if not any(p.gpu_mode == GPU_LEAST for p in profiles):
+            return gpus
         if self._in_tray or not gpus:
-            fresh = read_gpus_once(timeout_seconds=5)
-            gpus = fresh if fresh is not None else []
+            # read_gpus_once is looked up when it runs, so tests can replace it.
+            done, fresh = self._readings.read("gpus", lambda: read_gpus_once(timeout_seconds=GPU_READ_SECONDS),
+                                              GPU_READ_DEADLINE)
+            if done:
+                return fresh if fresh is not None else []
+            for profile in profiles:
+                self._log_launcher(profile.id, f"The GPU reading did not answer within {GPU_READ_DEADLINE:.0f} "
+                                               "s; the GPU monitor's last readings are used.")
         return gpus
 
     def start_unattended(self, profiles: list[Profile], source: str) -> StartResult:
@@ -1342,10 +1492,22 @@ class MainWindow(QMainWindow):
         if not self.control_available():
             result.unavailable = True
             return result
+        if self._start_questions:
+            # A "Start anyway?" question is open: this command runs inside its event loop, and the start
+            # the user is deciding about was checked without this one. Refused; stop and status still work.
+            result.unavailable = True
+            result.message = WAITING_FOR_ANSWER
+            return result
         candidates: list[Profile] = []
         for profile in profiles:
             if self.store.find(profile.id) is not profile:
                 result.refused[profile.id] = ["This configuration does not exist any more."]
+            elif (self.manager.state(profile.id) == State.STOPPING
+                  and not self.manager.restart_pending(profile.id)):
+                # It is going away: "already running" would be a lie and nothing would start.
+                if profile.id not in result.stopping:
+                    result.stopping.append(profile.id)
+                    result.refused[profile.id] = [control.stopping_text(profile.name)]
             elif self.manager.is_busy(profile.id):
                 if profile.id not in result.already:
                     result.already.append(profile.id)
@@ -1354,11 +1516,13 @@ class MainWindow(QMainWindow):
         if not candidates:
             return result
 
-        gpus = self._unattended_gpus()
+        # The time this may block the window is bounded: see GPU_READ_DEADLINE and RAM_BUDGET_SECONDS.
+        gpus = self._unattended_gpus(candidates)
         active = self.manager.active_profiles()
         accepted: list[Profile] = []         # resolved snapshots, in order
         reasons: dict[str, str] = {}
         memory: dict = {}
+        budget = _Budget(RAM_BUDGET_SECONDS)
         for index, profile in enumerate(candidates):
             # Cards of fixed-GPU configurations later in the batch count as taken for a least-used pick.
             later_fixed = [p for p in candidates[index + 1:] if p.gpu_mode != GPU_LEAST]
@@ -1368,14 +1532,7 @@ class MainWindow(QMainWindow):
                 result.refused[profile.id] = least_errors
                 continue
             snapshot = resolved[0]
-            problems = self._unattended_problems(snapshot, active + accepted, gpus, memory)
-            # The port watcher may not have looked at this port yet (right after start-up) or only long ago
-            # (in the tray): a port it does not know to be open is looked at now, unless our own server
-            # uses it. Its own answer is not permission.
-            port = snapshot.port
-            if (not self.watcher.is_open(port) and all(p.port != port for p in self.manager.active_profiles())
-                    and probe_port(port)):
-                problems.append(self._external_port_text(snapshot))
+            problems = self._unattended_problems(snapshot, active + accepted, gpus, memory, budget)
             if problems:
                 result.refused[profile.id] = problems
                 continue
@@ -1404,7 +1561,9 @@ class MainWindow(QMainWindow):
             snapshot, catalog = items[0]
             self.manager.start(snapshot, catalog, settings.stop_timeout)
         else:
-            self.manager.start_many(items, settings.stagger_seconds, settings.stop_timeout)
+            # Each one that waits in the queue is checked again right before it starts (unattended=True);
+            # the reply still says "starting" for it, and rcl --wait sees how it ends.
+            self.manager.start_many(items, settings.stagger_seconds, settings.stop_timeout, unattended=True)
         return result
 
     def stop_by_command(self, profile_id: str) -> str:
@@ -1446,24 +1605,63 @@ class MainWindow(QMainWindow):
             })
         return entries
 
+    def _settle_start(self, check, cannot_title: str, ask_title: str, ok_text: str):
+        """Run ``check`` and ask about its warnings until the answer still holds. Returns its payload, or
+        None when the start must not happen.
+
+        ``check()`` returns (errors, warnings, payload); each warning is (key, text), the key saying what
+        kind of warning it is (the RAM warning's numbers change on every reading). While "Start anyway?" is
+        open, commands from rcl or the control service still run (Qt's nested event loop): their starts
+        are refused (``_start_questions``), but a crash restart or a queued start can still begin. So the
+        checks run again after "yes": a new error shows "Cannot start" and nothing starts, a new warning is
+        asked about again."""
+        accepted: set[str] = set()
+        while True:
+            if self._quitting:
+                return None
+            errors, warnings, payload = check()
+            if payload is None or self._quitting:
+                return None
+            if errors:
+                QMessageBox.warning(self, cannot_title, "\n\n".join(errors))
+                return None
+            if all(key in accepted for key, _text in warnings):
+                return payload
+            self._start_questions += 1
+            try:
+                answer = self._confirm(ask_title, "\n\n".join(text for _key, text in warnings)
+                                       + f"\n\n{ask_title}", ok_text)
+            finally:
+                self._start_questions -= 1
+            if not answer:
+                return None
+            accepted.update(key for key, _text in warnings)
+
     def _start_profiles(self, profiles: list[Profile]):
-        to_start = [p for p in profiles if not self.manager.is_busy(p.id)]
-        if not to_start or self._quitting:
+        if self._quitting or all(self.manager.is_busy(p.id) for p in profiles):
             return
         self._save_now()
-        # Before the checks, so they see the card that will really be used.
-        resolved, reasons, errors = self._resolve_least_gpu(to_start, self.manager.active_profiles())
-        problems, warnings = self._start_problems(resolved)
-        errors += problems
-        if errors:
-            QMessageBox.warning(self, "Cannot start", "\n\n".join(errors))
+
+        def check():
+            # Again after each answer: something may have started meanwhile (see _settle_start).
+            to_start = [p for p in profiles if not self.manager.is_busy(p.id)]
+            if not to_start:
+                return [], [], None
+            # Before the checks, so they see the card that will really be used.
+            resolved, reasons, errors = self._resolve_least_gpu(to_start, self.manager.active_profiles())
+            problems, warnings = self._start_problems(resolved)
+            errors = errors + problems
+            keyed = [(text, text) for text in warnings]
+            if not errors:
+                memory = self._ram_warning(to_start[0])
+                if memory:
+                    keyed.append(("wsl-ram", memory))
+            return errors, keyed, (to_start, resolved, reasons)
+
+        settled = self._settle_start(check, "Cannot start", "Start anyway?", "Start anyway")
+        if settled is None:
             return
-        memory = self._ram_warning(to_start[0])
-        if memory:
-            warnings.append(memory)
-        if warnings:
-            if not self._confirm("Start anyway?", "\n\n".join(warnings) + "\n\nStart anyway?", "Start anyway"):
-                return
+        to_start, resolved, reasons = settled
 
         settings = self.store.settings
         items = []
@@ -1570,6 +1768,9 @@ class MainWindow(QMainWindow):
                 self._log_launcher(profile_id, reason)
             elif not self.manager.is_busy(profile_id):
                 del pending[profile_id]    # the start did not happen
+        if profile_id in self._autostart_waiting and self.manager.state(profile_id) != State.QUEUED:
+            self._autostart_waiting.discard(profile_id)   # it left the queue: started, or stopped by the user
+            self._autostart_notice_if_done()
         self._sync_status(profile_id, inst)
         was_active = profile_id in self._was_active
         is_active = inst is not None and inst.active
@@ -1969,11 +2170,22 @@ class MainWindow(QMainWindow):
     def toggle_theme(self):
         self.set_theme(THEME_LIGHT if theme.is_dark() else THEME_DARK)
 
-    def showEvent(self, event):
-        super().showEvent(event)
+    def _user_opened_window(self) -> None:
+        """The user brought the window up: the box a quiet start held back is shown now (once)."""
         if self._load_error_deferred and self._load_error_pending:
             self._load_error_deferred = False
-            QTimer.singleShot(0, self._show_load_error)   # the first time the window is opened
+            QTimer.singleShot(0, self._show_load_error)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.WindowStateChange and not self.isMinimized()
+                and isinstance(event, QWindowStateChangeEvent)
+                and event.oldState() & Qt.WindowState.WindowMinimized):
+            self._user_opened_window()   # restored from the taskbar by the user
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._ever_shown = True
         if not self._focus_cleared:
             # Qt would put the focus on the first button or field and ring it at start-up.
             self._focus_cleared = True
@@ -1991,10 +2203,18 @@ class MainWindow(QMainWindow):
             service.stop()
             return
         try:
+            # Also makes the token file readable by this Windows user only, every time the service starts.
             token = httpcontrol.ensure_token(self._control_token_path())
+        except httpcontrol.PrivateFileError as exc:
+            # Never run with a token other users could read: off, and the reason in Preferences and the tray.
+            reason = f"the token file could not be made readable only by you ({exc})"
+            service.fail(reason)
+            self._control_http_failed(f"The control service is off: {reason}.")
+            return
         except OSError as exc:
-            service.stop()
-            self._control_http_failed(f"The control service is off: its token could not be saved ({exc}).")
+            reason = f"its token could not be saved ({exc})"
+            service.fail(reason)
+            self._control_http_failed(f"The control service is off: {reason}.")
             return
         service.set_token(token)
         if service.is_listening() and service.port == settings.control_http_port:
@@ -2036,6 +2256,12 @@ class MainWindow(QMainWindow):
             if dialog.control_enabled is not None:
                 settings.control_http_enabled = dialog.control_enabled.isChecked()
                 settings.control_http_port = dialog.control_port.value()
+                if settings.control_http_enabled and dialog.pending_token:
+                    # The token shown (and maybe copied) when the box was ticked; saved only now, on OK.
+                    try:
+                        httpcontrol.save_token(self._control_token_path(), dialog.pending_token)
+                    except OSError:
+                        pass   # _apply_control_http below tries again and shows why it failed
                 self._apply_control_http()
             if dialog.start_with_windows is not None:
                 settings.autostart_checked = dialog.autostart_checked.isChecked()
@@ -2085,8 +2311,13 @@ class MainWindow(QMainWindow):
     def _save_now(self) -> bool:
         self._save_timer.stop()
         settings = self.store.settings
-        settings.geometry = bytes(self.saveGeometry().toBase64().data()).decode("ascii")
-        settings.splitter = self._splitter.sizes()
+        # A launcher that started in the tray (sign-in, --minimized) and saves before its window was ever
+        # shown has no real layout yet (the splitter reports [0, 0]): the stored values are kept then.
+        if self._ever_shown:
+            settings.geometry = bytes(self.saveGeometry().toBase64().data()).decode("ascii")
+            sizes = self._splitter.sizes()
+            if len(sizes) == 2 and all(s > 0 for s in sizes):
+                settings.splitter = sizes
         try:
             self.store.save()
         except OSError as exc:
@@ -2124,6 +2355,7 @@ class MainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+        self._user_opened_window()
 
     def _exit_from_tray(self):
         self.show_and_raise()
@@ -2252,8 +2484,13 @@ class MainWindow(QMainWindow):
             self._finish_quit()
 
     def _finish_quit(self):
-        if self._closing_for_real:
+        if self._closing_for_real or self._finishing_quit:
             return
+        self._finishing_quit = True   # the save-error box below runs a nested event loop: no second pass
+        # Closing from here on, before any quit-time box: commands from rcl and the control service run
+        # inside that box's event loop, and a server they started now would never be stopped.
+        self._quitting = True
+        self.control_http.stop()
         self._page_opener.stop()
         while not self._save_now():
             self.setEnabled(True)

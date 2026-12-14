@@ -74,6 +74,14 @@ def test_several_configurations_with_that_name_is_an_error_listing_them():
     assert run(target, {"cmd": "start", "name": "b2"})["code"] == control.OK   # the id still picks one
 
 
+def test_an_id_wins_over_a_name_that_looks_like_it():
+    """C4 item 18: a configuration named like another one's id must not make that id unreachable."""
+    target = FakeTarget([Profile(id="a1", name="Main"), Profile(id="b2", name="a1")])
+    answer = run(target, {"cmd": "stop", "name": "a1"})
+    assert answer["code"] == control.OK and answer["id"] == "a1"
+    assert run(target, {"cmd": "stop", "name": "b2"})["id"] == "b2"
+
+
 def test_unknown_name(target):
     answer = run(target, {"cmd": "stop", "name": "Nope"})
     assert answer == {"ok": False, "code": control.UNKNOWN_NAME, "message": "No configuration is called 'Nope'."}
@@ -409,7 +417,28 @@ def test_a_stop_command_during_quit_does_not_touch_the_manager(make, no_dialogs,
     assert stops == []
 
 
-@pytest.mark.parametrize("state", [State.RUNNING, State.STARTING, State.STOPPING])
+def test_a_stopping_server_is_refused_not_already_running(make, no_dialogs):
+    """C4 item 9: rcl --stop then rcl --start must not answer 0 "already running" while nothing starts."""
+    profile = Profile(name="Main", port=8188, gpu_mode=GPU_CPU)
+    window = make([profile])
+    activate(window, profile, State.STOPPING)
+    result = window.start_unattended([profile], control.SOURCE_RCL)
+    assert result.stopping == [profile.id] and not result.already and not result.started
+    answer = control.handle(window, {"cmd": "start", "name": "Main"}, control.SOURCE_RCL)
+    assert answer["code"] == control.REFUSED
+    assert answer["message"] == "'Main' is stopping. Start it again when it has stopped."
+    assert make.rec["single"] == []
+
+
+def test_a_stopping_server_with_a_restart_waiting_counts_as_already_running(make, no_dialogs):
+    profile = Profile(name="Main", port=8188, gpu_mode=GPU_CPU)
+    window = make([profile])
+    activate(window, profile, State.STOPPING)
+    window.manager._restart[profile.id] = (profile.snapshot(), window.catalog_for(profile), 10)
+    assert window.start_unattended([profile], control.SOURCE_RCL).already == [profile.id]
+
+
+@pytest.mark.parametrize("state", [State.RUNNING, State.STARTING])
 def test_already_running_is_reported_not_refused(make, no_dialogs, state):
     profile = Profile(name="A", port=8188, gpu_mode=GPU_CPU)
     window = make([profile])

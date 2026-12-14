@@ -299,25 +299,31 @@ def test_refused_ones_get_a_tray_message_and_log_lines(make):
     b = Profile(name="B", port=8189, checked=True)
     window = make([a, b], settings={"autostart_checked": True})
     result = StartResult(started=[b.id], refused={a.id: ["Port 8188 is in use.", "WSL RAM is low."]})
+    tray = FakeTray()
+    window._tray = tray
     record_starts(window, result)
     window._on_autostart_wsl(True)
-    assert window.notifier.calls == [("autostart_refused", ["A"])]
+    assert [m[1] for m in tray.messages] == ["Not started at sign-in: A. The log of each one says why."]
     text = log_text(window, a)
     assert "[launcher] Not started at sign-in: Port 8188 is in use. WSL RAM is low." in text
     assert log_text(window, b) == ""
 
 
-def test_notifier_message_follows_the_crash_setting(make):
-    from rulz_comfy_launcher.notify import Notifier
-    window = make()
+def test_refused_sign_in_message_ignores_the_crash_setting_and_waits_for_the_tray(make, monkeypatch):
+    """C4 item 8: a sign-in start the user asked for that did not happen is always told, also when
+    "notify when a server crashes" is off and the tray icon does not exist yet."""
+    a = Profile(name="A", port=8188, checked=True)
+    b = Profile(name="B", port=8189, checked=True)
+    window = make([a, b], settings={"autostart_checked": True, "notify_crash": False})
+    window._tray = None
+    record_starts(window, StartResult(refused={a.id: ["x"], b.id: ["y"]}))
+    window._on_autostart_wsl(True)
+    assert window._pending_tray == ["Not started at sign-in: A, B. The log of each one says why."]
     tray = FakeTray()
-    notifier = Notifier(tray, lambda: window.store.settings)
-    notifier.autostart_refused(["A", "B"])
-    assert len(tray.messages) == 1 and "A, B" in tray.messages[0][1]
-    window.store.settings.notify_crash = False
-    notifier2 = Notifier(tray, lambda: window.store.settings)
-    notifier2.autostart_refused(["C"])
-    assert len(tray.messages) == 1
+    monkeypatch.setattr(main_window.QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
+    monkeypatch.setattr(window, "_build_tray", lambda: setattr(window, "_tray", tray))
+    assert window.ensure_tray() is True
+    assert [m[1] for m in tray.messages] == ["Not started at sign-in: A, B. The log of each one says why."]
 
 
 def test_no_checked_configuration_means_nothing(make):
@@ -431,14 +437,37 @@ def test_quiet_start_gives_a_tray_message_not_a_box_then_the_box_when_shown(make
     window._load_error_at_start()
     assert boxes == []
     assert [m[1] for m in tray.messages] == ["The configuration file could not be read; see the window for details."]
-    window.show()
+    window.show()          # a show the launcher makes itself (C4 item 15): still no box
+    qapp.processEvents()
+    qapp.processEvents()
+    assert boxes == []
+    window.show_and_raise()   # the user brings the window up (tray click, second launcher)
     qapp.processEvents()
     qapp.processEvents()
     assert boxes == [("warning", "The configuration file could not be read.")]
     window.hide()
-    window.show()
+    window.show_and_raise()
     qapp.processEvents()
     assert len(boxes) == 1   # only the first time
+
+
+def test_quiet_start_minimized_window_shows_the_box_only_when_restored(make, boxes, qapp):
+    """C4 item 15: --minimized with no tray ends in showMinimized(); that must not pop the box."""
+    window = make([Profile(name="A", port=8188)])
+    window._tray = FakeTray()
+    window.store.load_error = "The configuration file could not be read."
+    window._load_error_pending = True
+    window.quiet_start = True
+    window._load_error_at_start()
+    window.showMinimized()
+    qapp.processEvents()
+    qapp.processEvents()
+    assert boxes == []
+    from PySide6.QtCore import Qt
+    window.setWindowState(Qt.WindowState.WindowNoState)   # restored from the taskbar by the user
+    qapp.processEvents()
+    qapp.processEvents()
+    assert boxes == [("warning", "The configuration file could not be read.")]
 
 
 def test_an_unreadable_config_is_noticed_at_construction(make, boxes, tmp_path):

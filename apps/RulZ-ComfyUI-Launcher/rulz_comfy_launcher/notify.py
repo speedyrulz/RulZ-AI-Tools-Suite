@@ -18,6 +18,13 @@ _REPEAT_SECONDS = 60.0     # the same title and text is not shown again within t
 _SHOW_MS = 8000
 
 
+def autostart_refused_text(names: list[str]) -> str:
+    """The tray message for configurations the start at sign-in did not start (the reasons are in each
+    one's log). Not a Notifier message: the user asked for these starts, so it is always shown, whatever the
+    notification settings, and it waits for the tray icon (the window's ``_tray_notice``)."""
+    return f"Not started at sign-in: {', '.join(names)}. The log of each one says why."
+
+
 def _clock() -> float:
     """Seconds on a clock that never goes back (a function, so tests can move it)."""
     return time.monotonic()
@@ -56,12 +63,6 @@ class Notifier(QObject):
     def refused(self, name: str, reason: str) -> None:
         if self._settings().notify_crash:
             self._show(name, f"{name} was not restarted: {reason}", info=False)
-
-    def autostart_refused(self, names: list[str]) -> None:
-        """The start at sign-in refused some configurations (the reasons are in each one's log)."""
-        if names and self._settings().notify_crash:
-            self._show(APP_NAME, f"Not started at sign-in: {', '.join(names)}. The log of each one says why.",
-                       info=False)
 
     def not_responding(self, name: str) -> None:
         if self._settings().notify_crash:

@@ -96,7 +96,7 @@ def test_create_passes_paths_only_through_environment(fake_startup, monkeypatch)
     monkeypatch.setattr(startup.subprocess, "run", fake_run)
     startup.create_shortcut(OTHER, DEFAULT)
     cmd, kw = seen["cmd"], seen["kw"]
-    assert cmd[0] == "powershell.exe" and "-NoProfile" in cmd and "-NonInteractive" in cmd
+    assert cmd[0] == startup.POWERSHELL_EXE and "-NoProfile" in cmd and "-NonInteractive" in cmd
     text = " ".join(cmd)
     for secret in ("My App", "second.json", "Startup", "pythonw", "main.pyw"):
         assert secret not in text
@@ -169,10 +169,32 @@ def test_state_off(fake_startup):
     assert startup.shortcut_state(DEFAULT, DEFAULT) == "off"
 
 
+GOOD_ARGS = b'"C:\\My App\\main.pyw" --minimized --autostart'
+
+
 def test_state_on_ignores_case_and_slashes(fake_startup, monkeypatch):
-    seen = _state_with_target(fake_startup, monkeypatch, b"c:/my app/PYTHONW.exe\r\n")
+    seen = _state_with_target(fake_startup, monkeypatch,
+                              b"c:/my app/PYTHONW.exe\n" + GOOD_ARGS + b"\nc:/MY APP\r\n")
     assert startup.shortcut_state(DEFAULT, DEFAULT) == "on"
     assert seen["env"]["RCL_LNK"].endswith("RulZ ComfyUI Launcher.lnk")
+
+
+@pytest.mark.parametrize("text", [
+    b"C:\\My App\\pythonw.exe\n\"C:\\Other\\evil.pyw\" --minimized --autostart\nC:\\My App",   # other arguments
+    b"C:\\My App\\pythonw.exe\n" + GOOD_ARGS + b" --config x.json\nC:\\My App",         # extra --config
+    b"C:\\My App\\pythonw.exe\n" + GOOD_ARGS + b"\nC:\\Elsewhere",                       # other folder
+    b"C:\\My App\\pythonw.exe",                                                          # old reader output
+])
+def test_state_other_unless_target_arguments_and_folder_all_match(fake_startup, monkeypatch, text):
+    """C4 item 12: the same program with other arguments is someone else's shortcut."""
+    _state_with_target(fake_startup, monkeypatch, text)
+    assert startup.shortcut_state(DEFAULT, DEFAULT) == "other"
+
+
+def test_name_digest_uses_the_normal_form_of_the_path():
+    """C4 item 12: one config file, however its path is written, has one shortcut name."""
+    assert startup.shortcut_name(Path(r"C:/Data/My Configs/x/../second.json"), DEFAULT) == \
+        startup.shortcut_name(OTHER, DEFAULT)
 
 
 def test_state_other(fake_startup, monkeypatch):
@@ -219,7 +241,7 @@ def test_wait_for_wsl_succeeds_after_retries():
 
     assert startup.wait_for_wsl(120, run=run, sleep=c.sleep, clock=c.clock) is True
     assert len(calls) == 3 and len(c.sleeps) == 2
-    assert calls[0][0] == ["wsl.exe", "-e", "true"]
+    assert calls[0][0] == [startup.WSL_EXE, "-e", "true"]
     assert calls[0][1]["timeout"] == 30 and calls[0][1]["creationflags"] == 0x08000000
 
 
@@ -233,6 +255,45 @@ def test_wait_for_wsl_times_out():
 
     assert startup.wait_for_wsl(10, run=run, sleep=c.sleep, clock=c.clock) is False
     assert len(calls) >= 2 and c.now <= 10 + 1e-9
+
+
+def test_system_programs_have_full_paths():
+    """C4 item 14: never a powershell.exe or wsl.exe from the working folder or PATH."""
+    if sys.platform == "win32":
+        assert os.path.isabs(startup.WSL_EXE) and startup.WSL_EXE.lower().endswith(r"system32\wsl.exe")
+        assert os.path.isabs(startup.POWERSHELL_EXE)
+        assert startup.POWERSHELL_EXE.lower().endswith(r"system32\windowspowershell\v1.0\powershell.exe")
+    from rulz_comfy_launcher import wsl
+    assert wsl.WSL_EXE == startup.WSL_EXE
+
+
+def test_wait_for_wsl_asks_every_distro_and_needs_all():
+    """C4 item 13: each checked configuration's distro must answer, not only the default one."""
+    c = _Clock()
+    answers = {"Ubuntu-24.04": [1, 0], "": [0]}
+    calls = []
+
+    def run(cmd, **kw):
+        distro = cmd[cmd.index("-d") + 1] if "-d" in cmd else ""
+        calls.append(distro)
+        return SimpleNamespace(returncode=answers[distro].pop(0))
+
+    assert startup.wait_for_wsl(120, run=run, sleep=c.sleep, clock=c.clock,
+                                distros=["Ubuntu-24.04", "", "Ubuntu-24.04"]) is True
+    assert calls == ["Ubuntu-24.04", "", "Ubuntu-24.04"]   # the default answered at once and is not asked again
+
+
+def test_wait_for_wsl_fails_when_one_distro_never_answers_and_starts_no_try_after_the_deadline():
+    c = _Clock()
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(c.now)
+        c.now += 4.0          # each try takes time
+        return SimpleNamespace(returncode=0 if "-d" not in cmd else 1)
+
+    assert startup.wait_for_wsl(10, run=run, sleep=c.sleep, clock=c.clock, distros=["", "Gone"]) is False
+    assert all(t < 10 for t in calls)
 
 
 def test_wait_for_wsl_survives_exceptions():

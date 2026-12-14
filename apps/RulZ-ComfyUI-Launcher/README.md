@@ -76,7 +76,7 @@ configurations can run at the same time. Part of the RulZ AI Tools family.
 
 - **Start with Windows.** An option in Preferences adds a shortcut to your Startup folder, so the
   launcher opens in the tray when you sign in. A second option then starts the configurations that
-  are ticked, once WSL answers (right after sign-in it is often not ready yet). Both are off by
+  are ticked, once WSL answers for every distro they use (right after sign-in it is often not ready yet). Both are off by
   default. A configuration that a normal start would have asked about is not started (see
   **Remote control**).
 - **Remote control.** `rcl.exe`, next to the launcher, starts and stops configurations and reads
@@ -140,7 +140,7 @@ The **Command** box always shows what will run.
 | Log files: start a new file after, keep the last | Size of one log file in MB (default 20) and how many files are kept for each configuration (default 10). |
 | Pause between simultaneous starts | Also the pause between automatic restarts of several servers that crashed together. |
 | Start the launcher when I sign in to Windows | Adds or removes a shortcut in your Startup folder. It opens the launcher in the tray (`--minimized --autostart`). Shown ticked only when the shortcut starts this copy of the launcher; if the Startup folder has a shortcut for another copy, the box is unticked with a note, and ticking it replaces that shortcut. Unticking removes only a shortcut of this copy. A launcher started with `--config` manages its own shortcut. Off by default. |
-| Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL (up to 2 minutes), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error) is not started. It says so in a tray message and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
+| Then start the checked configurations | Only available while the box above is ticked. At sign-in the launcher waits for WSL (up to 2 minutes; every distro the ticked configurations use must answer), then starts the ticked configurations with the same checks as `rcl`: one that would have needed a question (low WSL RAM, two servers on one GPU, a port in use, an option error) is not started. It says so in a tray message (always shown, whatever the notification settings, once the tray icon is there) and in that configuration's log. If WSL does not answer, nothing is started and a tray message says so. Off by default. |
 | Let programs on this PC control the launcher, Port, Token | The HTTP control service. See **Remote control**. Off by default. |
 
 ## Remote control
@@ -167,8 +167,8 @@ do not. Exit codes:
 | 0 | Done (with `--wait`: the configuration is running). |
 | 2 | Wrong arguments, or a name that matches several configurations (use the id). |
 | 3 | No configuration has that name. |
-| 4 | The start was refused; the reasons are printed. |
-| 5 | The launcher cannot be reached, is closing, or is too old for rcl. |
+| 4 | The start was refused; the reasons are printed. A configuration that is still stopping is refused too: start it again when it has stopped. |
+| 5 | The launcher cannot be reached, is closing, is waiting for an answer in its window (a "Start anyway?" question is open), or is too old for rcl. |
 | 6 | `--wait`: the configuration failed or stopped. |
 | 7 | `--wait`: still not running when the time was up. |
 
@@ -176,7 +176,9 @@ A start nobody is watching (rcl, the control service, the start at sign-in) neve
 box. Anything a normal start would have warned or asked about refuses the start instead: low WSL RAM,
 two servers on one GPU, a port that something else uses, an option conflict. The reasons are printed
 (rcl), returned (control service) or written in the log of the configuration, and the log says who
-started the server ("Started by rcl.").
+started the server ("Started by rcl."). When several start one after the other (at sign-in), each is
+checked again right before it really starts; one refused then gets "Not started: ..." in its log. A
+configuration given as an id is always found by its id, even when another one is named like it.
 
 ### Control service
 
@@ -187,8 +189,11 @@ port when the port is taken; Preferences, the status bar and a tray message say 
 - **Token.** Every request needs the header `Authorization: Bearer <token>`. The token is made when
   the service is first switched on and is kept in `<config name>.control-token` next to the config
   file (for the default config: `%APPDATA%\RulZ ComfyUI Launcher\config.control-token`), never in
-  `config.json` or a log. **Copy** and **Make a new one** in Preferences copy and replace it; a
-  replaced token stops working at once.
+  `config.json` or a log. Only your Windows user can read that file: the launcher sets that every time
+  the service starts, and when it cannot, the service stays off and Preferences and a tray message say
+  why. Ticking the box shows a new token at once, but the file is written only when you press OK.
+  **Copy** copies the token the running service uses; **Make a new one** replaces it at once, also in
+  the running service and also if you then press Cancel, and the old token stops working.
 - **Routes.**
 
 | Request | Does |
@@ -202,8 +207,10 @@ port when the port is taken; Preferences, the status bar and a tray message say 
   configurations). 401 token missing or wrong (many wrong tokens in a minute are answered slowly).
   403 the Host header is not `127.0.0.1:<port>` or `localhost:<port>`, or the request has an `Origin`
   header. 404 unknown address or no configuration with that name. 405 wrong method for that address.
-  408 the request did not arrive in time. 409 the start was refused (the reasons are in the reply).
-  411, 413, 431 length problems. 503 the launcher is closing.
+  408 the request did not arrive in time. 409 the start was refused (the reasons are in the reply), or
+  the configuration is still stopping. 411, 413, 431 length problems (a client that keeps sending far
+  past the limit may see the connection reset instead). 503 the launcher is closing, or it is waiting
+  for an answer in its window.
 - **Browsers cannot use it.** Web pages are refused (any `Origin` header gets 403) and no CORS header
   is ever sent, so a page you have open cannot drive your servers. Use a script or curl, and write
   `127.0.0.1` rather than `localhost`.
@@ -261,7 +268,7 @@ A crash restart keeps the card the server was started with.
 | `%APPDATA%\RulZ ComfyUI Launcher\config.json` | Configurations and preferences, including the theme. |
 | `%APPDATA%\RulZ ComfyUI Launcher\catalogs.json` | The option lists read from your ComfyUI installs. |
 | `%APPDATA%\RulZ ComfyUI Launcher\error.log` | Details of unexpected errors, if any happened. Also what a quiet start (`--minimized`, `--autostart`) could not show in a box. |
-| `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on. |
+| `%APPDATA%\RulZ ComfyUI Launcher\config.control-token` | The token of the control service (named after the config file, so a `--config` launcher has its own). Made when the service is first switched on; readable only by your Windows user. |
 | Startup folder (`shell:startup`), `RulZ ComfyUI Launcher.lnk` | The sign-in shortcut from Preferences. A launcher with `--config` uses a name with a short code after it. |
 | `%APPDATA%\RulZ ComfyUI Launcher\logs\` | Log files of the configurations that have **Save the log of each run to a file** on, one folder for each. It sits next to the config file, so a launcher started with `--config` has its own. |
 

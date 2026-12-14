@@ -37,8 +37,10 @@ class StartResult:
     """What an unattended start did with each configuration it was given (by profile id)."""
     started: list[str] = field(default_factory=list)          # handed to the instance manager
     already: list[str] = field(default_factory=list)          # already running, starting or queued
+    stopping: list[str] = field(default_factory=list)         # stopping (also in refused): not started
     refused: dict[str, list[str]] = field(default_factory=dict)   # id -> reasons
-    unavailable: bool = False                                 # the launcher is closing: nothing was done
+    unavailable: bool = False                                 # nothing was done (closing, or see message)
+    message: str = ""     # why it is unavailable when not because the launcher is closing
 
 
 class ControlTarget(Protocol):
@@ -57,6 +59,10 @@ class ControlTarget(Protocol):
     def control_status(self) -> list[dict]: ...
 
 
+def stopping_text(name: str) -> str:
+    return f"'{name}' is stopping. Start it again when it has stopped."
+
+
 def reply(code: int, message: str, **extra: Any) -> dict:
     data = {"ok": code == OK, "code": code, "message": message}
     data.update(extra)
@@ -69,9 +75,15 @@ def usage(message: str) -> dict:
 
 def find_profiles(profiles: list[Profile], name: str) -> list[Profile]:
     """The configurations a name stands for: the same name (ignoring case and the spaces around it) or the
-    same id. More than one means the name is not enough to pick one."""
+    same id. More than one means the name is not enough to pick one.
+
+    An id match wins over name matches (a configuration may be named like another one's id), so every
+    configuration can always be reached by its id."""
     key = name.strip()
     folded = key.casefold()
+    by_id = [p for p in profiles if p.id.casefold() == folded]
+    if len(by_id) == 1:
+        return by_id
     found: list[Profile] = []
     for profile in profiles:
         if profile.id.casefold() == folded or profile.name.strip().casefold() == folded:
@@ -142,7 +154,10 @@ def _handle(target: ControlTarget, request: Any, source: str) -> dict:
 
     result = target.start_unattended([profile], source)
     if result.unavailable:
-        return reply(NOT_AVAILABLE, "The launcher is closing.")
+        return reply(NOT_AVAILABLE, result.message or "The launcher is closing.")
+    if profile.id in result.stopping:
+        text = stopping_text(profile.name)
+        return reply(REFUSED, text, reasons=[text], **who)
     if profile.id in result.refused:
         reasons = list(result.refused[profile.id])
         return reply(REFUSED, f"'{profile.name}' was not started.", reasons=reasons, **who)

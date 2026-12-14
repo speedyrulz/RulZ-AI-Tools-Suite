@@ -293,6 +293,9 @@ class InstanceManager(QObject):
     restart_scheduled = Signal(str, int, int)   # profile id, try number, max tries
     restart_refused = Signal(str, str)     # profile id, reason
     restart_gave_up = Signal(str, int)     # profile id, tries used
+    # A queued start nobody is watching (a batch from rcl, the control service or sign-in) that the
+    # unattended check refused right before it would have started: profile id, reasons.
+    queued_start_refused = Signal(str, str)
 
     def __init__(self, job=None, parent: QObject | None = None):
         super().__init__(parent)
@@ -304,6 +307,8 @@ class InstanceManager(QObject):
         # profile's automatic restarts were scheduled (for the retry cap).
         self._auto_ids: set[str] = set()
         self._auto_times: dict[str, list[float]] = {}
+        # Queued starts nobody is watching: each is checked again right before it really starts.
+        self._unattended_ids: set[str] = set()
         self._unattended_check: Callable[[Profile], str | None] | None = None
         self._stagger_ms = 0
         self._queue_timer = QTimer(self)
@@ -321,6 +326,10 @@ class InstanceManager(QObject):
                 return State.QUEUED
         inst = self._instances.get(profile_id)
         return inst.state if inst else State.STOPPED
+
+    def restart_pending(self, profile_id: str) -> bool:
+        """True while a restart waits for the old process to end (it starts again by itself)."""
+        return profile_id in self._restart
 
     def is_busy(self, profile_id: str) -> bool:
         return self.state(profile_id) not in (State.STOPPED, State.FAILED)
@@ -342,7 +351,8 @@ class InstanceManager(QObject):
 
     # -- actions ------------------------------------------------------------
     def set_unattended_check(self, fn: Callable[[Profile], str | None] | None) -> None:
-        """Set the check run before an automatic restart: it returns a reason to refuse, or None."""
+        """Set the check run before an automatic restart and before each queued unattended start (see
+        ``start_many``): it returns a reason to refuse, or None."""
         self._unattended_check = fn
 
     def set_stagger_seconds(self, seconds: float) -> None:
@@ -365,17 +375,26 @@ class InstanceManager(QObject):
         return inst.start(profile, catalog, stop_timeout)
 
     def start_many(self, items: list[tuple[Profile, Catalog]], stagger_seconds: float,
-                   stop_timeout: int = 10) -> None:
-        """Start several profiles, with a pause between them."""
+                   stop_timeout: int = 10, unattended: bool = False) -> None:
+        """Start several profiles, with a pause between them.
+
+        ``unattended``: nobody is watching (rcl, the control service, sign-in). Things change during the
+        pauses (RAM runs low, another server takes the port), so each profile that waits in the queue runs
+        the unattended check again right before it starts; a refusal is logged ("Not started: ...") and
+        reported with ``queued_start_refused``. One that starts at once is not checked again: the caller
+        has just checked it."""
+        first_now = not self._queue_timer.isActive() and not self._queue
         for profile, catalog in items:
             if self.is_busy(profile.id):
                 continue
             self._forget_auto(profile.id)
             self._queue.append((profile.snapshot(), catalog, stop_timeout))
+            if unattended:
+                self._unattended_ids.add(profile.id)
             self.state_changed.emit(profile.id)
         self._stagger_ms = int(max(0.0, stagger_seconds) * 1000)
         if not self._queue_timer.isActive():
-            self._start_next()
+            self._start_next(checked_now=first_now)
 
     def stop(self, profile_id: str) -> None:
         self._cancel_restart(profile_id)
@@ -422,6 +441,7 @@ class InstanceManager(QObject):
         self._queue.clear()
         self._restart.clear()
         self._auto_ids.clear()
+        self._unattended_ids.clear()
         self._queue_timer.stop()
         for profile_id in waiting:
             self.state_changed.emit(profile_id)
@@ -437,6 +457,7 @@ class InstanceManager(QObject):
 
     def _unqueue(self, profile_id: str) -> bool:
         self._auto_ids.discard(profile_id)
+        self._unattended_ids.discard(profile_id)
         before = len(self._queue)
         self._queue = [item for item in self._queue if item[0].id != profile_id]
         if len(self._queue) != before:
@@ -453,26 +474,47 @@ class InstanceManager(QObject):
     def _log(self, profile_id: str, message: str) -> None:
         self.output.emit(profile_id, f"\n{LOG_PREFIX}{message}\n")
 
-    def _start_next(self):
+    def _start_next(self, checked_now: bool = False):
+        """Start the first queued profile. ``checked_now``: the caller checked it a moment ago (the first
+        of an unattended batch), so the unattended check is not run twice for it."""
         if not self._queue:
             return
         profile, catalog, stop_timeout = self._queue.pop(0)
+        unattended = profile.id in self._unattended_ids
+        self._unattended_ids.discard(profile.id)
         if profile.id in self._auto_ids:
             self._auto_ids.discard(profile.id)
             self._start_automatic(profile, catalog, stop_timeout)
+        elif unattended and not checked_now:
+            self._start_unattended_queued(profile, catalog, stop_timeout)
         elif not self.start(profile, catalog, stop_timeout):
             self.state_changed.emit(profile.id)
         if self._queue:
             self._queue_timer.start(self._stagger_ms)
 
+    def _run_check(self, profile: Profile) -> str | None:
+        if self._unattended_check is None:
+            return None
+        try:
+            return self._unattended_check(profile)
+        except Exception as exc:   # a broken check must not stop the queue
+            return f"the safety check failed ({exc})"
+
+    def _start_unattended_queued(self, profile: Profile, catalog: Catalog, stop_timeout: int) -> None:
+        """Leave the queue as an unattended start: the same check as right before a crash restart."""
+        reason = self._run_check(profile)
+        if reason:
+            self._log(profile.id, f"Not started: {reason}")
+            # Before state_changed: the window still knows then where the start came from.
+            self.queued_start_refused.emit(profile.id, str(reason))
+            self.state_changed.emit(profile.id)
+            return
+        if not self.start(profile, catalog, stop_timeout):
+            self.state_changed.emit(profile.id)
+
     def _start_automatic(self, profile: Profile, catalog: Catalog, stop_timeout: int) -> None:
         """Leave the queue as an automatic restart: ask the unattended check first."""
-        reason = None
-        if self._unattended_check is not None:
-            try:
-                reason = self._unattended_check(profile)
-            except Exception as exc:   # a broken check must not stop the queue
-                reason = f"the safety check failed ({exc})"
+        reason = self._run_check(profile)
         if reason:
             times = self._auto_times.get(profile.id)
             if times:

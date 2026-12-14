@@ -14,7 +14,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
+
+from .sysexe import POWERSHELL_EXE, WSL_EXE
 
 _SHORTCUT_BASE = "RulZ ComfyUI Launcher"
 _CREATE_NO_WINDOW = 0x08000000
@@ -37,7 +39,7 @@ _READ_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; "
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
     "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:RCL_LNK); "
-    "[Console]::Out.Write($s.TargetPath)"
+    "[Console]::Out.Write($s.TargetPath + [char]10 + $s.Arguments + [char]10 + $s.WorkingDirectory)"
 )
 
 
@@ -92,7 +94,9 @@ def shortcut_name(config_path: Path, default_config: Path) -> str:
     """File name of the shortcut. A launcher with its own ``--config`` gets its own name, so two do not clash."""
     if _is_default(config_path, default_config):
         return f"{_SHORTCUT_BASE}.lnk"
-    digest = hashlib.sha1(str(config_path).lower().encode("utf-8")).hexdigest()[:8]
+    # The same normal form as _is_default, so "C:/x/../y.json" and "c:\\y.json" name one shortcut.
+    normal = os.path.normcase(os.path.normpath(str(config_path)))
+    digest = hashlib.sha1(normal.encode("utf-8")).hexdigest()[:8]
     return f"{_SHORTCUT_BASE} ({digest}).lnk"
 
 
@@ -125,7 +129,7 @@ def _run_powershell(script: str, env_extra: dict[str, str]) -> str:
     env.update(env_extra)
     try:
         done = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            [POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
             capture_output=True,
             timeout=_POWERSHELL_TIMEOUT,
             env=env,
@@ -182,15 +186,23 @@ def _norm(path: str) -> str:
 
 
 def shortcut_state(config_path: Path, default_config: Path) -> str:
-    """"off" (no shortcut), "on" (it starts this launcher) or "other" (it exists but points somewhere else)."""
+    """"off" (no shortcut), "on" (it is exactly the shortcut ``create_shortcut`` writes: same program,
+    arguments and working folder) or "other" (anything else: ticking rewrites it, unticking never deletes it)."""
     lnk = _lnk_path(config_path, default_config)
     if not lnk.exists():
         return "off"
     try:
-        target = _run_powershell(_READ_SCRIPT, {"RCL_LNK": str(lnk)})
+        text = _run_powershell(_READ_SCRIPT, {"RCL_LNK": str(lnk)})
     except StartupError:
         return "other"
-    if target and _norm(target) == _norm(launch_target()[0]):
+    parts = text.replace("\r\n", "\n").split("\n")
+    if len(parts) != 3:
+        return "other"
+    target, arguments, folder = (part.strip() for part in parts)
+    program, _base, work_dir = launch_target()
+    wanted_args = subprocess.list2cmdline(shortcut_args(config_path, default_config))
+    if (target and _norm(target) == _norm(program) and arguments == wanted_args
+            and folder and _norm(folder) == _norm(work_dir)):
         return "on"
     return "other"
 
@@ -200,25 +212,31 @@ def wait_for_wsl(
     run: Callable[..., "subprocess.CompletedProcess"] = subprocess.run,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    distros: Iterable[str] = ("",),
 ) -> bool:
-    """Wait until ``wsl.exe -e true`` succeeds; True if WSL answered, False when the time ran out.
+    """Wait until ``wsl.exe [-d <distro>] -e true`` succeeds for every distro in ``distros`` ("" is the
+    default one); True when all answered, False when the time ran out first (then nothing is started: a
+    start that is not certain to work is not made at sign-in).
 
-    This blocks (up to the timeout plus one 30 s try), so call it off the GUI thread, for example from a
-    ``QThread`` or ``QThreadPool`` worker, and hand the result back with a signal.
+    This blocks (up to the timeout, plus at most one try of up to 30 s that began before it), so call it off
+    the GUI thread, for example from a ``QThread`` or ``QThreadPool`` worker, and hand the result back with a
+    signal. No try is begun once the time is up.
     """
+    waiting = list(dict.fromkeys(d.strip() for d in distros)) or [""]
     deadline = clock() + timeout_seconds
     while True:
-        try:
-            done = run(
-                ["wsl.exe", "-e", "true"],
-                capture_output=True,
-                timeout=30,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            if done.returncode == 0:
-                return True
-        except (OSError, subprocess.SubprocessError):
-            pass
+        for distro in list(waiting):
+            if clock() >= deadline:
+                return False
+            args = [WSL_EXE, *(["-d", distro] if distro else []), "-e", "true"]
+            try:
+                done = run(args, capture_output=True, timeout=30, creationflags=_CREATE_NO_WINDOW)
+                if done.returncode == 0:
+                    waiting.remove(distro)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if not waiting:
+            return True
         if clock() >= deadline:
             return False
         sleep(min(3.0, max(0.0, deadline - clock())))

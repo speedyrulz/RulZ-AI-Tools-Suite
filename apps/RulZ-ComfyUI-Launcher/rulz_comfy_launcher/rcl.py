@@ -10,6 +10,7 @@ When no launcher is running, ``--start`` and ``--status`` start one, hidden in t
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import subprocess
 import sys
@@ -44,8 +45,9 @@ EPILOG = """exit codes:
   0  done (with --wait: the configuration is running)
   2  wrong arguments, or a name that matches several configurations (use the id)
   3  no configuration has that name
-  4  the start was refused; the reasons are printed
-  5  the launcher cannot be reached, is closing, or is too old for rcl
+  4  the start was refused (also while the configuration is still stopping); the reasons are printed
+  5  the launcher cannot be reached, is closing, is waiting for an answer in its window, or is too old
+     for rcl
   6  --wait: the configuration failed or stopped
   7  --wait: still not running when the time was up
 
@@ -73,6 +75,17 @@ class NoLauncher(RclError):
 
 
 # ---------------------------------------------------------------------- the pipe
+def _pipe_busy(exc: OSError) -> bool:
+    """True when opening failed because every instance of the pipe is busy (another rcl is talking to the
+    launcher). Python's open() goes through the C runtime, which turns ERROR_PIPE_BUSY (231) into errno
+    EINVAL and leaves ``winerror`` unset, so both forms count. The path is our own pipe name, so EINVAL
+    has no other cause here; a real problem still ends when the connect time runs out."""
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return winerror == ERROR_PIPE_BUSY
+    return exc.errno == errno.EINVAL
+
+
 def open_pipe(path: str, timeout: float, wait_for_pipe: bool = False):
     """Open the launcher's pipe, trying again for up to ``timeout`` while it is busy. A pipe that is not
     there means no launcher runs, at once, unless ``wait_for_pipe`` (a launcher was just started)."""
@@ -86,7 +99,7 @@ def open_pipe(path: str, timeout: float, wait_for_pipe: bool = False):
         except PermissionError:
             raise RclError("The launcher's socket belongs to another Windows user.") from None
         except OSError as exc:
-            if getattr(exc, "winerror", None) != ERROR_PIPE_BUSY or _clock() >= deadline:
+            if not _pipe_busy(exc) or _clock() >= deadline:
                 raise RclError(f"The launcher could not be reached: {exc}") from None
         _sleep(0.1)
 

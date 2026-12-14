@@ -51,10 +51,24 @@ class _Connection(QObject):
     # -- events ---------------------------------------------------------------
     def _on_ready(self):
         if self.done:
-            self.socket.readAll()   # nothing more is wanted on this connection
+            self.socket.read(MAX_LINE + 1)   # nothing more is wanted on this connection: dropped
             return
-        self.buffer += bytes(self.socket.readAll().data())
-        self._examine()
+        self._pull()
+
+    def _pull(self):
+        """Read what has come in, never more than the line may still have (plus one byte, so a line that is
+        too long is seen at once), and look at it. Never readAll(): another program of this user could send
+        megabytes. Loops, because Qt signals readyRead only for new data."""
+        while not self.done:
+            room = MAX_LINE - len(self.buffer) + 1
+            if room <= 0:
+                self._drop()
+                return
+            data = bytes(self.socket.read(room).data())
+            if not data:
+                return
+            self.buffer += data
+            self._examine()
 
     def _on_timeout(self):
         if self.done:
@@ -67,8 +81,7 @@ class _Connection(QObject):
     def _on_disconnected(self):
         if not self.done:
             if self.socket.bytesAvailable():
-                self.buffer += bytes(self.socket.readAll().data())
-                self._examine()
+                self._pull()
             if not self.done:
                 if self.confirmed:
                     self.done = True
@@ -101,7 +114,8 @@ class _Connection(QObject):
         self.timer.stop()   # the deadline covers receiving only; the command may take a few seconds
         try:
             request: Any = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            # RecursionError: deeply nested arrays or objects, which is not a ValueError.
             answer = control.usage("The message is not valid JSON.")
         else:
             try:
@@ -192,6 +206,7 @@ class ControlServer(QObject):
                 socket.abort()
                 socket.deleteLater()
                 continue
+            socket.setReadBufferSize(MAX_LINE + 1)   # Qt never holds more unread bytes than one line
             connection = _Connection(self, socket)
             self._connections.append(connection)
             if socket.bytesAvailable():
