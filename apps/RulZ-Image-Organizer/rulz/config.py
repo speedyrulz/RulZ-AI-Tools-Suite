@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "RulZ Image Organizer"
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.10.0"
 
 IMAGE_EXTS = {
     ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif", ".webp",
@@ -45,9 +45,18 @@ def _data_dir_str() -> str:
 
 # Cached by the environment values: thumb_file()/face_crop_file() run once per grid tile (50k times for a big
 # timeline), and resolving the folder each time (Path.home(), Path objects, a mkdir) took seconds.
+def data_dir_unchecked() -> Path:
+    """data_dir() without making it (for a caller that reports a folder that can't be made)."""
+    return _data_root(os.environ.get("RULZ_DATA_DIR") or "", os.environ.get("LOCALAPPDATA") or "")
+
+
+def _data_root(override: str, local_appdata: str) -> Path:
+    return Path(override) if override else Path(local_appdata or Path.home()) / APP_NAME
+
+
 @lru_cache(maxsize=8)
 def _data_dir(override: str, local_appdata: str) -> Path:
-    root = Path(override) if override else Path(local_appdata or Path.home()) / APP_NAME
+    root = _data_root(override, local_appdata)
     root.mkdir(parents=True, exist_ok=True)
     return root
 

@@ -86,7 +86,8 @@ class AlbumsOverview(QWidget):
         if name is None:
             return
         try:
-            db.create_album(name)
+            with db.undoable(f"Create the album “{name}”"):
+                db.create_album(name)
         except AlbumNameTaken:  # made meanwhile
             dialogs.info(self, "New album", f"You already have an album called “{name}”.")
             return
@@ -193,7 +194,8 @@ class AlbumPage(QWidget):
         if name is None or name == a.name:
             return
         try:
-            db.rename_album(a.id, name)
+            with db.undoable(f"Rename the album “{a.name}” to “{name}”"):
+                db.rename_album(a.id, name)
         except AlbumNameTaken:
             dialogs.info(self, "Rename album", f"You already have an album called “{name}”.")
             return
@@ -209,7 +211,8 @@ class AlbumPage(QWidget):
                                "and in your library. Only the album is removed.", ok_text="Delete album",
                                danger=True):
             return
-        db.delete_album(a.id)
+        with db.undoable(f"Delete the album “{a.name}”"):
+            db.delete_album(a.id)
         if self.album_id == a.id:
             self.owner.back()
         self.ctx.data_changed()
@@ -220,14 +223,18 @@ class AlbumPage(QWidget):
     def _remove_selected(self):
         ids = self._ids()
         if ids and self.album_id:
-            self.ctx.db.remove_from_album(self.album_id, ids)
+            a = self.ctx.db.album(self.album_id)
+            with self.ctx.db.undoable(f"Remove {plural(len(ids), 'photo')} from “{a.name if a else 'the album'}”"):
+                self.ctx.db.remove_from_album(self.album_id, ids)
             self.grid.clear_selection()
             self.ctx.data_changed()
 
     def _use_as_cover(self):
         ids = self._ids()
         if len(ids) == 1 and self.album_id:
-            self.ctx.db.set_album_cover(self.album_id, ids[0])
+            a = self.ctx.db.album(self.album_id)
+            with self.ctx.db.undoable(f"Change the cover of “{a.name if a else 'the album'}”"):
+                self.ctx.db.set_album_cover(self.album_id, ids[0])
             self.grid.clear_selection()
             self.ctx.data_changed()
 

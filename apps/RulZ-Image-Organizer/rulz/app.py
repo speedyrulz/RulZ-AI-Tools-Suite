@@ -13,6 +13,7 @@ def _install_busy_handler() -> None:
     import sqlite3
 
     from .db import Gone
+    from .undo import CropKeepFailed
 
     default = sys.excepthook
     showing = False
@@ -21,6 +22,9 @@ def _install_busy_handler() -> None:
         if issubclass(exc_type, sqlite3.OperationalError) and "locked" in str(exc):
             return ("Library is busy", "RulZ is saving scan results right now, so this change wasn't saved. "
                     "Please try again in a moment.")
+        if issubclass(exc_type, CropKeepFailed):
+            return ("Couldn't remove the face", "The face's picture couldn't be kept for an undo (another program "
+                    "may have it open), so nothing was changed. Please try again in a moment.")
         if issubclass(exc_type, Gone) or (issubclass(exc_type, sqlite3.IntegrityError)
                                           and "FOREIGN KEY" in str(exc)):
             return ("Library changed", "That person, face or album was just changed by a scan, a regroup or "
@@ -51,6 +55,111 @@ def _install_busy_handler() -> None:
     sys.excepthook = hook
 
 
+ALREADY_OPEN = "RulZ Image Organizer is already open."
+
+
+def single_instance_lock():
+    """One RulZ per library: a lock file in the library's data folder, held until the app exits. Returns
+    (the held QLockFile, None), or (None, what to tell the user): ALREADY_OPEN when another RulZ has this
+    library open, or why the lock couldn't be made (RulZ doesn't start then: two copies on one library would
+    break undo). A lock left by a RulZ that crashed (its process is gone) is taken over."""
+    from PySide6.QtCore import QLockFile
+
+    from . import config
+
+    folder = config.data_dir_unchecked()
+    lock_file = folder / "rulz.lock"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return None, f"RulZ Image Organizer couldn't lock its library folder ({folder}): {e.strerror or e}"
+    lock = QLockFile(str(lock_file))
+    lock.setStaleLockTime(0)  # stale only when its process is gone, never by age (RulZ runs for days)
+    if lock.tryLock(0):
+        return lock, None
+    err = lock.error()
+    if err == QLockFile.LockError.LockFailedError:
+        return None, ALREADY_OPEN
+    reason = {QLockFile.LockError.PermissionError: "the folder can't be written to"}.get(
+        err, "the lock file couldn't be made")
+    return None, f"RulZ Image Organizer couldn't lock its library folder ({folder}): {reason}."
+
+
+def _upgrade_library(app) -> str:
+    """Once, for a library made before 1.10.0: rebuild its id tables so ids are never handed out again (undo
+    needs it; see Database.upgrade_ids). Before the window opens, so no other connection writes meanwhile. A copy
+    of the library as it was (library-before-1.10.0.db) is saved first, with a plain SQLite connection, before
+    this version opens it and adds anything; it is never overwritten by a later try. All of it, the check
+    included, runs off the UI thread; a window says so if it takes more than a second. If another program keeps
+    the library locked for more than BUSY_WAIT, nothing is done this time and the user is told. If it fails, the
+    app works as before with undo off. Returns "current", "done", "busy", "refused: why" or "failed: why"."""
+    import threading
+    import traceback
+
+    from . import config
+    import sqlite3
+
+    from .db import Database, LibraryBusy, backup_before_rebuild, library_needs_id_upgrade
+
+    path = config.db_path()
+    result: list[str] = []
+
+    def work():
+        try:
+            if not library_needs_id_upgrade(path):
+                result.append("current")
+                return
+            backup_before_rebuild(path)
+            d = Database()
+            try:
+                result.append(d.upgrade_ids(backup=False))
+            finally:
+                d.close()
+        except LibraryBusy:
+            result.append("busy")
+        except sqlite3.OperationalError as e:  # Database() opening (or migrating) a library that stays locked
+            if "locked" in str(e) or "busy" in str(e):
+                result.append("busy")
+            else:
+                traceback.print_exc()
+                result.append(f"failed: {e}")
+        except Exception as e:  # noqa: BLE001 - the window reports a library it can't open
+            traceback.print_exc()
+            result.append(f"failed: {e}")
+
+    t = threading.Thread(target=work, name="upgrade-ids", daemon=True)
+    t.start()
+    t.join(1.0)
+    if t.is_alive():
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+
+        note = QLabel("Updating your library for this version of RulZ…\nThis happens once and takes a moment.")
+        note.setWindowTitle(config.APP_NAME)
+        note.setAlignment(Qt.AlignCenter)
+        note.setContentsMargins(32, 24, 32, 24)
+        note.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
+        note.show()
+        while t.is_alive():
+            app.processEvents()
+            t.join(0.05)
+        note.close()
+    r = result[0] if result else "failed: no result"
+    if r == "busy":
+        _tell(config.APP_NAME, "RulZ couldn't update your library for undo, because another program is using "
+                               "it. RulZ works as usual, with undo off for now.\n\nClose other programs that use "
+                               "the library, then restart RulZ to turn undo on.")
+    elif r.startswith(("failed", "refused")):
+        print(f"Library update for undo {r}", file=sys.stderr)
+    return r
+
+
+def _tell(title: str, text: str) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    QMessageBox.information(None, title, text)
+
+
 def main() -> int:
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QIcon
@@ -76,14 +185,27 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(icon_file)))
     # Dark by default; RULZ_THEME=light|dark forces one. The first launch asks (and saves the answer).
     theme.apply(app)
+    lock, problem = single_instance_lock()  # held until main() returns; a crashed RulZ's lock is taken over
+    if lock is None:
+        _tell(config.APP_NAME, problem)
+        return 0 if problem == ALREADY_OPEN else 1
     if theme.env_override() is None and theme.saved_choice() is None:
         from .ui.dialogs import choose_theme_first_run
 
         choose_theme_first_run()
     _install_busy_handler()
+    try:
+        _upgrade_library(app)
+    except Exception:  # noqa: BLE001 - the app still starts; undo stays off
+        import traceback
+
+        traceback.print_exc()
     win = MainWindow()
     win.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        lock.unlock()
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import { ShareHost } from './components/ShareHost'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
-import { isNative, onBackButton, onPairingLink, onResume } from './lib/native'
+import { isNative, loadPrefStrict, onBackButton, onPairingLink, onResume, savePrefStrict } from './lib/native'
 import { Computers, Connecting } from './pages/Computers'
 import { Projects } from './pages/Projects'
 import { Settings } from './pages/Settings'
@@ -18,6 +18,7 @@ import { isDarkTheme, useApp } from './stores/app'
 import { useLink } from './stores/link'
 import { useModes } from './stores/modes'
 import { useUi } from './stores/ui'
+import { allLinks, setAppActive } from './stores/watchers'
 import { useWorkspace } from './stores/workspace'
 
 let started = false
@@ -32,6 +33,120 @@ function refreshModes(reconnected: boolean): void {
   const modes = useModes.getState()
   modes.forComputer(useLink.getState().currentId)
   void (reconnected ? modes.reconnected() : modes.refreshWanted())
+}
+
+/** A value of a tapped notification's link (rulzagent://open/project?c=<computer id>&tap=<mark>), if it has it. */
+function linkParam(url: string, name: string): string | null {
+  const m = new RegExp(`[?&]${name}=([^&#]*)`).exec(url)
+  if (!m) return null
+  try {
+    return decodeURIComponent(m[1]) || null
+  } catch {
+    return null
+  }
+}
+
+/** How long after a notification was posted its tap may still try a refused computer again. */
+const TAP_RETRY_MS = 5 * 60_000
+
+/**
+ * Taps handled within TAP_RETRY_MS (their one-time marks), kept across restarts: Android hands the same link over
+ * again when it restores the app. Older marks need no keeping: they never try anyway.
+ */
+let handledTaps: Promise<string[] | null> | null = null
+
+/** When a mark (`<id>.<ms>`, see ConnectionService.openIntent) was made, or null. */
+const markTime = (mark: string): number | null => {
+  const ms = Number(mark.slice(mark.lastIndexOf('.') + 1))
+  return mark.includes('.') && Number.isFinite(ms) && ms > 0 ? ms : null
+}
+
+/**
+ * What a tapped link may do:
+ * - `retry`: the owner's own try of a refused computer. Only a mark seen for the first time, made less than
+ *   TAP_RETRY_MS ago, and saved as handled before it counts.
+ * - `open`: opens the app on its computer without trying a refused one: no mark (the status: ongoing
+ *   notification, tile, widget; or a link from before 0.23.0), an old mark, or the handled marks can't be read
+ *   or saved. A restored launch is never a try, however many taps came since.
+ * - `ignore`: handled before (the activity restored from Recents, or the link delivered twice at start).
+ */
+async function tapKind(url: string): Promise<'retry' | 'open' | 'ignore'> {
+  const mark = linkParam(url, 'tap')
+  if (!mark) return 'open'
+  // Strict: a read or save that fails must not look like nothing handled, or like a kept mark.
+  handledTaps ??= loadPrefStrict<unknown>('handledTaps', []).then(
+    (v) => (Array.isArray(v) ? (v as string[]) : null),
+    () => null
+  )
+  const list = await handledTaps
+  if (list === null) return 'open'
+  if (list.includes(mark)) return 'ignore'
+  const made = markTime(mark)
+  const now = Date.now()
+  const recent = made !== null && now - made < TAP_RETRY_MS && made - now < 60_000
+  if (!recent) return 'open'
+  // Marked before the save: a second delivery of the same link meanwhile sees it.
+  list.push(mark)
+  const keep = list.filter((m) => {
+    const t = markTime(m)
+    return t !== null && now - t < TAP_RETRY_MS
+  })
+  list.splice(0, list.length, ...keep)
+  try {
+    await savePrefStrict('handledTaps', list)
+  } catch {
+    return 'open'
+  }
+  return 'retry'
+}
+
+/** Goes to the open project, once the workspace has it. */
+function showProject(): void {
+  if (!useWorkspace.getState().project) return
+  useUi.getState().go('workspace')
+  useUi.getState().setTab('chat')
+}
+
+/**
+ * A tapped notification: chooses its computer (if another one is on screen) and goes to its project once that
+ * computer's state has loaded. The tap can come before the saved computers have loaded (the app was started by it).
+ */
+function openFromNotification(computerId: string | null, retry: boolean): void {
+  const links = useLink.getState()
+  if (!links.loaded) {
+    const off = useLink.subscribe((s) => {
+      if (!s.loaded) return
+      off()
+      openFromNotification(computerId, retry)
+    })
+    return
+  }
+  const syncedAt = useWorkspace.getState().synced
+  const target = computerId && links.computers.some((c) => c.id === computerId) ? computerId : links.currentId
+  if (!target) return
+  if (target !== links.currentId) {
+    // Choosing a refused computer tries it: only on a tap that is about it, not on the status.
+    if (!retry && links.computers.find((c) => c.id === target)?.denied) return
+    links.select(target)
+  } else if (retry && computerId === target && link.state.kind === 'denied' && link.target?.id === target) {
+    // The tapped computer turned the phone away before: the tap is the owner's own try, like choosing it.
+    link.retryNow()
+  } else if (useWorkspace.getState().project) {
+    showProject()
+    return
+  }
+  // Once the computer's state has loaded (it may still be connecting, e.g. when the tap started the app). Given up after a while.
+  const off = useWorkspace.subscribe((s) => {
+    if (useLink.getState().currentId !== target) return stop()
+    if (s.synced <= syncedAt) return
+    stop()
+    showProject()
+  })
+  const timer = setTimeout(() => off(), 60_000)
+  const stop = (): void => {
+    clearTimeout(timer)
+    off()
+  }
 }
 
 /** Wires up the connection and the phone's buttons once. */
@@ -50,18 +165,31 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
     refreshModes(true)
   })
   let active = true
+  // The computer on screen's connection; the watchers of the other computers follow setAppActive (stores/watchers.ts).
   const updateBackoff = (): void => { link.backgroundIdle = !active && !useWorkspace.getState().running }
+  const setActive = (isActive: boolean): void => {
+    active = isActive
+    updateBackoff()
+    setAppActive(isActive)
+  }
   useWorkspace.subscribe(updateBackoff)
-  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => { active = isActive; updateBackoff() })
-  else document.addEventListener('visibilitychange', () => { active = document.visibilityState === 'visible'; updateBackoff() })
-  onResume(() => { active = true; updateBackoff(); void link.check(); refreshModes(false) })
+  if (isNative) void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
+  else document.addEventListener('visibilitychange', () => setActive(document.visibilityState === 'visible'))
+  onResume(() => {
+    setActive(true)
+    // Every connection: a refused one (wrong code, locked) stays as it is, the others reconnect or check they still work.
+    for (const l of allLinks()) void l.check()
+    refreshModes(false)
+  })
   onPairingLink((url) => {
-    // A tapped notification (rulzagent://open/project): go to the project; a pending approval shows itself.
+    // A tapped notification (rulzagent://open/project?c=<computer>): choose that computer and go to its project; a pending approval shows itself.
+    // Only a fresh tap counts as the owner's own try of a refused computer (see tapKind); one handled before (the
+    // app restored from Recents hands the same link over again) does nothing. The status only opens the app.
     if (/^rulzagent:\/\/open\b/i.test(url)) {
-      if (useWorkspace.getState().project) {
-        useUi.getState().go('workspace')
-        useUi.getState().setTab('chat')
-      }
+      void tapKind(url).then((kind) => {
+        if (kind === 'ignore') return
+        openFromNotification(linkParam(url, 'c'), kind === 'retry' && !/^rulzagent:\/\/open\/status\b/i.test(url))
+      })
       return
     }
     const parsed = parsePairingLink(url)

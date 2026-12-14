@@ -31,6 +31,15 @@ The app remembers the computer and reconnects by itself, also after the phone sl
 by itself, since every try counts towards the computer's limit; **Try again** on the banner does. The app's data
 (the computer's address and pairing code) is left out of Android backups.
 
+**Several computers** (0.23.0): pair more than one and every one stays connected, not only the one on screen. The
+Computers page shows each one's state (working, waiting for you, paused, idle with its project, offline, or why it
+turned the phone away). Notifications come from all of them, named by computer when you have more than one; their
+buttons answer on that computer, and tapping one opens that computer's project. The ongoing notification, the widget
+and the tile show the computer that needs you most. With the app closed, the other computers stay connected only
+while **Stay connected in the background** is on. A computer that turned the phone away (wrong code, locked) is only
+tried again when you open it or press **Try again**, also after the app restarts. You still work in one computer at a
+time; works with any RulZ Coding Agent version.
+
 ## What you can do
 
 - **Projects**: the project open on the computer shows at the top; open another, create one, or browse the
@@ -246,7 +255,7 @@ access listens there, and add the computer as `127.0.0.1`.
 ## Later
 
 Not in this version: notifications after Android stops the app
-(push notifications would need a cloud service), several computers at once.
+(push notifications would need a cloud service).
 
 ## License
 

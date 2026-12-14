@@ -5,9 +5,12 @@ import { LogoWordmark } from '../components/Logo'
 import { QrScanner } from '../components/QrScanner'
 import { Button, Field, IconButton, Input, Sheet, Spinner } from '../components/ui'
 import { cleanHost, DEFAULT_PORT, parsePairingLink, validHost, validPort, type Computer } from '../lib/computers'
+import { agentState } from '../lib/agentState'
 import { cn } from '../lib/format'
 import { link } from '../lib/remote'
+import { watchStatus, type WatchSummary } from '../lib/watchers'
 import { useLink } from '../stores/link'
+import { useWatchers } from '../stores/watchers'
 
 /** The computers this phone has paired with, and how to add one. */
 export function Computers() {
@@ -34,7 +37,8 @@ export function Computers() {
                   <Laptop size={20} className="shrink-0 text-accent" />
                   <span className="min-w-0">
                     <span className="block truncate text-[16px] font-medium">{c.name}</span>
-                    <span className="block truncate text-[13px] text-faint">
+                    <ComputerState computer={c} />
+                    <span className="block truncate text-[12px] text-faint">
                       {c.host}:{c.port}
                     </span>
                   </span>
@@ -79,6 +83,29 @@ export function Computers() {
       </Sheet>
     </div>
   )
+}
+
+/** What a computer is doing, in a few words, from its watcher: working, waiting, paused, idle or offline. */
+function computerStateLine(c: Pick<Computer, 'name' | 'denied'>, s: WatchSummary | undefined): { text: string; tone: string } {
+  if (c.denied && (!s || s.link.kind === 'denied' || s.link.kind === 'idle')) {
+    return { text: linkProblem({ kind: 'denied', reason: c.denied }, c.name)?.title ?? 'Connection refused', tone: 'text-danger-text' }
+  }
+  if (!s || s.link.kind === 'idle') return { text: 'Not watched while the app is in the background', tone: 'text-faint' }
+  if (s.link.kind === 'denied') return { text: linkProblem(s.link, c.name)?.title ?? 'Connection refused', tone: 'text-danger-text' }
+  if (s.link.kind === 'outdated') return { text: linkProblem(s.link, c.name)?.title ?? 'Needs an update', tone: 'text-warn-text' }
+  if (s.link.kind === 'connecting') return s.link.attempt === 0 ? { text: 'Connecting…', tone: 'text-faint' } : { text: 'Offline, I keep trying', tone: 'text-faint' }
+  const where = s.project ? ` · ${s.project.name}` : ''
+  const state = agentState(watchStatus(c.name, s)).state
+  if (state === 'waiting') return { text: `Waiting for you${where}`, tone: 'text-warn-text' }
+  if (state === 'paused') return { text: `Paused${where}`, tone: 'text-warn-text' }
+  if (state === 'working') return { text: `Working${where}`, tone: 'text-accent' }
+  return { text: s.project ? `Idle${where}` : 'Idle, no project open', tone: 'text-ok' }
+}
+
+function ComputerState({ computer }: { computer: Computer }) {
+  const summary = useWatchers((s) => s.summaries[computer.id])
+  const line = computerStateLine(computer, summary)
+  return <span className={cn('block truncate text-[13px]', line.tone)}>{line.text}</span>
 }
 
 function AddComputer({ onDone }: { onDone: () => void }) {

@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import html
 import os
+import sqlite3
 import threading
 from datetime import datetime
 
 import numpy as np
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import (QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer,
+                            Signal)
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QScrollArea, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
@@ -313,6 +315,13 @@ class ViewerPage(QWidget):
         self._embed_sig.done.connect(self._face_embedded)
         self._embeds = 0       # drawn boxes still being embedded (busy cursor while > 0)
         self._embed_ctx: dict[int, tuple] = {}
+        # Drawn faces read and waiting for their "Who is this?": one dialog at a time, each face its own step.
+        self._tag_queue: list[tuple] = []
+        self._tagging = False
+        self._tag_timer = QTimer(self)
+        self._tag_timer.setSingleShot(True)
+        self._tag_timer.setInterval(200)
+        self._tag_timer.timeout.connect(self._next_tag)
         self._faces: list[Face] = []
         self._ai_mode = "off"
         self._hl_person: int | None = None  # whose face to mark in every photo (a person's timeline)
@@ -659,35 +668,52 @@ class ViewerPage(QWidget):
                     lambda: self._assign(face))
         if face.person_id and not face.person_name:
             m.addAction(theme.icon("edit"), "Name this person…", lambda: self._name(face))
+        who = face.person_name or "this person"
         if face.person_id:
             if face.assigned_by != "user":
-                m.addAction(theme.icon("check"), f"Confirm it's {face.person_name or 'this person'}",
-                            lambda: self._apply(lambda: db.assign_faces([face.id], face.person_id)))
-            m.addAction(theme.icon("block"), f"Not {face.person_name or 'this person'}",
-                        lambda: self._apply(lambda: db.unassign_faces([face.id])))
+                m.addAction(theme.icon("check"), f"Confirm it's {who}",
+                            lambda: self._apply(lambda: db.assign_faces([face.id], face.person_id),
+                                                f"Confirm a face is {who}"))
+            m.addAction(theme.icon("block"), f"Not {who}",
+                        lambda: self._apply(lambda: db.unassign_faces([face.id]), f"Take a face away from {who}"))
             m.addAction(theme.icon("people"), f"Go to {face.person_name or 'this person'}",
                         lambda: self.ctx.open_person(face.person_id))
         m.addSeparator()
         if face.manual:
             m.addAction(theme.icon("delete"), "Remove this face tag", lambda: self._apply(
-                lambda: (db.delete_faces([face.id]), db.cleanup_people())))
+                lambda: (db.delete_faces([face.id]), db.cleanup_people()), "Remove a face tag"))
         else:
-            m.addAction(theme.icon("close"), "Not a face / ignore", lambda: self._apply(lambda: db.ignore_faces([face.id])))
+            m.addAction(theme.icon("close"), "Not a face / ignore", lambda: self._apply(
+                lambda: db.ignore_faces([face.id]), "Mark a face as not a face"))
         m.exec(pos)
         if self.isVisible():
             self.setFocus()  # ← / → browse again after a choice made from the info panel
 
-    def _apply(self, fn):
-        fn()
+    def reload_after_undo(self):
+        """An undo changed this photo's faces or favourite: show them as they are now."""
+        ph = self._photo()
+        if ph is None:
+            self._load()  # says the photo is gone
+            return
+        self._show_favorite(ph.favorite)
+        self._load_faces()
+
+    def _apply(self, fn, label: str | None = None):
+        with self.ctx.db.undoable(label):
+            fn()
         self.changed = True
         self.ctx.data_changed(quiet=True)
         self._load_faces()
 
     def _assign(self, face: Face):
-        pid = dialogs.pick_person(self, self.ctx.db, title="Who is this?",
-                                  exclude={face.person_id} if face.person_id else None)
-        if pid is not None:
-            self._apply(lambda: self.ctx.db.assign_faces([face.id], pid))
+        db = self.ctx.db
+        with db.undoable("Tag a face") as step:  # a new name makes the person first: one step with the tag
+            pid = dialogs.pick_person(self, db, title="Who is this?",
+                                      exclude={face.person_id} if face.person_id else None)
+            if pid is not None:
+                p = db.person(pid)
+                step.label = f"Tag a face as {p.display_name if p else 'someone'}"
+                self._apply(lambda: db.assign_faces([face.id], pid))
 
     def _name(self, face: Face):
         if dialogs.rename_person(self, self.ctx.db, face.person_id) is not None:
@@ -710,6 +736,27 @@ class ViewerPage(QWidget):
     def _face_embedded(self, gen: int, found, err: str):
         self._embeds -= 1
         QGuiApplication.restoreOverrideCursor()
+        self._tag_queue.append((gen, found, err))
+        self._next_tag()
+
+    def _next_tag(self):
+        """Ask about the next drawn face, unless a naming dialog (or another edit's dialog) is open: a second box
+        read meanwhile waits for it, so each tag is its own undo step and a cancel takes back only its own face."""
+        if self._tagging or not self._tag_queue:
+            return
+        if self.ctx.db._undo_depth:
+            self._tag_timer.start()  # after that edit's dialog has closed
+            return
+        gen, found, err = self._tag_queue.pop(0)
+        self._tagging = True
+        try:
+            self._tag_face(gen, found, err)
+        finally:
+            self._tagging = False
+            if self._tag_queue:  # also after a failed tag: the boxes drawn meanwhile still get asked about
+                self._tag_timer.start()
+
+    def _tag_face(self, gen: int, found, err: str):
         if gen != self._gen:
             return  # the user left that photo while the face was being read
         ph, pil = self._embed_ctx.get(gen, (None, None))
@@ -723,21 +770,48 @@ class ViewerPage(QWidget):
             dialogs.info(self, "Photo removed", "This photo was removed from your library while the face was "
                                                 "being read, so the face wasn't added.")
             return
-        face_id = db.insert_face(ph.id, found, manual=True)
+        # One step: the new face, a new person if a new name is typed, and the tag (never inside another edit's
+        # step: _next_tag waits for that one to close). Each part is saved on its own, so a part that fails after
+        # the face was added says so plainly.
+        pid = None
+        added = False
+        unnamed = False
         try:
-            imaging.save_face_crop(pil, found.box, config.face_crop_path(face_id))
-        except OSError:
-            pass
-        # SQLite may have handed out a just-removed face's id: its old crop must not stay cached.
-        ThumbLoader.instance().invalidate(config.face_crop_file(face_id))
-        pid = dialogs.pick_person(self, db, title="Who is this?")
-        if pid is None:
-            db.delete_faces([face_id])
-        else:
-            db.assign_faces([face_id], pid)
-            self.changed = True
-            self.ctx.data_changed(quiet=True)
-        self._load_faces()
+            with db.undoable("Tag a face") as step:
+                face_id = db.insert_face(ph.id, found, manual=True)
+                added = True
+                try:
+                    imaging.save_face_crop(pil, found.box, config.face_crop_path(face_id))
+                except OSError:
+                    pass
+                ThumbLoader.instance().invalidate(config.face_crop_file(face_id))
+                try:
+                    pid = dialogs.pick_person(self, db, title="Who is this?")
+                    if pid is None:
+                        # Made in this same step: nothing to keep aside for an undo.
+                        with db.transaction():
+                            db.delete_faces([face_id], keep_for_undo=False)
+                            # A scan may have grouped the face meanwhile and made it someone's profile photo.
+                            db.cleanup_people()
+                        added = False
+                        step.drop()  # nothing is left of it
+                    else:
+                        p = db.person(pid)
+                        step.label = f"Tag a face as {p.display_name if p else 'someone'}"
+                        db.assign_faces([face_id], pid)
+                        added = False
+                except sqlite3.Error:
+                    pid = None
+                    step.label = "Add a face"
+                    unnamed = True
+        finally:
+            if pid is not None or added:
+                self.changed = True
+                self.ctx.data_changed(quiet=True)
+            self._load_faces()
+        if unnamed:
+            dialogs.info(self, "Face not named", "The face was added but not named."
+                         + (" Press Ctrl+Z to remove it." if dialogs.undo_hint(self) else ""))
 
     # ---- toggles / keys -------------------------------------------------------
     def _toggle_faces(self):
@@ -755,6 +829,7 @@ class ViewerPage(QWidget):
     def close_viewer(self):
         self._gen += 1  # ignore a decode (and a face read) still in flight
         self._embed_ctx.clear()
+        self._tag_queue.clear()
         self._loading = False
         self.unsetCursor()
         self.pil = None
