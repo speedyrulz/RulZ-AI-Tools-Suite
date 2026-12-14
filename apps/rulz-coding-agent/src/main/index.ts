@@ -268,7 +268,7 @@ async function main(): Promise<void> {
   })
   // ---- Save to GitHub (this computer only; the model is never involved) ----
   const githubRunner = new ProcessRunner()
-  const github = new GithubSaver({ dir: join(userData, 'github'), run: githubRunner.run })
+  const github = new GithubSaver({ dir: join(userData, 'github'), run: githubRunner.run, userData })
 
   /** Refuses while a batch run, the queue or a save to GitHub runs: the handlers that start a task, change the project or its history. */
   const assertIdle = (): void => {

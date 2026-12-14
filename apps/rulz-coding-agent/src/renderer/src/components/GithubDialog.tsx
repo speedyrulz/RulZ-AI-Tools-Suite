@@ -8,22 +8,21 @@ import { Badge, Button, Dialog, Input } from './ui'
 
 type View = { kind: 'working'; text: string } | { kind: 'error'; text: string } | { kind: 'plan'; plan: GithubPlan }
 
-const SHOWN = 12
-
-/** A list that shows its first entries and how many more there are. */
+/** A list of every entry (it scrolls when long), with how many there are. */
 function Names({ title, names, children }: { title: string; names: string[]; children?: ReactNode }) {
   if (!names.length) return null
   return (
     <div>
-      <div className="text-[13px] text-text">{title}</div>
+      <div className="text-[13px] text-text">
+        {title} ({names.length.toLocaleString('en-US')})
+      </div>
       {children}
-      <ul className="mt-1 space-y-0.5 font-mono text-[12px] text-muted">
-        {names.slice(0, SHOWN).map((n) => (
+      <ul className="mt-1 max-h-40 space-y-0.5 overflow-auto font-mono text-[12px] text-muted">
+        {names.map((n) => (
           <li key={n} className="truncate" title={n}>
             {n}
           </li>
         ))}
-        {names.length > SHOWN && <li className="font-sans">and {names.length - SHOWN} more</li>}
       </ul>
     </div>
   )
@@ -202,7 +201,7 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             <Names title="Always left out (keys, settings with passwords, installed packages, workflows)" names={plan.leftOut.fixed} />
             <Names title="Left out by you" names={plan.leftOut.owner} />
             <Names title="These folders are separate git projects and are not saved" names={plan.leftOut.nested} />
-            <Names title="Sent, but not checked for secrets (not text, or too big)" names={plan.leftOut.notScanned} />
+            <Names title="Pictures, fonts, archives and other binary files sent (the text inside them was checked)" names={plan.leftOut.binaries} />
             <div>
               <div className="text-[13px] text-text">Description of this save</div>
               <pre className="mt-1 max-h-32 overflow-auto rounded-md border border-border bg-panel-2 px-2.5 py-1.5 text-[12px] whitespace-pre-wrap">{plan.message}</pre>
@@ -212,7 +211,10 @@ export function GithubDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                 </p>
               )}
             </div>
-            <p className="text-[12px]">No passwords or keys were found. The check can't find every secret, so look over what you save.</p>
+            <p className="text-[12px]">
+              {plan.checked.toLocaleString('en-US')} file{plan.checked === 1 ? '' : 's'} checked for passwords and keys. The check can't find every secret (a short,
+              plain password looks like any other word), so look over what you save.
+            </p>
           </>
         )}
       </div>

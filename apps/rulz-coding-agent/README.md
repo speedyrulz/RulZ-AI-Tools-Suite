@@ -210,7 +210,8 @@ The **Queue** list above the message box shows each request with its state (wait
 **Save to GitHub** in the top bar backs the open project up to a **private** repository under your own GitHub account.
 The app does every step itself; the model is never involved. It needs [Git for Windows](https://git-scm.com) and the
 [GitHub CLI](https://cli.github.com) (`gh`), signed in once with `gh auth login` in a terminal. Both are taken from
-the computer's PATH, never from the project folder.
+the computer's PATH, never from the project folder. Git must be 2.32 or newer: the app runs it with none of your own
+git settings (no global or system config, an empty home folder for git, no hooks).
 
 - **The first save** asks for the repository's name (the project folder's name, cleaned up) and makes a new private
   repository for it, with its wiki, issues and GitHub Actions turned off. If you already have a repository with that
@@ -220,25 +221,42 @@ the computer's PATH, never from the project folder.
   tasks since the last save). Nothing is sent until you press **Save to GitHub** there. When it's done, the
   conversation shows a link to the repository.
 - **What is saved**: the project's files, following its own `.gitignore` files. Your own `.git` folder, if the
-  project has one, is never read or changed: the app keeps its own copy of the history in its data folder.
-- **Always left out**: `node_modules/`, `.env` and `.env.*`, key and certificate files (`*.pem`, `*.key`,
-  `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`), `.npmrc`,
-  `.netrc`, `.pypirc`, Terraform state, `.venv/`, `venv/`, `__pycache__/`, `.DS_Store`, `Thumbs.db` and
-  `.github/workflows/` (workflows would run on GitHub on your Actions minutes). If a `.gitignore` lets one of these
-  back in (`!.env`), the save stops rather than sending it. Folders that are git projects of their own are left out
-  and named.
-- **Stops the save**: files over 50 MB, links or junctions that lead outside the project, and anything that looks like
-  a password or key: private keys, AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe and Hugging Face keys, and
-  long random values given to names like `password`, `secret`, `token` or `api_key`. A task title that looks
+  project has one, is never read or changed: the app keeps its own copy of the history in its data folder. It saves
+  one project folder: not a whole drive, your user folder, a folder that holds the app's own data, anything inside
+  Windows or Program Files, or a folder with more than 20,000 files.
+- **Always left out**: `node_modules/`, `.env`, `.env.*`, `*.env`, `.envrc`, `.dev.vars`, key and certificate
+  files (`*.pem`, `*.key`, `*.p8`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.ppk`, `id_rsa*`, `id_ed25519*`,
+  `id_ecdsa*`), password vaults (`*.kdbx`), `.npmrc`, `.netrc`, `.pypirc`, `.yarnrc.yml`, `.git-credentials`,
+  `credentials` and `credentials.*`, `service-account*.json`, the folders `.aws/`, `.ssh/` and `.gnupg/`, Terraform
+  state and `*.tfvars`, `.venv/`, `venv/`, `__pycache__/`, `.DS_Store`, `Thumbs.db` and `.github/workflows/`
+  (workflows would run on GitHub on your Actions minutes). **Databases are never saved** (`*.db`, `*.sqlite`,
+  `*.sqlite3`): they often hold people's data and sign-ins. Names are matched the way Windows reads them, so `.env.`
+  or `.env ` (a trailing dot or space) counts as `.env`. If a `.gitignore` lets one of these back in (`!.env`), the
+  save stops rather than sending it. Folders that are git projects of their own are left out and named.
+- **What is checked**: every file that would be sent, up to the 50 MB limit, is read to its end, whatever its size.
+  Text files (UTF-8 or UTF-16) are read line by line; in binary files the readable text inside them is checked.
+  Pictures, PDFs, archives, fonts, WebAssembly, sound and video are sent after that check (the dialog lists them);
+  any other binary file stops the save. The dialog says how many files were checked.
+- **Stops the save**: files over 50 MB, folder and file links (symbolic links and junctions), a link that appears or a
+  file that changes while the save is being checked, binary files of a kind the check can't read, and anything that
+  looks like a password or key: private keys (also PGP), AWS, GitHub, OpenAI, Anthropic, Slack, Google, Stripe,
+  Hugging Face, npm, SendGrid, Twilio and Azure storage keys, Google service account keys, JSON web tokens, passwords
+  in web addresses (`https://user:password@host`), and long random values given to names like `password`,
+  `secret`, `token` or `api_key`. A task title that looks
   like it holds a key is left out of the save's description (the dialog says so). The dialog names the file and line and shows only the first 4 characters. Take the secret out (a
   `.env` file is never sent), or press **Leave this file out**: that list is kept in the app's data, not in the
-  project.
-- **Limits of the check**: it looks for common kinds of keys, so it can't find every secret. Binary files, and text
-  files over 8 MB, are sent without being read through (the dialog lists them). Look over what you save.
+  project, and holds at most 500 files and folders (leave out a whole folder instead).
+- **Limits of the check**: it looks for common kinds of keys, so it can't find every secret. Short or plain passwords
+  (`hunter2`, `password = summer2024`) look like any other word and are not found. Hard links (a second name for
+  the same file somewhere else on the disk) can't be told apart from ordinary files, so one inside the project is
+  sent. A secret that was already saved to GitHub stays in the repository's history when you take it out later:
+  change that password or key. Look over what you save.
 - **Safe by design**: the app never makes a repository public and never forces a push. Before every push it checks
   that the repository is still private, still the one it made (same id and name, not renamed or moved) and still
   yours; otherwise it stops. If the repository on GitHub has changes the app didn't make, the save stops rather than
-  overwriting them. If the app's data folder was lost (a new PC), the next save carries on from what is on GitHub.
+  overwriting them. If the app's data folder was lost (a new PC), the next save carries on from what is on GitHub, and
+  so does one after a save that was cut off mid-way. If the project's saved repository details look damaged, the app
+  asks for a repository name again instead of using them.
 - **This computer only**: the phone can't start a save or see this dialog, and nothing else (a task, the queue, a
   practice run, Undo, a check) runs while a save is going.
 

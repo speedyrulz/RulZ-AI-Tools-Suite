@@ -8,11 +8,12 @@
 // - It never makes a repository public, never pushes into one it didn't create, and never forces a push.
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import { basename, join, resolve, sep } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, join, parse, resolve, sep } from 'node:path'
 import type { GithubPlan, GithubProblem, GithubRepoInfo, GithubSaved, GithubStatus, TaskRecord } from '@shared/types'
 import { projectKey } from '../project/store'
-import { decodeText, excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutBy, scanText } from './secrets'
-import { credentialHelper, findPrograms, ghEnv, gitEnv, type Programs, type RunResult, type Runner } from './tools'
+import { excludeLine, FIXED_EXCLUDES, fixedExcludeOf, leftOutBy, scanBlob, scanText } from './secrets'
+import { credentialHelper, findPrograms, ghEnv, gitEnv, gitVersionOk, OLD_GIT, type Programs, type RunResult, type Runner } from './tools'
 
 /** The project as the save sees it: its folder, its saved data (read and written), and how to save that data. */
 export interface SaveTarget {
@@ -32,14 +33,20 @@ export interface GithubSaverDeps {
   /** The environment the programs' own is built from (tests pass a fake one). */
   baseEnv?: NodeJS.ProcessEnv
   maxFileBytes?: number
-  maxScanBytes?: number
+  /** More files than this: not one project folder (default 20,000). */
+  maxFiles?: number
+  /** Where the app keeps its data (default: the folder above `dir`), the owner's home folder, and system folders: never saved. */
+  userData?: string
+  home?: string
+  systemDirs?: string[]
   now?: () => number
 }
 
 export const SAVING_MESSAGE = 'Saving to GitHub. Wait for it to finish.'
 const MAX_FILE_BYTES = 50 * 1024 * 1024
-/** Text files bigger than this are sent but not read through for secrets (listed in the confirm dialog). */
-const MAX_SCAN_BYTES = 8 * 1024 * 1024
+const MAX_FILES = 20_000
+/** At most this many files and folders left out by the owner. */
+export const MAX_LEFT_OUT = 500
 const PLAN_TTL_MS = 30 * 60_000
 const LOCAL_MS = 5 * 60_000
 /** Staging and reading a big project's files. */
@@ -69,6 +76,37 @@ export function cleanRepoName(folder: string): string {
 export function repoNameProblem(name: string): string | null {
   if (!NAME_RE.test(name) || name === '.' || name === '..' || /\.git$/i.test(name))
     return 'A repository name can only have letters, digits, ".", "-" and "_" (at most 100), and can\'t start with "-".'
+  return null
+}
+
+/**
+ * The stored repository, checked before any use: GitHub's naming rules, `fullName` exactly `owner/name`, the url exactly
+ * `https://github.com/owner/name`, a positive id. Anything else is no repository (the owner is asked for a name again).
+ */
+export function validRepo(x: unknown): GithubRepoInfo | null {
+  if (!x || typeof x !== 'object') return null
+  const r = x as Record<string, unknown>
+  if (typeof r.owner !== 'string' || !LOGIN_RE.test(r.owner) || typeof r.name !== 'string' || repoNameProblem(r.name)) return null
+  const fullName = `${r.owner}/${r.name}`
+  if (r.fullName !== fullName || r.url !== `https://github.com/${fullName}`) return null
+  if (typeof r.id !== 'number' || !Number.isSafeInteger(r.id) || r.id <= 0) return null
+  const lastSavedAt = typeof r.lastSavedAt === 'number' && Number.isFinite(r.lastSavedAt) ? r.lastSavedAt : undefined
+  const lastCommit = typeof r.lastCommit === 'string' && /^[0-9a-f]{40,64}$/.test(r.lastCommit) ? r.lastCommit : undefined
+  return { owner: r.owner, name: r.name, id: r.id, fullName, url: r.url, ...(lastSavedAt !== undefined ? { lastSavedAt } : {}), ...(lastCommit ? { lastCommit } : {}) }
+}
+
+/** Why a folder can't be saved as one project: a drive, the home folder, the app's own data, or inside a system folder. */
+export function rootProblem(root: string, where: { home: string; userData: string; systemDirs: string[] }): string | null {
+  const norm = (p: string): string => resolve(p).replace(/[\\/]+$/, '').toLowerCase()
+  const r = norm(root)
+  if (norm(parse(resolve(root)).root) === r) return 'Save to GitHub is for one project folder, not a whole drive.'
+  if (r === norm(where.home)) return 'Save to GitHub is for one project folder, not your whole user folder.'
+  const data = norm(where.userData)
+  if (data === r || data.startsWith(r + sep)) return "This folder holds the app's own data. Save to GitHub is for one project folder."
+  for (const d of where.systemDirs) {
+    const sys = norm(d)
+    if (r === sys || r.startsWith(sys + sep)) return `Save to GitHub doesn't save folders inside ${d}.`
+  }
   return null
 }
 
@@ -125,14 +163,14 @@ export class GithubSaver {
   private readonly find: NonNullable<GithubSaverDeps['find']> | undefined
   private readonly remoteUrl: (owner: string, name: string) => string
   private readonly maxFileBytes: number
-  private readonly maxScanBytes: number
+  private readonly maxFiles: number
   private readonly now: () => number
 
   constructor(private readonly deps: GithubSaverDeps) {
     this.find = deps.find
     this.remoteUrl = deps.remoteUrl ?? ((owner, name) => `https://github.com/${owner}/${name}.git`)
     this.maxFileBytes = deps.maxFileBytes ?? MAX_FILE_BYTES
-    this.maxScanBytes = deps.maxScanBytes ?? MAX_SCAN_BYTES
+    this.maxFiles = deps.maxFiles ?? MAX_FILES
     this.now = deps.now ?? Date.now
   }
 
@@ -157,7 +195,7 @@ export class GithubSaver {
   }
 
   status(t: SaveTarget): GithubStatus {
-    return { repo: t.data.github ?? null, leftOut: [...(t.data.githubLeftOut ?? [])] }
+    return { repo: validRepo(t.data.github), leftOut: [...(t.data.githubLeftOut ?? [])] }
   }
 
   /** "Leave this file out" (or put it back): kept in the project's app data, never in the project. */
@@ -168,8 +206,12 @@ export class GithubSaver {
     if (!rel || rel.length > 500 || rel.split('/').some((p) => p === '..' || p === '.' || !p) || /^[A-Za-z]:/.test(rel) || /[\0\n\r]/.test(rel))
       throw new Error('That is not a file in the project.')
     const list = (t.data.githubLeftOut ?? []).filter((p) => p.toLowerCase() !== rel.toLowerCase())
-    if (leave !== false) list.push(rel)
-    t.data.githubLeftOut = list.slice(-500)
+    if (leave !== false) {
+      // Never forgotten silently: past the limit, the owner is told instead.
+      if (list.length >= MAX_LEFT_OUT) throw new Error(`At most ${MAX_LEFT_OUT} files and folders can be left out. Leave out a whole folder instead, or put some back.`)
+      list.push(rel)
+    }
+    t.data.githubLeftOut = list
     // A plan made before this no longer says what would be sent.
     this.plan = null
     await t.persist()
@@ -184,6 +226,25 @@ export class GithubSaver {
 
   private get noHooks(): string {
     return join(this.deps.dir, 'no-hooks')
+  }
+
+  /** git's home folders point here: empty, so no per-user git file is read. */
+  private get emptyHome(): string {
+    return join(this.deps.dir, 'empty-home')
+  }
+
+  private get gitEnvNow(): NodeJS.ProcessEnv {
+    return gitEnv(this.emptyConfig, this.deps.baseEnv, this.emptyHome)
+  }
+
+  /** git and gh, and a git new enough to keep the owner's own settings out. */
+  private async programs(root: string): Promise<Programs> {
+    const p = await findPrograms(root, this.find)
+    await fs.mkdir(this.emptyHome, { recursive: true })
+    await fs.writeFile(this.emptyConfig, '', 'utf8')
+    const v = await this.deps.run(p.git, ['--version'], { env: this.gitEnvNow, cwd: this.deps.dir, timeoutMs: LOCAL_MS })
+    if (v.code !== 0 || !gitVersionOk(String(v.stdout))) throw new Error(OLD_GIT)
+    return p
   }
 
   private gitDirOf(root: string): string {
@@ -247,7 +308,7 @@ export class GithubSaver {
     // Only the commands that read the project's files run in it (pathspecs like '.' are read from there); the rest,
     // and everything that talks to GitHub, run in the app's folder. git itself is started by its absolute path.
     return this.deps.run(p.git, full, {
-      env: gitEnv(this.emptyConfig, this.deps.baseEnv),
+      env: this.gitEnvNow,
       cwd: opts.workTree ? root : this.deps.dir,
       timeoutMs: opts.timeoutMs ?? LOCAL_MS,
       input: opts.input,
@@ -273,7 +334,7 @@ export class GithubSaver {
     )
     if (!exists) {
       const r = await this.deps.run(p.git, ['-c', 'init.defaultBranch=main', 'init', '--quiet', '--bare', dir], {
-        env: gitEnv(this.emptyConfig, this.deps.baseEnv),
+        env: this.gitEnvNow,
         cwd: this.deps.dir,
         timeoutMs: LOCAL_MS
       })
@@ -346,20 +407,18 @@ export class GithubSaver {
     if (owner !== login.login) throw new Error('This save is out of date. Press Save to GitHub again.')
     if (await this.repo(p, owner, name)) throw new Error(`You already have a repository named ${owner}/${name} on GitHub. Pick another name: the app only saves into a repository it made.`)
     // No --source and no --push: the repository is made empty, and the push below is the app's own.
-    const made = await this.gh(p, ['repo', 'create', `${owner}/${name}`, '--private', '--disable-wiki', '--disable-issues'])
+    // github.com named in the argument: gh's default host or GH_HOST never decides where it goes.
+    const made = await this.gh(p, ['repo', 'create', `github.com/${owner}/${name}`, '--private', '--disable-wiki', '--disable-issues'])
     if (made.code !== 0) throw new Error(`GitHub didn't make the repository ${owner}/${name}: ${firstLine(made)}`)
     const r = await this.repo(p, owner, name)
     if (!r || typeof r.id !== 'number' || typeof r.full_name !== 'string') throw new Error(`GitHub made ${owner}/${name} but didn't describe it. Try Save to GitHub again.`)
     if (r.private !== true) throw new Error(`GitHub made ${owner}/${name}, but not as a private repository. Nothing was sent; check it on GitHub.`)
     if (typeof r.owner?.login !== 'string' || r.owner.login.toLowerCase() !== login.login.toLowerCase())
       throw new Error(`GitHub made ${owner}/${name} under another owner. Nothing was sent; check it on GitHub.`)
-    const repo: GithubRepoInfo = {
-      owner,
-      name,
-      id: r.id,
-      fullName: r.full_name,
-      url: typeof r.html_url === 'string' && /^https:\/\/github\.com\//.test(r.html_url) ? r.html_url : `https://github.com/${owner}/${name}`
-    }
+    // Exactly as GitHub names it (its case), and the link built from that, never taken from the answer as it is.
+    const [madeOwner, madeName] = r.full_name.split('/')
+    const repo = validRepo({ owner: madeOwner, name: madeName, id: r.id, fullName: r.full_name, url: `https://github.com/${r.full_name}` })
+    if (!repo) throw new Error(`GitHub made ${owner}/${name} but described it oddly (${r.full_name}). Nothing was sent; check it on GitHub.`)
     // Kept at once: from now on this is the repository the app made, and later saves push into it.
     t.data.github = repo
     await t.persist()
@@ -395,15 +454,35 @@ export class GithubSaver {
 
   private async prepareNow(t: SaveTarget, name: string | undefined): Promise<GithubPlan> {
     this.plan = null
-    const p = await findPrograms(t.root, this.find)
+    const badRoot = rootProblem(t.root, {
+      home: this.deps.home ?? homedir(),
+      userData: this.deps.userData ?? dirname(this.deps.dir),
+      systemDirs: this.deps.systemDirs ?? systemDirs()
+    })
+    if (badRoot) throw new Error(badRoot)
+    const p = await this.programs(t.root)
     const login = await this.login(p)
-    const stored = t.data.github
+    // Damaged details (an edited or broken data file) are never used: the owner names a repository again.
+    let damaged = false
+    if (t.data.github !== undefined && !validRepo(t.data.github)) {
+      delete t.data.github
+      await t.persist()
+      damaged = true
+    }
+    const stored = validRepo(t.data.github)
     let target: Plan['repo']
     if (stored) {
       await this.verify(p, stored, login)
       target = { owner: stored.owner, name: stored.name, isNew: false }
     } else {
       const proposed = cleanRepoName(basename(resolve(t.root)))
+      if (damaged)
+        return {
+          status: 'name',
+          login: login.login,
+          proposed,
+          why: "This project's saved GitHub details were damaged, so the app can't tell which repository it made. Choose a new name."
+        }
       if (!name) return { status: 'name', login: login.login, proposed }
       const bad = repoNameProblem(name)
       if (bad) return { status: 'name', login: login.login, proposed: name, why: bad }
@@ -420,9 +499,13 @@ export class GithubSaver {
     if (!parent && stored) parent = await this.fetchMain(p, t.root, stored)
 
     const staged = await this.stage(p, t)
+    const tree = String((await this.gitOk(p, t.root, ['write-tree'])).stdout).trim()
+    // The project may have changed while git read it (a folder swapped for a link to somewhere else): what was staged
+    // must still be exactly the project's own files.
+    const recheck = staged.problems.length ? [] : await this.recheck(p, t, staged.blobs)
     const { message, omitted } = commitMessage(t.data.tasks, stored?.lastSavedAt)
-    const problems = [...staged.problems, ...scanText(message, '').map((h) => ({ file: '', line: h.line, what: `${h.kind} in the commit message`, masked: h.masked }))]
-    const { hits, notScanned } = await this.scan(p, t.root, staged.blobs)
+    const problems = [...staged.problems, ...recheck, ...scanText(message, '').map((h) => ({ file: '', line: h.line, what: `${h.kind} in the commit message`, masked: h.masked }))]
+    const { hits, binaries } = await this.scan(p, t.root, staged.blobs)
     problems.push(...hits)
     if (problems.length) {
       const secrets = problems.some((x) => x.masked)
@@ -430,11 +513,10 @@ export class GithubSaver {
         status: 'blocked',
         why: secrets
           ? 'Nothing was sent: these look like passwords or keys. Take them out of the files (keep them in a .env file, which is never sent), or leave the file out.'
-          : 'Nothing was sent: these files are never sent to GitHub. Leave them out, or move them.',
+          : "Nothing was sent: these files can't be sent as they are. Leave them out, or move them.",
         problems
       }
     }
-    const tree = String((await this.gitOk(p, t.root, ['write-tree'])).stdout).trim()
     if (parent && stored) {
       const before = String((await this.gitOk(p, t.root, ['rev-parse', `${parent}^{tree}`])).stdout).trim()
       if (before === tree && stored.lastCommit === parent) return { status: 'nothing', repo: stored }
@@ -450,7 +532,8 @@ export class GithubSaver {
       repo: { fullName: `${target.owner}/${target.name}`, isNew: target.isNew, ...(stored ? { url: stored.url } : {}) },
       files: staged.blobs.length,
       bytes: staged.blobs.reduce((n, b) => n + b.size, 0),
-      leftOut: { fixed, owner: [...(t.data.githubLeftOut ?? [])].sort(), nested: staged.nested, notScanned },
+      checked: staged.blobs.length,
+      leftOut: { fixed, owner: [...(t.data.githubLeftOut ?? [])].sort(), nested: staged.nested, binaries },
       message,
       omittedTitles: omitted
     }
@@ -466,11 +549,23 @@ export class GithubSaver {
     if (!pushing) return
     const ls = await this.git(p, t.root, [...this.pushConfig(p), 'ls-remote', this.remoteUrl(repo.owner, repo.name), 'refs/heads/main'], { timeoutMs: NETWORK_MS })
     if (ls.code !== 0) throw new Error(`Couldn't read ${repo.fullName} from GitHub: ${firstLine(ls)}`)
-    if (String(ls.stdout).split(/\s/)[0] === pushing) {
-      await this.gitOk(p, t.root, ['update-ref', 'refs/heads/main', pushing])
-      repo.lastCommit = pushing
+    const remoteMain = String(ls.stdout).split(/\s/)[0]
+    let adopt: string | null = null
+    if (remoteMain === pushing) adopt = pushing
+    else if (remoteMain) {
+      // GitHub's main moved on past the commit that was being sent: when it contains it, carry on from there.
+      const fetched = await this.fetchMain(p, t.root, repo)
+      if (fetched) {
+        const contains = await this.git(p, t.root, ['merge-base', '--is-ancestor', pushing, fetched])
+        if (contains.code === 0) adopt = fetched
+      }
+    }
+    if (adopt) {
+      await this.gitOk(p, t.root, ['update-ref', 'refs/heads/main', adopt])
+      repo.lastCommit = adopt
       await t.persist()
     }
+    // Otherwise local main stays where it was, and a push that isn't a fast-forward is refused as before.
     await this.gitOk(p, t.root, ['update-ref', '-d', 'refs/rulz/pushing'])
   }
 
@@ -491,9 +586,17 @@ export class GithubSaver {
     const root = t.root
     await this.gitOk(p, root, ['read-tree', '--empty'])
     const problems: GithubProblem[] = []
+    // Links (symbolic links, junctions) are never followed: git would read whatever they point to.
+    const links = await this.linksToCheck(p, t)
+    for (const l of links) problems.push({ file: l, what: 'Folder links are not saved: this is a link (symbolic link or junction) to another place' })
     // What `add` would take, listed without reading any file: very big files are found by their size first, so a
     // video of several GB is never hashed into the app's folder.
-    const listed = splitZ((await this.gitOk(p, root, ['ls-files', '-z', '--others', '--exclude-standard'], { workTree: true, timeoutMs: LONG_MS })).stdout).filter((f) => !f.endsWith('/'))
+    const linkSpec = links.map((l) => `:(exclude,literal)${l}`)
+    const listed = splitZ(
+      (await this.gitOk(p, root, ['ls-files', '-z', '--others', '--exclude-standard', '--', '.', ...linkSpec], { workTree: true, timeoutMs: LONG_MS })).stdout
+    ).filter((f) => !f.endsWith('/'))
+    if (listed.length > this.maxFiles)
+      throw new Error(`This folder has ${listed.length.toLocaleString('en-US')} files. Save to GitHub is for one project folder.`)
     const fileSizes = await sizesOf(listed.map((f) => join(root, f)))
     const big = listed.filter((_f, i) => fileSizes[i] > this.maxFileBytes)
     // One the owner left out (a .gitignore `!` can let it back in) is simply not taken.
@@ -501,7 +604,7 @@ export class GithubSaver {
     const nested: string[] = []
     const spec = join(this.gitDirOf(root), 'info', 'rulz-add-pathspec')
     for (let tries = 0; ; tries++) {
-      await fs.writeFile(spec, ['.', ...[...big, ...nested].map((n) => `:(exclude,literal)${n}`)].join('\0') + '\0', 'utf8')
+      await fs.writeFile(spec, ['.', ...linkSpec, ...[...big, ...nested].map((n) => `:(exclude,literal)${n}`)].join('\0') + '\0', 'utf8')
       const r = await this.git(p, root, ['add', '--all', `--pathspec-from-file=${spec}`, '--pathspec-file-nul'], { workTree: true, timeoutMs: LONG_MS })
       if (r.code === 0) break
       // A folder with a .git of its own but no commit can't be staged at all: it is left out and named.
@@ -564,21 +667,54 @@ export class GithubSaver {
     return { blobs, nested: [...new Set(nested)].sort(), ownerLeftOut: ownerLeftOut.sort(), problems }
   }
 
-  /** Reads every staged blob (what will be sent, not the file now) and looks for secrets. */
-  private async scan(p: Programs, root: string, blobs: { path: string; sha: string; size: number }[]): Promise<{ hits: GithubProblem[]; notScanned: string[] }> {
+  /**
+   * Links in the project that git would follow, except those in folders git leaves out anyway (.gitignore, the app's
+   * lists) and those the owner left out.
+   */
+  private async linksToCheck(p: Programs, t: SaveTarget): Promise<string[]> {
+    const found = (await findLinks(t.root)).filter((l) => !leftOutBy(l, t.data.githubLeftOut ?? []))
+    if (!found.length) return []
+    // Asked both as a file and as a folder (a link to a folder is a folder to the .gitignore rules that end in /).
+    const asked = found.flatMap((l) => [l, `${l}/`])
+    const r = await this.git(p, t.root, ['check-ignore', '--no-index', '-z', '--stdin'], { workTree: true, input: asked.join('\0') + '\0' })
+    if (r.code !== 0 && r.code !== 1) throw new Error(`git couldn't check the project's links: ${firstLine(r)}`)
+    const ignored = new Set(splitZ(r.stdout).map((x) => x.replace(/\/+$/, '').toLowerCase()))
+    return found.filter((l) => !ignored.has(l.toLowerCase())).sort()
+  }
+
+  /**
+   * After staging: no link appeared meanwhile, and every staged file still hashes to what was staged, read again
+   * through its own path inside the project (so its bytes came from there).
+   */
+  private async recheck(p: Programs, t: SaveTarget, blobs: { path: string; sha: string }[]): Promise<GithubProblem[]> {
+    const problems: GithubProblem[] = (await this.linksToCheck(p, t)).map((l) => ({ file: l, what: 'a link that appeared while the project was being checked: links are not saved' }))
+    const hashable = blobs.filter((b) => !/[\n\r]/.test(b.path))
+    for (const b of blobs) if (/[\n\r]/.test(b.path)) problems.push({ file: b.path, what: 'has a line break in its name' })
+    for (let i = 0; i < hashable.length; i += 2000) {
+      const group = hashable.slice(i, i + 2000)
+      const r = await this.gitOk(p, t.root, ['hash-object', '--stdin-paths'], { workTree: true, input: group.map((b) => b.path).join('\n') + '\n', timeoutMs: LONG_MS })
+      const shas = String(r.stdout).split('\n')
+      group.forEach((b, k) => {
+        if (shas[k]?.trim() !== b.sha) problems.push({ file: b.path, what: 'changed while it was being checked: press Check again' })
+      })
+    }
+    return problems
+  }
+
+  /**
+   * Reads every staged blob (what will be sent, not the file now) and looks for secrets: text line by line, binary
+   * files by the key-shaped text in them. A binary file of a kind the check doesn't know is a problem.
+   */
+  private async scan(p: Programs, root: string, blobs: { path: string; sha: string; size: number }[]): Promise<{ hits: GithubProblem[]; binaries: string[] }> {
     const hits: GithubProblem[] = []
-    const notScanned: string[] = []
-    const toRead = blobs.filter((b) => {
-      if (b.size > this.maxScanBytes) notScanned.push(b.path)
-      return b.size <= this.maxScanBytes
-    })
-    // A batch at a time, at most 64 MB of content each.
-    for (let i = 0; i < toRead.length; ) {
-      const group: typeof toRead = []
+    const binaries: string[] = []
+    // A batch at a time, at most 64 MB of content each (one file is at most the size limit).
+    for (let i = 0; i < blobs.length; ) {
+      const group: typeof blobs = []
       let bytes = 0
-      while (i < toRead.length && (group.length === 0 || bytes + toRead[i].size <= 64 * 1024 * 1024)) {
-        bytes += toRead[i].size
-        group.push(toRead[i++])
+      while (i < blobs.length && (group.length === 0 || bytes + blobs[i].size <= 64 * 1024 * 1024)) {
+        bytes += blobs[i].size
+        group.push(blobs[i++])
       }
       const r = await this.gitOk(p, root, ['cat-file', '--batch'], {
         input: group.map((b) => b.sha).join('\n') + '\n',
@@ -595,15 +731,13 @@ export class GithubSaver {
         if (header[0] !== b.sha || !Number.isFinite(size)) throw new Error("git's answer while checking for secrets couldn't be read.")
         const content = out.subarray(nl + 1, nl + 1 + size)
         at = nl + 1 + size + 1
-        const text = decodeText(content)
-        if (text === null) {
-          notScanned.push(b.path)
-          continue
-        }
-        for (const h of scanText(text, b.path)) hits.push({ file: h.file, line: h.line, what: h.kind, masked: h.masked })
+        const found = scanBlob(content, b.path)
+        for (const h of found.hits) hits.push({ file: h.file, ...(h.line ? { line: h.line } : {}), what: found.binary ? `${h.kind} (inside a binary file)` : h.kind, masked: h.masked })
+        if (found.binary === 'unknown') hits.push({ file: b.path, what: "a binary file of a kind the check can't read (not a known picture, font, archive, sound or video)" })
+        else if (found.binary) binaries.push(b.path)
       }
     }
-    return { hits, notScanned: notScanned.sort() }
+    return { hits, binaries: binaries.sort() }
   }
 
   // ---------- step 2: commit what was checked, push it ----------
@@ -618,7 +752,7 @@ export class GithubSaver {
     this.plan = null
     if (!plan || typeof planId !== 'string' || plan.id !== planId || plan.root.toLowerCase() !== resolve(t.root).toLowerCase() || this.now() - plan.at > PLAN_TTL_MS)
       throw new Error('This save is out of date. Press Save to GitHub again.')
-    const p = await findPrograms(t.root, this.find)
+    const p = await this.programs(t.root)
     const login = await this.login(p)
     if (login.id !== plan.login.id || login.login !== plan.login.login) throw new Error('The GitHub CLI is signed in as someone else now. Press Save to GitHub again.')
     let warning: string | undefined
@@ -627,7 +761,7 @@ export class GithubSaver {
       const made = await this.create(p, t, plan.repo.owner, plan.repo.name, login)
       warning = made.warning
     }
-    const repo = t.data.github
+    const repo = validRepo(t.data.github) ? t.data.github : undefined
     if (!repo || repo.owner !== plan.repo.owner || repo.name !== plan.repo.name) throw new Error('This save is out of date. Press Save to GitHub again.')
     await this.verify(p, repo, login)
 
@@ -675,4 +809,27 @@ async function removeLocks(gitDir: string): Promise<void> {
     }
   }
   await walk(gitDir, 0)
+}
+
+/** Default system folders a project is never saved from. */
+function systemDirs(): string[] {
+  const env = process.env
+  return [env.SystemRoot ?? env.windir, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432].filter((d): d is string => !!d)
+}
+
+/** Symbolic links and junctions in the project (relative paths), not going into .git, node_modules or virtual envs. */
+async function findLinks(root: string): Promise<string[]> {
+  const out: string[] = []
+  const skip = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__'])
+  let folders = 0
+  const walk = async (dir: string, rel: string): Promise<void> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name
+      if (e.isSymbolicLink()) out.push(r)
+      else if (e.isDirectory() && !skip.has(e.name.toLowerCase()) && ++folders < 100_000) await walk(join(dir, e.name), r)
+    }
+  }
+  await walk(root, '')
+  return out
 }

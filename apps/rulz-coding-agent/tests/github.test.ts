@@ -8,9 +8,9 @@ import { pathToFileURL } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { GithubPlan, GithubRepoInfo, TaskRecord } from '@shared/types'
 import { findProgram } from '../src/main/agent/syntaxCheck'
-import { cleanRepoName, commitMessage, GithubSaver, SAVING_MESSAGE, type SaveTarget } from '../src/main/github/save'
-import { decodeText, fixedExcludeOf, scanText } from '../src/main/github/secrets'
-import { credentialHelper, ghEnv, gitEnv, ProcessRunner, type RunOptions, type RunResult, type Runner } from '../src/main/github/tools'
+import { cleanRepoName, commitMessage, GithubSaver, MAX_LEFT_OUT, rootProblem, SAVING_MESSAGE, validRepo, type SaveTarget } from '../src/main/github/save'
+import { decodeText, fixedExcludeOf, knownBinaryKind, leftOutBy, scanBlob, scanText } from '../src/main/github/secrets'
+import { credentialHelper, ghConfigDir, ghEnv, gitEnv, gitVersionOk, ProcessRunner, type RunOptions, type RunResult, type Runner } from '../src/main/github/tools'
 import { projectKey } from '../src/main/project/store'
 import { isComputerOnly } from '../src/main/remote/server'
 
@@ -94,6 +94,8 @@ class FakeGithub {
       return repo ? ok(repo) : fail('gh: Not Found (HTTP 404)')
     }
     if (args[0] === 'repo' && args[1] === 'create') {
+      if (!args[2].startsWith('github.com/')) return fail('fake gh: no host named')
+      args = [...args.slice(0, 2), args[2].slice('github.com/'.length), ...args.slice(3)]
       const [owner, name] = args[2].split('/')
       if (this.repos.has(args[2].toLowerCase())) return fail('Name already exists on this account')
       this.repos.set(args[2].toLowerCase(), {
@@ -122,7 +124,7 @@ interface Setup {
   data: SaveTarget['data']
 }
 
-function setup(opts: { baseEnv?: NodeJS.ProcessEnv; maxFileBytes?: number; folder?: string } = {}): Setup {
+function setup(opts: { baseEnv?: NodeJS.ProcessEnv; maxFileBytes?: number; maxFiles?: number; folder?: string } = {}): Setup {
   const dir = join(base, `t${++n}`)
   const root = join(dir, opts.folder ?? 'My Cool App')
   const userData = join(dir, 'userData')
@@ -134,7 +136,8 @@ function setup(opts: { baseEnv?: NodeJS.ProcessEnv; maxFileBytes?: number; folde
     find: async (name) => (name === 'git' ? gitPath : GH),
     remoteUrl: fake.remoteUrl,
     baseEnv: opts.baseEnv ?? process.env,
-    maxFileBytes: opts.maxFileBytes
+    maxFileBytes: opts.maxFileBytes,
+    maxFiles: opts.maxFiles
   })
   const data: SaveTarget['data'] = { tasks: [] }
   return { root, userData, fake, saver, data, target: { root, data, persist: async () => undefined } }
@@ -177,7 +180,7 @@ describe.runIf(!!gitPath)('Save to GitHub', { timeout: 120_000 }, () => {
     const saved = await s.saver.save(s.target, plan.planId)
     expect(saved.fullName).toBe('octo/my-cool-app')
     const create = s.fake.ghCalls().find((a) => a[0] === 'repo')!
-    expect(create).toEqual(['repo', 'create', 'octo/my-cool-app', '--private', '--disable-wiki', '--disable-issues'])
+    expect(create).toEqual(['repo', 'create', 'github.com/octo/my-cool-app', '--private', '--disable-wiki', '--disable-issues'])
     expect(s.fake.ghCalls()).toContainEqual(['api', '-X', 'PUT', 'repos/octo/my-cool-app/actions/permissions', '-F', 'enabled=false', '--hostname', 'github.com'])
     expect(s.data.github).toMatchObject({ owner: 'octo', name: 'my-cool-app', id: 900, fullName: 'octo/my-cool-app', url: 'https://github.com/octo/my-cool-app', lastCommit: saved.commit })
     expect(remoteFiles(s)).toEqual(['index.html', 'src/app.js'])
@@ -314,7 +317,8 @@ describe.runIf(!!gitPath)('Save to GitHub', { timeout: 120_000 }, () => {
     write(s.root, 'app.js', 'x\n')
     symlinkSync(outside, join(s.root, 'linked'), 'junction')
     const plan = await s.saver.prepare(s.target, 'my-cool-app')
-    expect(plan).toMatchObject({ status: 'blocked', problems: [{ file: 'linked/secret.txt', what: expect.stringContaining('outside the project') }] })
+    // Found as a link before git reads anything through it.
+    expect(plan).toMatchObject({ status: 'blocked', problems: [{ file: 'linked', what: expect.stringContaining('Folder links are not saved') }] })
   })
 
   it('blocks a save with a secret (masked), also in a UTF-16 file and far into a long line', async () => {
@@ -545,7 +549,9 @@ describe('Save to GitHub: secret patterns', () => {
     ['Hugging Face token', `hf_${'aB3dE5fG7h'.repeat(3)}`],
     ['password or key', 'DB_PASSWORD=Zx9!qL2#vB7$wK4m'],
     ['password or key', '"api_key": "q8F2kLm9Xv3Rt7Wz"'],
-    ['password or key', "secret: 'Tq7#Lp2vX9mK4wR8'"]
+    ['password or key', "secret: 'Tq7#Lp2vX9mK4wR8'"],
+    // AWS's own documentation key: a recognised format is never skipped as a placeholder.
+    ['AWS access key', 'AKIAIOSFODNN7EXAMPLE']
   ]
   for (const [kind, text] of cases) it(`finds ${kind}: ${text.slice(0, 24)}`, () => expect(hits(text)).toEqual([kind]))
 
@@ -559,7 +565,6 @@ describe('Save to GitHub: secret patterns', () => {
     'secret = os.environ["MY_SECRET_VALUE_HERE"]',
     `ghp_${'x'.repeat(36)}`,
     `sk-${'x'.repeat(30)}`,
-    'AKIAIOSFODNN7EXAMPLE',
     'token = getToken(currentUser, scopeList)',
     'password = "changeme-changeme-changeme"',
     'const tokenizer = new Tokenizer(options)',
@@ -624,5 +629,275 @@ describe('Save to GitHub: names, messages, environments, phone', () => {
 
   it('refuses every Save to GitHub channel from the phone', () => {
     for (const c of ['github:status', 'github:prepare', 'github:save', 'github:leaveOut', 'github:anythingNew']) expect(isComputerOnly(c)).toBe(true)
+  })
+})
+
+describe.runIf(!!gitPath)('Save to GitHub: review fixes', { timeout: 120_000 }, () => {
+  it('item 1: checks every file, binaries by the text in them; an unknown binary blocks; the plan counts what was checked', async () => {
+    const s = setup()
+    write(s.root, 'app.js', 'x\n')
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]), Buffer.from('IHDR')])
+    write(s.root, 'logo.png', png)
+    write(s.root, 'blob.dat', Buffer.from([0, 1, 2, 3, 0, 0, 9, 8]))
+    write(s.root, 'shot.png', Buffer.concat([png, Buffer.from('tEXt key=ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8\0')]))
+    write(s.root, 'font.woff', Buffer.concat([Buffer.from('wOFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('AKIAQWERTYUIOPASDFGH', 'utf16le'), Buffer.from([0, 0])]))
+    const blocked = await s.saver.prepare(s.target, 'my-cool-app')
+    expect(blocked.status).toBe('blocked')
+    if (blocked.status !== 'blocked') return
+    expect(blocked.problems).toEqual(
+      expect.arrayContaining([
+        { file: 'shot.png', what: 'GitHub token (inside a binary file)', masked: 'ghp_…' },
+        { file: 'font.woff', what: 'AWS access key (inside a binary file)', masked: 'AKIA…' },
+        { file: 'blob.dat', what: expect.stringContaining("can't read") }
+      ])
+    )
+    await s.saver.setLeftOut(s.target, 'blob.dat', true)
+    await s.saver.setLeftOut(s.target, 'shot.png', true)
+    await s.saver.setLeftOut(s.target, 'font.woff', true)
+    const plan = await ready(s, 'my-cool-app')
+    expect(plan.checked).toBe(2)
+    expect(plan.leftOut.binaries).toEqual(['logo.png'])
+  })
+
+  it('item 1: a text file over 8 MB is read to its end, across chunk edges', () => {
+    const token = 'ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'
+    // The token straddles the 4 MB chunk edge, in a line with no line end for a long way.
+    const before = 'a'.repeat(4 * 1024 * 1024 - 12)
+    const text = `line\n${before} ${token}\n${`${'b'.repeat(99)}\n`.repeat(60_000)}last ${token.replace('ghp', 'gho')}\n`
+    const r = scanBlob(Buffer.from(text), 'big.txt')
+    expect(r.binary).toBeNull()
+    expect(r.hits.map((h) => [h.line, h.masked])).toEqual([
+      [2, 'ghp_…'],
+      [60_003, 'gho_…']
+    ])
+    // UTF-16 without a BOM is text too.
+    expect(scanBlob(Buffer.from(`id=${token}\r\n`.repeat(3), 'utf16le'), 'w.txt').hits).toHaveLength(3)
+    expect(knownBinaryKind(Buffer.from('%PDF-1.7'))).toBe('PDF')
+  })
+
+  it('item 2: a link (junction) inside the project is refused before staging, and can be left out', async () => {
+    const s = setup()
+    write(s.root, 'app.js', 'x\n')
+    write(s.root, 'real/inner.txt', 'i\n')
+    symlinkSync(join(s.root, 'real'), join(s.root, 'alias'), 'junction')
+    const plan = await s.saver.prepare(s.target, 'my-cool-app')
+    expect(plan).toMatchObject({ status: 'blocked', problems: [{ file: 'alias', what: expect.stringContaining('link') }] })
+    // An ignored link is not asked about.
+    write(s.root, '.gitignore', 'alias/\n')
+    expect((await s.saver.prepare(s.target, 'my-cool-app')).status).toBe('ready')
+    write(s.root, '.gitignore', '')
+    await s.saver.setLeftOut(s.target, 'alias', true)
+    const ok = await ready(s, 'my-cool-app')
+    await s.saver.save(s.target, ok.planId)
+    expect(remoteFiles(s)).toEqual(['.gitignore', 'app.js', 'real/inner.txt'])
+  })
+
+  it('item 2: a link that appears, or a file that changes, while git reads the project is caught after write-tree', async () => {
+    for (const how of ['link', 'change'] as const) {
+      const s = setup()
+      write(s.root, 'app.js', 'x\n')
+      write(s.root, 'docs/a.txt', 'a\n')
+      const outside = join(base, `out${n}`)
+      write(outside, 'x.txt', 'x\n')
+      const run = s.fake.run
+      s.fake.run = async (file, args, opts) => {
+        if (args.includes('write-tree')) {
+          if (how === 'link') symlinkSync(outside, join(s.root, 'swapped'), 'junction')
+          else write(s.root, 'docs/a.txt', 'changed\n')
+        }
+        return run(file, args, opts)
+      }
+      const saver = new GithubSaver({ dir: join(s.userData, 'github'), run: (f, a, o) => s.fake.run(f, a, o), find: async (x) => (x === 'git' ? gitPath : GH), remoteUrl: s.fake.remoteUrl })
+      const plan = await saver.prepare(s.target, 'my-cool-app')
+      expect(plan).toMatchObject({
+        status: 'blocked',
+        problems: [how === 'link' ? { file: 'swapped', what: expect.stringContaining('appeared') } : { file: 'docs/a.txt', what: expect.stringContaining('changed') }]
+      })
+    }
+  })
+
+  it('item 5: refuses a folder with too many files', async () => {
+    const s = setup({ maxFiles: 3 })
+    for (const f of ['a', 'b', 'c', 'd']) write(s.root, `${f}.txt`, f)
+    await expect(s.saver.prepare(s.target, 'my-cool-app')).rejects.toThrow('This folder has 4 files. Save to GitHub is for one project folder.')
+  })
+
+  it('item 6: the leave-out list refuses past its limit and never forgets entries', async () => {
+    const s = setup()
+    s.data.githubLeftOut = Array.from({ length: MAX_LEFT_OUT }, (_v, i) => `f${i}.txt`)
+    await expect(s.saver.setLeftOut(s.target, 'one-more.txt', true)).rejects.toThrow(`At most ${MAX_LEFT_OUT}`)
+    expect(s.data.githubLeftOut).toHaveLength(MAX_LEFT_OUT)
+    expect(s.data.githubLeftOut[0]).toBe('f0.txt')
+    // Putting one back still works.
+    await s.saver.setLeftOut(s.target, 'f0.txt', false)
+    expect(s.data.githubLeftOut).toHaveLength(MAX_LEFT_OUT - 1)
+  })
+
+  it('item 8: refuses git older than 2.32, and points git (not gh) at an empty home', async () => {
+    const s = setup()
+    write(s.root, 'a.txt', 'a\n')
+    const run = s.fake.run
+    s.fake.run = async (file, args, opts) => (args[0] === '--version' ? { code: 0, stdout: 'git version 2.31.1.windows.1\n', stderr: '' } : run(file, args, opts))
+    const old = new GithubSaver({ dir: join(s.userData, 'github'), run: (f, a, o) => s.fake.run(f, a, o), find: async (x) => (x === 'git' ? gitPath : GH), remoteUrl: s.fake.remoteUrl })
+    await expect(old.prepare(s.target, 'my-cool-app')).rejects.toThrow('Save to GitHub needs Git 2.32 or newer')
+    s.fake.run = run
+    await firstSave(s)
+    const empty = join(s.userData, 'github', 'empty-home')
+    for (const c of s.fake.calls) {
+      if (c.file === gitPath) {
+        expect([c.env.HOME, c.env.USERPROFILE, c.env.XDG_CONFIG_HOME]).toEqual([empty, empty, empty])
+        expect(c.env.GH_CONFIG_DIR).toBe(ghConfigDir(process.env))
+      } else expect(c.env.HOME ?? c.env.USERPROFILE).not.toBe(empty)
+    }
+  })
+
+  it('item 11: damaged repository details are not used: the owner names a repository again', async () => {
+    const s = setup()
+    write(s.root, 'a.txt', 'a\n')
+    s.data.github = { owner: 'octo', name: 'app', id: 7, fullName: 'octo/app', url: 'javascript:alert(1)' }
+    expect(s.saver.status(s.target).repo).toBeNull()
+    const plan = await s.saver.prepare(s.target)
+    expect(plan).toMatchObject({ status: 'name', why: expect.stringContaining('damaged') })
+    expect(s.data.github).toBeUndefined()
+  })
+
+  it('item 12: after an interrupted push, a GitHub main that moved past it is fast-forwarded to', async () => {
+    const s = setup()
+    write(s.root, 'a.txt', 'a\n')
+    await firstSave(s)
+    const dir = join(s.userData, 'github', `${projectKey(s.root)}.git`)
+    const other = join(base, `clone${n}`)
+    git(base, 'clone', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), other)
+    write(other, 'a.txt', 'pushed\n')
+    git(other, 'commit', '--quiet', '-am', 'Saved from RulZ Coding Agent')
+    git(other, 'push', '--quiet', 'origin', 'HEAD:main')
+    const pushed = remote(s, 'rev-parse', 'main').trim()
+    git(base, '--git-dir', dir, 'fetch', '--quiet', s.fake.remotePath('octo', 'my-cool-app'), 'main')
+    git(base, '--git-dir', dir, 'update-ref', 'refs/rulz/pushing', pushed)
+    // Then GitHub's main moved on (another save from another computer).
+    write(other, 'b.txt', 'b\n')
+    git(other, 'add', '-A')
+    git(other, 'commit', '--quiet', '-m', 'later')
+    git(other, 'push', '--quiet', 'origin', 'HEAD:main')
+    const later = remote(s, 'rev-parse', 'main').trim()
+    write(s.root, 'a.txt', 'next\n')
+    const plan = await ready(s)
+    await s.saver.save(s.target, plan.planId)
+    expect(remote(s, 'rev-parse', 'main^').trim()).toBe(later)
+    expect(git(base, '--git-dir', dir, 'for-each-ref', 'refs/rulz/pushing').trim()).toBe('')
+  })
+})
+
+describe('Save to GitHub: review fixes, pure parts', () => {
+  it('item 3: a recognised key is caught even with "xxxx" or "example" in it', () => {
+    expect(scanText('ghp_a1B2xxxx3D4e5F6g7H8i9J0k1L2m3N4o5P6q', 'f').map((h) => h.kind)).toEqual(['GitHub token'])
+    expect(scanText(`sk-ant-api03-example${'aB3dE5fG7h'.repeat(2)}`, 'f').map((h) => h.kind)).toEqual(['Anthropic API key'])
+    // The generic rule still skips placeholders.
+    expect(scanText('password = "example-password-1234"', 'f')).toEqual([])
+  })
+
+  it('item 4: the new patterns', () => {
+    const kinds = (t: string): string[] => scanText(t, 'f').map((h) => h.kind)
+    expect(kinds('-----BEGIN PGP PRIVATE KEY BLOCK-----')).toEqual(['private key'])
+    expect(kinds('-----BEGIN PKCS8 PRIVATE KEY-----')).toEqual(['private key'])
+    expect(kinds('url = "postgres://admin:S3cretPass@db.local/app"')).toEqual(['password in a web address'])
+    expect(kinds('https://user:@host/x and https://user:password@host and https://u:${DB_PASS}@h')).toEqual([])
+    expect(kinds(`t = eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U`)).toEqual(['JSON web token'])
+    expect(kinds(`npm_${'aB3dE5fG7h'.repeat(3)}aB3dE5`)).toEqual(['npm token'])
+    expect(kinds(`SG.${'aB3dE5fG7h_'.repeat(2)}.${'aB3dE5fG7h-'.repeat(3)}aB3dE5fG7h`)).toEqual(['SendGrid API key'])
+    expect(kinds(`SK${'0123456789abcdef'.repeat(2)}`)).toEqual(['Twilio API key'])
+    expect(kinds(`DefaultEndpointsProtocol=https;AccountName=x;AccountKey=${'aB3dE5fG7h+/'.repeat(4)}==`)).toEqual(['Azure storage key'])
+    expect(kinds(`{"private_key_id": "0123456789abcdef0123", "client_email": "x"}`)).toEqual([])
+    expect(kinds(`{"private_key_id": "0123456789abcdef0123", "private_key": "x"}`)).toEqual(['Google service account key'])
+    // A value with brackets or a leading $ is still a value; only an exact reference is skipped.
+    expect(kinds('password = "$9fK2(mQ7)vL4xR8w"')).toEqual(['password or key'])
+    expect(kinds('password = $DATABASE_PASSWORD_VALUE')).toEqual([])
+  })
+
+  it('items 4 and 10: the fixed list grew, and trailing dots and spaces do not get around it or the leave-out list', () => {
+    for (const p of ['prod.env', '.envrc', 'infra/main.tfvars', '.yarnrc.yml', '.git-credentials', '.aws/credentials', 'home/.ssh/config', '.gnupg/x', 'credentials', 'credentials.json', 'AuthKey.p8', 'vault.kdbx', '.dev.vars', 'service-account-prod.json', 'data.sqlite', 'data.sqlite3', 'app.db'])
+      expect(fixedExcludeOf(p), p).not.toBeNull()
+    expect(fixedExcludeOf('.env.')).toBe('.env')
+    expect(fixedExcludeOf('.env ')).toBe('.env')
+    expect(fixedExcludeOf('node_modules./x.js')).toBe('node_modules/')
+    expect(leftOutBy('notes.txt. ', ['notes.txt'])).toBe('notes.txt')
+    expect(leftOutBy('drafts /a.txt', ['drafts'])).toBe('drafts')
+  })
+
+  it('item 5: refuses a drive, the home folder, a folder holding the app data, and system folders', () => {
+    const where = { home: 'C:\\Users\\me', userData: 'C:\\Users\\me\\AppData\\Roaming\\RulZ Coding Agent', systemDirs: ['C:\\Windows', 'C:\\Program Files'] }
+    expect(rootProblem('C:\\', where)).toContain('whole drive')
+    expect(rootProblem('C:\\Users\\me', where)).toContain('user folder')
+    expect(rootProblem('C:\\Users\\me\\AppData', where)).toContain("app's own data")
+    expect(rootProblem('C:\\Program Files\\Thing', where)).toContain('inside C:\\Program Files')
+    expect(rootProblem('C:\\Users\\me\\code\\app', where)).toBeNull()
+  })
+
+  it('item 8: git version and environment', () => {
+    expect(gitVersionOk('git version 2.32.0')).toBe(true)
+    expect(gitVersionOk('git version 2.52.0.windows.1')).toBe(true)
+    expect(gitVersionOk('git version 2.31.9')).toBe(false)
+    expect(gitVersionOk('nonsense')).toBe(false)
+    const env = gitEnv('C:\\e', { PATH: 'p', USERPROFILE: 'C:\\Users\\me', HOME: 'C:\\Users\\me', APPDATA: 'C:\\Users\\me\\AppData\\Roaming' }, 'C:\\empty')
+    expect(env).toMatchObject({ HOME: 'C:\\empty', USERPROFILE: 'C:\\empty', XDG_CONFIG_HOME: 'C:\\empty' })
+    if (process.platform === 'win32') expect(env.GH_CONFIG_DIR).toBe(join('C:\\Users\\me\\AppData\\Roaming', 'GitHub CLI'))
+    expect(gitEnv('C:\\e', { GH_CONFIG_DIR: 'D:\\gh' }, 'C:\\empty').GH_CONFIG_DIR).toBe('D:\\gh')
+    // gh's own environment keeps the real home.
+    expect(ghEnv({ USERPROFILE: 'C:\\Users\\me' }).USERPROFILE).toBe('C:\\Users\\me')
+  })
+
+  it('item 11: validates stored repository details', () => {
+    const good = { owner: 'octo', name: 'app', id: 7, fullName: 'octo/app', url: 'https://github.com/octo/app' }
+    expect(validRepo(good)).toEqual(good)
+    for (const bad of [
+      { ...good, url: 'https://evil.example/octo/app' },
+      { ...good, fullName: 'mallory/app' },
+      { ...good, id: 0 },
+      { ...good, id: 1.5 },
+      { ...good, owner: '-octo', fullName: '-octo/app', url: 'https://github.com/-octo/app' },
+      { ...good, name: '..', fullName: 'octo/..', url: 'https://github.com/octo/..' },
+      null,
+      'x'
+    ])
+      expect(validRepo(bad)).toBeNull()
+  })
+
+  it('item 7: a timeout kills the whole tree and settles even when a grandchild holds the output open', async () => {
+    const dir = mkdtempSync(join(base, 'runner-'))
+    const grand = join(dir, 'grand.js')
+    const pids = join(dir, 'pids.txt')
+    writeFileSync(grand, `require('fs').appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n')\nsetInterval(() => {}, 1000)\n`)
+    const child = join(dir, 'child.js')
+    // The grandchild inherits stdout and stderr, then the child hangs.
+    writeFileSync(child, `require('child_process').spawn(process.execPath, [${JSON.stringify(grand)}], { stdio: 'inherit' })\nsetInterval(() => {}, 1000)\n`)
+    const runner = new ProcessRunner()
+    const started = Date.now()
+    const r = await runner.run(process.execPath, [child], { cwd: dir, env: process.env, timeoutMs: 1500 })
+    expect(r.timedOut).toBe(true)
+    expect(r.code).toBeNull()
+    expect(Date.now() - started).toBeLessThan(15_000)
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const first = Number(readFileSync(pids, 'utf8').trim())
+    // The grandchild went with it.
+    expect(alive(first)).toBe(false)
+    // A program that exits while its grandchild keeps the pipe open settles a short grace after it exits.
+    writeFileSync(child, `require('child_process').spawn(process.execPath, [${JSON.stringify(grand)}], { stdio: 'inherit' }).unref()\nprocess.stdout.write('done')\n`)
+    const t0 = Date.now()
+    const quick = await runner.run(process.execPath, [child], { cwd: dir, env: process.env, timeoutMs: 60_000 })
+    try {
+      expect(quick.code).toBe(0)
+      expect(quick.stdout).toBe('done')
+      expect(Date.now() - t0).toBeLessThan(10_000)
+    } finally {
+      for (const pid of readFileSync(pids, 'utf8').trim().split('\n').map(Number)) if (alive(pid)) process.kill(pid)
+      await runner.dispose()
+    }
   })
 })

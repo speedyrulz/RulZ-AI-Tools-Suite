@@ -840,6 +840,8 @@ export type GithubPlan =
       repo: { fullName: string; isNew: boolean; url?: string }
       files: number
       bytes: number
+      /** Files read through for passwords and keys (every file that is sent). */
+      checked: number
       leftOut: {
         /** Matched the app's fixed list (.env, keys, node_modules…). */
         fixed: string[]
@@ -847,8 +849,8 @@ export type GithubPlan =
         owner: string[]
         /** Folders that are git projects of their own. */
         nested: string[]
-        /** Sent but not checked for secrets: binary files, and text files too big to read through. */
-        notScanned: string[]
+        /** Sent binary files of a known kind (pictures, fonts, archives…): only the text inside them was checked. */
+        binaries: string[]
       }
       message: string
       /** Task titles left out of the message because they look like they hold a key. */
