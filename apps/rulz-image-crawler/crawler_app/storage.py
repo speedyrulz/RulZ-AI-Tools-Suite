@@ -121,7 +121,10 @@ class RunStorage:
         self.entries: list[dict[str, Any]] = []
         self.visible = 0  # entries not hidden behind a larger copy (an int: read without the lock)
         self._hidden: set[str] = set()  # sha256 of entries hidden behind a larger copy
-        self._names: set[str] = set()
+        self._names: set[str] = set()  # files fully written (served and zipped)
+        # file name -> sha256 of the picture that owns it, set before the (lock-free) write: two different
+        # pictures whose names collide (same stem, same first 10 hash digits) never write the same file.
+        self._owners: dict[str, str | None] = {}
         # Saves come from several classify batches at once (in worker threads). The list lock guards the
         # entries (and meta) and is never held across disk I/O, so the event loop's reads never wait for a
         # slow disk; the write lock lets one matches.json writer at a time.
@@ -146,6 +149,7 @@ class RunStorage:
             if isinstance(e, dict) and _plain_name(e.get("file")) and (folder / e["file"]).is_file()
         ]
         st._names = {e["file"] for e in st.entries}
+        st._owners = {e["file"]: e.get("sha256") for e in st.entries}
         st.visible = sum(1 for e in st.entries if is_visible(e))
         return st
 
@@ -227,17 +231,24 @@ class RunStorage:
     def _write_file(self, img: FetchedImage) -> str:
         """Writes the image into the run folder (no lock held: the slow part of a save); its file name."""
         name = f"{file_stem(img.url)}_{img.sha256[:10]}{img.ext}"
-        if name not in self._names:
-            path = self.folder / name
-            tmp = path.with_suffix(path.suffix + ".part")
-            try:
-                tmp.write_bytes(img.data)
-                os.replace(tmp, path)
-            except BaseException:
-                _unlink_quietly(tmp)  # no half-written .part left behind (disk full, path too long)
-                raise
+        with self._list_lock:
+            if name in self._owners and self._owners[name] != img.sha256:
+                name = f"{file_stem(img.url)}_{img.sha256}{img.ext}"  # another picture owns the short name
+            if name in self._owners:
+                return name  # this picture's file is already written (or being written by its own save)
+            self._owners[name] = img.sha256  # reserved before the write, so no other save takes the name
+        path = self.folder / name
+        tmp = path.with_suffix(path.suffix + ".part")
+        try:
+            tmp.write_bytes(img.data)
+            os.replace(tmp, path)
+        except BaseException:
+            _unlink_quietly(tmp)  # no half-written .part left behind (disk full, path too long)
             with self._list_lock:
-                self._names.add(name)
+                self._owners.pop(name, None)  # a later save of this picture tries again
+            raise
+        with self._list_lock:
+            self._names.add(name)
         return name
 
     def state(self) -> tuple[list[dict[str, Any]], int]:
