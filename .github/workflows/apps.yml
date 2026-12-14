@@ -13,7 +13,7 @@ name: Apps
 on:
   push:
     branches: [main]
-    paths: ['apps/**', '.github/workflows/apps.yml']
+    paths: ['apps/**', '.github/workflows/apps.yml', '.github/scripts/**']
     tags:
       - 'rulz-trainer-v*'
       - 'music-trainer-v*'
@@ -40,10 +40,18 @@ on:
       - 'workflow-to-bucket-v*'
       - 'comfyui-android-remote-v*'
   pull_request:
-    paths: ['apps/**', '.github/workflows/apps.yml']
+    paths: ['apps/**', '.github/workflows/apps.yml', '.github/scripts/**']
 
 permissions:
   contents: write
+  actions: read   # trainer-already-tested reads the earlier main run's jobs
+
+# A new push to a pull request cancels that pull request's older run. Every other run (a push to main, a tag) gets a
+# group of its own (the run id), so it is never cancelled and never queued behind another one: a shared group would
+# keep only one pending run and silently drop the others.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('apps-pr-{0}', github.event.pull_request.number) || format('apps-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
@@ -52,10 +60,20 @@ jobs:
       apps: ${{ steps.pick.outputs.apps }}
       tag: ${{ steps.pick.outputs.tag }}
       version: ${{ steps.pick.outputs.version }}
+      trainer_shards: ${{ steps.shards.outputs.list }}
+      trainer_shard_count: ${{ steps.shards.outputs.count }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # How many parallel jobs run the RulZ AI Trainer tests. The only place the number is written: the trainer-tests
+      # matrix, .github/scripts/trainer_shard.py and .github/scripts/trainer_already_tested.py all take it from here.
+      - id: shards
+        shell: bash
+        run: |
+          n=4
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "list=[$(seq -s, 1 "$n")]" >> "$GITHUB_OUTPUT"
       - id: pick
         shell: bash
         env:
@@ -94,14 +112,17 @@ jobs:
           changed=$(git diff --name-only "$base" HEAD)
           picked=()
           for id in "${!DIRS[@]}"; do
-            if grep -q "^\.github/workflows/apps\.yml$" <<< "$changed" || grep -q "^apps/${DIRS[$id]}/" <<< "$changed"; then
+            # The Trainer's CI helpers (.github/scripts/trainer_*.py) decide which tests run: a change to them runs the
+            # Trainer's tests too.
+            if grep -q "^\.github/workflows/apps\.yml$" <<< "$changed" || grep -q "^apps/${DIRS[$id]}/" <<< "$changed" \
+               || { [[ "$id" == rulz-trainer ]] && grep -q "^\.github/scripts/trainer_" <<< "$changed"; }; then
               picked+=("\"$id\"")
             fi
           done
           echo "apps=[$(IFS=,; echo "${picked[*]}")]" >> "$GITHUB_OUTPUT"
           echo "Building: ${picked[*]:-nothing}"
 
-  # RulZ AI Trainer's tests run on Windows in the build job, where the Hugging Face zip unpacking's Linux route (the
+  # RulZ AI Trainer's tests run on Windows in the trainer-tests jobs, where the Hugging Face zip unpacking's Linux route (the
   # system unzip through a pseudo-terminal, which a vast.ai instance takes) cannot run. This runs those tests on
   # Linux with unzip; RULZ_REQUIRE_REAL_UNZIP makes them fail instead of skipping that route. Nothing needs this job,
   # so a release does not wait for it.
@@ -168,9 +189,91 @@ jobs:
           python -m pytest -q -p no:cacheprovider
           bash -n run.sh
 
-  build:
+  # A release tag points at the merge commit that main already tested: the push to main started its own run of this
+  # workflow for the same commit a few seconds before the tag push. On a tag run for RulZ AI Trainer this looks that
+  # run up and, when all its trainer-tests shards passed, tells the shards below to skip. It never fails or blocks the
+  # run: no earlier run, a failed or missing shard (an older main run has none), or any error in the lookup all mean
+  # passed=false, and the shards run as usual. While the main run is still going it waits for it (up to 90 minutes).
+  trainer-already-tested:
     needs: plan
-    if: needs.plan.outputs.apps != '[]'
+    if: startsWith(github.ref, 'refs/tags/') && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer')
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    outputs:
+      passed: ${{ steps.lookup.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARDS: ${{ needs.plan.outputs.trainer_shard_count }}
+        run: |
+          result=$(python .github/scripts/trainer_already_tested.py --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --shards "$SHARDS") || result='passed=false'
+          echo "$result" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx 'passed=true' <<< "$result"; then
+            run_url=$(sed -n 's/^run_url=//p' <<< "$result")
+            echo "Skipping the Trainer tests: $GITHUB_SHA already passed all $SHARDS shards in run $(sed -n 's/^run_id=//p' <<< "$result") ($run_url)." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # RulZ AI Trainer's tests (about 9,400, 50 minutes in one process) split over parallel Windows jobs. The helper deals
+  # the test files out round-robin by name, so the slow alphabetical clusters (test_app_*, test_race_*, test_vast_*,
+  # test_wizard_*) spread out. A pull request shows one check per shard (trainer-tests (1) ...). The build job below
+  # does not publish a Trainer release unless every shard passed, or the tag-run lookup above found the same commit
+  # already passed them on main. They run on the CPU without model weights.
+  # !cancelled() instead of success(): trainer-already-tested is skipped on every run except a tag run, and a skipped
+  # need would otherwise skip this job too.
+  trainer-tests:
+    needs: [plan, trainer-already-tested]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.apps), 'rulz-trainer') && needs.trainer-already-tested.outputs.passed != 'true' }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.trainer_shards) }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: apps/RulzTrainer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: apps/RulzTrainer/tests/requirements-ci.txt
+      - name: Install the test requirements
+        run: |
+          python -m pip install --quiet -r tests/requirements-ci.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # Some hosted runners crash inside PyTorch's CPU kernels with "Windows fatal exception: code 0xc000001d"
+      # (illegal instruction; seen in test_adafactor_backward.py and test_anima_model.py::test_bf16_forward, and the
+      # same code passed on the next run). With four shards a run meets four machines, so log which CPU each one got
+      # and the instruction set PyTorch picked: a crash can then be matched to a CPU model.
+      - name: Show the runner's CPU
+        run: |
+          (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+          python -c "import torch; print('torch', torch.__version__, 'CPU capability:', torch.backends.cpu.get_cpu_capability())"
+      # CUDA_VISIBLE_DEVICES '' is ignored by torch on Windows; -1 really hides the GPUs. --durations=25 puts the
+      # slowest tests in every log, so a slow shard can be rebalanced from the log alone.
+      # ONEDNN_MAX_CPU_ISA: an Intel Xeon Platinum 8573C runner (PR 558, twice, shard 4) crashed with 0xc000001d in
+      # test_anima_model.py::test_bf16_forward, inside a bf16 Linear: that CPU has AMX, which oneDNN uses for bf16 matrix
+      # work, and the hosted Windows VM does not let a process run it. AVX512_CORE_BF16 is the level just below AMX: the
+      # same results through the AVX-512 bf16 kernels. AMD EPYC runners are not affected either way.
+      - name: Run this shard's tests
+        env:
+          CUDA_VISIBLE_DEVICES: '-1'
+          ONEDNN_MAX_CPU_ISA: AVX512_CORE_BF16
+        run: |
+          $files = @(python ../../.github/scripts/trainer_shard.py --shard ${{ matrix.shard }} --of ${{ needs.plan.outputs.trainer_shard_count }})
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pytest -q --durations=25 @files
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  build:
+    needs: [plan, trainer-already-tested, trainer-tests]
+    # !cancelled(), not success(): trainer-tests is skipped for every app but RulZ AI Trainer, and a skipped need would
+    # skip this job. The Trainer's own gate is the first step below, so a failed shard stops only the Trainer's build.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.apps != '[]' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -184,6 +287,18 @@ jobs:
       TAG: ${{ needs.plan.outputs.tag }}
       TAG_VERSION: ${{ needs.plan.outputs.version }}
     steps:
+      # No Trainer release (and no Trainer build) unless every test shard passed. Skipped is only fine when the tag-run
+      # lookup said the same commit already passed them on main; a skip for any other reason stops here.
+      - if: env.APP == 'rulz-trainer'
+        name: Check the Trainer tests passed
+        env:
+          TESTS: ${{ needs.trainer-tests.result }}
+          ALREADY: ${{ needs.trainer-already-tested.outputs.passed }}
+        run: |
+          if ($env:TESTS -eq 'success') { 'All Trainer test shards passed.'; exit 0 }
+          if ($env:TESTS -eq 'skipped' -and $env:ALREADY -eq 'true') { 'The Trainer tests were skipped: this commit already passed them on main.'; exit 0 }
+          throw "The Trainer tests did not pass (trainer-tests: '$env:TESTS', already tested on main: '$env:ALREADY'). Not building or releasing the Trainer."
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -337,19 +452,9 @@ jobs:
       - if: env.KIND == 'source'
         name: Check the Python sources compile
         run: python -m compileall -q $env:DIR
-      # RulZ AI Trainer's tests run on the CPU without model weights; a failure stops the release below.
-      - if: env.APP == 'rulz-trainer'
-        name: Run the RulZ AI Trainer tests
-        working-directory: ${{ env.DIR }}
-        env:
-          CUDA_VISIBLE_DEVICES: ''
-        run: |
-          python -m pip install --quiet -r tests/requirements-ci.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m pytest -q tests
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # RulZ AI Trainer's Python tests run in the trainer-tests jobs; this job only goes on when they passed (first step).
       # The new UI's front end (web/): its typecheck and unit tests. Its built files are committed, and
-      # tests/test_web_build.py above fails when they were not rebuilt after a change to web/.
+      # tests/test_web_build.py (in the trainer-tests jobs) fails when they were not rebuilt after a change to web/.
       - if: env.APP == 'rulz-trainer'
         uses: actions/setup-node@v4
         with:
