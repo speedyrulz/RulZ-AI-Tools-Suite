@@ -33,8 +33,10 @@ export function detailLine(prompt: ApprovalRequest): string {
  * short line that shows in full, with nothing hidden in it. An empty one opens the app instead.
  */
 export function allowFromNotification(prompt: ApprovalRequest): boolean {
+  // Tested before trimming: trim() also removes U+FEFF, U+2028 and U+2029 at the ends.
+  if (HIDDEN.test(prompt.detail)) return false
   const detail = prompt.detail.trim()
-  return !prompt.risk?.trim() && detail.length > 0 && detail.length <= MAX_ALLOW_DETAIL && !HIDDEN.test(detail)
+  return !prompt.risk?.trim() && detail.length > 0 && detail.length <= MAX_ALLOW_DETAIL
 }
 
 /** What the notification's buttons answer: sent to KeepAlivePlugin.notify, which puts it in each button. */

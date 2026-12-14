@@ -49,7 +49,11 @@ describe('Allow from the notification', () => {
     expect(allowFromNotification(approval({ risk: 'This deletes files.' }))).toBe(false)
     expect(allowFromNotification(approval({ detail: 'npm install\nrm -rf /' }))).toBe(false)
     expect(allowFromNotification(approval({ detail: 'npm install\r\nrm -rf /' }))).toBe(false)
-    expect(allowFromNotification(approval({ detail: 'npm install\n' }))).toBe(true)
+    // A line break or hidden character at either end also opens the app (trim() would remove some of them).
+    expect(allowFromNotification(approval({ detail: 'npm install\n' }))).toBe(false)
+    expect(allowFromNotification(approval({ detail: `${String.fromCharCode(0xfeff)}npm install` }))).toBe(false)
+    expect(allowFromNotification(approval({ detail: `npm install${String.fromCharCode(0x2028)}` }))).toBe(false)
+    expect(allowFromNotification(approval({ detail: '  npm install  ' }))).toBe(true)
   })
 
   it('not for commands with characters that hide or reorder text', () => {

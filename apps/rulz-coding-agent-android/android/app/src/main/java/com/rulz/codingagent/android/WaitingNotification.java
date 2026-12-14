@@ -172,8 +172,9 @@ final class WaitingNotification {
             // shown (newer buttons, "Sending", or a notice about another press).
             if (current == null || !current.promptId.equals(promptId) || showing != Showing.BUTTONS) {
                 // Nothing of ours is shown (as in a fresh process after Android closed the app, where the old
-                // notification outlived it): say why the press did nothing. Otherwise ignore it.
-                if (showing == Showing.NONE || showing == Showing.APP) {
+                // notification outlived it): say why the press did nothing. Otherwise ignore it: a plain
+                // waiting notification (APP) may be a newer prompt, and must stay.
+                if (showing == Showing.NONE) {
                     fallback(context, null, plugin == null ? "The app was closed by Android." : "Open the app to answer this one.");
                 }
                 return;
