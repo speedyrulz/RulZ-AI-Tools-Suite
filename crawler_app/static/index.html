@@ -975,11 +975,16 @@
       const folderRun = !!opts.folder;
       document.querySelector(`input[name="source"][value="${folderRun ? "folder" : "web"}"]`).checked = true;
       if (folderRun) { $("folderPath").value = opts.folder; $("recursive").checked = opts.recursive !== false; }
-      else { $("url").value = opts.url || ""; restoredUse = !!opts.use_signin; }
+      else {
+        $("url").value = opts.url || "";
+        restoredUse = !!opts.use_signin;
+        delete $("signinUse").dataset.url;
+        $("useSignin").checked = !!opts.use_signin;
+      }
     }
     applySourceMode();
     renumberRows();
-    if (typeof checkSignin === "function") { delete $("signinUse").dataset.url; $("useSignin").checked = !!opts.use_signin; checkSignin(); }
+    checkSignin();
   }
 
   addRow();
@@ -1795,7 +1800,7 @@
   async function checkSignin() {
     const seq = ++checkSeq, url = $("url").value.trim();
     const box = $("signinUse");
-    if (!signinsAllowed || sourceMode() === "folder" || !url) { show(box, false); delete box.dataset.url; return; }
+    if (!signinsAllowed || sourceMode() === "folder" || !url) { show(box, false); delete box.dataset.url; restoredUse = null; return; }
     try {
       const r = await api(`/api/signins/check?url=${encodeURIComponent(url)}`);
       if (seq !== checkSeq) return;
@@ -1808,11 +1813,13 @@
     } catch (e) {
       if (seq !== checkSeq) return;
       // Not known (the app busy, a bad address): Start says so once, a second press searches without a sign-in.
+      restoredUse = null;
       if (e.status === 403) signinsLocalOnly(); else { show(box, false); box.dataset.url = url; box.dataset.failed = url; }
     }
   }
   function scheduleCheck() {
     clearTimeout(checkTimer);
+    restoredUse = null;  // the address was edited: a restored search's choice no longer applies
     checkSeq++;  // an answer still on its way is about the old address
     checkTimer = setTimeout(checkSignin, 400);
   }
@@ -1827,7 +1834,12 @@
       clearTimeout(checkTimer);
       await checkSignin();
     }
-    if (!signinsAllowed || sourceMode() === "folder") return true;
+    if (!signinsAllowed || sourceMode() === "folder" || !$("url").value.trim()) return true;
+    if (box.dataset.url !== $("url").value.trim()) {  // the address kept changing during the check
+      $("startNote").textContent = "Still checking this address for a saved sign-in. Press again.";
+      scheduleCheck();
+      return null;
+    }
     if (box.dataset.failed && box.dataset.failed === $("url").value.trim()) {
       delete box.dataset.failed;
       $("startNote").textContent = "Could not check whether this site has a saved sign-in. Press again to search without one.";
@@ -2054,7 +2066,7 @@
       if (j.status !== "running") { exJob = null; return; }
     } catch (e) {
       if (id !== exJob) return;
-      if (e.status === 404) { exJob = null; $("exMessage").textContent = "That export is no longer known to the app."; show($("exCancel"), false); show($("exDone"), true); return; }
+      if (e.status === 404) { exJob = null; $("exCancel").disabled = false; $("exMessage").textContent = "That export is no longer known to the app."; show($("exCancel"), false); show($("exDone"), true); return; }
       // a failed poll (the app busy or restarting) is tried again
     }
     exTimer = setTimeout(exPoll, 1000);
@@ -2079,6 +2091,7 @@
         // an export started earlier (this page reloaded meanwhile) is still running: follow that one
         const cur = e.status === 409 ? (await api("/api/export-running").catch(() => ({}))).export : null;
         if (!cur) throw e;
+        $("exCancel").disabled = false;
         exJob = cur.id;
         exShow(true);
         exPaint(cur);
@@ -2090,6 +2103,7 @@
       }
       // the options are remembered once the export has started (a failed save never stops it)
       api("/api/export-settings", { method: "POST", body: JSON.stringify({ ...opts, target }) }).catch(() => {});
+      $("exCancel").disabled = false;
       exJob = r.id;
       exPaint({ done: 0, total: r.total, written: 0, skipped: {}, status: "running", message: "Starting…", target });
       exShow(true);
