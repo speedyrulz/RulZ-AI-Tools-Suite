@@ -346,9 +346,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     deleteItem: async (itemId) => {
       const project = get().project
       if (!project) return false
+      const seq = changeSeq
       try {
         const state = await invoke('task:deleteItem', project.path, itemId)
-        if (isMine(project.path)) apply(state, true)
+        // The computer announces the change with project:changed before it answers: that state is as new as this one or newer.
+        if (seq === changeSeq && isMine(project.path)) apply(state, true)
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -359,9 +361,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     redo: async (taskId, text) => {
       const project = get().project
       if (!project) return false
+      const seq = changeSeq
       try {
         const state = await invoke('task:redo', project.path, taskId, text)
-        if (isMine(project.path)) apply(state, true)
+        // The new task's events (and project:changed) can arrive before this answer: never roll them back to it.
+        if (seq === changeSeq && isMine(project.path)) apply(state, true)
         return true
       } catch (e) {
         toast.error(errorMessage(e))
@@ -385,8 +389,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     undo: (taskId) =>
       withProject(async (p) => {
+        const seq = changeSeq
         const state = await invoke('task:undo', p, taskId)
-        if (isMine(p)) apply(state, true)
+        if (seq === changeSeq && isMine(p)) apply(state, true)
         toast.success('Undone. Your project is back to how it was.')
       }),
 

@@ -29,9 +29,16 @@ export const useQuickPrompts = create<QuickPromptsStore>((set, get) => {
     load: async () => {
       if (get().loaded) return
       set({ loaded: true })
-      const items = sanitizeQuickPrompts(await loadPref<unknown>(PREF, []))
-      // Something saved while loading stays in front of what was on disk.
-      set((s) => ({ items: s.items.length ? s.items : items }))
+      const saved = sanitizeQuickPrompts(await loadPref<unknown>(PREF, []))
+      // Something added while loading goes in front of what was saved; neither is lost.
+      const early = get().items
+      if (!early.length) {
+        set({ items: saved })
+        return
+      }
+      const items = sanitizeQuickPrompts([...early, ...saved])
+      set({ items })
+      void savePref(PREF, items)
     },
     add: (text) => apply(addQuickPrompt(get().items, text, crypto.randomUUID())),
     edit: (id, text) => apply(editQuickPrompt(get().items, id, text)),

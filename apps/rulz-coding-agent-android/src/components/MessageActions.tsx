@@ -137,7 +137,7 @@ function MessageSheet({ item, onClose }: { item: TimelineItem; onClose: () => vo
         footer={
           <>
             <Button onClick={() => setView('menu')}>Cancel</Button>
-            <Button variant="primary" disabled={busy || !acts.redo || (!text.trim() && !pdfs)} onClick={() => void runAgain(text)}>
+            <Button variant="primary" disabled={busy || !acts.redo || !text.trim()} onClick={() => void runAgain(text)}>
               <RotateCcw size={15} /> Run again
             </Button>
           </>
@@ -145,6 +145,11 @@ function MessageSheet({ item, onClose }: { item: TimelineItem; onClose: () => vo
       >
         <div className="px-4 pb-4">
           <Textarea value={text} rows={Math.min(10, Math.max(4, text.split('\n').length))} autoFocus onChange={(e) => setText(e.target.value)} aria-label="Edit your request" />
+          {!text.trim() && (
+            <p className="pt-1.5 text-[12px] leading-snug text-faint">
+              Type what I should do{pdfs ? ' (the attached PDFs go with it again)' : ''}. To run it unchanged, use Run again instead.
+            </p>
+          )}
         </div>
       </Sheet>
     )
