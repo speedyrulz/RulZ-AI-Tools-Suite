@@ -176,8 +176,8 @@ def test_delete_many_holds_each_file_in_its_own_entry_and_logs_the_batch(libs, t
     last = st['last']
     assert last['ok'] and last['op'] == 'batch' and last['done_names'] == ['a.safetensors', 'b.safetensors', 'c.safetensors']
     assert last['not_done_names'] == [] and last['key'] is None and last['from_key'] is None
-    assert set(last) == {'op', 'ok', 'message', 'time', 'done', 'not_done', 'done_names', 'not_done_names', 'key',
-                         'from_key'}
+    assert set(last) == {'op', 'ok', 'message', 'code', 'time', 'done', 'not_done', 'done_names', 'not_done_names',
+                         'key', 'from_key'}
     assert last['done'][0] == {'name': 'a.safetensors', 'path': str(three / 'a.safetensors'), 'key': keys[0]}
     assert st['op'] == 'batch' and st['done'] == 3 and st['total'] == 3
     assert os.listdir(three) == []  # the side file went with its model
@@ -579,6 +579,7 @@ class WslKeepAgent(WslAgent):
         super().__init__(monkeypatch)
         self.hardlink = False
         self.vanish = False
+        self.confirms = []
 
     def ident(self, path):
         if self.hardlink and path == WSL_FILES[1]:
@@ -607,6 +608,14 @@ class WslKeepAgent(WslAgent):
                     'exists': True, 'is_link': False, 'is_file': True, 'st_dev': 9, 'size': 90,
                     'mtime': 1733000000.5}
                 on_line(dict(out, type='result'))
+                return 0
+            if req['op'] == 'confirm-held':  # 0.9.0 round 3: the keeper look and the journal clear in one run
+                self.launches.append(('confirm-held', False, False))
+                there = req['keeper'] in self.present
+                self.confirms.append(req)
+                on_line({'type': 'result', 'exists': there, 'size': 90 if there else None,
+                         'mtime': 1733000000.5 if there else None, 'confirmed': there, 'cleared': there,
+                         'reason': '' if there else 'The kept copy is not there.'})
                 return 0
             if req['op'] == 'restore':
                 self.launches.append(('restore', bool(req.get('dry_run')), False))
@@ -645,7 +654,9 @@ def test_wsl_keep_pair_checks_the_keeper_before_and_after(libs, monkeypatch):
     last = wait_action(lib)['last']
     assert last['ok'], last
     assert fake.launches == [('hold-plan', True, True), ('stat', False, False), ('hold', True, False),
-                             ('hold', False, False), ('stat', False, False)]
+                             ('hold', False, False), ('confirm-held', False, False)]
+    (conf,) = fake.confirms
+    assert conf['keeper'] == WSL_FILES[0] and conf['id'] and len(conf['nonce']) == 32
     assert fake.present == {WSL_FILES[0], WSL_FILES[2]}
 
 

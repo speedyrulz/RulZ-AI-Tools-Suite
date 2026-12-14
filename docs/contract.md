@@ -1904,15 +1904,34 @@ Review fixes (each has a test in `tests/test_090_*.py` that fails on the code be
   (hash release 120 s, two pickle waits of 60 s, six WSL agent runs at the 120 s idle limit, plus 60 s: 1080 s).
   If the worker is still alive after that, the index is **not** closed (the process ends with it open; an error is
   logged).
-- **A durable mark for the after-move check**: before a keep pair's after-move check, the batch writes a
-  `batch-check` start line in actions.log naming the Holding entry (`held: {holding, id}`) and the keeper; the end
-  line follows when the check (and any put-back) is done. A check that never ended (app killed, or the hard limit
-  above) is an unfinished action: the next start logs the file, the Holding folder and the entry id; History shows
-  it as "Check after move (batch)", unfinished, from the file's old path to the entry folder (`<holding>\<id>`),
-  with a reason that says it is not removed automatically; and the automatic Holding cleanup leaves that entry alone
-  for as long as the line stays unfinished (unfinished lines are carried over by the log rotation), so it stays
-  until the owner restores or empties it by hand. Finished checks that passed are not shown in
-  History.
+- **"Not checked" lives in the Holding journal (round 3, replaces the actions.log mark as the safety)**: a keep
+  pair's hold request carries `check_pending: true` (next to the nonce); `fsops.hold` writes it into the entry's
+  journal in its first write, before any file moves, and keeps it in the `held` update. held-list returns
+  `check_pending` (an older journal without the key reads as not pending; a key with any value but `false` reads as
+  pending). The flag is cleared only by the new fsops op **`confirm-held`** (holding, id, nonce, keeper path,
+  expected size and mtime, the keeper's identity from the plan): in one run it checks that the entry is this
+  hold's (nonce) and finished, that the keeper is a plain file at its path (not a link) with that size, mtime and
+  inode, and only then rewrites the journal without the flag, answering what it saw (`exists`, `size`, `mtime`,
+  `confirmed`, `cleared`). A WSL keep pair costs no extra agent run (the keeper look and the clear are that run); a
+  keeper on the other side than the entry is looked at there first, then `confirm-held` with `keeper_seen` only
+  clears. A kill or crash at any point, a failed look, a changed or missing keeper, a put-back that fails or a
+  journal write that fails all leave the flag set. A hard link of the held file is not compared (the user may have
+  chosen to hold one).
+  - **Auto-empty** skips any entry whose listing says `check_pending` (a listing without the key counts as
+    pending), and `fsops.empty(..., older_than)` itself refuses such an entry (code `pending`): it does not depend
+    on actions.log at all.
+  - **Empty all** (`plan_empty_entries(..., empty_all=True)`, `empty(..., empty_all=True)`) refuses pending entries
+    (EMPTY_ALL_PENDING), so the dialog leaves them out and says how many and why. **A single Empty** of a pending
+    entry carries the warning "This file's kept copy was never confirmed after the move. It may be the only copy."
+    first, with the normal confirm. The Empty fingerprint covers the flag (an entry that turns pending changes it;
+    fingerprints of entries without the flag are as before).
+  - **Holding tab**: a pending entry shows a "Not checked" badge (icon `help_outline`) and "Not removed
+    automatically"; "Emptying all would free" leaves pending entries out.
+  - The `batch-check` lines in actions.log stay, only for the startup note and History: the next start logs the
+    file, the Holding folder and the entry id of an unfinished check; History shows "Check after move (batch)",
+    unfinished, from the old path to `<holding>\<id>`. A file whose put-back failed has no end line (it stays an
+    unfinished check). Checks that passed are not shown. An entry the batch could not identify ("may have been
+    moved") was still born pending, so it is never removed automatically either.
 - **A hold that moved the file and then failed**: `_do_hold` records the hold's answer on the plan right after the
   move. Each batch hold also carries a random token (`nonce`, 32 hex characters) that `fsops.hold` writes into the
   entry's journal and held-list returns (additive, stdlib, older journals have none). When the per-file body fails
@@ -1961,3 +1980,29 @@ Safer choices made where the text above is silent:
 - Runs view: the Trainer lives in `apps/RulzTrainer` (not `apps/RulZ-AI-Trainer`); samples only for the Trainer's
   own `<job>_<step:06d>` names and unprefixed `samples/step<step:06d>_<i>.png`. `runs_view` returns picture paths:
   the UI must serve them through a route that checks each picture again.
+
+Round 3 (other findings):
+
+- **Runs view, how a file was found**: each file has `found` ("in the run folder" for how `folder`, "same file
+  elsewhere" for how `hash`: a copy outside the run folder with the same SHA-256) and `shared_folder` (the job
+  folder is named by several run records, so runs.link gave the file to this run by its modified time; the row
+  says so). A copy found elsewhere is never in "Move the others" unless the user ticks "Move this copy too" on it
+  (default: kept); the epoch ticks (at least one stays ticked) cover the run-folder files only.
+- **Epoch and step numbers**: only the Trainer's `<job>_<step:06d>` (and `_<6 digits>` at the very end of the stem),
+  kohya's `-<6 digits>` epoch, an epoch word at the very end after a separator (`_e4`, `-ep4`, `.epoch4`) and a
+  `state_<n>` folder are read. Any other number in a name (`furry_e621_v3`, `style_s1024_final`, `char_v1_1024`,
+  `mylora_v2_000`, also `face_step2500`) gives no number; such rows sort by modified time after the numbered ones.
+- **A Cancel is not an error**: the batch's `last` now carries `code`; `cancelled` (Cancel or the app closing)
+  shows a neutral "Stopped" with an info icon in the batch dialog and the page's result strip.
+- **Result strip**: "Not moved" names at most 5 files, then "and N more".
+- **Keep one copy -> batch**: the batch dialog opens first (the Keep dialog is allowed as its opener); the Keep
+  dialog closes only when it opened, otherwise it stays with its ticks and shows the reason.
+- **Test isolation**: `tests/conftest.py` sets `RULZ_ML_TEST_ROOT` (the temp folder pytest's tmp_paths are made
+  in) at import, not through monkeypatch. While it is set, fsops refuses to list, use, empty, restore or confirm a
+  holding folder outside it (code `unsafe`), and `config.data_dir()` raises for a data folder outside it, even when
+  a test undid its fixtures; a session fixture checks the guard is on. Normal runs never set it.
+
+Turned down (round 3):
+
+- **Picture route, a parent junction swapped between realpath and lstat**: needs a local process that can already
+  read those files, on a localhost-only route that only serves PNG/JPEG/WebP up to 32 MB. Not fixed.

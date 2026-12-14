@@ -12,7 +12,7 @@ from nicegui import app, run, ui
 
 from .. import previews
 from .actions import DEBOUNCE_SECONDS, OP_LABELS, ActionDialogs
-from .batch_dialog import ref_name, result_lists
+from .batch_dialog import ref_name, result_lists, stopped_by_user
 from .common import APP_NAME, fmt_size, notify_error, notify_ok
 from .duplicates_tab import DuplicatesTab
 from .holding_tab import HoldingTab
@@ -329,8 +329,11 @@ class ModelLibraryPage:
         mismatch = (not ok) and code == 'mismatch'
         if mismatch:
             message = f'The copy did not match the original, so the original was kept. {message}'.strip()
+        stopped = op == 'batch' and stopped_by_user(last)  # 0.9.0: a Cancel is not an error
         if ok:
             notify_ok(message or 'Done.')
+        elif stopped:
+            ui.notify(message or 'Stopped.', type='info')
         else:
             notify_error(message or 'The action failed.')
         if self._result_card is None:
@@ -339,12 +342,15 @@ class ModelLibraryPage:
         with self._result_card:
             with ui.row().classes('w-full items-center justify-between gap-2 flex-wrap'):
                 with ui.row().classes('items-center gap-2 min-w-0 flex-1 no-wrap'):
-                    ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
+                    if stopped:
+                        ui.icon('info').classes('rulz-muted')
+                    else:
+                        ui.icon('check_circle' if ok else 'error_outline').classes('rz-ok' if ok else 'rz-err')
                     ui.label(message or ('Done.' if ok else 'The action failed.')).classes('text-sm break-all')
                     if op == 'batch':
                         not_moved = [ref_name(r) for r in result_lists(last)[1]]
                         if not_moved:
-                            ui.label('Not moved: ' + ', '.join(not_moved)).classes('text-xs rz-warn break-all')
+                            ui.label('Not moved: ' + not_moved_text(not_moved)).classes('text-xs rz-warn break-all')
                 with ui.row().classes('items-center gap-1'):
                     if mismatch and self.actions.last_key:
                         ui.button('Hash the original again', icon='fingerprint', color=None,
@@ -835,6 +841,16 @@ class ModelLibraryPage:
             if self.holding_tab is not None:
                 self.holding_tab.refresh()
         self._last_action_running = act_running
+
+
+NOT_MOVED_SHOWN = 5  # the result strip names at most this many files that were not moved (0.9.0)
+
+
+def not_moved_text(names: list[str]) -> str:
+    """'a, b, c, d, e and 3 more': the strip stays short whatever the batch size."""
+    shown = ', '.join(names[:NOT_MOVED_SHOWN])
+    rest = len(names) - NOT_MOVED_SHOWN
+    return f'{shown} and {rest} more' if rest > 0 else shown
 
 
 def preview_response(library: Any, key: str, n: int) -> Response:

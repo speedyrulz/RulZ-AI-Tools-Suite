@@ -28,6 +28,7 @@ PROBLEM_FLAGS = ('damaged?', 'changed on disk', 'hash mismatch', 'unsafe pickle'
 KEEP_RULES = ('folder', 'oldest', 'newest', 'shortest')
 SAME_FILE = 'This is the kept file seen through another path.'
 KEEPER_GONE = 'The kept copy disappeared when the other was moved: they were the same file. It was put back.'
+FOUND = {'folder': 'in the run folder', 'hash': 'same file elsewhere'}  # how runs.link found a run's file
 RUN_SAMPLES_PER_FILE = 8  # sample pictures of one checkpoint's step shown in the run view
 
 _UNC = re.compile(r'^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)(.*)\Z', re.IGNORECASE)
@@ -322,15 +323,16 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
                 item['refusal'] = why
                 continue
             keeper = keeper_rows.get(kk) or lib._index.get(kk)
-            if keeper['side'] == row['side'] and _same_inode(item['model_ident'],
-                                                              _keeper_ident(keeper['side'], keeper['path'], wsl_idents)):
+            keeper_ident = _keeper_ident(keeper['side'], keeper['path'], wsl_idents)
+            if keeper['side'] == row['side'] and _same_inode(item['model_ident'], keeper_ident):
                 item['frees_no_space'] = True  # a hard link of the kept copy: holding it frees nothing
         for p in mine:
             seen_phys.setdefault(p, row['path'])
         if item['frees_no_space'] and key not in include:
             continue
         item['included'] = True
-        entries.append({'item': item, 'info': info, 'keeper': keeper, 'delete_set': delete_set})
+        entries.append({'item': item, 'info': info, 'keeper': keeper, 'delete_set': delete_set,
+                        'keeper_ident': keeper_ident if keeper else None})
     answer = {'items': items,
               'total_bytes': sum(e['item']['size'] for e in entries if not e['item']['frees_no_space']),
               'fingerprint': fingerprint(entries)}
@@ -510,16 +512,42 @@ def _where(lib, info: dict) -> tuple:
     return 'unknown', None
 
 
+def _confirm(lib, e: dict, info: dict, held: dict) -> tuple:
+    """(present, confirmed) of the keeper after the move, through fsops confirm-held: it looks at the keeper and,
+    only when it is the planned file, clears the entry's check_pending in that same run. A keeper on the other side
+    than the entry is looked at there first, then the entry is confirmed without a second look. present None: it
+    could not be told."""
+    keeper, side = e['keeper'], info['side']
+    base = {'op': 'confirm-held', 'holding': (held or {}).get('holding'), 'id': (held or {}).get('id'),
+            'nonce': info.get('hold_nonce'), 'expect_size': keeper['size'], 'expect_mtime': keeper['mtime']}
+    ident = e.get('keeper_ident')
+    if isinstance(ident, dict):
+        base['keeper_ident'] = {k: ident.get(k) for k in fsops.HELD_KEYS}
+    if keeper['side'] != side:
+        present, size, mtime = _disk_state(lib, keeper)
+        if present is not True or not same_stat(size, mtime, keeper['size'], keeper['mtime']):
+            return present, False
+        base.update(keeper_seen=True)
+    else:
+        base.update(keeper=keeper['path'], roots=lib._all_roots(side))
+    ans = lib._op(side, base)
+    if ans.get('confirmed') and not ans.get('cleared'):
+        log.warning('the kept copy of %s is there, but its Holding entry %s still says not checked: %s',
+                    info['row']['path'], base['id'], ans.get('reason'))
+    return bool(ans.get('exists')), bool(ans.get('confirmed'))
+
+
 def _check_after_move(lib, e: dict, info: dict, held: dict, bid: str) -> tuple:
-    """The keeper must still be on disk, unchanged, after its pair's file went to Holding; else the file goes back
-    at once. ('kept' | 'back' | 'stuck', message). Never raises."""
+    """The keeper must still be on disk, unchanged, after its pair's file went to Holding (confirmed, which clears
+    the entry's check_pending); else the file goes back at once. ('kept' | 'back' | 'stuck', message). Never
+    raises. Anything but a confirmation leaves the entry pending (never emptied automatically)."""
     item, keeper = e['item'], e['keeper']
     try:
-        present, size, mtime = _disk_state(lib, keeper)
+        present, confirmed = _confirm(lib, e, info, held)
     except Exception:
         log.exception('looking at the kept copy %s failed', keeper.get('path'))
-        present, size, mtime = None, None, None
-    if present is True and same_stat(size, mtime, keeper['size'], keeper['mtime']):
+        present, confirmed = None, False
+    if confirmed:
         return 'kept', ''
     if present is False:
         first = KEEPER_GONE[:KEEPER_GONE.index(' It was put back.')]
@@ -603,6 +631,7 @@ def run_batch(lib, bid: str, entries: list) -> None:
                     raise OpFailed('changed', why_now)
 
             info['hold_nonce'] = os.urandom(16).hex()  # in the entry's journal: finds it if the hold gives no answer
+            info['check_pending'] = bool(item['keeper_key'])  # the journal says so from before the move
             one_ok, one_msg, one_code, _result = lib._run_one(info, batch=bid, before=still_allowed)
             held = info.get('held_answer')  # set by _do_hold right after the move, before anything else
             if held is None and not one_ok:
@@ -630,9 +659,10 @@ def run_batch(lib, bid: str, entries: list) -> None:
                         state, after = _check_after_move(lib, e, info, held, bid)
                 finally:
                     lib._current_check = None
-                lib._log_action({'event': 'end', 'action': cid, 'op': 'batch-check', 'ok': state == 'kept',
-                                 'code': '' if state == 'kept' else 'changed', 'message': after,
-                                 'result': {'state': state}})
+                if state != 'stuck':  # a file that could not be put back stays an unfinished check in History
+                    lib._log_action({'event': 'end', 'action': cid, 'op': 'batch-check', 'ok': state == 'kept',
+                                     'code': '' if state == 'kept' else 'changed', 'message': after,
+                                     'result': {'state': state}})
                 if state != 'kept':
                     ok, code, message = False, 'changed', after
                     if state == 'stuck':
@@ -666,7 +696,7 @@ def run_batch(lib, bid: str, entries: list) -> None:
         with lib._lock:
             lib._act.update(running=False, phase='', done=len(done), message=message if ok else '',
                             error='' if ok else message, error_code=code,
-                            last={'op': 'batch', 'ok': ok, 'message': message, 'time': time.time(),
+                            last={'op': 'batch', 'ok': ok, 'message': message, 'code': code, 'time': time.time(),
                                   'done': done_refs, 'not_done': not_done_refs,
                                   'done_names': [x['name'] for x in done_refs],
                                   'not_done_names': [x['name'] for x in not_done_refs],
@@ -770,10 +800,13 @@ def keep_one_plan(lib, rule: str, root_id: str = '') -> list:
 
 # ------------------------------------------------------------------ LoRA run view
 
-_STEP_WORD = re.compile(r'(?:^|[_\-. ])(?:step|steps|s)[_\-]?(\d+)(?=[_\-. ]|\Z)', re.IGNORECASE)
-_EPOCH_WORD = re.compile(r'(?:^|[_\-. ])(?:epoch|ep|e)[_\-]?(\d+)(?=[_\-. ]|\Z)', re.IGNORECASE)
+# Only forms that are surely a number of the training (round 3): the Trainer's <job>_<step:06d> at the very end of
+# the stem, kohya's -<epoch:06d>, and an epoch word (e4, ep4, epoch4) at the very end after a separator. Any other
+# number in a name (furry_e621_v3, style_s1024_final, char_v1_1024, mylora_v2_000) is not read: no number, and such
+# rows sort by modified time.
+_TRAINER_STEP = re.compile(r'_(\d{6})\Z')
 _KOHYA_EPOCH = re.compile(r'-(\d{6})\Z')
-_TRAILING = re.compile(r'_(\d{3,})(?:_r\d+)?\Z')
+_EPOCH_END = re.compile(r'[_\-. ](?:epoch|ep|e)[_\-]?(\d+)\Z', re.IGNORECASE)
 _STATE_DIR = re.compile(r'^state_(\d+)\Z')
 
 
@@ -786,21 +819,17 @@ def file_number(name: str, folder: str = '', job: str = '') -> dict:
     if job and re.fullmatch(re.escape(job) + r'_(\d{6})', stem):
         out.update(step=int(stem[len(job) + 1:]), trainer=True)
         return out
-    m = _STEP_WORD.search(stem)
-    if m:
-        out['step'] = int(m.group(1))
-        return out
-    m = _EPOCH_WORD.search(stem)
-    if m:
-        out['epoch'] = int(m.group(1))
-        return out
     m = _KOHYA_EPOCH.search(stem)
     if m:
         out['epoch'] = int(m.group(1))
         return out
-    m = _TRAILING.search(stem)
+    m = _TRAINER_STEP.search(stem)
     if m:
         out['step'] = int(m.group(1))
+        return out
+    m = _EPOCH_END.search(stem)
+    if m:
+        out['epoch'] = int(m.group(1))
         return out
     m = _STATE_DIR.match(os.path.basename((folder or '').replace('\\', '/').rstrip('/')) if folder else '')
     if m:
@@ -850,11 +879,31 @@ def _preview_next_to(lib, side: str, path: str) -> str:
     return ''
 
 
+def _dir_key(folder: str) -> str:
+    return ntpath.normcase(ntpath.normpath(folder)) if '\\' in folder or ':' in folder else posixpath.normpath(folder)
+
+
+def _folder_runs(lib) -> dict:
+    """job folder -> how many run records name it (the records _run_dir has read)."""
+    out: dict = {}
+    try:
+        cache = (getattr(lib, '_runs_cache', None) or (0, {}))[1] or {}
+        for r in cache.values():
+            jd = r.get('job_dir') or ''
+            if jd:
+                out[_dir_key(jd)] = out.get(_dir_key(jd), 0) + 1
+    except Exception:
+        log.exception('counting the runs of each job folder failed')
+    return out
+
+
 def runs_view(lib) -> list:
     """The RulZ Trainer runs with at least two linked files, newest first: {'run_id', 'job', 'started',
     'trigger_word', 'arch', 'files': [{'key', 'name', 'path', 'side', 'size', 'mtime', 'epoch', 'step', 'how',
     'preview' (a picture next to the file, or ''), 'samples' (the run's sample pictures of that step, only for the
-    Trainer's own <job>_<step:06d> names)}]}. Read only."""
+    Trainer's own <job>_<step:06d> names), 'found' ('in the run folder' for how 'folder', 'same file elsewhere' for
+    how 'hash': a copy outside the run folder with the same SHA-256), 'shared_folder' (the job folder holds several
+    runs: the file was given to this run by its modified time)}]}. Read only."""
     records, _ = lib._assemble()
     by_run: dict = {}
     for r in records:
@@ -872,12 +921,15 @@ def runs_view(lib) -> list:
             log.exception('finding the job folder of run %s failed', rid)
             jd = ''
         samples = _samples_by_step(jd) if jd else {}
+        shared = bool(jd) and _folder_runs(lib).get(_dir_key(jd), 0) > 1  # runs.link gave files out by mtime
         files = []
         for r in g['files']:
             num = file_number(r['name'], r.get('folder') or '', run.get('job') or '')
             files.append({'key': r['key'], 'name': r['name'], 'path': r['path'], 'side': r['side'],
                           'size': r['size'], 'mtime': r['mtime'], 'epoch': num['epoch'], 'step': num['step'],
                           'how': (r.get('run') or {}).get('how') or '',
+                          'found': FOUND.get((r.get('run') or {}).get('how') or '', ''),
+                          'shared_folder': shared and (r.get('run') or {}).get('how') == 'folder',
                           'preview': _preview_next_to(lib, r['side'], r['path']),
                           'samples': list(samples.get(num['step'], [])) if num['trainer'] else []})
         big = float('inf')

@@ -422,7 +422,8 @@ def test_empty_all_still_takes_every_held_entry_whatever_is_searched() -> None:
             tab = h['page'].holding_tab
             await tab.refresh_async()
             asked: list[Any] = []
-            tab.actions.open_empty = lambda entries: asked.append([e['id'] for e in entries])  # type: ignore[method-assign]
+            tab.actions.open_empty = lambda entries, all_=False: asked.append(  # type: ignore[method-assign]
+                [e['id'] for e in entries] if all_ else None)  # 0.9.0: Empty all says so (pending entries left out)
             tab._search_input.value = 'old_3'
             tab._search_now()
             tab._empty_all()

@@ -64,6 +64,7 @@ class KeepOneDialog:
         self.total_label: Any = None
         self.folder_select: Any = None
         self.continue_btn: Any = None
+        self.open_error: Any = None  # why the batch dialog could not open (0.9.0): shown above the buttons
         self.on_closed: Callable[[KeepOneDialog], None] | None = None
         self._token = 0
 
@@ -89,6 +90,8 @@ class KeepOneDialog:
                 self.folder_select.set_visibility(self.rule == 'folder')
             self.total_label = ui.label('').classes('text-sm font-semibold').style(TABULAR)
             self.body = ui.column().classes('w-full gap-2 max-h-[55vh] overflow-auto')
+            self.open_error = ui.label('').classes('text-sm rz-warn break-all')
+            self.open_error.set_visibility(False)
             with ui.row().classes('w-full justify-end gap-2 pt-1'):
                 ui.button('Cancel', on_click=dlg.close, color=None).props('flat dense no-caps')
                 self.continue_btn = ui.button('Continue', icon='arrow_forward', on_click=self._continue, color=None) \
@@ -239,6 +242,13 @@ class KeepOneDialog:
             for dk in g['delete_keys']:
                 keys.append(dk)
                 keep[dk] = g['keeper_key']
+        # the batch dialog opens first; this dialog closes only when it did, else it stays with its ticks
+        got = self.open_batch(keys, keep)
+        if got is None or isinstance(got, str):
+            why = got or 'The list of files to move could not be opened.'
+            if self.open_error is not None:
+                self.open_error.set_text(why)
+                self.open_error.set_visibility(True)
+            return
+        self._mark_closed()
         self.dialog.close()
-        self._mark_closed()  # this dialog is gone: the batch dialog may open
-        self.open_batch(keys, keep)

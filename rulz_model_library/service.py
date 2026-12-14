@@ -75,6 +75,10 @@ PICKLE_WAIT = 60.0  # a file action waits this long for the pickle check to let 
 # 0.9.0: close() waits this long for a batch to finish its current file: every step it may still take, each at its
 # own time limit (hash release, two pickle waits, up to six WSL agent runs: keeper stat, hold, held-list, stat,
 # keeper stat, restore), plus a margin. It does not close the index while the batch is still running after that.
+# 0.9.0: Empty of a Holding entry whose kept copy (Keep one copy of each) was never confirmed after the move
+PENDING_WARNING = "This file's kept copy was never confirmed after the move. It may be the only copy."
+EMPTY_ALL_PENDING = ("Its kept copy was never confirmed after the move, so Empty all leaves it out. Check the kept "
+                     "copy, then empty this entry on its own.")
 BATCH_CLOSE_WAIT = HASH_RELEASE_TIMEOUT + 2 * PICKLE_WAIT + 6 * fileops.WSL_IDLE_TIMEOUT + 60.0
 WORKFLOW_PLAN_NAMES = 10  # a rename, move or delete plan names at most this many workflows that use the file
 PICKLE_KEEP = 200  # at most this many references of each kind are kept in the index per file
@@ -2583,7 +2587,8 @@ class Library:
                 'sha256': row['sha256'] if self._hash_ok(row) else None, 'all_roots': self._all_roots(side)}
 
     def _plan(self, op: str, key: str = '', new_name: str = '', root_id: str = '', folder: str = '',
-              entry: str = '', listings: dict | None = None, hold_dry: dict | None = None) -> dict:
+              entry: str = '', listings: dict | None = None, hold_dry: dict | None = None,
+              empty_all: bool = False) -> dict:
         """Plan an action (dry runs, nothing changes). Raises ValueError or OpFailed with the refusal. listings
         (Empty only): one call's own holding folder listings, see _fresh_entry. hold_dry (Delete only, the batch):
         key -> (request, dry-run answer or the OpFailed it gave), used only when the request is the one this plan
@@ -2657,12 +2662,17 @@ class Library:
             if not self._entry_finished(e):
                 raise ValueError('The move into the holding folder did not finish for this entry, so Empty is '
                                  'switched off for it. Restore puts back the files that are there.')
+            warnings = ['This removes the files for good. It cannot be undone.']
+            if e.get('check_pending'):  # 0.9.0
+                if empty_all:
+                    raise ValueError(EMPTY_ALL_PENDING)
+                warnings.insert(0, PENDING_WARNING)
             return {'op': op, 'kind': 'empty', 'side': e['side'], 'entries': [e], 'cross': False,
                     'needs_hash': False, 'name': e['id'], 'target': e['holding'],
                     'files': [{'path': self._join(e['side'], e['holding'], e['id'], f['name']), 'size': f['size'],
                                'ident': f.get('ident'),
                                'model': bool(f.get('model'))} for f in e['files'] if f.get('present')],
-                    'warnings': ['This removes the files for good. It cannot be undone.']}
+                    'warnings': warnings}
         raise ValueError('Unknown action.')
 
     def _plan_move(self, info: dict, base: dict, root_id: str, folder: str) -> None:
@@ -2745,6 +2755,7 @@ class Library:
         if info.get('kind') == 'empty':
             data['entries'] = [[e['holding'], e['id'], e.get('state'), e.get('held_at'),
                                 [[f.get('name'), f.get('present'), f.get('ident')] for f in e.get('files') or []]]
+                               + ([True] if e.get('check_pending') else [])  # 0.9.0: older fingerprints unchanged
                                for e in info.get('entries') or []]
         raw = json.dumps(data, sort_keys=True, default=str).encode('utf-8')
         return hashlib.sha256(raw).hexdigest()
@@ -2757,14 +2768,15 @@ class Library:
         return self._plan_answer(op, self._inputs(op, key, new_name, root_id, folder, entry),
                                  lambda: self._plan(op, key, new_name, root_id, folder, entry))
 
-    def plan_empty_entries(self, entry_ids: list[str]) -> list[dict]:
+    def plan_empty_entries(self, entry_ids: list[str], empty_all: bool = False) -> list[dict]:
         """plan_action('empty', entry=e) for each entry, in order, with exactly its answer (refusal, files,
         fingerprint), but each holding folder is listed once for the whole call (one agent run on WSL), not once per
         entry. The listings are not kept after the call: the confirm lists again. Blocks for WSL entries: call it off
-        the UI loop."""
+        the UI loop. empty_all (Empty all, 0.9.0): an entry whose kept copy was never confirmed is refused
+        (EMPTY_ALL_PENDING), so it is left out; planned on its own it carries PENDING_WARNING."""
         listings: dict = {}
         return [self._plan_answer('empty', self._inputs('empty', entry=e),
-                                  lambda e=e: self._plan('empty', entry=e, listings=listings))
+                                  lambda e=e: self._plan('empty', entry=e, listings=listings, empty_all=empty_all))
                 for e in entry_ids]
 
     def _plan_answer(self, op: str, inputs: dict, plan) -> dict:
@@ -2797,7 +2809,7 @@ class Library:
     def restore(self, entry: str, new_name: str = '', fingerprint: str | None = None) -> None:
         self._start_action('restore', fingerprint, entry=entry, new_name=new_name)
 
-    def empty(self, entries: list[str], fingerprint: str | list[str] | None = None) -> None:
+    def empty(self, entries: list[str], fingerprint: str | list[str] | None = None, empty_all: bool = False) -> None:
         """Remove held entries for good (entries must come from the latest held() listing). fingerprint: one per
         entry (a list, in the same order), as plan_action('empty', entry=...) or plan_empty_entries gave them. Every
         entry is planned again now, in order, each holding folder listed once for this call (never the dialog's
@@ -2808,7 +2820,7 @@ class Library:
             raise ValueError('Choose an entry.')
         self._check_idle()
         listings: dict = {}
-        infos = [self._plan('empty', entry=e, listings=listings) for e in entries]
+        infos = [self._plan('empty', entry=e, listings=listings, empty_all=empty_all) for e in entries]
         if fingerprint is not None:
             given = [fingerprint] if isinstance(fingerprint, str) else list(fingerprint)
             now = [self._fingerprint(i, self._inputs('empty', entry=e)) for i, e in zip(infos, entries)]
@@ -2983,6 +2995,8 @@ class Library:
         req = self._ready_holding(info['side'], self._bound(info), info.get('holding_planned'))
         if info.get('hold_nonce'):  # 0.9.0 batch: its token in the journal (finds this entry if no answer comes)
             req['nonce'] = info['hold_nonce']
+        if info.get('check_pending'):  # 0.9.0 keep pair: never emptied automatically until the keeper is confirmed
+            req['check_pending'] = True
         res = self._op(info['side'], req)
         info['held_answer'] = {'id': res.get('id'), 'holding': res.get('holding')}  # moved: the batch needs this
         self._index.delete_key(row['key'])
@@ -3345,7 +3359,9 @@ class Library:
                             'size': sum(int(f.get('size') or 0) for f in e['files'] if f.get('present')),
                             'files': [{'name': f['name'], 'orig_path': f['orig_path'], 'size': f.get('size') or 0,
                                        'present': bool(f.get('present'))} for f in e['files']],
-                            'problem': e.get('problem') or ''})
+                            'problem': e.get('problem') or '',
+                            # 0.9.0: a Keep one copy hold whose kept copy was never confirmed after the move
+                            'check_pending': bool(e.get('check_pending'))})
         out.sort(key=lambda x: -(x['held_at'] or 0))
         self._held_seen = seen
         return out
@@ -3376,7 +3392,6 @@ class Library:
         try:
             now = time.time()
             cutoff = now - days * DAY
-            unchecked = self._unchecked_entries()  # 0.9.0: a batch's unfinished after-move check holds them back
             for side in ('win', 'wsl'):
                 if side == 'wsl' and not self._active:
                     continue
@@ -3390,8 +3405,9 @@ class Library:
                     t = e.get('held_at')
                     if e.get('state') != 'held' or e.get('problem') or not isinstance(t, (int, float)) or t > now:
                         continue
-                    if (side, e.get('holding'), e.get('id')) in unchecked:
-                        log.warning('auto-empty: %s is left alone, a batch did not finish checking it', e.get('id'))
+                    if e.get('check_pending') is not False:  # 0.9.0: from the journal; missing counts as pending
+                        log.warning('auto-empty: %s is left alone, its kept copy was never confirmed after the move',
+                                    e.get('id'))
                         continue
                     if t < cutoff:
                         groups.setdefault(e['holding'], []).append(e['id'])
@@ -3520,20 +3536,6 @@ class Library:
                 continue
             log.warning('a file action did not finish (%s %s); partial copies it may have left: %s',
                         rec.get('op'), rec.get('paths'), rec.get('partials') or 'none')
-
-    def _unchecked_entries(self) -> set:
-        """0.9.0: (side, holding, id) of each Holding entry a batch moved a file into and did not finish checking
-        (a 'batch-check' start line with no end line in actions.log): the auto-empty leaves them alone."""
-        try:
-            open_ = self._open_actions(self._dir / ACTIONS_LOG)
-        except OSError:
-            return set()
-        out = set()
-        for _raw, rec in open_.values():
-            held = rec.get('held')
-            if rec.get('op') == 'batch-check' and isinstance(held, dict):
-                out.add((rec.get('side'), held.get('holding'), held.get('id')))
-        return out
 
     # ---- history of file actions (F10, read-only)
 

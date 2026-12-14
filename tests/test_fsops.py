@@ -365,11 +365,17 @@ def hold_req(tree, **kw):
 
 
 def test_default_holding_folder_is_on_the_files_drive(tree):
-    """A dry run creates nothing, so the real default location can be checked safely."""
-    plan = fsops.run_op(hold_req(tree, holding='', dry_run=True))
+    """The default location is worked out without touching it; under the test suite even a dry run that would look
+    at the real folder is refused by the guard (0.9.0 round 3: tests never reach real holding folders)."""
+    if fsops.outside_test_root(fsops.default_holding(str(tree['model']))):  # C:\.rulz-model-trash
+        with pytest.raises(OpError) as g:
+            fsops.run_op(hold_req(tree, holding='', dry_run=True))
+        assert g.value.code == 'unsafe'
+    else:  # Linux: ~/.rulz-model-trash, and conftest's home is a temp folder
+        assert fsops.run_op(hold_req(tree, holding='', dry_run=True))['holding'].endswith('.rulz-model-trash')
     if sys.platform.startswith('win'):
         drive = os.path.splitdrive(str(tree['model']))[0]
-        assert plan['holding'] == drive + '\\.rulz-model-trash'
+        assert fsops.default_holding(str(tree['model'])) == drive + '\\.rulz-model-trash'
         assert fsops._candidate_holdings([str(tree['root'])]) == [drive + '\\.rulz-model-trash']
     with pytest.raises(OpError) as e:
         fsops.default_holding('\\\\server\\share\\x.safetensors' if sys.platform.startswith('win') else '/proc/x')

@@ -111,6 +111,11 @@ def register_picture_route(pictures: RunPictures = RUN_PICTURES) -> None:
         return picture_response(pictures, path)
 
 
+def elsewhere(f: dict[str, Any]) -> bool:
+    """A copy outside the run folder linked only by its SHA-256 (how 'hash'): never moved unless ticked for it."""
+    return f.get('how') == 'hash'
+
+
 def number_label(f: dict[str, Any]) -> str:
     if f.get('step') is not None:
         return f'Step {int(f["step"]):,}'
@@ -126,7 +131,8 @@ class RunsTab:
         self.library = library
         self.actions = actions
         self.runs: list[dict[str, Any]] = []
-        self.kept: dict[str, set[str]] = {}  # run id -> keys of the files that stay (ticked)
+        self.kept: dict[str, set[str]] = {}  # run id -> keys of the run-folder files that stay (ticked)
+        self.extra: dict[str, set[str]] = {}  # run id -> copies found elsewhere the user ticked to move too
         self._known: dict[str, set[str]] = {}  # run id -> keys of its files when the ticks were last merged
         self.busy = False
         self.loaded = False
@@ -183,13 +189,17 @@ class RunsTab:
     def _merge_ticks(self) -> None:
         """Keep the ticks of files still there; a file that is new, or a run with nothing ticked, starts ticked."""
         merged: dict[str, set[str]] = {}
+        extra: dict[str, set[str]] = {}
         for r in self.runs:
-            keys = {f['key'] for f in r.get('files') or []}
+            keys = {f['key'] for f in r.get('files') or [] if not elsewhere(f)}
             old = self.kept.get(r['run_id'])
             known = self._known.get(r['run_id'], set())
             kept = ((old & keys) | (keys - known)) if old is not None else set(keys)
             merged[r['run_id']] = kept or set(keys)
+            copies = {f['key'] for f in r.get('files') or [] if elsewhere(f)}
+            extra[r['run_id']] = self.extra.get(r['run_id'], set()) & copies  # a tick to move one stays explicit
         self.kept = merged
+        self.extra = extra
         self._known = {r['run_id']: {f['key'] for f in r.get('files') or []} for r in self.runs}
 
     # ---- drawing
@@ -241,12 +251,22 @@ class RunsTab:
     def _render_file(self, rid: str, f: dict[str, Any]) -> None:
         key = f['key']
         with ui.row().classes('w-full items-start gap-3 py-1 rz-file-row no-wrap'):
-            cb = ui.checkbox(value=key in self.kept.get(rid, set())).props('dense').classes('epoch-tick')
-            cb.on_value_change(lambda e, run_id=rid, k=key, box=cb: self._on_tick(run_id, k, bool(e.value), box))
+            if elsewhere(f):  # kept unless the user ticks it: "Move this copy too"
+                cb = ui.checkbox('Move this copy too', value=key in self.extra.get(rid, set())) \
+                    .props('dense').classes('copy-tick text-xs')
+                cb.on_value_change(lambda e, run_id=rid, k=key: self._on_extra(run_id, k, bool(e.value)))
+            else:
+                cb = ui.checkbox(value=key in self.kept.get(rid, set())).props('dense').classes('epoch-tick')
+                cb.on_value_change(lambda e, run_id=rid, k=key, box=cb: self._on_tick(run_id, k, bool(e.value), box))
             with ui.column().classes('gap-1 min-w-0 flex-1'):
                 with ui.row().classes('items-center gap-2 flex-wrap'):
                     ui.label(number_label(f)).classes('text-sm font-semibold').style(TABULAR)
                     ui.label(str(f.get('name') or '')).classes('text-sm break-all')
+                    found = f.get('found') or ('same file elsewhere' if elsewhere(f) else 'in the run folder')
+                    ui.label(found.capitalize()).classes('rz-badge rz-muted found-badge')
+                if f.get('shared_folder'):
+                    ui.label('This job folder holds several runs: the file was given to this run by its modified '
+                             'time.').classes('text-xs rz-warn shared-note')
                 with ui.row().classes('items-center gap-3 flex-wrap'):
                     ui.label(fmt_size(f.get('size'))).classes('text-xs rulz-mono rulz-muted').style(TABULAR)
                     if f.get('mtime'):
@@ -259,6 +279,20 @@ class RunsTab:
                             ui.image(picture_url(p)).classes('w-12 h-12 rounded sample-pic')
             if f.get('preview'):
                 ui.image(picture_url(f['preview'])).classes('w-20 h-20 rounded preview-pic')
+
+    def _on_extra(self, rid: str, key: str, value: bool) -> None:
+        extra = self.extra.setdefault(rid, set())
+        if value:
+            extra.add(key)
+        else:
+            extra.discard(key)
+        self._update_run(rid)
+
+    def _to_move(self, rid: str) -> list[dict[str, Any]]:
+        """The files Move the others sends: run-folder files not ticked, and copies elsewhere ticked to move."""
+        run_files = next((r.get('files') or [] for r in self.runs if r['run_id'] == rid), [])
+        kept, extra = self.kept.get(rid, set()), self.extra.get(rid, set())
+        return [f for f in run_files if (f['key'] in extra if elsewhere(f) else f['key'] not in kept)]
 
     def _on_tick(self, rid: str, key: str, value: bool, box: Any) -> None:
         kept = self.kept.setdefault(rid, set())
@@ -274,12 +308,12 @@ class RunsTab:
 
     def _update_run(self, rid: str) -> None:
         run_files = next((r.get('files') or [] for r in self.runs if r['run_id'] == rid), [])
-        kept = self.kept.get(rid, set())
-        others = [f for f in run_files if f['key'] not in kept]
+        others = self._to_move(rid)
         label = self._counts.get(rid)
         if label is not None:
             freed = sum(int(f.get('size') or 0) for f in others)
-            label.set_text(f'{len(kept):,} kept · {len(others):,} to Holding · {fmt_size(freed)} to free')
+            label.set_text(f'{len(run_files) - len(others):,} kept · {len(others):,} to Holding · '
+                           f'{fmt_size(freed)} to free')
         btn = self._buttons.get(rid)
         if btn is not None:
             if others and not self.busy:
@@ -289,12 +323,11 @@ class RunsTab:
             btn.tooltip(BUSY_TEXT if self.busy else '')
 
     def _move_others(self, rid: str) -> None:
-        run_files = next((r.get('files') or [] for r in self.runs if r['run_id'] == rid), [])
         kept = self.kept.get(rid, set())
         if not kept:
             notify_error('At least one file has to stay ticked.')
             return
-        keys = [f['key'] for f in run_files if f['key'] not in kept]
+        keys = [f['key'] for f in self._to_move(rid)]
         if not keys:
             return
         self.actions.open_batch(

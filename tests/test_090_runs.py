@@ -35,7 +35,14 @@ def no_real_detection(monkeypatch):
     ('face_v2-000004.safetensors', '', '', {'step': None, 'epoch': 4, 'trainer': False}),
     ('face_epoch12.safetensors', '', '', {'step': None, 'epoch': 12, 'trainer': False}),
     ('face-e3.safetensors', '', '', {'step': None, 'epoch': 3, 'trainer': False}),
-    ('face_step2500.safetensors', '', '', {'step': 2500, 'epoch': None, 'trainer': False}),
+    ('face_step2500.safetensors', '', '', {'step': None, 'epoch': None, 'trainer': False}),  # not a Trainer form
+    # round 3: numbers that are part of a name are not epochs or steps
+    ('furry_e621_v3.safetensors', '', '', {'step': None, 'epoch': None, 'trainer': False}),
+    ('style_s1024_final.safetensors', '', '', {'step': None, 'epoch': None, 'trainer': False}),
+    ('char_v1_1024.safetensors', '', '', {'step': None, 'epoch': None, 'trainer': False}),
+    ('mylora_v2_000.safetensors', '', '', {'step': None, 'epoch': None, 'trainer': False}),
+    ('face_e4.safetensors', '', '', {'step': None, 'epoch': 4, 'trainer': False}),
+    ('face.ep7.safetensors', '', '', {'step': None, 'epoch': 7, 'trainer': False}),
     ('job1_race_a_000300.safetensors', '', 'job1', {'step': 300, 'epoch': None, 'trainer': False}),
     ('lora.safetensors', 'C:\\out\\job\\state_000200', '', {'step': 200, 'epoch': None, 'trainer': False}),
     ('lora.safetensors', '', '', {'step': None, 'epoch': None, 'trainer': False}),
@@ -89,6 +96,32 @@ def test_runs_view(tmp_path, trainer):
         assert f200['samples'] == [str(samples / 'step000200_0.png')] and f200['preview'] == ''
         assert final['step'] is None and final['samples'] == []
         assert set(f100) == {'key', 'name', 'path', 'side', 'size', 'mtime', 'epoch', 'step', 'how', 'preview',
-                             'samples'}
+                             'samples', 'found', 'shared_folder'}
+        assert f100['found'] == 'in the run folder' and f100['shared_folder'] is False
+    finally:
+        lib.close()
+
+
+def test_runs_view_says_how_each_file_was_found_and_a_shared_folder(tmp_path, trainer):
+    import shutil
+    shutil.copy2(trainer / 'job1' / 'job1_000100.safetensors', trainer / 'elsewhere_copy.safetensors')
+    (trainer / '_history' / 'run-0.json').write_text(json.dumps({  # an older run in the same job folder
+        'id': 'run-0', 'job': 'job1', 'job_dir': str(trainer / 'job1'), 'started': 500.0, 'arch': 'flux2',
+        'config_all': {'trigger_word': 'ohwx'}}))
+    lib = Library(Settings(roots=[Root('t', 'Trainer', 'win', str(trainer), 'trainer')], hash_auto=False),
+                  data_dir=tmp_path / 'data')
+    try:
+        lib.rescan()
+        wait_until(lambda: not lib.scan_status()['running'])
+        lib.start_hashing()
+        wait_until(lambda: not lib.hash_status()['running'])
+        copy_key = 'win:' + str(trainer / 'elsewhere_copy.safetensors')
+        wait_until(lambda: (lib.file(copy_key) or {}).get('run') is not None)
+        (run,) = [r for r in lib.runs_view() if r['run_id'] == 'run-1']
+        by_name = {f['name']: f for f in run['files']}
+        copy = by_name['elsewhere_copy.safetensors']
+        assert copy['how'] == 'hash' and copy['found'] == 'same file elsewhere' and copy['shared_folder'] is False
+        own = by_name['job1_000100.safetensors']
+        assert own['found'] == 'in the run folder' and own['shared_folder'] is True
     finally:
         lib.close()
