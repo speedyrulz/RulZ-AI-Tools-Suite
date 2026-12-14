@@ -194,6 +194,19 @@ def get_trainer() -> bridge.TrainerInstall | None:
     return bridge.find_trainer(Path(hint) if hint else None)
 
 
+def run_roots(extra: str = "") -> list[Path]:
+    """The folders searched for runs: the trainer's output, the vast.ai run folders, the settings' extra roots and,
+    when given, one more folder typed on the Runs tab."""
+    from .. import runs
+
+    trainer = get_trainer()
+    out = list(runs.default_roots(trainer.root if trainer else None))
+    out += [Path(p).expanduser() for p in settings.get().run_roots if p]
+    if extra:
+        out.append(Path(clean_path(extra)).expanduser())
+    return out
+
+
 def export_dir() -> Path:
     """Where configs are saved: the setting, else the found trainer's configs folder, else Documents."""
     s = settings.get()

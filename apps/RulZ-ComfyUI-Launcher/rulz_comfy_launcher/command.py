@@ -27,6 +27,9 @@ EXIT_PORT_BUSY = 93
 EXIT_NO_SMI = 94
 EXIT_NO_GPU = 95
 EXIT_NO_PYTHON = 96
+# Only in the run script of a server that keeps running when the launcher closes (detachedrun.py): its pid
+# file could not be written, so ComfyUI was not started. A plain server may still end with 97 by itself.
+EXIT_NO_PIDFILE = 97
 
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The only forms that bash expands inside an environment value: $NAME and ${NAME}.
@@ -483,9 +486,32 @@ def build_signal_script(pid: int, start_time: str, signal_name: str) -> str:
             f"kill -s {signal_name} -- -{pid} 2>/dev/null || kill -s {signal_name} {pid}\n")
 
 
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+_BOOT_ID = re.compile(r"[0-9a-fA-F-]{8,64}")
+
+
+def is_boot_id(text: str) -> bool:
+    return bool(_BOOT_ID.fullmatch(text or ""))
+
+
+def build_detached_signal_script(pid: int, start_time: str, boot_id: str, signal_name: str) -> str:
+    """``build_signal_script`` for a server that keeps running when the launcher closes: it also checks
+    that WSL has not been restarted since the server started (the boot id), because the pid and start time
+    were saved and may be read back after a WSL restart, when the same numbers can belong to another
+    program."""
+    if not is_boot_id(boot_id):
+        raise ValueError("bad signal request")
+    return (f"[ \"$(cat {BOOT_ID_FILE} 2>/dev/null)\" = \"{boot_id}\" ] || exit {EXIT_NOT_OURS}\n"
+            + build_signal_script(pid, start_time, signal_name))
+
+
 def launch_signature(profile: Profile, catalog: Catalog) -> str:
     """Changes whenever a setting that affects the running server changes."""
-    text = "\n".join([profile.distro, profile.user, build_launch_script(profile, catalog)])
+    parts = [profile.distro, profile.user, build_launch_script(profile, catalog)]
+    if profile.keep_running:
+        # Only when on, so the signature of every other configuration stays what it was.
+        parts.append("keep-running")
+    text = "\n".join(parts)
     return hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 

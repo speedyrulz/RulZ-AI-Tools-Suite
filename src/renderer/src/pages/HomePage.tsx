@@ -98,6 +98,7 @@ export function HomePage({
           <div className="flex shrink-0 flex-wrap items-center gap-2.5">
             <PhoneAppButton appId="coding-agent-android" />
             <PhoneAppButton appId="writer-android" />
+            <PhoneAppButton appId="studio-android" />
             <PhoneAppButton appId="comfyui-android-remote" />
           </div>
         </div>

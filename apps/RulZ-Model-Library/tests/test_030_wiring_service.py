@@ -178,9 +178,9 @@ def test_files_filters_favourites_and_tags_and_the_search_reads_notes(libs, tmp_
     assert f['favourites'] == 1 and f['tags'] == {'portrait': 2, 'bad': 1}
     out = Library.records_csv(lib.files(tag='portrait'))
     rows = list(csv.reader(io.StringIO(out[3:].decode('utf-8'), newline='')))
-    assert rows[0][-3:] == ['favourite', 'tags', 'note']
-    assert rows[1][-3:] == ['yes', 'portrait', 'works great with zebra prompts']
-    assert rows[2][-3:] == ['', 'bad; Portrait', '']
+    assert rows[0][-5:] == ['favourite', 'tags', 'note', 'used_by', 'update_version']
+    assert rows[1][-5:-2] == ['yes', 'portrait', 'works great with zebra prompts']
+    assert rows[2][-5:-2] == ['', 'bad; Portrait', '']
     assert list(csv.reader(io.StringIO(lib.export_csv(favourites_only=True)[3:].decode('utf-8'), newline='')))[1][0] \
         == 'a.safetensors'
 
@@ -189,7 +189,7 @@ def test_a_note_that_starts_like_a_formula_is_made_safe_in_the_csv(libs, tmp_pat
     lib = hashed_lib(libs, tmp_path, make_st)
     lib.set_notes(key_of(tmp_path / 'models' / 'a.safetensors'), note='=HYPERLINK("x")')
     rows = list(csv.reader(io.StringIO(lib.export_csv()[3:].decode('utf-8'), newline='')))
-    assert rows[1][-1] == "'=HYPERLINK(\"x\")"
+    assert rows[1][-3] == "'=HYPERLINK(\"x\")"
 
 
 def test_bad_values_are_refused_with_a_sentence(libs, tmp_path, make_st):

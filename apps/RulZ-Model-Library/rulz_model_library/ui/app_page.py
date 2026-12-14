@@ -460,7 +460,7 @@ class ModelLibraryPage:
 
     _FIELD_NAMES = {'host': 'address', 'port': 'port', 'dark': 'theme', 'wsl_distro': 'WSL distro',
                     'hash_auto': 'automatic hashing', 'civitai_auto': 'automatic Civitai lookup',
-                    'civitai_previews': 'Civitai preview pictures',
+                    'civitai_previews': 'Civitai preview pictures', 'civitai_updates': 'Civitai update check',
                     'holding_days': 'days to keep deleted files', 'roots': 'folders'}
 
     def _settings_invalid_banner(self, status: dict[str, Any]) -> None:

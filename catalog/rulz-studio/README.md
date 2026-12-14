@@ -72,7 +72,8 @@ the prompt (other clothes, extra jewellery).
 ## Pages
 
 - **Create:** recipe, models, prompt (and negative where the recipe has one), size, seed, steps and sampler, the LoRA
-  stack, batch size (1 to 64), seed mode (random, fixed or counting up) and which card: one server or **Both**. The
+  stack, batch size (1 to 64), seed mode (random, fixed or counting up; typing a seed in random mode switches to
+  fixed, so that seed is used) and which card: one server or **Both**. The
   LoRA list shows only LoRAs that fit the recipe's model family. Each LoRA's trigger words come from Studio's own
   list, RulZ Model Library or the LoRA's training notes; switch single words off, or edit the list. Trigger words go
   in front of the prompt, once each.
@@ -109,7 +110,8 @@ the prompt (other clothes, extra jewellery).
   or **Open in ComfyUI** (opens the server's page and shows the file, which carries its workflow, in Explorer).
   Grids have a badge and their own filter (**Grids only**); **Show pictures** lists a test's cells, and **Test these
   settings** opens a picture's settings on the Test page. Clips have a film badge with their length and their own
-  filter (**Videos only**); see Video below for what the detail view does with them.
+  filter (**Videos only**; ticking it unticks **Grids only**, and the other way round); see Video below for what the
+  detail view does with them.
 - **Settings:** servers, library folder, RAM safety margin, prompt helper (LLM Suite address and model), default card,
   theme.
 
@@ -147,6 +149,71 @@ small muted player, and shows it only once it scrolls into view. Create, Edit an
 
 Studio reads the servers set up in RulZ ComfyUI Launcher, and you can add others by address. Servers inside WSL
 (and on this PC) are treated as sharing one pool of RAM.
+
+## Phone access
+
+Version 0.7.0 adds phone access for **RulZ Studio for Android**. Phone access is off by default. When you turn it on,
+your phone can do these things on this PC:
+
+- start renders on the Create and Video pages
+- watch the queue and cancel jobs
+- browse the gallery, rate pictures, view them and download them
+
+Every render still runs on your own ComfyUI servers.
+
+**Set up Tailscale first.** Install Tailscale on this PC and on the phone, and sign in to the same account on both.
+Studio listens only on this PC's Tailscale address, never on your home network or the internet, so only your own
+devices can reach it. Tailscale encrypts the traffic.
+
+**Pairing**
+
+1. In Studio, go to Settings, **Phone access**, and turn on **Let my phone connect**. The first time, Windows may ask
+   whether RulZ Studio may use your networks. Allow it.
+2. In the phone app, scan the QR code. You can also tap **Add computer** and type the address, port and pairing code
+   that Settings shows.
+3. Connected phones are listed under the QR code, each with a **Disconnect** button.
+
+**New pairing code** makes a new code and disconnects every paired phone, which must then pair again. The port is
+7422 by default (RulZ Coding Agent uses 7420 and RulZ LLM Suite 7421), and you can change it to any port from 1024
+to 65535.
+
+**What the phone can and cannot do.** The phone can only call the short list of things above. It can:
+
+- list the servers, recipes and models
+- queue and cancel jobs
+- rate gallery items
+- read pictures by their gallery id
+- upload one picture, a PNG, to use as a start frame
+
+It cannot:
+
+- move pictures to the Recycle Bin, or change tags
+- change settings or servers
+- open files or folders on this PC
+- run LoRA tests or the prompt helper
+
+Nothing Studio sends the phone contains a file path on this PC or a workflow. Servers are sent by name and id; the
+id of a server you added by hand contains its address.
+
+**The tray.** While phone access is on, closing the window hides Studio to the tray. Renders keep going and phones
+stay connected. To get the window back, click the tray icon or choose **Open RulZ Studio**. To stop Studio, choose
+**Quit** in the tray menu. Quitting from the tray waits for the queue to be saved, just like closing the window does
+when phone access is off. The first time Studio hides, it shows a short note saying so. With phone access off,
+closing the window quits Studio, as before.
+
+**Limits**
+
+| What | Limit |
+| --- | --- |
+| Wrong pairing codes | 10 wrong codes from one address lock that address out for 10 minutes |
+| Web pages | Web pages in a browser cannot connect; only the app can |
+| Message size | At most 4 MiB |
+| File pieces | Files travel in pieces of at most 2 MiB |
+| Uploads | One upload per phone and at most 4 at once in total, each at most 64 MiB. An upload is kept in a temporary file, and is dropped after 2 minutes without a new piece or when the phone disconnects. |
+| Gallery pages | At most 60 items |
+| Queue list | All unfinished jobs plus the newest 100 finished ones |
+| Queue updates | At most twice a second |
+| Previews | The phone's 1600 px previews are made once and kept in `%APPDATA%\RulZ Studio\phone-previews\`; the newest 300 are kept |
 
 ## How jobs are shared out
 
