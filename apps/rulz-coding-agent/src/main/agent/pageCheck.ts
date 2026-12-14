@@ -694,7 +694,8 @@ export const PAGE_ACT_SCRIPT = `(req) => {
  * covers anything this misses); refuses service workers (they would outlive the check) and WebRTC
  * connections (they reach the internet past the request filter). Each event is logged to the console
  * with `token` in front, so the window can report it. confirm answers OK; prompt its default text.
- * Frames the page makes itself (about:blank) get the same, when the page first reaches into them.
+ * Frames the page makes itself (about:blank) get the same: the protocol runs it in every new frame,
+ * and as a backup it is applied when such a frame is added or the page reaches into it.
  */
 export function popupScript(token: string): string {
   return `(() => {
@@ -720,5 +721,17 @@ export function popupScript(token: string): string {
     } catch (e) {}
   }
   guard(window)
+  // Frames put into the page are guarded as they arrive too (reading contentWindow runs the getter above).
+  // The window also runs this whole script in every new frame, blank ones included, through the DevTools protocol.
+  try {
+    const touch = (n) => { try { void n.contentWindow } catch (e) {} }
+    new MutationObserver((list) => {
+      for (const m of list) for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue
+        if (/^(IFRAME|FRAME|OBJECT)$/.test(n.tagName)) touch(n)
+        else for (const x of n.querySelectorAll('iframe, frame, object')) touch(x)
+      }
+    }).observe(document, { childList: true, subtree: true })
+  } catch (e) {}
 })()`
 }

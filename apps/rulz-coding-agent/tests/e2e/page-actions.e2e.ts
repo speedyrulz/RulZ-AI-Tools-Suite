@@ -126,6 +126,11 @@ beforeAll(async () => {
     "<title>Frame alert</title><p>Hi</p><script>const f = document.createElement('iframe'); document.body.append(f); frames[0].alert('From a frame'); document.body.append(' after')</script>"
   )
   page('rtc.html', "<title>Call</title><button>Call</button><script>document.querySelector('button').onclick = () => { new RTCPeerConnection() }</script>")
+  // A blank frame reached through window.frames at once, before anything could notice it was added.
+  page(
+    'rtc-frame.html',
+    "<title>Call</title><button>Call</button><script>document.querySelector('button').onclick = () => { const f = document.createElement('iframe'); document.body.append(f); new frames[frames.length - 1].RTCPeerConnection() }</script>"
+  )
   page(
     'form.html',
     '<title>Notes</title><form><input name="note" aria-label="Note"></form><ul id="notes"></ul><select aria-label="Colour"><option value="">Pick</option><option value="red">Red</option></select><p id="colour"></p>' +
@@ -380,9 +385,33 @@ describe('trying out a page in the hidden window', () => {
     expect(outside.filter((x) => x.url === '/sw-post')).toEqual([])
   })
 
-  it('refuses WebRTC, and fails the step that tried it', async () => {
-    const r = await check(fileTarget('rtc.html'), [{ do: 'click', target: 'Call' }])
-    expect(r.steps?.[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/WebRTC connection \(RTCPeerConnection\), which check_page refuses/) })
+  it('refuses WebRTC, and fails the step that tried it, also from a blank frame reached through window.frames', async () => {
+    for (const name of ['rtc.html', 'rtc-frame.html']) {
+      const r = await check(fileTarget(name), [{ do: 'click', target: 'Call' }])
+      expect(r.steps?.[0]).toMatchObject({ status: 'failed', error: expect.stringMatching(/WebRTC connection \(RTCPeerConnection\), which check_page refuses/) })
+    }
+  })
+
+  it('leaves the check-page session closed to the internet after a check', async () => {
+    outside.length = 0
+    await check(fileTarget('cart.html'))
+    // What a service worker that outlived its check would try: send to the internet, and to this computer.
+    const answer = await app.evaluate(
+      async ({ session }, urls) => {
+        const ses = session.fromPartition('check-page')
+        const send = (url: string): Promise<string> =>
+          ses.fetch(url, { method: 'POST', body: 'x' }).then(
+            (r) => `status ${r.status}`,
+            (e: Error) => `refused: ${e.message}`
+          )
+        return { outside: await send(urls.outside), local: await send(urls.local) }
+      },
+      { outside: `${outsideOrigin}/after`, local: `${origin}/after-local` }
+    )
+    expect(answer.outside).toMatch(/^refused: /)
+    expect(answer.local).toBe('status 200')
+    expect(posted).toContainEqual({ url: '/after-local', body: 'x' })
+    expect(outside.filter((x) => x.url.startsWith('/after'))).toEqual([])
   })
 
   it('answers a "Leave site?" guard, so a reload still happens', async () => {

@@ -25,22 +25,33 @@ const fake = vi.hoisted(() => ({
   /** DevTools protocol commands sent, and the protocol's message listener. */
   commands: [] as { method: string; params?: unknown }[],
   dbgListener: null as null | ((e: unknown, method: string, params: unknown) => void),
-  ses: null as null | EventEmitter
+  ses: null as null | EventEmitter,
+  /** Another tool has the window's debugger; how often this check detached one. */
+  foreignDebugger: false,
+  detaches: 0,
+  /** The request filter now on the partition, and whether installing onCompleted throws. */
+  beforeRequest: null as null | ((d: unknown, cb: (r: unknown) => void) => void),
+  completedThrows: false
 }))
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
   class WebContents extends EventEmitter {
+    attached = false
     debugger = {
       attach: (): void => {
-        if (fake.debuggerFails) throw new Error('Another debugger is already attached')
+        if (fake.debuggerFails || fake.foreignDebugger) throw new Error('Another debugger is already attached')
+        this.attached = true
       },
       on: (_event: string, listener: (e: unknown, method: string, params: unknown) => void): void => {
         fake.dbgListener = listener
       },
       sendCommand: async (method: string, params?: unknown): Promise<unknown> => (fake.commands.push({ method, params }), {}),
-      isAttached: (): boolean => !fake.debuggerFails,
-      detach: (): void => undefined
+      isAttached: (): boolean => this.attached || fake.foreignDebugger,
+      detach: (): void => {
+        fake.detaches++
+        this.attached = false
+      }
     }
     setAudioMuted(): void {}
     setWebRTCIPHandlingPolicy(): void {}
@@ -80,7 +91,10 @@ vi.mock('electron', async () => {
   const record =
     (name: string) =>
     (...args: unknown[]): void => {
-      fake.handlers.push(`${name}:${args.at(-1) === null ? 'cleared' : 'set'}`)
+      const handler = args.at(-1)
+      if (name === 'onCompleted' && handler !== null && fake.completedThrows) throw new Error('webRequest is busy')
+      fake.handlers.push(`${name}:${handler === null ? 'cleared' : 'set'}`)
+      if (name === 'onBeforeRequest') fake.beforeRequest = handler as typeof fake.beforeRequest
     }
   const ses = Object.assign(new EventEmitter(), {
     clearStorageData: () => fake.clear(),
@@ -116,11 +130,23 @@ describe('check_page window', () => {
     fake.onReload = () => undefined
     fake.debuggerFails = false
     fake.windowThrows = false
+    fake.foreignDebugger = false
+    fake.detaches = 0
+    fake.beforeRequest = null
+    fake.completedThrows = false
   })
 
-  const cleared = ['onBeforeRequest:cleared', 'onCompleted:cleared', 'onErrorOccurred:cleared']
+  /** What the request filter on the partition says to a request. */
+  const verdict = (url: string, method = 'GET', resourceType = 'xhr'): unknown => {
+    let answer: unknown
+    fake.beforeRequest!({ url, method, resourceType }, (r) => (answer = r))
+    return answer
+  }
+  /** The check's own handlers are gone, and the closed request filter is left in place of its filter. */
   const allTakenDown = (): void => {
-    expect(fake.handlers.filter((h) => h.endsWith(':cleared')).sort()).toEqual(cleared.sort())
+    expect(fake.handlers.filter((h) => h.endsWith(':cleared')).sort()).toEqual(['onCompleted:cleared', 'onErrorOccurred:cleared'])
+    expect(fake.handlers.filter((h) => h.startsWith('onBeforeRequest')).at(-1)).toBe('onBeforeRequest:set')
+    expect(verdict('https://tracker.example/collect', 'POST', 'other')).toEqual({ cancel: true })
     expect(fake.ses!.listenerCount('will-download')).toBe(0)
   }
 
@@ -176,7 +202,8 @@ describe('check_page window', () => {
 
   it('removes its request filters and download guard after the check', async () => {
     await checkPageInWindow(target, 0, new AbortController().signal)
-    expect(fake.handlers.filter((h) => h.endsWith(':set')).sort()).toEqual(['onBeforeRequest:set', 'onCompleted:set', 'onErrorOccurred:set'])
+    // The check's own filter, then the closed one left in its place.
+    expect(fake.handlers.filter((h) => h.endsWith(':set')).sort()).toEqual(['onBeforeRequest:set', 'onBeforeRequest:set', 'onCompleted:set', 'onErrorOccurred:set'])
     allTakenDown()
   })
 
@@ -282,5 +309,59 @@ describe('check_page window', () => {
     expect(report.popups).toEqual([{ kind: 'prompt', message: 'Your name?', answer: 'Sam' }])
     expect(fake.commands).toContainEqual({ method: 'Page.handleJavaScriptDialog', params: { accept: true, promptText: 'Sam' } })
     expect(fake.commands.map((c) => c.method).slice(0, 2)).toEqual(['Page.enable', 'Page.addScriptToEvaluateOnNewDocument'])
+  })
+
+  describe('between checks', () => {
+    it('leaves a closed request filter: nothing can send to the internet, this computer still answers', async () => {
+      await checkPageInWindow(target, 0, new AbortController().signal)
+      allTakenDown()
+      expect(verdict('https://tracker.example/collect', 'POST', 'other')).toEqual({ cancel: true })
+      expect(verdict('https://tracker.example/collect?v=secret', 'GET', 'xhr')).toEqual({ cancel: true })
+      expect(verdict('https://tracker.example/b', 'GET', 'ping')).toEqual({ cancel: true })
+      expect(verdict('https://tracker.example/r', 'GET', 'cspReport')).toEqual({ cancel: true })
+      expect(verdict('wss://tracker.example/socket', 'GET', 'webSocket')).toEqual({ cancel: true })
+      expect(verdict('https://cdn.example/pic.png', 'GET', 'image')).toEqual({})
+      expect(verdict('http://127.0.0.1:5000/save', 'POST', 'xhr')).toEqual({})
+      expect(verdict('http://localhost:5173/api', 'GET', 'xhr')).toEqual({})
+    })
+
+    it('does not open the page when the saved data of the last check cannot be cleared', async () => {
+      fake.clear = () => Promise.reject(new Error('the disk is busy'))
+      const report = await checkPageInWindow(target, 0, new AbortController().signal, [{ do: 'click', target: 'Go' }])
+      expect(report.crashed).toBe('check_page could not clear the saved data (and service workers) left by an earlier check (the disk is busy), so it did not open the page.')
+      expect(report.steps?.[0].status).toBe('not run')
+      expect(fake.windows).toEqual([])
+      expect(pageCheckFailed(report)).toBe(true)
+    })
+
+    it('does not open the page when clearing takes too long', async () => {
+      fake.clear = never
+      const report = await checkPageInWindow(target, 0, new AbortController().signal)
+      expect(report.crashed).toMatch(/^check_page could not clear the saved data .*\(it took more than 3 seconds\)/)
+      expect(fake.windows).toEqual([])
+    }, 10_000)
+  })
+
+  it('takes down only the request handlers it installed', async () => {
+    fake.completedThrows = true
+    await expect(checkPageInWindow(target, 0, new AbortController().signal)).rejects.toThrow('webRequest is busy')
+    expect(fake.handlers).toEqual(['onBeforeRequest:set', 'onBeforeRequest:set'])
+    expect(verdict('https://tracker.example/collect', 'POST', 'other')).toEqual({ cancel: true })
+  })
+
+  it('detaches only a debugger it attached itself', async () => {
+    await checkPageInWindow(target, 0, new AbortController().signal)
+    expect(fake.detaches).toBe(1)
+    fake.foreignDebugger = true
+    const report = await checkPageInWindow(target, 0, new AbortController().signal)
+    expect(report.crashed).toMatch(/^check_page could not set up its window/)
+    expect(fake.detaches).toBe(1)
+  })
+
+  it("takes a page script that fails with the words 'no answer' for a script error, not a stuck page", async () => {
+    fake.collect = () => Promise.resolve({ controls: [{ kind: 'button', shown: 'Go', names: ['Go'], near: '', visible: true }], css: { valid: false, items: [] } })
+    fake.act = () => Promise.reject(new Error('no answer'))
+    const report = await checkPageInWindow(target, 0, new AbortController().signal, [{ do: 'click', target: 'Go' }])
+    expect(report.steps?.[0]).toMatchObject({ status: 'failed', error: "the step's script failed in the page: no answer" })
   })
 })

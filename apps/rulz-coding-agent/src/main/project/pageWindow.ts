@@ -36,6 +36,9 @@ const SETUP_TIMEOUT_MS = 3_000
 /** Stop was pressed (or the time limit was reached) while waiting for the page. */
 class Stopped extends Error {}
 
+/** A bounded wait ran out of time (its own class, so a page script failing with the same words isn't taken for it). */
+class TimedOut extends Error {}
+
 /** Settles with `p`, or rejects with `what` after `ms`, or with Stopped as soon as `signal` fires. */
 function bounded<T>(p: Promise<T>, ms: number, what: string, signal?: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -49,7 +52,7 @@ function bounded<T>(p: Promise<T>, ms: number, what: string, signal?: AbortSigna
     }
     const timer = setTimeout(() => {
       settle()
-      reject(new Error(what))
+      reject(new TimedOut(what))
     }, ms)
     p.then(
       (v) => {
@@ -103,8 +106,22 @@ function isLocal(url: string, target: PageTarget): boolean {
   return onServer(target) && isLoopback(url)
 }
 
+/** Every request check_page's filters look at. */
+const FILTER_URLS = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }
+
 /** Requests that exist to send something (fetch/XHR, beacons, CSP reports), whatever their method. */
 const SENDING_TYPES = new Set(['xhr', 'ping', 'cspReport', 'webSocket'])
+
+/**
+ * The request filter left on the check-page partition between checks: once a check is over nothing
+ * there needs the internet, so anything that sends (not GET/HEAD, or fetch, beacons, WebSockets) to a
+ * host that isn't this computer is cancelled. A service worker that outlived its check can't send out.
+ */
+function closedFilter(d: Electron.OnBeforeRequestListenerDetails, callback: (r: Electron.CallbackResponse) => void): void {
+  const method = (d.method || 'GET').toUpperCase()
+  const sends = /^wss?:/i.test(d.url) || SENDING_TYPES.has(d.resourceType) || (method !== 'GET' && method !== 'HEAD')
+  callback(sends && !isLoopback(d.url) ? { cancel: true } : {})
+}
 
 /** Frames that show the page's own content: blank, inline (data:) or its own blobs. */
 const OWN_FRAME = /^(about:|data:|blob:)/i
@@ -116,7 +133,7 @@ const ENDLESS = 'the page stopped answering (a script may be stuck in an endless
 /** Why a script in the page failed: a real timeout is a stuck page; anything else is the script's own error. */
 const scriptProblem = (e: unknown, what: string): string => {
   const message = e instanceof Error ? e.message : String(e)
-  return message === 'no answer' ? ENDLESS : `${what}: ${message}`
+  return e instanceof TimedOut ? ENDLESS : `${what}: ${message}`
 }
 
 /** For tests: a shorter time limit for the whole check. */
@@ -142,7 +159,8 @@ export async function checkPageInWindow(
   let limitTimer: ReturnType<typeof setTimeout> | undefined
   let win: BrowserWindow | undefined
   let wc!: Electron.WebContents
-  let filtering = false
+  /** What this check installed, so only that is taken down again. */
+  const installed = { beforeRequest: false, completed: false, errorOccurred: false, debugger: false }
   let downloadsHooked = false
   const preventDownload = (e: Electron.Event): void => e.preventDefault()
 
@@ -315,6 +333,7 @@ export async function checkPageInWindow(
       await bounded(win!.loadURL('about:blank'), SETUP_TIMEOUT_MS, 'the blank page took too long to load', limit.signal)
       const dbg = wc.debugger
       dbg.attach('1.3')
+      installed.debugger = true
       dbg.on('message', onDebuggerMessage)
       await bounded(dbg.sendCommand('Page.enable'), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
       await bounded(dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: popupScript(token) }), SETUP_TIMEOUT_MS, 'the DevTools protocol did not answer', limit.signal)
@@ -398,20 +417,33 @@ export async function checkPageInWindow(
 
   const check = async (): Promise<void> => {
     if (actions.length) report.steps = actions.map((action) => ({ action, status: 'not run' }))
-    await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow', limit.signal).catch(ignoreSlow)
+    // A check must not run beside a service worker (or data) the last one may have left.
+    const cleared = await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow', limit.signal).then(
+      () => null,
+      (e: unknown) => {
+        if (e instanceof Stopped) throw e
+        return e instanceof TimedOut ? `it took more than ${SETUP_TIMEOUT_MS / 1000} seconds` : e instanceof Error ? e.message : String(e)
+      }
+    )
+    if (cleared) {
+      report.crashed = `check_page could not clear the saved data (and service workers) left by an earlier check (${cleared}), so it did not open the page.`
+      return
+    }
     await bounded(ses.clearCache(), SETUP_TIMEOUT_MS, 'slow', limit.signal).catch(ignoreSlow)
     ses.setPermissionRequestHandler((_wc, _perm, callback) => callback(false))
     ses.on('will-download', preventDownload)
     downloadsHooked = true
-    filtering = true
-    ses.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] }, filter)
+    ses.webRequest.onBeforeRequest(FILTER_URLS, filter)
+    installed.beforeRequest = true
     ses.webRequest.onCompleted((d) => {
       if (d.statusCode >= 400 && d.resourceType !== 'mainFrame') addFailure(d.url, `status ${d.statusCode}`)
     })
+    installed.completed = true
     ses.webRequest.onErrorOccurred((d) => {
       if (blockedUrls.has(d.url)) return
       if (d.error !== 'net::ERR_ABORTED' && d.resourceType !== 'mainFrame') addFailure(d.url, d.error)
     })
+    installed.errorOccurred = true
 
     win = new BrowserWindow({
       show: false,
@@ -440,7 +472,7 @@ export async function checkPageInWindow(
     } catch (e) {
       if (e instanceof Stopped) throw e
       // did-fail-load has the details of a failed page; a timeout is reported here.
-      if ((e as Error).message === 'slow' && !report.loadError) report.crashed = `the page took more than ${LOAD_TIMEOUT_MS / 1000} seconds to load.`
+      if (e instanceof TimedOut && !report.loadError) report.crashed = `the page took more than ${LOAD_TIMEOUT_MS / 1000} seconds to load.`
     }
     loaded = true
     if (report.loadError) return
@@ -511,20 +543,22 @@ export async function checkPageInWindow(
   } finally {
     clearTimeout(limitTimer)
     signal?.removeEventListener('abort', onStop)
+    // Only a debugger this check attached is detached.
     try {
-      if (win && !win.isDestroyed() && wc.debugger?.isAttached()) wc.debugger.detach()
+      if (installed.debugger && win && !win.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach()
     } catch {
       // the window may already be gone
     }
     if (win && !win.isDestroyed()) win.destroy()
-    // A service worker outlives the window: clear it (with the rest of the storage) while the request
-    // filter is still on, so nothing it retries later can reach the internet.
-    if (filtering) await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)
-    if (filtering) {
-      ses.webRequest.onBeforeRequest(null)
-      ses.webRequest.onCompleted(null)
-      ses.webRequest.onErrorOccurred(null)
+    // A service worker outlives the window: clear it (with the rest of the storage) while this check's
+    // request filter is still on. The filter is then swapped for the closed one, never just removed, so
+    // anything that survives (a clear that failed or took too long) still can't send to the internet.
+    if (installed.beforeRequest) {
+      await bounded(ses.clearStorageData(), SETUP_TIMEOUT_MS, 'slow').catch(() => undefined)
+      ses.webRequest.onBeforeRequest(FILTER_URLS, closedFilter)
     }
+    if (installed.completed) ses.webRequest.onCompleted(null)
+    if (installed.errorOccurred) ses.webRequest.onErrorOccurred(null)
     if (downloadsHooked) ses.removeListener('will-download', preventDownload)
   }
   return report
