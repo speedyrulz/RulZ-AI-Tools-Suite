@@ -348,10 +348,12 @@ class Poller:
                 reason = 'changing'
             elif active:
                 reason = 'download'
-            if reason in ('partial', 'empty', 'download'):
+            if reason in ('partial', 'empty', 'download') or active:
                 # the minute starts only once nothing is writing (aria2 pre-allocates the full size and keeps it
-                # steady beside its .aria2 file): no settle time is earned while it waits for this
+                # steady beside its .aria2 file; a file in its first minute shown as 'changing' earns no time
+                # either while another download in the folder is active)
                 state[p] = (size, mtime_ns, now)
+                since = now
             if fmt == 'bin' and size > 0 and not self._bin_model(p, size, mtime_ns):
                 continue  # a .bin is listed only when its start reads as a model
             if reason:
@@ -383,54 +385,89 @@ class Poller:
         self.ready.pop(path, None)
         self.state.pop(path, None)
 
-    def fresh_problem(self, path: str) -> str:
+    def look(self) -> dict | None:
+        """One listing of the folder now, for fresh_problem: the lower-case names and whether a browser download
+        (.crdownload / .part) differs from the last poll. None when the folder cannot be listed. One call serves
+        any number of files (Hash all, the pickle check, Civitai)."""
+        try:
+            names = os.listdir(self.path)
+        except OSError:
+            return None
+        active = False
+        for n in names:
+            if n.lower().endswith(WATCH_EXTS):
+                try:
+                    w = os.stat(os.path.join(self.path, n))
+                except OSError:
+                    continue
+                if self.watch.get(n) != (w.st_size, w.st_mtime_ns):
+                    active = True
+                    break
+        return {'lower': {n.lower() for n in names}, 'active': active}
+
+    def fresh_problem(self, path: str, look: dict | None = None) -> str:
         """Look at a ready file again now, between polls: '' when it is still exactly as the poll found it, else why
-        not (and it is not ready any more). Checked before a plan and right before each move."""
+        not (and it is not ready any more). One lstat and one stat of the file, plus `look` (made here when not
+        given). Checked before a plan, right before each move, and before anything acts on an inbox row."""
         snap = self.ready.get(path)
         if snap is None:
             return 'It is not a finished download right now: wait until it has been unchanged for a minute.'
+        look = self.look() if look is None else look
         why = ''
         try:
+            if look is None:
+                raise OSError('the folder cannot be listed')
+            lst = os.lstat(path)
             st = os.stat(path)
-            names = os.listdir(self.path)
         except OSError:
             why = 'It is not in the Downloads folder any more.'
         else:
-            name = os.path.basename(path)
-            low = name.lower()
-            lower = {n.lower() for n in names}
+            low = os.path.basename(path).lower()
             stem = os.path.splitext(low)[0]
-            if (st.st_size, st.st_mtime_ns) != tuple(snap):
+            if stat.S_ISLNK(lst.st_mode) or fsops._is_reparse(lst):
+                why = 'It is a link or a cloud placeholder now, not a downloaded file.'
+            elif (st.st_size, st.st_mtime_ns) != tuple(snap):
                 why = 'It started downloading again: it changed since it was found finished.'
-            elif stem.endswith(PARTIAL_EXTS) or any(low + x in lower for x in PARTIAL_EXTS):
+            elif stem.endswith(PARTIAL_EXTS) or any(low + x in look['lower'] for x in PARTIAL_EXTS):
                 why = 'It started downloading again: a partial download file for it is there now.'
-            else:
-                for n in names:
-                    if n.lower().endswith(WATCH_EXTS):
-                        try:
-                            w = os.stat(os.path.join(self.path, n))
-                        except OSError:
-                            continue
-                        if self.watch.get(n) != (w.st_size, w.st_mtime_ns):
-                            why = 'Another download in the Downloads folder is being written now: wait for it.'
-                            break
+            elif look['active']:
+                why = 'Another download in the Downloads folder is being written now: wait for it.'
         if why:
             self.forget(path)
         return why
 
 
-def no_hash(lib, row: dict | None) -> bool:
+def no_hash(lib, row: dict | None, look=None) -> bool:
     """An inbox row that is not hashed: not ready now, or maybe unfinished (its format does not prove it whole)."""
-    return not_ready(lib, row) or bool(row and row.get('root_id') == ROOT_ID and not row.get('header_ok'))
+    if row and row.get('root_id') == ROOT_ID and not row.get('header_ok'):
+        return True
+    return not_ready(lib, row, look)
 
 
-def not_ready(lib, row: dict | None) -> bool:
-    """An inbox row whose file is not ready now (by the latest poll, same size and mtime). Such a row stays in the
-    index with its hash, but nothing acts on it: no action, no hashing, no pickle check, no Civitai lookup."""
+class Look:
+    """One folder listing shared by many not_ready calls (made at the first inbox row that needs it)."""
+
+    def __init__(self):
+        self.done, self.value = False, None
+
+
+def not_ready(lib, row: dict | None, look=None) -> bool:
+    """An inbox row whose file is not ready now: not in the latest poll's ready set with the same size and mtime, or
+    changed since (Poller.fresh_problem: lstat/stat of the file, partials, active downloads). Such a row stays in the
+    index with its hash, but nothing acts on it: no action, no hashing, no pickle check, no Civitai lookup. `look`
+    (a Look) lets one listing of the folder serve a whole pass over many rows."""
     if not row or row.get('root_id') != ROOT_ID:
         return False
     poller = lib._inbox_poller
-    return poller is None or not poller.is_ready(row['path'], row['size'], row['mtime'])
+    if poller is None or not poller.is_ready(row['path'], row['size'], row['mtime']):
+        return True
+    if look is None:
+        return bool(poller.fresh_problem(row['path']))
+    if not look.done:
+        look.done, look.value = True, poller.look()
+    if look.value is None:
+        return True
+    return bool(poller.fresh_problem(row['path'], look.value))
 
 
 # ------------------------------------------------------------------ the Library side: on/off, poller thread, scan
