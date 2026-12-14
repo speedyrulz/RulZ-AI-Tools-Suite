@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import type { ContextUsage, ProjectInfo, TaskRecord, TimelineItem, WireMessage } from '@shared/types'
+import type { CheckRun, SavedCheck } from '../agent/savedChecks'
 import { readJson, writeJsonAtomic } from '../util/jsonFile'
 
 export interface ProjectData {
@@ -22,12 +23,20 @@ export interface ProjectData {
   memory: string
   /** Last measured context use, for the meter. */
   context: ContextUsage | null
+  /** Saved checks: written only through the session, never reachable by the model's file tools. */
+  checks?: SavedCheck[]
+  /** The results of the last runs of the saved checks, per task (for "Fix these" and "This changed on purpose"). */
+  checkRuns?: CheckRun[]
+  /** The owner's remembered yes for starting the app for the saved checks: the exact command and its start script's key. */
 }
 
 const MAX_TIMELINE = 600
 const MAX_TASKS = 60
 const MAX_STEP_OUTPUT = 6000
 const MAX_RECENT = 30
+const MAX_CHECK_RUNS = 20
+/** Retired checks are kept a while (Undo of the task that retired one brings it back). */
+const MAX_RETIRED_CHECKS = 50
 
 export const projectKey = (path: string): string => createHash('sha1').update(resolve(path).toLowerCase()).digest('hex').slice(0, 16)
 
@@ -46,10 +55,23 @@ export const emptyProject = (path: string): ProjectData => ({
 
 /** Trims what is saved: old timeline items, old tasks, long step output. */
 export function trimForSave(data: ProjectData): ProjectData {
+  const tasks = data.tasks.slice(-MAX_TASKS)
+  // A check retired by a task still in the history stays (Undo of that task brings it back); the cap is for the rest.
+  const kept = new Set(tasks.map((t) => t.id))
+  const undoable = (c: SavedCheck): boolean => !!c.retiredBy && kept.has(c.retiredBy)
   return {
     ...data,
+    ...(data.checks
+      ? {
+          checks: [
+            ...data.checks.filter((c) => !c.retiredAt || undoable(c)),
+            ...data.checks.filter((c) => c.retiredAt && !undoable(c)).slice(-MAX_RETIRED_CHECKS)
+          ]
+        }
+      : {}),
+    ...(data.checkRuns ? { checkRuns: data.checkRuns.slice(-MAX_CHECK_RUNS) } : {}),
     timeline: data.timeline.slice(-MAX_TIMELINE),
-    tasks: data.tasks.slice(-MAX_TASKS).map((t) => ({
+    tasks: tasks.map((t) => ({
       ...t,
       steps: t.steps.map((s) => (s.output && s.output.length > MAX_STEP_OUTPUT ? { ...s, output: `…${s.output.slice(-MAX_STEP_OUTPUT)}` } : s))
     }))

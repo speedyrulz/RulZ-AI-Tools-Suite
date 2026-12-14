@@ -4,9 +4,13 @@
     python _trainer_helper.py queue <trainer_root> <config.yaml> <label>
     python _trainer_helper.py comfy-target <trainer_root> <src.safetensors> <arch> <filename>
     python _trainer_helper.py comfy-copy <trainer_root> <src> <target> <new|replace|keep_both>
+    python _trainer_helper.py history <trainer_root>
 
 Prints one line for the caller and exits 0 (fine) or 1 (refused). The trainer's code does every read and write, so the
 formats stay owned by the trainer. The two comfy-* commands print exactly one JSON object and never load a TrainConfig.
+`history` prints exactly one JSON object too and only READS: the run history and the blind-compare votes, through
+history.history_dir / list_runs / rescore and votes.load / latest_blind (nothing that imports, saves or labels runs),
+plus the status.json of each run folder's newest record (its run id: the alias; every path tried is listed).
 """
 import json
 import os
@@ -18,6 +22,18 @@ from pathlib import Path
 COMFY_MISSING = "Copy to ComfyUI needs RulZ AI Trainer 4.14.0 or newer."
 COMFY_NO_FOLDER = ("No ComfyUI folder set. Set it once with Copy to ComfyUI in RulZ AI Trainer, or install ComfyUI "
                    "through the RulZ ComfyUI Launcher.")
+HISTORY_MISSING = "Your runs need a newer RulZ AI Trainer."
+# the training settings a run's recipe copies (keep equal to yourruns.COPYABLE; a test checks it)
+COPYABLE = ('optimizer', 'learning_rate', 'lr_scheduler', 'lr_min_factor', 'warmup_steps', 'adam_beta2',
+            'network_type', 'lora_rank', 'lora_alpha', 'lokr_factor', 'oft_block_size', 'boft_stages', 'dora',
+            'lora_plus_ratio', 'automagic_lr_reset', 'automagic_lr_reset_to', 'lora_ema', 'max_grad_norm')
+# seconds: a non-vast record gets its folder's status.json run id as its alias only when the folder's config.yaml (saved
+# as a run starts) is this close to the record's start (keep equal to yourruns.FOLDER_MARK_WINDOW; a test checks it)
+FOLDER_MARK_WINDOW = 15 * 60
+# besides COPYABLE: what the subject and the scoring sub-group of a run are read from
+SUBJECT_KEYS = ('trigger_word', 'face_model', 'body_score')
+# the common likeness scale every run's best point is put on (likeness.py defaults; weights as the trainer's default)
+COMMON_SPAN, COMMON_CURVE, COMMON_FACE_WEIGHT, COMMON_BODY_WEIGHT = 1.35, 1.5, 0.7, 0.3
 
 
 def _launcher_config_path():
@@ -147,7 +163,265 @@ def comfy_copy(argv):
         return _emit({"ok": False, "message": f"{type(e).__name__}: {e}"})
 
 
+def _last_part(path):
+    """The folder name of a path written on Windows or POSIX (a vast.ai config has POSIX paths)."""
+    parts = [p for p in re.split(r"[\\/]+", str(path or "").strip()) if p]
+    return parts[-1] if parts else ""
+
+
+def _dataset_names(cfg):
+    names = []
+    for entry in cfg.get("datasets") or []:
+        path = entry.get("path") if isinstance(entry, dict) else entry
+        name = _last_part(path) if isinstance(path, str) else ""
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        for key in ("dataset_dir", "data_dir"):
+            name = _last_part(cfg.get(key)) if isinstance(cfg.get(key), str) else ""
+            if name:
+                names.append(name)
+                break
+    return names
+
+
+def _dataset_trigger(cfg):
+    """The trigger word: trigger_word, else the first dataset entry's own trigger."""
+    word = cfg.get("trigger_word")
+    if isinstance(word, str) and word.strip():
+        return word.strip()
+    for entry in cfg.get("datasets") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("trigger"), str) and entry["trigger"].strip():
+            return entry["trigger"].strip()
+    return ""
+
+
+def _best_point(history, record):
+    """The max combined point {face, body, combined, step} on the common scale, unsmoothed; None when the record has no
+    logged scale (rescore would put every probe at the bottom) or nothing to score."""
+    rescore = getattr(history, "rescore", None)
+    rows = (record.get("probe_raw") or {}).get("records") or []
+    if rescore is None or not any(isinstance(r, dict) and r.get("scale") for r in rows):
+        return None
+    plain = dict(record)
+    plain["config"] = {**(record.get("config") or {}), "probe_ema": 0.0}  # rescore reads its smoothing from here
+    series = rescore(plain, COMMON_SPAN, COMMON_CURVE, COMMON_SPAN, COMMON_CURVE, COMMON_FACE_WEIGHT,
+                     COMMON_BODY_WEIGHT) or {}
+    combined = [(int(s), float(v)) for s, v in series.get("combined") or [] if v is not None]
+    if not combined:
+        return None
+    step, value = max(combined, key=lambda p: (p[1], -p[0]))  # the earliest step of the highest value
+    face = {int(s): float(v) for s, v in series.get("face") or [] if v is not None}
+    body = {int(s): float(v) for s, v in series.get("body") or [] if v is not None}
+    return {"face": face.get(step), "body": body.get(step), "combined": value, "step": step}
+
+
+def _safe_best(history, record):
+    try:
+        return _best_point(history, record)
+    except Exception:  # noqa: BLE001 - raw scores the trainer cannot rebuild: no best point, the run is still listed
+        return None
+
+
+def _probe_run(item):
+    """The run id of a vote item that is a run's probe, else None (a Test LoRAs column, a broken item)."""
+    if not isinstance(item, dict) or item.get("kind", "probe") != "probe":
+        return None
+    run = item.get("run")
+    return str(run) if run not in (None, "") else None
+
+
+def _votes_by_run(counting):
+    """{run id: [{"opponent", "result"}]} from the counting votes; same-run pairs and test items are skipped. Both bad
+    is "bad" for both sides (the trainer counts it as a loss for both)."""
+    out = {}
+    for v in counting:
+        try:
+            a, b, winner = _probe_run(v.get("a")), _probe_run(v.get("b")), v.get("winner")
+            if not a or not b or a == b or winner not in ("a", "b", "tie", "bad"):
+                continue
+            if winner in ("tie", "bad"):
+                ra = rb = "tie" if winner == "tie" else "bad"
+            else:
+                ra, rb = ("won", "lost") if winner == "a" else ("lost", "won")
+            out.setdefault(a, []).append({"opponent": b, "result": ra})
+            out.setdefault(b, []).append({"opponent": a, "result": rb})
+        except Exception:  # noqa: BLE001 - a broken vote is skipped
+            continue
+    return out
+
+
+def _folder_id(job_dir):
+    """One name per run folder however its path was written (as marks.folder_key: resolved, letter case folded on
+    Windows); "" without a folder."""
+    text = str(job_dir or "").strip()
+    if not text:
+        return ""
+    try:
+        resolved = Path(text).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = Path(text)
+    return os.path.normcase(str(resolved))
+
+
+def _started(record):
+    value = record.get("started")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else float("-inf")
+
+
+def _read_status_run_id(folder):
+    """The run_id in <folder>/status.json, or None (missing, unreadable, none). Reads only."""
+    try:
+        status = json.loads((Path(folder) / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    rid = status.get("run_id") if isinstance(status, dict) else None
+    return str(rid) if isinstance(rid, (str, int)) and not isinstance(rid, bool) and str(rid).strip() else None
+
+
+def _abs_dir(job_dir, root=None):
+    """A record's job_dir as an absolute path: a relative one is the trainer root's (root, else this process's cwd,
+    which the caller sets to the root); "" stays ""."""
+    text = str(job_dir or "").strip()
+    if not text:
+        return ""
+    return os.path.abspath(os.path.join(str(root), text) if root is not None else text)
+
+
+def _config_time(folder):
+    """The mtime of <folder>/config.yaml (the trainer saves it as a run starts), or None. A stat only."""
+    try:
+        return float(os.stat(Path(folder) / "config.yaml").st_mtime)
+    except (OSError, ValueError):
+        return None
+
+
+def _status_is_this_runs(record, folder):
+    """Did the run of this record write the folder's status.json? A vast-... record's folder is its download folder
+    (its config.yaml time is the download time): yes, as the newest record of the folder. Any other record: only when
+    the folder's config.yaml time is within FOLDER_MARK_WINDOW of the record's start, else the status belongs to a
+    later run in the same folder that has no record (yet)."""
+    if str(record.get("id")).startswith("vast-"):
+        return True
+    started, saved = _started(record), _config_time(folder)
+    return saved is not None and started != float("-inf") and abs(saved - started) <= FOLDER_MARK_WINDOW
+
+
+def _folder_aliases(records, root=None):
+    """({record id: alias}, [the status.json paths read]). A run folder's status.json names only the NEWEST run trained
+    there (a pulled vast.ai run's: the instance's run id; an imported record's: the id the trainer gave the run, not
+    the "-imported" one), so only the newest record (by started) of each folder gets that run id as its alias, when it
+    is not already some record's own id and the status is that record's run's (_status_is_this_runs). A folder whose
+    newest record is still running is not read (its status changes every few seconds and the running record is its own
+    run id). Every path tried is listed, missing ones too, so the caller's cache notices a status that changes or
+    appears. Reads only."""
+    ids = {str(r.get("id")) for r in records if isinstance(r, dict) and r.get("id")}
+    newest = {}
+    for record in records:
+        try:
+            if not isinstance(record, dict) or not record.get("id") or not record.get("job_dir"):
+                continue
+            key = _folder_id(record["job_dir"])
+            if key and (key not in newest or _started(record) > _started(newest[key])):
+                newest[key] = record
+        except Exception:  # noqa: BLE001 - a broken record gets no alias
+            continue
+    aliases, paths = {}, []
+    for record in newest.values():
+        if record.get("state") == "running":
+            continue
+        # absolute (a relative one is the trainer root's): the caller stats these paths itself
+        folder = Path(_abs_dir(record["job_dir"], root))
+        paths.append(str(folder / "status.json"))
+        if not str(record["id"]).startswith("vast-"):
+            paths.append(str(folder / "config.yaml"))  # the alias depends on its time (_status_is_this_runs)
+        rid = _read_status_run_id(folder)
+        if rid and rid != str(record["id"]) and rid not in ids and _status_is_this_runs(record, folder):
+            aliases[str(record["id"])] = rid
+    return aliases, sorted(paths)
+
+
+def _run_entry(history, record, votes_of, aliases=None, root=None):
+    full = record.get("config_all")
+    subset = record.get("config") or {}
+    full = full if isinstance(full, dict) and full else None
+    # the recipe keys only from the whole config: the kept subset of an old record lacks lora_alpha, warmup_steps and
+    # the trigger, so a recipe from it would be partial
+    config = {k: full[k] for k in (*COPYABLE, *SUBJECT_KEYS) if full is not None and k in full}
+    for key in ("face_model", "body_score"):
+        if key not in config and key in subset:
+            config[key] = subset[key]
+    raw = record.get("probe_raw")
+    race_names = raw.get("names") if isinstance(raw, dict) else None
+    race = bool(subset.get("race") or (full or {}).get("race") or race_names)
+    rid = str(record["id"])
+    # job_dir absolute (a relative one resolved against the trainer root), so marks.folder_key matches the run folder
+    entry = {"id": rid, "job": str(record.get("job") or ""), "job_dir": _abs_dir(record.get("job_dir"), root),
+             "arch": str(record.get("arch") or ""), "state": str(record.get("state") or ""),
+             "started": record.get("started"), "step": record.get("step"), "total": record.get("total"),
+             "race": race, "config": config, "trigger": _dataset_trigger(full or {}),
+             "datasets": _dataset_names(full or {}),
+             "best": None if race else _safe_best(history, record),
+             "votes": votes_of.get(rid, [])}
+    alias = (aliases or {}).get(rid)
+    if alias:
+        entry["alias"] = alias
+    return entry
+
+
+def history_runs(argv):
+    """`history <trainer_root>`: the user's runs and the counting blind votes, as one JSON object. Read-only."""
+    sys.dont_write_bytecode = True  # leave nothing behind in the trainer's folders
+    root = Path(argv[2])
+    sys.path.insert(0, str(root))
+    try:
+        from rulztrainer import history
+    except Exception:  # noqa: BLE001
+        return _emit({"ok": False, "message": HISTORY_MISSING})
+    if not callable(getattr(history, "list_runs", None)) or not callable(getattr(history, "history_dir", None)):
+        return _emit({"ok": False, "message": HISTORY_MISSING})
+    try:
+        from rulztrainer import votes as votes_mod
+    except Exception:  # noqa: BLE001 - votes exist since RulZ AI Trainer 4.17.0
+        votes_mod = None
+    try:
+        folder = history.history_dir()
+        records = history.list_runs(folder)
+    except Exception as e:  # noqa: BLE001
+        return _emit({"ok": False, "message": f"Could not read your runs: {type(e).__name__}: {e}"})
+    counting = []
+    if votes_mod is not None:
+        try:
+            counting = votes_mod.latest_blind(votes_mod.load(folder))
+        except Exception:  # noqa: BLE001 - unreadable votes: none
+            counting = []
+    votes_of = _votes_by_run(counting)
+    try:
+        aliases, status_files = _folder_aliases(records, root)
+    except Exception:  # noqa: BLE001 - no aliases rather than no runs
+        aliases, status_files = {}, []
+    runs = []
+    for record in records:
+        try:
+            runs.append(_run_entry(history, record, votes_of, aliases, root))
+        except Exception:  # noqa: BLE001 - a broken record is skipped
+            continue
+    storage_file = ""
+    try:
+        from rulztrainer import storage
+
+        storage_file = str(storage.settings_path())
+    except Exception:  # noqa: BLE001
+        pass
+    return _emit({"ok": True, "history_dir": str(folder), "storage_file": storage_file,
+                  "votes": votes_mod is not None, "runs": runs, "status_files": status_files})
+
+
 def main(argv):
+    if len(argv) >= 3 and argv[1] == "history":
+        return history_runs(argv)
+    if argv[1:2] == ["history"]:
+        return _emit({"ok": False, "message": "Missing arguments."})
     if len(argv) >= 6 and argv[1] == "comfy-target":
         return comfy_target(argv)
     if len(argv) >= 6 and argv[1] == "comfy-copy":

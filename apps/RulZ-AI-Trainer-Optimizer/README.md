@@ -20,6 +20,8 @@ can ask an AI assistant on your PC for a second opinion.
    *Show files* list of the file names. Under *Queue locally* and *Queue on vast.ai* a line says how long the run will
    train (and, on vast.ai, about what it costs), worked out from your own earlier runs of the same model. With no
    earlier run it says so; it is never made up. It reads the training clock of runs from RulZ AI Trainer 4.10.0 or newer.
+   With likeness probes on, the recommendation also sets `likeness_patience` to 5, the trainer's own early stop (it stops
+   the run after five probes without a new best); every recent RulZ AI Trainer has it.
 2. **Runs**: read RulZ AI Trainer run folders, see likeness over steps, the best checkpoint by face, body and combined
    with its probe images, the samples of any step, the flaws the numbers show (including out-of-memory errors in the
    log), tick the flaws you see in the images, and get a corrected next config. **Copy to ComfyUI** puts a best
@@ -83,7 +85,8 @@ earlier runs of the same model (runs of the same resolution and batch size when 
 For vast.ai it adds a cost range from the hourly prices of the instances the fleet knows. A second line under it says
 what it leaves out (model download and loading are not counted, and a rented GPU may be slower or faster than your own).
 Not counted: runs made with RulZ AI Trainer older than 4.10.0 (no training clock), race runs, and runs started with the
-model family on **Auto** (their saved config does not name the model).
+model family on **Auto** when RulZ AI Trainer's run history is not available. With the history, runs started with the
+model family on **Auto** count too, and the estimate is refreshed when the history has been read.
 
 If you give a **base config** (an earlier `config.yaml`), its model and hardware settings (model paths, quantisation,
 block swap, attention, devices) are kept and the recommendation overlays the training settings only.
@@ -107,11 +110,82 @@ The Runs tab searches the trainer's `output` folder, pulled vast.ai runs (`~/.ru
 - a list of flaws to tick when you see them in the images (plastic skin, identity bleed ...),
 - proposed fixes with their confidence, each with a checkbox, and **Export the next config** for the ticked ones. When
   two fixes change the same setting, the second is shown indented under the first as an alternative, unticked;
-  ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`).
+  ticking one unticks the other. The job name starts as `<job>_v2` (`_v3` for a run that already ends in `_v2`),
+- **Did the fix work?** for a run whose config was exported from this tab (see below),
+- a **Live check** for a run that is not finished (see below),
+- **Your mark** (Good, OK or Bad) in the run's header, with **Clear**: your own verdict on the run. A click saves at once
+  to `marks.json` beside `settings.json`; it stays on this PC. The Recommend tab uses the marks to pick your best run.
+  If the mark cannot be saved, a small line says why and the old mark stays.
 
 ![Samples of one step, with the best checkpoint's step marked](docs/screenshots/07-samples.png)
 
+### Did the fix work?
+
+Every time you save, validate or queue a next config from the Runs tab, the app adds one line to `exports.jsonl`, beside
+`settings.json`: the new job name, the run it was made from, the fixes you ticked and the config file. When you later
+open the run with that job name, a **Did the fix work?** section sits under its chart. It finds the parent run (the
+folder in the log, else a folder you found under **Find runs** with that name) and shows a verdict, a Before / After /
+Change table for face, body, combined likeness and the best step, the fixes applied in words, and the settings that
+differ (40 rows at most). The verdict says **Better** or **Worse** when the best combined likeness moved by 4 points
+or more (more when the probes disagree with each other by more than that), **Too close to call** below that, and says
+so when a run has too few probes or the two scores are on different scales. A run that is still going is compared as it
+is so far. If the parent's folder cannot be found, the section says which job it was made from and asks you to add its
+folder under **Find runs**. A run with no log line shows no section. If the log cannot be written, the export still
+succeeds and a small line says so. To see both runs' likeness on one chart, open them on RulZ AI Trainer's Previous Runs
+page.
+
+### Live check
+
+A run that is not finished gets a **Live check** section above its chart: how old its newest data is, and warning
+lines, each with a word (Warning or Problem) and an icon. There are four warnings: likeness peaked and is now falling,
+a loss that is not a number (NaN or infinite), an out-of-memory error, and a collapsed Automagic learning rate. The view
+re-reads the run every minute and updates only this section, so the flaws and fixes you have ticked stay; **Reload run**
+re-opens the run in full. When the run is seen finished it says so and stops checking. These are warnings only: stopping
+a run stays in RulZ AI Trainer's Monitor and Fleet pages. A run on vast.ai is only as fresh as its last pull to this PC.
+
 Only images inside a run folder the app has found are ever served to the browser.
+
+## Your runs on the Recommend tab
+
+Under **Recommended settings** a **Your runs** section reads RulZ AI Trainer's run history (the first read can take a few
+seconds on a big history; the rest of the page does not wait for it) and compares your earlier runs of **this model and
+this subject** (the trigger word, else the first dataset folder's name, compared in lower case with spaces and
+punctuation left out, so "Elena Smith" and "elenasmith" are one subject). Runs of the model that are of other subjects are
+counted ("3 runs of this model are of other subjects; they are not compared") and never compared: not by mark, vote or
+score. Inside the group the order is:
+
+1. your mark: Good, then OK, then no mark, then Bad (a Bad run is never the best),
+2. the blind comparisons (the trainer's Blind compare), only those between runs of this subject, and only once a run has
+   at least two; the share of comparisons won counts, a tie as a half,
+3. the combined likeness on one common scale, only among runs scored the same way (same face model, same body score,
+   face only or face and body), so two scores are never compared that are not comparable,
+4. the newer run first.
+
+A run with nothing to go by yet (no mark, no comparison, no score) is still listed, after the others, but is never named
+the best. A mark given on the Runs tab to a run folder without a run id stays with that run: running the same job name
+again in the same folder does not pass the mark on to the new run, and marking the new run keeps the first run's mark.
+
+The section names the best run and why ("Best: elena_v3 (marked Good)") and lists up to five runs with their mark and
+votes. It shows no scores in that list. Each row of the settings table also gets a muted line, such as "Your runs on
+this model: 3 runs; best (Good, combined 78) used 16.", or "... used the same value.".
+
+**Use this run's recipe** (shown when the best run recorded its training settings) asks first and lists each setting as
+current value -> the run's value. The settings travel together or not at all: optimizer, learning rate, scheduler, rank,
+alpha, LoKr factor, weight average (EMA), gradient clipping and the other optimizer and adapter settings of the run (the full list is
+`COPYABLE` in `rulz_optimizer/yourruns.py`). A setting of that set the run did not record takes RulZ AI Trainer's
+default and is marked **default** in the list, so none of the recommendation's own optimizer and adapter choices is
+left mixed in with the run's. Before the recipe is used, RulZ AI Trainer checks the resulting config (as **Validate**
+does); if it refuses it, the reason shows in the dialog and nothing changes. Without a trainer folder, or when the
+trainer could not run the check, the recipe is used unchecked and the section says so. Steps, the save and probe
+intervals, the batch size and the datasets stay as recommended.
+The copied rows show a **Your run** chip instead of a confidence rating, with the run's name in its tooltip and why-text,
+and the exported YAML says in its first lines which values came from which run. **Undo** brings back the recommendation
+from before. This is advice you choose to follow: the recommendation never changes unless you click, and pressing
+**Recommend settings** again starts clean. The Ask AI context names the run for those rows.
+
+It needs a RulZ AI Trainer with run history. The blind votes need RulZ AI Trainer 4.17.0 or newer, and the likeness
+scores on one common scale need 4.75.0 or newer; with an older trainer your runs are still listed and ranked by your
+marks (and votes where there are any), without scores. With no trainer folder set, or a history that cannot be read, the section says so in one line.
 
 ## Ask AI
 

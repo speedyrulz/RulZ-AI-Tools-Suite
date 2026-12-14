@@ -386,6 +386,12 @@ export class BackgroundCommands {
     return this.procs.has(id)
   }
 
+  /** A command's whole output so far and whether it still runs, without marking anything as seen (null: no such command). */
+  peek(id: string): { output: string; running: boolean; exitCode: number | null } | null {
+    const proc = this.procs.get(id)
+    return proc ? { output: cleanOutput(proc.output), running: proc.running, exitCode: proc.exitCode } : null
+  }
+
   /** Waits up to `waitMs` (less if it exits), then reports what is new since the last check. */
   async check(id: string, waitMs: number, signal?: AbortSignal): Promise<{ text: string; isError: boolean }> {
     const proc = this.procs.get(id)

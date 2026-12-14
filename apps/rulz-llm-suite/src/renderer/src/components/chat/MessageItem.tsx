@@ -1,4 +1,4 @@
-import { Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
+import { Check, Copy, CornerDownRight, FastForward, FileText, GitBranch, Pencil, RotateCcw, ThumbsDown, ThumbsUp, Trash2, TriangleAlert } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
 import type { ChatMessage, GenerationStats } from '@shared/types'
 import { costText } from '../../lib/cloud'
@@ -64,7 +64,7 @@ export const MessageItem = memo(function MessageItem({
   const poolOwned = useChat((s) => isPoolChat(s, s.current?.id))
   // An error of a reply from an OpenRouter model (limit, key, credits) is fixed on the OpenRouter page.
   const fromCloud = useModels((s) => s.models.some((m) => m.cloud && (m.cloud.slug === message.stats?.modelName || m.id === s.activeModelId)))
-  const { regenerate, continueMessage, deleteMessage, branchFrom } = useChat.getState()
+  const { regenerate, continueMessage, deleteMessage, branchFrom, rateMessage } = useChat.getState()
   const isUser = message.role === 'user'
 
   let reasoning = message.reasoning ?? ''
@@ -85,7 +85,10 @@ export const MessageItem = memo(function MessageItem({
     setTimeout(() => setCopied(false), 1200)
   }
 
+  // Thumbs go on finished text replies; a rated one stays visible, the other actions show on hover.
+  const rateable = !isUser && !streaming && !message.toolCalls?.length && !!content.trim() && !message.error
   const actions = (
+    <div className={cn('flex items-center gap-0.5', isUser && 'justify-end')}>
     <div className={cn('flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100', isUser && 'justify-end')}>
       <IconButton size="sm" label={copied ? 'Copied' : 'Copy'} onClick={copy}>
         {copied ? <Check size={13} /> : <Copy size={13} />}
@@ -107,6 +110,17 @@ export const MessageItem = memo(function MessageItem({
       <IconButton size="sm" label={isUser ? 'Delete with its reply' : 'Delete'} onClick={() => deleteMessage(message.id)} disabled={busy || poolOwned}>
         <Trash2 size={13} />
       </IconButton>
+    </div>
+    {rateable && (
+      <div className={cn('flex items-center gap-0.5 transition-opacity', !message.rating && 'opacity-0 group-hover:opacity-100')}>
+        <IconButton size="sm" label={message.rating === 'up' ? 'Good reply (click to clear)' : 'Good reply'} active={message.rating === 'up'} onClick={() => rateMessage(message.id, 'up')} disabled={poolOwned}>
+          <ThumbsUp size={13} />
+        </IconButton>
+        <IconButton size="sm" label={message.rating === 'down' ? 'Bad reply (click to clear)' : 'Bad reply'} active={message.rating === 'down'} onClick={() => rateMessage(message.id, 'down')} disabled={poolOwned}>
+          <ThumbsDown size={13} />
+        </IconButton>
+      </div>
+    )}
     </div>
   )
 

@@ -72,6 +72,16 @@ def _fmt_value(value: Any) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
+def _choice_confidence(c: Any) -> str:
+    """A recommendation row's confidence column: the code, or "your run <job>" for a setting copied from one of the
+    user's runs (yourruns.apply_recipe: origin your_run, confidence None)."""
+    if _g(c, "origin") == "your_run":
+        job = str(_g(c, "run_job") or "").replace("|", "/").replace("\n", " ").strip()
+        return f"your run {job}" if job else "your run"
+    conf = _g(c, "confidence")
+    return "" if conf is None else str(conf)
+
+
 def _src(k: Any, model_id: str, ids: list[str]) -> str:
     if not ids:
         return ""
@@ -156,7 +166,7 @@ def build_context(k: Any, model_id: str, *, scan: Any = None, rec: Any = None, r
                 "| key | value | confidence | why |", "| --- | --- | --- | --- |"]
         for key, c in (_g(rec, "choices", {}) or {}).items():
             why = str(c.why or "").replace("|", "/").replace("\n", " ")
-            out.append(f"| {key} | {_fmt_value(c.value)} | {c.confidence} | {why} |")
+            out.append(f"| {key} | {_fmt_value(c.value)} | {_choice_confidence(c)} | {why} |")
         out += [""] + [f"- warning: {scrub_paths(str(w))}" for w in (_g(rec, "warnings", []) or [])]
         out += [f"- note: {n}" for n in (_g(rec, "notes", []) or [])] + [""]
 

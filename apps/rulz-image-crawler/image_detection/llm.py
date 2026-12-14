@@ -19,9 +19,11 @@ from .prompts import (
     EXPAND_SCHEMA,
     EXPAND_SYSTEM_PROMPT,
     EXPAND_USER_TEMPLATE,
+    REFINE_SCHEMA,
     RETRY_SUFFIX,
     SYSTEM_PROMPT,
     build_classify_schema,
+    build_refine_message,
     build_user_message,
 )
 
@@ -317,6 +319,33 @@ class LlamaClient:
             body["max_tokens"] *= 2
             body["messages"][1]["content"] += RETRY_SUFFIX
         raise ModelError(f"rubric expansion failed: {last_err}")
+
+    async def refine_rubric(self, rubric: str, wrong: Sequence[tuple[str, str]]) -> str:
+        """One text call: a tighter version of `rubric` given the model's own evidence for pictures a person
+        marked wrong ((kind, evidence) pairs, see prompts.build_refine_message)."""
+        body = {
+            "model": "qwen3-vl-8b",
+            "temperature": 0,
+            "max_tokens": 800,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "rubric", "schema": REFINE_SCHEMA}},
+            "messages": [
+                {"role": "system", "content": EXPAND_SYSTEM_PROMPT},
+                {"role": "user", "content": build_refine_message(rubric, wrong)},
+            ],
+        }
+        last_err: Exception | None = None
+        for _ in range(2):
+            content, finish, _ = await self._chat(body)
+            try:
+                text = extract_json_object(content)["rubric"]
+                if isinstance(text, str) and text.strip() and finish != "length":
+                    return " ".join(text.split())
+                last_err = OutputParseError("empty or truncated checklist")
+            except (OutputParseError, KeyError, TypeError) as e:
+                last_err = e
+            body["max_tokens"] *= 2
+            body["messages"][1]["content"] += RETRY_SUFFIX
+        raise ModelError(f"checklist suggestion failed: {last_err}")
 
     # ---- server info -----------------------------------------------------------------
 

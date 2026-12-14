@@ -145,7 +145,7 @@ final class WaitingNotification {
         NotificationManagerCompat.from(context).notify(WAITING_ID, buildButtons(context, b, false));
     }
 
-    /** Shows a waiting notification without buttons (tap to open, as before 0.16.0). */
+    /** Shows a waiting notification without buttons (tap to open, as before 0.18.0). */
     static synchronized void showPlain(Context context, Notification n) {
         current = null;
         showing = Showing.APP;

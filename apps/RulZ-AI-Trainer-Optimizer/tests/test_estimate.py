@@ -185,3 +185,42 @@ def test_cache_rereads_when_only_the_config_changes(tmp_path, monkeypatch):
                    + '# changed\n', encoding='utf-8')
     os.utime(cfg, ns=(1, 3_000_000_000))
     assert run_speeds([tmp_path])[0].arch == 'krea2'
+
+
+# ---- Auto-family runs: the arch comes from the trainer's history (yourruns.arch_map)
+
+@pytest.mark.parametrize('cfg', [{'model_arch': 'auto'}, {'model_arch': None}])
+def test_auto_arch_resolved_by_run_id(tmp_path, cfg):
+    make_run(tmp_path, 'a', cfg=cfg, status={'run_id': 'elena-1'}, clk=clock(GOOD))
+    assert run_speeds([tmp_path]) == []  # skipped without the mapping
+    assert run_speeds([tmp_path], arch_of={'other': 'krea2'}) == []
+    [speed] = run_speeds([tmp_path], arch_of={'elena-1': 'krea2'})
+    assert speed.arch == 'krea2' and speed.seconds_per_step == pytest.approx(2.0)
+    assert estimate('krea2', 100, 1024, 1, 'local', [speed]).seconds == pytest.approx(200.0)
+
+
+def test_auto_arch_cache_follows_the_mapping(tmp_path, monkeypatch):
+    make_run(tmp_path, 'a', cfg={'model_arch': 'auto'}, status={'run_id': 'r1'}, clk=clock(GOOD))
+    calls = []
+    real = est._read_speed
+    monkeypatch.setattr(est, '_read_speed', lambda *a: calls.append(a) or real(*a))
+    assert run_speeds([tmp_path], arch_of={'r1': 'krea2'})[0].arch == 'krea2'
+    assert run_speeds([tmp_path], arch_of={'r1': 'zimage'})[0].arch == 'zimage'  # the mapping decides, not the cache
+    assert run_speeds([tmp_path]) == []
+    assert len(calls) == 1  # the files were read once
+
+
+def test_auto_arch_without_run_id_skipped(tmp_path):
+    make_run(tmp_path, 'a', cfg={'model_arch': 'auto'}, clk=clock(GOOD))
+    assert run_speeds([tmp_path], arch_of={'': 'krea2', 'None': 'krea2'}) == []
+
+
+def test_named_arch_ignores_the_mapping(tmp_path):
+    make_run(tmp_path, 'a', status={'run_id': 'r1'}, clk=clock(GOOD))
+    assert run_speeds([tmp_path], arch_of={'r1': 'krea2'})[0].arch == 'zimage'
+
+
+@pytest.mark.parametrize('rid', [True, False])
+def test_a_true_or_false_run_id_is_no_id(tmp_path, rid):
+    make_run(tmp_path, 'a', cfg={'model_arch': 'auto'}, status={'run_id': rid}, clk=clock(GOOD))
+    assert run_speeds([tmp_path], arch_of={'True': 'krea2', 'False': 'krea2', '1': 'krea2', '0': 'krea2'}) == []

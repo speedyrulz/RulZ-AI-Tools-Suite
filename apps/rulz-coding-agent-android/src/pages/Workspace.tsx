@@ -1,5 +1,5 @@
 import type { TimelineItem } from '@shared/types'
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, Settings, Square, Undo2, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Square, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
@@ -234,6 +234,7 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const stopRun = useWorkspace((s) => s.stopRun)
   const undo = useWorkspace((s) => s.undo)
   const share = useWorkspace((s) => s.share)
+  const check = useWorkspace((s) => s.check)
   const go = useUi((s) => s.go)
   const setTab = useUi((s) => s.setTab)
   const [sheet, setSheet] = useState<'undo' | 'share' | 'history' | 'notes' | 're' | null>(null)
@@ -267,6 +268,10 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
                 void startRun()
               }, { disabled: running })}
           {row(<Package size={19} />, 'Share my app', () => setSheet('share'), { disabled: running, hint: 'Make it one file to give to other people' })}
+          {row(<ScanSearch size={19} />, 'Check my app', () => {
+            setTab('chat')
+            void check()
+          }, { disabled: running, hint: 'Run it and try it out, without changing anything' })}
           {row(<Undo2 size={19} />, 'Undo last task', () => setSheet('undo'), { disabled: !undoTask || running, hint: undoTask ? `“${undoTask.title}”` : 'Nothing to undo yet' })}
           {row(<Binary size={19} />, 'Reverse engineering', () => setSheet('re'), { hint: 'Analyse or clone a program, practice tasks, sessions done' })}
           {row(<History size={19} />, 'History', () => setSheet('history'))}
@@ -430,9 +435,33 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
     >
       <Markdown text={item.text} />
       {item.reveal && <p className="mt-1 font-mono text-[11px] break-all text-faint">{item.reveal}</p>}
+      {item.fixCheck && item.taskId && <FixCheckButton taskId={item.taskId} />}
+      {item.changedOnPurpose && item.taskId && <ChangedOnPurposeButton taskId={item.taskId} />}
     </div>
   )
 })
+
+/** The "Fix these" button of a check that found problems: starts a task that fixes them. */
+function FixCheckButton({ taskId }: { taskId: string }) {
+  const running = useWorkspace((s) => s.running)
+  const fixCheck = useWorkspace((s) => s.fixCheck)
+  return (
+    <Button className="mt-2" disabled={running} onClick={() => void fixCheck(taskId)}>
+      <Wrench size={15} /> Fix these
+    </Button>
+  )
+}
+
+/** "This changed on purpose" on saved checks that broke: retires them (the owner asked for that change). */
+function ChangedOnPurposeButton({ taskId }: { taskId: string }) {
+  const running = useWorkspace((s) => s.running)
+  const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
+  return (
+    <Button className="mt-2 ml-2" disabled={running} onClick={() => void changedOnPurpose(taskId)}>
+      <Check size={15} /> This changed on purpose
+    </Button>
+  )
+}
 
 /** The model's thinking above a reply: open while it streams, folded away once the answer starts (unless the computer's setting keeps it open). */
 function ThinkingBox({ text, live }: { text: string; live: boolean }) {

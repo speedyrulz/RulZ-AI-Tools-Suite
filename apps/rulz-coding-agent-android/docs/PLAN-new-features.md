@@ -26,10 +26,10 @@ Five releases, smallest and safest first. Each is its own branch, PR, merge, ver
 | Release | Features | Apps changed | Level | Rough size |
 | --- | --- | --- | --- | --- |
 | A. Android 0.15.0 | 2 Notes and interrupt, 3 Message actions, 6 Quick prompts | Phone only | 2 | Small |
-| B. Android 0.16.0 | 1 Answer from the notification | Phone only (incl. native Java) | 3 | Medium |
-| C. Android 0.17.0 | 4 Share into the agent, 7 Widget and tile, 9 QR scanner | Phone only (mostly native) | 2 | Medium |
-| D. Coding Agent 0.28.0 + Android 0.18.0 | 5 Browse and read project files | Both | 3 | Medium |
-| E. Android 0.19.0 | 8 Several computers at once | Phone only | 3 | Large |
+| B. Android 0.18.0 | 1 Answer from the notification | Phone only (incl. native Java) | 3 | Medium |
+| C. Android 0.19.0 | 4 Share into the agent, 7 Widget and tile, 9 QR scanner | Phone only (mostly native) | 2 | Medium |
+| D. Coding Agent (next free) + Android 0.20.0 | 5 Browse and read project files | Both | 3 | Medium |
+| E. Android 0.21.0 | 8 Several computers at once | Phone only | 3 | Large |
 
 Why this order:
 - A uses requests the computer already serves, so it ships value fast with no risk to the computer app.
@@ -102,7 +102,7 @@ check the buttons are hidden.
 
 ---
 
-## Release B: Android 0.16.0 (level 3)
+## Release B: Android 0.18.0 (level 3)
 
 ### 1. Answer "Is this OK?" and questions from the notification
 
@@ -176,7 +176,7 @@ command shows in full in the pop-up and in the collapsed heads-up row (if not, l
 
 ---
 
-## Release C: Android 0.17.0 (level 2)
+## Release C: Android 0.19.0 (level 2)
 
 ### 4. Share into the agent
 
@@ -218,7 +218,7 @@ and the widget and watch them change during a task; pair a computer by scanning.
 
 ---
 
-## Release D: Coding Agent 0.28.0 + Android 0.18.0 (level 3)
+## Release D: Coding Agent (next free) + Android 0.20.0 (level 3)
 
 ### 5. Browse and read the project's files
 
@@ -261,7 +261,7 @@ the tab is hidden.
 
 ---
 
-## Release E: Android 0.19.0 (level 3)
+## Release E: Android 0.21.0 (level 3)
 
 ### 8. Several computers at once
 
@@ -311,13 +311,16 @@ notification on the second computer; forget one computer while the other runs.
 
 Committed with release A (Android 0.15.0). Each later release updates the status here.
 
+Version numbers moved on 2026-12-14: the Coding Agent features plan released Coding Agent 0.28.0 and Android
+0.17.0 (PR #570) first, so B became 0.18.0 and C-E moved up. Each release takes the next free number when it is built.
+
 | Release | Status |
 | --- | --- |
 | A. Android 0.15.0 | Shipped 2026-12-13 (PR #554) |
-| B. Android 0.16.0 | Built 2026-12-13, waiting for the owner's phone test |
-| C. Android 0.17.0 | Not started |
-| D. Coding Agent 0.28.0 + Android 0.18.0 | Not started |
-| E. Android 0.19.0 | Not started |
+| B. Android 0.18.0 | Built 2026-12-13, waiting for the owner's phone test |
+| C. Android 0.19.0 | Not started |
+| D. Coding Agent (next free) + Android 0.20.0 | Not started |
+| E. Android 0.21.0 | Not started |
 
 ## Not covered by this plan
 

@@ -6,6 +6,7 @@ import type {
   AgentStatus,
   AppSettings,
   ChangedFile,
+  CheckResultKind,
   ContextUsage,
   DistributiveOmit,
   FileDiff,
@@ -16,6 +17,8 @@ import type {
   PendingPrompt,
   ProjectState,
   PromptAnswer,
+  RunState,
+  SavedCheckInfo,
   Step,
   ReTaskInfo,
   TaskRecord,
@@ -51,16 +54,39 @@ import * as files from './fileTools'
 import type { ToolOutcome } from './fileTools'
 import { LoopGuard, type GuardTrip } from './loopGuard'
 import { cutTurnContent, NoteQueue, noteMessage } from './notes'
-import { formatPageReport, pageHasProblems, pageTarget, type PageReport, type PageTarget } from './pageCheck'
+import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
-import { backgroundNote, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseRunLine, parseShareLine, systemPrompt } from './prompt'
+import { backgroundNote, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, systemPrompt } from './prompt'
 import { approvalKey, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, pdfsForPrompt } from './pdfNotes'
 import { runReadPdf, type PdfTools } from './readPdf'
-import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES } from './tools'
+import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES } from './tools'
 import { readSkills, runLoadSkill } from './reSkills'
+import {
+  APP_START_WAIT_MS,
+  CHECK_LIMIT_MS,
+  CHECK_WAIT_MS,
+  CHECKS_TOTAL_MS,
+  checkInfo,
+  checkTarget,
+  describeCheck,
+  FIX_SAVED_SHOWN,
+  fixSavedChecksTask,
+  isActive,
+  judgeCheck,
+  MAX_ACTIVE_CHECKS,
+  MIN_CHECK_MS,
+  newCheckId,
+  packageScripts,
+  pageLabel,
+  parseSaveCheck,
+  resultsNotice,
+  startScriptKey,
+  type SavedCheck
+} from './savedChecks'
+import { detectRunCommand, findLocalUrl, OPEN_PREFIX } from '../project/runApp'
 import type { ReSkillSummary } from '../rulz/skills'
 import { toolSummary } from '../mcp/config'
 import type { ToolInfo, ToolServers } from '../mcp/toolServers'
@@ -104,8 +130,10 @@ export interface SessionDeps {
   /** The restore-point store of the project at `root`: always the calling session's own root, never "the open project". */
   snapshotter: (kind: 'git' | 'copy' | 'auto', root: string) => Promise<Snapshotter>
   trash: (abs: string) => Promise<void>
-  /** Opens a page in a hidden window (check_page); missing where there is no Electron. */
-  checkPage?: (target: PageTarget, waitMs: number, signal: AbortSignal) => Promise<PageReport>
+  /** Opens a page in a hidden window (check_page), and runs its steps when given; missing where there is no Electron. */
+  checkPage?: (target: PageTarget, waitMs: number, signal: AbortSignal, actions?: PageAction[], opts?: { limitMs?: number }) => Promise<PageReport>
+  /** The owner's own app as "Run my app" runs it (null when it isn't this project's): the saved checks use it when it runs. */
+  appRun?: () => RunState | null
   /** Tool servers set up in RulZ LLM Suite (such as REA). */
   toolServers?: Pick<ToolServers, 'configured' | 'start' | 'status' | 'find' | 'search' | 'instructions' | 'call'>
   /** Checks a file the agent has just written for syntax errors; the real check unless a test replaces it. */
@@ -117,13 +145,89 @@ export interface SessionDeps {
 const CLOSED_MESSAGE = 'That project was closed.'
 
 /** What start() takes besides the text. */
-type StartOptions = { howToRun?: boolean; share?: boolean; shown?: string; re?: ReTaskInfo; batch?: boolean; rentalOk?: boolean; attachments?: PdfAttachment[] }
+type StartOptions = {
+  howToRun?: boolean
+  share?: boolean
+  check?: boolean
+  shown?: string
+  re?: ReTaskInfo
+  batch?: boolean
+  rentalOk?: boolean
+  attachments?: PdfAttachment[]
+  /** A task that only runs saved checks, without the model: their ids, empty for all. */
+  savedChecks?: string[]
+}
+
+/** Why the app asks to start the owner's app or try out its pages for the saved checks (the model's last words are not the reason). */
+const SAVED_CHECKS_WHY = 'The saved checks try out features that worked before, to see whether they still work after the last change.'
+const START_FOR_CHECKS_WHY = `${SAVED_CHECKS_WHY} Your app's pages need the app running, so I start it with the Run my app command and stop it afterwards.`
+
+/** Counts the time the saved checks take, leaving out the waits that are not theirs (an approval question, installing the app's pieces). */
+class Budget {
+  private readonly started = Date.now()
+  private pausedMs = 0
+  constructor(private readonly total: number) {}
+  left(): number {
+    return this.total - (Date.now() - this.started - this.pausedMs)
+  }
+  async paused<T>(fn: () => Promise<T>): Promise<T> {
+    const t = Date.now()
+    try {
+      return await fn()
+    } finally {
+      this.pausedMs += Date.now() - t
+    }
+  }
+}
+
+/** Waits `ms`, or less when `signal` aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const done = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done, { once: true })
+  })
+}
+
+/** Whether something answers at a local address (any answer counts, an error page too). */
+async function answers(url: string, ms: number, signal: AbortSignal): Promise<boolean> {
+  const c = new AbortController()
+  const stop = (): void => c.abort()
+  const timer = setTimeout(stop, ms)
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    const r = await fetch(url, { signal: c.signal, redirect: 'manual' })
+    await r.body?.cancel().catch(() => undefined)
+    return true
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+/** The owner's app, ready for the saved checks: where it answers, and how to stop it when this run started it. */
+type AppForChecks = { origin: string; stop?: () => Promise<void> } | { why: string }
+
+/** One check's verdict, with the page report when the page was opened. */
+type CheckOutcome = { result: CheckResultKind; detail: string; report?: PageReport }
+type CommandRisk = Extract<ReturnType<typeof classifyCommand>, { verdict: 'ask' }>['risks'][number]
 
 /** Attached PDFs nobody uses any more are swept when a project opens, once they are this old. */
 const PDF_SWEEP_AGE_MS = 24 * 60 * 60 * 1000
 
 /** read_pdf and the other tools of the lists the model sees: with the PDF tool only when it is offered. */
 const TOOLS_WITH_PDF = [...TOOL_DEFS, PDF_TOOL_DEF]
+/** The tools a "Check my app" task is not given. */
+const CHECK_REFUSED: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'delete_path'])
+/** At most this many changed files are named in the warning after a check. */
+const CHECK_NAMED_FILES = 10
 
 /** What ask_user gets back in a batch task. */
 const UNATTENDED_ANSWER = 'Nobody is watching: this task runs unattended as part of a batch run. Decide this yourself and carry on.'
@@ -236,8 +340,16 @@ export class ProjectSession {
   private refusalCloud = false
   /** The project's attached PDFs for the running task's system prompt: read once at the start and kept, so the prompt stays stable. */
   private taskPdfs: PdfAttachment[] = []
+  /** True while a "Check my app" task runs: the tools that change files are not offered and are refused. */
+  private checking = false
   /** The RE skills of the running task (its `re.skills` is set): read once at the start and kept, so the prompt and the tools stay stable. Empty: none. */
   private taskSkills: ReSkillSummary[] = []
+  /** The saved checks listed in the running task's system prompt (read once at its start); null: the task doesn't offer save_check. */
+  private taskChecks: { id: string; name: string; page: string }[] | null = null
+  /** Background commands started during a "Check my app" task: stopped when it ends, since a check must leave nothing behind. */
+  private checkBackgroundIds = new Set<string>()
+  /** The saved checks started running in this task (their page steps may change files, and a copy restore point can't see that). */
+  private checksStarted = false
 
   constructor(
     public data: ProjectData,
@@ -318,8 +430,8 @@ export class ProjectSession {
     this.scheduleSave()
   }
 
-  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string): void {
-    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}) })
+  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string, fixCheck?: boolean): void {
+    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}), ...(fixCheck ? { fixCheck } : {}) })
   }
 
   private addStep(task: TaskRecord, step: Omit<Step, 'id' | 'taskId'>): Step {
@@ -387,8 +499,15 @@ export class ProjectSession {
     const visible = opts.shown?.trim() || trimmed || attachedLabel(pdfs.length)
     const title = visible.split('\n')[0].slice(0, 80) + (visible.split('\n')[0].length > 80 ? '…' : '')
     const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [] }
-    if (opts.howToRun || opts.share || visible !== trimmed || pdfs.length) {
-      task.request = { text: trimmed, howToRun: opts.howToRun, share: opts.share, ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}) }
+    if (opts.howToRun || opts.share || opts.check || opts.savedChecks || visible !== trimmed || pdfs.length) {
+      task.request = {
+        text: trimmed,
+        howToRun: opts.howToRun,
+        share: opts.share,
+        check: opts.check,
+        ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}),
+        ...(opts.savedChecks ? { savedChecks: [...opts.savedChecks] } : {})
+      }
     }
     if (opts.re) task.re = { ...opts.re, practice: opts.re.practice && { taskId: opts.re.practice.taskId, family: opts.re.practice.family, tier: opts.re.practice.tier } }
     const item: TimelineItem = {
@@ -408,7 +527,7 @@ export class ProjectSession {
     this.taskMode = null
     this.abort = new AbortController()
     this.emit({ type: 'task-start', task, item })
-    void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs)
+    void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs, opts.check ?? false, opts.savedChecks)
   }
 
   // ---------- attached PDFs ----------
@@ -567,6 +686,7 @@ export class ProjectSession {
       await snap.restore(t.snapshot!, t.title)
     }
     for (const t of tasks) t.undone = true
+    this.undoChecks(new Set(tasks.map((t) => t.id)))
     const later = tasks.slice(1).map((t) => `"${t.title}"`)
     this.data.notes.push(
       (taskId
@@ -622,7 +742,10 @@ export class ProjectSession {
         edited && edited !== item.text
           ? { text: edited, opts: {} }
           : task.request
-            ? { text: task.request.text, opts: { howToRun: task.request.howToRun, share: task.request.share, shown: item.text, re: task.re } }
+            ? {
+                text: task.request.text,
+                opts: { howToRun: task.request.howToRun, share: task.request.share, check: task.request.check, savedChecks: task.request.savedChecks, shown: item.text, re: task.re }
+              }
             : { text: item.text, opts: task.re ? { re: task.re } : {} }
       // The request's PDFs are kept: the new run of it uses them again.
       const pdfs = [...this.pdfsOfTask(task.id)]
@@ -649,7 +772,9 @@ export class ProjectSession {
   }
 
   private forgetExchange(taskId: string, text: string): void {
-    if (!dropExchange(this.data, taskId)) {
+    // A task that only ran the saved checks never spoke to the model: there is nothing for it to forget.
+    const modelFree = !!this.data.tasks.find((t) => t.id === taskId)?.request?.savedChecks
+    if (!dropExchange(this.data, taskId) && !modelFree) {
       // Already folded into the summary (or saved by an older version).
       this.data.notes.push(`The owner deleted their earlier request "${text.slice(0, 200)}" and its replies from the conversation. Don't act on it any more.`)
     }
@@ -681,13 +806,24 @@ export class ProjectSession {
 
   // ---------- the task ----------
 
-  private async run(task: TaskRecord, text: string, howToRun: boolean, share: boolean, pdfs: PdfAttachment[] = []): Promise<void> {
+  private async run(
+    task: TaskRecord,
+    text: string,
+    howToRun: boolean,
+    share: boolean,
+    pdfs: PdfAttachment[] = [],
+    check = false,
+    savedChecks?: string[]
+  ): Promise<void> {
     const signal = this.abort!.signal
+    this.checking = check
     this.allowed = new Set()
     this.current = task
+    this.checkBackgroundIds = new Set()
     // The list of attached PDFs in the system prompt is read here, once: it does not change while the task runs.
-    this.taskPdfs = this.pdfOffered() ? pdfsForPrompt(this.data.timeline.filter((i): i is Extract<TimelineItem, { kind: 'user' }> => i.kind === 'user')) : []
+    this.taskPdfs = this.pdfOffered() && !savedChecks ? pdfsForPrompt(this.data.timeline.filter((i): i is Extract<TimelineItem, { kind: 'user' }> => i.kind === 'user')) : []
     let snap: Snapshotter | null = null
+    this.checksStarted = false
     try {
       this.setStatus({ phase: 'working', text: 'Saving a restore point…' })
       try {
@@ -697,6 +833,17 @@ export class ProjectSession {
         this.notice(`I couldn't save a restore point, so "Undo last task" won't work for this task. (${(e as Error).message})`, 'warn', task.id)
       }
       if (signal.aborted) throw new StopTask()
+
+      // "Run now" in the Checks dialog: a small task of its own (so Steps show it and Undo covers what the app writes
+      // meanwhile) that never talks to the model, so it needs none loaded.
+      if (savedChecks) {
+        await this.ownerChecks(task, savedChecks, signal)
+        task.outcome = 'done'
+        return
+      }
+
+      // Read once and kept, so the system prompt stays stable while the task runs.
+      this.taskChecks = this.savingOffered() ? this.activeChecks().map((c) => ({ id: c.id, name: c.name, page: pageLabel(c.page) })) : null
 
       const choice = this.resolveModel()
       const model = choice.model
@@ -720,7 +867,9 @@ export class ProjectSession {
       this.taskStart = this.data.messages.length
       this.data.messages.push({ role: 'user', content, task: task.id })
 
-      await this.loop(task, model, nCtx, signal, snap)
+      const ended = await this.loop(task, model, nCtx, signal, snap)
+      // Inside the task, before the final look at the files: Stop ends the checks, and Undo covers what the app writes meanwhile.
+      if (ended === 'done' && this.savingOffered()) await this.autoChecks(task, signal, snap)
       task.outcome = 'done'
       if (howToRun) {
         const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
@@ -737,6 +886,7 @@ export class ProjectSession {
         } else this.notice("I couldn't work out how to run this app.", 'warn', task.id)
       }
       if (share) await this.reportShare(task)
+      if (check) this.reportCheck(task)
       if (task.re?.practice) await this.gradePractice(task, signal)
     } catch (e) {
       if (e instanceof StopTask || signal.aborted) {
@@ -760,13 +910,38 @@ export class ProjectSession {
       this.taskPdfs = []
       this.taskSkills = []
       this.rentalOk = false
+      this.checking = false
+      this.taskChecks = null
+      const checksRan = this.checksStarted
       try {
         this.closeOpenCalls()
         // A checklist note was for this task only.
         dropPlanNotes(this.data.messages)
         for (const s of task.steps) if (s.status === 'running' || s.status === 'waiting') this.updateStep(s, { status: 'skipped' })
         task.endedAt = Date.now()
-        if (snap) await this.refreshFiles(task, snap, { rescan: true }).catch(() => undefined)
+        // A check leaves nothing running: what it started in the background is stopped (and waited for) before the files are looked at.
+        if (check) await this.stopCheckBackground()
+        let verified = true
+        if (snap) {
+          verified = await this.refreshFiles(task, snap, { rescan: true }).then(
+            () => true,
+            (e: unknown) => {
+              if (check || checksRan) {
+                this.notice(`I couldn't verify which files changed while the ${check ? 'check' : 'saved checks'} ran (${(e as Error).message}).`, 'warn', task.id)
+              }
+              return false
+            }
+          )
+        }
+        // Copied files only cover what the file tools changed: what commands or clicks in a page change is not seen.
+        if ((check || checksRan) && snap?.kind === 'copy') {
+          this.notice(
+            `This project has no full restore point (that needs Git for Windows), so I can't tell whether the ${check ? "check's commands" : 'saved checks'} changed any files, and **Undo last task** can't put back such changes.`,
+            'warn',
+            task.id
+          )
+        }
+        if (check && verified) this.warnCheckChanged(task)
         // Taken last: notes are accepted until `running` goes false, so one written during the final
         // look at the files would otherwise wait unseen and go into the next task.
         const unsent = this.notes.take()
@@ -861,6 +1036,458 @@ export class ProjectSession {
     }
   }
 
+  /** The last thing the agent said in a task: its report. */
+  private lastReport(taskId: string): string {
+    for (let i = this.data.timeline.length - 1; i >= 0; i--) {
+      const it = this.data.timeline[i]
+      if (it.kind === 'assistant' && it.taskId === taskId && it.text.trim()) return it.text
+    }
+    return ''
+  }
+
+  /** After "Check my app": says how many problems the report names, with a "Fix these" button when there are some. */
+  private reportCheck(task: TaskRecord): void {
+    const n = parseProblemsLine(this.lastReport(task.id))
+    if (n === null) {
+      this.notice("The check didn't finish its report, so I can't tell how many problems it found. Read my last message.", 'warn', task.id)
+    } else if (n > 0) {
+      this.notice(`The check found ${n} ${n === 1 ? 'problem' : 'problems'}.`, 'warn', task.id, undefined, true)
+    } else {
+      this.notice('The check found no problems.', 'ok', task.id)
+    }
+  }
+
+  /** A check must change nothing: when the restore point says something changed (a command can do it), say which files and how to put them back. */
+  private warnCheckChanged(task: TaskRecord): void {
+    if (!task.files.length) return
+    const named = task.files.slice(0, CHECK_NAMED_FILES).map((f) => `${f.path} (${f.change})`)
+    const more = task.files.length > CHECK_NAMED_FILES ? `, and ${task.files.length - CHECK_NAMED_FILES} more` : ''
+    this.notice(
+      `The check was meant to change nothing, but ${task.files.length} ${task.files.length === 1 ? 'file changed' : 'files changed'} while it ran: ${named.join(', ')}${more}. **Undo last task** puts ${task.files.length === 1 ? 'it' : 'them'} back.`,
+      'warn',
+      task.id
+    )
+  }
+
+  /**
+   * "Fix these": starts a normal task from the problem lines of the check `taskId`'s report. The text is built here
+   * from the stored report, never taken from the screen.
+   */
+  startFixCheck(taskId: string): void {
+    const task = this.data.tasks.find((t) => t.id === taskId)
+    // The other "Fix these": a task whose saved checks found broken ones.
+    if (task && !task.request?.check && this.data.checkRuns?.some((r) => r.taskId === taskId)) return this.startFixSavedChecks(task)
+    if (task && !task.request?.check && this.savedChecksNotice(taskId)) {
+      throw new Error('Those saved-check results are out of date (the task they belong to was undone, or they are too old to keep). Run the checks again from Checks.')
+    }
+    if (!task?.request?.check) throw new Error('That is not a check of your app.')
+    const report = this.lastReport(taskId)
+    if (!report) throw new Error("I can't find that check's report any more.")
+    this.start(fixCheckTask(report), { shown: FIX_CHECK_SHOWN })
+  }
+
+  // ---------- saved checks ("Keep what works working") ----------
+
+  private activeChecks(): SavedCheck[] {
+    return (this.data.checks ?? []).filter(isActive)
+  }
+
+  /**
+   * True while save_check is offered: a normal coding task, not "Check my app", "Share my app", how-to-run, a
+   * reverse-engineering or practice task, a batch task, or a task that only runs the saved checks.
+   */
+  private savingOffered(): boolean {
+    const t = this.current
+    if (!t || this.checking || this.unattended || t.re) return false
+    const r = t.request
+    return !r?.howToRun && !r?.share && !r?.check && !r?.savedChecks
+  }
+
+  /** Undo of `gone` tasks: the checks they saved go, the ones they retired come back, and every last result is cleared. */
+  private undoChecks(gone: Set<string>): void {
+    if (!this.data.checks?.length && !this.data.checkRuns?.length) return
+    // Results of the undone tasks' runs no longer apply; those of earlier runs (and their buttons) stay.
+    const stale = new Set((this.data.checkRuns ?? []).filter((r) => gone.has(r.taskId)).flatMap((r) => r.results.map((x) => `${x.id}@${r.at}`)))
+    this.data.checks = (this.data.checks ?? []).filter((c) => !gone.has(c.createdBy))
+    for (const c of this.data.checks) {
+      const retiredByGone = !!c.retiredBy && gone.has(c.retiredBy)
+      if (retiredByGone) {
+        delete c.retiredBy
+        delete c.retiredAt
+      }
+      if (c.last && (retiredByGone || stale.has(`${c.id}@${c.last.at}`))) delete c.last
+    }
+    this.data.checkRuns = (this.data.checkRuns ?? []).filter((r) => !gone.has(r.taskId))
+  }
+
+  /** True when the conversation has a saved-checks results notice of this task (one with its buttons). */
+  private savedChecksNotice(taskId: string): boolean {
+    return this.data.timeline.some((i) => i.kind === 'notice' && i.taskId === taskId && /saved checks? still works?\./.test(i.text))
+  }
+
+  /** The active saved checks, for the Checks dialog. */
+  listChecks(): SavedCheckInfo[] {
+    if (this.closed) throw new Error(CLOSED_MESSAGE)
+    return this.activeChecks().map(checkInfo)
+  }
+
+  /** "Run now" / "Run all now" in the Checks dialog: a small task that runs them (the named ones, or all). */
+  runChecksNow(ids?: unknown): void {
+    const active = this.activeChecks()
+    if (!active.length) throw new Error('This project has no saved checks yet.')
+    let list = active
+    if (ids !== undefined && ids !== null) {
+      if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')) throw new Error('The checks to run must be sent as a list of ids.')
+      list = active.filter((c) => (ids as string[]).includes(c.id))
+      if (!list.length) throw new Error('That saved check is not there any more.')
+    }
+    const all = list.length === active.length
+    this.start(all ? 'Run the saved checks' : list.length === 1 ? `Run the saved check “${list[0].name}”` : `Run ${list.length} saved checks`, {
+      savedChecks: all ? [] : list.map((c) => c.id)
+    })
+  }
+
+  /** Delete in the Checks dialog: retires the check (it no longer runs). Undo never brings it back. */
+  deleteCheck(id: unknown): Promise<void> {
+    return this.exclusive('the delete', async () => {
+      if (this.running) throw new Error('Wait for the current task to finish (or press Stop) first.')
+      const check = this.activeChecks().find((c) => c.id === id)
+      if (!check) throw new Error('That saved check is not there any more.')
+      check.retiredAt = Date.now()
+      await this.saveNow()
+    })
+  }
+
+  /** "This changed on purpose": retires the checks the saved-checks run of `taskId` found broken, as that task (Undo of it brings them back). */
+  changedOnPurpose(taskId: unknown): Promise<void> {
+    return this.exclusive('retiring the checks', async () => {
+      if (this.running) throw new Error('Wait for the current task to finish (or press Stop) first.')
+      const id = String(taskId)
+      const task = this.data.tasks.find((t) => t.id === id)
+      const run = this.data.checkRuns?.find((r) => r.taskId === id)
+      if (!task || !run || task.undone) throw new Error('Those saved-check results are out of date (the task they belong to was undone, or they are too old to keep). Run the checks again from Checks.')
+      // Only checks whose latest result is still this run's "broken" (a later run may have found one working again).
+      const broken = new Set(run.results.filter((r) => r.result === 'broken').map((r) => r.id))
+      const list = this.activeChecks().filter((c) => broken.has(c.id) && c.last?.at === run.at && c.last.result === 'broken')
+      if (!list.length) throw new Error('Those saved-check results are out of date: none of those checks is still broken and saved (a later run, a retire or an undo changed them).')
+      const now = Date.now()
+      for (const c of list) {
+        c.retiredBy = id
+        c.retiredAt = now
+      }
+      // The buttons go: there is nothing left to fix or retire.
+      for (const item of this.data.timeline) {
+        if (item.kind === 'notice' && item.taskId === id && (item.changedOnPurpose || item.fixCheck)) {
+          delete item.changedOnPurpose
+          delete item.fixCheck
+          this.emit({ type: 'item', item: { ...item } })
+        }
+      }
+      const one = list.length === 1
+      this.notice(
+        `Retired ${one ? 'the saved check' : `${list.length} saved checks`} ${list.map((c) => `“${c.name}”`).join(', ')}, since ${one ? 'it' : 'they'} changed on purpose: ${one ? 'it' : 'they'} won't run any more. Undoing “${task.title}” brings ${one ? 'it' : 'them'} back.`,
+        'ok',
+        id
+      )
+      await this.saveNow()
+    })
+  }
+
+  /** "Fix these" on a saved-checks notice: a normal task built from the stored results and checks, never from the screen. */
+  private startFixSavedChecks(task: TaskRecord): void {
+    const run = this.data.checkRuns!.find((r) => r.taskId === task.id)!
+    if (task.undone) throw new Error('Those saved-check results are out of date (the task they belong to was undone). Run the checks again from Checks.')
+    const active = new Map(this.activeChecks().map((c) => [c.id, c]))
+    const latest = (c: SavedCheck | undefined): c is SavedCheck => !!c && c.last?.at === run.at && c.last.result === 'broken'
+    const items = run.results.flatMap((r) => (r.result === 'broken' && latest(active.get(r.id)) ? [{ check: active.get(r.id)!, detail: r.detail }] : []))
+    if (!items.length) throw new Error('Those saved-check results are out of date: none of those checks is still broken and saved (a later run, a retire or an undo changed them).')
+    this.start(fixSavedChecksTask(items), { shown: FIX_SAVED_SHOWN })
+  }
+
+  /** The automatic run at the end of a normal task that changed files: the checks saved before it. */
+  private async autoChecks(task: TaskRecord, signal: AbortSignal, snap: Snapshotter | null): Promise<void> {
+    const due = this.activeChecks().filter((c) => c.createdBy !== task.id)
+    if (!due.length || !this.deps.checkPage) return
+    // Background commands only show their changes to the restore point.
+    if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
+    // A copy restore point sees only what the file tools changed: after any command the changes are unknown, so the checks run.
+    const unknown = snap?.kind === 'copy' && task.steps.some((s) => s.tool === 'run_command' || s.tool === 'start_background_command')
+    if (!task.files.length && !unknown) return
+    // The model's background commands may hold the app's port and files.
+    await this.background.stopAll()
+    if (signal.aborted) throw new StopTask()
+    await this.runSavedChecks(task, due, signal)
+  }
+
+  /** A task that only runs saved checks (Checks dialog). */
+  private async ownerChecks(task: TaskRecord, ids: string[], signal: AbortSignal): Promise<void> {
+    const active = this.activeChecks()
+    const list = ids.length ? active.filter((c) => ids.includes(c.id)) : active
+    if (!list.length) {
+      this.notice('There are no saved checks to run (they may have been deleted).', 'info', task.id)
+      return
+    }
+    if (!this.deps.checkPage) {
+      this.notice('Checking pages is not available here, so the saved checks cannot run.', 'warn', task.id)
+      return
+    }
+    await this.runSavedChecks(task, list, signal)
+  }
+
+  /**
+   * Runs saved checks one at a time (the check window is shared), within CHECKS_TOTAL_MS, and posts one results notice.
+   * A failure of the runner itself never fails the task: it is said, and Stop still stops.
+   */
+  private async runSavedChecks(task: TaskRecord, list: SavedCheck[], signal: AbortSignal): Promise<void> {
+    this.checksStarted = true
+    const budget = new Budget(CHECKS_TOTAL_MS)
+    const n = list.length
+    const step = this.addStep(task, {
+      title: n === 1 ? 'Checking that what worked before still works' : `Checking that what worked before still works (${n} checks)`,
+      tool: 'saved_checks',
+      status: 'running',
+      detail: list.map((c) => `${c.name} (${pageLabel(c.page)})`).join('\n')
+    })
+    this.setStatus({ phase: 'working', text: 'Checking that what worked before still works…' })
+    const results: { check: SavedCheck; result: CheckResultKind; detail: string }[] = []
+    let app: AppForChecks | null = null
+    try {
+      // At the careful level, one question for trying out the pages of the whole run.
+      const ok = await budget.paused(() =>
+        this.approve(
+          step,
+          { type: 'page' },
+          { action: `Click and type in your app's pages for ${n === 1 ? 'a saved check' : `${n} saved checks`}`, detail: list.map(describeCheck).join('\n'), why: SAVED_CHECKS_WHY },
+          signal,
+          { oneTime: true }
+        )
+      )
+      if (!ok) {
+        for (const c of list) results.push({ check: c, result: 'could-not-run', detail: 'you did not allow trying out the pages' })
+      } else {
+        if (list.some((c) => c.page.kind === 'server')) app = await this.appForChecks(task, signal, budget, false)
+        for (const [i, c] of list.entries()) {
+          if (signal.aborted) throw new StopTask()
+          this.setStatus({ phase: 'working', text: `Checking that what worked before still works… (${i + 1} of ${n})` })
+          const r: CheckOutcome =
+            c.page.kind === 'server' && (!app || 'why' in app)
+              ? { result: 'could-not-run', detail: app && 'why' in app ? app.why : 'your app is not running' }
+              : await this.runOneCheck(c, app && 'origin' in app ? app.origin : undefined, signal, budget)
+          results.push({ check: c, result: r.result, detail: r.detail })
+        }
+      }
+    } catch (e) {
+      if (e instanceof StopTask || signal.aborted) throw e
+      this.updateStep(step, { status: 'error', note: (e as Error).message })
+      this.notice(`I couldn't run the saved checks: ${(e as Error).message}`, 'warn', task.id)
+      return
+    } finally {
+      if (app && 'stop' in app && app.stop) await app.stop().catch(() => undefined)
+    }
+    const at = Date.now()
+    for (const r of results) r.check.last = { at, result: r.result, detail: r.detail }
+    this.data.checkRuns = [...(this.data.checkRuns ?? []).filter((x) => x.taskId !== task.id), { taskId: task.id, at, results: results.map((r) => ({ id: r.check.id, result: r.result, detail: r.detail })) }]
+    const notice = resultsNotice(results.map((r) => ({ name: r.check.name, result: r.result, detail: r.detail })))
+    const word = { works: 'works', broken: 'broken', 'could-not-run': 'could not run' } as const
+    this.updateStep(step, { status: notice.broken ? 'error' : 'done', output: results.map((r) => `${r.check.name}: ${word[r.result]}. ${r.detail}`).join('\n') })
+    this.addItem({ id: randomUUID(), kind: 'notice', text: notice.text, tone: notice.tone, taskId: task.id, ...(notice.broken ? { fixCheck: true, changedOnPurpose: true } : {}) })
+  }
+
+  /** Runs one check in the hidden window (from a fresh page) and judges it. */
+  private async runOneCheck(check: SavedCheck, origin: string | undefined, signal: AbortSignal, budget: Budget): Promise<CheckOutcome> {
+    const left = budget.left()
+    if (left < MIN_CHECK_MS) return { result: 'could-not-run', detail: 'time ran out' }
+    const target = await checkTarget(this.root, check.page, origin).catch((e: Error) => e)
+    if (target instanceof Error) {
+      return check.page.kind === 'file'
+        ? { result: 'broken', detail: `its page ${check.page.path} is not a file in the project any more` }
+        : { result: 'could-not-run', detail: target.message }
+    }
+    let report: PageReport
+    const limitMs = Math.min(CHECK_LIMIT_MS, left)
+    try {
+      report = await this.deps.checkPage!(target, CHECK_WAIT_MS, signal, check.actions, { limitMs })
+    } catch (e) {
+      if (signal.aborted) throw new StopTask()
+      return { result: 'could-not-run', detail: `the check window could not be set up (${(e as Error).message})` }
+    }
+    if (signal.aborted) throw new StopTask()
+    // A server page is opened only on an app that answered just before (it was waited for), so an app that then stops
+    // answering is broken; a step that used the whole time limit (not one cut short by the run's budget) is too slow.
+    return { ...judgeCheck(report, check, target, { appAnswered: check.page.kind === 'server', fullLimit: limitMs >= CHECK_LIMIT_MS }), report }
+  }
+
+  /**
+   * Gets the owner's app answering for server pages. In order: (save_check only) a background command of the model
+   * that shows a local address; the app "Run my app" runs now (left running); else the Run my app command, started
+   * here after the same checks and approval as a command, and stopped afterwards.
+   */
+  private async appForChecks(task: TaskRecord, signal: AbortSignal, budget: Budget, preferModel: boolean, given?: string): Promise<AppForChecks> {
+    // Stop and closing the project end this at once: nothing is started after either.
+    const live = (): void => {
+      if (signal.aborted || this.closed) throw new StopTask()
+    }
+    live()
+    if (preferModel) {
+      // save_check's first run: an app this project runs (a background command the model started, or Run my app).
+      // The address the model gave picks among them (it may run several servers); it is never used on its own, so no
+      // other service on this computer is clicked in.
+      const ours: string[] = []
+      for (const b of this.background.running()) {
+        const url = findLocalUrl(this.background.peek(b.id)?.output ?? '')
+        if (url) ours.push(new URL(url).origin)
+      }
+      const run = this.deps.appRun?.()
+      const runUrl = run?.running ? (run.url ?? findLocalUrl(run.output ?? '')) : undefined
+      if (runUrl) ours.push(new URL(runUrl).origin)
+      const order = given && ours.includes(given) ? [given, ...ours.filter((o) => o !== given)] : ours.filter((o) => !runUrl || o !== new URL(runUrl).origin)
+      for (const origin of order) {
+        const ok = await answers(`${origin}/`, 3000, signal)
+        live()
+        if (ok) return { origin }
+      }
+    }
+    const owner = this.deps.appRun?.()
+    if (owner?.running) {
+      return this.waitForApp(() => {
+        const s = this.deps.appRun?.()
+        return { url: s?.url ?? findLocalUrl(s?.output ?? ''), running: !!s?.running }
+      }, budget, signal)
+    }
+    const saved = this.data.runCommand
+    let command = saved ?? (await detectRunCommand(this.root))
+    live()
+    if (!command) return { why: 'there is no known way to start your app (click Run my app once, or ask the AI to work it out)' }
+    if (command.startsWith(OPEN_PREFIX)) return { why: 'your app is a web page file, not a server' }
+    const byOwner = !!saved && this.data.runCommandByOwner === true
+    // Installing the app's pieces is part of starting it, asked about together, and run as its own step (it can take minutes).
+    let install = false
+    const combined = /^npm install; if \(\$LASTEXITCODE -eq 0\) \{ (.+) \}$/.exec(command)
+    if (combined) {
+      command = combined[1]
+      install = true
+    } else if (/^\s*npm\s+(?:start|run)\b/i.test(command) && (await fs.stat(`${this.root}/package.json`).then(() => true, () => false)) && !(await fs.stat(`${this.root}/node_modules`).then(() => true, () => false))) {
+      install = true
+    }
+    live()
+    // The same rules as "Run my app": a command the owner typed is checked like any command; one the AI wrote also may not hide what it runs.
+    const classify = (c: string) => (byOwner ? classifyCommand(c, this.root) : classifyStartCommand(c, this.root))
+    const verdicts = install ? [classify('npm install'), classify(command)] : [classify(command)]
+    const refused = verdicts.find((v) => v.verdict === 'refuse')
+    if (refused?.verdict === 'refuse') return { why: `its start command isn't safe to run (${refused.reason.replace(/\.$/, '')})` }
+    // The package.json scripts these run (start's prestart/start/poststart, install's own scripts) are checked the same way.
+    const scriptCheck = async (): Promise<{ refused?: string; risks: CommandRisk[]; lines: string[] }> => {
+      const list = [...(install ? await packageScripts(this.root, 'npm install') : []), ...(await packageScripts(this.root, command))]
+      const found: CommandRisk[] = []
+      for (const s of list) {
+        const v = classify(s.body)
+        if (v.verdict === 'refuse') return { refused: `${s.name}: ${v.reason.replace(/\.$/, '')}`, risks: [], lines: [] }
+        if (v.verdict === 'ask') found.push(...v.risks)
+      }
+      return { risks: found, lines: list.map((s) => `${s.name}: ${s.body}`) }
+    }
+    const scripts = await scriptCheck()
+    live()
+    if (scripts.refused) return { why: `its start script isn't safe to run (${scripts.refused})` }
+    const risks = [...verdicts.flatMap((v) => (v.verdict === 'ask' ? v.risks : [])), ...scripts.risks]
+    const shown = `${install ? `npm install\n${command}` : command}${scripts.lines.length ? `\n\npackage.json scripts this runs:\n${scripts.lines.join('\n')}` : ''}`
+    const step = this.addStep(task, { title: 'Starting your app for the saved checks', tool: 'start_background_command', status: 'running', detail: shown })
+    // What the start runs (package.json's scripts, the files the command names), read when asking and again right
+    // before starting: a change in between (a background process, npm install's own scripts) means it is not started.
+    const script = await startScriptKey(this.root, command)
+    live()
+    // Asked like any command at the owner's level (risks always), and never kept for the rest of the task.
+    const ok = await budget.paused(() =>
+      this.approve(
+        step,
+        risks.length ? risks.map((r): ActionKind => ({ type: 'command', risk: r.kind })) : { type: 'command' },
+        {
+          action: install ? 'Install the pieces your app needs and start it, to run the saved checks' : 'Start your app to run the saved checks',
+          detail: shown,
+          risk: risks.length ? risks.map((r) => r.reason).join(' ') : undefined,
+          why: START_FOR_CHECKS_WHY
+        },
+        signal,
+        { oneTime: true }
+      )
+    )
+    live()
+    if (!ok) {
+      this.updateStep(step, { status: 'skipped', note: "You didn't allow this." })
+      return { why: 'you did not allow starting your app' }
+    }
+    const onOutput = (chunk: string): void => {
+      step.output = ((step.output ?? '') + chunk).slice(-MAX_STEP_OUTPUT_LIVE)
+      this.emit({ type: 'output', stepId: step.id, chunk })
+    }
+    if (install) {
+      const r = await budget.paused(() => runCommand('npm install', { cwd: this.root, timeoutMs: 10 * 60_000, signal, onOutput }))
+      if (r.stopped) throw new StopTask()
+      live()
+      if (r.exitCode !== 0) {
+        this.updateStep(step, { status: 'error', note: 'Installing failed.' })
+        return { why: "installing the pieces your app needs failed" }
+      }
+    }
+    // Read again right before the start: checked again, and it must be what the owner was asked about.
+    const again = await scriptCheck()
+    const now = await startScriptKey(this.root, command)
+    live()
+    if (again.refused) {
+      this.updateStep(step, { status: 'error', note: `Not started: its start script isn't safe to run (${again.refused}).` })
+      return { why: `its start script isn't safe to run (${again.refused})` }
+    }
+    if (now !== script) {
+      this.updateStep(step, { status: 'error', note: 'Not started: its start script changed while starting.' })
+      return { why: 'its start script changed while starting' }
+    }
+    const id = this.background.run(command, this.root, onOutput)
+    const stop = async (): Promise<void> => void (await this.background.stop(id))
+    try {
+      const ready = await this.waitForApp(() => {
+        const p = this.background.peek(id)
+        return { url: p ? findLocalUrl(p.output) : undefined, running: !!p?.running }
+      }, budget, signal)
+      if ('why' in ready) {
+        await stop()
+        this.updateStep(step, { status: 'error', note: `Not ready: ${ready.why}.` })
+        return ready
+      }
+      this.updateStep(step, { status: 'done' })
+      return { origin: ready.origin, stop }
+    } catch (e) {
+      await stop().catch(() => undefined)
+      throw e
+    }
+  }
+
+  /** Waits (up to APP_START_WAIT_MS and the time left) for the app to show a local address and answer there. */
+  private async waitForApp(state: () => { url?: string; running: boolean }, budget: Budget, signal: AbortSignal): Promise<{ origin: string } | { why: string }> {
+    const until = Date.now() + Math.max(0, Math.min(APP_START_WAIT_MS, budget.left()))
+    for (;;) {
+      if (signal.aborted) throw new StopTask()
+      const s = state()
+      if (s.url) {
+        while (Date.now() < until) {
+          if (await answers(s.url, 2000, signal)) return { origin: new URL(s.url).origin }
+          if (signal.aborted) throw new StopTask()
+          await sleep(300, signal)
+        }
+        return { why: 'your app did not answer at its address in time' }
+      }
+      if (!s.running) return { why: 'your app stopped before it was ready' }
+      if (Date.now() >= until) return { why: 'your app did not show a local address in time' }
+      await sleep(300, signal)
+    }
+  }
+
+  /** "Check my app": stops what the check started in the background, and waits for it. */
+  private async stopCheckBackground(): Promise<void> {
+    const ids = [...this.checkBackgroundIds]
+    this.checkBackgroundIds = new Set()
+    await Promise.all(ids.map((id) => this.background.stop(id).catch(() => undefined)))
+  }
+
   /** Makes sure the model is loaded and learns its context length and chat template. */
   private async prepareModel(model: string, signal: AbortSignal): Promise<number> {
     const info = this.deps.models().find((m) => m.id === model)
@@ -902,7 +1529,8 @@ export class ProjectSession {
     return size
   }
 
-  private async loop(task: TaskRecord, model: string, nCtx: number, signal: AbortSignal, snap: Snapshotter | null): Promise<void> {
+  /** Runs the model until it answers without a tool call: 'done', or 'cut-off' when its replies kept getting cut off. */
+  private async loop(task: TaskRecord, model: string, nCtx: number, signal: AbortSignal, snap: Snapshotter | null): Promise<'done' | 'cut-off'> {
     const settings = this.deps.settings()
     let limit = settings.maxSteps
     let steps = 0
@@ -957,7 +1585,7 @@ export class ProjectSession {
             'warn',
             task.id
           )
-          return
+          return 'cut-off'
         }
         // Tool calls that came through as plain text: ask for a proper call.
         if (/<tool_call>|<function=/.test(content) && ++textCalls <= MAX_TEXT_CALLS) {
@@ -969,7 +1597,7 @@ export class ProjectSession {
         }
         // A note that came in during the final reply: the model gets to act on it.
         if (this.notes.size) continue
-        return
+        return 'done'
       }
       textCalls = 0
       cutOffs = 0
@@ -1144,6 +1772,7 @@ export class ProjectSession {
         memory: this.data.memory,
         pdfs: this.taskPdfs,
         skills: this.taskSkills,
+        savedChecks: this.taskChecks ?? undefined,
         instructions: this.deps.settings().instructions,
         extraTools: this.extraServers.length
           ? { servers: this.extraServers.map(serverLabel), advice: this.deps.toolServers?.instructions().map((i) => ({ ...i, server: serverLabel(i.server) })) ?? [] }
@@ -1361,8 +1990,10 @@ export class ProjectSession {
   private toolDefs(): unknown[] {
     // read_pdf is read-only like read_file, so it needs no approval; practice tasks never get it.
     // load_skill likewise (it only returns text), and only in an RE task that has skills.
-    const files = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
-    const builtIn = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
+    const all = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
+    const files = this.checking ? all.filter((t) => !CHECK_REFUSED.has(t.function.name)) : all
+    const withSkills = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
+    const builtIn = this.savingOffered() ? [...withSkills, SAVE_CHECK_DEF] : withSkills
     if (!this.extraServers.length) return builtIn
     const loaded = [...this.loaded.values()].map((t) => ({
       type: 'function' as const,
@@ -1476,6 +2107,10 @@ export class ProjectSession {
           }
           return undefined
         })
+    // A check only looks: the tools that change files are not offered, and refused when called anyway.
+    if (this.checking && CHECK_REFUSED.has(name)) {
+      return finish({ text: `${name} is not available in this task: "Check my app" only looks and never changes files. Describe the problem in your report instead.`, isError: true })
+    }
     // Not offered (no PDF reader here, or a practice task): refused even when the model calls it anyway.
     if (name === PDF_TOOL && !this.pdfOffered()) {
       return finish({ text: this.deps.pdf ? 'read_pdf is not available in this task.' : 'PDF reading is not available here.', isError: true })
@@ -1486,7 +2121,7 @@ export class ProjectSession {
     }
     if (!known && !extra) {
       const more = this.extraServers.length ? ' Tools from the tool servers are found with find_tools and loaded with load_tools.' : ''
-      const names = [...TOOL_NAMES].filter((n) => (n !== PDF_TOOL || this.pdfOffered()) && (n !== SKILL_TOOL || this.skillsOffered()))
+      const names = [...TOOL_NAMES].filter((n) => (n !== PDF_TOOL || this.pdfOffered()) && (n !== SKILL_TOOL || this.skillsOffered()) && (n !== SAVE_CHECK_TOOL || this.savingOffered()))
       return finish({ text: `There is no tool named "${name}". The tools are: ${names.join(', ')}.${more}`, isError: true })
     }
 
@@ -1497,7 +2132,8 @@ export class ProjectSession {
       // A command can change anything, so ask the restore point; a file tool says what it changed.
       // (A background command has only just started, so there is nothing to see yet; the look at
       // the end of the task covers what it changes.)
-      if (name === 'run_command') {
+      // Trying out a page can change files too: a local server may save what a click sends it.
+      if (name === 'run_command' || (name === 'check_page' && hasPageActions(args)) || name === SAVE_CHECK_TOOL) {
         if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
       } else if (result.changed?.length && snap) {
         await this.refreshFiles(task, snap, { changed: result.changed }).catch(() => undefined)
@@ -1520,20 +2156,25 @@ export class ProjectSession {
   private async approve(
     step: Step,
     actions: ActionKind | ActionKind[],
-    what: { action: string; detail: string; risk?: string },
-    signal: AbortSignal
+    what: { action: string; detail: string; risk?: string; why?: string },
+    signal: AbortSignal,
+    /**
+     * A question the app asks for itself (starting the app or trying pages for the saved checks): "Allow for this task"
+     * then counts once and never covers what the model does later in the task.
+     */
+    opts: { oneTime?: boolean } = {}
   ): Promise<boolean> {
     const list = Array.isArray(actions) ? actions : [actions]
     const level = this.deps.settings().approval
     if (!list.some((a) => needsApproval(level, a, this.allowed))) return true
     this.updateStep(step, { status: 'waiting' })
     const lastText = [...this.data.messages].reverse().find((m) => m.role === 'assistant')?.content.trim() ?? ''
-    const why = lastText ? (lastText.length > 500 ? `${lastText.slice(0, 500)}…` : lastText) : `${step.title}.`
+    const why = what.why ?? (lastText ? (lastText.length > 500 ? `${lastText.slice(0, 500)}…` : lastText) : `${step.title}.`)
     const answer = await this.ask({ kind: 'approval', action: what.action, why, risk: what.risk, detail: what.detail }, signal)
     if (!answer) throw new StopTask()
     this.updateStep(step, { status: 'running' })
     if (answer.kind !== 'approval' || answer.decision === 'deny') return false
-    if (answer.decision === 'allow-task') for (const a of list) this.allowed.add(approvalKey(a))
+    if (answer.decision === 'allow-task' && !opts.oneTime) for (const a of list) this.allowed.add(approvalKey(a))
     return true
   }
 
@@ -1632,6 +2273,7 @@ export class ProjectSession {
         }
         if (name === 'start_background_command') {
           const id = this.background.run(command, root, onOutput)
+          if (this.checking) this.checkBackgroundIds.add(id)
           return { text: `Started in the background with id "${id}". Use check_background_command to see its output.`, isError: false }
         }
         const minutes = this.deps.settings().commandTimeoutMin
@@ -1657,10 +2299,92 @@ export class ProjectSession {
         if (!this.deps.checkPage) return { text: 'Checking pages is not available here.', isError: true }
         const target = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
         if (target instanceof Error) return { text: target.message, isError: true }
+        const parsed = parsePageActions(args.actions)
+        if ('error' in parsed) return { text: parsed.error, isError: true }
+        const actions = parsed.actions
+        // Looking is read-only; clicking and typing in the page is asked about (at the careful level).
+        if (actions.length) {
+          const ok = await this.approve(
+            step,
+            { type: 'page' },
+            {
+              action: `Click and type in your app's page at ${target.url}`,
+              detail: `${target.url}\n\n${actions.map((a, i) => `${i + 1}. ${describePageAction(a)}`).join('\n')}`
+            },
+            signal
+          )
+          if (!ok) return denied(`try out the page ${target.url}`)
+        }
         const wait = typeof args.wait_seconds === 'number' ? Math.min(30, Math.max(0, args.wait_seconds)) : 2
-        const report = await this.deps.checkPage(target, wait * 1000, signal)
+        const report = await this.deps.checkPage(target, wait * 1000, signal, actions.length ? actions : undefined)
         if (signal.aborted) throw new StopTask()
-        return { text: formatPageReport(report), isError: pageHasProblems(report) }
+        return { text: formatPageReport(report), isError: pageCheckFailed(report) }
+      }
+
+      case SAVE_CHECK_TOOL: {
+        if (!this.savingOffered()) return { text: 'save_check is not available in this task.', isError: true }
+        if (!this.deps.checkPage) return { text: 'Checking pages is not available here, so checks cannot be saved.', isError: true }
+        const parsed = await parseSaveCheck(root, args)
+        if ('error' in parsed) return { text: parsed.error, isError: true }
+        const d = parsed.draft
+        const active = this.activeChecks()
+        const old = d.replaces ? active.find((c) => c.id === d.replaces) : undefined
+        if (d.replaces && !old) {
+          const have = active.length ? `The saved checks are: ${active.map((c) => `${c.id} ("${c.name}")`).join(', ')}.` : 'This project has no saved checks yet.'
+          return { text: `There is no saved check with the id "${d.replaces}" (it may have been replaced already). ${have}`, isError: true }
+        }
+        if (active.length - (old ? 1 : 0) >= MAX_ACTIVE_CHECKS) {
+          return { text: `This project already has ${MAX_ACTIVE_CHECKS} saved checks, the most it can have. Replace one that checks something similar (replaces = its id) instead.`, isError: true }
+        }
+        const check: SavedCheck = {
+          v: 1,
+          id: newCheckId(),
+          name: d.name,
+          page: d.page,
+          actions: d.actions,
+          expectText: d.expectText,
+          expectAbsent: d.expectAbsent,
+          createdBy: task.id,
+          createdAt: Date.now()
+        }
+        // The first run clicks and types in the page like check_page with actions, so it is asked about the same way (careful only).
+        const ok = await this.approve(step, { type: 'page' }, { action: `Click and type in your app's page to try the check "${check.name}"`, detail: describeCheck(check) }, signal)
+        if (!ok) return denied(`try out the page for the check "${check.name}"`)
+        // The same run as later ones, except that the app the model is running (a fixed port can't be used twice) is used first.
+        const budget = new Budget(CHECK_LIMIT_MS + APP_START_WAIT_MS)
+        let app: AppForChecks | null = null
+        let r: CheckOutcome
+        try {
+          if (check.page.kind === 'server') {
+            app = await this.appForChecks(task, signal, budget, true, d.origin)
+            if ('why' in app) {
+              return { text: `The check was not saved: it could not run, because ${app.why}. Start the app with start_background_command, then save the check again with its local address.`, isError: true }
+            }
+          }
+          r = await this.runOneCheck(check, app && 'origin' in app ? app.origin : undefined, signal, budget)
+        } finally {
+          if (app && 'stop' in app && app.stop) await app.stop().catch(() => undefined)
+        }
+        if (r.result !== 'works') {
+          const report = r.report ? `\n\nThe page check's report:\n${formatPageReport(r.report)}` : ''
+          return { text: `The check was not saved: ${r.result === 'broken' ? 'it fails now' : 'it could not run'} (${r.detail}). Fix the check (or the app) and save it again.${report}`, isError: true }
+        }
+        check.last = { at: Date.now(), result: 'works', detail: r.detail }
+        if (old) {
+          old.retiredBy = task.id
+          old.retiredAt = Date.now()
+        }
+        this.data.checks = [...(this.data.checks ?? []), check]
+        this.scheduleSave()
+        const detected = check.page.kind === 'server' && !this.data.runCommand ? await detectRunCommand(root) : null
+        const noStart =
+          check.page.kind === 'server' && !this.data.runCommand && (!detected || detected.startsWith(OPEN_PREFIX))
+            ? ' Note: no way to start the app is saved or can be worked out, so this check cannot run on its own later until "Run my app" knows how to start the app.'
+            : ''
+        return {
+          text: `Saved the check "${check.name}" (id ${check.id})${old ? `, replacing "${old.name}" (${old.id}), which is retired` : ''}. It passed just now. The app will run it by itself after every later task that changes files.${noStart}`,
+          isError: false
+        }
       }
 
       case 'find_tools': {

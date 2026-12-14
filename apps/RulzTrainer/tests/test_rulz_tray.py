@@ -360,3 +360,329 @@ def test_monitor_ending_first_makes_quit_a_no_op(tmp_path, monkeypatch):
     assert tray.quitting.is_set()
     tray.quit(ask=False)
     assert calls == [] and boxes == []
+
+
+# ------------------------------------------------------------------ graceful Quit: POST /_rulz/quit first
+
+
+def test_parse_args_quit_timeout():
+    a = rulz_tray.parse_args(["--name", "X", "--port", "1", "--log", "l", "--", "prog"])
+    assert a.quit_timeout == 10.0
+    a = rulz_tray.parse_args(["--name", "X", "--port", "1", "--log", "l", "--quit-timeout", "30", "--", "prog"])
+    assert a.quit_timeout == 30.0
+
+
+def test_descendants_lists_the_tree_parents_first():
+    parents = {10: 1, 11: 10, 12: 10, 13: 11, 20: 1, 21: 20, 14: 14}
+    assert rulz_tray.descendants(10, parents) == [11, 12, 13]
+    assert rulz_tray.descendants(20, parents) == [21]
+    assert rulz_tray.descendants(99, parents) == []
+    assert rulz_tray.descendants(10, {11: 10, 10: 11}) == [11]  # a loop (reused pids) ends
+
+
+class _QuitHandler(BaseHTTPRequestHandler):
+    code = 202
+    seen: list = []
+
+    def do_POST(self):
+        self.seen.append((self.path, self.headers.get(rulz_tray.TOKEN_HEADER)))
+        self.send_response(self.code)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+def test_request_quit_sends_the_token_and_reads_the_answer():
+    for code, expected in ((202, True), (200, True), (403, False), (404, False), (405, False)):
+        seen = []
+        handler = type("H", (_QuitHandler,), {"code": code, "seen": seen})
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            assert rulz_tray.request_quit(srv.server_address[1], "tok") is expected
+            assert seen == [(rulz_tray.QUIT_PATH, "tok")]
+            assert rulz_tray.request_quit(srv.server_address[1], "") is False and len(seen) == 1  # no token: no ask
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    assert rulz_tray.request_quit(srv.server_address[1], "tok", timeout=0.5) is False  # nothing listens
+
+
+def test_request_quit_does_not_follow_a_redirect():
+    seen = []
+
+    class H(_QuitHandler):
+        def do_POST(self):
+            seen.append((self.path, self.headers.get(rulz_tray.TOKEN_HEADER)))
+            if self.path == rulz_tray.QUIT_PATH:
+                self.send_response(307)
+                self.send_header("Location", "/elsewhere")
+            else:
+                self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert rulz_tray.request_quit(srv.server_address[1], "tok") is False
+        assert seen == [(rulz_tray.QUIT_PATH, "tok")]  # the token went nowhere else
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_failed_quit_puts_the_tooltip_back(tmp_path, monkeypatch):
+    proc = _FakeProc(ends_on_kill=False)
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    tray.token, tray.ready = "tok", True
+    tips = []
+    tray.icon = type("I", (), {"stop": lambda self: None})()
+    monkeypatch.setattr(tray, "set_tip", lambda ready, note="": tips.append((ready, note)))
+    monkeypatch.setattr(tray, "restart_monitor", lambda: None)
+    _graceful(monkeypatch)  # accepted, but the server never ends
+    _fake_run(monkeypatch, proc, returncode=5)
+    tray.quit(ask=False)
+    assert tips == [(False, "stopping\u2026"), (True, "")]
+
+
+def _graceful(monkeypatch, accepted=True):
+    """A fake ProcessTree and request_quit. `ended` lists each end() (with the tree's pid), `closed` each close()."""
+    asked, ended, closed = [], [], []
+
+    class Tree:
+        def __init__(self, root):
+            self.root = root
+
+        def end(self):
+            ended.append(self.root)
+            return 1
+
+        def close(self):
+            closed.append(self.root)
+
+    monkeypatch.setattr(rulz_tray, "ProcessTree", Tree)
+    monkeypatch.setattr(rulz_tray, "request_quit", lambda port, token: asked.append(token) or accepted)
+    return asked, ended, closed
+
+
+class _EndsOnWait(_FakeProc):
+    def wait(self, timeout=None):  # the app quit when asked: its server ends within the wait
+        self.code = 0
+        return 0
+
+
+def test_stop_server_quits_gracefully_and_ends_what_the_server_left(tmp_path, monkeypatch):
+    proc = _EndsOnWait()
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    tray.token = "tok"
+    asked, ended, closed = _graceful(monkeypatch)
+    calls = _fake_run(monkeypatch, proc, returncode=0)
+    assert tray.stop_server() is True
+    assert asked == ["tok"] and calls == [] and proc.killed == 0 and boxes == []  # no taskkill, no kill
+    assert ended == [4242] and closed == [4242]
+    assert "ended after the quit request" in (tmp_path / "app.log").read_text(encoding="utf-8")
+
+
+def test_stop_server_refused_quit_falls_back_to_taskkill_and_still_ends_leftovers(tmp_path, monkeypatch):
+    proc = _FakeProc()
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    tray.token = "tok"
+    asked, ended, closed = _graceful(monkeypatch, accepted=False)  # an app without the route, or a 403
+    calls = _fake_run(monkeypatch, proc, returncode=0, ends=True)
+    assert tray.stop_server() is True
+    assert asked == ["tok"] and calls == [["taskkill", "/PID", "4242", "/T", "/F"]] and boxes == []
+    # the handles were kept through taskkill: what the server left (had it ended just before) is ended, then closed
+    assert ended == [4242] and closed == [4242]
+
+
+def test_stop_server_slow_quit_falls_back_to_taskkill(tmp_path, monkeypatch):
+    proc = _FakeProc()  # wait() times out: the server still runs after --quit-timeout
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    tray.token = "tok"
+    asked, ended, closed = _graceful(monkeypatch)
+    calls = _fake_run(monkeypatch, proc, returncode=0, ends=True)
+    assert tray.stop_server() is True
+    assert calls == [["taskkill", "/PID", "4242", "/T", "/F"]] and ended == [4242] and closed == [4242]
+    assert "after the quit request: ending it" in (tmp_path / "app.log").read_text(encoding="utf-8")
+
+
+def test_stop_server_that_cannot_stop_the_server_ends_nothing_else(tmp_path, monkeypatch):
+    proc = _FakeProc(ends_on_kill=False)
+    tray, boxes = _tray(tmp_path, proc, monkeypatch)
+    tray.token = "tok"
+    asked, ended, closed = _graceful(monkeypatch, accepted=False)
+    _fake_run(monkeypatch, proc, returncode=5)
+    assert tray.stop_server() is False and len(boxes) == 1
+    assert ended == [] and closed == [4242]  # the server still runs: its processes are its own
+
+
+def test_stop_server_without_a_token_or_with_quit_timeout_0_goes_straight_to_taskkill(tmp_path, monkeypatch):
+    for token, timeout in (("", "10"), ("tok", "0")):
+        proc = _FakeProc()
+        a = rulz_tray.parse_args(["--name", "App", "--port", "1", "--log", str(tmp_path / "app.log"),
+                                  "--quit-timeout", timeout, "--", "prog"])
+        tray = rulz_tray.Tray(a)
+        tray.proc, tray.token = proc, token
+        asked, ended, closed = _graceful(monkeypatch)
+        calls = _fake_run(monkeypatch, proc, returncode=0, ends=True)
+        assert tray.stop_server() is True
+        assert asked == [] and ended == [] and closed == [] and calls == [["taskkill", "/PID", "4242", "/T", "/F"]]
+
+
+def test_start_server_hands_the_token_to_the_server(tmp_path, monkeypatch):
+    seen = {}
+
+    class P:
+        pid = 1
+
+        def __init__(self, cmd, **kw):
+            seen.update(kw["env"])
+
+    monkeypatch.setattr(rulz_tray.subprocess, "Popen", P)
+    tray, _ = _tray(tmp_path, None, monkeypatch)
+    tray.start_server()
+    tray.logf.close()
+    assert len(tray.token) >= 32 and seen[rulz_tray.TOKEN_ENV] == tray.token
+
+
+# ------------------------------------------------------------------ a real stand-in server (Windows: the tray's home)
+
+STANDIN = r'''
+import os, subprocess, sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+port, mode, pidfile = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+# a child that outlives this server's clean exit, as a training run outlives the WebUI
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                         creationflags=0x8)  # DETACHED_PROCESS: not ended with the hidden console
+with open(pidfile, "w") as f:
+    f.write(str(child.pid))
+
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"busy": false, "what": "", "urls": []}'
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        ok = (mode.startswith("graceful") and self.path == "/_rulz/quit"
+              and self.headers.get("X-RulZ-Tray-Token") == os.environ.get("RULZ_TRAY_TOKEN"))
+        self.send_response(202 if ok else 404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        if ok:
+            if mode == "graceful-late":  # a process started during the shutdown, after the tray looked
+                late = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                         creationflags=0x8)  # DETACHED_PROCESS: not ended with the hidden console
+                with open(pidfile + ".late", "w") as f:
+                    f.write(str(late.pid))
+            threading.Thread(target=srv.shutdown).start()
+
+    def log_message(self, *a):
+        pass
+
+
+srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+print("stand-in listening", flush=True)
+srv.serve_forever()
+print("stand-in: graceful exit", flush=True)
+sys.exit(0)
+'''
+
+
+def _alive(pid: int) -> bool:
+    import ctypes
+
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = ctypes.c_void_p
+    h = k.OpenProcess(rulz_tray.SYNCHRONIZE, False, pid)
+    if not h:
+        return False
+    try:
+        return k.WaitForSingleObject(ctypes.c_void_p(h), 0) == rulz_tray.WAIT_TIMEOUT
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
+def _standin_tray(tmp_path, monkeypatch, mode):
+    import socket
+    import time
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    script = tmp_path / "standin.py"
+    script.write_text(STANDIN, encoding="utf-8")
+    pidfile = tmp_path / "child.pid"
+    a = rulz_tray.parse_args(["--name", "Stand-in", "--port", str(port), "--log", str(tmp_path / "app.log"), "--",
+                              sys.executable, str(script), str(port), mode, str(pidfile)])
+    tray = rulz_tray.Tray(a)
+    monkeypatch.setattr(rulz_tray, "message_box", lambda *a: 0)
+    tray.start_server()
+    deadline = time.time() + 20
+    while not (pidfile.exists() and pidfile.read_text().strip()
+               and rulz_tray.http_answers(rulz_tray.local_url(port, rulz_tray.STATUS_PATH), 0.5)):
+        assert time.time() < deadline, "the stand-in did not start"
+        time.sleep(0.1)
+    return tray, int(pidfile.read_text())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the tray runs on Windows")
+def test_standin_quits_gracefully_without_a_kill(tmp_path, monkeypatch):
+    tray, child = _standin_tray(tmp_path, monkeypatch, "graceful")
+    try:
+        assert _alive(child)
+        kills = []
+        real_run = rulz_tray.subprocess.run
+        monkeypatch.setattr(rulz_tray.subprocess, "run", lambda cmd, **kw: kills.append(cmd) or real_run(cmd, **kw))
+        assert tray.stop_server() is True
+        assert kills == []  # no taskkill
+        assert tray.proc.returncode == 0  # it ended by itself, cleanly
+        assert not _alive(child)  # and what it had started is gone, as taskkill /T would have done
+        tray.logf.close()
+        log = (tmp_path / "app.log").read_text(encoding="utf-8")
+        assert "stand-in: graceful exit" in log
+        assert "process(es) it had started" in log  # the child (and the hidden console's conhost.exe)
+    finally:
+        if tray.proc.poll() is None:
+            tray.proc.kill()
+        if _alive(child):
+            real_run = __import__("subprocess").run
+            real_run(["taskkill", "/PID", str(child), "/F"], capture_output=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the tray runs on Windows")
+def test_standin_child_started_during_the_shutdown_is_ended_too(tmp_path, monkeypatch):
+    tray, child = _standin_tray(tmp_path, monkeypatch, "graceful-late")
+    late = None
+    try:
+        assert tray.stop_server() is True and tray.proc.returncode == 0
+        late = int((tmp_path / "child.pid.late").read_text())
+        assert not _alive(child) and not _alive(late)
+    finally:
+        if tray.proc.poll() is None:
+            tray.proc.kill()
+        for pid in (child, late):
+            if pid and _alive(pid):
+                __import__("subprocess").run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
+        if tray.logf:
+            tray.logf.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the tray runs on Windows")
+def test_standin_without_the_route_is_ended_by_taskkill(tmp_path, monkeypatch):
+    tray, child = _standin_tray(tmp_path, monkeypatch, "old")  # an app from before /_rulz/quit: 404
+    try:
+        assert tray.stop_server() is True
+        assert tray.proc.returncode != 0 and not _alive(child)  # taskkill /T /F: the server and its child
+        tray.logf.close()
+        assert "did not take the quit request" in (tmp_path / "app.log").read_text(encoding="utf-8")
+    finally:
+        if tray.proc.poll() is None:
+            tray.proc.kill()
