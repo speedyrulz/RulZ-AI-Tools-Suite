@@ -171,6 +171,34 @@ export const TOOL_DEFS = [
   )
 ]
 
+/**
+ * The tools with check_page's `screenshot` argument added. Offered only when the task's model can see pictures:
+ * for any other model the argument is not in the schema or in the description at all.
+ */
+export function withScreenshotOption<T extends { function: { name: string; description: string; parameters: { properties: Record<string, unknown> } } }>(defs: T[]): T[] {
+  return defs.map((d) =>
+    d.function.name !== 'check_page'
+      ? d
+      : {
+          ...d,
+          function: {
+            ...d.function,
+            description:
+              d.function.description +
+              ' With "screenshot": true it also brings back a picture of the page as it looks after the steps, so you can judge its layout, spacing and colours; ' +
+              'ask for one after a visible change, not on every call.',
+            parameters: {
+              ...d.function.parameters,
+              properties: {
+                ...d.function.parameters.properties,
+                screenshot: { type: 'boolean', description: 'true to get a screenshot of the page (taken after the steps). Default: no screenshot.' }
+              }
+            }
+          }
+        }
+  )
+}
+
 /** Reads a PDF in the project, or one the owner attached. Offered when PDF reading is set up, never in practice tasks. */
 export const PDF_TOOL = 'read_pdf'
 export const PDF_TOOL_DEF = tool(

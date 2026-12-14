@@ -1,6 +1,6 @@
 // Which actions a message in the chat offers. The Delete and Run again rules are the computer app's own
 // (shared/history.ts there), so the phone greys out the same things the computer would refuse.
-import { attachedLabel } from '@shared/pdf'
+import { attachedLabelOf } from '@shared/pdf'
 import { splitThink } from '@shared/think'
 import type { TaskRecord, TimelineItem } from '@shared/types'
 
@@ -43,8 +43,8 @@ export function whyNotRedo(timeline: TimelineItem[], tasks: TaskRecord[], itemId
 /** The text Copy puts on the clipboard: what the message says (an answer without its thoughts; nothing for a message of PDFs only). */
 export function copyTextOf(item: TimelineItem): string {
   if (item.kind === 'user') {
-    const pdfs = item.attachments?.length ?? 0
-    return pdfs && item.text === attachedLabel(pdfs) ? '' : item.text.trim()
+    const files = item.attachments?.length ?? 0
+    return files && item.text === attachedLabelOf(item.attachments ?? []) ? '' : item.text.trim()
   }
   if (item.kind === 'assistant') return splitThink(item.text).answer.trim()
   return ''
@@ -83,6 +83,6 @@ export function hasMessageActions(item: TimelineItem, canChange: boolean): boole
 
 /** The text the editor starts with: a message of PDFs only shows a label as its text, and editing starts from an empty box. */
 export function editStartText(item: UserItem): string {
-  const pdfs = item.attachments?.length ?? 0
-  return pdfs && item.text === attachedLabel(pdfs) ? '' : item.text
+  const files = item.attachments?.length ?? 0
+  return files && item.text === attachedLabelOf(item.attachments ?? []) ? '' : item.text
 }

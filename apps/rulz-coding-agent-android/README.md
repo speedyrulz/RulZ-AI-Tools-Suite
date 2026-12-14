@@ -36,7 +36,9 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   computer's folders with **Open folder**. The computer has one open project at a time, so opening one here opens it
   there too, and the computer's window follows.
 - **Chat**: what you asked and what the agent says, live. Type the next task and press the arrow; the red square stops
-  the task. Questions from the agent and "I'm stuck" pauses show here as on the computer. The model's thoughts show
+  the task. Questions from the agent and "I'm stuck" pauses show here as on the computer, including **Get help from
+  another model** (needs RulZ Coding Agent 0.29.0; a model on a rental or at OpenRouter shows its warning and needs your
+  yes; the notification keeps only Keep going and Stop). The model's thoughts show
   live in a **Thinking…** box above its reply, which folds away into **Thought process** when the answer starts (tap it
   to open or close); turn on **Keep thinking open after the answer** in Settings to leave it open. When thinking is off
   or its budget is 0 in Model settings, the status says so instead. Thoughts need RulZ Coding Agent 0.10.0 on the
@@ -53,6 +55,11 @@ by itself, since every try counts towards the computer's limit; **Try again** on
 - **Quick prompts**: a row of chips above the message box. **Save** keeps what you typed; tap a chip to put its text
   in the box (added on a new line when the box already has text; nothing is sent). Press and hold a chip, or turn on
   the pencil, to edit or delete it. One list of up to 30, kept on the phone for every project and computer.
+- **Queue** (needs RulZ Coding Agent 0.29.0): the list button beside the message box adds what you typed to the
+  computer's task queue instead of sending it. The **Queue** bar above the box opens the list: each request's state,
+  move up or down and remove for the ones that have not started, **Start queue** (with the warning and your yes for a
+  model on a rented computer or at OpenRouter), **Pause** (after the running task), **Stop queue**, **Clear finished**,
+  and why it paused. Each request runs as an ordinary task that waits for you on approvals and questions.
 - **Is this OK?**: approval requests come up as a sheet over whatever you're looking at. **Allow**, **Allow for this
   task** or **Don't allow**; the back button leaves the app rather than refusing by accident.
 - **Steps** and **Files**: each step with its command and output, and each changed file as a diff. When the agent keeps
@@ -130,7 +137,8 @@ by itself, since every try counts towards the computer's limit; **Try again** on
   computer.
 - **PDFs** (0.10.0): the paperclip next to the arrow attaches up to 10 PDFs (50 MB each) from the phone to the next
   task. They are sent to the computer in pieces, with progress, cancel and **Try again**. This needs RulZ Coding Agent
-  0.23.0 on the computer; with an older one the paperclip stays hidden.
+  0.23.0 on the computer; with an older one the paperclip stays hidden. The paperclip takes PDFs only: a message sent
+  from the computer with pictures shows them here as name chips (no thumbnails), and the phone cannot attach pictures.
 - **Settings per mode** (0.10.0): Model settings shows the Coding and Reverse engineering settings from RulZ LLM Suite,
   with **Settings for** to change each one's load settings, and a bar offers to reload a model that runs with others.
   This needs RulZ Coding Agent 0.23.0 and RulZ LLM Suite 0.35.0 on the computer; with older ones it stays hidden.

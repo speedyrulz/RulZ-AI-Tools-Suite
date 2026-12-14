@@ -1,17 +1,20 @@
-import { FileText, RotateCw, X } from 'lucide-react'
+import { FileText, Image, RotateCw, X } from 'lucide-react'
 import type { PdfAttachment } from '@shared/pdf'
 import { formatBytes } from '../lib/format'
 import { usePdf } from '../stores/pdf'
 import { Button, IconButton, Spinner } from './ui'
 
-/** A PDF in a sent message: name, pages, size. */
+/** A PDF or a picture in a sent message: name, then pages (a picture: its size in pixels) and file size. The phone shows a picture as a chip, with no thumbnail. */
 export function SentPdfChip({ pdf }: { pdf: PdfAttachment }) {
+  const image = pdf.kind === 'image'
+  const Icon = image ? Image : FileText
   return (
     <span className="flex max-w-full min-w-0 items-center gap-2 rounded-xl border border-border bg-panel px-2.5 py-1.5 text-[13px] text-text">
-      <FileText size={15} className="shrink-0 text-muted" aria-hidden />
+      <Icon size={15} className="shrink-0 text-muted" aria-hidden />
       <span className="min-w-0 truncate">{pdf.name}</span>
       <span className="shrink-0 text-faint tabular-nums">
-        {pdf.pages} {pdf.pages === 1 ? 'page' : 'pages'} · {formatBytes(pdf.bytes)}
+        {image ? (pdf.width && pdf.height ? `${pdf.width}×${pdf.height} · ` : '') : `${pdf.pages} ${pdf.pages === 1 ? 'page' : 'pages'} · `}
+        {formatBytes(pdf.bytes)}
       </span>
     </span>
   )

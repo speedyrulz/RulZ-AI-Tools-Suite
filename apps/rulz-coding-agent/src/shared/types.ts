@@ -391,6 +391,19 @@ export interface StuckRequest {
   kind: 'stuck'
   message: string
   reason: 'repeating' | 'errors' | 'limit'
+  /**
+   * Other models that may carry on this task ("Get help from another model", sent since 0.29.0). Missing or empty: no such
+   * choice (the step limit, practice, batch and "Check my app" tasks, or an older computer).
+   */
+  others?: StuckHelperModel[]
+}
+
+/** A model offered to carry on a stuck task. `where`: on this computer, on a rented one, or at OpenRouter (costs money). */
+export interface StuckHelperModel {
+  id: string
+  label: string
+  where: 'local' | 'rental' | 'cloud'
+  vision?: boolean
 }
 
 export type PendingPrompt = ApprovalRequest | QuestionRequest | StuckRequest
@@ -399,6 +412,8 @@ export type PromptAnswer =
   | { kind: 'approval'; decision: 'allow' | 'allow-task' | 'deny' }
   | { kind: 'question'; text: string }
   | { kind: 'stuck'; decision: 'continue' | 'change' | 'stop'; text?: string }
+  /** Carry on this task with another of `others` (the settings model stays as it is). A rental's or OpenRouter model needs `offMachineOk: true`. */
+  | { kind: 'stuck'; decision: 'helper'; model: string; offMachineOk?: boolean }
 
 // ---------- Events from the agent ----------
 
@@ -420,7 +435,16 @@ export type AgentEvent =
   | { type: 'files'; projectPath: string; taskId: string; files: ChangedFile[] }
   | { type: 'prompt'; projectPath: string; prompt: PendingPrompt | null }
   /** `runCommand`: how to run the app after the task (sent since 0.19.0; older versions leave it out). */
-  | { type: 'task-end'; projectPath: string; task: TaskRecord; runCommand?: string | null }
+  | {
+      type: 'task-end'
+      projectPath: string
+      task: TaskRecord
+      runCommand?: string | null
+      /** The model's replies kept getting cut off, so the task ended early (sent since 0.29.0). */
+      cutOff?: true
+      /** What the saved checks run at the end of the task found, when they ran (sent since 0.29.0). */
+      checks?: { works: number; broken: number; couldNotRun: number }
+    }
   | { type: 'tasks'; projectPath: string; tasks: TaskRecord[] }
   | { type: 'context'; projectPath: string; context: ContextUsage }
   | { type: 'draft'; projectPath: string; taskId: string; draft: DraftStats }
@@ -508,14 +532,23 @@ export interface WireToolCall {
   function: { name: string; arguments: string }
 }
 
+/**
+ * A piece of a message that has pictures. A picture is only a marker here (the id of a file in the attachment store, never
+ * the bytes); the app turns it into the server's image format when it sends the request.
+ */
+export type ContentPart = { type: 'text'; text: string } | { type: 'image'; attachment: string; /** The file name, for the text that stands in for the picture when it is not sent. */ name?: string }
+
 export interface WireMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string
+  /** Text, or (user messages only) text and picture markers. */
+  content: string | ContentPart[]
   tool_calls?: WireToolCall[]
   tool_call_id?: string
   /** Kept here only, never sent: the task this message opens, and the timeline reply it holds. */
   task?: string
   item?: string
+  /** Kept here only, never sent: set on a message the app made up to carry a page screenshot. It is no request of the owner's. */
+  synthetic?: 'screenshot'
 }
 
 /** Omit that works on each member of a union separately. */
@@ -727,4 +760,36 @@ export interface BatchState {
   activeId: string | null
   /** A stop was asked for: 'after' finishes the task in progress first, 'now' stops it too. */
   stopping: 'after' | 'now' | null
+}
+
+// ---------- The task queue (requests that run one after another while the owner is away) ----------
+
+/**
+ * 'paused-here': the queue paused before this request started (the model check failed); it runs when the queue is
+ * started again. 'stopped': its task was stopped. 'failed': its task failed, was cut off, or broke saved checks.
+ */
+export type QueueItemStatus = 'waiting' | 'running' | 'done' | 'stopped' | 'failed' | 'paused-here'
+
+export interface QueueItem {
+  id: string
+  /** The request, as typed (at most 4,000 characters). */
+  text: string
+  status: QueueItemStatus
+  /** The task this request started, once it started. */
+  taskId?: string
+  /** Why it was stopped, failed or paused here. */
+  note?: string
+}
+
+/** 'running' also between two requests; 'paused' after a problem or the owner's Pause/Stop. */
+export type QueueRunState = 'idle' | 'running' | 'paused'
+
+export interface QueueState {
+  projectPath: string
+  items: QueueItem[]
+  state: QueueRunState
+  /** Why the queue paused, in plain words. */
+  pausedWhy?: string
+  /** Pause was pressed: the queue pauses once the running task ends. */
+  pausing?: boolean
 }

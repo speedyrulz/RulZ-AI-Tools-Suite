@@ -4,6 +4,7 @@ import type { AgentMode, ConnectionInfo, LoadSettings, ModelInfo, ModelLoadInfo,
 import { noDraftMsPerToken } from './draft'
 import { errorCodeFromBody, errorFromBody, type GenTimings, interpretChunk, SseParser, ToolCallAccumulator } from './sse'
 import { parseReSkill, parseReSkills, type ReSkillList, type ReSkillText, SKILL_NAME } from './skills'
+import { type ImageLoader, toSentMessages } from '../agent/imageMessages'
 import { jsonifyToolCallArgs, templateStringifiesArgs, validToolCallArgs } from './toolArgs'
 
 /** The sentence for a 404 on the skills list: an LLM Suite older than 0.44.0. */
@@ -138,6 +139,8 @@ export const pickDefaultModel = pickDefault
 export interface ModelProps {
   chatTemplate?: string
   nCtx?: number
+  /** The model can see pictures: llama-server's /props says `modalities.vision` (RulZ LLM Suite passes it on, and answers it for OpenRouter models). Anything else is "no". */
+  vision: boolean
 }
 
 /** A context length the server actually reported. */
@@ -161,6 +164,8 @@ export interface StreamHandlers {
   onReasoning?: (text: string) => void
   onToolDelta?: () => void
   onProgress?: (processed: number, total: number) => void
+  /** Reads a stored picture by its id when a message has one (see toSentMessages). Without it a picture is sent as a line of text. */
+  loadImage?: ImageLoader
 }
 
 export class ServerError extends Error {
@@ -213,19 +218,19 @@ export class RulzClient {
     this.props.delete(model)
   }
 
-  /** Chat template and context length. Asking for an unloaded model makes RulZ load it. */
-  async modelProps(model: string, signal?: AbortSignal, extra: Record<string, string> = {}): Promise<ModelProps> {
+  /** Chat template, context length and whether the model can see pictures. Asking for an unloaded model makes RulZ load it. `refresh`: ask again even when it is known. */
+  async modelProps(model: string, signal?: AbortSignal, extra: Record<string, string> = {}, refresh = false): Promise<ModelProps> {
     const cached = this.props.get(model)
-    if (cached) return cached
+    if (cached && !refresh) return cached
     const { url, apiKey } = this.config()
     const res = await fetch(`${url}/props?model=${encodeURIComponent(model)}`, { headers: { ...headers(apiKey), ...extra }, signal })
     if (!res.ok) {
       const text = await res.text()
       throw new ServerError(errorFromBody(res.status, text), res.status, errorCodeFromBody(text))
     }
-    const j = (await res.json()) as { chat_template?: string; default_generation_settings?: { n_ctx?: number }; n_ctx?: number }
+    const j = (await res.json()) as { chat_template?: string; default_generation_settings?: { n_ctx?: number }; n_ctx?: number; modalities?: { vision?: unknown } }
     const nCtx = j.default_generation_settings?.n_ctx ?? j.n_ctx
-    const props = { chatTemplate: j.chat_template, nCtx: known(nCtx) ? nCtx : undefined }
+    const props: ModelProps = { chatTemplate: j.chat_template, nCtx: known(nCtx) ? nCtx : undefined, vision: j.modalities?.vision === true }
     this.props.set(model, props)
     return props
   }
@@ -266,6 +271,8 @@ export class RulzClient {
     on: StreamHandlers,
     extra: Record<string, string>
   ): Promise<TurnResult> {
+    // Pictures are read from the store only now, and only for this request: the history holds markers, never bytes.
+    const sent = await toSentMessages(this.prepareMessages(body.model, body.messages), on.loadImage)
     // Waiting for the answer to start has its own, longer limit: the Suite may first load the model.
     let noAnswer = false
     const startTimer = setTimeout(() => {
@@ -277,7 +284,7 @@ export class RulzClient {
       headers: { ...headers(apiKey, true), ...extra },
       // return_progress: llama-server then streams prompt_progress chunks while it reads the prompt
       // (RulZ LLM Suite passes the body through unchanged), which onProgress turns into a percentage.
-      body: JSON.stringify({ ...body, messages: this.prepareMessages(body.model, body.messages), stream: true, return_progress: true }),
+      body: JSON.stringify({ ...body, messages: sent, stream: true, return_progress: true }),
       signal: link.signal
     })
       .catch((e: unknown) => {
