@@ -70,6 +70,11 @@ def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
     return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
 
 
+# Requests a page makes in CORS mode (its own fetch(), XHR, EventSource): signed in, one redirected to another site is
+# not followed (see Run._guard_route). Pictures, scripts, styles and media are no-cors and may follow such a redirect.
+_CORS_TYPES = frozenset({"fetch", "xhr", "eventsource"})
+
+
 def _origin(url: str) -> tuple[str, str, int | None]:
     p = urlsplit(url)
     return p.scheme, p.hostname or "", p.port
@@ -547,6 +552,13 @@ class Run:
             self._error(f"There is no saved sign-in for {site}; searching without one.")
         return state
 
+    def _cross_site(self, url: str, target: str) -> None:
+        log.debug("run %s: %s redirected to another site (%s); not followed", self.id, url[:200], target[:200])
+        key = "cross:" + url
+        if key not in self._refused and len(self._refused) < 200:
+            self._refused.add(key)
+            self._error(f"not followed: a request of the page ({url[:200]}) redirected to another site ({target[:200]})")
+
     def _refuse(self, url: str, via: str | None = None) -> None:
         if url not in self._refused and len(self._refused) < 200:
             self._refused.add(url)
@@ -598,6 +610,12 @@ class Run:
                     self._refuse(nxt, url)
                     await route.abort("blockedbyclient")
                     return
+                if req.resource_type in _CORS_TYPES and _origin(nxt) != _origin(url):
+                    # A page's own fetch()/XHR redirected to another site: its answer would be handed over as if from
+                    # the first address, out of the browser's cross-site (CORS) checks. Not followed (nor requested).
+                    self._cross_site(url, nxt)
+                    await route.abort("blockedbyclient")
+                    return
                 current = target = nxt
                 # The next hop without the first request's credentials: cookies come from the context's own jar,
                 # for that address only. 307/308 keep the method, the body and its content type.
@@ -611,8 +629,10 @@ class Run:
             else:
                 await route.abort("failed")
                 return
-            if target is None or not req.is_navigation_request():
-                # pictures, scripts, the page's own fetches: the checked answer itself, so nothing is asked twice
+            if target is None or not req.is_navigation_request() or req.method not in ("GET", "HEAD"):
+                # Pictures, scripts, the page's own fetches, and any request that is not a GET or HEAD (a form sent by
+                # POST: the guard has sent it already, the browser must never send it again): the checked answer
+                # itself, so nothing is asked twice. A page sent this way keeps its first address.
                 await route.fulfill(response=resp)
             else:
                 # A page load is sent on to the chain's last address so that the page knows its real address (its

@@ -94,6 +94,10 @@ class _Site(http.server.BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         if path == "/do-login":  # the user's sign-in: sets the session cookie (host-only)
             return self._html("Signed in.", headers=[("Set-Cookie", f"sid={SECRET}; Path=/; HttpOnly")])
+        if path == "/data":  # on the other site (127.0.0.1): no cookie needed
+            return self._html("cross-site data")
+        if path == "/real-small2.jpg":
+            return self._send(200, _SMALL, "image/jpeg")
         if path in ("/nocookie", "/signin"):
             return self._html("<form>Sign in</form>")
         if path.startswith("/expired/"):  # a session the site no longer accepts
@@ -127,8 +131,17 @@ class _Site(http.server.BaseHTTPRequestHandler):
                 '<img src="/pic/1.jpg">'  # 302 -> a picture too small for the crawler to download itself
                 "<script>fetch('/form', {method: 'POST', body: 'a=1&b=2',"
                 " headers: {'Content-Type': 'application/x-www-form-urlencoded'}})</script>"
-                '<a href="/nav1">chain</a>'
+                "<script>fetch('/cors')</script>"  # 302 to another site: a CORS-mode request, not followed
+                '<img src="/xpic">'  # 302 to another site: a picture (no-cors) may follow it
+                '<a href="/nav1">chain</a><a href="/formpage">form</a>'
             )
+        if path == "/formpage":  # a form sent by POST as a page load, answered 307 to /form2
+            return self._html('<form method="post" action="/form"><input name="f" value="1"></form>'
+                              "<script>document.forms[0].submit()</script>")
+        if path == "/cors":
+            return self._send(302, headers=[("Location", f"http://127.0.0.1:{port}/data")])
+        if path == "/xpic":
+            return self._send(302, headers=[("Location", f"http://127.0.0.1:{port}/real-small2.jpg")])
         if path == "/pic/1.jpg":
             return self._send(302, headers=[("Location", "/real-small.jpg")])
         if path == "/real-small.jpg":
@@ -801,7 +814,15 @@ def test_signed_in_redirects_keep_methods_and_ask_once(tmp_path, fake_service, s
     assert run.status == "done", run.message
     # (a) the page's own fetch() POST, answered 307: /form2 gets the same method, body and content type
     assert ("/form", b"a=1&b=2", "application/x-www-form-urlencoded") in _Site.posts
-    assert ("/form2", b"a=1&b=2", "application/x-www-form-urlencoded") in _Site.posts
+    # ...exactly once: the guard sent it while checking the chain, the browser never sends it again
+    assert _Site.posts.count(("/form2", b"a=1&b=2", "application/x-www-form-urlencoded")) == 1, _Site.posts
+    # the same for a form sent by POST as a page load
+    assert _Site.posts.count(("/form", b"f=1", "application/x-www-form-urlencoded")) == 1, _Site.posts
+    assert _Site.posts.count(("/form2", b"f=1", "application/x-www-form-urlencoded")) == 1, _Site.posts
+    # the page's fetch() redirected to another site is not followed; a picture redirected there is, once
+    assert "/cors" in _Site.hits and "/data" not in _Site.hits
+    assert any("redirected to another site" in e for e in run.errors)
+    assert _Site.hits.count("/xpic") == 1 and _Site.hits.count("/real-small2.jpg") == 1, " ".join(_Site.hits)
     # (b) a picture whose address redirects: the final file is requested once (not again by the browser)
     assert _Site.hits.count("/pic/1.jpg") == 1 and _Site.hits.count("/real-small.jpg") == 1, _Site.hits
     # (c) a page-load redirect chain (302 then 301) lands on the right address: its picture is listed as found there
