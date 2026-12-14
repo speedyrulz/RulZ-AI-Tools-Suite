@@ -3,15 +3,15 @@ import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
 import type { AgentState } from '../lib/agentState'
-import { DEFAULT_ALERT_PREFS, type AlertAction, type AlertPrefs, type StatusInput } from '../lib/alerts'
+import { DEFAULT_ALERT_PREFS, type AlertAction, type AlertPrefs } from '../lib/alerts'
 import type { Computer } from '../lib/computers'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { Notifier, type NotifyContext, type Observation } from '../lib/notifier'
 import type { NotificationPress, WaitingButtons } from '../lib/notificationAnswer'
 import { link } from '../lib/remote'
-import { combinedStatus, linkWord, routePress, watchStatus, type ComputerStatus, type PressTarget } from '../lib/watchers'
+import { combinedStatus, routePress, selectedStatus, watchStatus, type ComputerStatus, type PressTarget } from '../lib/watchers'
 import { useLink } from './link'
-import { setKeepInBackground, setWatchObserver, useWatchers, watcherFor } from './watchers'
+import { observeWatchersAgain, setKeepInBackground, setWatchObserver, useWatchers, watcherFor } from './watchers'
 import { useWorkspace } from './workspace'
 
 // Phone notifications when a task finishes or the agent waits for the owner, from every saved computer, and the
@@ -120,7 +120,11 @@ export const useAlerts = create<AlertsState>((set, get) => {
         else await LocalNotifications.schedule({ notifications: [{ id: a.id, title: a.title, body: a.body, isExactNotification: false }] })
         set({ last: { title: a.title, at: Date.now() } })
       } catch (e) {
-        if (a.kind === 'show') set({ last: { title: a.title, at: Date.now(), error: message(e) } })
+        if (a.kind === 'show') {
+          set({ last: { title: a.title, at: Date.now(), error: message(e) } })
+          // Not shown: a question isn't counted as notified, so the next look posts it again.
+          if (computerId) notifier.postFailed(computerId, a)
+        }
       }
     }
   }
@@ -198,20 +202,22 @@ export const useAlerts = create<AlertsState>((set, get) => {
 
   /** Every saved computer's status: the one on screen from the workspace, the others from their watchers. */
   const statuses = (): ComputerStatus[] => {
-    const { computers, currentId, state } = useLink.getState()
+    const { computers, currentId } = useLink.getState()
     const summaries = useWatchers.getState().summaries
     return computers.map((c) => {
       if (c.id === currentId) {
+        // Right after a switch the connection and the workspace may still be the previous computer's.
         const ws = useWorkspace.getState()
-        const input: StatusInput = {
-          computer: c.name,
-          link: linkWord(state),
-          project: ws.project?.name,
-          running: ws.running,
-          task: [...ws.tasks].reverse().find((t) => t.outcome === 'running')?.title,
-          doing: ws.status.phase === 'idle' ? undefined : ws.status.text,
-          prompt: ws.prompt
-        }
+        const work = selectedReady()
+          ? {
+              project: ws.project?.name,
+              running: ws.running,
+              task: [...ws.tasks].reverse().find((t) => t.outcome === 'running')?.title,
+              doing: ws.status.phase === 'idle' ? undefined : ws.status.text,
+              prompt: ws.prompt
+            }
+          : null
+        const input = selectedStatus(c.name, link.target?.id === c.id ? link.state : null, work)
         return { id: c.id, name: c.name, input }
       }
       const s = summaries[c.id]
@@ -227,7 +233,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
   /** A task runs on any connected computer: the phone stays awake so its messages arrive right away. */
   const busyNow = (): boolean => {
     const { currentId } = useLink.getState()
-    if (currentId && link.connected && useWorkspace.getState().running) return true
+    if (currentId && selectedReady() && useWorkspace.getState().running) return true
     const summaries = useWatchers.getState().summaries
     return Object.entries(summaries).some(([id, s]) => id !== currentId && s.link.kind === 'connected' && s.running)
   }
@@ -341,6 +347,13 @@ export const useAlerts = create<AlertsState>((set, get) => {
       set({ prefs: { ...DEFAULT_ALERT_PREFS, ...(await loadPref<Partial<AlertPrefs>>('alerts', {})) } })
       syncWatchersBackground()
       setWatchObserver({ observe: observeWatched, carry: (id, taskIds) => notifier.carry(id, taskIds) })
+      // Notifications became allowed (or waiting ones were turned on): what couldn't be posted is posted now.
+      useAlerts.subscribe((s, prev) => {
+        if ((s.permission === 'granted' && prev.permission !== 'granted') || s.prefs.waiting !== prev.prefs.waiting) {
+          observeSelected()
+          observeWatchersAgain()
+        }
+      })
 
       if (isNative) {
         void KeepAlive.addListener('notificationAction', (press) => void onPress(press))
@@ -364,7 +377,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       useWorkspace.subscribe((s, prev) => {
         if (s.running !== prev.running) syncBusy()
         if (s.prompt !== prev.prompt || s.running !== prev.running || s.project !== prev.project || s.synced !== prev.synced) observeSelected()
-        if (s.running !== prev.running || s.prompt !== prev.prompt || s.status !== prev.status || s.project !== prev.project) refreshOngoing()
+        if (s.running !== prev.running || s.prompt !== prev.prompt || s.status !== prev.status || s.project !== prev.project || s.synced !== prev.synced) refreshOngoing()
       })
       useWatchers.subscribe(() => {
         syncBusy()

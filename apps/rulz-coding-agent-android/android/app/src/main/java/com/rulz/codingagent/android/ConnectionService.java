@@ -77,10 +77,11 @@ public class ConnectionService extends Service {
     static Intent openIntent(Context context, String what, String computerId) {
         Uri.Builder uri = new Uri.Builder().scheme("rulzagent").authority("open").appendPath(what);
         if (computerId != null && !computerId.isEmpty()) uri.appendQueryParameter("c", computerId);
-        // A one-time mark: the app counts a tap as the owner's own try only the first time it sees it, so the same
-        // intent handed over again (the activity restored from Recents) never tries a refused computer. The status
-        // (ongoing notification, tile, widget) never tries one, so it has none.
-        if (!"status".equals(what)) uri.appendQueryParameter("tap", java.util.UUID.randomUUID().toString());
+        // A one-time mark with the time it was made (<id>.<ms>): the app counts a tap as the owner's own try only the
+        // first time it sees it and only shortly after it was made, so the same intent handed over again (the
+        // activity restored from Recents) never tries a refused computer. The status (ongoing notification, tile,
+        // widget) never tries one, so it has none.
+        if (!"status".equals(what)) uri.appendQueryParameter("tap", java.util.UUID.randomUUID().toString() + "." + System.currentTimeMillis());
         return new Intent(context, MainActivity.class)
             .setAction(Intent.ACTION_VIEW)
             .setData(uri.build())
