@@ -10,7 +10,7 @@ import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
+import type { AppSettings, ChatExportScope, Conversation, LoadConfig, LoadedInstance, LoadNeedsUnload, LoadUnloadChoice, McpServerConfig, ModelEntry, Theme } from '@shared/types'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
@@ -578,9 +578,10 @@ async function main(): Promise<void> {
   // The pairing code never goes to the window (only phone:pairing carries it); phone access is switched by phone:*.
   handle('settings:get', () => settingsForRenderer(settings.get()))
   handle('settings:update', async (patch) => {
-    if (patch?.enginePath !== undefined && updater.isSwitching()) throw new Error('The llama.cpp engine is being switched. Try again in a moment.')
     const before = settings.get()
-    const saved = await settings.update(settingsPatchFromRenderer(patch))
+    // An engine-folder change is refused during a switch or a clean-up, and a clean-up waits for one in flight.
+    const write = (): Promise<AppSettings> => settings.update(settingsPatchFromRenderer(patch))
+    const saved = patch?.enginePath !== undefined ? await updater.guardEnginePathWrite(write) : await write()
     const next = settingsForRenderer(saved)
     if (saved.phonePort !== before.phonePort) void phone.access.start()
     if (next.modelsDir !== before.modelsDir) void library.scan()

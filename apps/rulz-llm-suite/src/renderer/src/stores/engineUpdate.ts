@@ -54,15 +54,20 @@ export const useEngineUpdate = create<EngineUpdateState>((set, get) => ({
       })
     )
     try {
-      const [status, log] = await Promise.all([invoke('engineUpdate:status'), invoke('engineUpdate:log')])
-      set((s) => ({ ...nextStatus(s, status), log }))
+      const status = await invoke('engineUpdate:status')
+      set((s) => nextStatus(s, status))
+      // Log lines sent before this answer are in it (IPC keeps order); later ones are appended as they come. A log of an
+      // older run than the one shown now is not applied.
+      const log = await invoke('engineUpdate:log')
+      set((s) => (s.status && log.runId === s.status.runId ? { log: log.lines.slice(-LOG_MAX) } : {}))
     } catch (e) {
       toast.error(`Could not read the llama.cpp updater's state: ${errorMessage(e)}`)
     }
   }),
 
   check: async () => {
-    if (get().checking || get().status?.switching || get().status?.running) return
+    const st = get().status
+    if (get().checking || st?.switching || st?.running || st?.cleaning) return
     set({ checking: true })
     try {
       const status = await invoke('engineUpdate:check')

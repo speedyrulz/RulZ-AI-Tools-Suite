@@ -49,6 +49,8 @@ export interface EngineUpdateStatus {
   running: boolean
   /** A switch is running. */
   switching: boolean
+  /** Clean up is listing or removing old builds. */
+  cleaning: boolean
   /** What the running update is doing ('' when idle). */
   step: string
   /** Cancel works now (only while cmake runs). */
@@ -96,8 +98,8 @@ export interface EngineUpdateIpcInvoke {
   'engineUpdate:start': (req: EngineUpdateStartRequest) => EngineUpdateStatus
   /** Stops the running cmake (only then). */
   'engineUpdate:cancel': () => void
-  /** The running or last update's log lines. */
-  'engineUpdate:log': () => string[]
+  /** The running or last update's log lines, with the run they belong to. */
+  'engineUpdate:log': () => { runId: number; lines: string[] }
   /** `unloadFirst`: unload every model on this PC (inside the same gate hold), then switch. */
   'engineUpdate:switch': (target: EngineSwitchTarget, unloadFirst: boolean) => EngineSwitchResult
   'engineUpdate:cleanupList': () => EngineCleanupItem[]

@@ -43,7 +43,7 @@ export function EngineUpdateSection() {
 
   if (!status) return null
   const c = status.check
-  const busy = status.running || status.switching
+  const busy = status.running || status.switching || status.cleaning
   const newest = c?.newest
   const canUpdate = !!c && !c.problem && !!newest && c.updateAvailable && !busy && !checking
   const ready = status.builds.filter((b) => b.state === 'ready' && !sameDir(b.exeDir, status.currentExeDir))

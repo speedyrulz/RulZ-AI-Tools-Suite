@@ -15,6 +15,7 @@ import {
   cmakeArgsFromCache,
   EngineUpdater,
   isUpstreamUrl,
+  makeSpawnProc,
   parseRemotes,
   spawnProc,
   nextBuildFolder,
@@ -853,7 +854,7 @@ describe('review fixes: update', () => {
     expect(s.outcome?.warnings.join(' ')).toMatch(/untracked files \(notes\.txt, scratch\/a\.py\)/)
     expect(s.outcome?.message).toMatch(/refused to fast-forward/)
     expect(s.outcome?.message).toMatch(/Your branch and files were not changed; only the "upstream" remote was added and the tag b13171 was fetched\./)
-    expect(w.updater.logLines().join('\n')).toMatch(/untracked files/)
+    expect(w.updater.logLines().lines.join('\n')).toMatch(/untracked files/)
     expect(w.cmakeCalls()).toHaveLength(0)
   })
 
@@ -1051,5 +1052,147 @@ describe('EngineService cache', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+// ---------- second review ----------
+
+describe('second review: engine-setting writes vs clean up', () => {
+  it('refuses an engine-folder write while clean up runs, and shows cleaning in the status', async () => {
+    const w = switchWorld({ enginePath: '' })
+    w.unloadAll()
+    const dir = join(CO, 'build-cuda-b10000')
+    await w.settings.update({ engineBuilds: [...w.settings.get().engineBuilds, { ...readyRecord(dir, join(dir, 'bin', 'Release')), build: 10000 }] })
+    w.disk.add(dir)
+    const sized = deferred<number>()
+    ;(w.disk.fs as { dirSize: (p: string) => Promise<number> }).dirSize = () => sized.promise
+    const cleaning = w.updater.cleanup([dir])
+    await vi.waitFor(() => expect(w.updater.status().cleaning).toBe(true))
+    await expect(w.updater.guardEnginePathWrite(() => w.settings.update({ enginePath: join(dir, 'bin', 'Release') }))).rejects.toThrow(/Clean up is removing/)
+    sized.resolve(1)
+    expect((await cleaning).removed).toEqual([dir])
+    expect(w.updater.status().cleaning).toBe(false)
+  })
+
+  it('a write already in flight lands before clean up decides, so its folder is protected', async () => {
+    const w = switchWorld({ enginePath: '' })
+    w.unloadAll()
+    const dir = join(CO, 'build-cuda-b10000')
+    await w.settings.update({ engineBuilds: [...w.settings.get().engineBuilds, { ...readyRecord(dir, join(dir, 'bin', 'Release')), build: 10000 }] })
+    w.disk.add(dir)
+    const trash = vi.fn(async (_p: string) => undefined)
+    ;(w.updater as unknown as { deps: UpdaterDeps }).deps.trash = trash
+    const slow = deferred<void>()
+    const writing = w.updater.guardEnginePathWrite(async () => {
+      await slow.promise
+      return w.settings.update({ enginePath: join(dir, 'bin', 'Release') })
+    })
+    const cleaning = w.updater.cleanup([dir])
+    await new Promise((r) => setTimeout(r, 10))
+    expect(trash).not.toHaveBeenCalled()
+    slow.resolve()
+    await writing
+    const r = await cleaning
+    expect(trash).not.toHaveBeenCalled()
+    expect(r.removed).toEqual([])
+    expect(r.failed.map((f) => f.dir)).toEqual([dir])
+  })
+})
+
+describe('second review: spawnProc kill and fallback', () => {
+  it('answers only after the kill has finished, even when the process closed first', async () => {
+    let killFinished = 0
+    const spawn = makeSpawnProc(async (pid) => {
+      process.kill(pid!)
+      await new Promise((r) => setTimeout(r, 400))
+      killFinished = Date.now()
+    }, 10_000)
+    const h = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd: tmpdir(), timeoutMs: 100 })
+    const r = await h.done
+    expect(Date.now()).toBeGreaterThanOrEqual(killFinished)
+    expect(killFinished).toBeGreaterThan(0)
+    expect(r.orphaned).toBeUndefined()
+    expect(r.code).toBeNull()
+  }, 20_000)
+
+  it('answers orphaned when the kill never finishes, with the fallback started at kill time', async () => {
+    const spawn = makeSpawnProc(() => new Promise<void>(() => undefined), 300)
+    const h = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd: tmpdir(), timeoutMs: 100 })
+    const r = await h.done
+    expect(r.orphaned).toBe(true)
+    process.kill(h.pid!)
+  }, 20_000)
+
+  it('keeps the checkout locked when a killed git may still run, and refuses the next update', async () => {
+    const w = world()
+    const base = w.deps.spawn!
+    w.deps.spawn = (cmd, args, o) => (cmd === 'git' && args[0] === 'fetch' ? { pid: 1, done: Promise.resolve({ code: null, output: '[timed out]', stdout: '', orphaned: true }) } : base(cmd, args, o))
+    const u = new EngineUpdater(w.deps)
+    await u.start({ build: 13171, addUpstream: false })
+    await vi.waitFor(() => expect(u.status().running).toBe(false))
+    expect(u.status().outcome?.message).toMatch(/may still be running.*Restart the app/)
+    expect(w.lock.heldBy()).toBe('git')
+    await expect(u.start({ build: 13171, addUpstream: false })).rejects.toThrow(/Restart the app/)
+  })
+})
+
+describe('second review: stale checks, log, previous, records', () => {
+  it('a check that began before the engine changed is run again', async () => {
+    const w = world()
+    const gate = deferred<void>()
+    const base = w.deps.fetch!
+    let calls = 0
+    w.deps.fetch = (async (...a: Parameters<typeof fetch>) => {
+      if (calls++ === 0) await gate.promise
+      return base(...a)
+    }) as typeof fetch
+    const u = new EngineUpdater(w.deps)
+    const checking = u.checkNow()
+    await vi.waitFor(() => expect(calls).toBe(1))
+    w.engine.getInfo.mockResolvedValue({ ok: true, exePath: OLD_EXE, version: '1.0.0-dev (build 13171, commit abc)', devices: [], searched: [] })
+    await u.engineChanged()
+    gate.resolve()
+    const s = await checking
+    expect(calls).toBe(2)
+    expect(s.check?.installed.build).toBe(13171)
+    expect(s.check?.updateAvailable).toBe(false)
+  })
+
+  it('returns the log with its run', async () => {
+    const w = world()
+    expect(w.updater.logLines()).toEqual({ runId: 0, lines: [] })
+    await w.updater.start({ build: 13171, addUpstream: false })
+    await w.finished()
+    const log = w.updater.logLines()
+    expect(log.runId).toBe(1)
+    expect(log.lines.length).toBeGreaterThan(0)
+  })
+
+  it('keeps the configured folder as previous when the probe of the engine in use failed', async () => {
+    const w = switchWorld({ enginePath: OLD_EXE_DIR })
+    w.unloadAll()
+    await w.settings.update({ previousEngineDir: 'C:\\older' })
+    const real = w.engine.getInfo.getMockImplementation()!
+    w.engine.getInfo.mockImplementationOnce(async () => ({ ok: false, exePath: null, devices: [], searched: [], error: 'broken' }))
+    w.engine.getInfo.mockImplementation(real)
+    const r = await w.updater.switchTo({ kind: 'build', dir: w.NEW_DIR }, false)
+    expect(r.ok).toBe(true)
+    expect(w.settings.get().previousEngineDir).toBe(OLD_EXE_DIR)
+  })
+
+  it('serialises record writes, so overlapping ones keep each other', async () => {
+    const w = world()
+    const real = w.settings.update.getMockImplementation()!
+    w.settings.update.mockImplementation(async (p) => {
+      await new Promise((r) => setTimeout(r, 5))
+      return real(p)
+    })
+    const u = w.updater as unknown as { saveRecord: (r: EngineBuildRecord) => Promise<void>; removeRecord: (d: string) => Promise<void> }
+    const a = readyRecord(join(CO, 'build-cuda-b1'), join(CO, 'build-cuda-b1', 'bin', 'Release'))
+    const b = readyRecord(join(CO, 'build-cuda-b2'), join(CO, 'build-cuda-b2', 'bin', 'Release'))
+    await Promise.all([u.saveRecord(a), u.saveRecord(b)])
+    expect(w.settings.get().engineBuilds.map((x) => x.dir)).toEqual([a.dir, b.dir])
+    await Promise.all([u.removeRecord(a.dir), u.saveRecord({ ...b, state: 'failed' })])
+    expect(w.settings.get().engineBuilds).toMatchObject([{ dir: b.dir, state: 'failed' }])
   })
 })

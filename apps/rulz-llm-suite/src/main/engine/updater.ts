@@ -185,6 +185,11 @@ export interface ProcResult {
   output: string
   /** stdout alone, for parsing (a git warning on stderr must not change a count or a yes/no). */
   stdout: string
+  /**
+   * Set when a timed-out process was killed but did not report that it ended (or taskkill never finished) within the
+   * fallback time: it may still be running.
+   */
+  orphaned?: boolean
 }
 
 export interface ProcHandle {
@@ -220,10 +225,23 @@ export function killTreeAsync(pid: number | undefined | null): Promise<void> {
 const CLOSE_AFTER_KILL_MS = 60_000
 
 /**
- * Starts a program directly (argument array, no shell) and streams its output by lines. On a timeout the tree is
- * killed and the result only comes once the process has closed, so the caller never moves on while it still runs.
+ * Makes a SpawnProc. It starts a program directly (argument array, no shell) and streams its output by lines. On a
+ * timeout the tree is killed, and the result comes only once both the kill has finished and the process has closed;
+ * if that has not happened `fallbackMs` after the kill started, the result comes anyway, marked `orphaned`.
  */
-export const spawnProc: SpawnProc = (command, args, opts) => {
+export function makeSpawnProc(kill: (pid: number | undefined) => Promise<void> = killTreeAsync, fallbackMs = CLOSE_AFTER_KILL_MS): SpawnProc {
+  return (command, args, opts) => spawnWith(kill, fallbackMs, command, args, opts)
+}
+
+export const spawnProc: SpawnProc = makeSpawnProc()
+
+function spawnWith(
+  kill: (pid: number | undefined) => Promise<void>,
+  fallbackMs: number,
+  command: string,
+  args: string[],
+  opts: Parameters<SpawnProc>[2]
+): ProcHandle {
   let output = ''
   let stdout = ''
   let partial = ''
@@ -243,25 +261,44 @@ export const spawnProc: SpawnProc = (command, args, opts) => {
   child.stderr.on('data', take)
   const done = new Promise<ProcResult>((res) => {
     let settled = false
-    const finish = (code: number | null, extra = ''): void => {
+    let fallback: ReturnType<typeof setTimeout> | null = null
+    const finish = (code: number | null, extra = '', orphaned = false): void => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
+      if (fallback) clearTimeout(fallback)
       if (partial.trim()) opts.onLine?.(partial)
-      res({ code, output: output + extra, stdout })
+      res({ code, output: output + extra, stdout, ...(orphaned ? { orphaned: true } : {}) })
     }
     let timedOut = false
+    let killed = false
+    let closed = false
+    let closeCode: number | null = null
+    const settleAfterKill = (): void => {
+      if (killed && closed) finish(null, '\n[timed out]')
+    }
     const timer = opts.timeoutMs
       ? setTimeout(() => {
           timedOut = true
-          void killTreeAsync(child.pid).then(() => {
-            // 'close' normally follows the kill; this only stops a process that never reports from blocking forever.
-            setTimeout(() => finish(null, '\n[timed out; the process did not report that it closed]'), CLOSE_AFTER_KILL_MS).unref?.()
-          })
+          // Started with the kill: a taskkill or a process that never reports must not block forever.
+          fallback = setTimeout(() => finish(null, '\n[timed out; the process may still be running]', true), fallbackMs)
+          void kill(child.pid)
+            .catch(() => undefined)
+            .then(() => {
+              killed = true
+              settleAfterKill()
+            })
         }, opts.timeoutMs)
       : null
-    child.on('error', (err) => finish(null, `\n${err.message}`))
-    child.on('close', (code) => finish(timedOut ? null : code, timedOut ? '\n[timed out]' : ''))
+    child.on('error', (err) => {
+      if (!timedOut) finish(null, `\n${err.message}`)
+    })
+    child.on('close', (code) => {
+      closed = true
+      closeCode = code
+      if (!timedOut) finish(closeCode)
+      else settleAfterKill()
+    })
   })
   return { pid: child.pid, done }
 }
@@ -323,6 +360,9 @@ export interface UpdaterDeps {
 /** A refusal before anything was changed: its message is shown as it is. */
 class Refusal extends Error {}
 
+/** A killed git did not report that it ended; it may still run. */
+class GitOrphaned extends Error {}
+
 interface Inspection {
   info: EngineInfo
   check: EngineUpdateCheck
@@ -340,6 +380,14 @@ export class EngineUpdater {
   private seq = 0
   /** Counts accepted updates; a new one means a new log. */
   private runId = 0
+  /** A killed git step did not report that it ended; no update runs until the app restarts. */
+  private gitOrphaned = false
+  /** Grows when the engine in use changes (switch, Settings); a check begun before is stale. */
+  private engineGen = 0
+  /** engine-setting writes from the window that are in flight (guardEnginePathWrite). */
+  private enginePathWrites = new Set<Promise<unknown>>()
+  /** Record writes, one after another, each reading the list as it is then. */
+  private recordChain: Promise<unknown> = Promise.resolve()
   private step = ''
   private cancelable = false
   /** The cmake process of the running update. */
@@ -367,11 +415,10 @@ export class EngineUpdater {
 
   /** At app start: a build left in `building` (the app closed or crashed meanwhile) becomes failed. */
   async init(): Promise<void> {
-    const builds = this.deps.settings.get().engineBuilds
-    if (!builds.some((b) => b.state === 'building')) return
-    await this.deps.settings.update({
-      engineBuilds: builds.map((b) => (b.state === 'building' ? { ...b, state: 'failed' as const, note: 'Interrupted: the app closed while this build was being made.' } : b))
-    })
+    if (!this.deps.settings.get().engineBuilds.some((b) => b.state === 'building')) return
+    await this.editRecords((builds) =>
+      builds.map((b) => (b.state === 'building' ? { ...b, state: 'failed' as const, note: 'Interrupted: the app closed while this build was being made.' } : b))
+    )
   }
 
   isBusy(): boolean {
@@ -382,6 +429,27 @@ export class EngineUpdater {
     return this.switching
   }
 
+  /**
+   * Runs a write of the engine setting from the window, refused while a switch or a clean-up runs. A clean-up waits
+   * for writes already in flight before it decides what is protected, so no write can land between its check and its
+   * trash.
+   */
+  async guardEnginePathWrite<T>(write: () => Promise<T>): Promise<T> {
+    if (this.switching) throw new Error('The llama.cpp engine is being switched. Try again in a moment.')
+    if (this.cleaning) throw new Error('Clean up is removing old llama.cpp builds. Change the engine folder when it has finished.')
+    const p = write()
+    this.enginePathWrites.add(p)
+    try {
+      return await p
+    } finally {
+      this.enginePathWrites.delete(p)
+    }
+  }
+
+  private async settleEnginePathWrites(): Promise<void> {
+    while (this.enginePathWrites.size) await Promise.allSettled([...this.enginePathWrites])
+  }
+
   status(): EngineUpdateStatus {
     const s = this.deps.settings.get()
     return {
@@ -389,6 +457,7 @@ export class EngineUpdater {
       runId: this.runId,
       running: this.running,
       switching: this.switching,
+      cleaning: this.cleaning,
       step: this.step,
       cancelable: this.cancelable,
       outcome: this.outcome,
@@ -405,8 +474,9 @@ export class EngineUpdater {
     return this.status()
   }
 
-  logLines(): string[] {
-    return this.log.slice()
+  /** The log of the running or last update, with the run it belongs to. */
+  logLines(): { runId: number; lines: string[] } {
+    return { runId: this.runId, lines: this.log.slice() }
   }
 
   private emit(): void {
@@ -421,6 +491,7 @@ export class EngineUpdater {
    * The engine setting changed outside the updater (Settings): the folder in use and the installed build are read again.
    */
   async engineChanged(): Promise<void> {
+    this.engineGen++
     const info = await this.readEngine().catch(() => null)
     if (info) this.noteInstalled(info)
     this.emit()
@@ -463,7 +534,13 @@ export class EngineUpdater {
     if (opts.logged) this.addLog(`> git ${args.join(' ')}`)
     const timeoutMs = opts.timeoutMs === null ? undefined : (opts.timeoutMs ?? 2 * MIN)
     const h = this.spawn('git', args, { cwd, env: this.env(), timeoutMs, onLine: opts.logged ? (l) => this.addLog(l) : undefined })
-    return h.done
+    const r = await h.done
+    if (r.orphaned) {
+      // The killed git may still be changing the checkout: its lock stays held (see run) until the app restarts.
+      this.gitOrphaned = true
+      throw new GitOrphaned(`git ${args[0]} timed out and may still be running in the llama.cpp folder. Restart the app before you update again or convert a LoRA.`)
+    }
+    return r
   }
 
   private async gitOk(cwd: string, args: string[], what: string, opts: { logged?: boolean; timeoutMs?: number | null } = {}): Promise<string> {
@@ -564,8 +641,25 @@ export class EngineUpdater {
     return { info, check, cacheText, remotes }
   }
 
+  /**
+   * A check that began before the engine in use changed (a switch, Settings) describes the old engine: it is run again
+   * (a few times at most), and if the engine keeps changing its installed build is read afresh.
+   */
   async checkNow(): Promise<EngineUpdateStatus> {
-    this.check = (await this.inspect()).check
+    for (let attempt = 0; ; attempt++) {
+      const gen = this.engineGen
+      const { check } = await this.inspect()
+      if (gen === this.engineGen) {
+        this.check = check
+        break
+      }
+      if (attempt >= 2) {
+        this.check = check
+        const info = await this.readEngine().catch(() => null)
+        if (info) this.noteInstalled(info)
+        break
+      }
+    }
     this.emit()
     return this.status()
   }
@@ -583,6 +677,7 @@ export class EngineUpdater {
     if (this.running) throw new Error('An update is already running.')
     if (this.switching) throw new Error('The engine is being switched. Try again when it has finished.')
     if (this.cleaning) throw new Error('Clean up is running. Try again when it has finished.')
+    if (this.gitOrphaned) throw new Error('An earlier git step may still be running in the llama.cpp folder. Restart the app before you update again.')
     this.running = true
     let plan: Plan
     try {
@@ -608,7 +703,9 @@ export class EngineUpdater {
   private async prepare(req: EngineUpdateStartRequest): Promise<Plan> {
     const held = this.deps.checkoutLock.heldBy()
     if (held === 'convert') throw new Refusal('A LoRA conversion is running from the llama.cpp folder. Update when it has finished.')
+    const gen = this.engineGen
     const { check, cacheText, remotes } = await this.inspect()
+    if (gen !== this.engineGen) throw new Refusal('The engine in use changed while the update was being checked. Check again.')
     this.check = check
     if (check.problem) throw new Refusal(check.problem)
     if (!check.newest) throw new Refusal(check.newestError ?? 'The newest llama.cpp release could not be looked up.')
@@ -709,10 +806,11 @@ export class EngineUpdater {
         }
         commit = await this.gitOk(plan.checkout, ['rev-parse', '--short=9', 'HEAD'], 'Reading the commit')
       } catch (err) {
-        if (err instanceof Refusal) throw err
+        if (err instanceof Refusal || err instanceof GitOrphaned) throw err
         throw new Refusal(`${(err as Error).message} ${unchanged()}`)
       } finally {
-        unlock()
+        // Never released while a killed git may still be alive: the checkout stays locked until the app restarts.
+        if (!this.gitOrphaned) unlock()
       }
 
       // ---- cmake ----
@@ -834,14 +932,22 @@ export class EngineUpdater {
     if (this.proc) (this.deps.killTreeSync ?? killTreeSyncDefault)(this.proc.pid)
   }
 
+  /** Changes the record list in turn: each edit reads the list as the edit before it left it. */
+  private editRecords(edit: (list: EngineBuildRecord[]) => EngineBuildRecord[]): Promise<void> {
+    const run = this.recordChain.then(async () => {
+      await this.deps.settings.update({ engineBuilds: edit(this.deps.settings.get().engineBuilds) })
+    })
+    this.recordChain = run.catch(() => undefined)
+    return run
+  }
+
   private async saveRecord(record: EngineBuildRecord): Promise<void> {
-    const list = this.deps.settings.get().engineBuilds.filter((b) => !samePath(b.dir, record.dir))
-    await this.deps.settings.update({ engineBuilds: [...list, record] })
+    await this.editRecords((list) => [...list.filter((b) => !samePath(b.dir, record.dir)), record])
     this.emit()
   }
 
   private async removeRecord(dir: string): Promise<void> {
-    await this.deps.settings.update({ engineBuilds: this.deps.settings.get().engineBuilds.filter((b) => !samePath(b.dir, dir)) })
+    await this.editRecords((list) => list.filter((b) => !samePath(b.dir, dir)))
   }
 
   // ---------- Switch ----------
@@ -880,6 +986,8 @@ export class EngineUpdater {
       // Before the first wait: no load may resolve the old exe while models are unloaded or the build is tested.
       this.deps.engine.setSwitching(true)
       this.emit()
+      // A window write of the engine folder already in flight lands first (new ones are refused while switching).
+      await this.settleEnginePathWrites()
       let busy = this.deps.instances.localActivity()
       if (busy.length) {
         if (!unloadFirst) return { ok: false, needsUnload: busy }
@@ -890,7 +998,9 @@ export class EngineUpdater {
       const before = await this.readEngine()
       const prevSetting = this.deps.settings.get().enginePath
       const prevPrevious = this.deps.settings.get().previousEngineDir
-      const prevDir = before.ok && before.exePath ? dirname(before.exePath) : ''
+      // The folder actually in use; when the probe failed, the configured folder (an exe path counts as its folder).
+      const configured = prevSetting.trim()
+      const prevDir = before.ok && before.exePath ? dirname(before.exePath) : configured ? (/\.exe$/i.test(configured) ? dirname(configured) : configured) : ''
       if (prevDir && samePath(prevDir, exeDir)) return fail('That build is already in use.')
       // The target itself first: nothing is written unless it starts and reports itself.
       this.addLog(`== Testing ${expected} before switching`)
@@ -898,6 +1008,7 @@ export class EngineUpdater {
       if (why) return fail(`The build in ${exeDir} was not switched to: ${why} The app keeps the engine it had.`)
       // One write: the folder that was actually in use (not the possibly empty setting) becomes the previous one.
       const settings = await this.deps.settings.update({ enginePath: exeDir, previousEngineDir: prevDir || prevPrevious })
+      this.engineGen++
       const info = await this.readEngine(true).catch((err: Error): EngineInfo => ({ ok: false, exePath: null, devices: [], searched: [], error: err.message }))
       if (!info.ok || !info.exePath || !samePath(info.exePath, expected)) {
         // Auto-detect would otherwise report the old build as fine; either way the old setting comes back.
@@ -977,9 +1088,12 @@ export class EngineUpdater {
     if (this.isBusy()) throw new Error('An update, a switch or a clean-up is running. Try again when it has finished.')
     this.cleaning = true
     try {
+      this.emit()
+      await this.settleEnginePathWrites()
       return await this.listCleanable()
     } finally {
       this.cleaning = false
+      this.emit()
     }
   }
 
@@ -995,6 +1109,8 @@ export class EngineUpdater {
     const failed: { dir: string; error: string }[] = []
     try {
       this.emit()
+      // From here on no engine-setting write starts (guardEnginePathWrite); the ones already running land first.
+      await this.settleEnginePathWrites()
       const dirs: string[] = []
       for (const d of rawDirs as string[]) if (!dirs.some((x) => samePath(x, d))) dirs.push(d)
       const offered = await this.listCleanable()
