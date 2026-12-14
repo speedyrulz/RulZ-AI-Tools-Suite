@@ -1,6 +1,8 @@
 // Keeps each request under ~80% of the model's context: older tool results are shortened first,
 // and when that isn't enough, older turns are summarised. The system prompt and the current
 // task are never dropped.
+import { contentText } from '@shared/content'
+import { IMAGE_TOKENS } from '@shared/pdf'
 import type { WireMessage, WireToolCall } from '@shared/types'
 
 /** Code and command output run at roughly 3 characters per token; err on the safe side. */
@@ -27,9 +29,15 @@ export function tokenScale(estimated: number, actual: number): number {
   return Math.min(MAX_TOKEN_SCALE, Math.max(0.5, actual / estimated))
 }
 
+/** A message's content in tokens: its text, and IMAGE_TOKENS for each picture that is sent (the server's own count corrects it later). */
+export function contentTokens(content: WireMessage['content']): number {
+  if (typeof content === 'string') return estimateTokens(content)
+  return content.reduce((n, p) => n + (p.type === 'text' ? estimateTokens(p.text) : IMAGE_TOKENS), 0)
+}
+
 export function messageTokens(m: WireMessage): number {
   const calls = m.tool_calls?.reduce((n, c) => n + c.function.name.length + c.function.arguments.length + 20, 0) ?? 0
-  return estimateTokens(m.content) + Math.ceil(calls / CHARS_PER_TOKEN) + 8
+  return contentTokens(m.content) + Math.ceil(calls / CHARS_PER_TOKEN) + 8
 }
 
 export const totalTokens = (messages: WireMessage[]): number => messages.reduce((n, m) => n + messageTokens(m), 0)
@@ -97,7 +105,7 @@ export function compactOlderResults(messages: WireMessage[], keepRecent: number,
   const boundary = count < toolIdx.length ? toolIdx[count] : messages.length
   return messages.map((m, i) => {
     if (i >= boundary) return m
-    if (m.role === 'tool') return { ...m, content: compactToolResult(m.content) }
+    if (m.role === 'tool') return { ...m, content: compactToolResult(contentText(m.content)) }
     if (m.role === 'assistant' && m.tool_calls?.length) {
       const calls = m.tool_calls.map(compactCallArgs)
       return calls.some((c, j) => c !== m.tool_calls![j]) ? { ...m, tool_calls: calls } : m
@@ -152,10 +160,11 @@ const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}
 /** Plain-text transcript of messages for the summariser, sized to fit `maxChars`. */
 export function transcript(messages: WireMessage[], maxChars: number): string {
   const parts = messages.map((m) => {
-    if (m.role === 'tool') return `RESULT: ${compactToolResult(m.content)}`
+    if (m.role === 'tool') return `RESULT: ${compactToolResult(contentText(m.content))}`
     const calls = m.tool_calls?.map((c) => `CALL ${c.function.name}(${clip(c.function.arguments, 400)})`).join('\n') ?? ''
-    const who = m.role === 'user' ? 'OWNER' : m.role === 'assistant' ? 'AGENT' : m.role.toUpperCase()
-    return `${who}: ${m.content}${calls ? `\n${calls}` : ''}`
+    // A message made up to carry a page screenshot is the app's, not the owner's. Pictures are never sent for a summary.
+    const who = m.synthetic ? 'SCREENSHOT' : m.role === 'user' ? 'OWNER' : m.role === 'assistant' ? 'AGENT' : m.role.toUpperCase()
+    return `${who}: ${contentText(m.content)}${calls ? `\n${calls}` : ''}`
   })
   let text = parts.join('\n\n')
   if (text.length > maxChars) text = `[…earlier part omitted…]\n${text.slice(-maxChars)}`
@@ -166,9 +175,11 @@ export function transcript(messages: WireMessage[], maxChars: number): string {
 export function mechanicalSummary(messages: WireMessage[]): string {
   const lines: string[] = []
   for (const m of messages) {
-    if (m.role === 'user') lines.push(`- The owner asked: ${clip(m.content.trim(), 300)}`)
+    const text = contentText(m.content).trim()
+    if (m.synthetic) continue
+    if (m.role === 'user') lines.push(`- The owner asked: ${clip(text, 300)}`)
     else if (m.role === 'assistant') {
-      if (m.content.trim()) lines.push(`- Agent: ${clip(m.content.trim(), 200)}`)
+      if (text) lines.push(`- Agent: ${clip(text, 200)}`)
       for (const c of m.tool_calls ?? []) lines.push(`  - ${c.function.name} ${clip(c.function.arguments, 120)}`)
     }
   }

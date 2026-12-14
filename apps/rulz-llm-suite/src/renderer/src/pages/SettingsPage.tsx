@@ -4,6 +4,7 @@ import type { LoadConfig, SamplingParams } from '@shared/types'
 import { ThinkingFields, VarietyFields } from '../components/chat/InferencePanel'
 import { LoadSettingsForm } from '../components/models/LoadSettingsForm'
 import { IgnoredMachinesSection } from '../components/remote/IgnoredMachines'
+import { EngineUpdateSection } from '../components/settings/EngineUpdateSection'
 import { PhoneAccessSection } from '../components/settings/PhoneAccessSection'
 import { Button, Field, Input, Kbd, Select, Switch, Textarea } from '../components/ui'
 import { SHORTCUTS } from '../hooks/useShortcuts'
@@ -101,6 +102,7 @@ export function SettingsPage() {
               )}
             </div>
           )}
+          <EngineUpdateSection />
         </Card>
 
         <Card title="Models" description="Folder scanned (recursively) for .gguf files. Changes are picked up automatically.">

@@ -147,17 +147,27 @@ export function addPairs(run: WritingBenchRun, rand: () => number): WritingBench
   return { ...run, pairs }
 }
 export function nextPair(run: WritingBenchRun): BenchPair | null { return run.pairs.find((p) => p.vote === null) ?? null }
+/** What one Elo rating keeps: the rating and how the votes went. */
+export interface EloStat { rating: number; wins: number; losses: number; ties: number; votes: number }
+export const ELO_START = 1000
+export const ELO_K = 32
+/** A new rating record. */
+export function newEloStat(): EloStat { return { rating: ELO_START, wins: 0, losses: 0, ties: 0, votes: 0 } }
+/** One vote between `a` and `b`, applied in place: 'a' means `a` won. The writing benchmark and the chat compare both rate with this. */
+export function applyEloVote(a: EloStat, b: EloStat, vote: 'a' | 'b' | 'tie'): void {
+  const actual = vote === 'a' ? 1 : vote === 'b' ? 0 : 0.5
+  const change = ELO_K * (actual - 1 / (1 + 10 ** ((b.rating - a.rating) / 400)))
+  a.rating += change; b.rating -= change; a.votes++; b.votes++
+  if (actual === 0.5) { a.ties++; b.ties++ } else if (actual === 1) { a.wins++; b.losses++ } else { b.wins++; a.losses++ }
+}
 export function scores(run: WritingBenchRun): BenchScore[] {
-  const result = run.candidates.map((c) => ({ candidateId: c.id, rating: 1000, wins: 0, losses: 0, ties: 0, votes: 0 }))
+  const result = run.candidates.map((c) => ({ candidateId: c.id, ...newEloStat() }))
   const byCandidate = new Map(result.map((s) => [s.candidateId, s]))
   const outputs = new Map(run.outputs.map((o) => [o.key, o]))
   for (const p of [...run.pairs].filter((p) => p.vote && p.vote !== 'skip').sort((a, b) => (a.votedAt ?? '').localeCompare(b.votedAt ?? ''))) {
     const a = byCandidate.get(outputs.get(p.a)?.candidateId ?? ''), b = byCandidate.get(outputs.get(p.b)?.candidateId ?? '')
     if (!a || !b || a === b) continue
-    const actual = p.vote === 'a' ? 1 : p.vote === 'b' ? 0 : 0.5
-    const change = 32 * (actual - 1 / (1 + 10 ** ((b.rating - a.rating) / 400)))
-    a.rating += change; b.rating -= change; a.votes++; b.votes++
-    if (actual === 0.5) { a.ties++; b.ties++ } else if (actual === 1) { a.wins++; b.losses++ } else { b.wins++; a.losses++ }
+    applyEloVote(a, b, p.vote as 'a' | 'b' | 'tie')
   }
   return result
 }

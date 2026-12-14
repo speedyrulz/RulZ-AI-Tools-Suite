@@ -1491,3 +1491,943 @@ styles (the design guide could not be read).
   name, worked out on the file's own side, as `headers.model_file_item` stores it). A non-link row gets that; a
   Windows file without one is resolved locally; a WSL file seen from Windows without one keeps the row's previous
   real_path (the next scan sets it right). A link row keeps its target's.
+
+# 0.6.0: Space overview and disk health re-check
+
+Two features, both read-only for model files. The only things written are the app's own index, `settings.json` and
+`notes.json` (Accept the new contents, below).
+
+## Space tab (`space.py`, `ui/space_tab.py`)
+
+`space.py` is pure: functions over the records `Library` already assembles (`_assemble()`), no disk access, no index
+writes. `Library.space()` returns:
+
+```python
+{
+  'total': {'files': int, 'bytes': int},           # each real file once: (side, real_path), as totals() counts
+  'by_source': [{'root_id', 'label', 'side', 'files', 'bytes'}],   # biggest first
+  'by_kind':   [{'kind', 'files', 'bytes'}],                       # biggest first
+  'by_base':   [{'base_model', 'files', 'bytes'}],                 # '' is shown as "Unknown"; biggest first
+  'biggest':   [{'key', 'name', 'side', 'path', 'kind', 'size'}],  # the 20 biggest real files
+  'duplicates': {'bytes': int, 'groups': int, 'top': [{'sha256', 'name', 'count', 'wasted'}]},  # top 10 by wasted
+  'holding': {'bytes': int, 'entries': int},       # exactly what Empty all would remove (the Holding tab's number)
+}
+```
+
+- Every sum counts a real file once, so a link (symlink, junction) to another indexed file adds 0 bytes, and two links
+  to one file are not a duplicate (the same rule as `totals()` and `duplicates()`). Hard links are separate real
+  paths and count as copies: a known limit, said in the README.
+- A file in several groups (a source and a kind) counts once in each group; groups within one list never overlap.
+- Only the sources that are turned on are counted (the same records as the Library).
+- `holding` reuses what the Holding tab shows; it lists the holding folders (one WSL agent run when WSL folders are
+  on), so `space()` may block: call it off the UI loop, like `held()`.
+- The tab: a totals line, then the three lists as rows with a bar (share of the total), file count and size; the 20
+  biggest files (click: open the file in the Library detail panel, as Duplicates and Problems do); the duplicates
+  line with its top 10 groups and a link to the Duplicates tab; the Holding line with a link to the Holding tab. It
+  redraws when the index revision changes, like the other tabs. Nothing on it changes a file.
+
+## Disk health re-check (`verify.py`, `hashing.py`, `wsl_agent.py`, `index.py`)
+
+Purpose: find files whose bytes changed on disk while their size and modified time did not (disk or memory damage).
+
+### Which files
+
+A file is due for a re-check when its row has a current hash (`hash_state == 'done'`, `sha_size == size`, `sha_mtime`
+within `HASH_MTIME_TOLERANCE` of `mtime`), it is in a source that is turned on, and it is not a link to another
+indexed file (the real file is checked once, through its own row). Files are taken oldest check first (never checked
+= oldest), then smallest first, until the run's byte budget is used up; the file that crosses the budget is still
+checked whole. The next run carries on with the files that were not reached.
+
+### How a file is checked
+
+- It is read again **from the disk, not the operating system's file cache**: on Windows through
+  `fsops._UncachedReader` (falling back to a normal read only when the drive refuses unbuffered reads, as the copy
+  check does); in WSL by the agent's `hash` command with a new optional flag `--nocache`, which calls
+  `posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)` before reading (best effort; the agent stays standard-library only and
+  Python 3.8 compatible). A plain `hash` call without the flag behaves exactly as before.
+- The same stability checks as hashing: the opened file must be the path's file, and size and mtime must be the same
+  before and after. A file that changed while it was read gives an error result, not "changed".
+- The read happens in the hash worker (`HashQueue`), as a second kind of job: re-check jobs run only when no hash job
+  is queued (a hash job queued later goes first at the next file), share Pause and cancel with hashing, and show in
+  `hash_status()` as `{'mode': 'verify', ...}` so the UI can say "Re-checking" instead of "Hashing". A file a file
+  action has blocked is skipped, as for hashing.
+- **A re-check never calls `set_hash`.** It never changes `sha256`, `hash_state`, `sha_size` or `sha_mtime`.
+
+### What is stored
+
+A new table, added like `pickle_scans` (only when the index is opened with repair, i.e. not in the inert state):
+
+```sql
+CREATE TABLE IF NOT EXISTS verify (side TEXT, real_path TEXT, checked_at REAL, size INTEGER, mtime REAL,
+    expected TEXT, found TEXT, state TEXT, error TEXT, PRIMARY KEY (side, real_path));
+```
+
+- `state`: `ok` (found == expected), `changed` (found != expected, and size and mtime were still the row's), `error`
+  (could not be read: `error` says why).
+- A row is only written when the file's size and mtime at the read are still the index row's; otherwise nothing is
+  stored (a rescan will see the change and the file is hashed again the normal way).
+- A verify row whose (size, mtime) no longer match the file row, or whose `expected` is no longer the row's sha256, is
+  ignored (stale) and replaced at the next check.
+- `meta` keys: `verify_last_start` (time the last scheduled or manual run started).
+
+### What the user sees
+
+- A file whose valid verify row is `changed` gets the flag **`changed on disk`** (label "Changed on disk", danger
+  tone), after `damaged?` in `FLAG_ORDER`. It shows in Problems and in the Library flag filter. The record gets
+  `verify: {'state', 'checked_at', 'expected', 'found', 'error'}` (or None).
+- The Library detail panel shows "Last re-checked: <date>" (or "Never re-checked") for files with a current hash, and
+  for a changed file both hashes.
+- Problems, on a changed file:
+  - **Hash again**: re-checks just this file now (a re-check job, first in line among re-check jobs). Useful to rule
+    out a one-off read error.
+  - **Accept the new contents**: after a confirm that says what happens, stores `found` as the file's hash
+    (`Index.set_hash` with the verify row's size and mtime, so it only takes when the file is unchanged since), marks
+    the verify row `ok`, and **copies** the notes, tags and favourite of the old hash to the new one when the new hash
+    has none (the old hash keeps its notes: other copies may still have the old, good contents). If the new hash
+    already has notes, nothing is copied and the message says so. Civitai details are looked up again only as usual.
+  - The text says plainly: the app does not repair or delete the file; if the Duplicates tab shows another copy with
+    the old hash, that copy may be the good one.
+- The app never deletes, moves or rewrites a model file because of a re-check.
+
+### Settings and schedule
+
+- `Settings.verify_days: int = 0` (0 = never; otherwise 1..365) and `Settings.verify_budget_gb: int = 200`
+  (10..100000). Read like `auto_rescan_minutes`: an unreadable value falls back to its default and is reported the
+  same way.
+- The background timer that runs the automatic rescan also looks at the re-check: due when `verify_days > 0` and
+  `verify_last_start` is missing or older than `verify_days` days. It starts only when the automatic rescan would be
+  allowed to start (same busy rules: no scan, file action, hashing or queued hash, index rebuild request, start-up,
+  first minute after start, inert, closing). `verify_last_start` is set when a run starts, so a run that is stopped is
+  not retried sooner than the number of days.
+- Settings, new section **Disk health re-check**: the two numbers, a **Re-check now** button (starts a run with the
+  budget now, under the same busy rules except the schedule; refused with a message when something is running), and
+  a status line: last run (date, files checked, GB read, changed found) or "Never run", and the next due date.
+- `Library.verify_status()`: `{'running': bool, 'done': int, 'total': int, 'bytes_done': int, 'bytes_total': int,
+  'last': {'started', 'files', 'bytes', 'changed', 'errors'} | None, 'next_due': float | None}`.
+- `Library.start_verify()`, `Library.verify_again(key)`, `Library.accept_new_contents(key)`; all refuse while inert
+  (`_refuse_if_inert`).
+
+## As built (0.6.0 reviews and 0.6.1): where the code differs from the text above
+
+- **The automatic rescan is not held back by a re-check** (it can run for hours): while the worker is re-checking,
+  `_auto_rescan_busy` counts only queued hash jobs (`hash_status()['hash_queue']`, reported in verify mode) and an
+  index rebuild request. A hash job queued during a re-check still runs first at the next file.
+- **Accept the new contents checks the file on the disk first**: Windows `os.stat`, WSL a new agent command
+  `stat <path>` (one line `{"type": "stat", "size", "mtime"}` or an error line; standard library only). It refuses
+  ("The file changed since the re-check: use Hash again first.") unless size and mtime match the verify row by
+  `same_stat` (2 ms, like every other disk-versus-index check). 0.6.0 compared the mtime exactly; 0.6.1 went back to
+  `same_stat`, because the verify row holds the index row's mtime, which a rescan keeps when the disk differs by less
+  than 2 ms, so an exact compare could refuse Accept forever for such a file. Left as is: a change in the moment
+  between that stat and the hash being stored is not caught (a change that moves the mtime is seen by the next scan).
+- **The Windows re-check checks the opened file's identity**: `fsops._UncachedReader.identity()` gives the open file's
+  (volume, file index), from `GetFileInformationByHandleEx(FileIdInfo)`, else `GetFileInformationByHandle` (FAT/exFAT:
+  32-bit volume serial), else `os.fstat` after a fallback to a normal read; `hashing.same_identity` compares it with
+  `os.stat`'s `(st_dev, st_ino)` on the low 32/64 bits, after opening and again after the read loop. A mismatch is an
+  error result.
+- **Nothing of a re-check touches the index once `HashQueue.close()` has started** (`_store_guard`), and
+  `Library._verify_done` writes nothing once the Library is closing. A result stored during `Library.close()`'s wait
+  for a file action, before the queue is closed, is allowed (the index is still open).
+- **Meta keys:** `verify_last_start` (as above) and `verify_last` (JSON: `started`, `files`, `bytes`, `changed`,
+  `errors` of the last finished run).
+- A run that only re-checked does not run the after-hashing hook (relink, Civitai, pickle check).
+
+# 0.7.0: "Used by" workflows and Check a workflow (read-only)
+
+The app reads ComfyUI workflow files to show which workflows use each model, and checks a workflow you give it for
+models you have or are missing. **Read-only:** no workflow file and no model file is ever changed; the app makes no
+network request for this feature (links are only shown).
+
+## Workflow folders (`config.py`, `sources.py`, settings UI)
+
+- `Settings.workflow_folders: list[WorkflowFolder]`, a list of its own (not `roots`: the model scan never walks these).
+  `WorkflowFolder(id: str, label: str, side: Side, path: str, enabled: bool = True, detected: bool = True)`, ids
+  `wf-<n>` stable like root ids. Read like `roots`: a damaged entry is skipped and reported the same way; an unknown
+  key is kept out.
+- Detected on the first start that has none (and by a **Find workflow folders** button): for each ComfyUI install
+  the app already detects (WSL `find-comfyui`, and any ComfyUI root on Windows), its `user/<name>/workflows` folders
+  and `user/<name>/subgraphs` folders that exist. Nothing else is detected (no drive search).
+- Settings, new section **Workflow folders**: the list (label, side, path, on/off switch, **Rescan**, **Remove**),
+  **Add a folder** (side + path, like adding a model folder), **Find workflow folders**. Removing only forgets the
+  folder.
+
+## Reading workflows (`workflows.py`, stdlib only, Python 3.8 compatible: imported by `wsl_agent.py`)
+
+`parse(data: bytes, name: str) -> {'kind': 'ui' | 'api' | 'png' | 'unknown', 'refs': [ref], 'error': str}`, never
+raises. A ref is `{'name': str, 'node': str, 'directory': str, 'url': str}`.
+
+- **UI format** (`nodes`, `links`, ...): every node in `nodes` and in `definitions.subgraphs[*].nodes`. From each node:
+  - every string in `widgets_values` (a list, or the values of a dict) that ends with a model extension (`.safetensors`,
+    `.sft`, `.gguf`, `.ckpt`, `.pt`, `.pth`, `.bin`, `.onnx`, case-insensitive): `name` = that string, `node` = the
+    node's `type`, `directory` = '' unless known from the node type (table below);
+  - every entry of `properties.models` (a list of dicts with `name`, `directory`, `url`): taken as a ref too, with its
+    `directory` and `url`.
+  Muted and bypassed nodes count like the others.
+- **API format** (a dict of `{id: {'class_type', 'inputs'}}`): every string input value with a model extension.
+- **PNG** (ComfyUI output pictures): the `tEXt`, `iTXt` and `zTXt` chunks named `workflow` (UI format) or `prompt`
+  (API format), read with `zlib`/`struct` only, stopping at `IEND`; `workflow` wins when both are there.
+- Limits: files over 32 MB are not read (`error`); JSON nested deeper than Python's limit gives `error`, not a crash;
+  at most 2,000 refs per file. Duplicate refs in one file (same name and directory) are listed once.
+- Node type to directory (used only as a hint): `CheckpointLoaderSimple`/`CheckpointLoader`/`ImageOnlyCheckpointLoader`
+  -> `checkpoints`; `LoraLoader`/`LoraLoaderModelOnly` -> `loras`; `VAELoader` -> `vae`; `CLIPLoader`/
+  `DualCLIPLoader`/`TripleCLIPLoader` -> `text_encoders`; `UNETLoader` -> `diffusion_models`; `ControlNetLoader` ->
+  `controlnet`; `UpscaleModelLoader` -> `upscale_models`; `CLIPVisionLoader` -> `clip_vision`; `StyleModelLoader` ->
+  `style_models`. Anything else: ''.
+
+## Workflow index (`index.py`, `wsl_agent.py`, `service.py`)
+
+- New table, added like `pickle_scans` (only with repair):
+  `CREATE TABLE IF NOT EXISTS workflows (side TEXT, path TEXT, folder_id TEXT, name TEXT, size INTEGER, mtime REAL,
+  kind TEXT, refs TEXT, error TEXT, seen INTEGER, PRIMARY KEY (side, path));` (`refs` is JSON).
+- **Scanning** a workflow folder lists its `*.json` files (recursive, links not followed, at most 10,000 files per
+  folder) and parses only the files whose size or mtime changed (`same_stat`); files gone are removed from the table.
+  Windows folders are read directly; WSL folders by a new agent command `workflows <folder>...` that walks, stats and
+  parses inside WSL and prints one line per file (`{"type": "workflow", "path", "size", "mtime", "kind", "refs",
+  "error"}`; files known unchanged are passed on stdin as `{"path", "size", "mtime"}` lines and answered with
+  `{"type": "same", "path"}`, so they are not parsed again).
+- Workflow folders are scanned at each scan (start-up, **Rescan all**, the automatic rescan) after the model folders,
+  and by their own **Rescan**. A folder that is off or removed has its rows dropped. A scan of workflow folders never
+  blocks file actions longer than a model scan does (same scan slot).
+
+## Matching refs to model files (`workflows.py` pure functions, `service.py`)
+
+A ref's `name` is cleaned: `\` -> `/`, leading `./` and `/` removed, compared case-sensitively on WSL files and
+case-insensitively on Windows files. For each model record:
+
+1. **Match:** the record's path ends with `/<model-type folder>/<name>` where `<model-type folder>` is one of
+   `workflows.MODEL_DIRS`: the keys of `headers.FOLDER_KINDS` plus ComfyUI's other model folders (`style_models`,
+   `gligen`, `hypernetworks`, `photomaker`, `ipadapter`, `instantid`, `pulid`, `insightface`, `sams`, `ultralytics`,
+   `model_patches`, `audio_encoders`, `latent_upscale_models`, `vae_approx`, `diffusers`, `configs`). So
+   `flux/x.safetensors` under `loras` matches `.../loras/flux/x.safetensors`. When the ref has a `directory`, the
+   model-type folder must be that directory, or one that `FOLDER_KINDS` maps to the same kind (`clip` and
+   `text_encoders`, `unet` and `diffusion_models`, `lora` and `loras`).
+2. **Possible match:** no record matched by rule 1 for this ref, and the bare file name equals the record's name.
+   Marked as possible.
+
+A record's `used_by` is `[{'workflow': <file name without .json>, 'side', 'path', 'folder_id', 'match': 'yes' |
+'possible'}]`, sorted by workflow name, from the workflow folders that are on. It is worked out in `_assemble` from
+the table (cached on the index revision like the rest), not by reading files.
+
+## What the user sees
+
+- **Library detail panel:** "Used by N workflows" with the names (and "possible" for possible matches), or "Not used by
+  any workflow in your workflow folders", or nothing when no workflow folder is on.
+- **Library filter:** a chip **Never used** (files with no match and no possible match), shown only when at least one
+  workflow folder is on and has been scanned. Its tooltip says it only knows the workflow folders listed in
+  Settings, and not models named only in prompt text or loaded by custom nodes that use other file names.
+- **CSV export:** a new column `used_by` (the number of workflows).
+- **Rename, Move and Delete plans:** when the file has matches or possible matches, the warning names up to 10
+  workflows ("These workflows use this file and will not find it after the rename: A, B, C (and 3 more).");
+  otherwise the general line stays as before.
+- **Check a workflow** (a button on the Library tab): pick a `.json` or `.png` file (at most 32 MB, read in memory,
+  never saved, parsed off the UI loop). A dialog lists each ref: name, node, and either
+  - **Have:** each matching file with its side and path, and "possible" where it applies. When ComfyUI is detected
+    only in WSL and the model is only on Windows (or the other way round), the line says "Not in the same place as
+    ComfyUI".
+  - **Missing:** a link to the ref's `url` when it is `https` on `huggingface.co`, `civitai.com` or `github.com`;
+    otherwise a Civitai search link for the file name (`https://civitai.com/search/models?query=<stem>`) and a Hugging
+    Face search link (`https://huggingface.co/models?search=<stem>`). Links open in a new tab; the app itself sends
+    nothing.
+  A file that cannot be read says why. Nothing is changed.
+
+## As built (0.7.0 reviews)
+
+- A folder counts as **read** only after a complete scan with no problems: a `workflow_scanned(folder_id, side)` row
+  (added with repair only) is set then, and cleared when the folder is removed, turned off, read only in part, or its
+  WSL rows are dropped after a distro change (WSL workflow rows are dropped with the WSL model rows).
+- Records carry `used_by` (a list when any enabled folder is read or has rows, else None) and `used_by_complete`
+  (at least one enabled folder read fully). **Never used**, its count and its chip need `used_by_complete`; with only
+  a partial read, the detail panel says "Not found in the workflows read so far".
+- Refs are deduplicated only on identical (name, directory); a ref without a directory is kept beside one with a
+  directory. Parsing stops collecting at 2,000 refs and walks no further once a new ref is refused.
+
+
+# 0.8.0: Civitai "Update available" (opt-in)
+
+The app tells you when Civitai has a newer version of a model you have, for files it already matched on Civitai.
+
+## Setting and privacy
+
+- New setting `civitai_updates: bool = False` in `config.Settings` (saved and loaded like `civitai_auto`), shown in
+  Settings next to the other Civitai switches as **Check Civitai for newer versions**, with the help line
+  "Sends the Civitai model number of files already found on Civitai to civitai.com, at most once a day per model."
+- Off by default. While it is off, no update request is ever sent and no update flag is shown (stored results are
+  kept but not shown).
+- README "Privacy and safety" changes: the Civitai bullet says that with **Check Civitai for newer versions** on, the
+  Civitai model number of files already matched is also sent (never names, paths or contents).
+
+## Where the model and version numbers come from
+
+- No new lookups and no index migration of the `civitai` table: the numbers are read from the stored answer's `url`
+  (`https://civitai.com/models/<model_id>?modelVersionId=<version_id>`), both positive integers, else the file is
+  skipped. `civitai.parse` also stores them from now on as `model_id` and `version_id` (ints) in the JSON; readers
+  prefer those fields and fall back to the URL.
+
+## The check (`updates.py`)
+
+- New table `civitai_updates(model_id INTEGER PRIMARY KEY, json TEXT, checked_at REAL)` (additive, created with the
+  other tables; repair rules as for every other table).
+- One request per distinct model id: `GET https://civitai.com/api/v1/models/<model_id>`, same User-Agent, same
+  `_wait_turn` spacing, same same-site redirect rule and timeout as `civitai.fetch`, body cap 8 MB (the models answer
+  carries every version). 404 is stored as `{'not_found': True}`; other errors raise `CivitaiError` and store nothing.
+- A model is asked again only when its stored result is older than 24 hours (`UPDATE_HOURS = 24`).
+- Stored per model: the list of versions in Civitai's order (newest first), each `{id, name, base_model, date}` with
+  `date` = `publishedAt` else `createdAt` (ISO string kept as given), skipping versions whose `availability` is
+  present and not `Public` and versions without an integer id. At most 200 versions kept.
+- **Update available** for a file when its version id is in that list and at least one version stands before it.
+  The update shown is the first (newest) version; `newer_count` = how many stand before it. When the file's version
+  is not in the list (removed or private), there is no flag.
+- A version with a different base model than the file's still counts, and the record says so (`other_base: True`).
+
+## When it runs
+
+- After a Civitai lookup run ends (automatic or **Look up all**) and once a day while the app is open (first check no
+  earlier than 2 minutes after start), only when the setting is on and the index is not inert. Never two runs at
+  once; it never runs during a Civitai lookup run (they share Civitai's rate limits). **Check for updates now** in
+  Settings starts it (refused with a message while the setting is off).
+- 429/503: the same slow-down handling as the lookup run (Retry-After capped at 300 s, else 30/60/120 s, stop after
+  three for one model; five other failures in a row stop the run). `close()` ends any wait at once.
+- Status like `civitai_status()`: `updates_status()` -> `{running, done, total, errors, stopped, last_run}`;
+  Settings shows a progress line and the last run's time and result.
+
+## What the user sees
+
+- Records carry `update`: None, or `{version, version_id, date, base_model, other_base, newer_count, url}` with
+  `url` = `https://civitai.com/models/<model_id>?modelVersionId=<new id>`. None whenever the setting is off.
+- Library tab: an **Update available** filter chip with its count (shown only when the setting is on and the count is
+  above 0), and the facet `update` for `files()`.
+- Detail panel, in the Civitai part: "Newer version on Civitai: <name> (<date as YYYY-MM-DD>)", "+N more" when
+  newer_count > 1, "Different base model: <base>" when other_base, and a link **Open the new version** (new tab).
+- Export CSV: new last column `update_version` (the new version's name, empty when none).
+- Nothing is downloaded and no file is changed: the user downloads the new version themselves.
+
+## As built (0.8.0 review)
+
+- Turning the setting off stops a running check before its next request (status: "The check stopped because it was
+  turned off.").
+- A Civitai lookup run that ends while a check is going makes the check run once more when it ends, so models matched
+  by that lookup are asked about the same day (models with a fresh result are skipped).
+- "Never during a lookup run" means: a check does not start while a lookup run is going and holds back between models
+  while one runs. A lookup started in the middle of a model's request can overlap that one request; both still share
+  the one-request-per-second spacing in `civitai._wait_turn`, so Civitai never gets more than one request a second.
+- A manual **Check for updates now** during a lookup run is refused with a message. The last run is kept in index
+  meta (`updates_last_run`). `other_base` compares with the base model of the stored Civitai answer.
+
+
+# 0.9.0: Batch move to Holding, Keep one copy of each, LoRA run view (level 3)
+
+Deletes many files at once, so every rule below is checked again just before each file. Everything goes to Holding
+(reversible), never removed for good. No hard links are made (owner's choice).
+
+## Batch core (`batch.py`, thin methods in `service.py`)
+
+Only Delete (move to Holding). No batch rename or move.
+
+### Planning: `plan_batch(keys, keep=None, include_no_space=())` (dry run, off the UI loop)
+
+- Each key is planned with the single-file Delete plan (same refusals: source turned off or not listed, Hugging
+  Face cache look-only, broken link, WSL unavailable). A refused file is listed with its reason and left out.
+- Each item carries the single Delete's warnings (links that point at the file, workflows that use it).
+- `keep`: map key to delete -> keeper key (Keep one copy of each). For each pair:
+  - the keeper must be in the index with `hash_state` done and the same SHA-256 as the file;
+  - the keeper must not be in the delete set, not be a link, be in a turned-on folder, and carry no problem flag
+    (`damaged?`, `changed on disk`, `hash mismatch`, `unsafe pickle`); `duplicate` and `copies differ` are allowed;
+  - **same physical file check**: both paths are turned into one physical form and compared. Windows
+    `\\wsl.localhost\<distro>\x` and `\\wsl$\<distro>\x` become WSL `/x` (only for the configured distro, case kept);
+    WSL `/mnt/<d>/x` becomes Windows `<D>:\x`; Windows paths compare case-insensitively. When file and keeper
+    are the same physical file (also via `real_path`), the file is refused: "This is the kept file seen through
+    another path."
+  - a file sharing device and inode with its keeper (same side only, from the plan's `ident`) is a hard link: marked
+    `frees_no_space` and left out unless its key is in `include_no_space`.
+- Answer: `{'items': [{key, name, path, side, size, keeper_key, frees_no_space, refusal, warnings, model_ident}],
+  'total_bytes', 'fingerprint'}`. The batch fingerprint is a SHA-256 over, per included item in order: key, model
+  file path, size and ident, keeper key, plus the keeper's size and mtime. **Side files are not in the batch
+  fingerprint**: side files belong to a model only by exact stem, and while two same-stem models are both in the
+  folder their side files are shared and stay where they are (the plan warns "shared ... stay where they are").
+  Each file is planned again right before its hold, so once one same-stem model has gone to Holding the side files
+  are no longer shared and move with the other one when (and if) it is held. The dialog says side files move with
+  their model unless shared.
+- WSL: the dry run for many WSL files is one agent run, through a new list-taking op (`hold` dry runs for a list of
+  requests, each answered or refused on its own). Windows files are planned in this process.
+
+### Running: `delete_many(keys, keep=None, include_no_space=(), fingerprint=None)`
+
+- `_check_idle`; plan everything again (same rules); a different batch fingerprint raises `PlanChanged`.
+- One action slot (`_take_slot('batch', ...)`) and one worker thread for the whole batch. Per file, in order:
+  1. Stop when Cancel was pressed or the app is closing (checked between files only; a file in progress finishes).
+  2. For a keep pair: re-check the keeper now: index row there, hash done, same SHA-256, no problem flag, and its
+     size and modified time on disk still match the index (`same_stat`). A failed re-check stops the batch.
+  3. The per-file body shared with single actions (pulled out of `_action_worker`, not copied): its own action id,
+     start/end lines in `actions.log` (with a `batch` field naming the batch id), hash-queue release and unblock
+     for that file, the pickle-idle wait, `_do_hold` (which refuses a file whose size or modified time changed). Each
+     file becomes its own Holding entry.
+  4. For a keep pair: after the hold, check the keeper exists on disk. If it is gone, restore that file's entry at
+     once and stop the batch: "The kept copy disappeared when the other was moved: they were the same file. It was
+     put back."
+- The first failure stops the batch; files already done stay in Holding. A batch start and end line (op `batch`, own
+  id) go to `actions.log`; History shows the batch and its files.
+- Status: `_act` shows op `batch`, `done`/`total` in files and the current file's name; `_current_aid` is the
+  current file's id. At the end `last` = `{'op': 'batch', 'ok', 'message', 'time', 'done': [names], 'not_done':
+  [names], 'key': None, 'from_key': None}`. Running is cleared, the pickle check restarted and the index released
+  once, at the end of the batch.
+
+## Keep one copy of each (Duplicates tab)
+
+- `keep_one_plan(rule, root_id='')` -> one entry per duplicate group: `keeper_key`, `delete_keys`, `left_alone`
+  (members never deleted: Hugging Face cache, turned-off folders, links, flagged files, and same-physical-file
+  aliases of the keeper, each with a reason).
+- The keeper is chosen among members that may be keepers (rules above). Rules: `folder` (members under `root_id`
+  first, then oldest), `oldest` and `newest` (modified time), `shortest` (path length); ties by key. A group with no
+  possible keeper, or nothing to delete, is listed as skipped with the reason.
+- UI: choose the rule (and the folder for `folder`); groups listed with a tick each (all ticked); per group the kept
+  file and the ones going to Holding; hard-link copies listed unticked with "frees no space"; warnings shown; total
+  to free. Confirm -> `delete_many` with the dialog's fingerprint; progress with Cancel; at the end, what was and was
+  not done.
+
+## LoRA run view
+
+- `runs_view()` -> runs with at least two linked files: run id, job, started, trigger word, files (epoch or step
+  from the file name when present, size, modified time, key, side, a preview picture next to the file when there is
+  one). Sample pictures from the trainer's job folder only where the trainer's layout is confirmed in
+  `apps/RulZ-AI-Trainer`; otherwise none.
+- UI: a Runs view listing the runs; tick the epochs to keep; at least one stays ticked; Confirm -> `plan_batch` of
+  the unticked ones -> `delete_many`. Same dialog, progress and result as above.
+
+## As built (0.9.0 core review)
+
+Review fixes (each has a test in `tests/test_090_*.py` that fails on the code before the review):
+
+- **Closing during a batch**: no new file starts once closing has begun (checked between files, again right
+  before the hold, and in the `before` hook after the hash and pickle waits, so a hold never starts after closing
+  began). The file in progress finishes its after-move steps (keeper check, Holding look-up, put-back) with the
+  distro the batch started with, even though `_wsl_distro()` answers nothing while closing. `close()` waits for a
+  batch's worker up to `BATCH_CLOSE_WAIT`: the sum of the real limits of every step the current file may still take
+  (hash release 120 s, two pickle waits of 60 s, six WSL agent runs at the 120 s idle limit, plus 60 s: 1080 s).
+  If the worker is still alive after that, the index is **not** closed (the process ends with it open; an error is
+  logged).
+- **"Not checked" lives in the Holding journal (round 3, replaces the actions.log mark as the safety)**: a keep
+  pair's hold request carries `check_pending: true` (next to the nonce); `fsops.hold` writes it into the entry's
+  journal in its first write, before any file moves, and keeps it in the `held` update. held-list returns
+  `check_pending` (an older journal without the key reads as not pending; a key with any value but `false` reads as
+  pending). The flag is cleared only by the new fsops op **`confirm-held`** (holding, id, nonce, keeper path,
+  expected size and mtime, the keeper's identity from the plan): in one run it checks that the entry is this
+  hold's (nonce) and finished, that the keeper is a plain file at its path (not a link) with that size, mtime and
+  inode, and only then rewrites the journal without the flag, answering what it saw (`exists`, `size`, `mtime`,
+  `confirmed`, `cleared`). A WSL keep pair costs no extra agent run (the keeper look and the clear are that run); a
+  keeper on the other side than the entry is looked at there first (round 4: with `keeper-look`, identity
+  included, judged by `confirm-held`). A kill or crash at any point, a failed look, a changed or missing keeper, a put-back that fails or a
+  journal write that fails all leave the flag set. A hard link of the held file is not compared (the user may have
+  chosen to hold one).
+  - **Auto-empty** skips any entry whose listing says `check_pending` (a listing without the key counts as
+    pending), and `fsops.empty(..., older_than)` itself refuses such an entry (code `pending`): it does not depend
+    on actions.log at all.
+  - **Empty all** (`plan_empty_entries(..., empty_all=True)`, `empty(..., empty_all=True)`) refuses pending entries
+    (EMPTY_ALL_PENDING), so the dialog leaves them out and says how many and why. **A single Empty** of a pending
+    entry carries the warning "This file's kept copy was never confirmed after the move. It may be the only copy."
+    first, with the normal confirm. The Empty fingerprint covers the flag (an entry that turns pending changes it;
+    fingerprints of entries without the flag are as before).
+  - **Holding tab**: a pending entry shows a "Not checked" badge (icon `help_outline`) and "Not removed
+    automatically"; "Emptying all would free" leaves pending entries out.
+  - The `batch-check` lines in actions.log stay, only for the startup note and History: the next start logs the
+    file, the Holding folder and the entry id of an unfinished check; History shows "Check after move (batch)",
+    unfinished, from the old path to `<holding>\<id>`. A file whose put-back failed has no end line (it stays an
+    unfinished check). Checks that passed are not shown. An entry the batch could not identify ("may have been
+    moved") was still born pending, so it is never removed automatically either.
+- **A hold that moved the file and then failed**: `_do_hold` records the hold's answer on the plan right after the
+  move. Each batch hold also carries a random token (`nonce`, 32 hex characters) that `fsops.hold` writes into the
+  entry's journal and held-list returns (additive, stdlib, older journals have none). When the per-file body fails
+  without an answer, the batch lists the holding folder and takes only the entry with its own token, and only when
+  that entry finished (state held, no problem) and holds the model file from that path: then the keeper check and
+  put-back run and the file is reported as moved ("was moved to the holding folder, but then: ..."). An entry with
+  its token in any other state (still `moving`, files missing), or no entry while the file is gone from its place,
+  is reported as "may have been moved ... check the Holding tab" and **nothing is put back**. No entry and the file
+  still in place: "was not moved". Any error in the after-move check counts as "could not be looked at" and the
+  file is put back.
+- **Path spellings** (`physical`): `\\?\`, `\\?\UNC\`, `\\.\`, `\\.\UNC\` prefixes; `/` and repeated separators;
+  trailing dots and spaces of each Windows segment; a doubled leading `//` and repeated `/` on WSL;
+  `wsl$` and `wsl.localhost` are one host for any distro (compared without case): only the active distro (the
+  one the WSL rows belong to) maps to `('wsl', /x)`; any other one, the configured one included while a distro
+  change waits for a restart, maps to `('wsl:<distro>', /x)`; `/mnt/<d>/` seen through any distro is the Windows
+  drive. An existing 8.3 short name is made long (`GetLongPathNameW`, only for paths with `~`). Known gap: a short
+  name of a path that does not exist, and bind mounts or other aliases nothing can name; the hard-link check
+  (device + inode) and the after-move keeper check stay the safety net.
+- **Source re-check before each file**: the index row is still there with the planned size and mtime; a file whose
+  hash was done when planned (always for a keep pair) still has that SHA-256 with state done; a keep pair's file has
+  a current hash and no problem flag. Flags do not stop a plain (no keeper) delete, as in its plan.
+- **Settings changed during the waits**: right after the hash-queue release and the pickle wait, immediately before
+  the hold, `_refusal(row)` is checked again with the current settings (`_run_one(before=...)`, batch only).
+- **Keeper re-check** redoes every keeper rule: not in the delete set, not a link, same-physical-file, source on,
+  hash, flags, and size and mtime on disk.
+- **Reporting**: `last.done` / `last.not_done` are `[{name, path, key}]`; `done_names` / `not_done_names` keep the
+  names. Messages name the file by its path. The batch end line's `result` carries the same lists.
+- **Fingerprint**: `delete_many` with a non-empty keep map needs a fingerprint (ValueError without one).
+
+Safer choices made where the text above is silent:
+
+- A Hugging Face cache copy is never a keeper (the cache can remove it by itself). Owner to confirm.
+- The file's own problem flags also block a keep pair; both hashes must be finished and current.
+- The same-file refusal applies to any file of the batch that is any keeper seen through another path, to a file that
+  is itself a keeper in the list, and to a second name of one file in one batch; `keep_one_plan` leaves a second
+  alias of a deleted copy alone.
+- Only the active distro is untagged in the UNC form (second review: the configured one alone could make two
+  different files compare equal).
+- The after-hold check also compares size and mtime; a look that fails counts as gone (the file is put back). After a
+  put-back the index row is not re-inserted: the message says to rescan.
+- `total_bytes` counts model files only, without hard links of their keeper.
+- Additions: `included` on each plan item, `fileop -` (JSON on stdin, `hold-plan` only), `batch` on every History
+  row, `keep` in the batch start line.
+- Each file is planned again right before its hold (same-stem side files, see above); a WSL keep pair costs four
+  agent runs per file (keeper stat, dry run, hold, keeper stat), the plan one run for the whole list.
+- Runs view: the Trainer lives in `apps/RulzTrainer` (not `apps/RulZ-AI-Trainer`); samples only for the Trainer's
+  own `<job>_<step:06d>` names and unprefixed `samples/step<step:06d>_<i>.png`. `runs_view` returns picture paths:
+  the UI must serve them through a route that checks each picture again.
+
+Round 3 (other findings):
+
+- **Runs view, how a file was found**: each file has `found` ("in the run folder" for how `folder`, "same file
+  elsewhere" for how `hash`: a copy outside the run folder with the same SHA-256) and `shared_folder` (the job
+  folder is named by several run records, so runs.link gave the file to this run by its modified time; the row
+  says so). A copy found elsewhere is never in "Move the others" unless the user ticks "Move this copy too" on it
+  (default: kept); the epoch ticks (at least one stays ticked) cover the run-folder files only.
+- **Epoch and step numbers**: only the Trainer's `<job>_<step:06d>` (and `_<6 digits>` at the very end of the stem),
+  kohya's `-<6 digits>` epoch, an epoch word at the very end after a separator (`_e4`, `-ep4`, `.epoch4`) and a
+  `state_<n>` folder are read. Any other number in a name (`furry_e621_v3`, `style_s1024_final`, `char_v1_1024`,
+  `mylora_v2_000`, also `face_step2500`) gives no number; such rows sort by modified time after the numbered ones.
+- **A Cancel is not an error**: the batch's `last` now carries `code`; `cancelled` (Cancel or the app closing)
+  shows a neutral "Stopped" with an info icon in the batch dialog and the page's result strip.
+- **Result strip**: "Not moved" names at most 5 files, then "and N more".
+- **Keep one copy -> batch**: the batch dialog opens first (the Keep dialog is allowed as its opener); the Keep
+  dialog closes only when it opened, otherwise it stays with its ticks and shows the reason.
+- **Test isolation**: `tests/conftest.py` sets `RULZ_ML_TEST_ROOT` (the temp folder pytest's tmp_paths are made
+  in) at import, not through monkeypatch. While it is set, fsops refuses to list, use, empty, restore or confirm a
+  holding folder outside it (code `unsafe`), and `config.data_dir()` raises for a data folder outside it, even when
+  a test undid its fixtures; a session fixture checks the guard is on. Normal runs never set it.
+
+Turned down (round 3):
+
+- **Picture route, a parent junction swapped between realpath and lstat**: needs a local process that can already
+  read those files, on a localhost-only route that only serves PNG/JPEG/WebP up to 32 MB. Not fixed.
+
+Round 4 (Codex and Antigravity reviews of round 3):
+
+- **`confirm-held` fails closed**:
+  - **One look, judged in one place**: the keeper look is `fsops.keeper_look` (lstat: exists, plain = a regular
+    file that is not a link nor a Windows reparse point, size, mtime and identity `{size, mtime_ns, ino}`), also a
+    read-only op **`keeper-look`** (path, roots). A same-side keeper is looked at inside `confirm-held`; a keeper on
+    the other side than the entry is looked at on its own side with `keeper-look`, and that answer goes to
+    `confirm-held` as `keeper_look`, judged by the same rules. `keeper_seen` is gone: a request with neither
+    `keeper` nor `keeper_look` is refused (code `invalid`) and clears nothing.
+  - **The plan must be complete**: `keeper_ident` is required (all of size, mtime_ns, ino as ints, not bools) and
+    `expect_size` an int and `expect_mtime` a finite time; a look without a readable identity counts the same. Then
+    the answer is not confirmed with `unverifiable` and the reason "Kept copy not confirmed: ..."; the flag stays.
+    A keeper that is gone, not plain, of another size or time, or another inode is not confirmed either and the
+    file is put back, as before.
+  - `confirm-held` checks `holding_problem` (a holding folder that is not private) before anything, like hold,
+    restore and empty (code `unsafe`).
+  - **A journal held by a scanner**: an update of an entry's own journal tries the replace again on a Windows
+    PermissionError (5 tries, 0.1 to 0.4 s apart, as `config._replace_retrying`); elsewhere it is final at once.
+  - **Not checked is never a silent success**: an unverifiable keeper, or a confirmation whose clear still failed,
+    makes the batch's after-move check end as `unchecked`: the file stays in Holding (nothing is put back), its
+    entry stays Not checked, and the batch stops there (the first non-clean file stops a batch, as before) with
+    code `unchecked` and a message that names the entry and says to check the kept copy. `last.not_checked` (and the
+    batch end line's `result.not_checked`) lists such files as `{name, path, key}`; the file is also in `done`. The
+    batch dialog shows a "Not checked (n)" list and the result strip "Not checked: names". The `batch-check` end
+    line has `ok: false`, code `unchecked`; History shows that row with the result "Not checked: ...".
+- **Test guard**:
+  - `wsl.run_agent` refuses to start a command line whose program is `wsl.exe` while `RULZ_ML_TEST_ROOT` is set,
+    unless `RULZ_ML_TEST_ALLOW_WSL=1`: an error line with code `unsafe`, exit -1, nothing started. Fakes (a patched
+    `agent_command` running a local python, a patched `run_agent`) are not affected. `wsl.distros()` (`wsl.exe -l`,
+    read only) is not guarded: the conftest already replaces the Library's distro lookups, and its tests patch
+    `subprocess`.
+  - `fsops.ensure_holding` (before it makes the parent) and `fsops.make_holding` call the guard, and so does
+    `Library._win_holding_problem(create=True)` (WSL's `/mnt/<x>` holding made from Windows): under the tests no
+    `<X>:\.rulz-model-trash` is ever made.
+  - `held_list`: a holding entry that is not a valid path is skipped first, as in a normal run; a valid folder
+    outside the test root still raises (code `unsafe`) rather than being skipped quietly.
+- **Runs**: the count of runs per job folder is keyed by the folder as `_run_dir` gives it (`_local_dir`: a WSL job
+  folder is a `\\wsl.localhost` path on Windows), so `shared_folder` is found for translated folders too. "Move the
+  others" needs at least one run-folder file kept: a run whose rows are all "same file elsewhere" has the button off
+  with "No file of this run is in its run folder, so none can be kept", and `_move_others` refuses by the same rule.
+- **Space**: `space.holding_total` leaves Not checked entries out of what Empty all would free (one rule,
+  `space.not_checked`, shared with the Holding tab's `empty_all_size`) and returns `not_checked` and
+  `not_checked_bytes`; the Space tab's Holding card names them ("N not checked (size): their kept copy was never
+  confirmed, so Empty all leaves them out").
+
+Round 5 (Codex and Antigravity reviews of round 4):
+
+- **Only a look that positively says so puts a file back**: a keeper look that is not a complete answer (`exists`
+  missing or not true/false, or `plain` missing or not true/false for a keeper that is there) is `unverifiable`
+  (`exists` answered as unknown), never "gone" or "changed". An error from `keeper-look` or `confirm-held` (a WSL
+  helper timeout, an unsafe holding folder, any exception) is also `unchecked`: no put-back is tried, the file stays
+  in Holding, its entry stays Not checked, it is listed in `not_checked`, and History says "Not checked" (the
+  round-3 "could not be looked at ... It was put back" is gone). Only `exists: false`, a keeper that is not a plain
+  file, of another size or time, or another inode leads to a put-back.
+- **An inode of 0 is not an identity** (`fsops._ident_ok`, as `batch._same_inode`): Windows' lstat fallback and some
+  network or FUSE mounts give it. A plan or a look with it is unverifiable, never a match.
+- **WSL /mnt/<x> holding**: before `keeper-look` and `confirm-held` for a WSL entry, `Library._win_holding_problem`
+  (create=False) checks the folder from the Windows side, as hold, restore, empty and held-list do; a problem
+  raises `unsafe`, which ends as `unchecked` (nothing confirmed, nothing put back).
+- **Plan**: the batch fingerprint covers each keeper's identity (size, mtime_ns, inode), so a keeper swapped for
+  another file of the same size and time between the dialog and the run (or changed on disk at all) raises
+  PlanChanged. A keep pair whose keeper has no complete identity at plan time (the WSL hold-plan run failed: its
+  error is named; or the identity did not come back or reads an inode of 0) is refused with "The kept copy cannot
+  be checked (...), so after the move this file could only stay Not checked in Holding: it is left out."
+  `_wsl_dry_runs` returns the failed run's error as a third value.
+
+Turned down (round 5):
+
+- **A keeper removed in the instant between keeper-look and confirm-held**: a confirmation is a point-in-time check;
+  a keeper deleted a day after a clean check is the same case, and no design prevents it.
+
+# 0.10.0: Downloads inbox (level 3)
+
+The owner's Downloads folder becomes an inbox: the app notices finished model downloads, hashes them, looks them up
+on Civitai (only when the automatic lookup is on), suggests the ComfyUI folder for each, and moves the ones the owner
+ticks after one plan and one confirm. **It never moves anything on its own.** Core in `inbox.py`; `service.py` has
+thin methods; the Inbox tab is UI work on top of them.
+
+## Owner's decisions (2026-12-14)
+
+- Poll every 30 s (`inbox.POLL_SECONDS`), no file-watcher library. A file is finished when unchanged for 60 s
+  (`inbox.STABLE_SECONDS`) and no partial-download name or side file is there. Never moves on its own.
+
+## Settings (`config.py`)
+
+- `Settings.inbox_path: str = ''` ('' = off, the default; a Windows folder) and `Settings.inbox_target_root: str = ''`
+  (root id of a turned-on `comfyui` source; '' = automatic when exactly one exists). Both are top-level keys of
+  `settings.json`, apart from `roots` (like `workflow_folders`). A value that is not a string is an invalid field and
+  falls back to '' (inbox off), never a settings problem.
+- **Older versions ignore them**: `_check_settings` has always read only the keys it knows ("Unknown and absent keys
+  are fine"), so 0.9.0 reads a 0.10.0 file as `ok` with the same `roots` (checked by loading such a file through
+  0.9.0's `config.py`). An older version that saves its settings writes the file without the two keys (the inbox is
+  then off until it is set again); nothing else is lost.
+- `downloads` is a root kind the code knows (`config.RootKind`, `config.INBOX_KIND`) but it is **not** in
+  `config.ROOT_KINDS`, so a root saved with that kind loads as `custom`, and the inbox is never saved in `roots`. The id
+  `inbox.ROOT_ID` = `downloads-inbox` is reserved: a source with that id in `settings.json` keeps the inbox off (with
+  an error in `inbox_status()`), and `add_root` never makes it (it makes `custom-<n>`).
+- **Refused inbox folders** (`inbox.check_path`, `Library.set_inbox`): not a full Windows path, not an existing
+  folder, a drive root, the same as / inside / containing any listed source of either side (a WSL source under
+  `/mnt/<d>/` counts as the Windows folder `<D>:\...`), any Holding folder (`.rulz-model-trash` as a segment, the
+  holding folder of its drive, `RULZ_ML_HOLDING_WIN`), the app's data folder, or a workflow folder. The other way round,
+  `add_root`, `add_detected_roots`, `detect_roots` and `add_workflow_folder` treat the inbox as taken (same folder,
+  inside or containing it, also a WSL `/mnt/<d>/` folder). `update_settings` refuses the two keys: only `set_inbox` and
+  `set_inbox_target` change them.
+- `inbox.downloads_folder()`: the real Downloads folder from `SHGetKnownFolderPath(FOLDERID_Downloads)` (ctypes), else
+  `%USERPROFILE%\Downloads`; for a "Use my Downloads folder" button. It only reads.
+
+## The inbox root (in memory, never in `roots()`)
+
+`Library._inbox_root()` is a `Root(id='downloads-inbox', label='Downloads inbox', side='win', path=<inbox_path>,
+kind='downloads', enabled=True, detected=False)` while the inbox is on, the Library is not inert and the path is
+still accepted; else None. `Library._roots_all()` = the settings roots + that root. Its rows live in the index like
+any other file's (key `win:<path>`, `root_id` `downloads-inbox`), so hashing, Civitai, Duplicates and Delete work.
+
+Decisions for every place that reads the sources:
+
+| Place | Inbox? | Why |
+| --- | --- | --- |
+| `roots()` (Settings source list, Move dialog destinations, the Library's source chips from `roots()`) | no | it is not a source the user manages; `inbox_settings()` describes it |
+| `_root_by_id` | yes | `_refusal` and every plan resolve the row's root; `_still_listed` style checks |
+| `_action_roots('win')` | yes | fsops `require_inside` of the source, the cross copy's `dest_roots`, Restore's target check |
+| `_all_roots('win')` | yes | the holding folder of the Downloads drive is listed by `held()` (move-source entries show) and holds check "not inside a root" |
+| `_enabled_ids()` | yes | `_assemble` (Library, Duplicates, Problems, Space, facets, CSV), Hash all, the pickle check |
+| `_assemble` / `view_version` signature | yes | root kinds and labels of the inbox count (`actions_allowed` is true for inbox rows) |
+| `_scan_worker` (`rescan()` with or without ids, the automatic rescan, the first scan) | **never** | only `settings.roots` are walked; the inbox is read only by its own scan of ready files |
+| Move destination (`_plan_move`) | **refused** | "Files cannot be moved into the Downloads inbox." |
+| Keep one copy of each (`batch.keeper_problem`, `_member_problem`) | **left alone** | never the kept copy (`keeper_problem` refuses it: the file is about to be sorted, the inbox is not a place to keep), and never a copy that goes (a Downloads file is sorted from the Inbox tab, where `already_have` offers Move to Holding; Keep one copy deleting from Downloads behind the user's back while the inbox shows the same file would be two tools on one file) |
+| Batch move to Holding (`plan_batch`, Delete, Duplicates' Delete this copy) | allowed | the normal Delete of one file; the Inbox tab uses it for `already_have` rows |
+| Hash all | yes | inbox rows are only ever ready files |
+| Disk health re-check (`verify.due_rows`) | no | transient files about to move: not worth re-reading |
+| Space | yes | its own source line "Downloads inbox" |
+| Library source filter / facets | yes | facet `roots['downloads-inbox']`; the UI labels it from `inbox_settings()` |
+| Runs view | yes, read only | a copy with a run's SHA-256 links by hash like any file |
+| Workflows "Used by" | yes, by the normal rules | a Downloads path never matches rule 1 (no model-type folder), only "possible" by bare name when no real match exists |
+| `remove_root('downloads-inbox')`, `set_root_enabled` of it | refused | `set_inbox('')` turns it off |
+| Rebuild index | nothing special | the new index has no inbox rows; the next inbox scan (after the 60 s settle) adds them |
+| WSL distro change (`_sync_wsl_rows`) | not touched | the inbox is Windows only |
+
+When the inbox is turned off or its path changes (`set_inbox`), its rows leave the index (`delete_root`, rows only;
+files on disk untouched). The path the rows belong to is kept in index meta `inbox_path`; a start whose inbox path
+differs (changed while the app was closed, turned off, refused now) drops them too. `set_inbox` is refused while an
+Inbox move runs.
+
+## Readiness (`inbox.Poller`)
+
+- Top level of the inbox folder only (never a sub-folder), model extensions only (the scanner's list, with its
+  "`.bin`/`.pt`/`.pth` under 1 MB are skipped" rule). A `.bin` is listed only when its header reads as a model
+  (`headers.bin_is_model`: a zip holding a `.pkl` entry, a pickle protocol 2-5 start, GGUF magic, or a safetensors
+  header that reads with at least one tensor); the answer is cached per (size, mtime_ns). Links are never candidates.
+- Each candidate is looked at **by path** (`os.stat`), never from the `scandir` entry (Windows directory entries lag
+  for a file another program has open). State in memory only: `{path: (size, mtime_ns, stable_since)}`; a new or
+  changed (size, mtime_ns) sets `stable_since` to the poll's time. After a restart every file needs 60 s again.
+- **Ready** = size and mtime_ns unchanged for >= 60 s, size > 0, its own name has no partial extension (`.part`,
+  `.crdownload`, `.tmp`, `.download`, `.aria2` at the end of the stem or the name), no partial sibling
+  (`<name>.part`, `<name>.crdownload`, `<name>.aria2`, `<name>.download`, `<name>.tmp`, any case), and no `*.crdownload`
+  / `*.part` file in the folder is new or changed (size or mtime_ns) since the last poll (Chrome writes `Unconfirmed
+  N.crdownload` and renames at the end; Firefox makes the final name at 0 bytes plus `<name>.part`).
+- `inbox_waiting()` lists what is seen but not ready, with a reason: `changing` (changed in the last 60 s; `since`
+  says when it last changed), `partial` (a partial name, or its partial side file is there), `empty` (0 bytes),
+  `download` (another download in the folder is still being written). Files named like a partial download of a model
+  (`x.safetensors.part`, `Unconfirmed 1.crdownload`) are listed as `partial` too.
+- A folder that cannot be listed: nothing changes (no file becomes ready or leaves), the error is in `inbox_status()`.
+
+## The inbox scan
+
+- Only the ready files are ever indexed: `scan.scan_root(root, ..., only=<ready paths>)` for kind `downloads` lists
+  exactly those top-level paths (each looked at again by path: `headers.model_file_item`, `bin_is_model` for `.bin`)
+  and nothing else. Without `only` it emits nothing and answers "not complete" (rows kept), so no caller can index a
+  half-written file through the scan path. A complete inbox scan drops the inbox rows it did not see.
+- The poller thread (`ml-inbox`) polls at once and then every 30 s while the app is open, only when the inbox is on and
+  the Library is not inert; never started under the test guard (`RULZ_ML_TEST_ROOT`) unless `Library.INBOX_THREAD_IN_TESTS`
+  is set (tests drive `Library._inbox_tick(now)` with an injected clock instead). `close()` stops and joins it before
+  anything else closes; `set_inbox` replaces it.
+- The scan of ready files runs when the ready set differs from the one last applied, or the inbox rows in the index
+  differ from what that scan left (Rebuild index, rows of an earlier run), and only:
+  - after the poller has existed 60 s (so rows of a restart keep their hashes until the files settle again);
+  - when the app is idle by the automatic rescan's rule: no scan, no file action, the startup finished, no index rebuild
+    request, and no hashing of other files (hashing of inbox files does not hold it back; a re-check only holds it back
+    through queued hash jobs). Otherwise it waits for the next tick.
+  It holds `_inbox_scanning`, which file actions respect (`_take_slot`, `_check_idle`: "The Downloads inbox is being
+  read: try again in a moment."); it does not use or change `scan_status()`. Its writes are under `_write_lock` and
+  only while the inbox is still on with the same path.
+- Then hashing of the new or changed inbox rows is queued (always, whatever `hash_auto` says: a move needs the hash;
+  like any `start_hashing`, this resumes a paused hash queue); when hashing ends, `_after_hashing` runs the Civitai
+  lookup **only when `civitai_auto` is on**.
+
+## Suggestions: `inbox_list()`
+
+Rows: the index rows of the inbox whose path is ready **now** (with the same size and mtime as the poller sees), each:
+
+```python
+{'key', 'name', 'path', 'size', 'mtime', 'kind' (header kind), 'format', 'base_model',
+ 'civitai': {'model', 'version', 'type', 'base_model', 'url'} | None, 'hash_state' ('none'|'queued'|'hashing'|'done'|...),
+ 'sha256', 'suggest_kind' ('loras', ... | ''), 'suggest_from' ('civitai' | 'header' | ''),
+ 'suggest_root_id', 'suggest_root_label', 'suggest_folder' (the kind folder, '' = none),
+ 'side_files': [names that travel with it], 'shared': name of a same-stem model ('' = none),
+ 'already_have': [{'key', 'path', 'root_label'}], 'maybe_unfinished': bool, 'ticked_by_default': bool,
+ 'why_not_ticked': text ('' when ticked)}
+```
+
+- Kind: the Civitai model type when known (`LORA`, `LoCon`, `DoRA`, `LyCORIS` -> `loras`; `Checkpoint` ->
+  `checkpoints`, but `diffusion_models` when the header shows a diffusion-model-only file; `VAE` -> `vae`;
+  `TextualInversion` -> `embeddings`; `Controlnet` -> `controlnet`; `Upscaler` -> `upscale_models`), else the header
+  kind (`lora`, `checkpoint` (same diffusion-only override), `vae`, `text_encoder` -> `text_encoders`,
+  `diffusion_model`, `clip_vision`, `controlnet`, `upscaler` -> `upscale_models`, `embedding`). `llm`, `other` and
+  unknown: no suggestion (the row needs the user to pick).
+- **Diffusion-model-only** (`headers.diffusion_only`): a GGUF file; or a safetensors file with tensors, no LoRA marker,
+  and no VAE or text-encoder tensors (names starting with `first_stage_model.`, `cond_stage_model.`, `conditioner.`,
+  `vae.`, `text_encoders.`, `text_model.`, `encoder.`, `decoder.`). The tensor names are read from the file when needed
+  (cached per path, size and mtime); the index keeps no tensor names.
+- Target: `inbox_target_root` when it names a turned-on `comfyui` source, else the only turned-on `comfyui` source,
+  else none ("Choose the ComfyUI folder for the inbox in Settings.").
+- `already_have`: rows of other turned-on sources with the same finished SHA-256. `maybe_unfinished`: the header could
+  not be read (`damaged?`; "shorter than its header says" is the usual one: curl and wget write the final name
+  directly, and a stalled one passes the 60 s rule). `ticked_by_default` = a suggestion, hash done, not
+  `already_have`, not `maybe_unfinished`; `why_not_ticked` says which.
+
+## Moving: `inbox_plan_moves(items)` / `inbox_move_many(items, fingerprint)` (`inbox.plan_moves`, `inbox.move_many`)
+
+`items = [{'key', 'root_id', 'folder'}]` (the user's choice per file; the UI fills them from the suggestion).
+
+- **One plan** over all files: each file is planned with the single Move plan (`Library._plan('move', ...)`, the same
+  dry runs and refusals) plus the inbox rules. A refused file is listed with its reason and left out; the plan says
+  how many. Refused: not an inbox row; not ready now; no finished, current hash ("Wait until it is hashed": a cross
+  move needs the hash, and the plan binds it); `already_have` (the plan offers nothing: Move to Holding is the
+  existing Delete); `maybe_unfinished`; a destination that is not a turned-on, non-HF source, or is the inbox; a
+  target name another file of the list already takes; not enough free space (below).
+- **Free space**, cross moves only (same-drive moves are renames): the files of the list are summed per destination
+  source in order; a file is refused when the destination's free space (`fileop free`: in this process for Windows,
+  the WSL helper for WSL) is less than the sum so far + 1 GiB (`fsops.FREE_MARGIN`).
+- Answer: `{'items': [{'key', 'name', 'path', 'size' (model + side files), 'root_id', 'folder', 'target', 'cross',
+  'files': [{'path', 'size', 'model'}], 'refusal', 'warnings', 'included'}], 'included': n, 'refused': n,
+  'total_bytes', 'warnings', 'fingerprint'}`. `warnings` says, when any move is cross: "The originals go to the holding
+  folder after each copy is verified: the space in Downloads (C:) is freed only when the holding folder is emptied."
+- **The fingerprint** is a SHA-256 over, per included file in order: key, target root and folder, target path, cross,
+  the row's SHA-256, and every file of its plan (path, size, identity: size, mtime_ns, inode, device). The copy's
+  random `op_id` and partial names are not in it (they are new at every plan).
+- `inbox_move_many`: refused while inert or when an action or scan runs; a fingerprint is required; everything is
+  planned again and a different fingerprint raises `PlanChanged`. One action slot (op **`inbox-batch`**) and one worker
+  thread. Per file, in order:
+  1. Stop on Cancel or closing (between files).
+  2. Still ready now (the poller), then `Library._plan('move', key, root_id=..., folder=...)` again; the model's path,
+     size, identity and SHA-256, the target and cross must be the confirmed ones, and so must the side files, with one
+     exception: a file whose side files were shared at plan time (a same-stem model in Downloads, also in the list) takes
+     the side files that are its alone once the other has moved. Any other difference stops the batch (`changed`).
+  3. `Library._run_one(info, batch=<id>, before=still_allowed)`: the shared per-file body (start/end lines with
+     `batch`, hash-queue release, pickle wait, `_do_move` or `_do_copy`); `still_allowed` refuses when closing began or
+     the row is refused now. After a move the row's kind follows its new folder (`set_kind`, from `FOLDER_KINDS`).
+  The first failure stops the batch; files already moved stay moved. A **cross move that dies between the copy and
+  the hold** of the original is a failed file (`_do_copy`: "Copied and verified, but the original could not be moved
+  to the holding folder ... Both copies are there now."), so it stops the batch.
+- **Cancel**: checked between files; a copy that is running obeys Cancel as a single Move's copy does (its partial is
+  removed, the original stays) and the batch stops there. Steps after the copy (the hold of the original) run to their
+  end.
+- `batch=` works for a move: `_run_one` only adds the `batch` field to the log lines; `held_answer`, `_where` and the
+  keeper checks are Holding-batch things that the inbox batch does not use. The start line of a copy carries its
+  `partials`, so the startup check (`_note_unfinished_actions`) names a half copy of an inbox move like any other.
+- Status: `action_status()` has `op` `inbox-batch`, `name` = the current file, and `batch_done` / `batch_total` (files)
+  while it runs (`done` / `total` are the current copy's bytes, as for a single move). At the end `last` = `{'op':
+  'inbox-batch', 'ok', 'code', 'message', 'time', 'done': [{name, path, key, to}], 'not_done': [{name, path, key,
+  why}], 'refused': [{name, path, key, why}], 'total', 'key': None, 'from_key': None}`. A `not_done` entry's `why` is
+  the refusal or failure text for the file that stopped the batch, and "Not started: the batch stopped before this
+  file." for the files after it ("Not started: cancelled." / "Not started: the app is closing." when Cancel or
+  closing stopped it before that file began). `refused` lists the rows the confirmed plan refused (never started),
+  with the plan's refusal. The end line in `actions.log` carries the same `done`, `not_done` and `refused`.
+- `actions.log`: a start and end line with op `inbox-batch` (paths, sizes, targets) and one start/end per file (op
+  `move`, `batch` = its id). History: "Move from Downloads (batch)", the batch's id in `batch`; the startup note says
+  "a Downloads inbox move did not finish", never a Holding batch. `close()` waits for it like a Holding batch
+  (`BATCH_CLOSE_WAIT`; the copy itself is cancelled by close).
+
+## Library API (for the UI)
+
+```python
+inbox_settings() -> {'path', 'on', 'target_root', 'target_root_effective', 'target_why',
+                     'target_choices': [{'id', 'label', 'side'}], 'error'}
+set_inbox(path: str) -> None          # '' = off; ValueError with the refusal; saves, drops old rows, (re)starts polling
+set_inbox_target(root_id: str) -> None  # '' = automatic; ValueError unless a turned-on comfyui source
+downloads_folder() -> str             # the real Downloads folder ('' when none)
+inbox_status() -> {'on', 'path', 'polling', 'last_poll' (wall time | None), 'ready', 'waiting', 'scanning', 'error'}
+inbox_list() -> list[dict]            # see "Suggestions"
+inbox_waiting() -> [{'name', 'path', 'size', 'reason', 'why', 'since'}]
+inbox_plan_moves(items) -> dict       # blocks (WSL free space, dry runs): off the UI loop
+inbox_move_many(items, fingerprint) -> None   # starts the batch; follow action_status()
+inbox_check_now() -> None             # a poll at the next moment (the thread wakes)
+```
+
+Every method that changes something refuses while inert (`SETTINGS_PROBLEM`).
+
+## Test guard
+
+While `RULZ_ML_TEST_ROOT` is set, an inbox folder outside the test root is refused (`set_inbox`, at start, and in the
+poller's listing itself), and so is the real Downloads folder (`SHGetKnownFolderPath`, which ignores the tests'
+`USERPROFILE`, and `%USERPROFILE%\Downloads` of the real profile) by name.
+
+## Index
+
+Additive only: index meta `inbox_path`; a new method `Index.set_kind(key, kind)` (rows after an inbox move). No new
+table, no new column. Each inbox scan adds a row to `scans` that is never finished (`last_finished` is unchanged).
+The 0.9.0 loader was run on a 0.10.0 `settings.json` (both inbox keys set): state `ok`, `roots` unchanged.
+
+## Not tested for real
+
+- No run against the owner's real Downloads folder or a real browser download (Chrome, Firefox, curl): the sequences
+  are simulated on temp folders with a fake clock.
+- The cross-side move Downloads -> WSL ComfyUI runs with the WSL helper mocked (copy, free); the Windows -> Windows
+  cross-drive move runs for real on temp folders with `same_fs` patched.
+- `SHGetKnownFolderPath` is only read (its answer is not checked against a known value on another PC).
+- The poller thread itself runs only in one test that turns it on; the others drive the tick with a fake clock.
+- Review fixes: the WSL `mtime_ns` of a side file is assumed to match Windows `lstat` for `shared_sides` (the WSL agent
+  is mocked); no real quantized GGUF was measured (fake Q4_K and F32 files only); `set_inbox` / `add_root` / `close`
+  run one after another in the tests, not truly at once; after close only the pin of the distro is checked, not a
+  real WSL partial's cleanup; OneDrive placeholders are simulated by patching `fsops._is_reparse`.
+
+## As built (0.10.0 core reviews: Codex, Antigravity, Grok)
+
+1. **Fresh look before a plan and each move** (`Poller.fresh_problem`, used by `_ready_row`): the poll can be 30 s old,
+   so the plan and `still_allowed` (right before `_run_one`) look again by path: `os.stat` equals the ready snapshot,
+   no partial own name or partial sibling exists now, and no `.crdownload` / `.part` in the folder differs from the
+   last poll. Otherwise the file is refused ("It started downloading again: ..." or "Another download ... is being
+   written now") and the poller forgets it (`Poller.forget`: not ready, the minute starts again).
+2. **Shared side files are bound**: a file whose side files a same-stem model shared at plan time records
+   `shared_with_key` and `shared_sides` (`[name, size, mtime_ns]` of `<stem>` + side suffix, sorted; in the
+   fingerprint). At the move, a different side-file set is accepted only when that same-stem model was moved earlier
+   in this batch and the side files now taken are exactly the bound ones; otherwise "its side files changed".
+3. **Overlaps on real locations**: `check_path` and `overlap_refusal` compare every folder as written and resolved
+   (`os.path.realpath`: links and junctions followed; WSL folders by their `/mnt/<d>` Windows form) against the
+   sources, workflow folders, holding override and the app's data folder, both ways (also `detect_workflow_folders`,
+   `add_detected_*`). A folder whose real location cannot be told is refused. `overlap_refusal` also counts the saved
+   `settings.inbox_path` (set_inbox saves before configure runs). Decision on a junction inbox: it is resolved and
+   compared, and then refused anyway (item 16).
+4. **Inbox rows not ready now are left alone** (`inbox.not_ready`): `_refusal` refuses every action on them, Hash all
+   skips them (explicit keys too), and the pickle check and Civitai (`civitai_lookup`, the lookup run) skip them.
+   Their rows and hashes stay; `inbox_list` lists only ready ones as before.
+5. **Scan re-stat**: `_scan_ready` stats each file again after its header read and emits it only when size and
+   mtime_ns still equal the ready snapshot.
+6. **Result details**: see `last` above (`not_done[].why`, `refused`).
+7. **set_inbox and the poller lifecycle**: `set_inbox` refuses while any file action runs (except the auto-empty) and
+   while a stopped poller thread is still finishing. `set_inbox`, `configure`, `start_thread`, `stop_thread` and
+   close's stop run under `Library._inbox_cfg_lock`; the check and save of `set_inbox` run under `Library._lock`, as
+   the overlap checks of `add_root` / `add_workflow_folder` do. `configure` creates the poller and starts the thread
+   only while `_closed` is false (checked under `_lock`); a running thread is kept across a folder change (each tick
+   reads the current root; `apply` drops a scan of the old folder) and is stopped only when the inbox goes off.
+8. **WSL distro pinned**: `run_moves` takes `lib._active` at the start and pins it (`batch._pinned`) around each
+   file's `_run_one`, so a copy cancelled by close still cleans its WSL partial up.
+9. **Cancel and destination**: after the re-plan the worker checks Cancel; `still_allowed` checks Cancel, the row's
+   hash still valid, and the destination still listed, turned on, `comfyui` and not the inbox (`_dest_problem`, which
+   the plan uses too: inbox files go to ComfyUI sources only).
+10. **No settle time while waiting**: a file waiting as `partial`, `empty` or `download` gets `stable_since = now` at
+    every poll, so the minute starts only once nothing writes (aria2 pre-allocates and keeps size and mtime steady).
+11. **Suggestions**: a Civitai type with no folder here (MotionModule, Hypernetwork, Other, any unknown type) gives no
+    suggestion, not a header guess. The Library's kind (`classify`) is unchanged; only the suggestion reads the tensor
+    names (`headers.tensor_facts`, cached): a header `lora` with no LoRA marker and `model.diffusion_model.` tensors
+    (classify's own diffusion hint) is suggested as a checkpoint (then `diffusion_models` when it is diffusion only);
+    an adapter with `ss_*` metadata and no known marker (GLoRA, IA3) stays `loras`. `NOT_DIFFUSION_PREFIXES` gained
+    `text_encoder.` and `text_encoder_2.`.
+12. **Free space per disk**: the plan asks free space at each file's destination folder and sums per file system
+    (side + device number of that folder from the side's `stat` op with `dev_of`; the folder itself when no device
+    is known), so two sources on one disk share it.
+13. **Small races**: the tensor cache is read and written under a lock and the computed value is returned.
+    `save_settings` refuses roots with the inbox id or kind `downloads`, and keeps the current `inbox_path` and
+    `inbox_target_root` (only `set_inbox` / `set_inbox_target` change them).
+14. **Whole-file proof for inbox files** (`headers.inbox_unfinished`, inbox scan only): safetensors (length check),
+    GGUF (`gguf_data_end`: the whole key table and tensor table parsed, the data start aligned by `general.alignment`,
+    the last tensor's offset + size by `GGML_TYPES` within the file; a type not in the table counts by offset;
+    `GGML_TYPES` was checked against llama.cpp's `gguf-py` `GGML_QUANT_SIZES`; string arrays are skipped without the
+    16 MB budget, so a large tokenizer is not taken for damage),
+    zips (torch.save `.ckpt` / `.pt` / `.pth` / `.bin`: a readable end-of-central-directory record with entries), a
+    `.bin` holding safetensors or GGUF. Anything else (a pickle `.ckpt` / `.pt` / `.bin`, `.onnx`) cannot be proved and
+    is `maybe_unfinished`. Such a file is shown, never ticked, refused in the plan ("may be an unfinished download",
+    checked before the hash), and **not hashed** (not queued by the inbox scan, Hash all or `start_hashing(keys)`;
+    `inbox.no_hash`): it can never be moved
+    from the inbox, and hashing would read a file that may still be growing. Files outside the inbox are judged as
+    before.
+15. **Poller thread lifetime**: `stop_thread` keeps the handle while the thread lives (`STOP_WAIT` 10 s) and returns
+    False; no second thread starts while one lives; `close()` then leaves the index open, as for the batch thread. The
+    inbox scan watches `lib._shutdown` between files (not the poller's own stop event: a turn-off lets the tick end
+    and `apply` drops its rows), and every header read is bounded in size (100 MB safetensors header, 16 MB GGUF key
+    budget; `gguf_data_end` skips arrays without reading them). The poll's `.bin` check and a zip's central-directory
+    read watch neither event; they read the start of the file or the zip's directory only.
+16. **Reparse points**: an inbox folder that is not a plain folder (a link, junction or other reparse point,
+    `fsops._plain_dir`) is refused after the overlap checks. The poller and the inbox scan skip any entry whose lstat
+    has `FILE_ATTRIBUTE_REPARSE_POINT` (OneDrive placeholders read as regular files to `os.stat`; a move would
+    download them), as the holding folder does.
+
+### Codex re-review of the fixes
+
+- A. `gguf_data_end`: a tensor of a type not in `GGML_TYPES`, or whose element count is not a whole number of blocks,
+  makes the file unproven (`headers.Unproven` -> `maybe_unfinished`); a tensor whose offset + size is past the end of
+  the file (nonsense dims included) is "cut off".
+- B. `inbox.not_ready` now also takes the fresh look (`Poller.fresh_problem`: lstat and stat of the file, partials,
+  active downloads) wherever an inbox row is acted on: `_refusal` (Move, Delete, Rename and their plans),
+  `start_hashing` (Hash all and explicit keys), the pickle check, `civitai_lookup` and the Civitai run. A pass over
+  many rows shares one listing of the inbox folder (`inbox.Look`, `Poller.look`).
+- C. `save_settings` and `update_settings` check, under `self._lock`, every new or changed source and workflow folder
+  against the inbox with `overlap_refusal` (the `add_root` / `add_workflow_folder` rule), besides the reserved id and
+  kind (`Library._check_inbox_sources`).
+- D. The poller resets a file's settle start whenever another download in the folder is active, whatever reason it
+  shows (a file in its first minute earns no time while a `.crdownload` / `.part` grows).
+- E. The zip proof (`headers.zip_whole`) no longer trusts `zipfile`: the end record must end the file; a central
+  directory over 64 MB or 200,000 entries is unproven without being read; each entry's local header signature must
+  be at its offset and its local header, name, extra and compressed size must end before the directory (zip64 sizes
+  and offsets read from the zip64 extra field). Only the end of the file, the directory and 30 bytes per entry are
+  read.
+- F. `fresh_problem` lstats the file too and refuses it when it is now a link or reparse point ("a link or a cloud
+  placeholder now"), as the poller skips such entries.
+
+### Grok review of the fixes
+
+- G. An inbox row that is ready but unproven (`header_ok` false: a pickle `.ckpt`, `.onnx`, an unfinished GGUF or
+  zip; `inbox.unproven`) is refused for Move and Rename in `_plan` (so `plan_action` and the action itself) with
+  "may be an unfinished download ... Move it by hand if you know it is complete", so a cross-drive or WSL move never
+  hashes it. Delete (to Holding, no hash) stays allowed; its plan's first warning says the file may still be
+  downloading. Each Library record has a new field `move_allowed` (False for such rows; `actions_allowed` is
+  unchanged and still covers Delete): the UI should hide Move and Rename when it is False.
+- H. For a same-stem pair, the side files the second file takes after its sibling moved are compared by names and
+  sizes with the plan's bound `shared_sides`, and their mtimes by the same Windows look that bound them
+  (`_stem_side_files`), not by the idents of a plan made through the WSL agent (Linux whole-second mtimes of `/mnt`
+  paths on drvfs).
+
+## Known items after 0.10.0
+
+- A move outside the inbox (the single Move) still carries the old row's kind until a scan reads the header again
+  (the scan reuses a row's kind while its size and mtime are unchanged); only inbox moves set the kind from the new
+  folder.

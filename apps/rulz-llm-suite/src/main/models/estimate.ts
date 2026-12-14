@@ -299,3 +299,72 @@ export function estimateMemory(model: ModelEntry, cfg: LoadConfig, free: FreeMem
     ...(plan ? { loopSplit: { passed: plan.split, percents: plan.percents } } : {})
   }
 }
+
+// ---------- VRAM-aware auto-unload (pure helpers) ----------
+
+/**
+ * Whether an estimate fits on every GPU it uses, with the same 5% margin as the verdict. Null when it cannot be told
+ * (no estimate, or no GPUs known): auto-unload then does nothing. Unlike the verdict this ignores system RAM, which
+ * unloading GPU models does not change.
+ */
+export function fitsPerGpu(est: Pick<MemoryEstimate, 'perGpu'> | null | undefined): boolean | null {
+  if (!est || !est.perGpu.length) return null
+  return est.perGpu.every((g) => g.bytes <= g.freeBytes * 0.95)
+}
+
+/** The bytes an instance's estimate puts on each GPU, by GPU index. */
+type PerGpuBytes = { perGpu?: { index: number; bytes: number }[] } | null | undefined
+
+/**
+ * Free memory per GPU after the `freed` estimates are given back and the `reserved` ones (loads still starting, which
+ * nvidia-smi does not show yet) are taken, never below 0 or above the GPU's total.
+ */
+export function adjustFree(gpus: GpuFree[], freed: PerGpuBytes[], reserved: PerGpuBytes[] = []): GpuFree[] {
+  const sumOn = (list: PerGpuBytes[], index: number): number => list.reduce((s, e) => s + (e?.perGpu?.find((g) => g.index === index)?.bytes ?? 0), 0)
+  return gpus.map((g) => ({ ...g, freeBytes: Math.max(0, Math.min(g.totalBytes, g.freeBytes + sumOn(freed, g.index) - sumOn(reserved, g.index))) }))
+}
+
+/**
+ * The free memory auto-unload estimates a load with: nvidia-smi's reading per GPU, plus what the `freed` instances and
+ * the ones already `stopping` (their memory still shows until the process is gone) give back. `local` is the instances
+ * on this PC; `vramBytes` covers the GPUs the config uses. Loads still starting are not counted here: a part of their
+ * memory is in the reading and a part is not, so auto-unload waits for them to settle before it reads (see
+ * InstanceManager.planRoom) instead of guessing.
+ */
+export function freeForFit(
+  gpus: GpuFree[],
+  ramBytes: number,
+  cfg: Pick<LoadConfig, 'splitMode' | 'mainGpu'>,
+  local: readonly { instanceId: string; status: string; estimate: PerGpuBytes }[],
+  freed: readonly string[]
+): FreeMemory {
+  const adjusted = adjustFree(
+    gpus,
+    local.filter((i) => freed.includes(i.instanceId) || i.status === 'stopping').map((i) => i.estimate)
+  )
+  const used = cfg.splitMode === 'single' ? adjusted.filter((g) => g.index === cfg.mainGpu) : adjusted
+  return { vramBytes: used.length ? used.reduce((sum, g) => sum + g.freeBytes, 0) : null, ramBytes, gpus: adjusted }
+}
+
+/**
+ * The idle models to unload, least recently used first: candidates are added in LRU order until `fitsWith` says the load
+ * fits, then any of them that is not needed is dropped again (the most recently used first). Null when even all of them
+ * are not enough. `candidates` must already be sorted least recently used first.
+ */
+export function pickUnloadSet(candidates: readonly string[], fitsWith: (ids: string[]) => boolean): string[] | null {
+  const chosen: string[] = []
+  let ok = false
+  for (const id of candidates) {
+    chosen.push(id)
+    if (fitsWith(chosen)) {
+      ok = true
+      break
+    }
+  }
+  if (!ok) return null
+  for (let i = chosen.length - 1; i >= 0 && chosen.length > 1; i--) {
+    const without = chosen.filter((_, j) => j !== i)
+    if (fitsWith(without)) chosen.splice(i, 1)
+  }
+  return chosen
+}

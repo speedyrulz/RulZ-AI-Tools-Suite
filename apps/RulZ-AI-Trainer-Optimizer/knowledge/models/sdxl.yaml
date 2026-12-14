@@ -82,6 +82,12 @@ base:
     why: "Both sides: one guide uses alpha = dim/2 and others alpha = dim; alpha equal to rank keeps the scale at 1 and is the wizard's choice."
     confidence: DISP
     sources: [web_sdxl_guide_2026, web_illustrious_guides_2026, doc_trainer_3_28]
+    race_sides:
+      - name: alpha-half
+        why: "One guide uses alpha = dim/2: half the recommended alpha (which equals the rank)."
+        sources: [web_sdxl_guide_2026]
+        set:
+          lora_alpha: {op: mul, value: 0.5}
   optimizer:
     value: adamw8bit
     why: "AdamW is the common baseline; Prodigy (LR 1) is the disputed alternative that needs more VRAM; it is the wizard's pick."

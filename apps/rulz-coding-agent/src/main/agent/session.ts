@@ -6,6 +6,7 @@ import type {
   AgentStatus,
   AppSettings,
   ChangedFile,
+  CheckResultKind,
   ContextUsage,
   DistributiveOmit,
   FileDiff,
@@ -16,7 +17,10 @@ import type {
   PendingPrompt,
   ProjectState,
   PromptAnswer,
+  RunState,
+  SavedCheckInfo,
   Step,
+  StuckHelperModel,
   ReTaskInfo,
   TaskRecord,
   TimelineItem,
@@ -24,10 +28,11 @@ import type {
   WireToolCall
 } from '@shared/types'
 import { DEFAULT_MAX_OUTPUT_TOKENS, MAX_INSTRUCTION_CHARS } from '@shared/defaults'
-import { dropExchange, dropReply, forModel, requestItem, whyNotDelete, whyNotRedo } from '@shared/history'
-import { chooseModel, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, requestSkipsThinking, taskSamplingFields, withApiOverride } from '@shared/modes'
+import { appendText, contentText, imageIds } from '@shared/content'
+import { dropExchange, dropReply, exchangeRange, forModel, requestItem, whyNotDelete, whyNotRedo } from '@shared/history'
+import { chooseModel, CLOUD_NEEDS_YES, describeModeUse, isCloudCode, isCloudFatalCode, modeHeaders, modeOfTask, modePrompt, RENTAL_NEEDS_YES, requestSkipsThinking, shortModelName, taskSamplingFields, withApiOverride } from '@shared/modes'
 import { splitThink } from '@shared/think'
-import { attachedLabel, MAX_PDFS_PER_MESSAGE, PDF_ID, type PdfAttachment } from '@shared/pdf'
+import { attachedLabelOf, isImageAttachment, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE, MAX_SCREENSHOTS_PER_STEP, NO_VISION_SENTENCE, PDF_ID, type PdfAttachment } from '@shared/pdf'
 import { friendlyServerError, RE_SESSION_HEADER, ServerError, type RulzClient, type TurnResult } from '../rulz/client'
 import { addDraft } from '../rulz/draft'
 import type { Snapshot, Snapshotter } from '../project/snapshots'
@@ -51,16 +56,40 @@ import * as files from './fileTools'
 import type { ToolOutcome } from './fileTools'
 import { LoopGuard, type GuardTrip } from './loopGuard'
 import { cutTurnContent, NoteQueue, noteMessage } from './notes'
-import { formatPageReport, pageHasProblems, pageTarget, type PageReport, type PageTarget } from './pageCheck'
+import { describePageAction, formatPageReport, hasPageActions, pageCheckFailed, pageTarget, parsePageActions, practicePageRefusal, type PageAction, type PageReport, type PageTarget } from './pageCheck'
 import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
-import { backgroundNote, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseRunLine, parseShareLine, systemPrompt } from './prompt'
+import { backgroundNote, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, systemPrompt } from './prompt'
 import { approvalKey, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
-import { attachmentBlock, pdfsForPrompt } from './pdfNotes'
+import { attachmentBlock, imageBlock, pdfsForPrompt } from './pdfNotes'
+import { selectImages } from './imageMessages'
 import { runReadPdf, type PdfTools } from './readPdf'
-import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES } from './tools'
+import { describeStep, EXTRA_TOOL_DEFS, EXTRA_TOOL_NAMES, parseToolArgs, PDF_TOOL, PDF_TOOL_DEF, SAVE_CHECK_DEF, SAVE_CHECK_TOOL, serverLabel, SKILL_TOOL, SKILL_TOOL_DEF, TOOL_DEFS, TOOL_NAMES, withScreenshotOption } from './tools'
 import { readSkills, runLoadSkill } from './reSkills'
+import {
+  APP_START_WAIT_MS,
+  CHECK_LIMIT_MS,
+  CHECK_WAIT_MS,
+  CHECKS_TOTAL_MS,
+  checkInfo,
+  checkTarget,
+  describeCheck,
+  FIX_SAVED_SHOWN,
+  fixSavedChecksTask,
+  isActive,
+  judgeCheck,
+  MAX_ACTIVE_CHECKS,
+  MIN_CHECK_MS,
+  newCheckId,
+  packageScripts,
+  pageLabel,
+  parseSaveCheck,
+  resultsNotice,
+  startScriptKey,
+  type SavedCheck
+} from './savedChecks'
+import { detectRunCommand, findLocalUrl, OPEN_PREFIX } from '../project/runApp'
 import type { ReSkillSummary } from '../rulz/skills'
 import { toolSummary } from '../mcp/config'
 import type { ToolInfo, ToolServers } from '../mcp/toolServers'
@@ -104,8 +133,10 @@ export interface SessionDeps {
   /** The restore-point store of the project at `root`: always the calling session's own root, never "the open project". */
   snapshotter: (kind: 'git' | 'copy' | 'auto', root: string) => Promise<Snapshotter>
   trash: (abs: string) => Promise<void>
-  /** Opens a page in a hidden window (check_page); missing where there is no Electron. */
-  checkPage?: (target: PageTarget, waitMs: number, signal: AbortSignal) => Promise<PageReport>
+  /** Opens a page in a hidden window (check_page), and runs its steps when given; missing where there is no Electron. */
+  checkPage?: (target: PageTarget, waitMs: number, signal: AbortSignal, actions?: PageAction[], opts?: { limitMs?: number; screenshot?: boolean }) => Promise<PageReport>
+  /** The owner's own app as "Run my app" runs it (null when it isn't this project's): the saved checks use it when it runs. */
+  appRun?: () => RunState | null
   /** Tool servers set up in RulZ LLM Suite (such as REA). */
   toolServers?: Pick<ToolServers, 'configured' | 'start' | 'status' | 'find' | 'search' | 'instructions' | 'call'>
   /** Checks a file the agent has just written for syntax errors; the real check unless a test replaces it. */
@@ -117,15 +148,112 @@ export interface SessionDeps {
 const CLOSED_MESSAGE = 'That project was closed.'
 
 /** What start() takes besides the text. */
-type StartOptions = { howToRun?: boolean; share?: boolean; shown?: string; re?: ReTaskInfo; batch?: boolean; rentalOk?: boolean; attachments?: PdfAttachment[] }
+type StartOptions = {
+  howToRun?: boolean
+  share?: boolean
+  check?: boolean
+  shown?: string
+  re?: ReTaskInfo
+  batch?: boolean
+  rentalOk?: boolean
+  attachments?: PdfAttachment[]
+  /** A task that only runs saved checks, without the model: their ids, empty for all. */
+  savedChecks?: string[]
+  /**
+   * Checked against the model the task resolves, right where it does (the queue): a sentence refuses that model, and the task
+   * ends with it before anything is sent. Closes the gap between the queue's own check and the model the task really uses.
+   */
+  modelCheck?: (choice: { model: string; rental: boolean; cloud?: true }) => string | null
+  /**
+   * A coding practice task (with `batch`): only the file tools in the project folder and check_page. Commands and tool
+   * servers are refused whatever the approval level, tool servers are not loaded, and any other approval is denied.
+   */
+  practice?: boolean
+}
+
+/** What a coding practice task hears when it reaches for a command or an outside tool. */
+export const PRACTICE_REFUSAL = "Practice tasks can't run commands or use outside tools; use the file tools in this folder."
+/** The tools a coding practice task never gets: commands (and their background handles). */
+const PRACTICE_REFUSED = new Set(['run_command', 'start_background_command', 'check_background_command', 'stop_background_command'])
+
+/** Why the app asks to start the owner's app or try out its pages for the saved checks (the model's last words are not the reason). */
+const SAVED_CHECKS_WHY = 'The saved checks try out features that worked before, to see whether they still work after the last change.'
+const START_FOR_CHECKS_WHY = `${SAVED_CHECKS_WHY} Your app's pages need the app running, so I start it with the Run my app command and stop it afterwards.`
+
+/** Counts the time the saved checks take, leaving out the waits that are not theirs (an approval question, installing the app's pieces). */
+class Budget {
+  private readonly started = Date.now()
+  private pausedMs = 0
+  constructor(private readonly total: number) {}
+  left(): number {
+    return this.total - (Date.now() - this.started - this.pausedMs)
+  }
+  async paused<T>(fn: () => Promise<T>): Promise<T> {
+    const t = Date.now()
+    try {
+      return await fn()
+    } finally {
+      this.pausedMs += Date.now() - t
+    }
+  }
+}
+
+/** Waits `ms`, or less when `signal` aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve()
+    const done = (): void => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done, { once: true })
+  })
+}
+
+/** Whether something answers at a local address (any answer counts, an error page too). */
+async function answers(url: string, ms: number, signal: AbortSignal): Promise<boolean> {
+  const c = new AbortController()
+  const stop = (): void => c.abort()
+  const timer = setTimeout(stop, ms)
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    const r = await fetch(url, { signal: c.signal, redirect: 'manual' })
+    await r.body?.cancel().catch(() => undefined)
+    return true
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+/** The owner's app, ready for the saved checks: where it answers, and how to stop it when this run started it. */
+type AppForChecks = { origin: string; stop?: () => Promise<void> } | { why: string }
+
+/** One check's verdict, with the page report when the page was opened. */
+type CheckOutcome = { result: CheckResultKind; detail: string; report?: PageReport }
+type CommandRisk = Extract<ReturnType<typeof classifyCommand>, { verdict: 'ask' }>['risks'][number]
 
 /** Attached PDFs nobody uses any more are swept when a project opens, once they are this old. */
 const PDF_SWEEP_AGE_MS = 24 * 60 * 60 * 1000
 
 /** read_pdf and the other tools of the lists the model sees: with the PDF tool only when it is offered. */
 const TOOLS_WITH_PDF = [...TOOL_DEFS, PDF_TOOL_DEF]
+/** The tools a "Check my app" task is not given. */
+const CHECK_REFUSED: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'delete_path'])
+/** At most this many changed files are named in the warning after a check. */
+const CHECK_NAMED_FILES = 10
 
 /** What ask_user gets back in a batch task. */
+/** What a model that takes over a stuck task is told first. */
+export function helperNote(unloaded: string[] = []): string {
+  const tools = unloaded.length ? ` These extra tools were unloaded to fit your working memory (load them again if you need them): ${unloaded.join(', ')}.` : ''
+  return `[Another model worked on this task before you and got stuck: read the conversation, then try a different approach.${tools}]`
+}
+
 const UNATTENDED_ANSWER = 'Nobody is watching: this task runs unattended as part of a batch run. Decide this yourself and carry on.'
 
 /** Ends the task without counting as an error (owner chose Stop in a prompt, or pressed Stop). */
@@ -208,6 +336,8 @@ export class ProjectSession {
   private statusNow: AgentStatus = { phase: 'idle' }
   /** Real tokens per estimated token, learnt from the server's counts (see tokenScale). */
   private scale = 1
+  /** The model `scale` was learnt on: a task on another model starts again from 1. */
+  private scaleModel: string | null = null
   private warnedSmallContext = false
   /** Tool servers set up in RulZ LLM Suite, read at the start of each task. */
   private extraServers: string[] = []
@@ -228,16 +358,45 @@ export class ProjectSession {
   private unattended = false
   /** Batch task started with the owner's yes to use a rental's model. */
   private rentalOk = false
+  /** The running task is a coding practice task (StartOptions.practice): no commands, no tool servers. */
+  private practiceOnly = false
   /** The running task's mode settings (see TaskMode); null between tasks. */
   private taskMode: TaskMode | null = null
+  /**
+   * The model the running task uses now: the settings model at the start, another one after "Get help from another model".
+   * Task-local: the settings are never changed, so the next task resolves its model as usual. Null between tasks.
+   */
+  private taskModel: { model: string; rental: boolean; cloud: boolean } | null = null
+  /** Set when the running task switched models: its RE recording stopped there, so a training sample never mixes models. */
+  private recordingStopped = false
+  /** The running task's model check (StartOptions.modelCheck); null between tasks. */
+  private modelCheck: StartOptions['modelCheck'] | null = null
+  /** See lastErrorRetryable. */
+  private errorRetryable = false
   /** Set when the server refused the last task's requests for a rental (a batch run stops on it). */
   private refusal: string | null = null
   /** The refusal was a fatal OpenRouter error (a batch run keeps that task pending, since it never got its try). */
   private refusalCloud = false
   /** The project's attached PDFs for the running task's system prompt: read once at the start and kept, so the prompt stays stable. */
   private taskPdfs: PdfAttachment[] = []
+  /** The running task's model can see pictures (llama-server's /props, read once at the start with the context length); false between tasks and when unknown. */
+  private taskVision = false
+  /** Page screenshots taken by the current model step (at most MAX_SCREENSHOTS_PER_STEP). */
+  private shotsThisStep = 0
+  /** True while a "Check my app" task runs: the tools that change files are not offered and are refused. */
+  private checking = false
   /** The RE skills of the running task (its `re.skills` is set): read once at the start and kept, so the prompt and the tools stay stable. Empty: none. */
   private taskSkills: ReSkillSummary[] = []
+  /** The saved checks listed in the running task's system prompt (read once at its start); null: the task doesn't offer save_check. */
+  private taskChecks: { id: string; name: string; page: string }[] | null = null
+  /** Background commands started during a "Check my app" task: stopped when it ends, since a check must leave nothing behind. */
+  private checkBackgroundIds = new Set<string>()
+  /** The saved checks started running in this task (their page steps may change files, and a copy restore point can't see that). */
+  private checksStarted = false
+  /** The running task ended because the model's replies kept getting cut off (told with task-end, for the queue). */
+  private endCutOff = false
+  /** What the running task's saved checks found (told with task-end, for the queue); null when none ran. */
+  private endChecks: { works: number; broken: number; couldNotRun: number } | null = null
 
   constructor(
     public data: ProjectData,
@@ -275,6 +434,14 @@ export class ProjectSession {
   /** True when `modelRefusal` is a fatal OpenRouter error: the same request would fail again, so a batch run stops and leaves the task pending. */
   get modelRefusalIsCloud(): boolean {
     return this.refusal !== null && this.refusalCloud
+  }
+
+  /**
+   * The last task ended in an error that was not the request's doing (the server, the connection, a rental or OpenRouter
+   * refusing, the model unusable): the queue runs that request again on Start instead of skipping it.
+   */
+  get lastErrorRetryable(): boolean {
+    return this.errorRetryable
   }
 
   state(name: string, lastOpened: number): ProjectState {
@@ -318,8 +485,8 @@ export class ProjectSession {
     this.scheduleSave()
   }
 
-  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string): void {
-    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}) })
+  private notice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string, reveal?: string, fixCheck?: boolean): void {
+    this.addItem({ id: randomUUID(), kind: 'notice', text, tone, taskId, ...(reveal ? { reveal } : {}), ...(fixCheck ? { fixCheck } : {}) })
   }
 
   private addStep(task: TaskRecord, step: Omit<Step, 'id' | 'taskId'>): Step {
@@ -369,6 +536,12 @@ export class ProjectSession {
     }
   }
 
+  /** A notice in the conversation from outside a task (the queue): saved with the project. */
+  postNotice(text: string, tone: 'info' | 'ok' | 'warn' | 'error', taskId?: string): void {
+    if (this.closed) return
+    this.notice(text, tone, taskId)
+  }
+
   /** `shown` is what the conversation shows when the model gets a longer text (e.g. "Fix this"). */
   start(text: string, opts: StartOptions = {}): void {
     this.begin(text, opts, false)
@@ -384,11 +557,18 @@ export class ProjectSession {
     if (this.running) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     if (this.busy && !inExclusive) throw new Error(`Wait for ${this.busy} to finish first.`)
     if (pdfs.some((p) => this.removingPdfs.has(p.id))) throw new Error('One of the attached PDFs is being removed. Attach it again.')
-    const visible = opts.shown?.trim() || trimmed || attachedLabel(pdfs.length)
+    const visible = opts.shown?.trim() || trimmed || attachedLabelOf(pdfs)
     const title = visible.split('\n')[0].slice(0, 80) + (visible.split('\n')[0].length > 80 ? '…' : '')
     const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [] }
-    if (opts.howToRun || opts.share || visible !== trimmed || pdfs.length) {
-      task.request = { text: trimmed, howToRun: opts.howToRun, share: opts.share, ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}) }
+    if (opts.howToRun || opts.share || opts.check || opts.savedChecks || visible !== trimmed || pdfs.length) {
+      task.request = {
+        text: trimmed,
+        howToRun: opts.howToRun,
+        share: opts.share,
+        check: opts.check,
+        ...(pdfs.length ? { attachments: pdfs.map((p) => p.id) } : {}),
+        ...(opts.savedChecks ? { savedChecks: [...opts.savedChecks] } : {})
+      }
     }
     if (opts.re) task.re = { ...opts.re, practice: opts.re.practice && { taskId: opts.re.practice.taskId, family: opts.re.practice.family, tier: opts.re.practice.tier } }
     const item: TimelineItem = {
@@ -402,13 +582,16 @@ export class ProjectSession {
     this.data.timeline.push(item)
     this.running = true
     this.unattended = opts.batch === true
+    this.practiceOnly = opts.batch === true && opts.practice === true
+    this.modelCheck = opts.modelCheck ?? null
+    this.errorRetryable = false
     this.rentalOk = opts.batch === true && opts.rentalOk === true
     this.refusal = null
     this.refusalCloud = false
     this.taskMode = null
     this.abort = new AbortController()
     this.emit({ type: 'task-start', task, item })
-    void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs)
+    void this.run(task, trimmed, opts.howToRun ?? false, opts.share ?? false, pdfs, opts.check ?? false, opts.savedChecks)
   }
 
   // ---------- attached PDFs ----------
@@ -419,28 +602,51 @@ export class ProjectSession {
    */
   async attachmentsFor(ids: unknown): Promise<PdfAttachment[]> {
     if (ids === undefined || ids === null) return []
-    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new Error('The attached PDFs must be sent as a list of ids.')
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string')) throw new Error('The attached files must be sent as a list of ids.')
     const unique = [...new Set(ids as string[])]
     if (!unique.length) return []
     const store = this.deps.pdf?.attachments
     if (!store) throw new Error('Attaching PDFs is not available here.')
-    if (unique.length > MAX_PDFS_PER_MESSAGE) throw new Error(`At most ${MAX_PDFS_PER_MESSAGE} PDFs can be attached to one message.`)
-    if (unique.some((id) => !PDF_ID.test(id))) throw new Error('One of the attached PDFs is not known here. Attach it again.')
+    if (unique.length > MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE) throw new Error(`At most ${MAX_PDFS_PER_MESSAGE} PDFs and ${MAX_IMAGES_PER_MESSAGE} images can be attached to one message.`)
+    if (unique.some((id) => !PDF_ID.test(id))) throw new Error('One of the attached files is not known here. Attach it again.')
     const known = new Map((await store.list(this.root)).map((a) => [a.id, a]))
     const out: PdfAttachment[] = []
     for (const id of unique) {
       const a = known.get(id)
-      if (!a) throw new Error('One of the attached PDFs is not known here (it may have been removed). Attach it again.')
+      // A page screenshot belongs to the task that took it: it can not be attached to a message.
+      if (!a || a.kind === 'screenshot') throw new Error('One of the attached files is not known here (it may have been removed). Attach it again.')
       out.push(a)
     }
+    if (out.filter((a) => !a.kind).length > MAX_PDFS_PER_MESSAGE) throw new Error(`At most ${MAX_PDFS_PER_MESSAGE} PDFs can be attached to one message.`)
+    if (out.filter(isImageAttachment).length > MAX_IMAGES_PER_MESSAGE) throw new Error(`At most ${MAX_IMAGES_PER_MESSAGE} images can be attached to one message.`)
     return out
   }
 
-  /** Every attachment id a message of this project uses. */
+  /** Every attachment id a message of this project uses: attached to a request, or a picture marker in the history (a page screenshot). */
   private usedPdfIds(): Set<string> {
     const ids = new Set<string>()
     for (const i of this.data.timeline) if (i.kind === 'user') for (const a of i.attachments ?? []) ids.add(a.id)
+    for (const id of imageIds(this.data.messages)) ids.add(id)
     return ids
+  }
+
+  /**
+   * Whether the model in use can see pictures, asked before a message with pictures starts (the model is loaded for it, as the task
+   * would). Throws the sentence the owner is told when it cannot. A model whose properties cannot be read now is not refused here:
+   * the task itself reports that, and refuses pictures too when it still does not know.
+   */
+  async requireVision(): Promise<void> {
+    if (this.closed) throw new Error(CLOSED_MESSAGE)
+    const choice = this.resolveModel()
+    const headers = modeHeaders('coding', choice.rental, !!choice.cloud)
+    let props: Awaited<ReturnType<RulzClient['modelProps']>>
+    try {
+      // Always asked anew: the model may have been reloaded with or without a vision projector since the properties were read.
+      props = await this.deps.client.modelProps(choice.model, undefined, headers, true)
+    } catch {
+      return
+    }
+    if (!props.vision) throw new Error(NO_VISION_SENTENCE)
   }
 
   /** Attachments being removed right now: a message that would use one does not start. */
@@ -464,17 +670,28 @@ export class ProjectSession {
     return this.data.timeline.flatMap((i) => (i.kind === 'user' && i.taskId === taskId ? (i.attachments ?? []) : []))
   }
 
-  /** Removes these PDFs from disk, except any that a remaining message still uses. */
-  private async releasePdfs(list: PdfAttachment[]): Promise<void> {
+  /** Removes these attachments (PDFs, pictures, screenshots) from disk, except any that a remaining message still uses. */
+  private async releasePdfs(list: { id: string }[]): Promise<void> {
     const store = this.deps.pdf?.attachments
     if (!store || !list.length) return
     const used = this.usedPdfIds()
     for (const a of new Set(list.map((p) => p.id))) if (!used.has(a)) await store.remove(this.root, a).catch(() => undefined)
   }
 
+  /** The pictures in a task's part of the history (page screenshots, and the pictures of its request), by id. */
+  private imagesOfExchange(taskId: string): { id: string }[] {
+    const range = exchangeRange(this.data.messages, taskId)
+    return range ? imageIds(this.data.messages.slice(range.from, range.to)).map((id) => ({ id })) : []
+  }
+
   /** Clears out what no message uses and is older than a day, and half-uploaded files; run when the project opens. */
   async sweepPdfs(): Promise<void> {
     await this.deps.pdf?.attachments.sweep(this.root, this.usedPdfIds(), PDF_SWEEP_AGE_MS).catch(() => undefined)
+  }
+
+  /** True while check_page can bring back a screenshot: the model sees pictures, the pictures can be stored, and this is not a "Check my app" or practice task. */
+  private screenshotsOffered(): boolean {
+    return this.taskVision && !!this.deps.pdf && !this.checking && !this.current?.re?.practice
   }
 
   /** True while the PDF tool is offered: PDF reading is set up and this is not a practice task. */
@@ -524,6 +741,11 @@ export class ProjectSession {
     if (this.pending?.request.id === promptId) this.pending.resolve(answer)
   }
 
+  /** Stops every background command the tasks started (coding practice does this before grading a folder). */
+  stopBackgroundCommands(): Promise<void> {
+    return this.background.stopAll()
+  }
+
   async close(): Promise<void> {
     this.closed = true
     this.stop()
@@ -567,6 +789,7 @@ export class ProjectSession {
       await snap.restore(t.snapshot!, t.title)
     }
     for (const t of tasks) t.undone = true
+    this.undoChecks(new Set(tasks.map((t) => t.id)))
     const later = tasks.slice(1).map((t) => `"${t.title}"`)
     this.data.notes.push(
       (taskId
@@ -595,7 +818,7 @@ export class ProjectSession {
       let gone: PdfAttachment[] = []
       if (item.kind === 'assistant') dropReply(this.data, itemId)
       else if (item.kind === 'user') {
-        gone = this.pdfsOfTask(item.taskId)
+        gone = [...this.pdfsOfTask(item.taskId), ...this.imagesOfExchange(item.taskId)] as PdfAttachment[]
         this.forgetExchange(item.taskId, item.text)
       }
       await this.saveNow()
@@ -622,14 +845,21 @@ export class ProjectSession {
         edited && edited !== item.text
           ? { text: edited, opts: {} }
           : task.request
-            ? { text: task.request.text, opts: { howToRun: task.request.howToRun, share: task.request.share, shown: item.text, re: task.re } }
+            ? {
+                text: task.request.text,
+                opts: { howToRun: task.request.howToRun, share: task.request.share, check: task.request.check, savedChecks: task.request.savedChecks, shown: item.text, re: task.re }
+              }
             : { text: item.text, opts: task.re ? { re: task.re } : {} }
       // The request's PDFs are kept: the new run of it uses them again.
       const pdfs = [...this.pdfsOfTask(task.id)]
       const attachments = pdfs.length ? pdfs : undefined
+      // The screenshots of the exchange that is about to be replaced go with it.
+      const shots = this.imagesOfExchange(task.id)
       // Whatever would make the start fail is checked before anything is undone or dropped, so the request is never lost.
       if (this.closed) throw new Error(CLOSED_MESSAGE)
       if (pdfs.some((p) => this.removingPdfs.has(p.id))) throw new Error('One of the attached PDFs is being removed. Attach it again.')
+      // The pictures of the request need a model that sees them, and that is found out before anything is undone.
+      if (pdfs.some(isImageAttachment)) await this.requireVision()
       const changed = task.files.length > 0 && !task.undone
       if (changed) {
         await this.undoNow(task.id)
@@ -645,11 +875,14 @@ export class ProjectSession {
         this.notice(`I couldn't run your request again (${(e as Error).message}). Your request was: ${request.text.slice(0, 2000)}`, 'warn')
         throw e
       }
+      await this.releasePdfs(shots)
     })
   }
 
   private forgetExchange(taskId: string, text: string): void {
-    if (!dropExchange(this.data, taskId)) {
+    // A task that only ran the saved checks never spoke to the model: there is nothing for it to forget.
+    const modelFree = !!this.data.tasks.find((t) => t.id === taskId)?.request?.savedChecks
+    if (!dropExchange(this.data, taskId) && !modelFree) {
       // Already folded into the summary (or saved by an older version).
       this.data.notes.push(`The owner deleted their earlier request "${text.slice(0, 200)}" and its replies from the conversation. Don't act on it any more.`)
     }
@@ -681,13 +914,26 @@ export class ProjectSession {
 
   // ---------- the task ----------
 
-  private async run(task: TaskRecord, text: string, howToRun: boolean, share: boolean, pdfs: PdfAttachment[] = []): Promise<void> {
+  private async run(
+    task: TaskRecord,
+    text: string,
+    howToRun: boolean,
+    share: boolean,
+    pdfs: PdfAttachment[] = [],
+    check = false,
+    savedChecks?: string[]
+  ): Promise<void> {
     const signal = this.abort!.signal
+    this.checking = check
     this.allowed = new Set()
     this.current = task
+    this.checkBackgroundIds = new Set()
     // The list of attached PDFs in the system prompt is read here, once: it does not change while the task runs.
-    this.taskPdfs = this.pdfOffered() ? pdfsForPrompt(this.data.timeline.filter((i): i is Extract<TimelineItem, { kind: 'user' }> => i.kind === 'user')) : []
+    this.taskPdfs = this.pdfOffered() && !savedChecks ? pdfsForPrompt(this.data.timeline.filter((i): i is Extract<TimelineItem, { kind: 'user' }> => i.kind === 'user')) : []
     let snap: Snapshotter | null = null
+    this.checksStarted = false
+    this.endCutOff = false
+    this.endChecks = null
     try {
       this.setStatus({ phase: 'working', text: 'Saving a restore point…' })
       try {
@@ -698,13 +944,41 @@ export class ProjectSession {
       }
       if (signal.aborted) throw new StopTask()
 
+      // "Run now" in the Checks dialog: a small task of its own (so Steps show it and Undo covers what the app writes
+      // meanwhile) that never talks to the model, so it needs none loaded.
+      if (savedChecks) {
+        await this.ownerChecks(task, savedChecks, signal)
+        task.outcome = 'done'
+        return
+      }
+
+      // Read once and kept, so the system prompt stays stable while the task runs.
+      this.taskChecks = this.savingOffered() ? this.activeChecks().map((c) => ({ id: c.id, name: c.name, page: pageLabel(c.page) })) : null
+
       const choice = this.resolveModel()
+      const refused = this.modelCheck?.(choice)
+      if (refused) throw new FriendlyError(refused, true)
       const model = choice.model
+      this.taskModel = { model, rental: choice.rental, cloud: !!choice.cloud }
+      // The token-count correction is the model's own (a task before may have switched to another model).
+      if (this.scaleModel !== model) {
+        this.scale = 1
+        this.scaleModel = model
+      }
       // Read before the first request and kept for the whole task, so the system prompt stays stable.
       this.taskMode = await this.readModes(task, model, choice.rental, !!choice.cloud, signal)
+      const images = pdfs.filter(isImageAttachment)
+      // When pictures may go to the model (this message has some, or check_page could bring back screenshots), whether it sees them
+      // is asked now, never taken from the cache: a model reloaded without its vision projector (same context) must not get pictures.
+      // prepareModel counts a properties request that fails as "no vision".
+      const picturesPossible = images.length > 0 || (!!this.deps.pdf && !check && !task.re?.practice)
+      if (picturesPossible) this.deps.client.forgetProps(model)
       const nCtx = await this.prepareModel(model, signal)
       this.nCtx = nCtx
-      this.extraServers = (await this.deps.toolServers?.configured().catch(() => [])) ?? []
+      // Pictures go only to a model that can see them.
+      if (images.length && !this.taskVision) throw new FriendlyError(NO_VISION_SENTENCE)
+      // A coding practice task never loads tool servers: its result must not depend on what else is set up.
+      this.extraServers = this.practiceOnly ? [] : ((await this.deps.toolServers?.configured().catch(() => [])) ?? [])
       // Tools loaded from a server the owner has since turned off or removed aren't offered any more.
       for (const [name, tool] of this.loaded) if (!this.extraServers.includes(tool.server)) this.loaded.delete(name)
       await this.readTaskSkills(task, signal)
@@ -714,17 +988,25 @@ export class ProjectSession {
       const notes = this.data.notes.splice(0)
       const typed = howToRun ? HOW_TO_RUN_TASK : text
       // The model's copy of a message with PDFs starts with a note naming them; the conversation shows only what was typed.
-      const block = pdfs.length ? attachmentBlock(pdfs) : ''
-      const body = block ? `${block}\n\n${typed || 'The owner sent these PDFs without a message.'}` : typed
+      const block = [attachmentBlock(pdfs), imageBlock(images)].filter(Boolean).join('\n')
+      const body = block ? `${block}\n\n${typed || (images.length && pdfs.length > images.length ? 'The owner sent these files without a message.' : images.length ? 'The owner sent these pictures without a message.' : 'The owner sent these PDFs without a message.')}` : typed
       const content = notes.length ? `${notes.map((n) => `[Note: ${n}]`).join('\n')}\n\n${body}` : body
       this.taskStart = this.data.messages.length
-      this.data.messages.push({ role: 'user', content, task: task.id })
+      // The history holds a marker for each picture (never its bytes); the request carries the picture itself.
+      this.data.messages.push({
+        role: 'user',
+        content: images.length ? [{ type: 'text', text: content }, ...images.map((a) => ({ type: 'image' as const, attachment: a.id, name: a.name }))] : content,
+        task: task.id
+      })
 
-      await this.loop(task, model, nCtx, signal, snap)
+      const ended = await this.loop(task, signal, snap)
+      if (ended === 'cut-off') this.endCutOff = true
+      // Inside the task, before the final look at the files: Stop ends the checks, and Undo covers what the app writes meanwhile.
+      if (ended === 'done' && this.savingOffered()) await this.autoChecks(task, signal, snap)
       task.outcome = 'done'
       if (howToRun) {
-        const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
-        const cmd = last ? parseRunLine(last.content) : null
+        const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && contentText(m.content).trim())
+        const cmd = last ? parseRunLine(contentText(last.content)) : null
         // "Run my app" runs this line later without asking, so it gets the same check as any command.
         const verdict = cmd ? classifyStartCommand(cmd, this.root) : null
         if (cmd && verdict?.verdict === 'refuse') {
@@ -737,6 +1019,7 @@ export class ProjectSession {
         } else this.notice("I couldn't work out how to run this app.", 'warn', task.id)
       }
       if (share) await this.reportShare(task)
+      if (check) this.reportCheck(task)
       if (task.re?.practice) await this.gradePractice(task, signal)
     } catch (e) {
       if (e instanceof StopTask || signal.aborted) {
@@ -748,6 +1031,8 @@ export class ProjectSession {
         )
       } else {
         task.outcome = 'error'
+        // Only an error the agent itself decided on (no vision for these pictures, skills missing, stuck in a batch) is the request's own.
+        this.errorRetryable = !(e instanceof FriendlyError) || e.rental
         const message = e instanceof FriendlyError ? e.message : friendlyServerError(e)
         if (isCloudFatal(e)) {
           this.refusal = message
@@ -756,17 +1041,47 @@ export class ProjectSession {
         this.notice(message, 'error', task.id)
       }
     } finally {
+      this.modelCheck = null
+      this.practiceOnly = false
       this.taskMode = null
+      this.taskModel = null
+      this.recordingStopped = false
       this.taskPdfs = []
+      this.taskVision = false
       this.taskSkills = []
       this.rentalOk = false
+      this.checking = false
+      this.taskChecks = null
+      const checksRan = this.checksStarted
       try {
         this.closeOpenCalls()
         // A checklist note was for this task only.
         dropPlanNotes(this.data.messages)
         for (const s of task.steps) if (s.status === 'running' || s.status === 'waiting') this.updateStep(s, { status: 'skipped' })
         task.endedAt = Date.now()
-        if (snap) await this.refreshFiles(task, snap, { rescan: true }).catch(() => undefined)
+        // A check leaves nothing running: what it started in the background is stopped (and waited for) before the files are looked at.
+        if (check) await this.stopCheckBackground()
+        let verified = true
+        if (snap) {
+          verified = await this.refreshFiles(task, snap, { rescan: true }).then(
+            () => true,
+            (e: unknown) => {
+              if (check || checksRan) {
+                this.notice(`I couldn't verify which files changed while the ${check ? 'check' : 'saved checks'} ran (${(e as Error).message}).`, 'warn', task.id)
+              }
+              return false
+            }
+          )
+        }
+        // Copied files only cover what the file tools changed: what commands or clicks in a page change is not seen.
+        if ((check || checksRan) && snap?.kind === 'copy') {
+          this.notice(
+            `This project has no full restore point (that needs Git for Windows), so I can't tell whether the ${check ? "check's commands" : 'saved checks'} changed any files, and **Undo last task** can't put back such changes.`,
+            'warn',
+            task.id
+          )
+        }
+        if (check && verified) this.warnCheckChanged(task)
         // Taken last: notes are accepted until `running` goes false, so one written during the final
         // look at the files would otherwise wait unseen and go into the next task.
         const unsent = this.notes.take()
@@ -789,12 +1104,27 @@ export class ProjectSession {
         this.setStatus({ phase: 'idle' })
         this.deps.activity('idle')
         this.deps.refreshModels()
-        this.emit({ type: 'task-end', task, runCommand: this.data.runCommand })
+      } catch {
+        // Only the screens' status: task-end below must still go out (a batch run or the queue waits for it).
+      }
+      try {
+        this.emit({
+          type: 'task-end',
+          task,
+          runCommand: this.data.runCommand,
+          ...(this.endCutOff ? { cutOff: true as const } : {}),
+          ...(this.checksFound() ?? {})
+        })
       } catch {
         // Same: the state is already reset; what is left is only telling the screens.
       }
       await this.saveNow().catch(() => undefined)
     }
+  }
+
+  /** What the ending task's saved checks found, for task-end (a method: run() set the field to null at its start, and TypeScript keeps that). */
+  private checksFound(): { checks: { works: number; broken: number; couldNotRun: number } } | null {
+    return this.endChecks ? { checks: { ...this.endChecks } } : null
   }
 
   /** Gives every tool call without a result a "stopped" result, so the conversation stays valid. */
@@ -808,7 +1138,8 @@ export class ProjectSession {
         msgs.push(...missing.map((c) => ({ role: 'tool' as const, tool_call_id: c.id, content: 'Not run: the owner stopped the task.' })))
         return
       }
-      if (m.role === 'user') return
+      // A message made up for a page screenshot is no request of the owner's: the search goes on past it.
+      if (m.role === 'user' && !m.synthetic) return
     }
   }
 
@@ -849,8 +1180,8 @@ export class ProjectSession {
 
   /** After "Share my app": points the owner at the packaged file the agent named, if it is really there. */
   private async reportShare(task: TaskRecord): Promise<void> {
-    const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
-    const rel = last ? parseShareLine(last.content) : null
+    const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && contentText(m.content).trim())
+    const rel = last ? parseShareLine(contentText(last.content)) : null
     const target = rel ? await resolveInProject(this.root, rel).catch(() => null) : null
     const st = target ? await fs.stat(target.abs).catch(() => null) : null
     if (target && st?.isFile()) {
@@ -861,21 +1192,484 @@ export class ProjectSession {
     }
   }
 
+  /** The last thing the agent said in a task: its report. */
+  private lastReport(taskId: string): string {
+    for (let i = this.data.timeline.length - 1; i >= 0; i--) {
+      const it = this.data.timeline[i]
+      if (it.kind === 'assistant' && it.taskId === taskId && it.text.trim()) return it.text
+    }
+    return ''
+  }
+
+  /** After "Check my app": says how many problems the report names, with a "Fix these" button when there are some. */
+  private reportCheck(task: TaskRecord): void {
+    const n = parseProblemsLine(this.lastReport(task.id))
+    if (n === null) {
+      this.notice("The check didn't finish its report, so I can't tell how many problems it found. Read my last message.", 'warn', task.id)
+    } else if (n > 0) {
+      this.notice(`The check found ${n} ${n === 1 ? 'problem' : 'problems'}.`, 'warn', task.id, undefined, true)
+    } else {
+      this.notice('The check found no problems.', 'ok', task.id)
+    }
+  }
+
+  /** A check must change nothing: when the restore point says something changed (a command can do it), say which files and how to put them back. */
+  private warnCheckChanged(task: TaskRecord): void {
+    if (!task.files.length) return
+    const named = task.files.slice(0, CHECK_NAMED_FILES).map((f) => `${f.path} (${f.change})`)
+    const more = task.files.length > CHECK_NAMED_FILES ? `, and ${task.files.length - CHECK_NAMED_FILES} more` : ''
+    this.notice(
+      `The check was meant to change nothing, but ${task.files.length} ${task.files.length === 1 ? 'file changed' : 'files changed'} while it ran: ${named.join(', ')}${more}. **Undo last task** puts ${task.files.length === 1 ? 'it' : 'them'} back.`,
+      'warn',
+      task.id
+    )
+  }
+
+  /**
+   * "Fix these": starts a normal task from the problem lines of the check `taskId`'s report. The text is built here
+   * from the stored report, never taken from the screen.
+   */
+  startFixCheck(taskId: string): void {
+    const task = this.data.tasks.find((t) => t.id === taskId)
+    // The other "Fix these": a task whose saved checks found broken ones.
+    if (task && !task.request?.check && this.data.checkRuns?.some((r) => r.taskId === taskId)) return this.startFixSavedChecks(task)
+    if (task && !task.request?.check && this.savedChecksNotice(taskId)) {
+      throw new Error('Those saved-check results are out of date (the task they belong to was undone, or they are too old to keep). Run the checks again from Checks.')
+    }
+    if (!task?.request?.check) throw new Error('That is not a check of your app.')
+    const report = this.lastReport(taskId)
+    if (!report) throw new Error("I can't find that check's report any more.")
+    this.start(fixCheckTask(report), { shown: FIX_CHECK_SHOWN })
+  }
+
+  // ---------- saved checks ("Keep what works working") ----------
+
+  private activeChecks(): SavedCheck[] {
+    return (this.data.checks ?? []).filter(isActive)
+  }
+
+  /**
+   * True while save_check is offered: a normal coding task, not "Check my app", "Share my app", how-to-run, a
+   * reverse-engineering or practice task, a batch task, or a task that only runs the saved checks.
+   */
+  private savingOffered(): boolean {
+    const t = this.current
+    if (!t || this.checking || this.unattended || t.re) return false
+    const r = t.request
+    return !r?.howToRun && !r?.share && !r?.check && !r?.savedChecks
+  }
+
+  /** Undo of `gone` tasks: the checks they saved go, the ones they retired come back, and every last result is cleared. */
+  private undoChecks(gone: Set<string>): void {
+    if (!this.data.checks?.length && !this.data.checkRuns?.length) return
+    // Results of the undone tasks' runs no longer apply; those of earlier runs (and their buttons) stay.
+    const stale = new Set((this.data.checkRuns ?? []).filter((r) => gone.has(r.taskId)).flatMap((r) => r.results.map((x) => `${x.id}@${r.at}`)))
+    this.data.checks = (this.data.checks ?? []).filter((c) => !gone.has(c.createdBy))
+    for (const c of this.data.checks) {
+      const retiredByGone = !!c.retiredBy && gone.has(c.retiredBy)
+      if (retiredByGone) {
+        delete c.retiredBy
+        delete c.retiredAt
+      }
+      if (c.last && (retiredByGone || stale.has(`${c.id}@${c.last.at}`))) delete c.last
+    }
+    this.data.checkRuns = (this.data.checkRuns ?? []).filter((r) => !gone.has(r.taskId))
+  }
+
+  /** True when the conversation has a saved-checks results notice of this task (one with its buttons). */
+  private savedChecksNotice(taskId: string): boolean {
+    return this.data.timeline.some((i) => i.kind === 'notice' && i.taskId === taskId && /saved checks? still works?\./.test(i.text))
+  }
+
+  /** The active saved checks, for the Checks dialog. */
+  listChecks(): SavedCheckInfo[] {
+    if (this.closed) throw new Error(CLOSED_MESSAGE)
+    return this.activeChecks().map(checkInfo)
+  }
+
+  /** "Run now" / "Run all now" in the Checks dialog: a small task that runs them (the named ones, or all). */
+  runChecksNow(ids?: unknown): void {
+    const active = this.activeChecks()
+    if (!active.length) throw new Error('This project has no saved checks yet.')
+    let list = active
+    if (ids !== undefined && ids !== null) {
+      if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')) throw new Error('The checks to run must be sent as a list of ids.')
+      list = active.filter((c) => (ids as string[]).includes(c.id))
+      if (!list.length) throw new Error('That saved check is not there any more.')
+    }
+    const all = list.length === active.length
+    this.start(all ? 'Run the saved checks' : list.length === 1 ? `Run the saved check “${list[0].name}”` : `Run ${list.length} saved checks`, {
+      savedChecks: all ? [] : list.map((c) => c.id)
+    })
+  }
+
+  /** Delete in the Checks dialog: retires the check (it no longer runs). Undo never brings it back. */
+  deleteCheck(id: unknown): Promise<void> {
+    return this.exclusive('the delete', async () => {
+      if (this.running) throw new Error('Wait for the current task to finish (or press Stop) first.')
+      const check = this.activeChecks().find((c) => c.id === id)
+      if (!check) throw new Error('That saved check is not there any more.')
+      check.retiredAt = Date.now()
+      await this.saveNow()
+    })
+  }
+
+  /** "This changed on purpose": retires the checks the saved-checks run of `taskId` found broken, as that task (Undo of it brings them back). */
+  changedOnPurpose(taskId: unknown): Promise<void> {
+    return this.exclusive('retiring the checks', async () => {
+      if (this.running) throw new Error('Wait for the current task to finish (or press Stop) first.')
+      const id = String(taskId)
+      const task = this.data.tasks.find((t) => t.id === id)
+      const run = this.data.checkRuns?.find((r) => r.taskId === id)
+      if (!task || !run || task.undone) throw new Error('Those saved-check results are out of date (the task they belong to was undone, or they are too old to keep). Run the checks again from Checks.')
+      // Only checks whose latest result is still this run's "broken" (a later run may have found one working again).
+      const broken = new Set(run.results.filter((r) => r.result === 'broken').map((r) => r.id))
+      const list = this.activeChecks().filter((c) => broken.has(c.id) && c.last?.at === run.at && c.last.result === 'broken')
+      if (!list.length) throw new Error('Those saved-check results are out of date: none of those checks is still broken and saved (a later run, a retire or an undo changed them).')
+      const now = Date.now()
+      for (const c of list) {
+        c.retiredBy = id
+        c.retiredAt = now
+      }
+      // The buttons go: there is nothing left to fix or retire.
+      for (const item of this.data.timeline) {
+        if (item.kind === 'notice' && item.taskId === id && (item.changedOnPurpose || item.fixCheck)) {
+          delete item.changedOnPurpose
+          delete item.fixCheck
+          this.emit({ type: 'item', item: { ...item } })
+        }
+      }
+      const one = list.length === 1
+      this.notice(
+        `Retired ${one ? 'the saved check' : `${list.length} saved checks`} ${list.map((c) => `“${c.name}”`).join(', ')}, since ${one ? 'it' : 'they'} changed on purpose: ${one ? 'it' : 'they'} won't run any more. Undoing “${task.title}” brings ${one ? 'it' : 'them'} back.`,
+        'ok',
+        id
+      )
+      await this.saveNow()
+    })
+  }
+
+  /** "Fix these" on a saved-checks notice: a normal task built from the stored results and checks, never from the screen. */
+  private startFixSavedChecks(task: TaskRecord): void {
+    const run = this.data.checkRuns!.find((r) => r.taskId === task.id)!
+    if (task.undone) throw new Error('Those saved-check results are out of date (the task they belong to was undone). Run the checks again from Checks.')
+    const active = new Map(this.activeChecks().map((c) => [c.id, c]))
+    const latest = (c: SavedCheck | undefined): c is SavedCheck => !!c && c.last?.at === run.at && c.last.result === 'broken'
+    const items = run.results.flatMap((r) => (r.result === 'broken' && latest(active.get(r.id)) ? [{ check: active.get(r.id)!, detail: r.detail }] : []))
+    if (!items.length) throw new Error('Those saved-check results are out of date: none of those checks is still broken and saved (a later run, a retire or an undo changed them).')
+    this.start(fixSavedChecksTask(items), { shown: FIX_SAVED_SHOWN })
+  }
+
+  /** The automatic run at the end of a normal task that changed files: the checks saved before it. */
+  private async autoChecks(task: TaskRecord, signal: AbortSignal, snap: Snapshotter | null): Promise<void> {
+    const due = this.activeChecks().filter((c) => c.createdBy !== task.id)
+    if (!due.length || !this.deps.checkPage) return
+    // Background commands only show their changes to the restore point.
+    if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
+    // A copy restore point sees only what the file tools changed: after any command the changes are unknown, so the checks run.
+    const unknown = snap?.kind === 'copy' && task.steps.some((s) => s.tool === 'run_command' || s.tool === 'start_background_command')
+    if (!task.files.length && !unknown) return
+    // The model's background commands may hold the app's port and files.
+    await this.background.stopAll()
+    if (signal.aborted) throw new StopTask()
+    await this.runSavedChecks(task, due, signal)
+  }
+
+  /** A task that only runs saved checks (Checks dialog). */
+  private async ownerChecks(task: TaskRecord, ids: string[], signal: AbortSignal): Promise<void> {
+    const active = this.activeChecks()
+    const list = ids.length ? active.filter((c) => ids.includes(c.id)) : active
+    if (!list.length) {
+      this.notice('There are no saved checks to run (they may have been deleted).', 'info', task.id)
+      return
+    }
+    if (!this.deps.checkPage) {
+      this.notice('Checking pages is not available here, so the saved checks cannot run.', 'warn', task.id)
+      return
+    }
+    await this.runSavedChecks(task, list, signal)
+  }
+
+  /**
+   * Runs saved checks one at a time (the check window is shared), within CHECKS_TOTAL_MS, and posts one results notice.
+   * A failure of the runner itself never fails the task: it is said, and Stop still stops.
+   */
+  private async runSavedChecks(task: TaskRecord, list: SavedCheck[], signal: AbortSignal): Promise<void> {
+    this.checksStarted = true
+    const budget = new Budget(CHECKS_TOTAL_MS)
+    const n = list.length
+    const step = this.addStep(task, {
+      title: n === 1 ? 'Checking that what worked before still works' : `Checking that what worked before still works (${n} checks)`,
+      tool: 'saved_checks',
+      status: 'running',
+      detail: list.map((c) => `${c.name} (${pageLabel(c.page)})`).join('\n')
+    })
+    this.setStatus({ phase: 'working', text: 'Checking that what worked before still works…' })
+    const results: { check: SavedCheck; result: CheckResultKind; detail: string }[] = []
+    let app: AppForChecks | null = null
+    try {
+      // At the careful level, one question for trying out the pages of the whole run.
+      const ok = await budget.paused(() =>
+        this.approve(
+          step,
+          { type: 'page' },
+          { action: `Click and type in your app's pages for ${n === 1 ? 'a saved check' : `${n} saved checks`}`, detail: list.map(describeCheck).join('\n'), why: SAVED_CHECKS_WHY },
+          signal,
+          { oneTime: true }
+        )
+      )
+      if (!ok) {
+        for (const c of list) results.push({ check: c, result: 'could-not-run', detail: 'you did not allow trying out the pages' })
+      } else {
+        if (list.some((c) => c.page.kind === 'server')) app = await this.appForChecks(task, signal, budget, false)
+        for (const [i, c] of list.entries()) {
+          if (signal.aborted) throw new StopTask()
+          this.setStatus({ phase: 'working', text: `Checking that what worked before still works… (${i + 1} of ${n})` })
+          const r: CheckOutcome =
+            c.page.kind === 'server' && (!app || 'why' in app)
+              ? { result: 'could-not-run', detail: app && 'why' in app ? app.why : 'your app is not running' }
+              : await this.runOneCheck(c, app && 'origin' in app ? app.origin : undefined, signal, budget)
+          results.push({ check: c, result: r.result, detail: r.detail })
+        }
+      }
+    } catch (e) {
+      if (e instanceof StopTask || signal.aborted) throw e
+      this.updateStep(step, { status: 'error', note: (e as Error).message })
+      this.notice(`I couldn't run the saved checks: ${(e as Error).message}`, 'warn', task.id)
+      // None of them ran: for the queue that is "could not run", never a clean result.
+      this.endChecks = { works: 0, broken: 0, couldNotRun: n }
+      return
+    } finally {
+      if (app && 'stop' in app && app.stop) await app.stop().catch(() => undefined)
+    }
+    const at = Date.now()
+    for (const r of results) r.check.last = { at, result: r.result, detail: r.detail }
+    const count = (kind: CheckResultKind): number => results.filter((r) => r.result === kind).length
+    this.endChecks = { works: count('works'), broken: count('broken'), couldNotRun: count('could-not-run') }
+    this.data.checkRuns = [...(this.data.checkRuns ?? []).filter((x) => x.taskId !== task.id), { taskId: task.id, at, results: results.map((r) => ({ id: r.check.id, result: r.result, detail: r.detail })) }]
+    const notice = resultsNotice(results.map((r) => ({ name: r.check.name, result: r.result, detail: r.detail })))
+    const word = { works: 'works', broken: 'broken', 'could-not-run': 'could not run' } as const
+    this.updateStep(step, { status: notice.broken ? 'error' : 'done', output: results.map((r) => `${r.check.name}: ${word[r.result]}. ${r.detail}`).join('\n') })
+    this.addItem({ id: randomUUID(), kind: 'notice', text: notice.text, tone: notice.tone, taskId: task.id, ...(notice.broken ? { fixCheck: true, changedOnPurpose: true } : {}) })
+  }
+
+  /** Runs one check in the hidden window (from a fresh page) and judges it. */
+  private async runOneCheck(check: SavedCheck, origin: string | undefined, signal: AbortSignal, budget: Budget): Promise<CheckOutcome> {
+    const left = budget.left()
+    if (left < MIN_CHECK_MS) return { result: 'could-not-run', detail: 'time ran out' }
+    const target = await checkTarget(this.root, check.page, origin).catch((e: Error) => e)
+    if (target instanceof Error) {
+      return check.page.kind === 'file'
+        ? { result: 'broken', detail: `its page ${check.page.path} is not a file in the project any more` }
+        : { result: 'could-not-run', detail: target.message }
+    }
+    let report: PageReport
+    const limitMs = Math.min(CHECK_LIMIT_MS, left)
+    try {
+      report = await this.deps.checkPage!(target, CHECK_WAIT_MS, signal, check.actions, { limitMs })
+    } catch (e) {
+      if (signal.aborted) throw new StopTask()
+      return { result: 'could-not-run', detail: `the check window could not be set up (${(e as Error).message})` }
+    }
+    if (signal.aborted) throw new StopTask()
+    // A server page is opened only on an app that answered just before (it was waited for), so an app that then stops
+    // answering is broken; a step that used the whole time limit (not one cut short by the run's budget) is too slow.
+    return { ...judgeCheck(report, check, target, { appAnswered: check.page.kind === 'server', fullLimit: limitMs >= CHECK_LIMIT_MS }), report }
+  }
+
+  /**
+   * Gets the owner's app answering for server pages. In order: (save_check only) a background command of the model
+   * that shows a local address; the app "Run my app" runs now (left running); else the Run my app command, started
+   * here after the same checks and approval as a command, and stopped afterwards.
+   */
+  private async appForChecks(task: TaskRecord, signal: AbortSignal, budget: Budget, preferModel: boolean, given?: string): Promise<AppForChecks> {
+    // Stop and closing the project end this at once: nothing is started after either.
+    const live = (): void => {
+      if (signal.aborted || this.closed) throw new StopTask()
+    }
+    live()
+    if (preferModel) {
+      // save_check's first run: an app this project runs (a background command the model started, or Run my app).
+      // The address the model gave picks among them (it may run several servers); it is never used on its own, so no
+      // other service on this computer is clicked in.
+      const ours: string[] = []
+      for (const b of this.background.running()) {
+        const url = findLocalUrl(this.background.peek(b.id)?.output ?? '')
+        if (url) ours.push(new URL(url).origin)
+      }
+      const run = this.deps.appRun?.()
+      const runUrl = run?.running ? (run.url ?? findLocalUrl(run.output ?? '')) : undefined
+      if (runUrl) ours.push(new URL(runUrl).origin)
+      const order = given && ours.includes(given) ? [given, ...ours.filter((o) => o !== given)] : ours.filter((o) => !runUrl || o !== new URL(runUrl).origin)
+      for (const origin of order) {
+        const ok = await answers(`${origin}/`, 3000, signal)
+        live()
+        if (ok) return { origin }
+      }
+    }
+    const owner = this.deps.appRun?.()
+    if (owner?.running) {
+      return this.waitForApp(() => {
+        const s = this.deps.appRun?.()
+        return { url: s?.url ?? findLocalUrl(s?.output ?? ''), running: !!s?.running }
+      }, budget, signal)
+    }
+    const saved = this.data.runCommand
+    let command = saved ?? (await detectRunCommand(this.root))
+    live()
+    if (!command) return { why: 'there is no known way to start your app (click Run my app once, or ask the AI to work it out)' }
+    if (command.startsWith(OPEN_PREFIX)) return { why: 'your app is a web page file, not a server' }
+    const byOwner = !!saved && this.data.runCommandByOwner === true
+    // Installing the app's pieces is part of starting it, asked about together, and run as its own step (it can take minutes).
+    let install = false
+    const combined = /^npm install; if \(\$LASTEXITCODE -eq 0\) \{ (.+) \}$/.exec(command)
+    if (combined) {
+      command = combined[1]
+      install = true
+    } else if (/^\s*npm\s+(?:start|run)\b/i.test(command) && (await fs.stat(`${this.root}/package.json`).then(() => true, () => false)) && !(await fs.stat(`${this.root}/node_modules`).then(() => true, () => false))) {
+      install = true
+    }
+    live()
+    // The same rules as "Run my app": a command the owner typed is checked like any command; one the AI wrote also may not hide what it runs.
+    const classify = (c: string) => (byOwner ? classifyCommand(c, this.root) : classifyStartCommand(c, this.root))
+    const verdicts = install ? [classify('npm install'), classify(command)] : [classify(command)]
+    const refused = verdicts.find((v) => v.verdict === 'refuse')
+    if (refused?.verdict === 'refuse') return { why: `its start command isn't safe to run (${refused.reason.replace(/\.$/, '')})` }
+    // The package.json scripts these run (start's prestart/start/poststart, install's own scripts) are checked the same way.
+    const scriptCheck = async (): Promise<{ refused?: string; risks: CommandRisk[]; lines: string[] }> => {
+      const list = [...(install ? await packageScripts(this.root, 'npm install') : []), ...(await packageScripts(this.root, command))]
+      const found: CommandRisk[] = []
+      for (const s of list) {
+        const v = classify(s.body)
+        if (v.verdict === 'refuse') return { refused: `${s.name}: ${v.reason.replace(/\.$/, '')}`, risks: [], lines: [] }
+        if (v.verdict === 'ask') found.push(...v.risks)
+      }
+      return { risks: found, lines: list.map((s) => `${s.name}: ${s.body}`) }
+    }
+    const scripts = await scriptCheck()
+    live()
+    if (scripts.refused) return { why: `its start script isn't safe to run (${scripts.refused})` }
+    const risks = [...verdicts.flatMap((v) => (v.verdict === 'ask' ? v.risks : [])), ...scripts.risks]
+    const shown = `${install ? `npm install\n${command}` : command}${scripts.lines.length ? `\n\npackage.json scripts this runs:\n${scripts.lines.join('\n')}` : ''}`
+    const step = this.addStep(task, { title: 'Starting your app for the saved checks', tool: 'start_background_command', status: 'running', detail: shown })
+    // What the start runs (package.json's scripts, the files the command names), read when asking and again right
+    // before starting: a change in between (a background process, npm install's own scripts) means it is not started.
+    const script = await startScriptKey(this.root, command)
+    live()
+    // Asked like any command at the owner's level (risks always), and never kept for the rest of the task.
+    const ok = await budget.paused(() =>
+      this.approve(
+        step,
+        risks.length ? risks.map((r): ActionKind => ({ type: 'command', risk: r.kind })) : { type: 'command' },
+        {
+          action: install ? 'Install the pieces your app needs and start it, to run the saved checks' : 'Start your app to run the saved checks',
+          detail: shown,
+          risk: risks.length ? risks.map((r) => r.reason).join(' ') : undefined,
+          why: START_FOR_CHECKS_WHY
+        },
+        signal,
+        { oneTime: true }
+      )
+    )
+    live()
+    if (!ok) {
+      this.updateStep(step, { status: 'skipped', note: "You didn't allow this." })
+      return { why: 'you did not allow starting your app' }
+    }
+    const onOutput = (chunk: string): void => {
+      step.output = ((step.output ?? '') + chunk).slice(-MAX_STEP_OUTPUT_LIVE)
+      this.emit({ type: 'output', stepId: step.id, chunk })
+    }
+    if (install) {
+      const r = await budget.paused(() => runCommand('npm install', { cwd: this.root, timeoutMs: 10 * 60_000, signal, onOutput }))
+      if (r.stopped) throw new StopTask()
+      live()
+      if (r.exitCode !== 0) {
+        this.updateStep(step, { status: 'error', note: 'Installing failed.' })
+        return { why: "installing the pieces your app needs failed" }
+      }
+    }
+    // Read again right before the start: checked again, and it must be what the owner was asked about.
+    const again = await scriptCheck()
+    const now = await startScriptKey(this.root, command)
+    live()
+    if (again.refused) {
+      this.updateStep(step, { status: 'error', note: `Not started: its start script isn't safe to run (${again.refused}).` })
+      return { why: `its start script isn't safe to run (${again.refused})` }
+    }
+    if (now !== script) {
+      this.updateStep(step, { status: 'error', note: 'Not started: its start script changed while starting.' })
+      return { why: 'its start script changed while starting' }
+    }
+    const id = this.background.run(command, this.root, onOutput)
+    const stop = async (): Promise<void> => void (await this.background.stop(id))
+    try {
+      const ready = await this.waitForApp(() => {
+        const p = this.background.peek(id)
+        return { url: p ? findLocalUrl(p.output) : undefined, running: !!p?.running }
+      }, budget, signal)
+      if ('why' in ready) {
+        await stop()
+        this.updateStep(step, { status: 'error', note: `Not ready: ${ready.why}.` })
+        return ready
+      }
+      this.updateStep(step, { status: 'done' })
+      return { origin: ready.origin, stop }
+    } catch (e) {
+      await stop().catch(() => undefined)
+      throw e
+    }
+  }
+
+  /** Waits (up to APP_START_WAIT_MS and the time left) for the app to show a local address and answer there. */
+  private async waitForApp(state: () => { url?: string; running: boolean }, budget: Budget, signal: AbortSignal): Promise<{ origin: string } | { why: string }> {
+    const until = Date.now() + Math.max(0, Math.min(APP_START_WAIT_MS, budget.left()))
+    for (;;) {
+      if (signal.aborted) throw new StopTask()
+      const s = state()
+      if (s.url) {
+        while (Date.now() < until) {
+          if (await answers(s.url, 2000, signal)) return { origin: new URL(s.url).origin }
+          if (signal.aborted) throw new StopTask()
+          await sleep(300, signal)
+        }
+        return { why: 'your app did not answer at its address in time' }
+      }
+      if (!s.running) return { why: 'your app stopped before it was ready' }
+      if (Date.now() >= until) return { why: 'your app did not show a local address in time' }
+      await sleep(300, signal)
+    }
+  }
+
+  /** "Check my app": stops what the check started in the background, and waits for it. */
+  private async stopCheckBackground(): Promise<void> {
+    const ids = [...this.checkBackgroundIds]
+    this.checkBackgroundIds = new Set()
+    await Promise.all(ids.map((id) => this.background.stop(id).catch(() => undefined)))
+  }
+
   /** Makes sure the model is loaded and learns its context length and chat template. */
-  private async prepareModel(model: string, signal: AbortSignal): Promise<number> {
+  /**
+   * `named`: the loading status names the model. `strict` (a switch to another model mid-task): ANY failure to read the model's
+   * properties counts as a failed load, since announcing a switch to a model that can't answer would end the task at its first turn.
+   */
+  private async prepareModel(model: string, signal: AbortSignal, opts: { named?: boolean; strict?: boolean } = {}): Promise<number> {
     const info = this.deps.models().find((m) => m.id === model)
     if (!info?.loaded) {
-      this.setStatus({ phase: 'loading', text: 'Loading the model… (this can take a minute)' })
+      this.setStatus({ phase: 'loading', text: `Loading ${opts.named ? shortModelName(model) : 'the model'}… (this can take a minute)` })
       this.deps.activity('loading')
     }
     let nCtx: number | undefined
+    let vision = false
     try {
-      nCtx = (await this.deps.client.modelProps(model, signal, this.requestHeaders())).nCtx
+      const props = await this.deps.client.modelProps(model, signal, this.requestHeaders())
+      nCtx = props.nCtx
+      vision = props.vision
     } catch (e) {
       if (signal.aborted) throw e
       const status = (e as { status?: number }).status
-      // A 503 means loading failed, a 409 that a rental said no; other errors only cost us the extra details.
-      if (status === 503 || isModelTrouble(e)) throw e
+      // A 503 means loading failed, a 409 that a rental said no; other errors only cost us the extra details (not in a switch).
+      if (status === 503 || isModelTrouble(e) || opts.strict) throw e
     }
     this.deps.activity('working')
     this.deps.refreshModels()
@@ -888,8 +1682,10 @@ export class ProjectSession {
     if (fresh?.loadedContext && nCtx !== undefined && fresh.loadedContext !== nCtx) {
       this.deps.client.forgetProps(model)
       // Fetched again: the chat template in them decides the tool-argument fix for this task.
-      await this.deps.client.modelProps(model, signal, this.requestHeaders()).catch(() => undefined)
+      const again = this.deps.client.modelProps(model, signal, this.requestHeaders())
+      vision = (await (opts.strict ? again : again.catch(() => undefined)))?.vision ?? vision
     }
+    this.taskVision = vision
     const size = [fresh?.loadedContext, nCtx, info?.loadedContext].find((n): n is number => typeof n === 'number' && n > 0) ?? DEFAULT_CTX
     if (size <= SMALL_CONTEXT && !this.warnedSmallContext) {
       this.warnedSmallContext = true
@@ -902,7 +1698,8 @@ export class ProjectSession {
     return size
   }
 
-  private async loop(task: TaskRecord, model: string, nCtx: number, signal: AbortSignal, snap: Snapshotter | null): Promise<void> {
+  /** Runs the model until it answers without a tool call: 'done', or 'cut-off' when its replies kept getting cut off. */
+  private async loop(task: TaskRecord, signal: AbortSignal, snap: Snapshotter | null): Promise<'done' | 'cut-off'> {
     const settings = this.deps.settings()
     let limit = settings.maxSteps
     let steps = 0
@@ -915,6 +1712,9 @@ export class ProjectSession {
 
     for (;;) {
       if (signal.aborted) throw new StopTask()
+      // Read every turn: "Get help from another model" can switch the model (and its context) mid-task.
+      const model = this.taskModel!.model
+      const nCtx = this.nCtx
       this.deliverNotes(task)
       const request = await this.buildRequest(model, nCtx, signal)
       let turn: Awaited<ReturnType<ProjectSession['streamTurn']>>
@@ -957,7 +1757,7 @@ export class ProjectSession {
             'warn',
             task.id
           )
-          return
+          return 'cut-off'
         }
         // Tool calls that came through as plain text: ask for a proper call.
         if (/<tool_call>|<function=/.test(content) && ++textCalls <= MAX_TEXT_CALLS) {
@@ -969,7 +1769,7 @@ export class ProjectSession {
         }
         // A note that came in during the final reply: the model gets to act on it.
         if (this.notes.size) continue
-        return
+        return 'done'
       }
       textCalls = 0
       cutOffs = 0
@@ -977,24 +1777,36 @@ export class ProjectSession {
       let trip: GuardTrip | null = null
       let planLoop = false
       let lastTitle = ''
-      for (const call of calls) {
-        if (signal.aborted) break
-        const { result, title, quiet } = await this.execute(task, call, signal, snap, turn)
-        this.data.messages.push({ role: 'tool', tool_call_id: call.id, content: result.text })
-        if (quiet) {
-          // Keeping the checklist up to date isn't a step of the work: it doesn't use up the step
-          // limit, and it is kept from the guard, where a checklist update between two tries of
-          // the same failing command would make them look like progress. Nothing but checklist
-          // updates is going round in circles too.
-          if (++planOnly >= PLAN_ONLY_LIMIT) planLoop = true
-          continue
+      this.shotsThisStep = 0
+      /** Screenshots this step took: they go in one message after ALL the tool results (never between them). */
+      const shots: { id: string; name: string }[] = []
+      let shotsKept = false
+      try {
+        for (const call of calls) {
+          if (signal.aborted) break
+          const { result, title, quiet } = await this.execute(task, call, signal, snap, turn)
+          this.data.messages.push({ role: 'tool', tool_call_id: call.id, content: result.text })
+          if (result.screenshot) shots.push(result.screenshot)
+          if (quiet) {
+            // Keeping the checklist up to date isn't a step of the work: it doesn't use up the step
+            // limit, and it is kept from the guard, where a checklist update between two tries of
+            // the same failing command would make them look like progress. Nothing but checklist
+            // updates is going round in circles too.
+            if (++planOnly >= PLAN_ONLY_LIMIT) planLoop = true
+            continue
+          }
+          planOnly = 0
+          steps++
+          lastTitle = title
+          trip = guard.record(call.function.name, call.function.arguments, result.isError, result.text) ?? trip
         }
-        planOnly = 0
-        steps++
-        lastTitle = title
-        trip = guard.record(call.function.name, call.function.arguments, result.isError, result.text) ?? trip
+        if (signal.aborted) throw new StopTask()
+        if (shots.length) await this.pushScreenshots(shots)
+        shotsKept = true
+      } finally {
+        // Stopped (or failed) before the screenshots got their place in the history: nothing would ever remove their files.
+        if (!shotsKept && shots.length) await this.removeAttachments(shots.map((s) => s.id))
       }
-      if (signal.aborted) throw new StopTask()
 
       if (trip || planLoop) {
         const message =
@@ -1014,6 +1826,31 @@ export class ProjectSession {
     }
   }
 
+  /**
+   * One message made up for the screenshots of a step, after the step's tool results (a tool result can't carry a picture on
+   * many servers). It is marked `synthetic`, so nothing treats it as a request of the owner's. Screenshots of earlier steps of this
+   * task are replaced by text for the model from now on (selectImages), so their files are removed here: at most one per task stays.
+   */
+  private async pushScreenshots(shots: { id: string; name: string }[]): Promise<void> {
+    const older = this.data.messages.slice(this.taskStart).filter((m) => m.synthetic === 'screenshot')
+    this.data.messages.push({
+      role: 'user',
+      synthetic: 'screenshot',
+      content: [
+        { type: 'text', text: `[The screenshot${shots.length === 1 ? '' : 's'} from the check_page call${shots.length === 1 ? '' : 's'} above.]` },
+        ...shots.map((s) => ({ type: 'image' as const, attachment: s.id, name: s.name }))
+      ]
+    })
+    // Only the step's last screenshot is shown to the model (selectImages): the others of this step go too.
+    await this.removeAttachments([...imageIds(older), ...shots.slice(0, -1).map((s) => s.id)])
+  }
+
+  /** Deletes stored pictures by id (screenshots nothing shows any more); a failure is ignored. */
+  private async removeAttachments(ids: string[]): Promise<void> {
+    const store = this.deps.pdf?.attachments
+    if (store) for (const id of ids) await store.remove(this.root, id).catch(() => undefined)
+  }
+
   /** Puts the waiting notes into the conversation (and the timeline, where they now apply). */
   private deliverNotes(task: TaskRecord, cut?: { thinking: string }): void {
     const notes = this.notes.take()
@@ -1027,18 +1864,125 @@ export class ProjectSession {
     this.notice(message, 'warn', task.id)
     // Nobody is watching a batch task: stuck ends it as an error instead of waiting for a decision.
     if (this.unattended) throw new FriendlyError('Stopped: the agent got stuck.')
-    const answer = await this.ask({ kind: 'stuck', message, reason }, signal)
-    if (!answer || answer.kind !== 'stuck' || answer.decision === 'stop') throw new StopTask()
-    if (answer.decision === 'change') {
-      const said = answer.text?.trim()
-      if (said) this.addItem({ id: randomUUID(), kind: 'user', text: said, taskId: task.id })
-      this.data.messages.push({
-        role: 'user',
-        content: said
-          ? `[The owner paused you because you seemed stuck and says:] ${said}`
-          : '[The owner paused you because you seemed stuck and asks you to try a different approach. Think about why the last attempts failed and change course.]'
-      })
+    // Asked again after a refused or failed "Get help from another model".
+    for (;;) {
+      const others = this.helperModels(task, reason)
+      const answer = await this.ask({ kind: 'stuck', message, reason, ...(others.length ? { others } : {}) }, signal)
+      if (!answer || answer.kind !== 'stuck' || answer.decision === 'stop') throw new StopTask()
+      if (answer.decision === 'helper') {
+        // Never trusted: the client may be old, wrong or hostile. Checked against the list as it is now.
+        const refusal = this.helperRefusal(task, reason, answer)
+        if (refusal) {
+          this.notice(refusal, 'warn', task.id)
+          continue
+        }
+        if (await this.switchModel(task, answer.model, signal)) return
+        continue
+      }
+      if (answer.decision === 'change') {
+        const said = answer.text?.trim()
+        if (said) this.addItem({ id: randomUUID(), kind: 'user', text: said, taskId: task.id })
+        this.data.messages.push({
+          role: 'user',
+          content: said
+            ? `[The owner paused you because you seemed stuck and says:] ${said}`
+            : '[The owner paused you because you seemed stuck and asks you to try a different approach. Think about why the last attempts failed and change course.]'
+        })
+      }
+      return
     }
+  }
+
+  /**
+   * The models "Get help from another model" offers: every model the model picker shows except the one in use (a rental that is
+   * reconnecting can't take over now). None at the step limit (that pause isn't about being stuck), in batch, practice and
+   * "Check my app" tasks, and in a task that only runs saved checks.
+   */
+  private helperModels(task: TaskRecord, reason: GuardTrip | 'limit'): StuckHelperModel[] {
+    const current = this.taskModel
+    if (!current || reason === 'limit' || this.unattended || this.checking || task.re?.practice || task.request?.savedChecks) return []
+    return this.deps
+      .models()
+      .filter((m) => m.id !== current.model && !m.rental?.reconnecting)
+      .sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.id.localeCompare(b.id))
+      .map((m) => ({ id: m.id, label: shortModelName(m.id), where: m.cloud ? 'cloud' : m.rental ? 'rental' : 'local' }))
+  }
+
+  /** Why a "helper" answer can't be followed (null: it can). A rental's or an OpenRouter model needs the owner's explicit yes. */
+  private helperRefusal(task: TaskRecord, reason: GuardTrip | 'limit', answer: { model?: unknown; offMachineOk?: unknown }): string | null {
+    const offered = this.helperModels(task, reason)
+    if (!offered.length) return "Getting help from another model isn't possible in this task."
+    const id = answer.model
+    if (typeof id !== 'string' || !id) return 'No model was chosen. Choose one of the models in the list.'
+    if (id === this.taskModel?.model) return `${shortModelName(id)} is already working on this task. Choose another model.`
+    const info = offered.find((m) => m.id === id)
+    if (!info) return `${shortModelName(id)} isn't in RulZ LLM Suite's model list now. Choose another model.`
+    if (info.where === 'cloud' && answer.offMachineOk !== true) return CLOUD_NEEDS_YES
+    if (info.where === 'rental' && answer.offMachineOk !== true) return RENTAL_NEEDS_YES
+    return null
+  }
+
+  /**
+   * Carries on the running task with another model: its mode settings and request headers, its context, whether it sees pictures,
+   * and a fresh token-count correction. The settings are not changed. When it can't be loaded, the task goes back to the model it
+   * had (loaded again if the Suite unloaded it meanwhile) and false is returned, so the question is asked again.
+   */
+  private async switchModel(task: TaskRecord, id: string, signal: AbortSignal): Promise<boolean> {
+    const info = this.deps.models().find((m) => m.id === id)
+    const before = { model: this.taskModel!, mode: this.taskMode, nCtx: this.nCtx, vision: this.taskVision, scale: this.scale, scaleModel: this.scaleModel }
+    const name = shortModelName(id)
+    this.setStatus({ phase: 'loading', text: `Loading ${name}… (this can take a minute)` })
+    try {
+      // The mode settings first: they decide the headers prepareModel's requests carry (a rental's model is refused without them).
+      this.taskModel = { model: id, rental: !!info?.rental, cloud: !!info?.cloud }
+      this.taskMode = await this.readModes(task, id, !!info?.rental, !!info?.cloud, signal)
+      // Asked, not taken from the cache: properties cached by an earlier task say nothing about whether it loads now.
+      this.deps.client.forgetProps(id)
+      this.nCtx = await this.prepareModel(id, signal, { named: true, strict: true })
+      // Stop pressed while the model list or the properties were read (not every request there takes the signal): nothing is committed.
+      if (signal.aborted) throw new StopTask()
+    } catch (e) {
+      if (signal.aborted) throw new StopTask()
+      this.taskModel = before.model
+      this.taskMode = before.mode
+      this.taskVision = before.vision
+      this.nCtx = before.nCtx
+      this.scale = before.scale
+      this.scaleModel = before.scaleModel
+      const why = e instanceof FriendlyError ? e.message : friendlyServerError(e)
+      this.notice(`I couldn't load ${name} (${why}), so this task stays with ${shortModelName(before.model.model)}.`, 'warn', task.id)
+      // The Suite may have unloaded the first model to make room: it is asked again (which loads it). Its cached properties (the
+      // chat template behind the tool-argument fix, and vision) are replaced only by an answer: a failed request keeps them and the
+      // vision flag just restored. A model that fails to load (503) or a rental that says no ends the task as usual.
+      const old = before.model.model
+      const refreshed = await this.deps.client.modelProps(old, signal, this.requestHeaders(), true).then(
+        () => true,
+        (err: unknown) => {
+          if (signal.aborted || (err as { status?: number }).status === 503 || isModelTrouble(err)) throw err
+          return false
+        }
+      )
+      this.nCtx = await this.prepareModel(old, signal, { named: true })
+      if (!refreshed) this.taskVision = before.vision
+      return false
+    }
+    // The correction learnt from the old model's token counts says nothing about the new one's.
+    this.scale = 1
+    this.scaleModel = id
+    // Loaded extra tools were capped by the old context: their definitions alone could fill a smaller one, and tidying up the
+    // history can't shrink them.
+    const unloaded = this.loadTools([])
+    if (this.recorded(task) && !this.recordingStopped) {
+      this.notice('Recording for training stopped: this task now uses two models.', 'info', task.id)
+    }
+    this.recordingStopped = true
+    this.notice(`Switched to ${name} for the rest of this task.`, 'info', task.id)
+    if (unloaded.length) {
+      this.notice(`To fit ${name}'s smaller working memory, these extra tools were unloaded: ${unloaded.map((t) => t.qualifiedName).join(', ')}.`, 'info', task.id)
+    }
+    // The new model is told it takes over (for the model only, not shown as a message of the owner's).
+    this.data.messages.push({ role: 'user', content: helperNote(unloaded.map((t) => t.qualifiedName)) })
+    return true
   }
 
   private ask(req: DistributiveOmit<PendingPrompt, 'id'>, signal: AbortSignal): Promise<PromptAnswer | null> {
@@ -1085,7 +2029,8 @@ export class ProjectSession {
   }
 
   private reRecording(task: TaskRecord): Record<string, string> {
-    if (!this.recorded(task)) return {}
+    // A task that switched models is recorded no further: a training sample never mixes two models.
+    if (this.recordingStopped || !this.recorded(task)) return {}
     const id = `agent-${task.id}`
     if (!this.reDescribed.has(task.id)) {
       this.reDescribed.add(task.id)
@@ -1107,10 +2052,10 @@ export class ProjectSession {
   /** Checks a practice task's answer with RulZ LLM Suite and grades the recorded session. */
   private async gradePractice(task: TaskRecord, signal: AbortSignal): Promise<void> {
     const p = task.re!.practice!
-    const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
+    const last = [...this.data.messages].reverse().find((m) => m.role === 'assistant' && contentText(m.content).trim())
     try {
       // Stop must not wait for the server's answer (up to a minute): the client takes no signal, so the wait is cut here.
-      const r = await abortable(this.deps.client.gradePractice(p.taskId, task.re!.target, last?.content ?? ''), signal)
+      const r = await abortable(this.deps.client.gradePractice(p.taskId, task.re!.target, last ? contentText(last.content) : ''), signal)
       Object.assign(p, { answer: r.answer, expected: r.expected, passed: r.passed })
       if (r.passed) this.notice(`✅ Practice solved: **${r.answer}** is right.`, 'ok', task.id)
       else if (!r.answer) this.notice(`❌ No \`ANSWER:\` line in the reply, so the practice task counts as failed. The answer was **${r.expected}**.`, 'warn', task.id)
@@ -1144,15 +2089,20 @@ export class ProjectSession {
         memory: this.data.memory,
         pdfs: this.taskPdfs,
         skills: this.taskSkills,
+        savedChecks: this.taskChecks ?? undefined,
         instructions: this.deps.settings().instructions,
         extraTools: this.extraServers.length
           ? { servers: this.extraServers.map(serverLabel), advice: this.deps.toolServers?.instructions().map((i) => ({ ...i, server: serverLabel(i.server) })) ?? [] }
           : undefined,
+        vision: this.taskVision,
+        screenshots: this.screenshotsOffered(),
         // Part of the system string, so the context budget below counts it.
         suitePrompt: this.taskMode ? (modePrompt(this.taskMode.mode, this.taskMode.modes) ?? undefined) : undefined
       })
       this.noteBackground()
-      const fit = fitMessages(this.data.messages, budget, estimateTokens(system) + estimateTokens(JSON.stringify(this.toolDefs())))
+      // The pictures that go along (see selectImages) count in the budget; the others are already text.
+      const view = selectImages(this.data.messages, this.taskStart, this.taskVision)
+      const fit = fitMessages(view, budget, estimateTokens(system) + estimateTokens(JSON.stringify(this.toolDefs())))
       // Fitting the budget isn't enough if the reply would get less room than it needs.
       const roomy = nCtx - Math.ceil(fit.tokens * this.scale) - 256 >= minReply
       const range = (fit.fits && roomy) || attempt >= 3 ? null : summaryRange(this.data.messages, this.taskStart)
@@ -1174,7 +2124,7 @@ export class ProjectSession {
     const text = note || NO_BACKGROUND_NOTE
     const last = this.data.messages[this.data.messages.length - 1]
     if (!last || (last.role !== 'user' && last.role !== 'tool')) return
-    last.content = `${last.content}\n\n${text}`
+    last.content = appendText(last.content, text)
     this.lastBackgroundNote = note
   }
 
@@ -1208,6 +2158,8 @@ export class ProjectSession {
     }
     this.data.summary = summary
     this.data.messages.splice(range.from, range.to - range.from)
+    // Screenshots in what was folded away are of no use any more.
+    void this.releasePdfs(imageIds(part.filter((m) => m.synthetic)).map((id) => ({ id })))
     if (range.to <= this.taskStart) this.taskStart -= range.to - range.from
     // The note may have been in what was folded away; it is said again if anything still runs.
     this.lastBackgroundNote = lastBackgroundNoteIn(this.data.messages)
@@ -1268,6 +2220,7 @@ export class ProjectSession {
     try {
       // The sampling goes first: nothing in it can replace the model, the messages, the tools or the reply length.
       result = await this.deps.client.streamTurn({ ...sampling, model, messages, tools, max_tokens: maxTokens }, turnSignal, {
+        loadImage: async (id) => this.deps.pdf?.attachments.readImage(this.root, id) ?? null,
         onProgress: (done, total) => {
           if (total > 4000) this.setStatus({ phase: 'thinking', text: `Reading the project notes… ${Math.round((done / total) * 100)}%` })
         },
@@ -1361,8 +2314,13 @@ export class ProjectSession {
   private toolDefs(): unknown[] {
     // read_pdf is read-only like read_file, so it needs no approval; practice tasks never get it.
     // load_skill likewise (it only returns text), and only in an RE task that has skills.
-    const files = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
-    const builtIn = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
+    const all = this.pdfOffered() ? TOOLS_WITH_PDF : TOOL_DEFS
+    const files = this.checking ? all.filter((t) => !CHECK_REFUSED.has(t.function.name)) : all
+    const withSkills = this.skillsOffered() ? [...files, SKILL_TOOL_DEF] : files
+    const saving = this.savingOffered() ? [...withSkills, SAVE_CHECK_DEF] : withSkills
+    const withSave = this.practiceOnly ? saving.filter((t) => !PRACTICE_REFUSED.has(t.function.name)) : saving
+    // check_page's screenshot argument is in the schema only for a model that can see pictures.
+    const builtIn = this.screenshotsOffered() ? withScreenshotOption(withSave) : withSave
     if (!this.extraServers.length) return builtIn
     const loaded = [...this.loaded.values()].map((t) => ({
       type: 'function' as const,
@@ -1466,6 +2424,10 @@ export class ProjectSession {
         : ''
       return finish({ text: parsed.error + cut, isError: true })
     }
+    // A coding practice task: commands and outside tools are refused before anything is asked or run.
+    if (this.practiceOnly && (PRACTICE_REFUSED.has(name) || EXTRA_TOOL_NAMES.has(name) || name.includes('__'))) {
+      return finish({ text: `Refused: ${PRACTICE_REFUSAL}`, isError: true }, 'refused', PRACTICE_REFUSAL)
+    }
     const known = TOOL_NAMES.has(name) || (this.extraServers.length > 0 && EXTRA_TOOL_NAMES.has(name))
     const extra = known
       ? undefined
@@ -1476,6 +2438,10 @@ export class ProjectSession {
           }
           return undefined
         })
+    // A check only looks: the tools that change files are not offered, and refused when called anyway.
+    if (this.checking && CHECK_REFUSED.has(name)) {
+      return finish({ text: `${name} is not available in this task: "Check my app" only looks and never changes files. Describe the problem in your report instead.`, isError: true })
+    }
     // Not offered (no PDF reader here, or a practice task): refused even when the model calls it anyway.
     if (name === PDF_TOOL && !this.pdfOffered()) {
       return finish({ text: this.deps.pdf ? 'read_pdf is not available in this task.' : 'PDF reading is not available here.', isError: true })
@@ -1486,7 +2452,7 @@ export class ProjectSession {
     }
     if (!known && !extra) {
       const more = this.extraServers.length ? ' Tools from the tool servers are found with find_tools and loaded with load_tools.' : ''
-      const names = [...TOOL_NAMES].filter((n) => (n !== PDF_TOOL || this.pdfOffered()) && (n !== SKILL_TOOL || this.skillsOffered()))
+      const names = [...TOOL_NAMES].filter((n) => (n !== PDF_TOOL || this.pdfOffered()) && (n !== SKILL_TOOL || this.skillsOffered()) && (n !== SAVE_CHECK_TOOL || this.savingOffered()))
       return finish({ text: `There is no tool named "${name}". The tools are: ${names.join(', ')}.${more}`, isError: true })
     }
 
@@ -1497,7 +2463,8 @@ export class ProjectSession {
       // A command can change anything, so ask the restore point; a file tool says what it changed.
       // (A background command has only just started, so there is nothing to see yet; the look at
       // the end of the task covers what it changes.)
-      if (name === 'run_command') {
+      // Trying out a page can change files too: a local server may save what a click sends it.
+      if (name === 'run_command' || (name === 'check_page' && hasPageActions(args)) || name === SAVE_CHECK_TOOL) {
         if (snap) await this.refreshFiles(task, snap, { rescan: false }).catch(() => undefined)
       } else if (result.changed?.length && snap) {
         await this.refreshFiles(task, snap, { changed: result.changed }).catch(() => undefined)
@@ -1520,20 +2487,28 @@ export class ProjectSession {
   private async approve(
     step: Step,
     actions: ActionKind | ActionKind[],
-    what: { action: string; detail: string; risk?: string },
-    signal: AbortSignal
+    what: { action: string; detail: string; risk?: string; why?: string },
+    signal: AbortSignal,
+    /**
+     * A question the app asks for itself (starting the app or trying pages for the saved checks): "Allow for this task"
+     * then counts once and never covers what the model does later in the task.
+     */
+    opts: { oneTime?: boolean } = {}
   ): Promise<boolean> {
     const list = Array.isArray(actions) ? actions : [actions]
+    // A coding practice task asks nobody: changing files in its own folder and trying its own page are allowed (the file
+    // tools never reach outside the folder), anything else is denied.
+    if (this.practiceOnly) return list.every((a) => a.type === 'read' || a.type === 'write' || a.type === 'delete' || a.type === 'page')
     const level = this.deps.settings().approval
     if (!list.some((a) => needsApproval(level, a, this.allowed))) return true
     this.updateStep(step, { status: 'waiting' })
-    const lastText = [...this.data.messages].reverse().find((m) => m.role === 'assistant')?.content.trim() ?? ''
-    const why = lastText ? (lastText.length > 500 ? `${lastText.slice(0, 500)}…` : lastText) : `${step.title}.`
+    const lastText = contentText([...this.data.messages].reverse().find((m) => m.role === 'assistant')?.content ?? '').trim()
+    const why = what.why ?? (lastText ? (lastText.length > 500 ? `${lastText.slice(0, 500)}…` : lastText) : `${step.title}.`)
     const answer = await this.ask({ kind: 'approval', action: what.action, why, risk: what.risk, detail: what.detail }, signal)
     if (!answer) throw new StopTask()
     this.updateStep(step, { status: 'running' })
     if (answer.kind !== 'approval' || answer.decision === 'deny') return false
-    if (answer.decision === 'allow-task') for (const a of list) this.allowed.add(approvalKey(a))
+    if (answer.decision === 'allow-task' && !opts.oneTime) for (const a of list) this.allowed.add(approvalKey(a))
     return true
   }
 
@@ -1549,7 +2524,9 @@ export class ProjectSession {
     const denied = (what: string): { denied: true; outcome: ToolOutcome } => ({
       denied: true,
       outcome: {
-        text: `The owner did not allow this (${what}). Don't try the same thing another way. Continue without it if you can, or use ask_user to ask what they would like instead.`,
+        text: this.practiceOnly
+          ? `Not allowed (${what}). ${PRACTICE_REFUSAL}`
+          : `The owner did not allow this (${what}). Don't try the same thing another way. Continue without it if you can, or use ask_user to ask what they would like instead.`,
         isError: true
       }
     })
@@ -1632,6 +2609,7 @@ export class ProjectSession {
         }
         if (name === 'start_background_command') {
           const id = this.background.run(command, root, onOutput)
+          if (this.checking) this.checkBackgroundIds.add(id)
           return { text: `Started in the background with id "${id}". Use check_background_command to see its output.`, isError: false }
         }
         const minutes = this.deps.settings().commandTimeoutMin
@@ -1655,12 +2633,119 @@ export class ProjectSession {
 
       case 'check_page': {
         if (!this.deps.checkPage) return { text: 'Checking pages is not available here.', isError: true }
-        const target = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
-        if (target instanceof Error) return { text: target.message, isError: true }
+        // A practice task may only open its own files: no address on this computer (another app or server).
+        if (this.practiceOnly) {
+          const refused = await practicePageRefusal(root, args.page ?? args.url ?? args.path)
+          if (refused) return { text: `Refused: ${refused} ${PRACTICE_REFUSAL}`, isError: true }
+        }
+        const found = await pageTarget(root, args.page ?? args.url ?? args.path).catch((e: Error) => e)
+        if (found instanceof Error) return { text: found.message, isError: true }
+        // In a practice task the window loads nothing but this folder's files.
+        const target: PageTarget = this.practiceOnly ? { ...found, practiceFolder: root } : found
+        const parsed = parsePageActions(args.actions)
+        if ('error' in parsed) return { text: parsed.error, isError: true }
+        const actions = parsed.actions
+        // Looking is read-only; clicking and typing in the page is asked about (at the careful level).
+        if (actions.length) {
+          const ok = await this.approve(
+            step,
+            { type: 'page' },
+            {
+              action: `Click and type in your app's page at ${target.url}`,
+              detail: `${target.url}\n\n${actions.map((a, i) => `${i + 1}. ${describePageAction(a)}`).join('\n')}`
+            },
+            signal
+          )
+          if (!ok) return denied(`try out the page ${target.url}`)
+        }
         const wait = typeof args.wait_seconds === 'number' ? Math.min(30, Math.max(0, args.wait_seconds)) : 2
-        const report = await this.deps.checkPage(target, wait * 1000, signal)
+        // A screenshot only when asked for, and only when the model sees pictures (the argument is not in its schema otherwise).
+        const wantShot = args.screenshot === true || args.screenshot === 'true'
+        const shotOk = wantShot && this.screenshotsOffered() && this.shotsThisStep < MAX_SCREENSHOTS_PER_STEP
+        const report = await this.deps.checkPage(target, wait * 1000, signal, actions.length ? actions : undefined, shotOk ? { screenshot: true } : undefined)
         if (signal.aborted) throw new StopTask()
-        return { text: formatPageReport(report), isError: pageHasProblems(report) }
+        let text = formatPageReport(report)
+        let screenshot: ToolOutcome['screenshot']
+        if (wantShot) {
+          const store = this.deps.pdf?.attachments
+          if (!this.screenshotsOffered()) text += "\n\nNo screenshot was taken: the model in use can't see images."
+          else if (!shotOk) text += `\n\nNo screenshot was taken: at most ${MAX_SCREENSHOTS_PER_STEP} screenshots come back from one step. Ask again in your next step.`
+          else if (report.screenshot && store) {
+            const saved = await store.addScreenshot(root, report.screenshot, `Screenshot of ${report.title || target.url}`).catch(() => null)
+            if (saved) {
+              this.shotsThisStep++
+              screenshot = { id: saved.id, name: saved.name }
+              text += '\n\nScreenshot taken; it is in the next message.'
+            } else text += '\n\nNo screenshot was taken: it could not be stored.'
+          } else text += `\n\nNo screenshot was taken${report.screenshotProblem ? `: ${report.screenshotProblem}` : ''}.`
+        }
+        return { text, isError: pageCheckFailed(report), ...(screenshot ? { screenshot } : {}) }
+      }
+
+      case SAVE_CHECK_TOOL: {
+        if (!this.savingOffered()) return { text: 'save_check is not available in this task.', isError: true }
+        if (!this.deps.checkPage) return { text: 'Checking pages is not available here, so checks cannot be saved.', isError: true }
+        const parsed = await parseSaveCheck(root, args)
+        if ('error' in parsed) return { text: parsed.error, isError: true }
+        const d = parsed.draft
+        const active = this.activeChecks()
+        const old = d.replaces ? active.find((c) => c.id === d.replaces) : undefined
+        if (d.replaces && !old) {
+          const have = active.length ? `The saved checks are: ${active.map((c) => `${c.id} ("${c.name}")`).join(', ')}.` : 'This project has no saved checks yet.'
+          return { text: `There is no saved check with the id "${d.replaces}" (it may have been replaced already). ${have}`, isError: true }
+        }
+        if (active.length - (old ? 1 : 0) >= MAX_ACTIVE_CHECKS) {
+          return { text: `This project already has ${MAX_ACTIVE_CHECKS} saved checks, the most it can have. Replace one that checks something similar (replaces = its id) instead.`, isError: true }
+        }
+        const check: SavedCheck = {
+          v: 1,
+          id: newCheckId(),
+          name: d.name,
+          page: d.page,
+          actions: d.actions,
+          expectText: d.expectText,
+          expectAbsent: d.expectAbsent,
+          createdBy: task.id,
+          createdAt: Date.now()
+        }
+        // The first run clicks and types in the page like check_page with actions, so it is asked about the same way (careful only).
+        const ok = await this.approve(step, { type: 'page' }, { action: `Click and type in your app's page to try the check "${check.name}"`, detail: describeCheck(check) }, signal)
+        if (!ok) return denied(`try out the page for the check "${check.name}"`)
+        // The same run as later ones, except that the app the model is running (a fixed port can't be used twice) is used first.
+        const budget = new Budget(CHECK_LIMIT_MS + APP_START_WAIT_MS)
+        let app: AppForChecks | null = null
+        let r: CheckOutcome
+        try {
+          if (check.page.kind === 'server') {
+            app = await this.appForChecks(task, signal, budget, true, d.origin)
+            if ('why' in app) {
+              return { text: `The check was not saved: it could not run, because ${app.why}. Start the app with start_background_command, then save the check again with its local address.`, isError: true }
+            }
+          }
+          r = await this.runOneCheck(check, app && 'origin' in app ? app.origin : undefined, signal, budget)
+        } finally {
+          if (app && 'stop' in app && app.stop) await app.stop().catch(() => undefined)
+        }
+        if (r.result !== 'works') {
+          const report = r.report ? `\n\nThe page check's report:\n${formatPageReport(r.report)}` : ''
+          return { text: `The check was not saved: ${r.result === 'broken' ? 'it fails now' : 'it could not run'} (${r.detail}). Fix the check (or the app) and save it again.${report}`, isError: true }
+        }
+        check.last = { at: Date.now(), result: 'works', detail: r.detail }
+        if (old) {
+          old.retiredBy = task.id
+          old.retiredAt = Date.now()
+        }
+        this.data.checks = [...(this.data.checks ?? []), check]
+        this.scheduleSave()
+        const detected = check.page.kind === 'server' && !this.data.runCommand ? await detectRunCommand(root) : null
+        const noStart =
+          check.page.kind === 'server' && !this.data.runCommand && (!detected || detected.startsWith(OPEN_PREFIX))
+            ? ' Note: no way to start the app is saved or can be worked out, so this check cannot run on its own later until "Run my app" knows how to start the app.'
+            : ''
+        return {
+          text: `Saved the check "${check.name}" (id ${check.id})${old ? `, replacing "${old.name}" (${old.id}), which is retired` : ''}. It passed just now. The app will run it by itself after every later task that changes files.${noStart}`,
+          isError: false
+        }
       }
 
       case 'find_tools': {

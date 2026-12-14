@@ -1,5 +1,6 @@
 // Types shared by the main process, the preload bridge and the renderer.
 import type { CloudModelTag } from './cloud'
+import type { EngineBuildRecord } from './engineUpdate'
 import type { RemoteHost } from './remote'
 
 export type Theme = 'dark' | 'light' | 'system'
@@ -213,6 +214,10 @@ export interface AppSettings {
   apiServer: ApiServerSettings
   /** Reverse engineering mode. */
   re: ReSettings
+  /** Builds the llama.cpp updater made (src/main/engine/updater.ts); main only, never set by the window. */
+  engineBuilds: EngineBuildRecord[]
+  /** The llama-server folder Switch back returns to ('' = none); main only. */
+  previousEngineDir: string
 }
 
 // ---------- Reverse engineering mode ----------
@@ -451,6 +456,11 @@ export interface ApiServerSettings {
    * "claude-sonnet-…"), answer with the loaded model or the default model instead of a 404.
    */
   unknownModelFallback: boolean
+  /**
+   * When a request's model would not fit in GPU memory and unloading idle models would make it fit, unload them and
+   * load (true); otherwise the request is refused with 409 model_wont_fit. Absent = off.
+   */
+  autoUnloadIdle?: boolean
 }
 
 export interface ApiServerStatus {
@@ -806,6 +816,46 @@ export interface InstanceErrorEvent {
   logTail: string[]
 }
 
+/** One idle model a load on this PC would unload to make room (VRAM-aware auto-unload). */
+export interface UnloadPlanItem {
+  instanceId: string
+  modelId: string
+  modelName: string
+  /** Estimated GPU memory it gives back (its own estimate, summed over its GPUs). */
+  freesBytes: number
+  /** The GPUs it runs on. */
+  gpus: number[]
+  /** When it was last used (ready or released by a request). */
+  lastUsedAt: number
+}
+
+/**
+ * The answer to a load from the window that would not fit in GPU memory while unloading some idle models would make it
+ * fit: nothing was unloaded or loaded; the window asks and loads again with the chosen LoadUnloadChoice.
+ */
+export interface LoadNeedsUnload {
+  needsUnload: true
+  modelId: string
+  modelName: string
+  unload: UnloadPlanItem[]
+  /** Asked again: the models confirmed before were no longer idle, loaded or enough. */
+  changed?: boolean
+  /** The question in one sentence (the API server's refusal says the same). */
+  message: string
+}
+
+/**
+ * How a load from the window treats a model that would not fit: 'ask' answers LoadNeedsUnload instead of loading,
+ * 'unload' unloads exactly these idle instances first (checked again in the load's turn), 'anyway' loads as before.
+ */
+/** Extra checks a window load asks main for (instances:load / instances:ensure). */
+export interface LoadGuard {
+  /** Refuse, with nothing unloaded, a load that would replace an instance something is using. */
+  refuseReloadInUse?: boolean
+}
+
+export type LoadUnloadChoice = { mode: 'ask' } | { mode: 'unload'; instanceIds: string[] } | { mode: 'anyway' }
+
 export interface GpuStat {
   index: number
   name: string
@@ -863,7 +913,80 @@ export interface ChatMessage {
   toolCalls?: ToolCall[]
   /** The user stopped this reply to add a note (Send now); the next user message carries its thinking. */
   interrupted?: boolean
+  /** The user's verdict on this assistant reply (thumbs up or down). Absent = unrated, which is what chats saved before ratings read as. */
+  rating?: 'up' | 'down'
+  /** The model's own text of this assistant reply, kept when the user first edited it (`content` is then the edited text). */
+  originalContent?: string
+  /** Replies to the same prompt that the user regenerated away before this one (oldest first, at most REPLACED_REPLIES_MAX). */
+  replacedReplies?: ReplacedReply[]
   createdAt: number
+}
+
+/** A reply the user regenerated away: what chat export needs to use it as the rejected side of a pair. */
+export interface ReplacedReply {
+  id: string
+  content: string
+  reasoning?: string
+  rating?: 'up' | 'down'
+  /** The reply ended on an error, was stopped, or hit the token limit, so it never counts as a rejected answer. */
+  incomplete?: boolean
+  createdAt: number
+}
+
+/** The most replaced replies one reply keeps. */
+export const REPLACED_REPLIES_MAX = 8
+
+/** What a regenerate keeps of the reply it removes (and of the ones that reply had already replaced); [] when it is not a plain text reply. */
+export function replacedRepliesOf(removed: ChatMessage | undefined): ReplacedReply[] {
+  if (!removed || removed.role !== 'assistant') return []
+  // A tool-call turn or an empty reply has no entry of its own, but what it had replaced is carried on.
+  if (removed.toolCalls?.length || (!removed.content.trim() && !removed.reasoning?.trim())) return (removed.replacedReplies ?? []).slice(-REPLACED_REPLIES_MAX)
+  const incomplete = !!removed.error || !!removed.interrupted || removed.stats?.stopReason === 'stopped' || removed.stats?.stopReason === 'length'
+  const mine: ReplacedReply = {
+    id: removed.id,
+    content: removed.content,
+    ...(removed.reasoning ? { reasoning: removed.reasoning } : {}),
+    ...(removed.rating ? { rating: removed.rating } : {}),
+    ...(incomplete ? { incomplete: true } : {}),
+    createdAt: removed.createdAt
+  }
+  return [...(removed.replacedReplies ?? []), mine].slice(-REPLACED_REPLIES_MAX)
+}
+
+/** The message after the user edited its text: an assistant reply keeps the model's own text the first time it changes. */
+export function editedReply(m: ChatMessage, content: string): ChatMessage {
+  const keep = m.role === 'assistant' && !m.toolCalls?.length && m.originalContent === undefined && m.content !== content
+  return { ...m, content, ...(keep ? { originalContent: m.content } : {}) }
+}
+
+/** Where a chat export reads its chats from. */
+export type ChatExportScope = { type: 'chat'; id: string } | { type: 'folder'; folder: string } | { type: 'all' }
+
+export interface ChatDocsExportRequest {
+  scope: ChatExportScope
+  format: 'markdown' | 'json'
+}
+
+export interface ChatDocsExportResult {
+  /** The folder the files went into. */
+  outDir: string
+  files: string[]
+  /** Chats that could not be read (id and why), left out. */
+  skipped: { id: string; reason: string }[]
+}
+
+export interface ChatTrainingExportRequest {
+  scope: ChatExportScope
+}
+
+export interface ChatTrainingExportResult {
+  outDir: string
+  /** Chats that could not be read, left out (also listed in manifest.json as `unreadable`). */
+  skipped: { id: string; reason: string }[]
+  train: number
+  pairs: number
+  chats: number
+  dropped: Record<string, number>
 }
 
 export interface Conversation {
@@ -891,6 +1014,11 @@ export interface Conversation {
   adapters?: LoadAdapter[] | null
   /** Goes up with every save by the practice pool; a window copy with an older number is stale and is not saved. */
   poolRev?: number
+  /**
+   * Replies a regenerate removed, waiting for the new reply to the message `afterId` (saved with the chat, so a failed load or a
+   * restart keeps them). The new reply takes them as its `replacedReplies`; a later send makes them stale.
+   */
+  pendingReplaced?: { afterId: string; replies: ReplacedReply[] }
 }
 
 export interface ConversationSummary {

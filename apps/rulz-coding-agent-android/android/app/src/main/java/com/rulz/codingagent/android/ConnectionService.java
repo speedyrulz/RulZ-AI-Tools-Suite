@@ -28,6 +28,8 @@ public class ConnectionService extends Service {
     static final int NOTIFICATION_ID = 7420;
     static final String EXTRA_TITLE = "title";
     static final String EXTRA_TEXT = "text";
+    static final String EXTRA_STATE = "state";
+    static final String EXTRA_PROJECT = "project";
     /** A task can't keep the phone awake longer than this. */
     private static final long MAX_BUSY_MS = 3 * 60 * 60 * 1000L;
 
@@ -35,6 +37,9 @@ public class ConnectionService extends Service {
     private static boolean busy;
     private static String title = "Connected";
     private static String text = "";
+    /** working, waiting, paused, idle or offline: for the tile and the widget. */
+    private static String state = "idle";
+    private static String project = "";
     private PowerManager.WakeLock wakeLock;
     private boolean destroyed;
 
@@ -57,13 +62,33 @@ public class ConnectionService extends Service {
         nm.createNotificationChannel(finished);
     }
 
-    /** Opens the app; `what` tells it where to go (rulzagent://open/<what>). */
-    static PendingIntent openApp(Context context, String what, int requestCode) {
-        Intent open = new Intent(context, MainActivity.class)
+    /** The intent that opens the app; `what` tells it where to go (rulzagent://open/<what>). */
+    static Intent openIntent(Context context, String what) {
+        return new Intent(context, MainActivity.class)
             .setAction(Intent.ACTION_VIEW)
             .setData(Uri.parse("rulzagent://open/" + what))
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        return PendingIntent.getActivity(context, requestCode, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** Opens the app; `what` tells it where to go (rulzagent://open/<what>). */
+    static PendingIntent openApp(Context context, String what, int requestCode) {
+        return PendingIntent.getActivity(context, requestCode, openIntent(context, what), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** What the tile and the widget show: { state, project }, or null while the background connection isn't running. */
+    static synchronized String[] agentState() {
+        if (running == null || running.destroyed) return null;
+        return new String[] { state, project };
+    }
+
+    /** Tells the tile and the widget that the state changed (or that the connection stopped). */
+    private static void refreshSurfaces(Context context) {
+        try {
+            AgentWidgetProvider.refresh(context);
+            AgentTileService.refresh(context);
+        } catch (RuntimeException e) {
+            // They are extras: never let them break the connection.
+        }
     }
 
     private static Notification build(Context context) {
@@ -82,17 +107,25 @@ public class ConnectionService extends Service {
             .build();
     }
 
+    /** Whether the background connection runs now (notification buttons are offered only then). */
+    static synchronized boolean isRunning() {
+        return running != null && !running.destroyed;
+    }
+
     /** Changes what the ongoing notification says. Works while the app is in the background. */
-    static synchronized boolean update(Context context, String newTitle, String newText) {
+    static synchronized boolean update(Context context, String newTitle, String newText, String newState, String newProject) {
         // Kept even while the service isn't running: the next start shows it.
         title = newTitle;
         text = newText;
+        state = newState;
+        project = newProject;
         if (running == null || running.destroyed) return false;
         try {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, build(running));
         } catch (SecurityException e) {
             // No permission to show notifications; the service keeps running anyway.
         }
+        refreshSurfaces(context.getApplicationContext());
         return true;
     }
 
@@ -102,6 +135,8 @@ public class ConnectionService extends Service {
         if (destroyed) return START_NOT_STICKY;
         if (intent != null && intent.hasExtra(EXTRA_TITLE)) title = intent.getStringExtra(EXTRA_TITLE);
         if (intent != null && intent.hasExtra(EXTRA_TEXT)) text = intent.getStringExtra(EXTRA_TEXT);
+        if (intent != null && intent.hasExtra(EXTRA_STATE)) state = intent.getStringExtra(EXTRA_STATE);
+        if (intent != null && intent.hasExtra(EXTRA_PROJECT)) project = intent.getStringExtra(EXTRA_PROJECT);
         createChannels(this);
         Notification notification = build(this);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -111,6 +146,7 @@ public class ConnectionService extends Service {
         }
         running = this;
         applyBusy();
+        refreshSurfaces(getApplicationContext());
         return START_NOT_STICKY;
       }
     }
@@ -144,6 +180,10 @@ public class ConnectionService extends Service {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
             wakeLock = null;
         }
+        // Outside the lock above: WaitingNotification takes its own lock and may ask isRunning().
+        WaitingNotification.backgroundStopped(getApplicationContext());
+        // Back to "Open the app to connect" (isRunning() is false by now).
+        refreshSurfaces(getApplicationContext());
         super.onDestroy();
     }
 

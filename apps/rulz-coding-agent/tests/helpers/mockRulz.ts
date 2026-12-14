@@ -57,6 +57,10 @@ export interface MockOptions {
   }[]
   template?: string
   nCtx?: number
+  /** What /props says about pictures, as llama-server does (`modalities.vision`). Without it the field is missing, like a server that says nothing. */
+  vision?: boolean | (() => boolean)
+  /** /props?model=: per model, its own context and vision, or an error status (a 503 is a model that failed to load). */
+  propsFor?: (model: string) => { status?: number; error?: string; nCtx?: number; vision?: boolean } | undefined
   turns?: MockTurn[] | ((req: MockRequest, index: number) => MockTurn)
   /** Answer the non-streamed requests (summaries): an error or a cost instead of the plain summary. */
   complete?: (req: MockRequest, index: number) => { status: number; error: string; code?: string } | { cost: number } | undefined
@@ -317,7 +321,14 @@ export async function startMockRulz(opts: MockOptions = {}) {
     if (url.pathname === '/props') {
       modeLog('/props', named ?? '')
       if (refuseRental(named)) return
-      return json(200, { chat_template: opts.template ?? QWEN_CODER_TEMPLATE, default_generation_settings: { n_ctx: opts.nCtx ?? 65536 } })
+      const own = opts.propsFor?.(named ?? '')
+      if (own?.status) return json(own.status, { error: { message: own.error ?? 'error' } })
+      const vision = own?.vision ?? (typeof opts.vision === 'function' ? opts.vision() : opts.vision)
+      return json(200, {
+        chat_template: opts.template ?? QWEN_CODER_TEMPLATE,
+        default_generation_settings: { n_ctx: own?.nCtx ?? opts.nCtx ?? 65536 },
+        ...(vision !== undefined ? { modalities: { vision } } : {})
+      })
     }
     if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req)) as MockRequest['body']

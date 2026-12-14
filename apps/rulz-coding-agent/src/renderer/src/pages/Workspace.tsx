@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, SlidersHorizontal, History, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, Settings, Square, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Copy, CornerDownRight, FolderOpen, Github, SlidersHorizontal, History, ListChecks, ListPlus, LoaderCircle, MessageSquarePlus, NotebookPen, Package, Paperclip, Pencil, Play, RotateCcw, ScanSearch, Settings, Sparkles, Square, Trash2, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
 import { ApprovalDialog } from '../components/ApprovalDialog'
@@ -7,7 +7,10 @@ import { CostMeter } from '../components/CostMeter'
 import { DraftMeter } from '../components/DraftMeter'
 import { HistoryDialog } from '../components/HistoryDialog'
 import { NotesDialog } from '../components/NotesDialog'
+import { ChecksDialog } from '../components/ChecksDialog'
+import { GithubDialog } from '../components/GithubDialog'
 import { PdfChip } from '../components/PdfChips'
+import { QueuePanel } from '../components/QueuePanel'
 import { ReDialog, useReOverview } from '../components/ReDialog'
 import { LogoMark } from '../components/Logo'
 import { Markdown } from '../components/Markdown'
@@ -16,17 +19,18 @@ import { RunPanel } from '../components/RunPanel'
 import { SidePanel } from '../components/SidePanel'
 import { modelLabel, rentalText } from '../components/common'
 import { ReloadBar } from '../components/ReloadBar'
-import { Button, Dialog, DropdownMenu, IconButton, Kbd, Textarea, Tooltip } from '../components/ui'
+import { Badge, Button, Dialog, DropdownMenu, IconButton, Kbd, Select, Textarea, Tooltip } from '../components/ui'
 import { errorMessage, invoke } from '../lib/api'
 import { cn } from '../lib/format'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { chipsOf, useAttachments } from '../stores/attachments'
 import { undoableTask, useWorkspace } from '../stores/workspace'
+import { useQueue } from '../stores/queue'
 import { ThemeToggle } from './Home'
 import { whyNotDelete, whyNotRedo } from '@shared/history'
-import { CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
-import { attachedLabel, MAX_PDFS_PER_MESSAGE } from '@shared/pdf'
-import type { TimelineItem } from '@shared/types'
+import { CLOUD_NOTE, CLOUD_NOTICE, cloudText, RENTAL_NOTE } from '@shared/modes'
+import { attachedLabelOf, MAX_IMAGES_PER_MESSAGE, MAX_PDFS_PER_MESSAGE } from '@shared/pdf'
+import type { StuckHelperModel, TimelineItem } from '@shared/types'
 import { splitThink, thinkingOpen } from '@shared/think'
 
 const EXAMPLES = [
@@ -84,13 +88,17 @@ function TopBar() {
   const stopRun = useWorkspace((s) => s.stopRun)
   const undo = useWorkspace((s) => s.undo)
   const share = useWorkspace((s) => s.share)
+  const check = useWorkspace((s) => s.check)
   const memory = useWorkspace((s) => s.memory)
   const setSettingsOpen = useApp((s) => s.setSettingsOpen)
+  const setCodingOpen = useApp((s) => s.setCodingOpen)
   const [confirmUndo, setConfirmUndo] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
+  const [checksOpen, setChecksOpen] = useState(false)
   const [reOpen, setReOpen] = useState(false)
   const [confirmShare, setConfirmShare] = useState(false)
+  const [githubOpen, setGithubOpen] = useState(false)
   const undoTask = undoableTask(tasks)
   // Labels show on wide windows; narrow ones keep the icons (the aria-label names the button).
   const label = (text: string) => <span className="hidden xl:inline">{text}</span>
@@ -130,6 +138,20 @@ function TopBar() {
           </Button>
         </span>
       </Tooltip>
+      <Tooltip content="Back up this project to a private repository in your GitHub account">
+        <span>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Save to GitHub" disabled={running} onClick={() => setGithubOpen(true)}>
+            <Github size={15} /> {label('Save to GitHub')}
+          </Button>
+        </span>
+      </Tooltip>
+      <Tooltip content="Run your app and try it out, without changing anything">
+        <span>
+          <Button className="h-9.5 px-3 text-sm" aria-label="Check my app" disabled={running} onClick={() => void check()}>
+            <ScanSearch size={15} /> {label('Check my app')}
+          </Button>
+        </span>
+      </Tooltip>
       <Tooltip content={undoTask ? `Put the project back to how it was before “${undoTask.title}”` : 'Nothing to undo yet'}>
         <span>
           <Button className="h-9.5 px-3 text-sm" aria-label="Undo last task" disabled={!undoTask || running} onClick={() => setConfirmUndo(true)}>
@@ -147,14 +169,26 @@ function TopBar() {
           <NotebookPen size={15} /> {label('Notes')}
         </Button>
       </Tooltip>
+      <Tooltip content="Saved checks: features that worked, tried again after every task that changes files">
+        <Button className="h-9.5 px-3 text-sm" aria-label="Checks" onClick={() => setChecksOpen(true)}>
+          <ListChecks size={15} /> {label('Checks')}
+        </Button>
+      </Tooltip>
       <Tooltip content="Reverse engineering: analyse or clone a program, practice tasks, and the sessions done so far">
         <Button className="h-9.5 px-3 text-sm" aria-label="Reverse engineering" onClick={() => setReOpen(true)}>
           <Binary size={15} /> {label('Reverse engineering')}
         </Button>
       </Tooltip>
+      <Tooltip content="Coding practice: small web pages the model builds on its own, graded by the app, and a scoreboard of models and settings">
+        <Button className="h-9.5 px-3 text-sm" aria-label="Coding practice" onClick={() => setCodingOpen(true)}>
+          <Trophy size={15} /> {label('Coding practice')}
+        </Button>
+      </Tooltip>
       <ReDialog open={reOpen} onOpenChange={setReOpen} />
       <HistoryDialog open={historyOpen} onOpenChange={setHistoryOpen} />
       <NotesDialog open={notesOpen} onOpenChange={setNotesOpen} />
+      <ChecksDialog open={checksOpen} onOpenChange={setChecksOpen} />
+      <GithubDialog open={githubOpen} onOpenChange={setGithubOpen} />
       <Dialog
         open={confirmShare}
         onOpenChange={setConfirmShare}
@@ -282,6 +316,8 @@ function ModelChip() {
 function Conversation() {
   const timeline = useWorkspace((s) => s.timeline)
   const running = useWorkspace((s) => s.running)
+  const fixCheck = useWorkspace((s) => s.fixCheck)
+  const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
   const status = useWorkspace((s) => s.status)
   const ref = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -313,7 +349,7 @@ function Conversation() {
           if (item.kind === 'user') {
             if (editing === item.id) return <EditRequest key={item.id} item={item} onClose={() => setEditing(null)} />
             return (
-              <div key={item.id} className="group flex flex-col items-end gap-1">
+              <div key={item.id} className="group flex flex-col items-end gap-1" data-task-request={item.taskId}>
                 {item.note && (
                   <span className="flex items-center gap-1 text-[11px] text-faint">
                     <CornerDownRight size={12} />
@@ -323,7 +359,7 @@ function Conversation() {
                 {item.attachments?.length ? (
                   <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
                     {item.attachments.map((a) => (
-                      <PdfChip key={a.id} name={a.name} pages={a.pages} />
+                      <PdfChip key={a.id} name={a.name} pages={a.pages} image={a.kind === 'image'} width={a.width} height={a.height} />
                     ))}
                   </div>
                 ) : null}
@@ -351,6 +387,16 @@ function Conversation() {
               {item.reveal && (
                 <Button size="sm" className="mt-1.5" onClick={() => void invoke('shell:showItem', item.reveal!)}>
                   <FolderOpen size={13} /> Show in folder
+                </Button>
+              )}
+              {item.fixCheck && item.taskId && (
+                <Button size="sm" className="mt-1.5" disabled={running} onClick={() => void fixCheck(item.taskId!)}>
+                  <Wrench size={13} /> Fix these
+                </Button>
+              )}
+              {item.changedOnPurpose && item.taskId && (
+                <Button size="sm" className="mt-1.5 ml-1.5" disabled={running} onClick={() => void changedOnPurpose(item.taskId!)}>
+                  <Check size={13} /> This changed on purpose
                 </Button>
               )}
             </div>
@@ -483,8 +529,8 @@ function MessageActions({ item, copyText, onEdit }: { item: TimelineItem; copyTe
 /** Edits the latest request in place; "Run again" undoes its file changes first, then runs the new text. */
 function EditRequest({ item, onClose }: { item: Extract<TimelineItem, { kind: 'user' }>; onClose: () => void }) {
   const pdfCount = item.attachments?.length ?? 0
-  // A message of PDFs only shows a label as its text; editing starts from an empty box.
-  const [text, setText] = useState(pdfCount && item.text === attachedLabel(pdfCount) ? '' : item.text)
+  // A message of PDFs and pictures only shows a label as its text; editing starts from an empty box.
+  const [text, setText] = useState(pdfCount && item.text === attachedLabelOf(item.attachments ?? []) ? '' : item.text)
   const ref = useRef<HTMLTextAreaElement>(null)
   const redo = useWorkspace((s) => s.redo)
   const running = useWorkspace((s) => s.running)
@@ -621,9 +667,13 @@ function PromptCard() {
   const answer = useWorkspace((s) => s.answer)
   const [changing, setChanging] = useState(false)
   const [text, setText] = useState('')
+  const [helping, setHelping] = useState(false)
+  const [helper, setHelper] = useState('')
   useEffect(() => {
     setChanging(false)
     setText('')
+    setHelping(false)
+    setHelper('')
   }, [prompt?.id])
 
   if (prompt?.kind === 'question') {
@@ -635,6 +685,9 @@ function PromptCard() {
   }
   if (prompt?.kind !== 'stuck') return null
   const limit = prompt.reason === 'limit'
+  // Only a computer that offers other models (0.29.0 or later, not at the step limit) gets the third choice.
+  const others = prompt.others ?? []
+  const chosen = others.find((m) => m.id === helper)
   return (
     <div className="mx-auto w-full max-w-3xl px-6">
       <div className="rounded-xl border border-warn/40 bg-warn/10 p-4">
@@ -649,6 +702,28 @@ function PromptCard() {
             onChange={(e) => setText(e.target.value)}
           />
         )}
+        {helping && others.length > 0 && (
+          <div className="mt-3 space-y-2">
+            <div className="text-[13px] text-muted">Another model carries on this task from here. Your model setting stays as it is: the next task uses it again.</div>
+            <Select aria-label="Model to get help from" value={helper} onChange={(e) => setHelper(e.target.value)} className="h-10 text-sm">
+              <option value="">Choose a model</option>
+              {others.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                  {helperMarker(m) ? `  (${helperMarker(m)})` : ''}
+                </option>
+              ))}
+            </Select>
+            {chosen && chosen.where !== 'local' && (
+              <div className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">
+                <div className="mb-1 flex items-center gap-2">
+                  <Badge tone="warn">{helperMarker(chosen)}</Badge>
+                </div>
+                {chosen.where === 'cloud' ? CLOUD_NOTE : RENTAL_NOTE}
+              </div>
+            )}
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap gap-2">
           <Button variant="primary" onClick={() => answer({ kind: 'stuck', decision: 'continue' })}>
             Keep going
@@ -659,6 +734,20 @@ function PromptCard() {
             ) : (
               <Button onClick={() => setChanging(true)}>Try another way</Button>
             ))}
+          {others.length > 0 &&
+            (helping ? (
+              <Button
+                disabled={!chosen}
+                onClick={() => chosen && answer({ kind: 'stuck', decision: 'helper', model: chosen.id, ...(chosen.where !== 'local' ? { offMachineOk: true } : {}) })}
+              >
+                <Sparkles size={14} />
+                {chosen?.where === 'cloud' ? 'Yes, send this task to OpenRouter' : chosen?.where === 'rental' ? 'Yes, use the rented computer' : 'Use this model'}
+              </Button>
+            ) : (
+              <Button onClick={() => setHelping(true)}>
+                <Sparkles size={14} /> Get help from another model
+              </Button>
+            ))}
           <Button variant="ghost" onClick={() => answer({ kind: 'stuck', decision: 'stop' })}>
             Stop
           </Button>
@@ -666,6 +755,11 @@ function PromptCard() {
       </div>
     </div>
   )
+}
+
+/** "Rented computer" / "OpenRouter, costs money" next to a model offered to carry on a stuck task; empty for one on this computer. */
+function helperMarker(m: StuckHelperModel): string {
+  return m.where === 'cloud' ? 'OpenRouter, costs money' : m.where === 'rental' ? 'Rented computer' : ''
 }
 
 function Composer() {
@@ -684,6 +778,7 @@ function Composer() {
   const attachPaths = useAttachments((s) => s.attachPaths)
   const removeChip = useAttachments((s) => s.remove)
   const clearSent = useAttachments((s) => s.clearSent)
+  const addToQueue = useQueue((s) => s.add)
   const [text, setText] = useState('')
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
@@ -743,10 +838,23 @@ function Composer() {
     }
   }
 
+  /** Queued requests carry text only; adding is allowed at any time, also while a task or the queue runs. */
+  const canQueue = connected && !!projectPath && !answering && !!text.trim() && chips.length === 0
+  const queueIt = async (): Promise<void> => {
+    if (!canQueue || sending.current) return
+    const sent = text
+    sending.current = true
+    try {
+      if (await addToQueue(sent)) setText((current) => (current === sent ? '' : current))
+    } finally {
+      sending.current = false
+    }
+  }
+
   const pickPdfs = async (): Promise<void> => {
     if (!canAttach || !projectPath) return
     try {
-      const paths = await invoke('dialog:pickPdfs', { title: 'Attach PDFs' })
+      const paths = await invoke('dialog:pickPdfs', { title: 'Attach files', images: true })
       if (paths.length) attachPaths(projectPath, paths)
     } catch (e) {
       toast.error(errorMessage(e))
@@ -760,7 +868,7 @@ function Composer() {
     const files = [...e.dataTransfer.files]
     if (!files.length) return
     if (!canAttach || !projectPath) {
-      toast.error(running ? 'PDFs can be attached when you start a task, not while one is running.' : 'PDFs can’t be attached right now.')
+      toast.error(running ? 'Files can be attached when you start a task, not while one is running.' : 'Files can’t be attached right now.')
       return
     }
     attachFiles(projectPath, files)
@@ -769,6 +877,7 @@ function Composer() {
   return (
     <div className="mx-auto w-full max-w-3xl px-6 pt-3 pb-5">
       <ReloadBar mode="coding" className="mb-2" />
+      <QueuePanel />
       {running && notes.length > 0 && (
         <div className="mb-2 flex flex-col gap-1.5">
           {notes.map((n) => (
@@ -808,9 +917,9 @@ function Composer() {
         onDrop={onDrop}
       >
         {chips.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1.5" aria-label="Attached PDFs">
+          <div className="flex flex-wrap gap-1.5 px-1 pt-0.5 pb-1.5" aria-label="Attached files">
             {chips.map((c) => (
-              <PdfChip key={c.key} name={c.name} pages={c.pages} busy={c.busy} onRemove={() => void removeChip(projectPath!, c.key)} />
+              <PdfChip key={c.key} name={c.name} pages={c.pages} image={c.image} width={c.width} height={c.height} busy={c.busy} onRemove={() => void removeChip(projectPath!, c.key)} />
             ))}
           </div>
         )}
@@ -835,7 +944,7 @@ function Composer() {
         />
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 items-center gap-1">
-            <IconButton size="sm" label="Attach PDFs" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE} onClick={() => void pickPdfs()}>
+            <IconButton size="sm" label="Attach PDFs and pictures" disabled={!canAttach || chips.length >= MAX_PDFS_PER_MESSAGE + MAX_IMAGES_PER_MESSAGE} onClick={() => void pickPdfs()}>
               <Paperclip size={16} />
             </IconButton>
             <span className="min-w-0 truncate text-[11px] text-faint">
@@ -854,6 +963,21 @@ function Composer() {
             <DraftMeter />
             <CostMeter />
             <ContextMeter />
+            {!answering &&
+              (noting ? (
+                // While a task runs the row is full (Now, Add note, Stop): the icon alone.
+                <IconButton label="Add to queue" disabled={!canQueue} onClick={() => void queueIt()}>
+                  <ListPlus size={16} />
+                </IconButton>
+              ) : (
+                <Tooltip content={chips.length ? 'Queued requests can’t have attachments' : 'Run this after the tasks before it, one after another'}>
+                  <span>
+                    <Button className="h-10 px-3 text-sm" disabled={!canQueue} onClick={() => void queueIt()}>
+                      <ListPlus size={15} /> Add to queue
+                    </Button>
+                  </span>
+                </Tooltip>
+              ))}
             {noting && (
               <>
                 <Tooltip content="Stop my current reply and apply this note now (running commands keep going) · Ctrl+Enter">

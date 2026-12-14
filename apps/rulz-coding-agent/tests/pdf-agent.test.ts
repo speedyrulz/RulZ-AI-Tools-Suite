@@ -300,30 +300,48 @@ describe('read_pdf in the agent loop', () => {
     }
   }, 60_000)
 
-  it('stops a read when the owner presses Stop', async () => {
+  // A reader that never finishes until the read is stopped. Stop can arrive before the reader is called (it is only
+  // called after the path checks and the file read), and an abort that already happened fires no event, so the
+  // signal is checked first, as the real reader does.
+  function stoppableReader(): { reader: PdfReader; started: () => boolean } {
     let started = false
+    const stopped = (): Error => Object.assign(new Error('The read was stopped.'), { code: 'stopped' })
     const reader: PdfReader = {
       run: (_data, job, signal) => {
         if (job.type === 'pages' && (job as { maxChars?: number }).maxChars === 0) return Promise.resolve({ pageCount: 1, title: '', pages: [] })
         started = true
-        return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(Object.assign(new Error('The read was stopped.'), { code: 'stopped' }))))
+        if (signal?.aborted) return Promise.reject(stopped())
+        return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(stopped()), { once: true }))
       }
     }
+    return { reader, started: () => started }
+  }
+
+  // delay: null stops at once, in the same turn the step is reported, so the signal is already aborted when the
+  // reader is reached; a number stops after that many ms (the reader is usually waiting by then).
+  it.each([
+    ['before the reader starts', null],
+    ['while the reader waits', 50]
+  ])('stops a read when the owner presses Stop %s', async (_name, delay) => {
+    const { reader, started } = stoppableReader()
     const h = await harness([{ content: 'x', toolCalls: [call('read_pdf', { path: 'a.pdf' })] }], {
       reader,
       onEvent: (e, s) => {
-        if (e.type === 'step' && e.step.tool === 'read_pdf' && e.step.status === 'running') setTimeout(() => s.stop(), 50)
+        if (e.type === 'step' && e.step.tool === 'read_pdf' && e.step.status === 'running') {
+          if (delay === null) s.stop()
+          else setTimeout(() => s.stop(), delay)
+        }
       }
     })
     try {
       writeFileSync(join(h.root, 'a.pdf'), buildPdf([['hi']]))
       const task = await h.run('Read it')
-      expect(started).toBe(true)
       expect(task.outcome).toBe('stopped')
+      if (delay !== null) expect(started()).toBe(true)
     } finally {
       await h.close()
     }
-  }, 60_000)
+  }, 20_000)
 })
 
 describe('attachments on a message', () => {
@@ -344,8 +362,9 @@ describe('attachments on a message', () => {
       await expect(h.session.attachmentsFor([a.id.toUpperCase()])).rejects.toThrow(/not known/)
       await expect(h.session.attachmentsFor([elsewhere.id])).rejects.toThrow(/not known/)
       await expect(h.session.attachmentsFor(['0'.repeat(16)])).rejects.toThrow(/not known/)
-      const eleven = Array.from({ length: 11 }, (_, i) => i.toString(16).padStart(16, '0'))
-      await expect(h.session.attachmentsFor(eleven)).rejects.toThrow(/At most 10/)
+      // More than 10 PDFs plus 4 images in one message is refused before any id is looked up.
+      const fifteen = Array.from({ length: 15 }, (_, i) => i.toString(16).padStart(16, '0'))
+      await expect(h.session.attachmentsFor(fifteen)).rejects.toThrow(/At most 10 PDFs and 4 images/)
       await h.store.remove(h.root, b.id)
       await expect(h.session.attachmentsFor([a.id, b.id])).rejects.toThrow(/not known/)
       await expect(startArguments(h.session, 5, [])).rejects.toThrow(/must be text/)

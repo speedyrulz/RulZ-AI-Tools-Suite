@@ -1,24 +1,32 @@
 import { promises as fs } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, powerSaveBlocker, shell } from 'electron'
 import { CANDIDATE_URLS } from '@shared/defaults'
 import { chooseModel } from '@shared/modes'
-import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, Theme, ToolServersInfo } from '@shared/types'
+import type { ConnectionInfo, FolderListing, ModelActivity, ProjectInfo, ProjectState, RunState, Theme, ToolServersInfo } from '@shared/types'
 import { ToolServers } from './mcp/toolServers'
-import { FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
+import { CHECK_SHOWN, CHECK_TASK, FIX_RUN_SHOWN, fixRunTask, SHARE_SHOWN, SHARE_TASK, systemPrompt } from './agent/prompt'
 import { childPids } from './agent/childPids'
 import { ProjectSession } from './agent/session'
 import { BatchRunner, BatchStore } from './agent/batch'
+import { codingKitDir } from './agent/codingKit'
+import { CODING_ACTIVE_MESSAGE, CODING_HANDS_OFF_CHANNELS, CODING_OWNER, CodingRunner, CodingStore, codingHoldsConnection, codingRefusesSettings, practiceKeys, readCodingIdentity } from './agent/codingRuns'
+import { QueueRunner, queueRefusesSettings } from './agent/queue'
 import { reOverviewWithSkills } from './agent/reSkills'
 import { buildReTask } from './agent/reTasks'
 import { AttachmentStore } from './agent/attachments'
+import { nativeDecoder } from './project/nativeImages'
 import { pdfHandlers, startArguments } from './agent/pdfHandlers'
 import { PdfWorkerReader, pdfCmapDir } from './pdf/reader'
-import { broadcast, currentCaller, handle, invokeHandler, onBroadcast } from './ipc'
+import { broadcast, currentCaller, handle, invokeHandler, onBroadcast, setGate, WINDOW_CALLER } from './ipc'
+import { GithubSaver, type SaveTarget } from './github/save'
+import { ProcessRunner } from './github/tools'
+import { phoneDiff, projectFileHandlers } from './project/projectFiles'
 import { checkPageInWindow } from './project/pageWindow'
 import { AppRunner } from './project/runApp'
 import { CopySnapshots, GitSnapshots, gitInstalled, type Snapshotter } from './project/snapshots'
+import { cleanupPractice, insideRoot, removeRunFolders } from './project/practiceCleanup'
 import { ProjectSwitcher } from './project/projectSwitch'
 import { ProjectStore } from './project/store'
 import { PhoneAccess } from './remote/access'
@@ -30,6 +38,8 @@ const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
 
 /** The longest quitting waits for the running task to stop and the project to be saved. */
 const QUIT_WAIT_MS = 3000
+/** Of that, how long quitting waits for a coding practice run to wind down before the session is closed. */
+const CODING_QUIT_WAIT_MS = 1500
 
 // Tests run with their own data folder.
 if (process.env.RULZ_AGENT_USER_DATA) app.setPath('userData', resolve(process.env.RULZ_AGENT_USER_DATA))
@@ -134,7 +144,7 @@ async function main(): Promise<void> {
     workerPath: join(__dirname, 'pdfWorker.js'),
     cmapDir: () => pdfCmapDir(app.isPackaged, process.resourcesPath, __dirname)
   })
-  const attachments = new AttachmentStore(userData, pdfReader)
+  const attachments = new AttachmentStore(userData, pdfReader, { images: nativeDecoder })
   const hasGit = await gitInstalled()
   // Shells left running by a crash are stopped now. Not waited for: finding them after a crash
   // can take PowerShell a few seconds, and shells started meanwhile are recorded all the same.
@@ -153,6 +163,8 @@ async function main(): Promise<void> {
     const s = settings.get()
     return [s.serverUrl, s.lastServerUrl].filter(Boolean).map(normalizeUrl)
   }
+  /** Set once the coding runner exists (below). */
+  let codingRunning = (): boolean => false
   const setConnection = (next: ConnectionInfo): void => {
     if (next.url !== connection.url) client.reset()
     const changed = JSON.stringify(next) !== JSON.stringify(connection)
@@ -170,6 +182,8 @@ async function main(): Promise<void> {
     const promise: Promise<ConnectionInfo> = findServer(candidates(), settings.get().apiKey, ownAddresses())
       .then((info) => {
         if (gen !== generation) return connect()
+        // A coding practice run measures one server: its address never changes under it (see codingHoldsConnection).
+        if (codingHoldsConnection(codingRunning(), connection, info)) return connection
         if (info.status === 'connected') failedAttempts = 0
         else if (connection.status === 'connected') {
           // One slow answer while a task runs (the server busy reading a long prompt, say) must not
@@ -251,8 +265,87 @@ async function main(): Promise<void> {
       return c.ok ? c.model : settings.get().model
     },
     model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
+    // Checked again right where the run takes the lock (the overview read before it takes a moment).
+    othersIdle: () => {
+      queue.assertIdle()
+      coding.assertIdle()
+      github.assertIdle()
+    },
     broadcast: (state) => broadcast('batch:changed', state)
   })
+
+  // ---- The task queue (attended: approvals and questions wait for the owner; the loop lives here too) ----
+  const queue = new QueueRunner({
+    session: () => session,
+    model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
+    batchActive: () => batch.active,
+    otherActive: () => {
+      if (coding.active) return CODING_ACTIVE_MESSAGE
+      try {
+        github.assertIdle()
+        return null
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e)
+      }
+    },
+    broadcast: (state) => broadcast('queue:changed', state),
+    sleep: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: (id) => powerSaveBlocker.stop(id) }
+  })
+  // ---- Save to GitHub (this computer only; the model is never involved) ----
+  const githubRunner = new ProcessRunner()
+  const github = new GithubSaver({ dir: join(userData, 'github'), run: githubRunner.run, userData })
+
+  // ---- Coding practice (the loop lives here; it opens each practice folder as the project, and the owner's project after) ----
+  const practiceRoot = join(userData, 'coding-practice')
+  const codingStore = new CodingStore(join(userData, 'coding-runs.json'))
+  const coding = new CodingRunner({
+    store: codingStore,
+    kitDir: codingKitDir(app.isPackaged, process.resourcesPath, __dirname),
+    practiceRoot,
+    returnFile: join(userData, 'coding-return.json'),
+    openProject: async (path) => void (await openProject(path, { owner: CODING_OWNER })),
+    closeProject: async () => {
+      await switcher.close(CODING_OWNER).catch(afterFailedSwitch)
+      projectChanged()
+    },
+    currentProject: () => session?.root ?? null,
+    switching: () => switcher.switching,
+    session: () => session,
+    model: () => chooseModel(settings.get().model, settings.get().modelRental, connection.models, settings.get().modelCloud),
+    identity: (choice, offMachineOk, signal) =>
+      readCodingIdentity(client, choice, settings.get().modelSampling[choice.model], offMachineOk, { instructions: settings.get().instructions, signal }),
+    checkPage: checkPageInWindow,
+    // The address requests really go to (the client's), which a reconnect can move as well as the settings.
+    serverUrl: () => connection.url,
+    // The open project is the practice folder while a task is graded: its app (Run my app) is stopped first.
+    stopApp: async () => {
+      await runner?.stop()
+    },
+    // A coding run, an RE batch run, the queue and a save to GitHub never run together.
+    othersIdle: () => {
+      batch.assertIdle()
+      queue.assertIdle()
+      github.assertIdle()
+    },
+    appVersion: app.getVersion(),
+    broadcast: (state) => broadcast('coding:changed', state)
+  })
+  codingRunning = () => coding.active
+  // While a coding practice run is going, nothing (this window or the phone) may change its task, project or app:
+  // the run is stopped in Coding practice. The runner's own switches go through the switcher, not these handlers.
+  setGate((channel, args) => {
+    if (CODING_HANDS_OFF_CHANNELS.has(channel)) coding.assertHandsOff()
+    // Settings the run depends on (server, model, sampling, reply length, instructions, ...) wait too; the theme does not.
+    if (channel === 'settings:update' && codingRefusesSettings(args[0])) coding.assertHandsOff()
+  })
+
+  /** Refuses while a batch run, the queue, a coding practice run or a save to GitHub runs: the handlers that start a task, change the project or its history. */
+  const assertIdle = (): void => {
+    batch.assertIdle()
+    queue.assertIdle()
+    coding.assertIdle()
+    github.assertIdle()
+  }
 
   // Built from the root the calling session passes, never from whichever project is open now: an Undo that was still
   // running when the project was switched must not restore the old project's files into the new one.
@@ -287,7 +380,13 @@ async function main(): Promise<void> {
       runner = null
       current = null
     },
-    guard: () => batch.assertIdle(),
+    // A coding practice run switches projects itself (with its own token); nothing else may while it runs.
+    guard: (owner) => {
+      batch.assertIdle()
+      queue.assertIdle()
+      github.assertIdle()
+      if (owner !== CODING_OWNER) coding.assertIdle()
+    },
     // Uploads under way for this project are cancelled (a phone's half-sent PDF).
     dropUploads: (s) => void attachments.dropProject(s.root).catch(() => undefined),
     already: (abs) => (session && current && resolve(session.root).toLowerCase() === abs.toLowerCase() ? session.state(current.name, current.lastOpened) : null),
@@ -300,11 +399,38 @@ async function main(): Promise<void> {
   }
   const closeProject = (): Promise<void> => switcher.close().catch(afterFailedSwitch)
 
-  const openProject = async (path: string): Promise<ProjectState> => {
+  /**
+   * Opens by this computer's window under way, per folder (lower case). The open that creates the session writes the
+   * recent-list entry with `openedHere` before it announces the project, so a phone that hears of it can browse at once.
+   */
+  const windowOpens = new Map<string, number>()
+
+  /**
+   * `openedHere`: this computer's window asked (only such projects can be browsed from the phone); false for anyone else.
+   * `owner`: the coding practice runner's own switches (its token lets them past the run's guard).
+   */
+  const openProject = async (path: string, opts: { openedHere?: boolean; owner?: string } = {}): Promise<ProjectState> => {
     const abs = resolve(path)
     const st = await fs.stat(abs).catch(() => null)
     if (!st?.isDirectory()) throw new Error(`The folder "${abs}" doesn't exist any more.`)
-    return switcher.open(abs).catch(afterFailedSwitch)
+    const key = abs.toLowerCase()
+    const here = opts.openedHere === true
+    if (here) windowOpens.set(key, (windowOpens.get(key) ?? 0) + 1)
+    try {
+      const state = await switcher.open(abs, opts.owner).catch(afterFailedSwitch)
+      // Already open (opened from the phone first, or its entry forgotten since): the entry is written again, with the flag.
+      if (here && !(await store.openedHere(abs).catch(() => false))) {
+        const info = current && resolve(current.path).toLowerCase() === key ? current : { path: abs, name: basename(abs), lastOpened: Date.now() }
+        await store.touch(info, true).catch(() => undefined)
+      }
+      return state
+    } finally {
+      if (here) {
+        const left = (windowOpens.get(key) ?? 1) - 1
+        if (left > 0) windowOpens.set(key, left)
+        else windowOpens.delete(key)
+      }
+    }
   }
 
   /** Builds the session for `abs` and makes it the open one. Runs inside the switcher's queue, after the old one closed. */
@@ -317,8 +443,29 @@ async function main(): Promise<void> {
       settings: () => settings.get(),
       store,
       emit: (e) => {
-        broadcast('agent:event', e)
-        batch.onAgentEvent(e)
+        // Each listener on its own: a screen (or a phone connection) that throws must not keep task-end from a batch run or
+        // the queue, which would then wait for ever. The screens still hear it first: the queue starts the next request
+        // inside its task-end, and that task-start must reach them after this task-end, not before.
+        try {
+          broadcast('agent:event', e)
+        } catch (err) {
+          console.error('[agent:event] broadcast:', err)
+        }
+        try {
+          queue.onAgentEvent(e)
+        } catch (err) {
+          console.error('[queue] task-end:', err)
+        }
+        try {
+          batch.onAgentEvent(e)
+        } catch (err) {
+          console.error('[batch] task-end:', err)
+        }
+        try {
+          coding.onAgentEvent(e)
+        } catch (err) {
+          console.error('[coding] task-end:', err)
+        }
       },
       activity: setActivity,
       models: () => connection.models,
@@ -326,6 +473,8 @@ async function main(): Promise<void> {
       snapshotter,
       trash,
       checkPage: checkPageInWindow,
+      // The saved checks use the app "Run my app" runs, when it is this project's.
+      appRun: (): RunState | null => (session === created && runner ? runner.get() : null),
       toolServers,
       pdf: { reader: pdfReader, attachments }
     })
@@ -339,7 +488,9 @@ async function main(): Promise<void> {
     })
     current = info
     // The recent list is a convenience: failing to write it must not leave this (already open) project unannounced.
-    await store.touch(info).catch(() => undefined)
+    // Written before the announcement, with the flag when the window asked for this project. Coding practice folders
+    // never go on it.
+    if (!insideRoot(practiceRoot, abs)) await store.touch(info, (windowOpens.get(abs.toLowerCase()) ?? 0) > 0).catch(() => undefined)
     projectChanged()
     // The state of the session this call created, whatever the globals say by now.
     return created.state(info.name, info.lastOpened)
@@ -360,6 +511,9 @@ async function main(): Promise<void> {
     const before = settings.get()
     // Whether the chosen model is a rental's is worked out here, from the model list, never taken from the caller.
     const { modelRental: _ignored, modelCloud: _ignoredCloud, ...patch } = rawPatch
+    // The queue's yes was given for the model and server it started with: those wait until it is paused.
+    const refused = queueRefusesSettings(queue.running, before, patch)
+    if (refused) throw new Error(refused)
     // Before the save: settings.update() takes the new address or key at once and then waits for the disk, and a
     // poll finishing meanwhile must not publish what the old address said.
     const addressChange = (patch.serverUrl !== undefined && patch.serverUrl !== before.serverUrl) || (patch.apiKey !== undefined && patch.apiKey !== before.apiKey)
@@ -385,10 +539,12 @@ async function main(): Promise<void> {
     const r = await dialog.showOpenDialog(mainWindow!, { title, defaultPath, properties: ['openFile'] })
     return r.canceled ? null : (r.filePaths[0] ?? null)
   })
-  handle('dialog:pickPdfs', async ({ title } = {}) => {
+  handle('dialog:pickPdfs', async ({ title, images } = {}) => {
     const r = await dialog.showOpenDialog(mainWindow!, {
-      title: typeof title === 'string' ? title.slice(0, 200) : 'Attach PDFs',
-      filters: [{ name: 'PDF files', extensions: ['pdf'] }],
+      title: typeof title === 'string' ? title.slice(0, 200) : images ? 'Attach files' : 'Attach PDFs',
+      filters: images
+        ? [{ name: 'PDFs and pictures', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp'] }, { name: 'PDF files', extensions: ['pdf'] }, { name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+        : [{ name: 'PDF files', extensions: ['pdf'] }],
       properties: ['openFile', 'multiSelections']
     })
     return r.canceled ? [] : r.filePaths
@@ -426,7 +582,7 @@ async function main(): Promise<void> {
     client,
     models: () => connection.models,
     assertIdle: (what) => {
-      batch.assertIdle()
+      assertIdle()
       if (session?.isRunning) throw new Error(`A task is running. Wait for it to finish or press Stop, then ${what}.`)
     },
     refreshModels: () => void refreshModels()
@@ -437,9 +593,10 @@ async function main(): Promise<void> {
   handle('models:modes', (model) => admin.modes(model))
   handle('models:reloadMode', (model, mode) => admin.reloadMode(model, mode))
 
-  handle('projects:recent', () => store.recent())
+  handle('projects:recent', async () => (await store.recent()).filter((p) => !insideRoot(practiceRoot, p.path)))
   handle('projects:current', () => currentState())
   handle('projects:create', async (name, parentDir) => {
+    const openedHere = currentCaller() === WINDOW_CALLER
     const folder = safeFolderName(name)
     const parent = resolve(parentDir ?? settings.get().projectsDir)
     const path = join(parent, folder)
@@ -448,9 +605,9 @@ async function main(): Promise<void> {
       throw new Error(`A folder named "${folder}" already exists in ${parent} and has files in it. Choose another name, or use "Open existing folder".`)
     }
     await fs.mkdir(path, { recursive: true })
-    return openProject(path)
+    return openProject(path, { openedHere })
   })
-  handle('projects:open', (path) => openProject(path))
+  handle('projects:open', (path) => openProject(path, { openedHere: currentCaller() === WINDOW_CALLER }))
   handle('projects:forget', (path) => store.forget(path))
   handle('projects:close', async () => {
     await closeProject()
@@ -458,11 +615,11 @@ async function main(): Promise<void> {
   })
 
   handle('task:start', async (path, text, ids) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     // Checked before anything starts: a message with a PDF that is not known here does not start at all.
     const args = await startArguments(s, text, ids)
-    batch.assertIdle()
+    assertIdle()
     if (s !== session) throw new Error('That project is not open.')
     s.start(args.text, { attachments: args.attachments })
   })
@@ -472,26 +629,48 @@ async function main(): Promise<void> {
   handle('pdf:uploadChunk', (uploadId, index, base64) => pdf.uploadChunk(uploadId, index, base64))
   handle('pdf:uploadEnd', (uploadId) => pdf.uploadEnd(uploadId))
   handle('pdf:remove', (path, id) => pdf.remove(path, id))
+  const projectFiles = projectFileHandlers({ session: requireSession, openedHere: (root) => store.openedHere(root) })
+  handle('files:list', (path, dir) => projectFiles.list(path, dir))
+  handle('files:read', (path, rel) => projectFiles.read(path, rel))
   handle('task:stop', (path) => requireSession(path).stop())
   // The skills are read next to the overview, and a failed read never fails the overview: it is said in `skills.reason`.
   handle('re:overview', (model) => reOverviewWithSkills(client, typeof model === 'string' && model ? model : undefined))
   handle('re:setKit', (kitDir) => {
-    // A run's tasks were planned from the kit it started with.
-    batch.assertIdle()
+    // A run's tasks were planned from the kit it started with (and nothing changes under the queue either).
+    assertIdle()
     return client.setReKit(kitDir)
   })
   handle('batch:state', () => batch.state())
-  handle('batch:start', (path, label, options, record, rentalOk) => batch.start(path, label, options, record, typeof rentalOk === 'boolean' ? rentalOk : undefined))
+  handle('batch:start', (path, label, options, record, rentalOk) => {
+    // A batch run and the queue never run together, nor with a coding practice run or a save to GitHub.
+    queue.assertIdle()
+    coding.assertIdle()
+    github.assertIdle()
+    return batch.start(path, label, options, record, typeof rentalOk === 'boolean' ? rentalOk : undefined)
+  })
   handle('batch:stop', (mode) => batch.stop(mode))
+  handle('queue:state', (path) => queue.state(path))
+  handle('queue:add', (path, text) => queue.add(path, text))
+  handle('queue:remove', (path, id) => queue.remove(path, id))
+  handle('queue:move', (path, id, delta) => queue.move(path, id, delta))
+  // A client that sends no yes is too old to ask for one: a model off this computer is then refused (see QueueRunner.start).
+  handle('queue:start', (path, offMachineOk) => {
+    coding.assertIdle()
+    github.assertIdle()
+    return queue.start(path, typeof offMachineOk === 'boolean' ? offMachineOk : undefined)
+  })
+  handle('queue:pause', (path) => queue.pause(path))
+  handle('queue:stop', (path) => queue.stop(path))
+  handle('queue:clearDone', (path) => queue.clearDone(path))
   handle('batch:delete', (id) => batch.delete(id))
   handle('re:start', async (path, req) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     // Decides whether the task gets skills, too (a practice task that asks for them and cannot have them is refused here).
     const t = await buildReTask(req, s.root, client)
     // Preparing the copy takes a moment: a batch run or another task may have started meanwhile.
-    batch.assertIdle()
+    assertIdle()
     if (s !== session) throw new Error('The project was closed.')
     s.start(t.text, { shown: t.shown, re: t.info })
   })
@@ -500,7 +679,7 @@ async function main(): Promise<void> {
   handle('task:cancelNote', (path, id) => requireSession(path).cancelNote(id))
   handle('task:interrupt', (path) => requireSession(path).interrupt())
   handle('task:undo', async (path, taskId) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     const r = runner
     // The app is stopped inside the session's reservation (see ProjectSession.undo): a project switch while it stops is refused.
@@ -509,14 +688,14 @@ async function main(): Promise<void> {
     return stateOf(s)
   })
   handle('task:deleteItem', async (path, itemId) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     await s.deleteItem(itemId)
     if (s === session) projectChanged()
     return stateOf(s)
   })
   handle('task:redo', async (path, taskId, text) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     const r = runner
     await s.redo(taskId, text, async () => {
@@ -525,7 +704,13 @@ async function main(): Promise<void> {
     if (s === session) projectChanged()
     return stateOf(s)
   })
-  handle('files:diff', (path, taskId, rel) => requireSession(path).diff(taskId, rel))
+  handle('files:diff', async (path, taskId, rel) => {
+    // Read before any await. The phone sees only files the task changed, and never a sensitive one; the window as before.
+    // Errors to the phone are plain sentences, and the answer is dropped when the project was closed or switched meanwhile.
+    const fromPhone = currentCaller() !== WINDOW_CALLER
+    if (fromPhone) return phoneDiff(requireSession, path, taskId, rel)
+    return requireSession(path).diff(taskId, rel)
+  })
   handle('project:setMemory', async (path, text) => {
     await requireSession(path).setMemory(text)
     projectChanged()
@@ -533,6 +718,7 @@ async function main(): Promise<void> {
 
   handle('run:state', (path) => requireRunner(path).get())
   handle('run:start', (path) => {
+    github.assertIdle()
     const { runCommand, runCommandByOwner } = requireSession(path).data
     return requireRunner(path).start(runCommand, runCommandByOwner === true)
   })
@@ -547,33 +733,133 @@ async function main(): Promise<void> {
     return requireRunner(path).get()
   })
   handle('run:askAgent', (path) => {
-    batch.assertIdle()
+    assertIdle()
     return requireSession(path).start('How do I run this app?', { howToRun: true })
   })
   handle('run:fix', async (path) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     const r = requireRunner(path)
     const before = r.get()
     // A running app holds its files open.
     if (before.running) await r.stop()
-    // The project may have been switched while the app stopped.
+    // The project may have been switched while the app stopped, or other work (a save to GitHub) started.
     if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    assertIdle()
     s.start(fixRunTask(before), { shown: FIX_RUN_SHOWN })
   })
   handle('run:share', async (path) => {
-    batch.assertIdle()
+    assertIdle()
     const s = requireSession(path)
     if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     // A running app holds its files open, and packaging rebuilds them.
     const r = requireRunner(path)
     if (r.get().running) await r.stop()
     if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    assertIdle()
     s.start(SHARE_TASK, { shown: SHARE_SHOWN, share: true })
+  })
+  handle('run:check', async (path) => {
+    assertIdle()
+    const s = requireSession(path)
+    if (s.isRunning) throw new Error('A task is already running. Wait for it to finish or press Stop.')
+    // The check starts the app itself, and a running copy would hold its port and files.
+    const r = requireRunner(path)
+    if (r.get().running) await r.stop()
+    if (s !== session || s.isClosed) throw new Error('The project was closed.')
+    assertIdle()
+    s.start(CHECK_TASK, { shown: CHECK_SHOWN, check: true })
+  })
+  handle('run:fixCheck', (path, taskId) => {
+    assertIdle()
+    requireSession(path).startFixCheck(String(taskId))
+  })
+
+  // ---- Saved checks (the list and Run/Delete are on this computer only; see remote/server.ts) ----
+  handle('checks:list', (path) => requireSession(path).listChecks())
+  handle('checks:run', (path, ids) => {
+    assertIdle()
+    requireSession(path).runChecksNow(ids)
+  })
+  handle('checks:delete', (path, id) => requireSession(path).deleteCheck(id))
+  handle('checks:changedOnPurpose', (path, taskId) => requireSession(path).changedOnPurpose(taskId))
+
+  // ---- Save to GitHub: this computer's window only (also refused for the phone in remote/server.ts) ----
+  const githubTarget = (path: string): SaveTarget => {
+    if (currentCaller() !== WINDOW_CALLER) throw new Error('That can only be done on the computer.')
+    const s = requireSession(path)
+    return { root: s.root, data: s.data, persist: () => s.saveNow() }
+  }
+  /** A save starts (or is sent) only when nothing else runs: no task, batch run, queue, Undo/Redo/Delete or check. */
+  const githubIdle = (path: string): ProjectSession => {
+    assertIdle()
+    const s = requireSession(path)
+    if (s.isRunning) throw new Error('A task is running. Wait for it to finish or press Stop, then save to GitHub.')
+    if (s.busyWith) throw new Error(`Wait for ${s.busyWith} to finish first.`)
+    return s
+  }
+  handle('github:status', (path) => github.status(githubTarget(path)))
+  handle('github:prepare', (path, name) => {
+    const target = githubTarget(path)
+    githubIdle(path)
+    return github.prepare(target, name)
+  })
+  handle('github:save', async (path, planId) => {
+    const target = githubTarget(path)
+    const s = githubIdle(path)
+    const saved = await github.save(target, planId)
+    const link = `[${saved.fullName}](${saved.url})`
+    s.postNotice(`Saved to GitHub: ${link} (private).${saved.warning ? ` ${saved.warning}` : ''}`, saved.warning ? 'warn' : 'ok')
+    return saved
+  })
+  handle('github:leaveOut', (path, file, leave) => github.setLeftOut(githubTarget(path), file, leave))
+
+  // ---- Coding practice: the phone reads the kit and the runs; starting, stopping and deleting is this computer's only ----
+  const computerOnly = (): void => {
+    if (currentCaller() !== WINDOW_CALLER) throw new Error('That can only be done on the computer.')
+  }
+  handle('coding:kit', () => coding.readKit())
+  handle('coding:state', () => coding.state())
+  handle('coding:start', (selection, attempts, offMachineOk) => {
+    computerOnly()
+    return coding.start(selection, attempts, typeof offMachineOk === 'boolean' ? offMachineOk : undefined)
+  })
+  handle('coding:stop', (mode) => {
+    computerOnly()
+    return coding.stop(mode === 'now' ? 'now' : 'after')
+  })
+  handle('coding:delete', (id) => {
+    computerOnly()
+    return coding.delete(String(id), (runId, keys) => removeRunFolders(userData, practiceRoot, runId, { keys }))
   })
 
   // ---- Lifecycle ----
+  // A run cut off by a crash: the owner's project is opened again (before the window, which then shows it).
+  await codingStore.load().catch((e) => console.error('[coding] could not read the runs:', e))
+  await coding.recover().catch((e) => console.error('[coding] could not reopen the project after a cut-off run:', e))
+  // Practice folders older than 30 days go, with their project data and Undo snapshots. Project switches wait
+  // (whileRemoving), and the open project's folder is never one of them.
+  void coding.whileRemoving(() => cleanupPractice({
+    userData,
+    practiceRoot,
+    now: Date.now(),
+    openProject: () => session?.root ?? null,
+    startedAt: (id) => codingStore.get(id)?.createdAt,
+    keysOf: (id) => {
+      const run = codingStore.get(id)
+      return run ? practiceKeys(practiceRoot, run) : []
+    },
+    runs: () =>
+      codingStore.list().map((r) => ({
+        id: r.id,
+        startedAt: r.createdAt,
+        keys: practiceKeys(practiceRoot, r),
+        done: r.items.every((i) => !i.folder || i.folderGone)
+      }))
+  }))
+    .then((gone) => codingStore.markFoldersGone(gone))
+    .catch((e) => console.error('[coding] clean-up:', e))
   mainWindow = createWindow(settings.get().theme)
   // Quitting can take a few seconds after the window is gone (see before-quit): nothing may use it then.
   // Closing the main window quits, even while a hidden page-check window (check_page) is still open: that window
@@ -598,9 +884,17 @@ async function main(): Promise<void> {
   let readyToQuit = false
   const shutDown = async (): Promise<void> => {
     const deadline = Date.now() + QUIT_WAIT_MS
-    const s = session
     // A run going now is left as stopped, its task in progress as not tried (see BatchRunner.stop).
     batch.stop('now')
+    // The same for a coding practice run: it reopens nothing now (the project to go back to stays on disk for the next
+    // start), and it is waited for (a while) before the session is closed, so it never works on a closed session.
+    coding.appClosing()
+    let codingTimer: NodeJS.Timeout | undefined
+    await Promise.race([coding.idle(), new Promise((r) => (codingTimer = setTimeout(r, Math.min(CODING_QUIT_WAIT_MS, Math.max(0, deadline - Date.now() - 1000)))))])
+    clearTimeout(codingTimer)
+    const s = session
+    // Before the task is stopped: the queue is left paused as "the app was closed", and the computer may sleep again.
+    queue.dispose()
     const closeSession = async (): Promise<void> => {
       if (!s) return
       s.stop()
@@ -610,7 +904,7 @@ async function main(): Promise<void> {
       await s.close()
     }
     // switcher.cleanupDone(): a project closed just before (a switch still stopping its app or saving) is waited for too.
-    const work = Promise.allSettled([runner?.stop(), closeSession(), switcher.cleanupDone(), toolServers.dispose(), phone.dispose(), attachments.cancelAll(), batch.idle().then(() => batch.flush())])
+    const work = Promise.allSettled([githubRunner.dispose(), runner?.stop(), closeSession(), switcher.cleanupDone(), toolServers.dispose(), phone.dispose(), attachments.cancelAll(), batch.idle().then(() => batch.flush()), coding.idle().then(() => coding.flush())])
     let timer: NodeJS.Timeout | undefined
     await Promise.race([work, new Promise((r) => (timer = setTimeout(r, Math.max(0, deadline - Date.now()))))])
     clearTimeout(timer)

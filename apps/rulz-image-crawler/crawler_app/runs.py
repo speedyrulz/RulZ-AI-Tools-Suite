@@ -11,10 +11,11 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import time
 import uuid
 from collections import deque
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
@@ -27,17 +28,109 @@ from .config import AppSettings
 from .crawler import ImageCandidate, PageError, Robots, load_page
 from .fetcher import FetchedImage, FetchError, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
-from .storage import RunStorage, make_run_dir
-from .urls import in_path_scope, looks_like_page, normalize_page_url, page_key, path_scope, site_key
+from .neardup import Fingerprint, NearDupIndex, fingerprint
+from .review import CAPPED_MESSAGE, NearMissStore, is_near_miss, recheck_items
+from .seen import SeenSet, load_seen
+from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, RunStorage, make_run_dir, run_dir_tag
+from .signin import CONTEXT_VIEWPORT, load_session_state
+from .urls import (
+    in_path_scope, link_allowed, looks_like_login, looks_like_page, normalize_page_url, page_key, path_scope, risky_link,
+    signin_key, site_key,
+)
 
 log = logging.getLogger("crawler_app.runs")
 
 FINAL_STATUSES = {"done", "cancelled", "failed"}
 ENGINE_DOWN_MESSAGE = "The model server is not responding. Start the model, then press Resume."
 DISK_FULL_MESSAGE = "The disk the matches are saved to is full. Free some space, then press Resume."
+SIGNED_OUT_MESSAGE = "The site seems to have signed you out; sign in again."
+SIGNED_OUT_PAGES = 3  # pages in a row sent to a sign-in page before a signed-in crawl stops
+RISKY_START_MESSAGE = (
+    "The start address looks like it could sign you out or change your account (log out, delete, remove, "
+    "unsubscribe, deactivate), so a search with your saved sign-in does not open it. Start from another page."
+)
 TICK_S = 0.5  # how often the run publishes its stats and (at most) rewrites matches.json
 CLEANUP_TIMEOUT_S = 10.0  # the longest a cancel request, app shutdown or a browser close waits on cleanup
 READ_AHEAD = 4  # folder scans: files read in worker threads ahead of the one being judged
+
+def _without_risky(cand: ImageCandidate) -> ImageCandidate | None:
+    """A signed-in crawl's picture with every http(s) address that could sign out or change the account
+    (risky_link) dropped; None when none is left. data: pictures are kept."""
+    kept: list[str] = []
+    guesses = 0
+    for i, u in enumerate(cand.urls):
+        if u.startswith(("http://", "https://")) and risky_link(u):
+            continue
+        kept.append(u)
+        guesses += i < cand.guesses
+    if not kept:
+        return None
+    if len(kept) == len(cand.urls):
+        return cand
+    return replace(cand, url=kept[0], fallbacks=tuple(kept[1:]), guesses=guesses)
+
+
+# Signed in, this script runs in every page and frame before the page's own scripts (init scripts also run in an iframe
+# a script has just appended: measured). Plain replacements (writable, configurable): a site's own instrumentation
+# that wraps fetch (Sentry, Datadog, OpenTelemetry) must still be able to.
+# - window.open does nothing. Other new windows (target=_blank forms and links, <base target>) are left alone: their
+#   page is not the crawler's own, so _guard_net aborts its every request and _on_context_page closes it, while the
+#   crawl's page stays where it is (measured, 5 runs each on Playwright 1.62 and 1.64.1: the page, its cross-site
+#   frame and its pictures all load).
+# - fetch() never sends keepalive: each request is rebuilt with the Request constructor captured here (a Request from
+#   another frame is one too), so it cannot outlive the page and be redirected after its guard is gone (measured: a held
+#   302 to /logout was followed 4 s after page.close()). fetchLater is removed. Beacons and <a ping> are "Ping"
+#   requests, failed by the guard itself (Run._guard_page, _guard_net).
+# - Workers never start: each reports an error a moment after it is made, as a worker blocked by a site's policy does,
+#   so a page's onerror fallback runs and a page without one carries on (nothing is thrown). A shared
+#   worker's requests and a dedicated worker's WebSockets are seen by neither the page's guard nor context.route /
+#   route_web_socket (measured). WebSocketStream is removed: route_web_socket does not see it (measured, Chromium 151
+#   and 156: new WebSocketStream('ws://.../logout') reached the server).
+SIGNED_IN_JS = """(() => {
+  try { window.open = function open() { return null; }; } catch (e) {}
+  const NativeRequest = window.Request, nativeFetch = window.fetch;
+  if (NativeRequest && nativeFetch) {
+    try {
+      window.fetch = function fetch(input, init) {
+        let request;
+        try {
+          request = new NativeRequest(new NativeRequest(input, init), { keepalive: false });
+        } catch (e) {
+          return Promise.reject(e);
+        }
+        return nativeFetch.call(window, request);
+      };
+    } catch (e) {}
+  }
+  for (const name of ['fetchLater', 'WebSocketStream']) {
+    try { delete window[name]; } catch (e) {}
+    try { delete Window.prototype[name]; } catch (e) {}
+  }
+  // A worker is made but never starts: it reports an error a moment later, as a worker blocked by a site's policy
+  // does, so a page's onerror fallback runs and a page without one carries on (nothing is thrown).
+  const blocked = function (shared) {
+    const w = new EventTarget();
+    w.onerror = null; w.onmessage = null; w.onmessageerror = null;
+    w.postMessage = function () {}; w.terminate = function () {};
+    if (shared) w.port = { postMessage() {}, start() {}, close() {}, addEventListener() {}, removeEventListener() {},
+                           onmessage: null };
+    setTimeout(() => {
+      const ev = new Event('error');
+      try { if (typeof w.onerror === 'function') w.onerror(ev); } catch (e) {}
+      w.dispatchEvent(ev);
+    }, 0);
+    return w;
+  };
+  try { window.Worker = function Worker() { return blocked(false); }; } catch (e) {}
+  try { window.SharedWorker = function SharedWorker() { return blocked(true); }; } catch (e) {}
+})();"""
+
+
+
+def _unwatched(e: BaseException) -> str:
+    why = str(e).splitlines()[0][:200] if str(e) else type(e).__name__
+    return f"could not watch the page's requests ({why}); not loaded with your sign-in"
+
 
 def _duration(s: float) -> str:
     return f"{s:.0f} s" if s < 90 else f"{s / 60:.0f} min"
@@ -109,18 +202,35 @@ def _read_local_image(path: Path, root: Path, max_bytes: int) -> FetchedImage:
     return check_image_bytes(str(path), str(root), path.read_bytes(), max_bytes)
 
 
+def _read_recheck_image(path: Path, url: str, page: str, max_bytes: int) -> FetchedImage:
+    """Re-checks: read, type-check and hash one picture a run kept (in a worker thread). It keeps the address and
+    page it was first found at, so a match saved again says where it came from."""
+    if path.stat().st_size > max_bytes:
+        raise FetchError("image too large")
+    return check_image_bytes(url or str(path), page, path.read_bytes(), max_bytes)
+
+
 STAT_KEYS = (
     "pages_crawled", "pages_queued", "pages_failed", "pages_blocked", "images_blocked",
-    "images_found", "images_fetched", "fetch_errors", "duplicates",
-    "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches",
+    "images_found", "images_fetched", "fetch_errors", "duplicates", "near_duplicates",
+    "classified", "cached", "skipped", "too_small_mp", "originals", "errors", "matches", "links_filtered",
+    "near_misses", "seen_before",
 )
+
+MAX_TAGS = 8  # descriptions per search
+MODES = ("any", "all")
 
 
 @dataclass
 class RunOptions:
+    """One search. Its descriptions are `tags` ({id, rubric, threshold, prompt} each, 1 to 8); `tag_id`,
+    `rubric` and `threshold` are the first one's, kept for code (and pages open during an update) that
+    know a run as one description. Give either `tags` or the three single fields: __post_init__ fills in
+    the other shape."""
+
     url: str  # website to crawl; empty when scanning a folder
-    tag_id: str
-    rubric: str
+    tag_id: str = ""
+    rubric: str = ""
     threshold: float = 0.7  # images with model match AND confidence >= this are saved
     max_pages: int = 10
     max_depth: int = 3
@@ -133,6 +243,41 @@ class RunOptions:
     folder: str | None = None  # scan this local folder instead of crawling `url`
     recursive: bool = True  # include subfolders of `folder`
     scheme_guessed: bool = False  # `url` got "https://" added because none was typed: only then fall back to http
+    # Link patterns for a website crawl (see urls.link_allowed): follow only links matching one of
+    # `follow_include` (when it has any), never one matching `follow_exclude`. Folder scans ignore them.
+    follow_include: list[str] = field(default_factory=list)
+    follow_exclude: list[str] = field(default_factory=list)
+    tags: list[dict[str, Any]] = field(default_factory=list)
+    mode: str = "any"  # "any": saved when one description passes; "all": only when every one does
+    # "off" | "strict" | "loose" (neardup.MAX_DISTANCE). Off here so runs built in code are unchanged;
+    # the page and the API (RunIn) default to strict.
+    near_duplicates: str = "off"
+    # 1.12.0. recheck_from: the name of an earlier run's folder: judge the pictures that run kept (its matches
+    # and near-misses) again, with these descriptions; nothing is crawled or downloaded (`url` and `folder`
+    # stay empty). skip_seen_from: the name of an earlier run's folder: skip the pictures it saw (see seen.py).
+    recheck_from: str | None = None
+    skip_seen_from: str | None = None
+    # 1.13.0: crawl with the saved sign-in of `url`'s site (signin.py), worked out from `url` when the run starts.
+    # Only this flag is kept here (and so in matches.json and queue.json), never a site, cookie or state.
+    # Folder scans and re-checks ignore it.
+    use_signin: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.tags:
+            self.tags = [{"id": self.tag_id, "rubric": self.rubric, "threshold": self.threshold, "prompt": ""}]
+        self.tags = [
+            {
+                "id": t["id"],
+                "rubric": t["rubric"],
+                "threshold": self.threshold if t.get("threshold") is None else float(t["threshold"]),
+                "prompt": t.get("prompt") or "",
+            }
+            for t in self.tags
+        ]
+        first = self.tags[0]
+        self.tag_id, self.rubric, self.threshold = first["id"], first["rubric"], first["threshold"]
+        if self.mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}")
 
 
 class Run:
@@ -158,6 +303,14 @@ class Run:
         self._subs: set[asyncio.Queue] = set()
         self._dirty = False
         self._seen_hashes: set[str] = set()
+        self.review: NearMissStore | None = None  # near-misses, kept for review (set up with the run folder)
+        self._cap_told = False
+        self.seen = SeenSet()  # what this run looked at, written to seen.json.gz
+        self._prior_urls: set[str] = set()  # what the run named by skip_seen_from saw
+        self._prior_sha: set[str] = set()
+        self._neardup = NearDupIndex(opts.near_duplicates)
+        self._groups: dict[str, int] = {}  # sha256 -> near-duplicate group, for images being judged
+        self._fingerprints: dict[str, Fingerprint] = {}  # sha256 -> fingerprint, for images being judged
         # image bytes queued for or being judged by the model (see ByteBudget)
         self._budget = ByteBudget(settings.max_inflight_mb * 1024 * 1024)
         self._gate = HostGate(
@@ -173,6 +326,13 @@ class Run:
         self._cancelling = False
         self._saves: set[asyncio.Future] = set()  # matched files being written in worker threads
         self.control_count = 0  # bumped by every pause, resume and cancel (see the resume route)
+        # 1.13.0: a saved sign-in was loaded into this run's browser context. Then links that could sign the user
+        # out or change the account are not followed, and redirects to a sign-in page are watched for.
+        self._signed_in = False
+        self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
+        self._own_pages: set[Any] = set()  # signed in: the pages the crawler opened (any other one is closed)
+        self._expect_own_page = False  # load_page is opening the crawler's next page
+        self._closing_pages: set[asyncio.Task] = set()  # signed in: pages being closed in the background
 
     # ---- control ---------------------------------------------------------------------
 
@@ -220,8 +380,8 @@ class Run:
 
     @property
     def matches(self) -> list[dict[str, Any]]:
-        """The saved matches (the storage's own list, not a second copy of it)."""
-        return self.storage.entries if self.storage is not None else []
+        """The saved matches (the list copied under the storage's lock; entries are never changed in place)."""
+        return self.storage.entries_copy() if self.storage is not None else []
 
     # ---- events ----------------------------------------------------------------------
 
@@ -261,15 +421,22 @@ class Run:
         return {"type": "stats", "stats": dict(self.stats), "current_page": self.current_page}
 
     def snapshot(self) -> dict[str, Any]:
+        # The entries and their visible count from one read of the storage, so the two always agree
+        # (the live stats are updated a moment after a save changes what is visible).
+        stats = dict(self.stats)
+        matches: list[dict[str, Any]] = []
+        if self.storage is not None:
+            matches, stats["matches"] = self.storage.state()
         return {
             "id": self.id,
             "status": self.status,
             "message": self.message,
             "options": asdict(self.opts),
             "folder": str(self.storage.folder) if self.storage else None,
-            "stats": dict(self.stats),
+            "stats": stats,
+            "near_misses_capped": bool(self.review is not None and self.review.capped),
             "current_page": self.current_page,
-            "matches": list(self.matches),
+            "matches": matches,  # saved entries are never changed in place
             "errors": list(self.errors),
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -277,7 +444,9 @@ class Run:
 
     async def _ticker(self) -> None:
         flush_error: str | None = None
+        side_error: str | None = None
         next_flush = 0.0  # time.monotonic() before which matches.json is not rewritten
+        next_side = 0.0  # the same for near_misses.json and seen.json.gz
         while True:
             await asyncio.sleep(TICK_S)
             if self._dirty:
@@ -296,6 +465,34 @@ class Run:
                     flush_error = str(e)
                     if isinstance(e, OSError) and e.errno == errno.ENOSPC:  # nothing more is saved until there is room again
                         self.pause(DISK_FULL_MESSAGE)
+            if (self.seen.dirty or (self.review is not None and self.review.dirty)) and time.monotonic() >= next_side:
+                began = time.monotonic()
+                try:
+                    await asyncio.to_thread(self._flush_sidecars)
+                    side_error = None
+                    next_side = time.monotonic() + max(TICK_S, 10 * (time.monotonic() - began))
+                except Exception as e:  # noqa: BLE001 - extras: retried, never a reason to stop the run
+                    if str(e) != side_error:
+                        log.warning("run %s: could not write the review or seen files: %s", self.id, e)
+                    side_error = str(e)
+                    next_side = time.monotonic() + 5.0
+
+    def _flush_sidecars(self, final: bool = False) -> None:
+        """Writes _review/near_misses.json and seen.json.gz when they changed (the seen file always on `final`: every
+        run has one). Both are tried; the first failure is raised after."""
+        first: Exception | None = None
+        steps = []
+        if self.review is not None:
+            steps.append(self.review.flush)
+        if self.storage is not None and (final or self.seen.dirty):
+            steps.append(lambda: self.seen.write(self.storage.folder))
+        for step in steps:
+            try:
+                step()
+            except Exception as e:  # noqa: BLE001
+                first = first or e
+        if first is not None:
+            raise first
 
     # ---- pipeline --------------------------------------------------------------------
 
@@ -326,29 +523,62 @@ class Run:
     async def _pipeline(self) -> tuple[str, str]:
         """The run itself; returns its final (status, message)."""
         o = self.opts
-        label = f"folder-{Path(o.folder).name or 'drive'}" if o.folder else None
-        folder = await asyncio.to_thread(make_run_dir, self.s.output_dir, o.url, o.tag_id, None, label)
+        if o.recheck_from is not None:
+            await asyncio.to_thread(self._source_run_folder, o.recheck_from)  # refused here too, not only by the route
+            label = "recheck"
+        else:
+            label = f"folder-{Path(o.folder).name or 'drive'}" if o.folder else None
+        if o.skip_seen_from is not None:
+            prior = await asyncio.to_thread(self._load_prior_seen, o.skip_seen_from)
+            if prior is not None:
+                self._prior_urls, self._prior_sha = prior
+                # this run's own list is the union of the earlier run's and what it sees itself, so a chain of
+                # "new images only" runs never forgets a picture an earlier link of the chain saw
+                self.seen.add_urls(self._prior_urls)
+                for sha in self._prior_sha:
+                    self.seen.add_sha(sha)
+        folder = await asyncio.to_thread(
+            make_run_dir, self.s.output_dir, o.url, run_dir_tag([t["id"] for t in o.tags]), None, label
+        )
+        self.review = NearMissStore(folder, copy_files=not o.folder)  # a folder scan keeps references, not copies
         self.storage = RunStorage(
             folder,
             {
-                "source": "folder" if o.folder else "web",
-                "start_url": o.folder or o.url,
+                "format": MATCHES_FORMAT,
+                "source": "recheck" if o.recheck_from is not None else ("folder" if o.folder else "web"),
+                "start_url": o.recheck_from or o.folder or o.url,
+                # where a folder scan's near-misses point: references are accepted only inside it
+                "scan_root": os.path.realpath(o.folder) if o.folder and o.recheck_from is None else None,
+                "mode": o.mode,
+                "tags": [dict(t) for t in o.tags],
+                # the first description again, for readers older than format 2
                 "tag": {"id": self.opts.tag_id, "rubric": self.opts.rubric},
                 "threshold": self.opts.threshold,
+                "near_duplicates": o.near_duplicates,
                 "options": asdict(self.opts),
                 "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "status": "running",
             },
         )
         await asyncio.to_thread(self.storage.write_manifest)
+        if o.recheck_from is not None:
+            return await self._main_recheck()
         if o.folder:
             return await self._main_folder()
         # accept_downloads=False: a link that turns out to be a file download (a "download all" zip
         # behind /gallery/12/download) is refused, instead of streaming into a temp folder until
         # the run ends.
+        storage_state = await self._signin_state() if o.use_signin else None
+        if storage_state is not None and risky_link(o.url):
+            return "done", RISKY_START_MESSAGE
+        # Signed in, service workers are blocked: a request a service worker answers never reaches context.route.
         self._context = await self.browser.new_context(
-            user_agent=BROWSER_UA, viewport={"width": 1366, "height": 900}, accept_downloads=False
+            user_agent=BROWSER_UA, viewport=dict(CONTEXT_VIEWPORT), accept_downloads=False, storage_state=storage_state,
+            service_workers="block" if storage_state is not None else "allow",
         )
+        self._signed_in = storage_state is not None
+        if self._signed_in:
+            await self._install_guard()
         self._mark_running()
 
         fetch_q: asyncio.Queue[ImageCandidate | None] = asyncio.Queue(maxsize=200)
@@ -361,6 +591,198 @@ class Run:
             self.message = self.errors[-1] if self.errors else "No pages could be crawled."
         return "done", self.message
 
+    async def _signin_state(self) -> dict[str, Any] | None:
+        """The saved sign-in for the start address's site, as a Playwright storage state (kept only in the browser
+        context, never on the run); None, with a note, when there is none. The cookies go only where the browser's
+        own domain rules send them: page loads and image downloads (context.request) share that cookie jar."""
+        try:
+            site = signin_key(self.opts.url)
+            state = await asyncio.to_thread(load_session_state, self.s.sessions_dir, self.opts.url)
+        except ValueError:
+            state, site = None, self.opts.url[:200]
+        except OSError as e:
+            self._error(f"Could not read the saved sign-in: {e.strerror or type(e).__name__}; searching without it.")
+            return None
+        if state is None:
+            self._error(f"There is no saved sign-in for {site}; searching without one.")
+        return state
+
+    def _refuse(self, url: str, via: str | None = None) -> None:
+        if url not in self._refused and len(self._refused) < 200:
+            self._refused.add(url)
+            self._bump("links_filtered")
+            where = f" (a redirect from {via[:200]})" if via else ""
+            self._error(f"not opened: {url[:200]}{where} could sign you out or change your account")
+
+    # ---- signed in: the request guard ---------------------------------------------------------------------------
+    # Two layers, so that no request of a signed-in crawl's browser ever goes to a risky address (urls.risky_link),
+    # not even as a redirect hop:
+    # 1. Every page the crawler opens gets a CDP session with Fetch interception (_guard_page) before it loads
+    #    anything. Chromium pauses every request of the page, its frames (cross-site ones too) and its dedicated
+    #    workers, and every redirect hop of each: a risky one is failed, every other one continued untouched, so
+    #    redirects, CORS and cookies stay Chromium's own (measured with Playwright 1.62 and 1.64).
+    # 2. context.route is a net for what the page's session does not see: every request of a page that is not the
+    #    crawler's own (a popup) is aborted, and so are pings and risky addresses; everything else is continued
+    #    untouched. Any page the crawler did not open is closed at once (_on_context_page).
+
+    async def _install_guard(self) -> None:
+        """The context-wide parts of the guard (layer 2, and popups off); each page gets its own in _guard_page."""
+        await self._context.add_init_script(SIGNED_IN_JS)
+        self._context.on("page", self._on_context_page)
+        await self._context.route("**/*", self._guard_net)
+        # WebSocket handshakes go past both context.route and the CDP Fetch guard (measured). A page's own
+        # route_web_socket (set in _guard_page) wins over this one; any other page's WebSockets are closed here.
+        await self._context.route_web_socket("**/*", self._close_web_socket)
+
+    async def _close_web_socket(self, ws: Any) -> None:
+        log.info("run %s: closed a WebSocket of a window the crawler did not open (%s)", self.id, ws.url[:200])
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001 - the page is already gone
+            pass
+
+    async def _guard_web_socket(self, ws: Any) -> None:
+        """An own page's WebSocket: a risky address is closed before it connects; any other goes to the server
+        untouched."""
+        try:
+            if not risky_link(ws.url):
+                ws.connect_to_server()
+                return
+            self._refuse(ws.url)
+        except Exception:  # noqa: BLE001 - the check failed: never connected
+            log.exception("run %s: the WebSocket guard failed on %s", self.id, ws.url[:200])
+        try:
+            await ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _guard_net(self, route: Any) -> None:
+        from playwright.async_api import Error as PlaywrightError
+
+        url = route.request.url
+        try:
+            # Fail closed: only requests of the crawler's own (guarded) pages go out, a dedicated worker's included
+            # (they come with the page: measured). A popup's, or one that cannot be placed, is aborted: a popup never
+            # gets as far as a redirect step.
+            try:
+                page = route.request.frame.page
+            except Exception:  # noqa: BLE001
+                page = None
+            if page is None or page not in self._own_pages:
+                log.info("run %s: blocked a request of a window the crawler did not open (%s)", self.id, url[:200])
+                await route.abort("blockedbyclient")
+            elif route.request.resource_type == "ping":  # sendBeacon, <a ping>: see _guard_page
+                await route.abort("blockedbyclient")
+            elif risky_link(url):
+                self._refuse(url)
+                await route.abort("blockedbyclient")
+            else:
+                await route.continue_()
+        except PlaywrightError:
+            pass  # the page or context is already gone
+        except Exception:  # noqa: BLE001 - the check itself failed: never leave the request hanging, never let it out
+            log.exception("run %s: the request guard failed on %s", self.id, url[:200])
+            try:
+                await route.abort("blockedbyclient")
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _on_context_page(self, page: Any) -> None:
+        """Any page the crawler did not open itself (a popup: a target=_blank form or link) is closed at once. Only
+        _guard_page makes a page the crawler's own. While load_page is opening one (_expect_own_page) a new page is
+        left alone here: _guard_page then closes every page that is not its own. Its requests are blocked meanwhile
+        (_guard_net)."""
+        if page in self._own_pages or self._expect_own_page:
+            return
+        await self._close_foreign(page)
+
+    async def _close_foreign(self, page: Any) -> None:
+        log.info("run %s: closing a window the page opened by itself", self.id)
+        await close_quietly("popup", page.close)
+
+    def _close_later(self, page: Any) -> None:
+        """Closes a page in the background (one whose close may hang must not hold up the next page)."""
+        task = asyncio.ensure_future(self._close_foreign(page))
+        self._closing_pages.add(task)
+        task.add_done_callback(self._closing_pages.discard)
+
+    async def _guard_page(self, page: Any) -> None:
+        """load_page's on_page hook: the page's WebSocket route and CDP Fetch interception, set up before its first
+        request (load_page calls goto only after this; a new page is about:blank and asks for nothing). Fails closed:
+        when they cannot be set up, the page is not loaded. Only once all is set up does the page become the crawler's
+        own, and the only one: every other page (a popup, or the last page when its close hung) loses that and is
+        closed, so its requests are aborted by _guard_net from then on."""
+        try:
+            await self._watch_page(page)
+            page.on("close", lambda p: self._own_pages.discard(p))
+            stale = [p for p in self._context.pages if p is not page]
+            self._own_pages.clear()
+            self._own_pages.add(page)
+        finally:
+            self._expect_own_page = False
+        for other in stale:
+            self._close_later(other)
+
+    async def _watch_page(self, page: Any) -> None:
+        try:
+            await page.route_web_socket("**/*", self._guard_web_socket)
+            cdp = await self._context.new_cdp_session(page)
+        except Exception as e:  # noqa: BLE001
+            raise PageError(_unwatched(e)) from e
+        tasks: set[asyncio.Task] = set()
+        hops: dict[str, str] = {}  # request id -> its address, to say which redirect led to a refused one
+
+        async def decide(ev: dict[str, Any]) -> None:
+            rid = ev.get("requestId", "")
+            url = (ev.get("request") or {}).get("url", "")
+            try:
+                via = hops.get(ev.get("redirectedRequestId") or "")
+                if len(hops) < 5000:
+                    hops[rid] = url
+                # Chromium pauses only network requests: data:, blob: and about: pages, pictures and fetches are never
+                # paused (measured), so they keep working. A paused address of any other scheme than http(s) or
+                # ws(s) is failed.
+                web = url.startswith(("http://", "https://", "ws://", "wss://"))
+                if ev.get("resourceType") == "Ping":
+                    # sendBeacon and <a ping> (shadow DOM ones too) never go out: one can be answered after the page
+                    # is gone, when no guard is left to stop its redirect.
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                elif risky_link(url) or not web:
+                    if web:
+                        self._refuse(url, via)
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                else:
+                    await cdp.send("Fetch.continueRequest", {"requestId": rid})
+            except Exception as e:  # noqa: BLE001 - never let a request out unchecked, never leave it hanging
+                log.info("run %s: the request guard failed on %s: %s", self.id, url[:200], type(e).__name__)
+                try:
+                    await cdp.send("Fetch.failRequest", {"requestId": rid, "errorReason": "BlockedByClient"})
+                except Exception:  # noqa: BLE001 - the page or the session is already gone
+                    pass
+
+        def paused(ev: dict[str, Any]) -> None:
+            task = asyncio.ensure_future(decide(ev))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        cdp.on("Fetch.requestPaused", paused)
+        try:
+            await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+        except Exception as e:  # noqa: BLE001
+            try:
+                await cdp.detach()
+            except Exception:  # noqa: BLE001
+                pass
+            raise PageError(_unwatched(e)) from e
+
+        async def detach(_: Any) -> None:
+            try:
+                await cdp.detach()
+            except Exception:  # noqa: BLE001 - closed with the page
+                pass
+
+        page.on("close", detach)
+
     async def _main_folder(self) -> tuple[str, str]:
         self._mark_running()
         classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
@@ -371,15 +793,65 @@ class Run:
             self.message = self.errors[-1] if self.errors else "No images found in that folder."
         return "done", self.message
 
+    def _source_run_folder(self, name: str) -> Path:
+        """The folder of an earlier run, by its name: plain names only, and only directly under the output
+        folder. Touches the disk: call it in a worker thread."""
+        out = self.s.output_dir.resolve()
+        folder = (out / name).resolve() if RUN_FOLDER_RE.fullmatch(name) and name.strip(".") else None
+        if folder is None or folder.parent != out or not (folder / "matches.json").is_file():
+            raise ValueError(f"no such search to read from: {name!r}")
+        return folder
+
+    def _load_prior_seen(self, name: str) -> tuple[set[str], set[str]] | None:
+        """What the run `name` saw; None for a run from before 1.12.0 (everything is then downloaded again)."""
+        return load_seen(self._source_run_folder(name))
+
+    async def _main_recheck(self) -> tuple[str, str]:
+        self._mark_running()
+        classify_q: asyncio.Queue[FetchedImage | None] = asyncio.Queue(maxsize=self._in_flight())
+        async with asyncio.TaskGroup() as tg:
+            tg.create_task(self._scan_recheck(classify_q))
+            tg.create_task(self._classify_loop(classify_q))
+        if self.stats["images_found"] == 0 and not self.message:
+            self.message = self.errors[-1] if self.errors else "That search kept no pictures to check again."
+        return "done", self.message
+
+    async def _scan_recheck(self, classify_q: asyncio.Queue) -> None:
+        """The pictures an earlier run kept (matches, hidden copies, near-misses), read from disk like a folder
+        scan; a file that is gone is skipped and counted as an error."""
+        s = self.s
+        items = await asyncio.to_thread(lambda: recheck_items(self._source_run_folder(self.opts.recheck_from)))
+        for item in items:
+            if item["path"] is None:  # points outside the search: nothing is read, it is counted as an error
+                self._bump("images_found")
+                self._bump("fetch_errors")
+                self._error(f"file {item['name']}: not inside this search's folder; skipped")
+        items = [item for item in items if item["path"] is not None]
+        where = {item["path"]: (item["url"], item["page"]) for item in items}
+        await self._read_ahead(
+            [item["path"] for item in items],
+            lambda path: asyncio.to_thread(_read_recheck_image, path, *where[path], s.max_image_bytes),
+            classify_q,
+        )
+
     async def _scan_folder(self, classify_q: asyncio.Queue) -> None:
         o, s = self.opts, self.s
         root = Path(o.folder)
+        files = await asyncio.to_thread(list_image_files, root, o.recursive, s.output_dir, o.max_images)
+        await self._read_ahead(
+            files, lambda path: asyncio.to_thread(_read_local_image, path, root, s.max_image_bytes), classify_q
+        )
+
+    async def _read_ahead(
+        self, paths: list[Path], read_one: Callable[[Path], Awaitable[FetchedImage]], classify_q: asyncio.Queue
+    ) -> None:
+        o = self.opts
         # Files are read in worker threads up to READ_AHEAD ahead of the one being handled, but handled
         # strictly in file order: a rescan whose verdicts are all cached is otherwise bound by reading
         # one file at a time.
         reading: deque[tuple[Path, asyncio.Future]] = deque()
         try:
-            files = iter(await asyncio.to_thread(list_image_files, root, o.recursive, s.output_dir, o.max_images))
+            files = iter(paths)
             self.stats["pages_queued"] = 0
             more = True
             while True:
@@ -389,7 +861,7 @@ class Run:
                     if path is None:
                         more = False
                         break
-                    read = asyncio.ensure_future(asyncio.to_thread(_read_local_image, path, root, s.max_image_bytes))
+                    read = asyncio.ensure_future(read_one(path))
                     reading.append((path, read))
                 if not reading:
                     break
@@ -418,8 +890,18 @@ class Run:
         self.finished_at = time.time()
         if self.storage is not None:  # recorded for the history list
             # Saves that finished after a Cancel never reached _bump (the task waiting on them was cancelled).
-            self.stats["matches"] = len(self.storage.entries)
-            self.storage.meta.update(
+            # Matches hidden behind a larger copy (replaced_by) are not counted.
+            self.stats["matches"] = self.storage.visible_count()
+            if self.review is not None:
+                self.stats["near_misses"] = len(self.review)
+            try:
+                # near_misses.json and seen.json.gz (a cancelled run has them too), before matches.json: a reader
+                # that sees the finished manifest finds the rest in place
+                await asyncio.to_thread(self._flush_sidecars, True)
+            except Exception as e:  # noqa: BLE001 - extras: the run still finishes
+                log.warning("run %s: could not write the review or seen files: %s", self.id, e)
+                self._error(f"could not write the review or seen files: {e}")
+            self.storage.update_meta(
                 status=status, message=message, stats=dict(self.stats), finished=time.strftime("%Y-%m-%dT%H:%M:%S")
             )
             try:
@@ -441,7 +923,8 @@ class Run:
     async def _crawl(self, fetch_q: asyncio.Queue) -> None:
         o, s = self.opts, self.s
         start = normalize_page_url(o.url)
-        robots = Robots(self._context, s.fetch_timeout_s, self._error) if o.respect_robots else None
+        guard = risky_link if self._signed_in else None
+        robots = Robots(self._context, s.fetch_timeout_s, self._error, guard) if o.respect_robots else None
         queue: deque[tuple[str, int]] = deque([(start, 0)]) if start else deque()
         # Page keys (see urls.page_key: www and http/https variants are one page) of everything queued
         # or read, and of the pages actually read, under the address they ended up at after redirects.
@@ -456,6 +939,9 @@ class Run:
         # Every page that loads counts toward Max pages, kept or not: a gallery of 200 links that all
         # redirect to other sites must not mean 200 page loads on a 10-page search.
         loaded = 0
+        links_followed = 0  # links that passed the link patterns and were queued
+        filtered_links: set[str] = set()  # links the link patterns left out
+        sent_to_login = 0  # signed in: pages in a row that were redirected to a sign-in page
 
         def in_crawl(u: str) -> bool:
             """Inside the site (and the folder, with Stay in this folder); anything before the start page
@@ -485,8 +971,10 @@ class Run:
                 self.current_page = url
                 self._dirty = True
                 try:
+                    self._expect_own_page = self._signed_in
                     page = await load_page(
-                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl
+                        self._context, url, s.page_timeout_s, s.max_scroll_steps, o.prefer_originals, keep=in_crawl,
+                        on_page=self._guard_page if self._signed_in else None,
                     )
                 except PageError as e:
                     next_load_at = time.monotonic() + delay
@@ -503,6 +991,19 @@ class Run:
 
                 next_load_at = time.monotonic() + delay
                 loaded += 1
+
+                if self._signed_in:
+                    # Before the checks below: a second redirect to the same /login, or one to a sign-in provider's
+                    # site, must count too. A redirect only from http to https or to www does not.
+                    if page_key(page.url) != page_key(url) and looks_like_login(page.url):
+                        sent_to_login += 1
+                        seen_pages.add(page_key(page.url))
+                        self._error(f"page {url[:200]} sent the crawl to a sign-in page ({page.url[:200]})")
+                        if sent_to_login >= SIGNED_OUT_PAGES:
+                            self.message = SIGNED_OUT_MESSAGE
+                            break
+                        continue
+                    sent_to_login = 0
 
                 # The checks above were for the link; a redirect can land anywhere, so check where the
                 # page really is before taking its images and links. (load_page already skipped the
@@ -534,16 +1035,31 @@ class Run:
                     if any(u in seen_images for u in cand.ids):
                         continue
                     seen_images.update(cand.ids)
+                    if self._prior_urls and any(u in self._prior_urls for u in cand.ids):
+                        # An earlier search saw it ("only new images"): not downloaded, and not counted toward
+                        # Max images, or a re-run would use its whole limit on pictures it already has.
+                        self.seen.add_urls(cand.ids)
+                        self._bump("seen_before")
+                        continue
                     if cand.short_edge is not None and cand.short_edge < s.min_short_edge:
+                        self.seen.add_urls(cand.ids)
                         self._bump("skipped")
                         continue
                     if self.stats["images_found"] >= o.max_images:
                         break
+                    if self._signed_in:
+                        # an <a href="/delete/5.jpg"> is fetched as a guessed original, with the cookies: never
+                        # an address that could sign out or change the account, picture or not
+                        cand = _without_risky(cand)
+                        if cand is None:
+                            self._bump("images_blocked")
+                            continue
                     if robots:
                         cand = await self._robots_filter(robots, cand, blocked_origins)
                         if cand is None:
                             self._bump("images_blocked")
                             continue
+                    self.seen.add_urls(cand.ids)
                     self._bump("images_found")
                     await fetch_q.put(cand)
 
@@ -556,9 +1072,21 @@ class Run:
                             and in_path_scope(link, scope)
                             and looks_like_page(link)
                         ):
-                            seen_pages.add(key)
-                            queue.append((link, depth + 1))
+                            # signed in: never a link that could sign out or change the account (counted as filtered)
+                            if link_allowed(link, o.follow_include, o.follow_exclude) and not (
+                                self._signed_in and risky_link(link)
+                            ):
+                                seen_pages.add(key)
+                                queue.append((link, depth + 1))
+                                links_followed += 1
+                            elif link not in filtered_links:
+                                # Not in seen_pages: another form of the same page (http/https, www) may
+                                # still pass the patterns. Each distinct link is counted once.
+                                filtered_links.add(link)
+                                self._bump("links_filtered")
                 self.stats["pages_queued"] = len(queue)
+            if self.stats["pages_crawled"] == 1 and self.stats["links_filtered"] > 0 and links_followed == 0:
+                self._error("No links on the start page matched your link patterns, so only the start page was read.")
         finally:
             self.current_page = None
             self._dirty = True
@@ -601,7 +1129,8 @@ class Run:
             await self._resume.wait()
             try:
                 img = await fetch_image(
-                    self._context, cand, self.s.fetch_timeout_s, self.s.max_image_bytes, self._gate
+                    self._context, cand, self.s.fetch_timeout_s, self.s.max_image_bytes, self._gate,
+                    risky_link if self._signed_in else None,
                 )
             except FetchError as e:
                 self._bump("fetch_errors")
@@ -610,12 +1139,17 @@ class Run:
             await self._accept(img, classify_q)
 
     async def _accept(self, img: FetchedImage, classify_q: asyncio.Queue) -> None:
-        """Dedupe by content and apply the size limit, then queue for the model."""
+        """Dedupe by content and apply the size limit and the near-duplicate filter, then queue for the
+        model."""
+        self.seen.add_sha(img.sha256)  # also what is skipped below: a chain of re-runs keeps working
         if img.sha256 in self._seen_hashes:
             self._bump("duplicates")
             return
         self._seen_hashes.add(img.sha256)
         self._bump("images_fetched")
+        if img.sha256 in self._prior_sha:  # an earlier search checked this very picture ("only new images")
+            self._bump("seen_before")
+            return
         if img.is_original:
             self._bump("originals")
         mp = img.megapixels
@@ -625,9 +1159,32 @@ class Run:
         if img.width and img.height and min(img.width, img.height) < self.s.min_short_edge:
             self._bump("skipped")  # icons and thumbnails; the engine would skip them anyway
             return
-        # Taken here, given back when the image's classification ends (_classify_loop). An image still in
-        # the queue when the run ends keeps its share, which no longer matters.
+        # Taken here, given back when the image's classification ends (_classify_loop), or when it is
+        # skipped as a near-duplicate below. An image still in the queue when the run ends keeps its share,
+        # which no longer matters. The fingerprint (a full decode for PNG or WebP) is made inside it.
         await self._budget.acquire(len(img.data))
+        if self._neardup.enabled:
+            try:
+                fp = await asyncio.to_thread(fingerprint, img.data)
+                while True:
+                    # Lookup and insert with no await between them: two copies arriving together can't
+                    # both pass. A copy at least as large still being judged: wait for its verdict (the
+                    # model call it is in never needs this image's budget share), then look again; if it
+                    # failed it has left the index and this copy is judged instead.
+                    action, group, wait_for = self._neardup.check(img.sha256, fp)
+                    if action != "wait":
+                        break
+                    await wait_for.wait()
+            except BaseException:  # cancelled while fingerprinting or waiting: give the share back
+                self._budget.release(len(img.data))
+                raise
+            if action == "skip":
+                self._budget.release(len(img.data))
+                self._bump("near_duplicates")
+                return
+            if group is not None:
+                self._groups[img.sha256] = group
+                self._fingerprints[img.sha256] = fp
         await classify_q.put(img)
 
     def _in_flight(self) -> int:
@@ -641,13 +1198,21 @@ class Run:
 
     async def _classify_loop(self, q: asyncio.Queue) -> None:
         """One task per image: each result shows as soon as it's ready, and a slow or broken image holds
-        up nothing else."""
-        tag = Tag(self.opts.tag_id, self.opts.rubric)
-        in_flight = asyncio.Semaphore(self._in_flight())
+        up nothing else.
+
+        In-flight accounting: `in_flight` admits whole images (as before: it bounds the images held in
+        memory, together with the byte budget); within an image each description is its own model call,
+        and `calls` bounds those calls across all images to the same number, so every model slot has
+        work waiting without one image's eight descriptions decoding it eight times at once on top of
+        everything else."""
+        tags = [Tag(t["id"], t["rubric"]) for t in self.opts.tags]
+        n = self._in_flight()
+        in_flight = asyncio.Semaphore(n)
+        calls = asyncio.Semaphore(n)
 
         async def one(img: FetchedImage) -> None:
             try:
-                await self._classify_one(img, tag)
+                await self._classify_one(img, tags, calls)
             finally:
                 in_flight.release()
                 self._budget.release(len(img.data))
@@ -657,42 +1222,96 @@ class Run:
                 await in_flight.acquire()
                 tg.create_task(one(img))
 
-    async def _classify_one(self, img: FetchedImage, tag: Tag) -> None:
-        # The hash is already known: the engine doesn't hash the bytes again.
-        inp = ImageInput(img.sha256, mime=img.mime, data=img.data, sha256=img.sha256)
+    async def _classify_tag(self, inp: ImageInput, tag: Tag, calls: asyncio.Semaphore) -> dict[str, Any]:
+        """One description for one image, in its own model call: several descriptions packed into one
+        call change each other's answers (measured on the real model). The engine's result for this image;
+        a model server that is down pauses the run and this call is tried again on Resume."""
         while True:
             await self._resume.wait()
             try:
-                # threshold=0 returns the raw model answer; this run applies its own threshold.
-                res = (await self.svc.classify([inp], [tag], threshold=0.0))[img.sha256]
-                break
+                async with calls:
+                    if not self._resume.is_set():
+                        continue  # paused while this waited for a slot: no new model call (the slot is freed)
+                    # threshold=0 returns the raw model answer; this run applies its own thresholds.
+                    return (await self.svc.classify([inp], [tag], threshold=0.0))[inp.id]
             except ModelServerDown:
-                self.pause(ENGINE_DOWN_MESSAGE)
+                # Several calls fail together when the server goes: the run is paused once. Not pause()
+                # again while paused, which would also drop a Resume the user pressed meanwhile.
+                if self.status != "paused":
+                    self.pause(ENGINE_DOWN_MESSAGE)
             except Exception as e:  # noqa: BLE001 - one image's failure must not end the run
-                log.exception("run %s: classifying %s failed", self.id, img.url[:200])
-                res = {"status": "error", "message": f"internal error: {type(e).__name__}: {e}"}
-                break
+                log.exception("run %s: classifying %s for %s failed", self.id, inp.id[:12], tag.id)
+                return {"status": "error", "message": f"internal error: {type(e).__name__}: {e}"}
 
-        status = res.get("status")
-        if status == "skipped":
+    def _verdict(self, results: dict[str, dict[str, Any]]) -> tuple[bool, dict[str, Any], float, str]:
+        """(save?, per-tag results, top-level confidence, top-level evidence). A description passes when
+        the model said yes (`match`) with at least its threshold; a confident no never counts."""
+        per_tag: dict[str, Any] = {}
+        for t in self.opts.tags:
+            r = results[t["id"]]
+            per_tag[t["id"]] = {
+                "match": bool(r["match"]),
+                "confidence": r["confidence"],
+                "evidence": r["evidence"],
+                "passed": bool(r["match"]) and r["confidence"] >= t["threshold"],
+            }
+        passed = [r for r in per_tag.values() if r["passed"]]
+        if self.opts.mode == "all":
+            if len(passed) != len(per_tag):
+                return False, per_tag, 0.0, ""
+            top = min(passed, key=lambda r: r["confidence"])  # as sure as its least sure description
+        else:
+            if not passed:
+                return False, per_tag, 0.0, ""
+            top = max(passed, key=lambda r: r["confidence"])
+        return True, per_tag, top["confidence"], top["evidence"]
+
+    async def _classify_one(self, img: FetchedImage, tags: list[Tag], calls: asyncio.Semaphore) -> None:
+        try:
+            await self._judge(img, tags, calls)
+        finally:
+            self._groups.pop(img.sha256, None)
+            self._fingerprints.pop(img.sha256, None)
+            self._neardup.settle(img.sha256)  # still pending (cancelled, or an unexpected error): it failed
+
+    async def _judge(self, img: FetchedImage, tags: list[Tag], calls: asyncio.Semaphore) -> None:
+        # The hash is already known: the engine doesn't hash the bytes again.
+        inp = ImageInput(img.sha256, mime=img.mime, data=img.data, sha256=img.sha256)
+        outs = await asyncio.gather(*(self._classify_tag(inp, tag, calls) for tag in tags))
+        # Counted once per image whatever the number of descriptions: an error in any one of them makes
+        # the image an error, and the engine skips (too small) for all of them alike.
+        bad = next((r for r in outs if r.get("status") not in ("ok", "skipped")), None)
+        if bad is not None:
+            self._neardup.failed(img.sha256)  # not judged: a later copy of it is
+            self._bump("errors")
+            self._error(f"classify {img.url[:200]}: {bad.get('message', 'error')}")
+            return
+        if any(r.get("status") == "skipped" for r in outs):
+            self._neardup.judged(img.sha256)
             self._bump("skipped")
             return
-        if status != "ok":
-            self._bump("errors")
-            self._error(f"classify {img.url[:200]}: {res.get('message', 'error')}")
-            return
         self._bump("classified")
-        if res.get("cached"):
+        if all(r.get("cached") for r in outs):
             self._bump("cached")
-        t = res["tags"][tag.id]
-        if t["match"] and t["confidence"] >= self.opts.threshold:
+        save_it, per_tag, confidence, evidence = self._verdict(
+            {tag.id: r["tags"][tag.id] for tag, r in zip(tags, outs)}
+        )
+        if not save_it:
+            self._neardup.judged(img.sha256)
+            await self._keep_near_miss(img, per_tag)
+            return
+        group, fp = self._groups.get(img.sha256), self._fingerprints.get(img.sha256)
+        if save_it:
             while True:
-                save = asyncio.ensure_future(asyncio.to_thread(self.storage.save, img, t["confidence"], t["evidence"]))
+                save = asyncio.ensure_future(asyncio.to_thread(
+                    self.storage.save_match, img, confidence, evidence, per_tag, group, fp,
+                    self._neardup.max_distance,
+                ))
                 self._saves.add(save)
                 save.add_done_callback(self._saves.discard)
                 try:
                     # shield: a cancel leaves the save running (its thread can't be stopped) for _saves_done
-                    entry = await asyncio.shield(save)
+                    entry, hidden = await asyncio.shield(save)
                     break
                 except OSError as e:
                     if e.errno == errno.ENOSPC:  # the run waits (keeping this match) until there is room
@@ -700,12 +1319,48 @@ class Run:
                         await self._resume.wait()
                         continue
                     # A file that can't be written (a path too long, a scanner holding it) loses only
-                    # this match, never the run.
+                    # this match, never the run. A copy of it found later is judged and saved instead.
+                    self._neardup.failed(img.sha256)
                     self._bump("errors")
                     self._error(f"could not save {img.url[:200]}: {e}")
                     return
-            self._bump("matches")
-            self._publish({"type": "match", "match": entry})
+            # Judged only once saved: a copy waiting on this one is skipped only if this one really counts.
+            self._neardup.judged(img.sha256)
+            self.stats["matches"] = self.storage.visible  # visible matches, as the storage counts them
+            self._dirty = True
+            # Event order: two saves finish in worker threads and their tasks resume in any order, so a
+            # later save may already have hidden this entry: a "match" goes out only for an entry still
+            # visible now (once hidden, an entry never shows again). A "replaced" goes out for every entry
+            # a save hid, even one whose "match" was not sent yet: the page may have its card from a
+            # snapshot, and ignores a "replaced" for a card it does not have. Either way no hidden card
+            # stays on the page once both events are in.
+            if not entry.get("replaced_by") and not self.storage.is_hidden(entry["sha256"]):
+                self._publish({"type": "match", "match": entry})
+            for h in hidden:  # smaller copies a larger one now stands for: their cards go
+                self._publish({"type": "replaced", "sha256": h["sha256"], "file": h["file"],
+                               "replaced_by": h["replaced_by"]})
+
+
+    async def _keep_near_miss(self, img: FetchedImage, per_tag: dict[str, Any]) -> None:
+        """A picture that was judged and not saved, but where some description's chance of "yes" was at least
+        0.2, is kept for review (_review/): a copy for a website run, a reference for a folder scan. Up to the
+        run's cap; whatever goes wrong here costs only this one near-miss."""
+        if self.review is None or self.review.capped or not is_near_miss(per_tag):
+            return
+        keep = asyncio.ensure_future(asyncio.to_thread(self.review.add, img, per_tag))
+        self._saves.add(keep)
+        keep.add_done_callback(self._saves.discard)
+        try:
+            outcome = await asyncio.shield(keep)  # a cancel leaves it running, for _saves_done
+        except OSError as e:
+            self._error(f"could not keep {img.url[:200]} for review: {e}")
+            return
+        if outcome == "added":
+            self._bump("near_misses")
+        elif not self._cap_told:
+            self._cap_told = True
+            self.storage.update_meta(near_misses_capped=True)
+            self._error(CAPPED_MESSAGE)
 
 
 class RunManager:

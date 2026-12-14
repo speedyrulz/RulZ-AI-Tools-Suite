@@ -305,6 +305,298 @@ def inspect_file(path, fmt: str, size: int = -1):
         return None, 'cannot read the header: %s' % (type(e).__name__ if not str(e) else '%s: %s' % (type(e).__name__, str(e)[:200]))
 
 
+# ------------------------------------------------------------------ 0.10.0: the Downloads inbox
+
+# tensor name starts that belong to a VAE or a text encoder: a file with none of them is a diffusion model only
+NOT_DIFFUSION_PREFIXES = ('first_stage_model.', 'cond_stage_model.', 'conditioner.', 'vae.', 'text_encoders.',
+                          'text_encoder.', 'text_encoder_2.', 'text_model.', 'encoder.', 'decoder.')
+
+
+def bin_is_model(path) -> bool:
+    """A .bin file whose start reads as a model: a zip holding a .pkl entry (torch.save), a pickle protocol 2-5 start
+    (the older torch.save), GGUF magic, or a safetensors header with at least one tensor. Never raises."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(8)
+        if head[:4] == b'PK\x03\x04':
+            import zipfile
+            with zipfile.ZipFile(path) as z:
+                return any(n.endswith('.pkl') for n in z.namelist())
+        if len(head) >= 2 and head[0] == 0x80 and 2 <= head[1] <= 5:
+            return True
+        if head[:4] == b'GGUF':
+            return True
+        return bool(read_safetensors(path)['tensors'])
+    except Exception:  # noqa: BLE001 - not readable as any of them: not a model
+        return False
+
+
+# ggml tensor types: (elements per block, bytes per block), for the end of a GGUF file's last tensor
+GGML_TYPES = {0: (1, 4), 1: (1, 2), 2: (32, 18), 3: (32, 20), 6: (32, 22), 7: (32, 24), 8: (32, 34), 9: (32, 36),
+              10: (256, 84), 11: (256, 110), 12: (256, 144), 13: (256, 176), 14: (256, 210), 15: (256, 292),
+              16: (256, 66), 17: (256, 74), 18: (256, 98), 19: (256, 50), 20: (32, 18), 21: (256, 110),
+              22: (256, 82), 23: (256, 136), 24: (1, 1), 25: (1, 2), 26: (1, 4), 27: (1, 8), 28: (1, 8),
+              29: (256, 56), 30: (1, 2), 34: (256, 54), 35: (256, 66), 39: (32, 17), 40: (64, 36), 41: (128, 18),
+              42: (64, 18), 43: (1, 1)}  # checked against llama.cpp gguf-py GGML_QUANT_SIZES (2026-12-14)
+
+
+GGUF_MAX_STRINGS = 10_000_000  # far above any real vocabulary (~1M); a hostile count stops here
+GGUF_MAX_STRING_BYTES = 512 * 1024 * 1024  # string arrays walked per file, at most
+
+
+def _skip_strings_unbounded(f, count: int) -> None:
+    """_gguf_skip_strings without the 16 MB budget (gguf_data_end must reach the tensor table), but with its own
+    caps on the number of strings and bytes walked, so a hostile header cannot keep the inbox busy for minutes."""
+    if count > GGUF_MAX_STRINGS:
+        raise HeaderError('GGUF string array is not sane')
+    raw = f._f
+    pos = raw.tell()
+    start = pos
+    buf, buf_at = b'', pos
+    for _ in range(count):
+        if pos - start > GGUF_MAX_STRING_BYTES:
+            raise HeaderError('GGUF string arrays are too large to check')
+        off = pos - buf_at
+        if off + 8 > len(buf):
+            raw.seek(pos)
+            buf, buf_at, off = raw.read(GGUF_BLOCK), pos, 0
+            if len(buf) < 8:
+                raise HeaderError('GGUF header is cut off')
+        (n,) = struct.unpack_from('<Q', buf, off)
+        if n > MAX_GGUF_STRING:
+            raise HeaderError('GGUF string length is not sane')
+        pos += 8 + n
+        if pos > f.size:
+            raise HeaderError('GGUF header is cut off')
+    raw.seek(pos)
+
+
+UNPROVEN = 'it may be an unfinished download: its format does not show that the whole file is there'
+
+
+class Unproven(Exception):
+    """The format cannot show that the whole file is there (inbox completeness only)."""
+
+
+ZIP_MAX_CD = 64 * 1024 * 1024  # a central directory larger than this is not read
+ZIP_MAX_ENTRIES = 200000
+
+
+def zip_whole(path) -> None:
+    """A zip (torch.save) whose end record is at the very end, whose central directory is within the bounds above,
+    and every entry of which has its local header signature at its offset and its data (local header, name, extra,
+    compressed size) inside the file before the central directory. Reads the end of the file, the central directory
+    and 30 bytes plus name/extra lengths per entry, never the data. Raises Unproven or HeaderError."""
+    with open(path, 'rb') as f:
+        size = os.fstat(f.fileno()).st_size
+        tail_len = min(size, 22 + 65535)
+        f.seek(size - tail_len)
+        tail = f.read(tail_len)
+        at = tail.rfind(b'PK\x05\x06')
+        if at < 0 or len(tail) - at < 22:
+            raise HeaderError('the zip has no end record (cut off?)')
+        eocd = size - tail_len + at
+        (_s, _d, _cd, _ed, entries, cd_size, cd_off, clen) = struct.unpack('<IHHHHIIH', tail[at:at + 22])
+        if eocd + 22 + clen != size:
+            raise HeaderError('the zip end record is not at the end of the file (cut off?)')
+        cd_end_limit = eocd
+        if entries == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
+            if eocd < 20:
+                raise HeaderError('the zip64 end record is missing (cut off?)')
+            f.seek(eocd - 20)
+            loc = f.read(20)
+            if loc[:4] != b'PK\x06\x07':
+                raise HeaderError('the zip64 end record is missing (cut off?)')
+            (z64_off,) = struct.unpack_from('<Q', loc, 8)
+            if z64_off + 56 > eocd - 20:
+                raise HeaderError('the zip64 end record is not where it should be')
+            f.seek(z64_off)
+            z = f.read(56)
+            if len(z) < 56 or z[:4] != b'PK\x06\x06':
+                raise HeaderError('the zip64 end record is damaged')
+            _on_disk, entries, cd_size, cd_off = struct.unpack_from('<QQQQ', z, 24)
+            cd_end_limit = z64_off
+        if cd_size > ZIP_MAX_CD or entries > ZIP_MAX_ENTRIES:
+            raise Unproven('a zip directory too large to check')
+        if entries == 0 or cd_off + cd_size > cd_end_limit:
+            raise HeaderError('the zip directory does not fit the file (cut off?)')
+        f.seek(cd_off)
+        cd = f.read(cd_size)
+        if len(cd) != cd_size:
+            raise HeaderError('the zip directory is cut off')
+        pos = 0
+        for _ in range(entries):
+            if pos + 46 > len(cd) or cd[pos:pos + 4] != b'PK\x01\x02':
+                raise HeaderError('the zip directory is damaged')
+            comp, uncomp = struct.unpack_from('<II', cd, pos + 20)
+            nlen, xlen, clen2 = struct.unpack_from('<HHH', cd, pos + 28)
+            (loff,) = struct.unpack_from('<I', cd, pos + 42)
+            extra = cd[pos + 46 + nlen:pos + 46 + nlen + xlen]
+            if 0xFFFFFFFF in (comp, uncomp, loff):
+                vals = _zip64_extra(extra)
+                if uncomp == 0xFFFFFFFF:
+                    uncomp = vals.pop(0)
+                if comp == 0xFFFFFFFF:
+                    comp = vals.pop(0)
+                if loff == 0xFFFFFFFF:
+                    loff = vals.pop(0)
+            pos += 46 + nlen + xlen + clen2
+            if loff + 30 > cd_off:
+                raise HeaderError('a zip entry lies past its data (cut off?)')
+            f.seek(loff)
+            lh = f.read(30)
+            if len(lh) < 30 or lh[:4] != b'PK\x03\x04':
+                raise HeaderError('a zip entry has no local header where the directory says (damaged?)')
+            lnlen, lxlen = struct.unpack_from('<HH', lh, 26)
+            if loff + 30 + lnlen + lxlen + comp > cd_off:
+                raise HeaderError('a zip entry ends past the start of the directory (cut off?)')
+        if pos > len(cd):
+            raise HeaderError('the zip directory is damaged')
+
+
+def _zip64_extra(extra: bytes) -> list:
+    i = 0
+    while i + 4 <= len(extra):
+        hid, hlen = struct.unpack_from('<HH', extra, i)
+        if hid == 1:
+            body = extra[i + 4:i + 4 + hlen]
+            return [struct.unpack_from('<Q', body, j)[0] for j in range(0, len(body) - 7, 8)]
+        i += 4 + hlen
+    raise HeaderError('a zip64 entry has no zip64 field')
+
+
+def gguf_data_end(path) -> int:
+    """Where a GGUF file's tensor data ends: the whole header and tensor info table parsed, the data section start
+    aligned (general.alignment, 32 by default), plus the last tensor's offset and size. Raises Unproven for a tensor
+    of a type not in GGML_TYPES or an element count that is not a whole number of blocks, HeaderError otherwise
+    (a tensor that cannot fit in the file is cut off)."""
+    try:
+        with open(path, 'rb') as raw:
+            f = _GgufFile(raw, os.fstat(raw.fileno()).st_size)
+            if f.read(4) != b'GGUF':
+                raise HeaderError('not a GGUF file (wrong magic)')
+            (version,) = struct.unpack('<I', _gguf_read(f, 4))
+            if version not in (2, 3):
+                raise HeaderError('unsupported GGUF version %d' % version)
+            tensor_count, kv_count = struct.unpack('<QQ', _gguf_read(f, 16))
+            if kv_count > 1000000 or tensor_count > 1000000:
+                raise HeaderError('GGUF counts are not sane')
+            align = 32
+            for _ in range(kv_count):
+                (klen,) = struct.unpack('<Q', _gguf_read(f, 8))
+                if klen > 65536:
+                    raise HeaderError('GGUF key length is not sane')
+                key = _gguf_read(f, klen).decode('utf-8', errors='replace')
+                (vtype,) = struct.unpack('<I', _gguf_read(f, 4))
+                if vtype == 9:
+                    (etype,) = struct.unpack('<I', _gguf_read(f, 4))
+                    (count,) = struct.unpack('<Q', _gguf_read(f, 8))
+                    if etype == 8:
+                        _skip_strings_unbounded(f, count)
+                    else:
+                        _gguf_skip_array(f, etype, count)
+                    continue
+                value = _gguf_value(f, vtype)
+                if key == 'general.alignment' and isinstance(value, int) and value > 0:
+                    align = value
+            end = 0
+            for _ in range(tensor_count):
+                _gguf_string(f)
+                (ndims,) = struct.unpack('<I', _gguf_read(f, 4))
+                if ndims > 8:
+                    raise HeaderError('GGUF tensor has too many dimensions')
+                dims = struct.unpack('<%dQ' % ndims, _gguf_read(f, 8 * ndims)) if ndims else ()
+                ttype, offset = struct.unpack('<IQ', _gguf_read(f, 12))
+                n = 1
+                for d in dims:
+                    n *= d
+                block = GGML_TYPES.get(ttype)
+                if block is None:  # its size cannot be told: the end of the file cannot be proved
+                    raise Unproven('a GGUF tensor of type %d, whose size is not known here' % ttype)
+                if n % block[0]:
+                    raise Unproven('a GGUF tensor whose element count does not fit its block type')
+                nbytes = (n // block[0]) * block[1]
+                if offset + nbytes > f.size:  # also catches nonsense dims: the file cannot hold it
+                    raise HeaderError('the GGUF file is shorter than its tensors say (cut off?)')
+                end = max(end, offset + nbytes)
+            start = f.tell()
+            start += (-start) % align
+            return start + end
+    except OSError as e:
+        raise HeaderError('cannot read the file: %s' % e)
+    except (struct.error, _Budget) as e:
+        raise HeaderError('GGUF header is damaged: %r' % e)
+
+
+def inbox_unfinished(path, fmt: str) -> str:
+    """For a Downloads inbox file only ('' = its format proves the whole payload is there): safetensors (the length
+    check of read_safetensors, done already), GGUF (gguf_data_end fits in the file), a zip (torch.save .pt/.pth/.ckpt
+    or a zip .bin: zip_whole), a .bin that is safetensors or GGUF inside. Anything else
+    (a pickle .ckpt/.pt/.bin, .onnx, ...) cannot be proved: UNPROVEN. Never raises."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            head = f.read(8)
+        if fmt in ('safetensors', 'sft'):
+            read_safetensors(path)
+            return ''
+        if fmt == 'gguf' or head[:4] == b'GGUF':
+            end = gguf_data_end(path)
+            return '' if end <= size else 'the GGUF file is shorter than its tensors say (cut off?)'
+        if head[:4] == b'PK\x03\x04':
+            zip_whole(path)
+            return ''
+        if fmt == 'bin':
+            try:
+                read_safetensors(path)
+                return ''
+            except HeaderError:
+                pass
+        return UNPROVEN
+    except Unproven as e:
+        return '%s (%s)' % (UNPROVEN, e)
+    except HeaderError as e:
+        return str(e)
+    except Exception as e:  # noqa: BLE001
+        return '%s (%s)' % (UNPROVEN, type(e).__name__)
+
+
+def tensor_facts(path, fmt: str) -> dict:
+    """What the inbox suggestion reads from a safetensors file's tensor names: lora (a LoRA marker), diffusion (a
+    diffusion hint as classify() reads it: model.diffusion_model. names, no LoRA marker) and diffusion_only.
+    All False for other formats or an unreadable header, except diffusion_only for GGUF. Never raises."""
+    out = {'lora': False, 'diffusion': False, 'diffusion_only': fmt == 'gguf'}
+    if fmt not in ('safetensors', 'sft'):
+        return out
+    try:
+        names = list(read_safetensors(path)['tensors'])
+    except Exception:  # noqa: BLE001
+        return out
+    if not names:
+        return out
+    out['lora'] = any(m in n for n in names for m in LORA_MARKERS)
+    out['diffusion_only'] = not out['lora'] and not any(n.startswith(NOT_DIFFUSION_PREFIXES) for n in names)
+    # the same hint classify() uses: an adapter without a known marker (GLoRA, IA3, ...) is not taken for a model
+    out['diffusion'] = not out['lora'] and any(n.startswith('model.diffusion_model.') for n in names)
+    return out
+
+
+def diffusion_only(path, fmt: str) -> bool:
+    """The file holds a diffusion model and nothing else (no VAE, no text encoder, not a LoRA): a GGUF file, or a
+    safetensors file whose tensor names show none of NOT_DIFFUSION_PREFIXES and no LoRA marker. Never raises."""
+    if fmt == 'gguf':
+        return True
+    if fmt not in ('safetensors', 'sft'):
+        return False
+    try:
+        names = list(read_safetensors(path)['tensors'])
+    except Exception:  # noqa: BLE001
+        return False
+    if not names or any(m in n for n in names for m in LORA_MARKERS):
+        return False
+    return not any(n.startswith(NOT_DIFFUSION_PREFIXES) for n in names)
+
+
 # ------------------------------------------------------------------ classify
 
 def classify(rel_path: str, fmt: str, header):

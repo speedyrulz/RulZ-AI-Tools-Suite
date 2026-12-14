@@ -22,7 +22,7 @@ from PIL import Image, features
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
 
-from .crawler import ImageCandidate
+from .crawler import ImageCandidate, RiskyAddress, guarded_get
 from .urls import sniff_image
 
 try:
@@ -182,9 +182,11 @@ def check_data_url(url: str, page: str, max_bytes: int) -> FetchedImage:
 
 
 async def fetch_image(
-    context: BrowserContext, cand: ImageCandidate, timeout_s: float, max_bytes: int, gate: HostGate | None = None
+    context: BrowserContext, cand: ImageCandidate, timeout_s: float, max_bytes: int, gate: HostGate | None = None,
+    guard: Callable[[str], bool] | None = None,
 ) -> FetchedImage:
-    """Tries each of cand.urls in turn; the error reported is the last one's."""
+    """Tries each of cand.urls in turn; the error reported is the last one's. `guard` (a signed-in crawl): redirects
+    are followed by guarded_get, and an address it refuses is never requested, straight or through a redirect."""
     gate = gate or HostGate()
     err: FetchError | None = None
     for n, url in enumerate(cand.urls):
@@ -197,7 +199,7 @@ async def fetch_image(
                 async with gate.slot_after_hold(host):
                     if guess and gate.cooling(host):  # a 429 arrived while this waited for a slot
                         break
-                    img = await _fetch_one(context, url, cand.page, timeout_s, max_bytes)
+                    img = await _fetch_one(context, url, cand.page, timeout_s, max_bytes, guard)
             except RateLimited as e:
                 gate.limited(host, e.retry_after_s, hold=not guess)
                 err = e
@@ -211,16 +213,20 @@ async def fetch_image(
     raise err or FetchError("no address to fetch")
 
 
-async def _fetch_one(context: BrowserContext, url: str, page: str, timeout_s: float, max_bytes: int) -> FetchedImage:
+async def _fetch_one(
+    context: BrowserContext, url: str, page: str, timeout_s: float, max_bytes: int,
+    guard: Callable[[str], bool] | None = None,
+) -> FetchedImage:
     if url[:5].lower() == "data:":
         return await asyncio.to_thread(check_data_url, url, page, max_bytes)
+    kwargs = dict(headers={"Referer": page, "Accept": ACCEPT}, timeout=timeout_s * 1000, fail_on_status_code=False)
     try:
-        resp = await context.request.get(
-            url,
-            headers={"Referer": page, "Accept": ACCEPT},
-            timeout=timeout_s * 1000,
-            fail_on_status_code=False,
-        )
+        if guard is not None:
+            resp = await guarded_get(context.request, url, guard, **kwargs)
+        else:
+            resp = await context.request.get(url, **kwargs)
+    except RiskyAddress as e:
+        raise FetchError(f"refused: {e}") from e
     except PlaywrightError as e:
         raise FetchError(f"fetch failed: {str(e).splitlines()[0]}") from e
     try:

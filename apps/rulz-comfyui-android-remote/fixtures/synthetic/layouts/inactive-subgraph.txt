@@ -1,0 +1,5 @@
+## Inputs
+  MEDIA       Image  [1.image]
+## Switches
+  OFF         Invert and preview  [7]
+  OFF         Invert and preview  [8]

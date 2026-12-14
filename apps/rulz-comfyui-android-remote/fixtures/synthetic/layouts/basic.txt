@@ -1,0 +1,17 @@
+## Prompt
+  PROMPT      Positive  [2.text]
+  PROMPT      Negative prompt  [3.text]
+## Settings
+  SEED        Seed  [5.seed]
+  SIZE        Size  [4.width+height]
+  NUMBER      Steps  [5.steps]
+  NUMBER      CFG  [5.cfg]
+  NUMBER      Denoise  [5.denoise]
+  READ_ONLY   Sampler  [5.sampler_name]
+  READ_ONLY   Scheduler  [5.scheduler]
+  NUMBER      Batch size  [4.batch_size]
+## Models
+  READ_ONLY   Checkpoint  [1.ckpt_name]
+## Advanced
+  -- Save Image
+  TEXT        Filename prefix  [7.filename_prefix]

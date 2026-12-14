@@ -52,6 +52,14 @@ base:
     why: "Full-rank LoKr factor 4 recurs in character reports and learned fine marks faster than factor 8 or rank-64 LoRA in comparisons; other networks can work."
     confidence: DISP
     sources: [id_at_focused_2026_06, id_ideo_focused_2026_06]
+    race_sides:
+      - name: lora64
+        why: "Rank-64 LoRA, the LoRA in the comparisons (alpha equal to rank keeps the scale at 1); it learned fine marks more slowly but can work for simpler subjects."
+        sources: [id_at_focused_2026_06]
+        set:
+          network_type: {value: lora}
+          lora_rank: {value: 64}
+          lora_alpha: {value: 64.0}
   lokr_factor:
     value: 4
     why: "Factor 4 is the repeated full-rank character recipe; the trainer uses a full matrix for the second factor."

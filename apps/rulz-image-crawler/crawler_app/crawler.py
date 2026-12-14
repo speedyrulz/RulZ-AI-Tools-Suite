@@ -6,8 +6,8 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from typing import Callable
-from urllib.parse import quote, urlsplit
+from typing import Any, Awaitable, Callable
+from urllib.parse import quote, urljoin, urlsplit
 
 from playwright.async_api import BrowserContext
 from playwright.async_api import Error as PlaywrightError
@@ -19,6 +19,7 @@ from .urls import (
     normalize_image_url,
     normalize_page_url,
     original_candidates,
+    whatwg_clean,
 )
 
 log = logging.getLogger("crawler_app.crawler")
@@ -88,6 +89,58 @@ EXTRACT_JS = r"""() => {
 
 class PageError(Exception):
     """The page could not be loaded. Fails only that page."""
+
+
+class RiskyAddress(Exception):
+    """A signed-in request would have gone (straight or through a redirect) to an address that could sign the user
+    out or change the account (urls.risky_link). `url` is that address."""
+
+    def __init__(self, url: str):
+        super().__init__(f"it leads to {url[:200]}, which could sign you out or change your account; not opened")
+        self.url = url
+
+
+MAX_REDIRECTS = 20  # as Playwright's own default for context.request
+
+
+def redirect_target(url: str, status: int, headers: dict[str, str]) -> str | None:
+    """Where a 3xx answer sends the request (absolute), or None when it is not a redirect. The Location header is read
+    as a browser reads it (urls.whatwg_clean: `\\logout` is `/logout`). ValueError for one that cannot be read."""
+    loc = headers.get("location")
+    if not (300 <= status < 400) or status == 304 or not loc:
+        return None
+    loc = whatwg_clean(loc)
+    if not loc:  # only spaces or control characters: not a redirect to the same address over and over
+        raise ValueError("an empty Location")
+    target = urljoin(whatwg_clean(url), loc)
+    p = urlsplit(target)
+    p.port  # noqa: B018 - raises ValueError for a port that is not a number
+    return target
+
+
+async def guarded_get(api: Any, url: str, guard: Callable[[str], bool], **kwargs: Any) -> Any:
+    """api.get(url) (context.request), with redirects followed here instead of by Playwright, so that no hop goes to
+    an address `guard` refuses (RiskyAddress). Other errors are Playwright's. The caller disposes the answer."""
+    for _ in range(MAX_REDIRECTS + 1):
+        if guard(url):
+            raise RiskyAddress(url)
+        resp = await api.get(url, max_redirects=0, **kwargs)
+        try:
+            target = redirect_target(url, resp.status, resp.headers)
+        except ValueError:  # a Location nobody can read: a failed fetch, never an exception past the caller
+            target = ""
+        if target is None:
+            return resp
+        try:
+            await resp.dispose()
+        except PlaywrightError:  # pragma: no cover - the context is closing
+            pass
+        if not target:
+            raise PlaywrightError("redirected to an address that cannot be read")
+        if not target.startswith(("http://", "https://")):
+            raise PlaywrightError(f"redirected to an unsupported address: {target[:200]}")
+        url = target
+    raise PlaywrightError(f"more than {MAX_REDIRECTS} redirects")
 
 
 @dataclass(frozen=True)
@@ -211,11 +264,15 @@ async def load_page(
     max_scroll_steps: int,
     prefer_originals: bool = True,
     keep: Callable[[str], bool] | None = None,
+    on_page: Callable[[Any], Awaitable[None]] | None = None,
 ) -> PageResult:
     """`keep(final_url)` False (a redirect left the crawl): the page is returned empty, without the
-    scrolling and waiting, which are the slow part."""
+    scrolling and waiting, which are the slow part. `on_page(page)` (a signed-in crawl's request guard) is awaited
+    before the page loads anything; when it raises, the page is closed and not loaded (PageError)."""
     page = await context.new_page()
     try:
+        if on_page is not None:
+            await on_page(page)
         try:
             resp = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_s * 1000)
         except PlaywrightError as e:
@@ -364,8 +421,12 @@ class Robots:
     one that can't be fetched means everything is allowed. A server error (5xx) means nothing is, as
     RFC 9309 asks; `on_note` is told so once per site."""
 
-    def __init__(self, context: BrowserContext, timeout_s: float, on_note: Callable[[str], None] | None = None):
+    def __init__(
+        self, context: BrowserContext, timeout_s: float, on_note: Callable[[str], None] | None = None,
+        guard: Callable[[str], bool] | None = None,
+    ):
         self._context = context
+        self._guard = guard  # signed in: redirects are followed by guarded_get, never to a refused address
         self._timeout_ms = timeout_s * 1000
         self._on_note = on_note
         self._parsers: dict[str, RobotsRules | None] = {}
@@ -376,7 +437,12 @@ class Robots:
         if origin not in self._parsers:
             parser: RobotsRules | None = None
             try:
-                resp = await self._context.request.get(f"{origin}/robots.txt", timeout=self._timeout_ms)
+                if self._guard is not None:
+                    resp = await guarded_get(
+                        self._context.request, f"{origin}/robots.txt", self._guard, timeout=self._timeout_ms
+                    )
+                else:
+                    resp = await self._context.request.get(f"{origin}/robots.txt", timeout=self._timeout_ms)
                 try:
                     if resp.ok:
                         # Not resp.text(): it decodes strictly, and one Latin-1 comment ("# Café") would

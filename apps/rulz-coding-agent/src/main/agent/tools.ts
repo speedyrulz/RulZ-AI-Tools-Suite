@@ -1,5 +1,6 @@
 // Tool definitions sent to the model, argument parsing that forgives common mistakes, and plain
 // step titles for the Steps panel.
+import { hasPageActions, MAX_PAGE_ACTIONS, MAX_TYPE_TEXT, MAX_WAIT_STEP_SECONDS, PAGE_ACTION_KINDS, PAGE_KEYS } from './pageCheck'
 
 const summaryParam = {
   type: 'string',
@@ -122,10 +123,26 @@ export const TOOL_DEFS = [
     'check_page',
     'Open a web page of the app in a hidden browser window, like the owner would see it, and report errors from its scripts, files that failed to load, ' +
       'and the text, buttons and fields it shows. Use it to check websites and web apps after every change: a local address for a running server ' +
-      '(start it first with start_background_command), or an HTML file in the project. Only pages on this computer can be opened.',
+      '(start it first with start_background_command), or an HTML file in the project. Only pages on this computer can be opened. ' +
+      'To try the page out, add "actions": steps run in order in the same window (click, type, select, press a key, wait, reload), and the report says ' +
+      'what each step did, any errors after it, and what changed on the page. Put all the steps for one check in ONE call: every call starts from a fresh page ' +
+      'with its saved data cleared. Name buttons and fields by their labels from the report\'s "Buttons and fields" line (open the page once without actions to see them). ' +
+      'Use "reload" to check that saved data is still there. Pop-ups (alert, confirm) are answered OK. While it tries the page out, the page\'s own requests that send data to the internet ' +
+      '(fetch, forms, beacons, WebSockets, WebRTC) are blocked; pictures, styles and scripts from the web still load.',
     {
       page: { type: 'string', description: 'A local address like "http://localhost:5173", or an HTML file in the project like "index.html".' },
       wait_seconds: { type: 'integer', description: 'Seconds to let the page run after it loads, 0 to 30 (default 2).' },
+      // Text holding a JSON list, like every other parameter (the app accepts a real list too).
+      actions: {
+        type: 'string',
+        description:
+          `Optional steps to try the page out: a JSON list of at most ${MAX_PAGE_ACTIONS} steps, run in order, stopping at the first that fails, e.g. ` +
+          '[{"do": "type", "target": "New item", "text": "milk"}, {"do": "click", "target": "Add"}, {"do": "reload"}]. ' +
+          `"do" is one of ${PAGE_ACTION_KINDS.join(', ')}. "target" is the button, link, field or list: its label as shown under "Buttons and fields" ` +
+          '(like "Add to cart"), or a CSS selector; when several have the same label, add "#2" (the number from the list the report gives) or near "text next to it", ' +
+          `like 'Delete near "milk"'. "text": for type, the text (up to ${MAX_TYPE_TEXT} characters; it replaces what the field holds); for select, the option's ` +
+          `visible text or value; for press, one of ${PAGE_KEYS.join(', ')}. "seconds": for wait, 0 to ${MAX_WAIT_STEP_SECONDS}.`
+      },
       summary: summaryParam
     },
     ['page']
@@ -154,6 +171,34 @@ export const TOOL_DEFS = [
   )
 ]
 
+/**
+ * The tools with check_page's `screenshot` argument added. Offered only when the task's model can see pictures:
+ * for any other model the argument is not in the schema or in the description at all.
+ */
+export function withScreenshotOption<T extends { function: { name: string; description: string; parameters: { properties: Record<string, unknown> } } }>(defs: T[]): T[] {
+  return defs.map((d) =>
+    d.function.name !== 'check_page'
+      ? d
+      : {
+          ...d,
+          function: {
+            ...d.function,
+            description:
+              d.function.description +
+              ' With "screenshot": true it also brings back a picture of the page as it looks after the steps, so you can judge its layout, spacing and colours; ' +
+              'ask for one after a visible change, not on every call.',
+            parameters: {
+              ...d.function.parameters,
+              properties: {
+                ...d.function.parameters.properties,
+                screenshot: { type: 'boolean', description: 'true to get a screenshot of the page (taken after the steps). Default: no screenshot.' }
+              }
+            }
+          }
+        }
+  )
+}
+
 /** Reads a PDF in the project, or one the owner attached. Offered when PDF reading is set up, never in practice tasks. */
 export const PDF_TOOL = 'read_pdf'
 export const PDF_TOOL_DEF = tool(
@@ -181,7 +226,35 @@ export const SKILL_TOOL_DEF = tool(
   ['name']
 )
 
-export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL, SKILL_TOOL])
+/**
+ * Saves a check the app runs again by itself after later tasks ("Keep what works working"). Offered only in normal
+ * coding tasks (not in Check my app, Share my app, how-to-run, reverse-engineering, practice or batch tasks).
+ */
+export const SAVE_CHECK_TOOL = 'save_check'
+export const SAVE_CHECK_DEF = tool(
+  SAVE_CHECK_TOOL,
+  'Save a short check of a feature that works now, so the app runs it again by itself after every later task that changes files and tells the owner ' +
+    'when it breaks. Use it once you have seen the feature work with check_page and its actions. The check is run once right away and saved only if it passes; ' +
+    'otherwise the report says why, so you can fix the check (or the app). Rules: one feature per check; write checks that still pass when run again, because ' +
+    'the app\'s saved data on its server is NOT reset between runs (expect "milk" to appear, not "the list has exactly 1 item"); the page\'s own storage in the browser ' +
+    'starts empty each time. For a local address, keep the app running while you save the check; later the app starts it itself with the Run my app command. ' +
+    'When the owner asks for a change that makes a saved check wrong, save a new check with "replaces" set to the old check\'s id: that retires the old one.',
+  {
+    name: { type: 'string', description: 'A few plain words for the feature, for the owner, e.g. "Adding an item to the list".' },
+    page: { type: 'string', description: 'A local address of the running app, like "http://localhost:5173/cart", or an HTML file in the project, like "index.html".' },
+    actions: {
+      type: 'string',
+      description: 'The steps, exactly like check_page\'s "actions": a JSON list of 1 to 20 steps, e.g. [{"do": "type", "target": "New item", "text": "milk"}, {"do": "click", "target": "Add"}].'
+    },
+    expect_text: { type: 'string', description: 'A JSON list of 1 to 10 texts that must be on the page after the steps, e.g. ["milk"]. Having no errors in the page is always expected too.' },
+    expect_absent: { type: 'string', description: 'Optional: a JSON list of texts that must NOT be on the page after the steps, e.g. ["Something went wrong"].' },
+    replaces: { type: 'string', description: 'Optional: the id of a saved check this one replaces (because the owner asked for a change); the old one is retired.' },
+    summary: summaryParam
+  },
+  ['name', 'page', 'actions', 'expect_text', 'summary']
+)
+
+export const TOOL_NAMES = new Set([...TOOL_DEFS.map((t) => t.function.name), PDF_TOOL, SKILL_TOOL, SAVE_CHECK_TOOL])
 
 /**
  * Offered only when tool servers are set up in RulZ LLM Suite: the model finds and loads their
@@ -335,7 +408,10 @@ export function describeStep(name: string, args: Record<string, unknown>): strin
     case 'stop_background_command':
       return 'Stopping the program'
     case 'check_page':
-      return 'Looking at the page'
+      // The same rule as the approval: valid steps make it a try-out ("[]" or blank text is a look).
+      return hasPageActions(args) ? 'Trying out the page' : 'Looking at the page'
+    case 'save_check':
+      return typeof args.name === 'string' && args.name.trim() ? `Saving a check: ${args.name.trim().slice(0, 60)}` : 'Saving a check for later'
     case 'ask_user':
       return 'Asking you a question'
     case 'set_plan':

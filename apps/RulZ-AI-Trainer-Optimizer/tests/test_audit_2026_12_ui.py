@@ -141,6 +141,9 @@ def env(tmp_path, monkeypatch):
 def with_trainer(env, tmp_path):
     trainer = SimpleNamespace(root=tmp_path / 'trainer', version='9.9', python=Path(sys.executable))
     env.monkeypatch.setattr(common, 'get_trainer', lambda: trainer)
+    # the Recommend tab reads the trainer's saved dataset check after a scan: the fake trainer has none (and must not
+    # start a real helper process)
+    env.monkeypatch.setattr(bridge, 'dataset_check_report', lambda inst, folder: {'ok': True, 'report': None})
     return trainer
 
 
@@ -262,8 +265,11 @@ def test_b4_chart_plots_only_the_winning_racer(tmp_path):
     run = race_run(tmp_path)
     face = runs_page.chart_options(run)['series'][0]['data']
     assert face == [[100, 80.0], [200, 85.0]]  # not zigzagging 60, 80, 65, 85
-    assert 'winning configuration: b' in runs_page.chart_note(run)
+    assert 'RulZ AI Trainer picked (its best probe): b' in runs_page.chart_note(run)
     assert runs_page.chart_note(runs.load_run(FIXTURE_RUN)) == ''
+    import dataclasses
+    running = runs_page.chart_note(dataclasses.replace(run, race={**(run.race or {}), 'winner': None}))
+    assert 'the row that probed last' in running and 'picked' not in running
 
 
 def test_b4_best_checkpoint_images_come_from_the_winning_racer(tmp_path):

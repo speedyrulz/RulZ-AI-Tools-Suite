@@ -27,7 +27,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'studio-inputs-'))
   libraryDir = join(root, 'lib')
 })
-afterEach(() => rmSync(root, { recursive: true, force: true }))
+afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
 
 describe('input store', () => {
   it('keeps the same bytes once and gives the same ref', async () => {
@@ -163,8 +163,15 @@ describe('input store', () => {
     const a = await s1.add(png(30, 20, 5), 'image')
     const old = libraryDir
     libraryDir = join(root, 'new')
-    s1.libraryChanged() // the app quits before the copy ran: nothing awaited
+    s1.libraryChanged()
     expect(JSON.parse(readFileSync(join(appData, 'inputs-folders.json'), 'utf8')).folders).toEqual([old])
+    // The app quits before the copy ran. s1's copy has already been scheduled and cannot be cancelled, and a second
+    // store copying the same files at the same time is not something the app ever does (on Windows two renames onto one
+    // file can refuse each other, which failed this test now and then). So s1's copy is let finish and its result is
+    // undone: the folder list is written back and the copied files are removed, which is the disk of a quit at that point.
+    await s1.whenCopied()
+    rmSync(join(libraryDir, 'Inputs'), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    writeFileSync(join(appData, 'inputs-folders.json'), JSON.stringify({ folders: [old] }), 'utf8')
     const s2 = make() // the next start
     expect(s2.info(a.ref)).toMatchObject({ width: 30, height: 20 })
     await s2.whenCopied()

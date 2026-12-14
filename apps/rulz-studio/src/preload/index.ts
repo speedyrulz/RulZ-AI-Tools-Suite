@@ -76,12 +76,21 @@ const api: StudioApi = {
   promptHelper: { status: call('promptHelper.status'), run: call('promptHelper.run'), cancel: call('promptHelper.cancel') },
   settings: { get: call('settings.get'), set: call('settings.set'), chooseLibraryDir: call('settings.chooseLibraryDir') },
   app: { version: call('app.version'), openExternal: call('app.openExternal') },
+  phone: {
+    status: call('phone.status'),
+    setEnabled: call('phone.setEnabled'),
+    pairing: call('phone.pairing'),
+    newCode: call('phone.newCode'),
+    disconnect: call('phone.disconnect'),
+    setPort: call('phone.setPort')
+  },
   on: {
     jobs: (cb) => subscribe('jobs', cb),
     preview: (cb) => subscribe('preview', cb),
     servers: (cb) => subscribe('servers', cb),
     libraryAdded: (cb) => subscribe('libraryAdded', cb),
-    tests: (cb) => subscribe('tests', cb)
+    tests: (cb) => subscribe('tests', cb),
+    phoneStatus: (cb) => subscribe('phoneStatus', cb)
   }
 }
 

@@ -5,12 +5,15 @@ import type { AdventureDesktopInvoke, AdventureIpcEvents, AdventureIpcInvoke } f
 import type { BatchOptions, BatchRun, BatchSplit } from './batch'
 import type { BenchmarkRequest, BenchmarkRun } from './benchmark'
 import type { CloudIpcEvents, CloudIpcInvoke } from './cloud'
+import type { EngineUpdateIpcEvents, EngineUpdateIpcInvoke } from './engineUpdate'
+import type { DiscoverIpcEvents, DiscoverIpcInvoke } from './discover'
 import type { GuidedIpcEvents, GuidedIpcInvoke } from './guided'
 import type { NovelIpcEvents, NovelIpcInvoke } from './novel'
 import type { PdfAttachmentResult } from './pdf'
 import type { PhoneIpcEvents, PhoneIpcInvoke, WritingIpcEvents, WritingIpcInvoke } from './phone'
 import type { BatchTarget, RemoteIpcEvents, RemoteIpcInvoke } from './remote'
 import type { WritingBenchIpcInvoke } from './writingBench'
+import type { CompareIpcInvoke } from './compare'
 import type {
   AdapterConvertRequest,
   AdapterConvertResult,
@@ -19,7 +22,11 @@ import type {
   ApiRequestLog,
   ApiServerStatus,
   AppSettings,
+  ChatDocsExportRequest,
+  ChatDocsExportResult,
   ChatRequest,
+  ChatTrainingExportRequest,
+  ChatTrainingExportResult,
   Conversation,
   ConversationSummary,
   EngineInfo,
@@ -27,6 +34,9 @@ import type {
   InstanceErrorEvent,
   LoadConfig,
   LoadedInstance,
+  LoadNeedsUnload,
+  LoadGuard,
+  LoadUnloadChoice,
   McpConfigState,
   McpServerStatus,
   MemoryEstimate,
@@ -92,7 +102,7 @@ export interface AppInfo {
 }
 
 /** Request/response channels (ipcRenderer.invoke ↔ ipcMain.handle). */
-export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke {
+export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, CompareIpcInvoke, PhoneIpcInvoke, WritingIpcInvoke, AdventureIpcInvoke, AdventureDesktopInvoke, RemoteIpcInvoke, CloudIpcInvoke, GuidedIpcInvoke, EngineUpdateIpcInvoke, DiscoverIpcInvoke {
   'app:info': () => AppInfo
   'settings:get': () => AppSettings
   'settings:update': (patch: Partial<AppSettings>) => AppSettings
@@ -141,9 +151,11 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   // `gateToken` on the four below: the window job that holds the model gate (gate:take) loading its own model. Without it
   // they are refused while the gate is held (docs/guided-writing-design.md, section 3).
   'instances:list': () => LoadedInstance[]
-  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string) => LoadedInstance
+  // `choice` (VRAM-aware auto-unload): with { mode: 'ask' } a load that would only fit after unloading idle models answers
+  // LoadNeedsUnload and changes nothing; the window then loads again with { mode: 'unload', instanceIds } or 'anyway'.
+  'instances:load': (modelId: string, config: LoadConfig | null, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   /** The model's running or loading instance whatever its settings, or else a new one with its defaults for the mode. */
-  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string) => LoadedInstance
+  'instances:ensure': (modelId: string, mode?: AppMode, gateToken?: string, choice?: LoadUnloadChoice, guard?: LoadGuard) => LoadedInstance | LoadNeedsUnload
   'instances:unload': (instanceId: string, gateToken?: string) => void
   'instances:unloadAll': (gateToken?: string) => void
   'instances:log': (instanceId: string) => string[]
@@ -152,8 +164,8 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
 
   /**
    * The one model gate (src/main/modelGate.ts): a window job takes it for its whole job and gets a token, which its
-   * requests to a model on this PC or a rental carry (ChatRequest.gateToken). `holder` starts with chat:, editor: or
-   * wbench:. The window's tokens are released when it reloads, crashes or closes.
+   * requests to a model on this PC or a rental carry (ChatRequest.gateToken). `holder` starts with chat:, editor:, wbench: or
+   * compare:. The window's tokens are released when it reloads, crashes or closes.
    */
   'gate:take': (holder: string) => GateTakeResult
   'gate:release': (token: string) => void
@@ -167,6 +179,10 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
   'conversations:get': (id: string) => Conversation | null
   'conversations:save': (conversation: Conversation) => ConversationSummary
   'conversations:delete': (id: string) => void
+  /** Asks for a folder, then writes the chats as Markdown or JSON files into it. null = the user cancelled. */
+  'chatExport:docs': (req: ChatDocsExportRequest) => ChatDocsExportResult | null
+  /** Asks for a new folder, then writes train.jsonl, pairs.jsonl and manifest.json from rated, edited and regenerated replies. null = cancelled. */
+  'chatExport:training': (req: ChatTrainingExportRequest) => ChatTrainingExportResult | null
   'folders:list': () => string[]
   'folders:save': (folders: string[]) => void
 
@@ -245,7 +261,7 @@ export interface IpcInvoke extends NovelIpcInvoke, WritingBenchIpcInvoke, PhoneI
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
-export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents {
+export interface IpcEvents extends NovelIpcEvents, PhoneIpcEvents, WritingIpcEvents, AdventureIpcEvents, RemoteIpcEvents, CloudIpcEvents, GuidedIpcEvents, EngineUpdateIpcEvents, DiscoverIpcEvents {
   'models:changed': ModelEntry[]
   'models:modeDefaults': AllModeDefaults
   'models:labels': AllModelLabels

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Job, StudioSettings } from '@shared/types'
 import type { Library, NewResult } from '../src/main/contracts'
@@ -376,16 +376,28 @@ describe('library query', () => {
   })
 
   it('defaults the limit to 200 and reports every match in total', async () => {
-    const lib = open()
-    for (let n = 0; n < 205; n++) {
-      await lib.add(result(job(`m${n}`, { finishedAt: 1_700_000_000_000 + n * 1000 }), 1, { bytes: makePng(8, 8, n) }))
+    // One picture goes through add(); the other 204 are copies of its two files with their own ids, as a library
+    // folder that already holds them. add() costs ~100 ms a picture on Windows (six file operations and a database
+    // commit, slower still with a virus scanner), so 205 of them took 20 s alone and over 30 s on a loaded CI runner.
+    // The library finds the copies by scanning the folder when it opens, in one transaction.
+    const first = open()
+    const seed = await first.add(result(job('m0', { finishedAt: 1_700_000_000_000 }), 1, { bytes: makePng(8, 8, 0) }))
+    first.close()
+    const template = JSON.parse(readFileSync(seed.sidecar, 'utf8'))
+    const picture = readFileSync(seed.file)
+    for (let n = 1; n < 205; n++) {
+      const jobId = jid(`m${n}`)
+      const stem = join(dirname(seed.file), `copy_${n}`)
+      writeFileSync(`${stem}.png`, picture)
+      writeFileSync(`${stem}.json`, JSON.stringify({ ...template, id: `${jobId}-1`, jobId, createdAt: template.createdAt + n * 1000 }))
     }
+    rmSync(join(appData, 'library.sqlite')) // the next open indexes the folder
+    const lib = open()
     const p = lib.query({})
     expect(p.items.length).toBe(200)
     expect(p.total).toBe(205)
     expect(lib.query({ limit: 500 }).items.length).toBe(205)
-    // 205 real file writes: ~2.7 s alone, over the default 5 s when the whole suite runs in parallel
-  }, 30_000)
+  }, 30_000) // ~2 s alone: 410 small file writes
 })
 
 describe('library trash and thumbnails', () => {

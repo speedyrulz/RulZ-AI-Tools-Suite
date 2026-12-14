@@ -9,8 +9,8 @@ import type { GateStatus } from '@shared/ipc'
 import { errorMessage, invoke, on } from './api'
 import { uid } from './format'
 
-/** chat: a chat turn (with its tool rounds and a hand-off summary); editor: a Writing action; wbench: a writing benchmark run. */
-export type LockKind = 'chat' | 'editor' | 'wbench'
+/** chat: a chat turn (with its tool rounds and a hand-off summary); editor: a Writing action; wbench: a writing benchmark run; compare: one prompt sent to both sides of a compare. */
+export type LockKind = 'chat' | 'editor' | 'wbench' | 'compare'
 
 /** The gate was not given: `message` is the sentence saying who holds the model. Nothing of the job ran. */
 export class ModelLockRefused extends Error {

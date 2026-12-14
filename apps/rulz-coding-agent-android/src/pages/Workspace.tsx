@@ -1,24 +1,35 @@
 import type { TimelineItem } from '@shared/types'
-import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Cloud, EllipsisVertical, Paperclip, Server, SlidersHorizontal, History, LoaderCircle, NotebookPen, Package, Play, Settings, Square, Undo2 } from 'lucide-react'
+import { ArrowLeft, ArrowUp, Binary, Brain, Check, ChevronDown, ChevronRight, Clock, Cloud, CornerDownRight, EllipsisVertical, MessageSquarePlus, Paperclip, Server, SlidersHorizontal, History, ListPlus, LoaderCircle, NotebookPen, Package, Play, ScanSearch, Settings, Sparkles, Square, Trophy, Undo2, Wrench, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { splitThink, thinkingOpen } from '@shared/think'
 import { CloudBadge, modelLabel, RentalBadge, RentalGoneNote } from '../components/common'
 import { PdfChips, SentPdfChip } from '../components/PdfChips'
+import { FileBrowser } from '../components/FileBrowser'
+import { useBrowseSupported } from '../stores/browse'
 import { ReloadBar } from '../components/ReloadBar'
 import { sourceOf, usePdf, usePdfScope } from '../stores/pdf'
 import { toast } from 'sonner'
 import { LogoMark } from '../components/Logo'
+import { MessageActions } from '../components/MessageActions'
+import { QuickPrompts } from '../components/QuickPrompts'
+import { QueueBar, QueueSheet, useQueueSync } from '../components/QueueSheet'
 import { Markdown } from '../components/Markdown'
+import { CodingSheet } from '../components/CodingSheet'
 import { HistorySheet, NotesSheet } from '../components/ProjectSheets'
 import { ReSheet, useReOverview, type ReTab } from '../components/ReSheet'
 import { RunView } from '../components/RunView'
 import { CostReadout, DraftReadout, FileCount, FileList, PlanList, StepList, TaskPicker } from '../components/TaskViews'
-import { Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
+import { Badge, Button, IconButton, Sheet, Textarea, TopBar } from '../components/ui'
 import { cn, formatTokens } from '../lib/format'
+import { composerMode, visibleNotes } from '../lib/composerLogic'
+import { helperAnswer, helperChoices, helperMarker, helperWarning } from '../lib/stuckHelp'
+import { withQuickPrompt } from '../lib/quickPrompts'
+import { useNotesSupported, useQueueSupported } from '../stores/computerVersion'
 import { activeModelId, chosenRentalGone, useApp } from '../stores/app'
 import { draftOf, selectDraft, useComposer } from '../stores/composer'
 import { useUi, type Tab } from '../stores/ui'
 import { undoableTask, useWorkspace } from '../stores/workspace'
+import { useQueue } from '../stores/queue'
 
 const EXAMPLES = ['Make a simple to-do list desktop app', 'Make a calculator website with big buttons', 'Make a video upscaler with a drag-and-drop window']
 
@@ -56,6 +67,7 @@ export function Workspace() {
                 <FileList />
               </>
             )}
+            {tab === 'browse' && <FileBrowser />}
             {tab === 'app' && <RunView />}
           </div>
         )}
@@ -199,6 +211,7 @@ function Tabs() {
   const setTab = useUi((s) => s.setTab)
   const running = useWorkspace((s) => s.running)
   const appRunning = useWorkspace((s) => !!s.run?.running)
+  const browse = useBrowseSupported()
   const item = (t: Tab, label: ReactNode) => (
     <button
       key={t}
@@ -215,6 +228,7 @@ function Tabs() {
       {item('chat', 'Chat')}
       {item('steps', <>Steps {running && <LoaderCircle size={13} className="animate-spin text-accent" />}</>)}
       {item('files', <>Files <FileCount /></>)}
+      {browse && item('browse', 'Browse')}
       {item('app', <>App {appRunning && <span className="size-2 rounded-full bg-ok" />}</>)}
     </nav>
   )
@@ -229,9 +243,10 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const stopRun = useWorkspace((s) => s.stopRun)
   const undo = useWorkspace((s) => s.undo)
   const share = useWorkspace((s) => s.share)
+  const check = useWorkspace((s) => s.check)
   const go = useUi((s) => s.go)
   const setTab = useUi((s) => s.setTab)
-  const [sheet, setSheet] = useState<'undo' | 'share' | 'history' | 'notes' | 're' | null>(null)
+  const [sheet, setSheet] = useState<'undo' | 'share' | 'history' | 'notes' | 're' | 'coding' | null>(null)
   const undoTask = undoableTask(tasks)
 
   const row = (icon: ReactNode, label: string, onClick: () => void, opts: { disabled?: boolean; hint?: string } = {}) => (
@@ -262,14 +277,20 @@ function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
                 void startRun()
               }, { disabled: running })}
           {row(<Package size={19} />, 'Share my app', () => setSheet('share'), { disabled: running, hint: 'Make it one file to give to other people' })}
+          {row(<ScanSearch size={19} />, 'Check my app', () => {
+            setTab('chat')
+            void check()
+          }, { disabled: running, hint: 'Run it and try it out, without changing anything' })}
           {row(<Undo2 size={19} />, 'Undo last task', () => setSheet('undo'), { disabled: !undoTask || running, hint: undoTask ? `“${undoTask.title}”` : 'Nothing to undo yet' })}
           {row(<Binary size={19} />, 'Reverse engineering', () => setSheet('re'), { hint: 'Analyse or clone a program, practice tasks, sessions done' })}
+          {row(<Trophy size={19} />, 'Coding practice', () => setSheet('coding'), { hint: 'Scoreboard of models and settings (runs start on the computer)' })}
           {row(<History size={19} />, 'History', () => setSheet('history'))}
           {row(<NotebookPen size={19} />, 'Notes', () => setSheet('notes'), { hint: memory ? 'You have notes for this project' : 'Things I should always remember' })}
           {row(<Settings size={19} />, 'Settings', () => go('settings'))}
         </div>
       </Sheet>
       <ReSheet open={sheet === 're'} onOpenChange={(o) => setSheet(o ? 're' : null)} />
+      <CodingSheet open={sheet === 'coding'} onOpenChange={(o) => setSheet(o ? 'coding' : null)} />
       <HistorySheet open={sheet === 'history'} onOpenChange={(o) => setSheet(o ? 'history' : null)} />
       <NotesSheet open={sheet === 'notes'} onOpenChange={(o) => setSheet(o ? 'notes' : null)} />
       <Sheet
@@ -372,8 +393,14 @@ function Conversation() {
 const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: TimelineItem; streaming: boolean; thinking: boolean }) {
   if (item.kind === 'user') {
     return (
-      <div className="flex justify-end">
-        <div className="flex max-w-[88%] min-w-0 flex-col items-end gap-1.5">
+      <MessageActions item={item} align="end">
+        <div className="flex max-w-[84%] min-w-0 flex-col items-end gap-1.5">
+          {item.note && (
+            <span className="flex items-center gap-1 text-[11px] text-faint">
+              <CornerDownRight size={12} aria-hidden />
+              {item.note === 'cut' ? 'Note: stopped my reply to add this' : 'Note added while I was working'}
+            </span>
+          )}
           {!!item.attachments?.length && (
             <div className="flex max-w-full flex-col items-end gap-1.5">
               {item.attachments.map((p) => (
@@ -385,7 +412,7 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
             <div className="rounded-2xl rounded-br-md bg-accent-soft px-3.5 py-2.5 text-[15px] whitespace-pre-wrap">{item.text}</div>
           )}
         </div>
-      </div>
+      </MessageActions>
     )
   }
   if (item.kind === 'assistant') {
@@ -394,15 +421,17 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
     if (!reasoning && !inline.answer) return null
     const live = thinking && !inline.answer
     return (
-      <div className="flex gap-2.5">
-        <span className="mt-1 w-5 shrink-0">
-          <LogoMark className="w-5" />
-        </span>
-        <div className="min-w-0 flex-1 space-y-2">
-          {reasoning && <ThinkingBox text={reasoning} live={live} />}
-          {inline.answer && <Markdown text={inline.answer} className="text-[15px]" streaming={streaming} />}
+      <MessageActions item={item} align="start">
+        <div className="flex gap-2.5">
+          <span className="mt-1 w-5 shrink-0">
+            <LogoMark className="w-5" />
+          </span>
+          <div className="min-w-0 flex-1 space-y-2">
+            {reasoning && <ThinkingBox text={reasoning} live={live} />}
+            {inline.answer && <Markdown text={inline.answer} className="text-[15px]" streaming={streaming} />}
+          </div>
         </div>
-      </div>
+      </MessageActions>
     )
   }
   return (
@@ -417,9 +446,33 @@ const ChatItem = memo(function ChatItem({ item, streaming, thinking }: { item: T
     >
       <Markdown text={item.text} />
       {item.reveal && <p className="mt-1 font-mono text-[11px] break-all text-faint">{item.reveal}</p>}
+      {item.fixCheck && item.taskId && <FixCheckButton taskId={item.taskId} />}
+      {item.changedOnPurpose && item.taskId && <ChangedOnPurposeButton taskId={item.taskId} />}
     </div>
   )
 })
+
+/** The "Fix these" button of a check that found problems: starts a task that fixes them. */
+function FixCheckButton({ taskId }: { taskId: string }) {
+  const running = useWorkspace((s) => s.running)
+  const fixCheck = useWorkspace((s) => s.fixCheck)
+  return (
+    <Button className="mt-2" disabled={running} onClick={() => void fixCheck(taskId)}>
+      <Wrench size={15} /> Fix these
+    </Button>
+  )
+}
+
+/** "This changed on purpose" on saved checks that broke: retires them (the owner asked for that change). */
+function ChangedOnPurposeButton({ taskId }: { taskId: string }) {
+  const running = useWorkspace((s) => s.running)
+  const changedOnPurpose = useWorkspace((s) => s.changedOnPurpose)
+  return (
+    <Button className="mt-2 ml-2" disabled={running} onClick={() => void changedOnPurpose(taskId)}>
+      <Check size={15} /> This changed on purpose
+    </Button>
+  )
+}
 
 /** The model's thinking above a reply: open while it streams, folded away once the answer starts (unless the computer's setting keeps it open). */
 function ThinkingBox({ text, live }: { text: string; live: boolean }) {
@@ -508,9 +561,13 @@ function PromptCard() {
   const answer = useWorkspace((s) => s.answer)
   const [changing, setChanging] = useState(false)
   const [text, setText] = useState('')
+  const [helping, setHelping] = useState(false)
+  const [helper, setHelper] = useState('')
   useEffect(() => {
     setChanging(false)
     setText('')
+    setHelping(false)
+    setHelper('')
   }, [prompt?.id])
 
   if (prompt?.kind === 'question') {
@@ -518,6 +575,9 @@ function PromptCard() {
   }
   if (prompt?.kind !== 'stuck') return null
   const limit = prompt.reason === 'limit'
+  // Offered only when the computer sent other models (0.29.0 or later, never at the step limit).
+  const others = helperChoices(prompt)
+  const chosen = others.find((m) => m.id === helper)
   return (
     <div className="mx-4 rounded-xl border border-warn/40 bg-warn/10 p-3.5">
       <p className="text-[15px]">{prompt.message}</p>
@@ -534,10 +594,57 @@ function PromptCard() {
           ) : (
             <Button onClick={() => setChanging(true)}>Try another way</Button>
           ))}
+        {others.length > 0 && (
+          <Button onClick={() => setHelping(true)}>
+            <Sparkles size={16} aria-hidden /> Get help from another model
+          </Button>
+        )}
         <Button variant="ghost" onClick={() => answer(prompt.id, { kind: 'stuck', decision: 'stop' })}>
           Stop
         </Button>
       </div>
+      <Sheet
+        open={helping && others.length > 0}
+        onOpenChange={(o) => {
+          setHelping(o)
+          if (!o) setHelper('')
+        }}
+        title="Get help from another model"
+        description="It carries on this task from here. Your model setting stays as it is: the next task uses it again."
+        footer={
+          <Button
+            variant="primary"
+            disabled={!chosen}
+            onClick={() => {
+              if (!chosen) return
+              setHelping(false)
+              void answer(prompt.id, helperAnswer(chosen))
+            }}
+          >
+            <Sparkles size={16} aria-hidden />
+            {chosen?.where === 'cloud' ? 'Yes, send this task to OpenRouter' : chosen?.where === 'rental' ? 'Yes, use the rented computer' : 'Use this model'}
+          </Button>
+        }
+      >
+        <div className="grid gap-2 px-4 pb-4" role="radiogroup" aria-label="Model to get help from">
+          {others.map((m) => (
+            <button
+              key={m.id}
+              role="radio"
+              aria-checked={helper === m.id}
+              onClick={() => setHelper(m.id)}
+              className={cn(
+                'flex min-h-11 items-center gap-2 rounded-lg border px-3.5 py-2.5 text-left text-[15px] transition-colors',
+                helper === m.id ? 'border-accent bg-accent-soft/50' : 'border-border bg-panel-2 active:bg-hover'
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{m.label}</span>
+              {helperMarker(m) && <Badge tone="warn">{helperMarker(m)}</Badge>}
+            </button>
+          ))}
+          {chosen && helperWarning(chosen) && <div className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-[13px]">{helperWarning(chosen)}</div>}
+        </div>
+      </Sheet>
     </div>
   )
 }
@@ -550,6 +657,11 @@ function Composer() {
   const prompt = useWorkspace((s) => s.prompt)
   const send = useWorkspace((s) => s.send)
   const stop = useWorkspace((s) => s.stop)
+  const notes = useWorkspace((s) => s.notes)
+  const addNote = useWorkspace((s) => s.addNote)
+  const cancelNote = useWorkspace((s) => s.cancelNote)
+  const interrupt = useWorkspace((s) => s.interrupt)
+  const notesSupported = useNotesSupported()
   const llmReady = useApp((s) => s.connection.status === 'connected')
   // A chosen model that was on a rental and is gone: nothing starts, and no other model takes its place.
   const rentalGone = useApp((s) => chosenRentalGone(s.settings, s.connection) !== null)
@@ -560,6 +672,9 @@ function Composer() {
   const ref = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
   const answering = prompt?.kind === 'question'
+  // While a task runs, what is typed is a note for it (RulZ Coding Agent 0.11.0 or later; an older computer keeps the box as it was).
+  const noting = composerMode(running, answering, notesSupported) === 'note'
+  const waiting = visibleNotes(notes, running, notesSupported)
   usePdfScope()
   const pdfChips = usePdf((s) => s.chips)
   const pdfOlder = usePdf((s) => s.older)
@@ -567,7 +682,22 @@ function Composer() {
   const pdfIds = pdfChips.flatMap((c) => (c.state === 'ready' && c.attachment ? [c.attachment.id] : []))
   // No attaching while a task runs or a question is open: PDFs only go with the message that starts a task.
   const canAttach = !pdfOlder && !running && !prompt
-  const canSend = llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
+  const canSend = noting ? !!text.trim() : llmReady && (answering ? !!text.trim() : (!!text.trim() || pdfIds.length > 0) && !pdfBlocked) && (!running || answering) && (answering || !rentalGone)
+  // The task queue (RulZ Coding Agent 0.29.0): a request can be added at any time, without attachments.
+  const queueSupported = useQueueSupported()
+  useQueueSync()
+  const [queueOpen, setQueueOpen] = useState(false)
+  const canQueue = queueSupported && !answering && !!text.trim() && pdfChips.length === 0
+  const queueIt = async (): Promise<void> => {
+    if (!canQueue || sending) return
+    const sent = text
+    sending = true
+    try {
+      if ((await useQueue.getState().add(sent)) && draftOf(projectPath) === sent) setText('')
+    } finally {
+      sending = false
+    }
+  }
 
   useEffect(() => {
     const fill = (e: Event): void => {
@@ -585,10 +715,20 @@ function Composer() {
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`
   }, [text])
 
-  const submit = async (): Promise<void> => {
+  /** `now` cuts the model's current reply short so the note applies at once. */
+  const submit = async (now = false): Promise<void> => {
     // A double tap must not start the task twice.
     if (!canSend || sending) return
     const sent = text
+    if (noting) {
+      sending = true
+      try {
+        if (await addNote(sent, now) && draftOf(projectPath) === sent) setText('')
+      } finally {
+        sending = false
+      }
+      return
+    }
     const ids = answering ? [] : usePdf.getState().ids()
     if (!answering && usePdf.getState().blocked()) return
     sending = true
@@ -613,9 +753,41 @@ function Composer() {
     <div className="pb-safe shrink-0 border-t border-border bg-panel px-3 pt-2.5">
       <ReloadBar mode="coding" className="mb-2.5" />
       <RentalGoneNote className="mb-2.5" />
+      {queueSupported && (
+        <>
+          <QueueBar onOpen={() => setQueueOpen(true)} />
+          <QueueSheet open={queueOpen} onOpenChange={setQueueOpen} />
+        </>
+      )}
       <PdfChips />
+      {waiting.length > 0 && (
+        <div className="mb-2.5 flex flex-col gap-1.5" aria-label="Notes waiting for my next step">
+          {waiting.map((n) => (
+            <div key={n.id} className="flex items-center gap-1.5 rounded-lg border border-dashed border-border bg-panel-2 py-1 pr-1 pl-3 text-[13px]">
+              <Clock size={14} className="shrink-0 text-faint" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[11px] text-faint">Before my next step</span>
+                <span className="block truncate">{n.text}</span>
+              </span>
+              <IconButton className="size-9" label="Send now: stop my current reply so this applies at once (running commands keep going)" onClick={interrupt}>
+                <CornerDownRight size={16} />
+              </IconButton>
+              <IconButton className="size-9" label="Don’t send this note" onClick={() => cancelNote(n.id)}>
+                <X size={16} />
+              </IconButton>
+            </div>
+          ))}
+        </div>
+      )}
+      <QuickPrompts
+        text={text}
+        onPick={(p) => {
+          setText(withQuickPrompt(text, p))
+          ref.current?.focus()
+        }}
+      />
       <div className="flex items-end gap-2 pb-2.5">
-        {!pdfOlder && (
+        {!pdfOlder && !noting && (
           <>
             <input
               ref={fileRef}
@@ -638,14 +810,19 @@ function Composer() {
           value={text}
           onChange={(e) => setText(e.target.value)}
           rows={1}
-          placeholder={answering ? 'Type your answer…' : running ? 'I’m working on it…' : 'What should I build or change?'}
+          placeholder={answering ? 'Type your answer…' : noting ? 'Note for the agent: I’ll take it into account before my next step.' : running ? 'I’m working on it…' : 'What should I build or change?'}
           className={cn(
             'max-h-42 min-h-11 flex-1 resize-none rounded-2xl border bg-panel-2 px-3.5 py-2.5 text-[16px] leading-snug placeholder:text-faint',
             answering ? 'border-accent/60' : 'border-border focus:border-accent'
           )}
-          aria-label="What should I build or change?"
+          aria-label={noting ? 'Note for the agent' : 'What should I build or change?'}
         />
-        {running && !answering ? (
+        {canQueue && !noting && (
+          <IconButton label="Add to queue" onClick={() => void queueIt()}>
+            <ListPlus size={21} />
+          </IconButton>
+        )}
+        {noting ? null : running && !answering ? (
           <Button variant="danger" className="size-11 shrink-0 rounded-full px-0" aria-label="Stop" onClick={stop}>
             <Square size={16} fill="currentColor" />
           </Button>
@@ -655,6 +832,27 @@ function Composer() {
           </Button>
         )}
       </div>
+      {noting && (
+        <div className="-mt-1 pb-2.5">
+          <p className="pb-1.5 text-[12px] leading-snug text-faint">Send now cuts my current reply short so the note applies at once.</p>
+          <div className="flex items-center justify-end gap-2">
+            {queueSupported && (
+              <IconButton className="size-9" label="Add to queue" disabled={!canQueue} onClick={() => void queueIt()}>
+                <ListPlus size={18} />
+              </IconButton>
+            )}
+            <Button size="sm" aria-label="Send now: cut my current reply short so the note applies at once" disabled={!canSend} onClick={() => void submit(true)}>
+              <CornerDownRight size={15} /> Send now
+            </Button>
+            <Button size="sm" variant="primary" disabled={!canSend} onClick={() => void submit()}>
+              <MessageSquarePlus size={15} /> Add note
+            </Button>
+            <Button variant="danger" size="sm" className="size-9 shrink-0 rounded-full px-0" aria-label="Stop" onClick={stop}>
+              <Square size={14} fill="currentColor" />
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

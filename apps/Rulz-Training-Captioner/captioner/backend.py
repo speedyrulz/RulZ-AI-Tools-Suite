@@ -17,7 +17,8 @@ import requests
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 
-from . import winjob
+from . import folder_settings, placeholders, video, winjob
+from .config import VIDEO_SYSTEM, VIDEO_USER
 
 CREATE_NO_WINDOW = 0x08000000
 # Qt refuses to decode images that need more memory than this. Its default, 256 MB, rejects PNG/TIFF/
@@ -320,6 +321,17 @@ def encode_image(path, max_side):
     return base64.b64encode(bytes(ba)).decode("ascii")
 
 
+def clip_side(s):
+    """The long side of a clip's frames: the smaller of 'Max image side' and 'Frame size' (Video clips), so
+    several frames in one request do not overflow the context."""
+    return max(16, min(int(s["max_image_side"]), int(s.get("video_max_side") or s["max_image_side"])))
+
+
+def encode_clip(path, s, cancel=None):
+    """A clip as a LIST of base64 JPEG frames, in time order (video.py cuts them with ffmpeg)."""
+    return video.frames_b64(path, video.clamp_frames(s.get("video_frames", 4)), clip_side(s), cancel)
+
+
 _THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _THINK_OPEN = re.compile(r"<think>", re.I)
 _THINK_CLOSE = re.compile(r"</think>", re.I)
@@ -354,6 +366,8 @@ class HTTPStatusError(RuntimeError):
 def is_retryable(exc):
     """Connection problems, 408/429 and 5xx are worth another go; other errors are not. Neither is a
     reply that took the whole 15-minute read timeout: three more tries could hold one image for an hour."""
+    if isinstance(exc, MultiImageRefused):
+        return False  # the same frames get the same answer
     if isinstance(exc, HTTPStatusError):
         return exc.status in RETRY_STATUSES or 500 <= exc.status <= 599
     # a 200 reply that isn't JSON (a web page at that URL) comes back the same every time; requests
@@ -389,14 +403,43 @@ def clean_caption(text, s):
     return f"{s['prefix']}{text}{s['suffix']}"
 
 
+def fill_for_image(path, system, user, s, folder_prompts=True):
+    """(system, user, settings) for one image: the placeholders in the prompt and in the prefix and suffix
+    replaced for that image (see placeholders.py). `s` is only copied when its prefix or suffix has one.
+    `folder_prompts=False`: a folder's own prompts (1.13.0) do not replace `system` and `user` (Compare
+    passes the prompts it compares); its prefix, suffix and trigger word still apply."""
+    if video.is_video(path):
+        # a clip (2.0.0) has its own system prompt and user message: they replace the main prompt and any
+        # folder's own pair; the folder's prefix, suffix and trigger word still apply
+        system = s.get("video_system", VIDEO_SYSTEM)
+        user = (s.get("video_user") or "").strip() or VIDEO_USER
+        folder_prompts = False
+    if s.get("folder_settings"):  # the image's folder may have its own prompts, prefix, suffix, trigger word
+        system, user, s = folder_settings.apply(path, system, user, s, s["folder_settings"], folder_prompts)
+    trigger = s.get("trigger", "")
+    prefix, suffix = s.get("prefix", ""), s.get("suffix", "")
+    if placeholders.has_placeholder(prefix) or placeholders.has_placeholder(suffix):
+        s = dict(s, prefix=placeholders.fill(prefix, path, trigger), suffix=placeholders.fill(suffix, path, trigger))
+    return placeholders.fill(system, path, trigger), placeholders.fill(user, path, trigger), s
+
+
+class MultiImageRefused(HTTPStatusError):
+    """The server refused a request that holds several frames of one clip. It will refuse it again."""
+
+
+_IMAGE_WORDS = re.compile(r"image|media|multimodal|mmproj|vision|picture|frame|visual", re.I)
+
+
 def request_caption(ep, image_b64, system, user, s, session):
-    """POST one image. Returns (reply text, finish_reason)."""
+    """POST one image, or the frames of one clip. `image_b64` is one base64 string or a list of them (a clip:
+    one image part per frame, in time order). Returns (reply text, finish_reason)."""
+    frames = [image_b64] if isinstance(image_b64, str) else list(image_b64)
     msgs = []
     if system.strip():
         msgs.append({"role": "system", "content": system})
     msgs.append({"role": "user", "content": [
-        {"type": "text", "text": user or "Describe this image."},
-        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image_b64}},
+        {"type": "text", "text": user or ("Describe this video clip." if len(frames) > 1 else "Describe this image.")},
+        *({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}} for b64 in frames),
     ]})
     headers = {"Authorization": "Bearer " + s["api_key"]} if s["api_key"] else {}
     body = {"model": ep["model"], "messages": msgs, "temperature": float(s["temperature"]), "stream": False}
@@ -410,6 +453,9 @@ def request_caption(ep, image_b64, system, user, s, session):
     # (the context size still bounds the reply)
     r = session.post(ep["url"] + "/chat/completions", json=body, headers=headers, timeout=REQUEST_TIMEOUT)
     if r.status_code != 200:
+        if len(frames) > 1 and r.status_code in (400, 413, 415, 422, 500, 501) and _IMAGE_WORDS.search(r.text or ""):
+            raise MultiImageRefused(r.status_code, f"the server refused {len(frames)} frames in one request; try "
+                                    f"Frames per clip = 1 or a model that reads several images ({r.text[:300]})")
         raise HTTPStatusError(r.status_code, r.text[:300], r.headers.get("Retry-After"))
     choice = r.json()["choices"][0]
     content = choice["message"].get("content") or ""
@@ -486,6 +532,7 @@ class CaptionEngine(QObject):
 
     def cancel(self):
         self._cancel.set()
+        video.kill_all("frames")  # an ffmpeg run cutting a clip's frames would otherwise finish first
 
     @property
     def stopping(self):
@@ -511,8 +558,9 @@ class CaptionEngine(QObject):
         the image was added again since)."""
         return path in self._dropped
 
-    def _take(self, pool, max_side):
-        """Next queued path and a future encoding it, or None when done/cancelled."""
+    def _take(self, pool, max_side, s=None):
+        """Next queued path and a future encoding it (a base64 string, or for a clip a list of them), or None
+        when done/cancelled."""
         while not self._cancel.is_set():
             try:
                 path = self._q.get_nowait()
@@ -524,6 +572,8 @@ class CaptionEngine(QObject):
                     self._done += 1
                     done = self._done
             if not dropped:
+                if s is not None and video.is_video(path):
+                    return path, pool.submit(encode_clip, path, s, self._cancel)
                 return path, pool.submit(encode_image, path, max_side)
             self.progress.emit(done, self._total)
         return None
@@ -553,24 +603,27 @@ class CaptionEngine(QObject):
     def _run(self, pool, ep, system, user, s, session, max_side):
         """Caption queued images until the queue is empty or the job stops. Returns True when this
         worker retired because its endpoint is down and its images went back in the queue."""
-        nxt = self._take(pool, max_side)
+        nxt = self._take(pool, max_side, s)
         while nxt is not None and not self._cancel.is_set():
             path, fut = nxt
-            nxt = self._take(pool, max_side)  # encode the next image while this one is in flight
+            nxt = self._take(pool, max_side, s)  # encode the next image while this one is in flight
             try:
                 b64 = fut.result()
+                if isinstance(b64, list) and self._cancel.is_set():
+                    raise video.Cancelled()  # Stop came while the last frame was being cut: nothing is sent
                 self.started.emit(path)
                 with self._lock:
                     self._in_flight += 1
                 try:
-                    raw, finish = request_with_retry(ep, b64, system, user, s, session, wait=self._cancel.wait)
+                    sys_p, user_p, s_p = fill_for_image(path, system, user, s)
+                    raw, finish = request_with_retry(ep, b64, sys_p, user_p, s_p, session, wait=self._cancel.wait)
                 finally:
                     with self._lock:
                         self._in_flight -= 1
-                self.captioned.emit(path, clean_caption(raw, s))
+                self.captioned.emit(path, clean_caption(raw, s_p))
                 if finish == "length":
                     self.warning.emit(path, CUT_OFF)
-            except Stopped:
+            except (Stopped, video.Cancelled):
                 pass  # stopped while waiting to retry: the image goes back to idle, it didn't fail
             except EndpointDown as e:
                 if self._endpoint_down(ep, e, path, nxt):

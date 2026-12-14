@@ -3,6 +3,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { Toaster } from 'sonner'
 import { ApprovalSheet } from './components/ApprovalSheet'
 import { LinkBanner } from './components/LinkStatus'
+import { ShareHost } from './components/ShareHost'
 import { Button, Sheet } from './components/ui'
 import { parsePairingLink, type Computer } from './lib/computers'
 import { link } from './lib/remote'
@@ -12,6 +13,7 @@ import { Projects } from './pages/Projects'
 import { Settings } from './pages/Settings'
 import { Workspace } from './pages/Workspace'
 import { useAlerts } from './stores/alerts'
+import { browseBack } from './stores/browse'
 import { isDarkTheme, useApp } from './stores/app'
 import { useLink } from './stores/link'
 import { useModes } from './stores/modes'
@@ -73,6 +75,8 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       return true
     }
+    // In the Browse tab, back closes the open file or goes up a folder first.
+    if (browseBack()) return true
     const ui = useUi.getState()
     if (ui.view === 'projects') return false
     blurActive()
@@ -113,6 +117,7 @@ export function App() {
       {page}
       {ready && currentId && <LinkBanner />}
       {ready && currentId && <ApprovalSheet />}
+      {loaded && <ShareHost />}
       <Sheet
         open={!!pairing}
         onOpenChange={(o) => !o && setPairing(null)}

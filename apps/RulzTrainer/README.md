@@ -414,10 +414,10 @@ turn on *Tailscale remote access* on RulZ AI Trainer's page and press *Launch*.
 It runs `tailscale serve`, so the WebUI stays bound to `127.0.0.1`. Tailscale publishes it over HTTPS at
 `https://<machine>.<tailnet>.ts.net:7870`, and only devices logged in to your tailnet can open it. The URL is printed
 on start (in the log), and the tray icon's menu has **Open Tailscale address**. It uses its own HTTPS port, so an existing `tailscale serve` on the default port (ComfyUI, for example) is
-not touched. When the WebUI stops (Ctrl+C, closing its console window, logging off), the address switches to a short
-"RulZ AI Trainer is not running" notice instead of a 502 error, and the next start brings the WebUI back on it.
-Only a hard kill (Task Manager, a crash) leaves the 502. **Quit** in the tray menu is such a hard stop for now, so
-after it the address shows the 502 until the WebUI starts again. `tailscale serve --https=7870 off` removes the address for good.
+not touched. When the WebUI stops (**Quit** in the tray menu, Ctrl+C, closing its console window, logging off), the
+address switches to a short "RulZ AI Trainer is not running" notice instead of a 502 error, and the next start brings
+the WebUI back on it. Only a hard kill (Task Manager, a crash) leaves the 502; so does a Quit whose WebUI did not stop
+within 25 seconds, because the tray then ends it the hard way. `tailscale serve --https=7870 off` removes the address for good.
 
 Requirements: Tailscale installed and logged in on this machine, and HTTPS certificates turned on for the tailnet
 (admin console > DNS > HTTPS Certificates). Browsers that connect remotely get no native *Browse* dialogs, because
@@ -2158,6 +2158,11 @@ learns on photos it never trained on, it has learned of the subject and not of t
 learned share per region for the training pictures and the held-out ones, and the subject's gap between them. Two
 limits: with two or three held-out photos the score rests on very few pictures, and a held-out photo that nearly
 matches a training photo (the near-duplicate check names such pairs before training) is not unseen.
+
+**Monitor → Details** shows the held-out photos as thumbnails under the held-out charts, each with its file name and
+its own score: how much of that photo's starting error (subject: face, hair and skin) is gone at its last sweep, or
+"not swept yet". Click one to see it large. A run on a rented machine finds its photos here by file name in the run's
+dataset folders; a photo not on this PC shows a placeholder with its name and score.
 
 Like the training maps, a sweep changes nothing about training (no gradients, eval mode and back, the RNG restored, the
 weight average used), and a failed sweep turns the sweeps off for the rest of the run (in a race: of that configuration).

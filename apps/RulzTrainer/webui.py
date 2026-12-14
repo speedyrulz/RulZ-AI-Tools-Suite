@@ -363,6 +363,60 @@ def after_queue_tick() -> None:
 TAILSCALE_URLS: list[str] = []  # the https address(es) `tailscale serve` published (set at start-up), for the tray menu
 
 
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
+    if name not in _QUIT_LOOPBACK_NAMES:
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
+
+
 def rulz_status() -> dict:
     """What the tray supervisor (rulz_tray.py) asks before it quits the WebUI: {"busy", "what", "urls"}. Busy = work this
     process started, which ending it would kill or cut off: its training run, a LoRA test or scoring run, a Send to a
@@ -397,6 +451,15 @@ def rulz_status() -> dict:
 @app.get("/_rulz/status")
 def _serve_rulz_status():
     return rulz_status()
+
+
+def _quit_server() -> None:
+    app.shutdown()  # the on_shutdown hooks run: the Tailscale notice (tailscale_park), the render helpers
+
+
+@app.post("/_rulz/quit")
+def _serve_rulz_quit(request: Request):
+    return rulz_quit_answer(request, lambda: _quit_server())
 
 
 # ---------------------------------------------------------------- backend helpers
@@ -2996,6 +3059,118 @@ def sweep_region_series(history: list[dict], region: str, best=None) -> tuple[li
         series.append(line)
         legend.append(name)
     return series, legend
+
+
+def _heldout_state(job_dir, pick=None) -> dict | None:
+    """The sweep state to read the held-out photos from: the race configuration `pick`'s (its index), else the plain
+    run's, else the first race configuration's that exists. Every configuration holds out the same photos."""
+    from rulztrainer import regionsweep as _rs
+
+    tags = ([f"race{int(pick)}"] if pick is not None else []) + [""]
+    try:
+        tags += [f"race{i}" for i, _ in sorted(
+            (race_file_index(p.name), p) for p in Path(job_dir).glob("region_sweep.race*.json")
+            if race_file_index(p.name) is not None)]
+    except (OSError, TypeError, ValueError):
+        pass
+    for tag in tags:
+        state = _rs.read(job_dir, tag)
+        if isinstance(state, dict) and state.get("held"):
+            return state
+    return None
+
+
+def _heldout_search_dirs(job_dir) -> list[Path]:
+    """The dataset folders of a run on this PC, read from its saved settings (config.yaml): where a photo that was
+    trained on a rented machine is looked up by its file name."""
+    try:
+        cfg = TrainConfig.load(Path(job_dir) / "config.yaml")
+        paths = hf_run_dataset_paths(cfg)
+    except Exception:  # noqa: BLE001  (no settings, or ones this version cannot read: no folders to search)
+        return []
+    found = []
+    for raw in paths:
+        for candidate in (Path(raw), ROOT / raw):
+            if candidate.is_dir():
+                found.append(candidate)
+                break
+    return found
+
+
+def heldout_tiles(job_dir, pick=None, datasets=None) -> list[dict]:
+    """The held-out photos of a run, for the Monitor's tiles, by file name: [{"key", "name", "path", "score",
+    "step"}]. path: the photo's file on this PC (its key when that exists here; else the same file name found in the
+    run's dataset folders, which `datasets` gives, or config.yaml when None, for a run on a rented machine whose keys
+    are paths there), else None. score: the subject's (face, hair and skin) share of its starting error that is gone
+    at the photo's last sweep (0 to 1; can be negative), step: that sweep's step; both None while the photo has not
+    been swept. Reads files: call it off the UI thread. An empty list when the run holds out no photos."""
+    state = _heldout_state(job_dir, pick)
+    if not state:
+        return []
+    latest = state.get("latest")
+    latest = latest if isinstance(latest, dict) else {}
+    tiles = []
+    for key in state.get("held") or []:
+        key = str(key)
+        row = latest.get(key)
+        row = row if isinstance(row, dict) else {}
+        learned = row.get("learned")
+        score = learned.get("subject") if isinstance(learned, dict) else None
+        try:
+            score = float(score)
+            score = score if math.isfinite(score) else None
+        except (TypeError, ValueError):
+            score = None
+        try:
+            step = int(row["step"]) if score is not None else None
+        except (KeyError, TypeError, ValueError):
+            step = None
+        name = re.split(r"[\\/]", key)[-1] or key
+        try:
+            local = Path(key) if Path(key).is_file() else None
+        except (OSError, ValueError):
+            local = None
+        tiles.append({"key": key, "name": name, "path": local, "score": score, "step": step})
+    missing = {t["name"].lower() for t in tiles if t["path"] is None}
+    if missing:
+        folders = _heldout_search_dirs(job_dir) if datasets is None else [Path(d) for d in datasets]
+        by_name: dict = {}
+        for folder in folders:
+            for dirpath, dirnames, filenames in os.walk(folder):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]  # .rulz_cache and the like
+                for fname in filenames:
+                    lowered = fname.lower()
+                    if lowered in missing and lowered not in by_name:
+                        by_name[lowered] = Path(dirpath) / fname
+                if len(by_name) == len(missing):
+                    break
+            if len(by_name) == len(missing):
+                break
+        for t in tiles:
+            if t["path"] is None:
+                t["path"] = by_name.get(t["name"].lower())
+    tiles.sort(key=lambda t: t["name"].lower())
+    return tiles
+
+
+def heldout_score_text(tile: dict) -> str:
+    """A held-out tile's line: "62% learned" (the subject's share of its starting error gone at its last sweep), or
+    "not swept yet"."""
+    return "not swept yet" if tile.get("score") is None else f"{100 * tile['score']:.0f}% learned"
+
+
+def heldout_thumb_tiles(job_dir, pick=None, datasets=None) -> list[dict]:
+    """heldout_tiles with each tile's "thumb": a square thumbnail file made (or reused) in the photo's own folder, or
+    None when the photo is not on this PC. Reads files and makes images: call it off the UI thread."""
+    tiles = heldout_tiles(job_dir, pick, datasets)
+    for t in tiles:
+        t["thumb"] = None
+        if t["path"] is not None:
+            try:
+                t["thumb"] = make_thumbs([t["path"]], t["path"].parent)[0]
+            except Exception:  # noqa: BLE001  (a folder that cannot be written to: no thumbnail, the tile stays)
+                t["thumb"] = t["path"]
+    return tiles
 
 
 def probe_score_line(rec: dict | None) -> str:
@@ -25521,6 +25696,13 @@ def build_page(local: bool = True):
                                     charts.append(chart)
                                 rs_region[region] = (cell, chart)
                     rs_box.visible = False
+                    with ui.column().classes("w-full gap-1") as ho_box:
+                        hint("Held-out photos: kept out of training and swept each time. The number is how much of "
+                             "each photo's starting error is gone at its last sweep (subject: face, hair and skin). "
+                             "Click a photo to see it large.")
+                        ho_grid = ui.element("div").classes(
+                            "w-full grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2")
+                    ho_box.visible = False
                     rw_note = hint("Contrast: a picture's background (or clothes) loss against its subject's, "
                                    "relative to its own start. Under 1 = that region is being learned faster than "
                                    "the subject in this picture. One training sample per picture per epoch is a "
@@ -25543,8 +25725,50 @@ def build_page(local: bool = True):
                     rw_table.visible = False  # (the per-picture table is the region watch's: a run with sweeps only
                     # has none)
                 rw_exp.visible = False
-                rw_state = {"sig": None, "sweep": None, "status": {}}
+                rw_state = {"sig": None, "sweep": None, "status": {}, "held": None}
                 rs_painting = {"on": False}
+
+                def paint_held_out(sig, pick) -> None:
+                    """The held-out photo tiles. They are made off the UI thread (a thumbnail is file and image
+                    work) and only when `sig` changed, so the refresh does not rebuild them every poll."""
+                    if sig == rw_state["held"]:
+                        return
+                    rw_state["held"] = sig
+                    job_dir = JOB.job_dir
+
+                    async def build() -> None:
+                        try:
+                            tiles = await run.io_bound(heldout_thumb_tiles, job_dir, pick)
+                        except Exception:  # noqa: BLE001  (tiles are a nicety: never an error on the page)
+                            tiles = []
+                        if rw_state["held"] != sig:  # a newer paint took over while the thumbnails were made
+                            return
+                        ho_grid.clear()
+                        ho_box.visible = bool(tiles)
+                        shown = [(t["path"], f"{t['name']}: {heldout_score_text(t)}") for t in tiles if t["path"]]
+                        with ho_grid:
+                            for t in tiles:
+                                with ui.column().classes("rz-thumb gap-0 min-w-0 w-full") as tile:
+                                    if t["thumb"] is not None:
+                                        ui.image(image_url(t["thumb"])).props("fit=cover").classes("w-full aspect-square")
+                                        tile.classes("cursor-pointer")
+                                        tile.on("click", lambda _e=None, p=t["path"]: show_full(p, shown))
+                                    else:
+                                        with ui.element("div").classes(
+                                                "w-full aspect-square flex items-center justify-center") \
+                                                .style("background: var(--rz-thumb-bg)") \
+                                                .tooltip("The photo is not on this PC"):
+                                            ui.icon("image_not_supported").classes("text-2xl").style(
+                                                "color: var(--rz-muted)")
+                                    with ui.column().classes("w-full gap-0 px-2 py-1 min-w-0"):
+                                        ui.label(t["name"]).classes("text-xs truncate w-full").tooltip(t["name"])
+                                        ui.label(heldout_score_text(t)).classes("text-xs rz-tile-sub").style(
+                                            "font-variant-numeric: tabular-nums").tooltip(
+                                            "How much of this photo's starting error is gone at its last sweep "
+                                            "(subject: face, hair and skin together). The same number as the % gone "
+                                            "charts, for this one photo.")
+
+                    background_tasks.create(build(), name="held-out tiles")
 
                 def paint_region_sweep(st: dict) -> None:
                     """The region sweep part of the Region watch section, from a status: the refresh runs it with
@@ -25558,8 +25782,13 @@ def build_page(local: bool = True):
                     rs = race_config_pick(configs, rs_select.value) if configs else st.get("region_sweep")
                     if not rs:
                         rs_box.visible = False
+                        ho_box.visible = False
+                        rw_state["held"] = None
                         return
                     rw_exp.visible = True
+                    rs_pick = rs_select.value if configs else None
+                    paint_held_out((str(JOB.job_dir), rs_pick, rs.get("step"), (rs.get("held_pictures") or 0)),
+                                   rs_pick)
                     rs_label.text = ("\n".join(f"{race_config_label(c)}: step {c.get('step')} {c.get('line') or ''}"
                                                for c in configs)
                                      if configs else f"Sweep at step {rs.get('step')}: {rs.get('line') or ''}")

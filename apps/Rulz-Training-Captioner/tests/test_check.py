@@ -106,7 +106,7 @@ def test_checks_switched_off_and_images_left_out():
     assert out == [(("duplicate", out[0][0][1]),), (), (("duplicate", out[0][0][1]),)]
     assert check.review([cut, None, cut], skip={"cut", "duplicate"}) == [(), (), ()]
     assert set(check.CODES) == {"cut", "refusal", "preamble", "image", "markup", "repeat", "length",
-                                "duplicate", "word"}
+                                "duplicate", "word", "required", "banned"}
 
 
 def test_a_big_set_is_checked_quickly():

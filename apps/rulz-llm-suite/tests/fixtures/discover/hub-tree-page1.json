@@ -1,0 +1,14 @@
+[
+  { "type": "file", "oid": "f05c01b650f317af2f59c1810bb3d65effa1a671", "size": 1578, "path": ".gitattributes" },
+  { "type": "directory", "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "path": "UD-Q4_K_M" },
+  { "type": "file", "oid": "bf40f20c5952a07521ff3e8af1d43f4d2fdb3bc0", "size": 206, "path": "README.md" },
+  {
+    "type": "file",
+    "oid": "819f7b481f6ecdf1d14e98938141ca14167834b3",
+    "size": 291543744,
+    "lfs": { "oid": "E00CF79514204DFE2F4D6943F277FFEA7FD8A4C8E955B4B7A869CFC157694881", "size": 291543744, "pointerSize": 134 },
+    "xetHash": "8724fcd73f07b5cf8628aad7bc1b8b798f22082a7b5dd8ac37d41d08a09f7d00",
+    "path": "gemma-3-270m-Q8_0.gguf"
+  },
+  { "type": "file", "oid": "1111111111111111111111111111111111111111", "size": 4000, "path": "tiny-no-lfs-Q2_K.gguf" }
+]

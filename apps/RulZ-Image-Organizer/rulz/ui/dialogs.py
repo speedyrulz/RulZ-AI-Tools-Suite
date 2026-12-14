@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
 
-from ..db import Database, Person
+from ..db import AlbumNameTaken, Database, Person
 from . import theme
 from .common import button, circle_pixmap, face_image, plural
 
@@ -352,6 +352,115 @@ def merge_into(parent, db: Database, person_id: int) -> int | None:
         return person_id
     db.merge_people([person_id], target)
     return target
+
+
+class AlbumPicker(_Base):
+    """Pick an album, or type a name to make a new one. ``result_value`` is ('album', id) or ('new', name)."""
+
+    NEW = -1
+
+    def __init__(self, parent, db: Database, count: int, title: str = "Add to album"):
+        super().__init__(parent, title, 440)
+        self.db = db
+        self.result_value = None
+        lb = QLabel(f"Add {plural(count, 'photo')} to an album, or type a name to make a new album. "
+                    "A photo that is already in the album stays as it is.")
+        lb.setWordWrap(True)
+        lb.setProperty("muted", True)
+        self.lay.addWidget(lb)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter albums, or type a new name…")
+        self.search.setProperty("plain", True)
+        self.lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setMinimumHeight(280)
+        self.lay.addWidget(self.list)
+        self.albums = db.albums()
+        self.search.textChanged.connect(self._fill)
+        self.search.returnPressed.connect(self._enter)
+        self.list.itemActivated.connect(self._choose)
+        self.list.itemClicked.connect(self._choose)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = button("Cancel")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        self.lay.addLayout(row)
+        self._fill("")
+        self.search.setFocus()
+
+    def _fill(self, text: str):
+        self.list.clear()
+        name = self.db.album_name(text)
+        q = name.casefold()
+        if q and not any(a.name.casefold() == q for a in self.albums):
+            it = QListWidgetItem(theme.icon("add", theme.C["accent"], 22), f"New album “{name}”")
+            it.setData(Qt.UserRole, self.NEW)
+            self.list.addItem(it)
+        for a in self.albums:
+            if q and q not in a.name.casefold():
+                continue
+            it = QListWidgetItem(theme.icon("album", theme.C["text"], 22),
+                                 f"{a.name}   ·   {plural(a.photo_count, 'photo')}")
+            it.setData(Qt.UserRole, a.id)
+            self.list.addItem(it)
+        if not self.list.count():
+            it = QListWidgetItem("No albums yet. Type a name above to make one.")
+            it.setFlags(it.flags() & ~Qt.ItemIsEnabled)
+            self.list.addItem(it)
+        for i in range(self.list.count()):
+            if self.list.item(i).flags() & Qt.ItemIsEnabled:
+                self.list.setCurrentRow(i)
+                break
+
+    def _enter(self):
+        it = self.list.currentItem()
+        if it is not None:
+            self._choose(it)
+
+    def _choose(self, item: QListWidgetItem):
+        if not item.flags() & Qt.ItemIsEnabled:
+            return
+        album_id = item.data(Qt.UserRole)
+        if album_id == self.NEW:
+            self.result_value = ("new", self.db.album_name(self.search.text()))
+        else:
+            self.result_value = ("album", album_id)
+        self.accept()
+
+
+def pick_album(parent, db: Database, count: int) -> int | None:
+    """Show the album picker and return an album id (making the album if a new name was typed)."""
+    dlg = AlbumPicker(parent, db, count)
+    if dlg.exec() != QDialog.Accepted or not dlg.result_value:
+        return None
+    kind, value = dlg.result_value
+    if kind == "album":
+        return value
+    try:
+        return db.create_album(value)
+    except AlbumNameTaken:  # made by someone else while the dialog was open
+        existing = db.album_by_name(value)
+        return existing.id if existing else None
+
+
+def ask_album_name(parent, db: Database, title: str, ok_text: str, text: str = "",
+                   album_id: int | None = None) -> str | None:
+    """Ask for an album name until it is a free one. Returns the name, or None if cancelled."""
+    while True:
+        name = ask_text(parent, title, "Pick a name for the album.", text, ok_text=ok_text, placeholder="Album name")
+        if name is None:
+            return None
+        name = db.album_name(name)
+        if not name:
+            info(parent, title, "Type a name for the album.")
+            continue
+        other = db.album_by_name(name)
+        if other is not None and other.id != album_id:
+            info(parent, title, f"You already have an album called “{other.name}”. Pick another name.")
+            text = name
+            continue
+        return name
 
 
 # ---- first run: choose Dark or Light -------------------------------------------------

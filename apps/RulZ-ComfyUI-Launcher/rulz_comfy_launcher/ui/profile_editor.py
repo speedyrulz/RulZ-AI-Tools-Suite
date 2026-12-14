@@ -12,7 +12,12 @@ from ..model import Profile
 from ..options import Catalog
 from . import theme
 from .options_panel import OptionsPanel
-from .widgets import Card, EnvTable, GpuSelector, NoWheelComboBox
+from .widgets import Card, EnvTable, GpuSelector, NoWheelComboBox, NoWheelSpinBox
+
+DEFAULT_IDLE_MINUTES = 30   # what ticking "Stop when idle for" starts at
+KEEP_RUNNING_HELP = ("The server keeps running after the launcher closes or crashes. While the launcher is "
+                     "closed there is no crash restart, idle stop or notification; the launcher catches up "
+                     "when it opens again.")
 
 _LISTEN_CHOICES = [
     ("127.0.0.1", "127.0.0.1   (this PC only)"),
@@ -89,6 +94,55 @@ class ProfileEditor(QWidget):
         self.open_rulzflow = QCheckBox("Open the RulZFlow page instead of ComfyUI's")
         self.open_rulzflow.setToolTip("Requires the RulZFlow extension on this ComfyUI. "
                                      "Otherwise the normal page opens.")
+        self.restart_on_crash = QCheckBox("Restart if it crashes")
+        self.restart_on_crash.setToolTip(
+            "Start the server again by itself when it ends with an error. It never restarts after a "
+            "Stop you pressed, after a clean exit, or when a start check failed (folder, Python, "
+            "port, GPU). A restart uses the settings the server was started with.")
+        self.restart_max_tries = NoWheelSpinBox()
+        self.restart_max_tries.setRange(1, 20)
+        self.restart_max_tries.setValue(3)
+        self.restart_window_minutes = NoWheelSpinBox()
+        self.restart_window_minutes.setRange(1, 1440)
+        self.restart_window_minutes.setValue(10)
+        for spin in (self.restart_max_tries, self.restart_window_minutes):
+            spin.setMaximumWidth(64)
+        self.restart_row = QWidget()
+        restart_layout = QHBoxLayout(self.restart_row)
+        restart_layout.setContentsMargins(24, 0, 0, 0)
+        restart_layout.setSpacing(8)
+        restart_layout.addWidget(_label("at most"))
+        restart_layout.addWidget(self.restart_max_tries)
+        restart_layout.addWidget(_label("restarts in"))
+        restart_layout.addWidget(self.restart_window_minutes)
+        restart_layout.addWidget(_label("minutes"))
+        restart_layout.addStretch(1)
+        self.restart_row.setVisible(False)
+        idle_tip = ("Stops the server with a normal stop (Ctrl+C) after its queue has been empty this "
+                    "long. Never stops a server that does not answer or whose state is unknown.")
+        self.idle_stop = QCheckBox("Stop when idle for")
+        self.idle_stop.setToolTip(idle_tip)
+        self.idle_stop_minutes = NoWheelSpinBox()
+        self.idle_stop_minutes.setRange(1, 1440)
+        self.idle_stop_minutes.setValue(DEFAULT_IDLE_MINUTES)
+        self.idle_stop_minutes.setMaximumWidth(64)
+        self.idle_stop_minutes.setEnabled(False)
+        self.idle_stop_minutes.setToolTip(idle_tip)
+        self.idle_row = QWidget()
+        idle_layout = QHBoxLayout(self.idle_row)
+        idle_layout.setContentsMargins(0, 0, 0, 0)
+        idle_layout.setSpacing(8)
+        idle_layout.addWidget(self.idle_stop)
+        idle_layout.addWidget(self.idle_stop_minutes)
+        idle_layout.addWidget(_label("minutes", idle_tip))
+        idle_layout.addStretch(1)
+        self.keep_running = QCheckBox("Keep running when the launcher closes")
+        self.keep_running.setToolTip(KEEP_RUNNING_HELP)
+        self.log_to_file =QCheckBox("Save the log of each run to a file")
+        self.log_to_file.setToolTip(
+            "Writes what the server prints to a file in the 'logs' folder next to the launcher's "
+            "configuration file (one subfolder for each configuration). Use Open log folder on the "
+            "Log tab to see it.")
 
         grid.addWidget(_label("Name"), 0, 0)
         grid.addWidget(self.name, 0, 1)
@@ -108,6 +162,16 @@ class ProfileEditor(QWidget):
         grid.addWidget(self.python, 3, 1)
         grid.addWidget(self.auto_open, 4, 0, 1, 4)
         grid.addWidget(self.open_rulzflow, 5, 0, 1, 4)
+        grid.addWidget(self.restart_on_crash, 6, 0, 1, 4)
+        grid.addWidget(self.restart_row, 7, 0, 1, 4)
+        grid.addWidget(self.idle_row, 8, 0, 1, 4)
+        grid.addWidget(self.log_to_file, 9, 0, 1, 4)
+        grid.addWidget(self.keep_running, 10, 0, 1, 4)
+        self.keep_running_hint = QLabel(KEEP_RUNNING_HELP)
+        self.keep_running_hint.setObjectName("hint")
+        self.keep_running_hint.setWordWrap(True)
+        self.keep_running_hint.setContentsMargins(24, 0, 0, 0)
+        grid.addWidget(self.keep_running_hint, 11, 0, 1, 4)
         card.body().addLayout(grid)
         column.addWidget(card)
 
@@ -186,6 +250,14 @@ class ProfileEditor(QWidget):
         self.listen.editTextChanged.connect(self._on_field)
         self.auto_open.toggled.connect(self._on_field)
         self.open_rulzflow.toggled.connect(self._on_field)
+        self.restart_on_crash.toggled.connect(self.restart_row.setVisible)
+        self.restart_on_crash.toggled.connect(self._on_field)
+        self.restart_max_tries.valueChanged.connect(self._on_field)
+        self.restart_window_minutes.valueChanged.connect(self._on_field)
+        self.idle_stop.toggled.connect(self._on_idle_toggled)
+        self.idle_stop_minutes.valueChanged.connect(self._on_field)
+        self.log_to_file.toggled.connect(self._on_field)
+        self.keep_running.toggled.connect(self._on_field)
         self.gpus.changed.connect(self.changed)
         self.options.changed.connect(self.changed)
         self.options.refresh_requested.connect(self.refresh_catalog_requested)
@@ -224,6 +296,15 @@ class ProfileEditor(QWidget):
             self.listen.lineEdit().setCursorPosition(0)   # show the start of the address, not its end
         self.auto_open.setChecked(p.auto_open)
         self.open_rulzflow.setChecked(p.open_rulzflow)
+        self.restart_on_crash.setChecked(p.restart_on_crash)
+        self.restart_max_tries.setValue(p.restart_max_tries)
+        self.restart_window_minutes.setValue(p.restart_window_minutes)
+        self.restart_row.setVisible(p.restart_on_crash)
+        self.idle_stop.setChecked(p.idle_stop_minutes > 0)
+        self.idle_stop_minutes.setValue(p.idle_stop_minutes or DEFAULT_IDLE_MINUTES)
+        self.idle_stop_minutes.setEnabled(p.idle_stop_minutes > 0)
+        self.log_to_file.setChecked(p.log_to_file)
+        self.keep_running.setChecked(p.keep_running)
         self.extra_args.setText(p.extra_args)
         self.pre_commands.setPlainText(p.pre_commands)
         self.env.set_rows(p.env)
@@ -288,6 +369,15 @@ class ProfileEditor(QWidget):
                 return value
         return text.split()[0] if text else "127.0.0.1"
 
+    def _on_idle_toggled(self, on: bool):
+        self.idle_stop_minutes.setEnabled(on)
+        p = self._profile
+        if on and not self._loading and p is not None and p.idle_stop_minutes == 0:
+            self.idle_stop_minutes.blockSignals(True)   # ticking starts at the default, not at an old edit
+            self.idle_stop_minutes.setValue(DEFAULT_IDLE_MINUTES)
+            self.idle_stop_minutes.blockSignals(False)
+        self._on_field()
+
     def _on_field(self, *_):
         if self._loading or self._profile is None:
             return
@@ -304,6 +394,12 @@ class ProfileEditor(QWidget):
         p.listen = self._listen_value()
         p.auto_open = self.auto_open.isChecked()
         p.open_rulzflow = self.open_rulzflow.isChecked()
+        p.restart_on_crash = self.restart_on_crash.isChecked()
+        p.restart_max_tries = self.restart_max_tries.value()
+        p.restart_window_minutes = self.restart_window_minutes.value()
+        p.idle_stop_minutes = self.idle_stop_minutes.value() if self.idle_stop.isChecked() else 0
+        p.log_to_file = self.log_to_file.isChecked()
+        p.keep_running = self.keep_running.isChecked()
         p.extra_args = self.extra_args.text()
         p.pre_commands = self.pre_commands.toPlainText()
         p.env = self.env.rows()

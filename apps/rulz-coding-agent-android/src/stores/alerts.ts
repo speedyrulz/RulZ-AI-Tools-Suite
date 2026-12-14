@@ -1,9 +1,11 @@
 import { App } from '@capacitor/app'
-import { registerPlugin } from '@capacitor/core'
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { LocalNotifications } from '@capacitor/local-notifications'
 import { create } from 'zustand'
-import { alertFor, DEFAULT_ALERT_PREFS, statusLine, type AlertAction, type AlertPrefs } from '../lib/alerts'
+import { agentState, type AgentState } from '../lib/agentState'
+import { alertFor, DEFAULT_ALERT_PREFS, statusLine, WAITING_ID, type AlertAction, type AlertContext, type AlertPrefs } from '../lib/alerts'
 import { isNative, loadPref, savePref } from '../lib/native'
+import { checkPress, waitingActions, type NotificationPress, type WaitingButtons } from '../lib/notificationAnswer'
 import { link } from '../lib/remote'
 import { currentComputer, useLink } from './link'
 import { useWorkspace } from './workspace'
@@ -17,13 +19,19 @@ import { useWorkspace } from './workspace'
 // can't be done from the background. That plugin only asks for permission to show notifications,
 // and shows them when the app runs in a desktop browser.
 
+/** The ongoing notification's text, plus the state and project the Quick Settings tile and the widget show. */
+type KeepAliveStatus = { title: string; text: string } & AgentState
+
 interface KeepAlive {
-  start(o: { title: string; text: string }): Promise<void>
-  update(o: { title: string; text: string }): Promise<{ running: boolean }>
+  start(o: KeepAliveStatus): Promise<void>
+  update(o: KeepAliveStatus): Promise<{ running: boolean }>
   stop(): Promise<void>
   setBusy(o: { busy: boolean }): Promise<void>
-  notify(o: { id: number; channel: string; title: string; body: string }): Promise<void>
+  notify(o: { id: number; channel: string; title: string; body: string; buttons?: WaitingButtons }): Promise<void>
   cancel(o: { id: number }): Promise<void>
+  /** How a notification button press went: native then removes the notification or shows why it failed. */
+  actionDone(o: { token: string; ok: boolean; message: string }): Promise<void>
+  addListener(event: 'notificationAction', listener: (press: NotificationPress) => void): Promise<PluginListenerHandle>
   notificationStatus(): Promise<{ allowed: boolean; problem?: string | null }>
   batteryStatus(): Promise<{ unrestricted: boolean }>
   openBatterySettings(): Promise<void>
@@ -67,6 +75,21 @@ let started = false
 const wantsAlerts = (p: AlertPrefs): boolean => p.finished || p.waiting
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
+// Answering from the notification's buttons. While a press is being answered (its token is here), the
+// waiting notification belongs to KeepAlivePlugin until actionDone: this file neither shows that prompt
+// again nor removes the notification. A new prompt still shows as usual (and takes the notification back).
+/** Presses being answered: token → prompt id. */
+const pressing = new Map<string, string>()
+/** The prompt whose waiting notification this file last showed. */
+let shownWaiting: string | null = null
+
+/** `actions` without the waiting-notification changes that would fight a press being answered. `promptId`: the prompt a waiting "show" is for. */
+function ownWaiting(actions: AlertAction[], promptId: string | null): AlertAction[] {
+  const r = waitingActions(actions, { promptId, shown: shownWaiting, pressing: new Set(pressing.values()) }, WAITING_ID)
+  shownWaiting = r.shown
+  return r.actions
+}
+
 export const useAlerts = create<AlertsState>((set, get) => {
   const show = async (actions: AlertAction[]): Promise<void> => {
     for (const a of actions) {
@@ -77,7 +100,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
           continue
         }
         if (a.channel === 'finished') finishedCount++
-        if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body })
+        if (isNative) await KeepAlive.notify({ id: a.id, channel: a.channel, title: a.title, body: a.body, ...(a.buttons ? { buttons: a.buttons } : {}) })
         else await LocalNotifications.schedule({ notifications: [{ id: a.id, title: a.title, body: a.body, isExactNotification: false }] })
         set({ last: { title: a.title, at: Date.now() } })
       } catch (e) {
@@ -106,10 +129,10 @@ export const useAlerts = create<AlertsState>((set, get) => {
     }
   }
 
-  const currentStatus = (): { title: string; text: string } => {
+  const currentStatus = (): KeepAliveStatus => {
     const ws = useWorkspace.getState()
     const state = useLink.getState().state
-    return statusLine({
+    const input = {
       computer: currentComputer()?.name ?? 'your computer',
       link: state.kind === 'connected' ? 'connected' : state.kind === 'connecting' ? 'connecting' : 'stopped',
       project: ws.project?.name,
@@ -117,7 +140,42 @@ export const useAlerts = create<AlertsState>((set, get) => {
       task: [...ws.tasks].reverse().find((t) => t.outcome === 'running')?.title,
       doing: ws.status.phase === 'idle' ? undefined : ws.status.text,
       prompt: ws.prompt
-    })
+    } as const
+    return { ...statusLine(input), ...agentState(input) }
+  }
+
+  /** Where answers from the notification's buttons go; none (tap-to-open only) unless the app stays connected in the background. */
+  const answerFrom = (projectPath: string | undefined): AlertContext['answerFrom'] => {
+    const computerId = useLink.getState().currentId
+    return isNative && get().prefs.background && computerId && projectPath ? { computerId, projectPath } : undefined
+  }
+
+  /** A notification button was pressed: answer through the same request as the app's own buttons, then tell native how it went. */
+  const onPress = async (press: NotificationPress): Promise<void> => {
+    pressing.set(press.token, press.promptId)
+    let ok = false
+    let reason = ''
+    try {
+      const ws = useWorkspace.getState()
+      const check = checkPress(press, {
+        connected: link.connected,
+        computerId: useLink.getState().currentId,
+        computerName: currentComputer()?.name ?? 'your computer',
+        projectPath: ws.project?.path ?? null,
+        prompt: ws.prompt
+      })
+      if (!check.ok) reason = check.message
+      else {
+        ok = await ws.answer(press.promptId, check.answer, (m) => (reason = m))
+        if (!ok && !reason) reason = 'That question was already answered.'
+      }
+    } catch (e) {
+      ok = false
+      reason = message(e)
+    } finally {
+      await KeepAlive.actionDone({ token: press.token, ok, message: reason }).catch(() => undefined)
+      pressing.delete(press.token)
+    }
   }
 
   // The ongoing notification follows what the agent does, at most about once a second.
@@ -149,6 +207,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
       set({ prefs: { ...DEFAULT_ALERT_PREFS, ...(await loadPref<Partial<AlertPrefs>>('alerts', {})) } })
 
       if (isNative) {
+        void KeepAlive.addListener('notificationAction', (press) => void onPress(press))
         void App.addListener('appStateChange', ({ isActive }) => {
           active = isActive
           // Starting the background connection is only allowed while the app is open.
@@ -177,9 +236,9 @@ export const useAlerts = create<AlertsState>((set, get) => {
         if (s.running !== prev.running && isNative) void KeepAlive.setBusy({ busy: s.running && link.connected }).catch(() => undefined)
         if (s.prompt?.id !== prev.prompt?.id) {
           const actions = alertFor({ type: 'prompt', projectPath: s.project?.path ?? '', prompt: s.prompt }, {
-            prefs: get().prefs, projectName: s.project?.name ?? 'your project', timeline: s.timeline, finishedCount
+            prefs: get().prefs, projectName: s.project?.name ?? 'your project', timeline: s.timeline, finishedCount, answerFrom: answerFrom(s.project?.path)
           })
-          void show(active ? actions.filter((a) => a.kind === 'cancel') : actions)
+          void show(ownWaiting(active ? actions.filter((a) => a.kind === 'cancel') : actions, s.prompt?.id ?? null))
         }
         if (prev.running && !s.running && s.project?.path === prev.project?.path) {
           const ended = s.tasks.find((t) => t.outcome !== 'running' && prev.tasks.some((old) => old.id === t.id && old.outcome === 'running'))
@@ -187,7 +246,7 @@ export const useAlerts = create<AlertsState>((set, get) => {
             const actions = alertFor({ type: 'task-end', projectPath: s.project!.path, task: ended }, {
               prefs: get().prefs, projectName: s.project!.name, timeline: s.timeline, finishedCount
             })
-            void show(active ? actions.filter((a) => a.kind === 'cancel') : actions)
+            void show(ownWaiting(active ? actions.filter((a) => a.kind === 'cancel') : actions, null))
           }
         }
         if (s.running !== prev.running || s.prompt !== prev.prompt || s.status !== prev.status || s.project !== prev.project) refreshOngoing()

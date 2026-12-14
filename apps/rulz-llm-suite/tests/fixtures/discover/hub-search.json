@@ -1,0 +1,24 @@
+[
+  {
+    "_id": "6b10ebf3aeef5d8f199c2c47",
+    "id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "author": "unsloth",
+    "gated": false,
+    "lastModified": "2026-12-09T11:43:14.000Z",
+    "likes": 3813,
+    "private": false,
+    "downloads": 28462711
+  },
+  {
+    "_id": "6b125c6531fef7eb760d0ceb",
+    "id": "acme/Gated-8B-GGUF",
+    "author": "acme",
+    "gated": "manual",
+    "lastModified": "2026-12-14T08:28:13.000Z",
+    "likes": 12,
+    "private": false,
+    "downloads": 640
+  },
+  { "_id": "x", "id": "no-slash-here" },
+  { "_id": "y", "modelId": "ggml-org/gemma-3-270m-GGUF", "private": false, "gated": false }
+]

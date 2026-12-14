@@ -15,7 +15,7 @@ import threading
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -23,13 +23,23 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from image_detection import DetectionService, ModelError, ModelServerDown
 from image_detection.rubrics import TAG_ID_RE
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, ValidationError, field_validator, model_validator
 
+from .checklists import ChecklistError, ChecklistStore
 from .config import AppSettings
 from .folder import pick_folder
-from .runs import FINAL_STATUSES, Run, RunManager, RunOptions, close_quietly
-from .storage import RunStorage, json_bytes, sweep_zips
+from .review import (
+    CAPPED_MESSAGE, LabelError, LabelStore, export_labels, iter_export_zip, near_miss_path, public_near_miss, scan_root_of,
+    read_near_misses, wrong_examples,
+)
+from .runs import FINAL_STATUSES, MAX_TAGS, Run, RunManager, RunOptions, close_quietly
+from .search_queue import QueueError, QueueNotNow, QueueRunner, QueueStore
+from .seen import SEEN_FILE
+from .storage import RUN_FOLDER_RE, RunStorage, is_visible, json_bytes, run_tags, sweep_zips
 from .urls import normalize_page_url
+from .dataset_export import register_export_routes
+from .signin import LOCAL_ONLY_MESSAGE as SIGNIN_LOCAL_ONLY
+from .signin import register_signin_routes
 
 log = logging.getLogger("crawler_app.server")
 
@@ -65,20 +75,48 @@ class RubricIn(BaseModel):
 class TagIn(BaseModel):
     id: str
     rubric: str = Field(min_length=1, max_length=2000)
+    threshold: float | None = Field(default=None, ge=0.0, le=1.0)  # None: the run's `threshold`
+    prompt: str = Field(default="", max_length=300)  # the description it was written from, for display
 
     @field_validator("id")
     @classmethod
     def _valid_id(cls, v: str) -> str:
-        if not TAG_ID_RE.match(v):
+        if not TAG_ID_RE.fullmatch(v):
             raise ValueError("tag id must be snake_case: lowercase letters, digits, underscores (max 64)")
         return v
+
+
+class ChecklistIn(BaseModel):
+    # Lengths are checked by the store (checklists.py), which owns the rules; these only bound the body.
+    name: str = Field(max_length=1000)
+    prompt: str = Field(max_length=5000)
+    tag_id: str = Field(max_length=200)
+    rubric: str = Field(max_length=20000)
+    overwrite: bool = False
+
+
+class ChecklistRenameIn(BaseModel):
+    name: str = Field(max_length=1000)
+    new_name: str = Field(max_length=1000)
+
+
+class ChecklistNameIn(BaseModel):
+    name: str = Field(max_length=1000)
+
+
+MAX_LINK_PATTERNS = 20
+MAX_LINK_PATTERN_LEN = 200
 
 
 class RunIn(BaseModel):
     url: str | None = Field(default=None, max_length=2000)  # a website, or...
     folder: str | None = Field(default=None, max_length=1000)  # ...a folder on this PC
     recursive: bool = True
-    tag: TagIn
+    # The descriptions (1 to 8, ids unique); `tag` is the one-description form older pages send.
+    tags: list[TagIn] | None = None
+    tag: TagIn | None = None
+    mode: Literal["any", "all"] = "any"
+    near_duplicates: Literal["off", "strict", "loose"] = "strict"
     threshold: float = Field(default=0.7, ge=0.0, le=1.0)
     max_pages: int = Field(default=10, ge=1, le=1000)
     max_depth: int = Field(default=3, ge=0, le=20)
@@ -90,6 +128,23 @@ class RunIn(BaseModel):
     min_megapixels: float = Field(default=0.0, ge=0.0, le=200.0)
     # Set from the typed address, never taken from the client: True when no scheme was typed and "https://" was added.
     scheme_guessed: bool = False
+    # Which links a website crawl follows (urls.link_allowed); folder scans ignore them.
+    follow_include: list[str] = Field(default_factory=list)
+    follow_exclude: list[str] = Field(default_factory=list)
+    # 1.13.0: crawl with the saved sign-in of the start address's site (signin.py). Only this flag: the site is
+    # always worked out from the address, never taken from the client. Folder scans ignore it.
+    use_signin: StrictBool = False
+
+    @field_validator("follow_include", "follow_exclude")
+    @classmethod
+    def _valid_patterns(cls, v: list[str]) -> list[str]:
+        out = [p.strip() for p in v]
+        out = [p for p in out if p]
+        if len(out) > MAX_LINK_PATTERNS:
+            raise ValueError(f"give at most {MAX_LINK_PATTERNS} link patterns per box")
+        if any(len(p) > MAX_LINK_PATTERN_LEN for p in out):
+            raise ValueError(f"a link pattern can be at most {MAX_LINK_PATTERN_LEN} characters")
+        return out
 
     @model_validator(mode="before")
     @classmethod
@@ -125,7 +180,128 @@ class RunIn(BaseModel):
     def _one_source(self) -> RunIn:
         if bool(self.url) == bool(self.folder):
             raise ValueError("give either a website address or a folder")
+        if self.folder:
+            self.use_signin = False  # a folder scan has no site to sign in to
         return self
+
+    @model_validator(mode="after")
+    def _descriptions(self) -> RunIn:
+        if (self.tags is None) == (self.tag is None):
+            raise ValueError("give either tags (a list of descriptions) or tag (one), not both")
+        if self.tags is None:
+            self.tags = [self.tag]
+        if not 1 <= len(self.tags) <= MAX_TAGS:
+            raise ValueError(f"give 1 to {MAX_TAGS} descriptions")
+        ids = [t.id for t in self.tags]
+        if len(set(ids)) != len(ids):
+            raise ValueError("each description needs its own tag name")
+        self.tag = self.tags[0]
+        return self
+
+    def run_tags(self) -> list[dict[str, Any]]:
+        return [
+            {"id": t.id, "rubric": t.rubric, "threshold": self.threshold if t.threshold is None else t.threshold,
+             "prompt": t.prompt}
+            for t in self.tags or []
+        ]
+
+
+class LabelIn(BaseModel):
+    tag_id: str = Field(max_length=64)
+    key: str = Field(min_length=1, max_length=300)  # a match's file name, or "nm:<sha256>" for a near-miss
+    value: StrictBool | None  # true = it really matches the description, false = it does not, null = clear the mark
+
+
+class SuggestIn(BaseModel):
+    tag_id: str = Field(max_length=64)
+    rubric: str | None = Field(default=None, max_length=2000)  # the checklist to improve; default: the run's own
+
+
+class RecheckIn(BaseModel):
+    """A re-check of an earlier search's pictures: the descriptions to use (their checklists replace the old
+    ones), and optionally another mode / near-duplicate setting."""
+
+    tags: list[TagIn] = Field(min_length=1, max_length=MAX_TAGS)
+    mode: Literal["any", "all"] | None = None
+    near_duplicates: Literal["off", "strict", "loose"] | None = None
+
+    @model_validator(mode="after")
+    def _unique(self) -> RecheckIn:
+        ids = [t.id for t in self.tags]
+        if len(set(ids)) != len(ids):
+            raise ValueError("each description needs its own tag name")
+        return self
+
+
+class QueueMoveIn(BaseModel):
+    id: str = Field(max_length=64)
+    direction: Literal["up", "down"]
+
+
+class QueueIdIn(BaseModel):
+    id: str = Field(max_length=64)
+
+
+def run_options(body: RunIn, folder: str | None, **extra: Any) -> RunOptions:
+    return RunOptions(
+        url=body.url or "",
+        folder=folder,
+        recursive=body.recursive,
+        tags=body.run_tags(),
+        mode=body.mode,
+        near_duplicates=body.near_duplicates,
+        threshold=body.threshold,
+        max_pages=body.max_pages,
+        max_depth=body.max_depth,
+        max_images=body.max_images,
+        respect_robots=body.respect_robots,
+        stay_in_path=body.stay_in_path,
+        page_delay_s=body.page_delay_s,
+        prefer_originals=body.prefer_originals,
+        min_megapixels=body.min_megapixels,
+        scheme_guessed=body.scheme_guessed,
+        follow_include=body.follow_include,
+        follow_exclude=body.follow_exclude,
+        use_signin=body.use_signin,
+        **extra,
+    )
+
+
+def _source_key(o: RunOptions) -> str:
+    """What a search reads, for telling apart searches that would do the same work."""
+    if o.recheck_from is not None:
+        return f"recheck:{o.recheck_from}"
+    return os.path.normcase(o.folder) if o.folder else o.url
+
+
+def run_in_from_meta(meta: dict[str, Any]) -> RunIn:
+    """A finished run's own start request, rebuilt from its matches.json (format 1 runs too), for "Run again".
+    ValueError when it cannot be: a re-check has no source of its own, and a damaged file may not validate."""
+    if meta.get("source") == "recheck":
+        raise ValueError("A re-check has nothing of its own to run again; run the original search again instead.")
+    opts = meta.get("options") if isinstance(meta.get("options"), dict) else {}
+    data: dict[str, Any] = {
+        k: opts[k] for k in RunIn.model_fields
+        if k in opts and k not in ("url", "folder", "tag", "tags", "mode", "near_duplicates", "scheme_guessed")
+    }
+    data["tags"] = [
+        {"id": t["id"], "rubric": t.get("rubric", ""), "threshold": t.get("threshold"), "prompt": t.get("prompt") or ""}
+        for t in run_tags(meta)
+    ]
+    data["mode"] = meta.get("mode") if meta.get("mode") in ("any", "all") else "any"
+    # a run from before 1.11.0 had no near-duplicate filter: "the same settings" means off
+    data["near_duplicates"] = meta.get("near_duplicates") if meta.get("near_duplicates") in ("off", "strict", "loose") else "off"
+    start = meta.get("start_url")
+    if meta.get("source") == "folder":
+        data["folder"] = opts.get("folder") or start
+    else:
+        data["url"] = opts.get("url") or start
+    try:
+        body = RunIn(**data)
+    except ValidationError as e:
+        raise ValueError(f"That search's settings cannot be read: {e.errors()[0]['msg']}") from e
+    body.scheme_guessed = bool(opts.get("scheme_guessed"))
+    return body
 
 
 def resolve_folder(folder: str) -> str:
@@ -137,21 +313,26 @@ def resolve_folder(folder: str) -> str:
     return str(path.resolve())
 
 
-_FOLDER_RE = re.compile(r"^[\w.-]{1,200}$")
+_FOLDER_RE = RUN_FOLDER_RE
 
 
 def _summary(name: str, doc: dict[str, Any]) -> dict[str, Any]:
     tag = doc.get("tag") or {}
+    tags = run_tags(doc)
     return {
         "id": name,
         "started": doc["started"] if isinstance(doc.get("started"), str) else None,
         "finished": doc["finished"] if isinstance(doc.get("finished"), str) else None,
         "start_url": doc.get("start_url"),
         "source": doc.get("source", "web"),
-        "tag": tag.get("id"),
+        "tag": tag.get("id"),  # the first description, for pages older than 1.11.0
+        "tags": [t["id"] for t in tags],
+        "prompts": [t.get("prompt") or "" for t in tags],
+        "mode": doc.get("mode", "any"),
         "threshold": doc.get("threshold"),
         "status": doc.get("status", "done"),
-        "matches": len(doc.get("matches") or []),
+        # matches hidden behind a larger copy (near-duplicates) are not counted
+        "matches": sum(1 for m in doc.get("matches") or [] if isinstance(m, dict) and is_visible(m)),
         "stats": doc.get("stats"),
     }
 
@@ -218,7 +399,9 @@ class HistoryIndex:
                     hit = (stamp, summary)
                     with self._lock:
                         self._summaries[folder.name] = hit
-                items.append(dict(hit[1]))  # a copy: callers add the live run's state to it
+                # a copy: callers add the live run's state to it. has_seen is not cached with the summary: a run's
+                # seen.json.gz is written before its matches.json ends, but a stat is cheap and always right.
+                items.append({**hit[1], "has_seen": (folder / SEEN_FILE).is_file()})
         with self._lock:
             for gone in set(self._summaries) - found:
                 del self._summaries[gone]
@@ -234,7 +417,9 @@ def _host_name(host_header: str) -> str:
 
 
 def _attachment(filename: str) -> str:
-    """Content-Disposition for a download, with the RFC 5987 form for names that aren't plain ASCII."""
+    """Content-Disposition for a download, with the RFC 5987 form for names that aren't plain ASCII.
+    Control characters (a line break could split the header) are dropped."""
+    filename = "".join(ch for ch in filename if ch.isprintable()) or "download"
     if filename.isascii() and '"' not in filename and "\\" not in filename:
         return f'attachment; filename="{filename}"'
     return f"attachment; filename*=utf-8''{quote(filename)}"
@@ -249,6 +434,7 @@ def create_app(
     service: DetectionService | None = None,
     browser: Any | None = None,
     allowed_hosts: Iterable[str] | None = None,
+    signin_launcher: Any | None = None,
 ) -> FastAPI:
     """`service` and `browser` can be injected (tests); otherwise the real engine and Chromium are started.
     `allowed_hosts`: host names the app answers to besides this PC's own (127.0.0.1, localhost, ::1);
@@ -258,6 +444,9 @@ def create_app(
         allowed_hosts = os.environ.get("CRAWLER_ALLOWED_HOSTS", "").split(",")
     hosts = LOOPBACK_HOSTS | {h.strip().lower() for h in allowed_hosts if h.strip()}
     history = HistoryIndex(settings.output_dir)
+    checklists = ChecklistStore(settings.checklists_path)
+    queue_store = QueueStore(settings.queue_path)
+    labels_store = LabelStore()
     zip_dir = settings.output_dir / ZIP_DIR_NAME
 
     @asynccontextmanager
@@ -278,9 +467,21 @@ def create_app(
             relaunch = launch_chromium
             b = await relaunch()
         app.state.manager = RunManager(settings, svc, b, relaunch=relaunch)
+        runner = QueueRunner(
+            queue_store, start_queue_item, lambda: app.state.manager.runs, tick_s=settings.queue_tick_s
+        )
+        app.state.queue_runner = runner
+        runner.start_task()
         try:
             yield
         finally:
+            # The queue first: a search it started is cancelled by the manager below and must stay "running"
+            # in queue.json, so that it waits again after the next start.
+            await runner.stop()
+            # the sign-in window (if one is open) is closed; nothing is saved by closing it
+            signin = getattr(app.state, "signin", None)
+            if signin is not None:
+                await close_quietly("sign-in window", signin.aclose)
             await app.state.manager.shutdown()
             if pw is not None:
                 await close_quietly("browser", app.state.manager.browser.close)  # a hung Chromium must not hold up shutdown
@@ -337,6 +538,15 @@ def create_app(
         what = "" if count == 0 else ("A search or folder scan" if count == 1 else f"{count} searches or folder scans")
         return {"busy": count > 0, "what": what, "urls": []}
 
+    @app.post("/_rulz/quit")
+    def rulz_quit(request: Request):
+        """The tray's Quit: a graceful stop (the lifespan's cleanup runs: runs saved, Chromium closed), see
+        rulz_quit_allowed. 503 when this app is not run by main() (nothing to stop it with): the tray then ends it."""
+        server = getattr(request.app.state, "uvicorn_server", None)
+        if server is None and rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+            return SafeJSONResponse(status_code=503, content={"error": "not run by uvicorn.Server"})
+        return rulz_quit_answer(request, lambda: setattr(server, "should_exit", True))
+
     @app.post("/api/rubric")
     async def rubric(body: RubricIn, request: Request):
         try:
@@ -347,49 +557,98 @@ def create_app(
             raise HTTPException(502, str(e))
         return {**out, "suggested_threshold": suggest_threshold(body.prompt, out["rubric"])}
 
-    @app.post("/api/runs")
-    async def create_run(body: RunIn, request: Request):
-        mgr = _manager(request)
-        folder = None
-        if body.folder:
-            try:
-                folder = await asyncio.to_thread(resolve_folder, body.folder)
-            except (ValueError, OSError) as e:
-                raise HTTPException(422, str(e))
+    # ---- saved checklists ----
+
+    async def _checklist_call(fn, *args):
+        """Runs a ChecklistStore call in a worker thread; its refusals become HTTP errors."""
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except ChecklistError as e:
+            raise HTTPException(e.status, e.message)
+
+    @app.get("/api/checklists")
+    async def checklists_list():
+        # suggested_threshold is not stored: it is worked out as for a freshly generated checklist, so
+        # picking a saved one fills the page the same way.
+        items = await _checklist_call(checklists.list_all)
+        return {"checklists": [{**c, "suggested_threshold": suggest_threshold(c["prompt"], c["rubric"])} for c in items]}
+
+    @app.post("/api/checklists")
+    async def checklists_save(body: ChecklistIn):
+        return await _checklist_call(
+            checklists.save, body.name, body.prompt, body.tag_id, body.rubric, body.overwrite
+        )
+
+    @app.post("/api/checklists/rename")
+    async def checklists_rename(body: ChecklistRenameIn):
+        return await _checklist_call(checklists.rename, body.name, body.new_name)
+
+    @app.post("/api/checklists/delete")
+    async def checklists_delete(body: ChecklistNameIn):
+        await _checklist_call(checklists.delete, body.name)
+        return {"deleted": body.name}
+
+    async def _folder_of(body: RunIn) -> str | None:
+        """The folder to scan, checked on disk (422 if it isn't one); None for a website."""
+        if not body.folder:
+            return None
+        try:
+            return await asyncio.to_thread(resolve_folder, body.folder)
+        except (ValueError, OSError) as e:
+            raise HTTPException(422, str(e))
+
+    async def _begin(mgr: RunManager, opts: RunOptions, queue_start: bool = False) -> Run:
+        """Starts a search: the model must be up, Chromium running (websites), and no search already running
+        the same work (409). Every way of starting one goes through here: Start, Run again, Re-check, the queue.
+        A queue start (`queue_start`) is also checked, in the same step that registers the run, for the queue
+        not being paused and for no search of any kind running: a manual start that came in during the awaits
+        above is seen, and the item waits instead."""
         if (await mgr.svc.health())["server"] != "up":
             raise ModelServerDown("health check failed")
-        if not folder:
+        if not opts.folder and opts.recheck_from is None:
             await mgr.ensure_browser()
         # No await from here to create(): two identical Start clicks cannot both pass. A page reloaded
         # during a slow start would otherwise start a second run on the same GPUs.
-        source = os.path.normcase(folder) if folder else body.url
+        if queue_start and (queue_store.paused or any(r.status not in FINAL_STATUSES for r in mgr.runs.values())):
+            raise QueueNotNow()
+        source = _source_key(opts)
+        wanted = sorted((t["id"], t["rubric"]) for t in opts.tags)
         for other in mgr.runs.values():
             if (
                 other.status not in FINAL_STATUSES
-                and (os.path.normcase(other.opts.folder) if other.opts.folder else other.opts.url) == source
-                and other.opts.tag_id == body.tag.id
-                and other.opts.rubric == body.tag.rubric
+                and _source_key(other.opts) == source
+                and other.opts.mode == opts.mode
+                and sorted((t["id"], t["rubric"]) for t in other.opts.tags) == wanted
+                # link patterns tell website searches apart; folder scans (and re-checks) ignore them
+                and (
+                    bool(opts.folder) or opts.recheck_from is not None
+                    or (other.opts.follow_include == opts.follow_include and other.opts.follow_exclude == opts.follow_exclude)
+                )
             ):
                 raise HTTPException(409, "This search is already running.")
-        run = mgr.create(
-            RunOptions(
-                url=body.url or "",
-                folder=folder,
-                recursive=body.recursive,
-                tag_id=body.tag.id,
-                rubric=body.tag.rubric,
-                threshold=body.threshold,
-                max_pages=body.max_pages,
-                max_depth=body.max_depth,
-                max_images=body.max_images,
-                respect_robots=body.respect_robots,
-                stay_in_path=body.stay_in_path,
-                page_delay_s=body.page_delay_s,
-                prefer_originals=body.prefer_originals,
-                min_megapixels=body.min_megapixels,
-                scheme_guessed=body.scheme_guessed,
-            )
-        )
+        return mgr.create(opts)
+
+    def _signin_from_this_pc(body: RunIn, request: Request) -> None:
+        """A search that would use a saved sign-in may only be started or queued on this PC itself (403)."""
+        if body.use_signin and not request_is_local(request):
+            raise HTTPException(403, SIGNIN_LOCAL_ONLY)
+
+    def _queue_signin_from_this_pc(request: Request) -> None:
+        """The queue's Resume and Skip, and a Cancel of any search while the queue is not paused, can make the queue start
+        its next search (it starts one whenever nothing runs). When a waiting search would use a saved sign-in, only
+        this PC may do that (403): from another device it would start a signed-in crawl nobody there may start
+        directly."""
+        if request_is_local(request):
+            return
+        if any(it.get("state") == "waiting" and isinstance(it.get("request"), dict) and it["request"].get("use_signin")
+               for it in list(queue_store.items)):
+            raise HTTPException(403, "A waiting search uses a saved sign-in: " + SIGNIN_LOCAL_ONLY)
+
+    @app.post("/api/runs")
+    async def create_run(body: RunIn, request: Request):
+        _signin_from_this_pc(body, request)
+        folder = await _folder_of(body)
+        run = await _begin(_manager(request), run_options(body, folder))
         return {"run_id": run.id}
 
     @app.post("/api/pick-folder")
@@ -403,7 +662,7 @@ def create_app(
     async def list_runs(request: Request):
         return [
             {"id": r.id, "status": r.status, "url": r.opts.folder or r.opts.url, "tag": r.opts.tag_id,
-             "matches": r.stats["matches"]}
+             "tags": [t["id"] for t in r.opts.tags], "matches": r.stats["matches"]}
             for r in _manager(request).runs.values()
         ]
 
@@ -452,6 +711,8 @@ def create_app(
     @app.post("/api/runs/{run_id}/resume")
     async def resume(run_id: str, request: Request):
         run = _run(request, run_id)
+        if run.opts.use_signin and not run.finished and not request_is_local(request):
+            raise HTTPException(403, SIGNIN_LOCAL_ONLY)  # a paused signed-in search goes on only from this PC
         if run.status == "paused":
             seen = run.control_count
             up = (await run.svc.health())["server"] == "up"
@@ -467,34 +728,37 @@ def create_app(
     @app.post("/api/runs/{run_id}/cancel")
     async def cancel(run_id: str, request: Request):
         run = _run(request, run_id)
+        if not run.finished and not queue_store.paused:
+            _queue_signin_from_this_pc(request)  # with nothing left running, the queue would start its next search
         run.cancel()
         await run.wait_bounded()  # not wait(): a hung browser must not hang this request (the run goes on ending by itself)
         return {"status": run.status}
 
-    def _send_zip(st: RunStorage, min_confidence: float) -> StreamingResponse:
+    def _send_zip(st: RunStorage, min_confidence: float, tag: str | None = None) -> StreamingResponse:
         # Streamed while it is made (see RunStorage.iter_zip); the generator runs in a worker thread.
+        if tag is not None and (not TAG_ID_RE.fullmatch(tag) or tag not in st.tag_ids()):
+            raise HTTPException(422, "that search has no description with this tag name")
         return StreamingResponse(
-            st.iter_zip(min_confidence),
+            st.iter_zip(min_confidence, tag),
             media_type="application/zip",
-            headers={"Content-Disposition": _attachment(f"{st.folder.name}.zip")},
+            headers={"Content-Disposition": _attachment(f"{st.folder.name}{'' if tag is None else '_' + tag}.zip")},
         )
 
     @app.get("/api/runs/{run_id}/zip")
-    async def download_zip(run_id: str, request: Request, min_confidence: float = 0.0):
+    async def download_zip(run_id: str, request: Request, min_confidence: float = 0.0, tag: str | None = None):
         run = _run(request, run_id)
         if run.storage is None:
             raise HTTPException(409, "run has no output yet")
-        return _send_zip(run.storage, min_confidence)
+        return _send_zip(run.storage, min_confidence, tag)
 
     @app.get("/api/runs/{run_id}/files/{name}")
     async def download_file(run_id: str, name: str, request: Request):
         run = _run(request, run_id)
         # Only names this run saved are served, so no path can escape the run folder.
-        if run.storage is None or not run.storage.has_file(name):
+        path = run.storage.file_path(name) if run.storage is not None else None  # None also for a link leaving the folder
+        if path is None or not await asyncio.to_thread(path.is_file):  # deleted by hand
             raise HTTPException(404, "no such file")
-        if not await asyncio.to_thread((run.storage.folder / name).is_file):  # deleted by hand
-            raise HTTPException(404, "no such file")
-        return FileResponse(run.storage.folder / name)
+        return FileResponse(path)
 
     # ---- history: every run folder on disk, including ones from before this app was started ----
 
@@ -523,21 +787,260 @@ def create_app(
     @app.get("/api/history/{name}")
     async def history_run(name: str):
         st = await asyncio.to_thread(_history_storage, name)
-        return {**st.meta, "id": name, "folder": str(st.folder), "matches": st.entries}
+        # format-1 runs read as one description; hidden matches (replaced_by) are listed, the page skips them
+        return {**st.view(), "id": name, "folder": str(st.folder)}
 
     @app.get("/api/history/{name}/files/{file}")
     async def history_file(name: str, file: str):
         st = await asyncio.to_thread(_history_storage, name)
         # Only names listed in matches.json, so no path can escape; the listing is cached, so check
         # the file is still there (it may have been deleted by hand since).
-        if not st.has_file(file) or not await asyncio.to_thread((st.folder / file).is_file):
+        path = st.file_path(file)
+        if path is None or not await asyncio.to_thread(path.is_file):
             raise HTTPException(404, "no such file")
-        return FileResponse(st.folder / file)
+        return FileResponse(path)
 
     @app.get("/api/history/{name}/zip")
-    async def history_zip(name: str, min_confidence: float = 0.0):
+    async def history_zip(name: str, min_confidence: float = 0.0, tag: str | None = None):
         st = await asyncio.to_thread(_history_storage, name)
-        return _send_zip(st, min_confidence)
+        return _send_zip(st, min_confidence, tag)
+
+    # ---- review and teach (1.12.0): near-misses, marks, a tighter checklist, re-check, export ----------------
+    # All of these work on a run folder by its name, through the history, so they serve a run that has just
+    # finished and one from last month alike. matches.json is never changed by any of them.
+
+    async def _in_thread(fn, *args):
+        """Runs blocking work (disk reads, with HTTPException refusals inside) in a worker thread."""
+        return await asyncio.to_thread(fn, *args)
+
+    def _tag_of(st: RunStorage, tag_id: str) -> dict[str, Any]:
+        tag = next((t for t in run_tags(st.meta) if t["id"] == tag_id), None)
+        if tag is None:
+            raise HTTPException(422, "that search has no description with this tag name")
+        return tag
+
+    @app.get("/api/history/{name}/review")
+    async def review_data(name: str):
+        def work():
+            st = _history_storage(name)
+            near, capped = read_near_misses(st.folder)
+            return {
+                "near_misses": [public_near_miss(n) for n in near],
+                "near_misses_capped": capped,
+                "capped_message": CAPPED_MESSAGE,
+                "labels": labels_store.read(st.folder),
+            }
+
+        return await _in_thread(work)
+
+    @app.get("/api/history/{name}/near-miss/{sha256}")
+    async def near_miss_file(name: str, sha256: str):
+        def work():
+            st = _history_storage(name)
+            near, _ = read_near_misses(st.folder)
+            entry = next((n for n in near if n["sha256"] == sha256), None)  # only hashes listed in near_misses.json
+            path = near_miss_path(st.folder, entry, scan_root_of(st.meta)) if entry is not None else None
+            if path is None or not path.is_file():
+                raise HTTPException(404, "no such file")
+            return path
+
+        return FileResponse(await _in_thread(work))
+
+    @app.post("/api/history/{name}/labels")
+    async def review_label(name: str, body: LabelIn):
+        def work():
+            st = _history_storage(name)
+            _tag_of(st, body.tag_id)
+            near, _ = read_near_misses(st.folder)
+            keys = {e["file"] for e in st.entries_copy()} | {n["key"] for n in near}
+            if body.key not in keys:  # also keeps any made-up key (a path, say) out of labels.json
+                raise HTTPException(422, "that picture is not part of this search")
+            try:
+                return labels_store.set(st.folder, body.tag_id, body.key, body.value)
+            except LabelError as e:
+                raise HTTPException(e.status, e.message)
+
+        return {"tag_id": body.tag_id, "marks": await _in_thread(work)}
+
+    @app.post("/api/history/{name}/suggest")
+    async def review_suggest(name: str, body: SuggestIn, request: Request):
+        def prepare():
+            st = _history_storage(name)
+            tag = _tag_of(st, body.tag_id)
+            near, _ = read_near_misses(st.folder)
+            wrong = wrong_examples(body.tag_id, labels_store.read(st.folder), st.meta, st.entries_copy(), near)
+            return tag, wrong
+
+        tag, wrong = await _in_thread(prepare)
+        if not wrong:
+            raise HTTPException(
+                400, "Nothing is marked wrong for this description yet: mark a match as Wrong, or a near-miss as Right."
+            )
+        rubric = (body.rubric if body.rubric is not None else tag.get("rubric")) or ""
+        if not rubric.strip():
+            raise HTTPException(422, "This description has no checklist to improve.")
+        try:
+            new = await _manager(request).svc.refine_rubric(
+                rubric, [(kind, text) for kind, text, _ in wrong], tag.get("prompt") or ""
+            )
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        except ModelError as e:
+            raise HTTPException(502, str(e))
+        return {
+            "rubric": new[:2000],
+            "examples": len(wrong),
+            "false_positives": sum(1 for k, _, _ in wrong if k == "false_positive"),
+            "missed": sum(1 for k, _, _ in wrong if k == "missed"),
+        }
+
+    @app.post("/api/history/{name}/recheck")
+    async def review_recheck(name: str, body: RecheckIn, request: Request):
+        mgr = _manager(request)
+
+        def prepare():
+            st = _history_storage(name)
+            return dict(st.meta), run_tags(st.meta)
+
+        meta, old = await _in_thread(prepare)
+        if any(r.storage is not None and r.storage.folder.name == name and not r.finished for r in mgr.runs.values()):
+            raise HTTPException(409, "That search is still running; wait until it has finished.")
+        old_thr = {t["id"]: t.get("threshold") for t in old}
+        default_thr = meta.get("threshold") if isinstance(meta.get("threshold"), (int, float)) else 0.7
+        tags = [
+            {"id": t.id, "rubric": t.rubric, "prompt": t.prompt,
+             "threshold": t.threshold if t.threshold is not None
+             else (old_thr.get(t.id) if isinstance(old_thr.get(t.id), (int, float)) else default_thr)}
+            for t in body.tags
+        ]
+        opts = meta.get("options") if isinstance(meta.get("options"), dict) else {}
+        mp = opts.get("min_megapixels")
+        near_dup = body.near_duplicates or (
+            meta.get("near_duplicates") if meta.get("near_duplicates") in ("off", "strict", "loose") else "off"
+        )
+        mode = body.mode or (meta.get("mode") if meta.get("mode") in ("any", "all") else "any")
+        run = await _begin(
+            mgr,
+            RunOptions(
+                url="", folder=None, recheck_from=name, tags=tags, mode=mode, near_duplicates=near_dup,
+                threshold=tags[0]["threshold"], max_images=1_000_000,
+                min_megapixels=float(mp) if isinstance(mp, (int, float)) and mp >= 0 else 0.0,
+            ),
+        )
+        return {"run_id": run.id}
+
+    @app.get("/api/history/{name}/labels-export")
+    async def review_export(name: str, tag: str):
+        def work():
+            st = _history_storage(name)
+            _tag_of(st, tag)
+            near, _ = read_near_misses(st.folder)
+            spec, files = export_labels(st.folder, st.meta, tag, labels_store.read(st.folder), st.entries_copy(), near)
+            if not spec["images"]:
+                raise HTTPException(400, "Nothing is marked for this description yet: mark some pictures Right or Wrong first.")
+            return st, spec, files
+
+        st, spec, files = await _in_thread(work)
+        return StreamingResponse(
+            iter_export_zip(spec, files),
+            media_type="application/zip",
+            headers={"Content-Disposition": _attachment(f"{st.folder.name}_{tag}_labels.zip")},
+        )
+
+    @app.post("/api/history/{name}/rerun-new")
+    async def rerun_new(name: str, request: Request):
+        """"Run again, new images only": a new search with this one's source, settings, descriptions and
+        checklists that skips what this one saw."""
+        def prepare():
+            st = _history_storage(name)
+            return run_in_from_meta(dict(st.meta))
+
+        try:
+            body = await _in_thread(prepare)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        _signin_from_this_pc(body, request)  # the earlier search's own "Use my saved sign-in" comes along
+        folder = await _folder_of(body)
+        run = await _begin(_manager(request), run_options(body, folder, skip_seen_from=name))
+        return {"run_id": run.id}
+
+    # ---- the search queue (1.12.0) ----------------------------------------------------------------------------
+
+    def _queue_label(body: RunIn, folder: str | None) -> str:
+        what = ", ".join((t.prompt or t.id.replace("_", " ")).strip() for t in body.tags or [])
+        where = f"folder {folder}" if folder else (urlsplit(body.url or "").netloc or body.url or "?")
+        return f"{what} in {where}"
+
+    async def start_queue_item(item: dict[str, Any]) -> Run:
+        try:
+            body = RunIn.model_validate(item["request"])
+        except ValidationError as e:
+            raise HTTPException(422, f"The saved search cannot be read: {e.errors()[0]['msg']}")
+        body.scheme_guessed = bool(item.get("scheme_guessed"))
+        folder = await _folder_of(body)
+        return await _begin(app.state.manager, run_options(body, folder), queue_start=True)
+
+    def _queue_view() -> dict[str, Any]:
+        runner = getattr(app.state, "queue_runner", None)
+        return {**queue_store.snapshot(), "note": runner.note if runner is not None else ""}
+
+    async def _queue_call(fn, *args):
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except QueueError as e:
+            raise HTTPException(e.status, e.message)
+
+    @app.get("/api/queue")
+    async def queue_list():
+        return _queue_view()
+
+    @app.post("/api/queue")
+    async def queue_add(body: RunIn, http_request: Request):
+        # Checked as starting would (the request model's 422s, the folder, a sign-in from this PC), but not started.
+        _signin_from_this_pc(body, http_request)
+        folder = await _folder_of(body)
+        request = body.model_dump(mode="json", exclude={"tag"})
+        if folder:
+            request["folder"] = folder
+        await _queue_call(queue_store.add, request, body.scheme_guessed, _queue_label(body, folder))
+        return _queue_view()
+
+    @app.post("/api/queue/move")
+    async def queue_move(body: QueueMoveIn):
+        await _queue_call(queue_store.move, body.id, body.direction)
+        return _queue_view()
+
+    @app.post("/api/queue/remove")
+    async def queue_remove(body: QueueIdIn):
+        await _queue_call(queue_store.remove, body.id)
+        return _queue_view()
+
+    @app.post("/api/queue/pause")
+    async def queue_pause():
+        queue_store.paused = True  # the search running now carries on; nothing new starts
+        return _queue_view()
+
+    @app.post("/api/queue/resume")
+    async def queue_resume(request: Request):
+        _queue_signin_from_this_pc(request)
+        queue_store.paused = False
+        return _queue_view()
+
+    @app.post("/api/queue/skip")
+    async def queue_skip(request: Request):
+        _queue_signin_from_this_pc(request)
+        runner = getattr(request.app.state, "queue_runner", None)
+        if runner is None or not await runner.skip_current():
+            raise HTTPException(409, "No search from the queue is running.")
+        return _queue_view()
+
+    @app.post("/api/queue/clear")
+    async def queue_clear():
+        await _queue_call(queue_store.clear_finished)
+        return _queue_view()
+
+    register_signin_routes(app, settings, launcher=signin_launcher)
+    register_export_routes(app, settings)
 
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="ui")
@@ -548,6 +1051,72 @@ def create_app(
             return {"app": "prompt-gated image crawler", "ui": "not built yet (Phase 3)", "api": "/docs"}
 
     return app
+
+
+RULZ_TRAY_TOKEN_ENV = "RULZ_TRAY_TOKEN"
+# taken out of the environment as this module loads, so that the programs this app starts (a console WebUI of
+# another app among them) do not get it: only this server answers to it
+_RULZ_TRAY_TOKEN = __import__("os").environ.pop(RULZ_TRAY_TOKEN_ENV, "")
+_QUIT_LOOPBACK_CLIENTS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_QUIT_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
+# a request that came through a proxy or a tunnel (tailscale serve, the vast.ai portal: they connect from 127.0.0.1 too)
+_QUIT_PROXY_HEADERS = ("tailscale-user-login", "x-forwarded-for", "x-real-ip", "forwarded", "x-forwarded-host",
+                       "x-forwarded-proto", "cf-connecting-ip", "via")
+
+
+def rulz_quit_allowed(client_host: str, headers, env=None) -> bool:
+    """POST /_rulz/quit is for the tray program (rulz_tray.py) that started this server, only: it put a random token in
+    the server's environment (RULZ_TRAY_TOKEN) and sends it back as X-RulZ-Tray-Token. Also from this computer only (a
+    loopback address and Host name, no proxy headers). No token in the environment (a console start, a vast.ai
+    instance): never."""
+    import os
+    import secrets
+
+    if env is None:
+        token = os.environ.get(RULZ_TRAY_TOKEN_ENV) or _RULZ_TRAY_TOKEN
+    else:
+        token = env.get(RULZ_TRAY_TOKEN_ENV, "")
+    if not token or not from_this_pc(client_host, headers):
+        return False
+    return secrets.compare_digest((headers.get("x-rulz-tray-token") or "").encode(), token.encode())
+
+
+def from_this_pc(client_host: str, headers) -> bool:
+    """A request made on this computer itself: a loopback client address, a loopback Host name (with a port at most),
+    and none of the headers a proxy or tunnel adds (they connect from 127.0.0.1 too). The tray's Quit and every use
+    of a saved sign-in (signin.py) need it."""
+    if client_host not in _QUIT_LOOPBACK_CLIENTS or any(h in headers for h in _QUIT_PROXY_HEADERS):
+        return False
+    host = (headers.get("host") or "").strip().lower()
+    if host.startswith("["):  # [::1] or [::1]:port, nothing else
+        name, _, rest = host[1:].partition("]")
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return False
+    else:
+        name, colon, port = host.partition(":")
+        if colon and not port.isdigit():
+            return False
+    return name in _QUIT_LOOPBACK_NAMES
+
+
+def request_is_local(request) -> bool:
+    """from_this_pc for a Starlette request."""
+    return from_this_pc(request.client.host if request.client else "", request.headers)
+
+
+def rulz_quit_answer(request, shutdown):
+    """The answer to POST /_rulz/quit: 403 unless rulz_quit_allowed; else 202, and `shutdown` (a graceful stop: the
+    app's shutdown hooks run) a moment later, once the answer has gone out."""
+    import threading
+
+    from starlette.responses import JSONResponse
+
+    if not rulz_quit_allowed(request.client.host if request.client else "", request.headers):
+        return JSONResponse({"error": "refused"}, status_code=403)
+    timer = threading.Timer(0.3, shutdown)
+    timer.daemon = True
+    timer.start()
+    return JSONResponse({"quitting": True}, status_code=202)
 
 
 def main() -> None:
@@ -568,7 +1137,16 @@ def main() -> None:
     extra = os.environ.get("CRAWLER_ALLOWED_HOSTS", "").split(",")
     if args.host not in LOOPBACK_HOSTS:
         extra.append("*" if args.host in ("0.0.0.0", "::") else args.host)
-    uvicorn.run(create_app(allowed_hosts=extra), host=args.host, port=args.port, log_level=args.log_level)
+    app = create_app(allowed_hosts=extra)
+    # uvicorn.Server, not uvicorn.run: POST /_rulz/quit (the tray's Quit) stops it gracefully through this handle
+    # timeout_graceful_shutdown: an open tab's progress stream (/api/runs/{id}/events) never ends by itself, and
+    # uvicorn would wait for it forever before the lifespan's cleanup (saving runs, closing Chromium) could run
+    server = uvicorn.Server(uvicorn.Config(app, host=args.host, port=args.port, log_level=args.log_level,
+                                           timeout_graceful_shutdown=5))
+    app.state.uvicorn_server = server
+    server.run()
+    if not server.started:  # (as uvicorn.run: the port was taken, or the start failed)
+        raise SystemExit(3)
 
 
 if __name__ == "__main__":

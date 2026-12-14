@@ -158,6 +158,9 @@ describe('RulZ Coding Agent', () => {
   })
 
   it('stops while the model is generating', async () => {
+    // "Fixed it." shows before that task has ended (it still looks at the files); a message sent before then becomes
+    // a note for it ("Not sent, because the task ended first") instead of a new task. Wait until it has ended.
+    await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'hidden', timeout: 30_000 })
     const box = page.getByRole('textbox', { name: 'What should I build or change?' })
     await box.fill('Do something slow')
     await box.press('Enter')
@@ -167,7 +170,7 @@ describe('RulZ Coding Agent', () => {
 
   it('undoes the last task, then goes back past two tasks from History', async () => {
     // The stopped task made no changes; undo it with the button.
-    await page.getByRole('button', { name: 'Undo last task' }).click()
+    await page.getByRole('button', { name: 'Undo last task', exact: true }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Undo' }).click()
     await page.getByText(/^Undone: "Do something slow"/).waitFor()
 
@@ -198,6 +201,8 @@ describe('RulZ Coding Agent', () => {
   it('shows the Memory meter, keeps notes and instructions, and packages the app with "Share my app"', async () => {
     // 3000 cached + 1000 new prompt tokens + 96 written, of a 64K context.
     await page.getByRole('meter', { name: 'Memory 6% full' }).waitFor()
+    // Only that it is there: opening it would run the real GitHub CLI, which tests never do (see tests/github.test.ts).
+    await page.getByRole('button', { name: 'Save to GitHub' }).waitFor()
 
     await page.getByRole('button', { name: 'Notes' }).click()
     await page.getByRole('textbox', { name: 'Things to always remember' }).fill('Use blue, not purple.')

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<form id="signup" novalidate>
+<input id="name" placeholder="Name">
+<input id="email" placeholder="Email">
+<input id="age" placeholder="Age">
+<button id="submit">Sign up</button>
+</form>
+<ul id="errors"></ul>
+<p id="thanks"></p>
+<script>
+document.getElementById('signup').addEventListener('submit', (e) => {
+  e.preventDefault()
+  const name = document.getElementById('name').value.trim()
+  const email = document.getElementById('email').value.trim()
+  const ageText = document.getElementById('age').value.trim()
+  const problems = []
+  if (!name) problems.push('Name is required')
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) problems.push('Email is not valid')
+  const age = Number(ageText)
+  if (ageText === '' || !Number.isInteger(age) || age < 13 || age > 120) problems.push('Age must be between 13 and 120')
+  const list = document.getElementById('errors')
+  list.replaceChildren(...problems.map((p) => Object.assign(document.createElement('li'), { textContent: p })))
+  document.getElementById('thanks').textContent = problems.length ? '' : 'Thanks, ' + name + '!'
+})
+</script>
+</body>
+</html>

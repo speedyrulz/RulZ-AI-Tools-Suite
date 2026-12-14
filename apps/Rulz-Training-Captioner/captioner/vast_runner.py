@@ -236,7 +236,8 @@ class Runner:
                 b64 = base64.b64encode(f.read()).decode("ascii")
         except OSError as e:
             return self.record({"id": ident, "content": "", "finish_reason": None, "error": "image missing: %s" % e})
-        body = build_body(b64, self.m["system"], self.m["user"], self.m["settings"])
+        system, user = self.m.get("prompts", {}).get(ident) or (self.m["system"], self.m["user"])
+        body = build_body(b64, system, user, self.m["settings"])
         try:
             res = caption(body, self.opener, self.wait)
         except ServerDown as e:

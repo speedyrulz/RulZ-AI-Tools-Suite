@@ -1,5 +1,7 @@
 // The system prompt: the single most important piece of text in the app.
+import { contentText } from '@shared/content'
 import type { PdfAttachment } from '@shared/pdf'
+import type { ContentPart } from '@shared/types'
 import type { ReSkillSummary } from '../rulz/skills'
 import { pdfSection } from './pdfNotes'
 import { skillsPromptSection } from './reSkills'
@@ -22,6 +24,40 @@ export interface PromptInfo {
   pdfs?: PdfAttachment[]
   /** The system prompt RulZ LLM Suite has for the model in this task's mode; goes at the very end. */
   suitePrompt?: { label: string; text: string }
+  /** The project's active saved checks, read once at the start of a task that offers save_check. Absent: no section (the tool isn't offered). */
+  savedChecks?: { id: string; name: string; page: string }[]
+  /** The task's model can see pictures (read once at the start of a task): adds the Pictures section. */
+  vision?: boolean
+  /** check_page offers screenshots in this task (vision, and not a "Check my app" task). */
+  screenshots?: boolean
+}
+
+/** Said only when the task's model can see pictures; the part about screenshots only when check_page offers them. */
+export function visionSection(screenshots: boolean): string {
+  return (
+    '## Pictures\n' +
+    'You can see pictures. A picture the owner attached is part of their message (a mock-up, a screenshot of a problem, a design to copy): look at it before you build.' +
+    (screenshots
+      ? ' check_page can also give you a screenshot of the page (screenshot: true) to judge the layout, spacing and colours, which its text report cannot show; ' +
+        'ask for one after a visible change, not on every call. A screenshot arrives in the message after the tool results. Only the newest screenshot is kept in view; ' +
+        'older ones are replaced by a line saying so, so write down what you noticed in your own words before you move on.'
+      : '')
+  )
+}
+
+/** The saved-checks section: how to use save_check, and the checks there are (with their ids, for `replaces`). */
+function savedChecksSection(list: { id: string; name: string; page: string }[]): string {
+  const lines = [
+    '## Saved checks',
+    'Once a feature works (you saw it work with check_page and its actions), save a short check for it with save_check. ' +
+      'After every later task that changes files, the app runs all saved checks by itself and tells the owner what still works and what broke. ' +
+      'One feature per check; skip it for tiny changes that have nothing to try out.',
+    list.length
+      ? `Saved checks of this project (id: name, page): ${list.map((c) => `${c.id}: "${c.name}", ${c.page}`).join('; ')}. ` +
+        "If the owner asks for a change that makes one of them wrong, save a new check with replaces = that check's id."
+      : 'This project has no saved checks yet.'
+  ]
+  return lines.join('\n')
 }
 
 export function systemPrompt(info: PromptInfo): string {
@@ -42,7 +78,8 @@ export function systemPrompt(info: PromptInfo): string {
 3. Make the change: write_file for new files or full rewrites, edit_file for small changes to existing files (read the file first and copy old_text exactly).
 4. Run it. After every change, install what is needed and run the app or its tests to check that it really works. For apps and servers that keep running, use start_background_command, wait with check_background_command, read the output for errors, then stop it with stop_background_command once you have checked it.
    For websites and web apps, also open the page with check_page (the server's local address, or the HTML file): it shows errors from the page's scripts and what the owner would see. A server that starts without errors can still show a broken or empty page. Commands that only print text (echo, Write-Host) check nothing, so don't use them as tests.
-   JavaScript, Python and JSON files are checked for syntax errors as soon as you write them. If a result says "Syntax check", fix that file before you go on. A file that passes can still be wrong, so run the app as well.
+   Then try out what you built the way the owner would, with check_page's actions: add an item, click the button, fill in the form, and check in the report that the page really changed (and, with a reload step, that saved data is still there). Looking at a page doesn't show that its buttons work. Put all the steps of one check in a single call.
+   JavaScript, TypeScript (including JSX and TSX), Python, JSON and CSS files are checked for syntax errors as soon as you write them (CSS only for unbalanced braces, comments and strings). If a result says "Syntax check", fix that file before you go on. A file that passes can still be wrong, so run the app as well.
 5. If something fails, read the error, find the cause and fix it, then run it again. Do not stop at the first error and do not say it works until you have seen it work.
 6. When everything works, finish with one short summary (once, as your very last message) in plain words (what you made or changed, from the owner's point of view: what they can do with it) and a "How to try it" section. The owner starts apps with the **Run my app** button at the top of this window, so How to try it says "Click **Run my app**" and then what to click or type in their app. Never tell the owner to open a terminal or type commands.
 - Write every message for someone who doesn't code: short sentences, no jargon (say "the main window", not "the main process"; "the pieces your app needs", not "dependencies"). Mention file names only when they help.`,
@@ -81,6 +118,7 @@ export function systemPrompt(info: PromptInfo): string {
       ].join('\n')
     )
   }
+  if (info.savedChecks) parts.push(savedChecksSection(info.savedChecks))
   const skills = info.skills?.length ? skillsPromptSection(info.skills) : ''
   if (skills) parts.push(skills)
   if (info.instructions?.trim()) {
@@ -95,6 +133,8 @@ export function systemPrompt(info: PromptInfo): string {
   }
   const pdfs = info.pdfs?.length ? pdfSection(info.pdfs) : ''
   if (pdfs) parts.push(pdfs)
+  // Only for a model that can see pictures: for the others nothing about pictures is said or offered.
+  if (info.vision) parts.push(visionSection(info.screenshots === true))
   // Last, as it changes most often of these: only when the notes are tidied up.
   if (info.summary?.trim()) parts.push(`## Earlier work in this project (summary)\n${info.summary.trim()}`)
   if (info.suitePrompt?.text.trim()) {
@@ -121,9 +161,9 @@ const STILL_RUNNING_END = 'Stop these with stop_background_command before starti
 export const NO_BACKGROUND_NOTE = '[Note: No commands are running in the background any more.]'
 
 /** The background note the model saw last in this history ('' for none, or for one saying none run). */
-export function lastBackgroundNoteIn(messages: { content: string }[]): string {
+export function lastBackgroundNoteIn(messages: { content: string | ContentPart[] }[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const text = messages[i].content
+    const text = contentText(messages[i].content)
     if (typeof text !== 'string') continue
     const still = text.lastIndexOf(STILL_RUNNING)
     const none = text.lastIndexOf(NO_BACKGROUND_NOTE)
@@ -169,6 +209,52 @@ export const SHARE_TASK =
 export function parseShareLine(text: string): string | null {
   const m = [...text.matchAll(/^\s*\**SHARE:\**\s*`*([^`\n]+?)`*\s*$/gim)].pop()
   return m ? m[1].trim().replace(/^["']|["']$/g, '') : null
+}
+
+/** What the conversation shows when the owner clicks "Check my app". */
+export const CHECK_SHOWN = "Check my app: try it out and tell me what works and what doesn't."
+
+/** The task "Check my app" starts. It is read-only: the session doesn't even offer the tools that change files. */
+export const CHECK_TASK =
+  "Check this app for the owner: run it, try it out, and report in plain words what works and what is broken. This is a check only: do NOT change, fix or create any file " +
+  "(the tools that change files are not available in this task), and don't install anything unless the app can't start without it. " +
+  'Look at the project first, then start the app the way "Run my app" would (or work out how).\n' +
+  '- Website or web app: start its server with start_background_command, open the pages with check_page and TRY the main features with its actions: ' +
+  'add something, click buttons, fill in forms, then reload the page to check that what was saved is still there. Look at each page\'s errors and what it shows.\n' +
+  '- App with its own window (Electron, tkinter and the like): start it with start_background_command, look at its output with check_background_command for errors, ' +
+  'then stop it. Say plainly that this check cannot click buttons in desktop windows.\n' +
+  '- Anything else: run it the way the owner would and read what it prints.\n' +
+  'Stop everything you started with stop_background_command before you answer. Then report in plain words (the owner is not a programmer): what works, ' +
+  'and then each problem on its own line starting with "- Problem: " (what the owner would see, and where). ' +
+  'End your reply with exactly one line in this form, with the number of problems you listed (0 when everything works):\n' +
+  'PROBLEMS: <number>'
+
+/** Reads the last "PROBLEMS: <n>" line from the agent's answer (bold or backticks around it are fine); null when there is none. */
+export function parseProblemsLine(text: string): number | null {
+  const m = [...text.matchAll(/^[\s>*_`-]*PROBLEMS\s*:[\s*_`]*(\d{1,4})\b[\s*_`.]*$/gim)].pop()
+  return m ? Number(m[1]) : null
+}
+
+/** The "- Problem: ..." lines of a check's report (at most `max` characters, cut at a line). */
+export function problemLines(text: string, max = 6000): string {
+  const lines = text.split(/\r?\n/).filter((l) => /^\s*(?:[-*]\s*)?\**\s*Problem\s*\**\s*:/i.test(l)).map((l) => l.trim())
+  const out: string[] = []
+  let size = 0
+  for (const l of lines) {
+    if (size + l.length + 1 > max) break
+    out.push(l)
+    size += l.length + 1
+  }
+  return out.join('\n')
+}
+
+/** What the conversation shows when the owner clicks "Fix these". */
+export const FIX_CHECK_SHOWN = 'Please fix the problems the check found.'
+
+/** The task "Fix these" starts: the problem lines of the check's report (the whole report when it has no such lines). */
+export function fixCheckTask(report: string): string {
+  const lines = problemLines(report) || (report.trim().length > 6000 ? report.trim().slice(-6000) : report.trim())
+  return `Please fix the problems the check found:\n${lines}\nThen check again that each one is fixed.`
 }
 
 /** What the conversation shows when the owner clicks "Fix this". */

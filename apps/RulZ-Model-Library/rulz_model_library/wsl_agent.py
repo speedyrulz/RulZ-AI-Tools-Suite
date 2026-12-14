@@ -5,10 +5,13 @@ file actions (rename, move, verified copy, holding folder) there.
     python3 wsl_agent.py scan [kind=]<root>...        kind is comfyui, trainer, llm, hf_cache or custom
     python3 wsl_agent.py scan-list [kind=]<root>...   the same walk and lines, without reading any header
     python3 wsl_agent.py scan-headers                 stdin: one JSON line per file {"root": ..., "path": ...}
-    python3 wsl_agent.py hash <path>
+    python3 wsl_agent.py hash [--nocache] <path>
+    python3 wsl_agent.py stat <path>
     python3 wsl_agent.py find-comfyui
     python3 wsl_agent.py find-hf-cache
+    python3 wsl_agent.py workflows <folder>...        stdin: one JSON line per file already known {"path", "size", "mtime"}
     python3 wsl_agent.py fileop '<json>'
+    python3 wsl_agent.py fileop -                     stdin: the JSON (hold-plan only: a list of hold dry runs)
 
 One JSON object per line on stdout, flushed after each. scan, hash and the find commands only read. fileop changes
 files, always through fsops.py (the same code the app runs on Windows): {"op": ..., ...} as one argument, answered by
@@ -192,6 +195,11 @@ def cmd_scan_headers(args) -> int:
 
 
 def cmd_hash(args) -> int:
+    # --nocache (the disk health re-check): ask the kernel to drop the file's cached pages before reading, so the bytes
+    # come from the disk (best effort). Without the flag nothing differs from before.
+    nocache = bool(args) and args[0] == '--nocache'
+    if nocache:
+        args = args[1:]
     if len(args) != 1:
         sys.stderr.write('hash needs exactly one path\n')
         return 2
@@ -220,6 +228,8 @@ def cmd_hash(args) -> int:
             if not os.path.samestat(st, os.stat(path)):  # replaced between the open and now
                 emit(changed)
                 return 0
+            if nocache:
+                fsops._drop_cache(fd)
             total = st.st_size
             with Heartbeat(lambda: {'type': 'progress', 'done': state['done'], 'total': total}):
                 while True:
@@ -239,6 +249,23 @@ def cmd_hash(args) -> int:
         emit({'type': 'hash', 'sha256': h.hexdigest(), 'size': st.st_size, 'mtime': st.st_mtime})
     except OSError as e:
         emit({'type': 'error', 'path': path, 'message': str(e)})
+    return 0
+
+
+def cmd_stat(args) -> int:
+    """One line with the size and mtime of one path ({"type": "stat", "size", "mtime"}), or an error line."""
+    if len(args) != 1:
+        sys.stderr.write('stat needs exactly one path\n')
+        return 2
+    try:
+        st = os.stat(args[0])
+    except OSError as e:
+        emit({'type': 'error', 'path': args[0], 'message': str(e)})
+        return 0
+    if not stat.S_ISREG(st.st_mode):
+        emit({'type': 'error', 'path': args[0], 'message': 'not a regular file'})
+        return 0
+    emit({'type': 'stat', 'size': st.st_size, 'mtime': st.st_mtime})
     return 0
 
 
@@ -272,6 +299,55 @@ def cmd_find_hf_cache(_args) -> int:
     return 0
 
 
+def cmd_workflows(args) -> int:
+    """Walks ComfyUI workflow folders (*.json, links not followed) and reads what the changed files name. Read only.
+    Standard input: one JSON line {"path", "size", "mtime"} per file the app already has; such a file whose size and
+    mtime are unchanged is answered with {"type": "same", "path"} and not parsed again. Output: {"type": "workflow",
+    "folder", "path", "size", "mtime", "kind", "refs", "error"} per parsed file, error lines, and {"type": "done",
+    "count"} at the end. Everything on standard input is read before anything is printed."""
+    if not args:
+        sys.stderr.write('workflows needs at least one folder\n')
+        return 2
+    import workflows  # here, not at the top: the other commands run without workflows.py next to the agent
+    known = {}
+    raw = b''
+    try:
+        if not sys.stdin.isatty():
+            raw = sys.stdin.buffer.read()
+    except (OSError, ValueError, AttributeError):
+        raw = b''
+    for text in raw.decode('utf-8', errors='replace').split('\n'):
+        text = text.strip()
+        if not text:
+            continue
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get('path'), str):
+            known[obj['path']] = (obj.get('size'), obj.get('mtime'))
+    state = {'count': 0}
+    on_error = lambda p, m: emit({'type': 'error', 'path': p, 'message': m})  # noqa: E731
+    with Heartbeat(lambda: {'type': 'progress', 'files': state['count']}):
+        for folder in args:
+            if not os.path.isdir(folder):
+                emit({'type': 'error', 'path': folder, 'message': 'folder not found'})
+                continue
+
+            def on_row(row, folder=folder) -> None:
+                emit({'type': 'workflow', 'folder': folder, 'path': row['path'], 'size': row['size'],
+                      'mtime': row['mtime'], 'kind': row['kind'], 'refs': row['refs'], 'error': row['error']})
+                state['count'] += 1
+
+            def on_same(path, size, mtime) -> None:
+                emit({'type': 'same', 'path': path})
+                state['count'] += 1
+
+            workflows.scan_folder(folder, known, on_row, on_same, on_error)
+    emit({'type': 'done', 'count': state['count']})
+    return 0
+
+
 def cmd_fileop(args) -> int:
     """One file operation (fsops.run_op) given as one JSON argument.
 
@@ -280,17 +356,26 @@ def cmd_fileop(args) -> int:
     copy obeys before its commit (and cleans up its own partials); every other operation runs to its end. With
     "cancel_on_eof": true the app keeps stdin open and closes it to cancel a copy cleanly. Lines
     {"type": "partial-created" | "partial-removed" | "dir-created" | "dir-removed", "path"} report what a copy made
-    and took away, so the app cleans up only what this run made."""
+    and took away, so the app cleans up only what this run made.
+
+    The argument "-" (0.9.0): the JSON object is read from standard input instead (all of it, UTF-8), for a request
+    too long for wsl.exe's command line (the batch's hold-plan). Only for an operation that never changes a file:
+    hold-plan; and never with "cancel_on_eof", which needs the standard input for itself."""
     if len(args) != 1:
         sys.stderr.write('fileop needs exactly one JSON argument\n')
         return 2
+    from_stdin = args[0] == '-'
     try:
-        req = json.loads(args[0])
-    except ValueError:
+        raw = sys.stdin.buffer.read().decode('utf-8') if from_stdin else args[0]
+        req = json.loads(raw)
+    except (ValueError, OSError):
         sys.stderr.write('fileop: the argument is not JSON\n')
         return 2
     if not isinstance(req, dict):
         sys.stderr.write('fileop: the argument is not a JSON object\n')
+        return 2
+    if from_stdin and (req.get('op') != 'hold-plan' or req.get('cancel_on_eof')):
+        sys.stderr.write('fileop: only hold-plan is read from standard input\n')
         return 2
     req['side'] = 'wsl'
     cancel = threading.Event()
@@ -374,8 +459,8 @@ def cmd_fileop(args) -> int:
 
 
 COMMANDS = {'ping': cmd_ping, 'scan': cmd_scan, 'scan-list': cmd_scan_list, 'scan-headers': cmd_scan_headers,
-            'hash': cmd_hash, 'find-comfyui': cmd_find_comfyui, 'find-hf-cache': cmd_find_hf_cache,
-            'fileop': cmd_fileop}
+            'hash': cmd_hash, 'stat': cmd_stat, 'find-comfyui': cmd_find_comfyui, 'find-hf-cache': cmd_find_hf_cache,
+            'workflows': cmd_workflows, 'fileop': cmd_fileop}
 
 
 def main(argv) -> int:

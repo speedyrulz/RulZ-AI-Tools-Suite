@@ -117,6 +117,30 @@ export async function readMachines(path: string = ignoreFilePath()): Promise<Mac
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * After a stale takeover rename: checks the renamed file. Still stale: it is deleted and false comes back (retry the
+ * create at once). Fresh: another program replaced the stale lock just before our rename and we moved its live lock,
+ * so it is put back with an exclusive hard link (which fails if a new lock exists already), the renamed name is
+ * removed and true comes back (wait, then retry). Without a stat or hard links, the renamed file is deleted as before.
+ */
+async function putBackLiveLock(lock: string, aside: string, staleMs: number): Promise<boolean> {
+  let live = false
+  try {
+    live = Date.now() - (await fs.stat(aside)).mtimeMs <= staleMs
+  } catch {
+    // Cannot tell: treat it as the stale lock.
+  }
+  if (live) {
+    try {
+      await fs.link(aside, lock)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') live = false // no hard links here: delete it as before
+    }
+  }
+  await fs.rm(aside, { force: true }).catch(() => undefined)
+  return live
+}
+
 /** Creates the lock with a random token in it and returns the token. */
 async function takeLock(lock: string, t: IgnoreTimings): Promise<string> {
   await fs.mkdir(dirname(lock), { recursive: true })
@@ -154,11 +178,10 @@ async function takeLock(lock: string, t: IgnoreTimings): Promise<string> {
         try {
           await fs.rename(lock, aside)
           renamed = true
-          await fs.rm(aside, { force: true })
         } catch {
           // Someone else took it over first, or it cannot be renamed: wait, then try the create again.
         }
-        if (!renamed) await sleep(t.lockRetryMs)
+        if (!renamed || (await putBackLiveLock(lock, aside, t.staleMs))) await sleep(t.lockRetryMs)
         continue
       }
     } catch {

@@ -1,0 +1,415 @@
+"""Export dataset (1.14.0): the dialog. It is not modal, so the main window stays usable while the copy runs in
+a background thread. The copying itself is export.py."""
+import os
+import subprocess
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
+                               QLineEdit, QMessageBox, QProgressBar, QPushButton, QRadioButton, QSpinBox,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout)
+
+from . import export
+
+REPEATS_NOTE = ("A folder with a repeat count above 1 is exported as N_name (for example 10_anna). RulZ Trainer "
+                "reads those names only when its Folder repeats setting is on (it is off by default); Kohya and "
+                "OneTrainer read the same names.")
+FOLDER_REPEATS_REMINDER = ("Turn on Folder repeats in RulZ Trainer to use the N_ folder names as repeat counts "
+                           "(Kohya and OneTrainer read them too).")
+
+
+def show_in_explorer(path):
+    subprocess.Popen(["explorer", os.path.normpath(str(path))])
+
+
+class ExportWorker(QThread):
+    progress = Signal(int, int)
+    done = Signal(str)
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, plan, parent_dir, name, metadata, parent=None):
+        super().__init__(parent)
+        self.plan, self.parent_dir, self.name, self.metadata = plan, parent_dir, name, metadata
+        self._stop = threading.Event()
+
+    def cancel(self):
+        self._stop.set()
+
+    def run(self):
+        try:
+            path = export.run_export(self.plan, self.parent_dir, self.name, self.metadata,
+                                     progress=self.progress.emit, cancelled=self._stop.is_set)
+        except export.Cancelled:
+            self.cancelled.emit()
+        except export.ExportError as e:
+            self.failed.emit(str(e))
+        except Exception as e:  # nothing here may leave the dialog waiting for a thread that is gone
+            self.failed.emit(f"The export failed ({type(e).__name__}: {e}). Nothing was exported.")
+        else:
+            self.done.emit(str(path))
+
+
+class ExportDialog(QDialog):
+    """`items` is [(image path, caption as it is now, flagged by the caption check)] for the whole list,
+    `selected` the set of paths that are selected. `state` is the remembered `export` setting; `save_state(dict)`
+    and `save_trainer(path)` are called to remember things. `busy` says a captioning run is going."""
+
+    def __init__(self, items, selected, trainer_dir="", state=None, save_state=None, save_trainer=None,
+                 selected_only=False, busy=False, app_dir=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Export dataset")
+        self.setMinimumWidth(640)
+        self.setModal(False)
+        self.items, self.selected = list(items), set(selected)
+        self.state = dict(state or {})
+        self.save_state, self.save_trainer = save_state, save_trainer
+        self.app_dir = app_dir
+        self.repeats = {k: int(v) for k, v in (self.state.get("repeats") or {}).items()
+                        if isinstance(v, int) and 1 < v <= export.MAX_REPEAT}
+        self.trainer = export.find_trainer(trainer_dir, app_dir)
+        self.worker = None
+        self.finished_path = None
+        self.plan = export.Plan()
+        self._keys = None
+
+        intro = QLabel("Copies the images and video clips and their captions into a new dataset folder. Your original images and "
+                       "caption files are not changed." + (" Captioning is still running: the captions are "
+                                                          "copied as they are now." if busy else ""))
+        intro.setWordWrap(True)
+
+        self.trainer_label = QLabel()
+        self.trainer_label.setObjectName("hint")
+        self.trainer_label.setWordWrap(True)
+        self.find_btn = QPushButton("Find RulZ Trainer…")
+        self.find_btn.clicked.connect(self.find_trainer)
+        trainer_row = QHBoxLayout()
+        trainer_row.addWidget(self.trainer_label, 1)
+        trainer_row.addWidget(self.find_btn)
+
+        self.name_box = QLineEdit(self._default_name())
+        self.parent_box = QLineEdit(self._default_parent())
+        self.browse_btn = QPushButton("Browse…")
+        self.browse_btn.clicked.connect(self.browse)
+        self.use_trainer_btn = QPushButton("Trainer datasets")
+        self.use_trainer_btn.setToolTip("Use RulZ Trainer's datasets folder, so the dataset shows up in its list.")
+        self.use_trainer_btn.clicked.connect(self.use_trainer)
+        parent_row = QHBoxLayout()
+        parent_row.addWidget(self.parent_box, 1)
+        parent_row.addWidget(self.use_trainer_btn)
+        parent_row.addWidget(self.browse_btn)
+        form = QFormLayout()
+        form.addRow("Dataset name", self.name_box)
+        form.addRow("In folder", parent_row)
+
+        self.r_all = QRadioButton()
+        self.r_selected = QRadioButton()
+        self.r_all.setText(f"All {len(self.items):,} listed image(s)")
+        self.r_selected.setText(f"Only the {len(self.selected):,} selected image(s)")
+        self.r_selected.setEnabled(bool(self.selected))
+        (self.r_selected if selected_only and self.selected else self.r_all).setChecked(True)
+        self.flagged_box = QCheckBox()
+        self.flagged_box.setChecked(bool(self.state.get("leave_out_flagged")))
+        self.meta_box = QCheckBox("Also write metadata.jsonl")
+        self.meta_box.setToolTip("One line per image, {\"file_name\": ..., \"text\": ...}, in the dataset's top "
+                                 "folder: the Hugging Face image-folder format, for other trainers. RulZ "
+                                 "Trainer does not read it.")
+        self.meta_box.setChecked(bool(self.state.get("metadata")))
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Folder", "Images", "Repeats", "Exported as"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionMode(QTableWidget.NoSelection)
+        self.table.setMinimumHeight(130)
+        head = self.table.horizontalHeader()
+        head.setSectionResizeMode(0, QHeaderView.Stretch)
+        head.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.rows = []  # [(folder key, QSpinBox)]
+
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        self.notes = QLabel()
+        self.notes.setObjectName("hint")
+        self.notes.setWordWrap(True)
+        self.error = QLabel()
+        self.error.setObjectName("hint")
+        self.error.setWordWrap(True)
+        self.bar = QProgressBar()
+        self.bar.setVisible(False)
+        self.result_label = QLabel()
+        self.result_label.setWordWrap(True)
+        self.result_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.result_label.setVisible(False)
+
+        self.export_btn = QPushButton("Export")
+        self.export_btn.setObjectName("primary")
+        self.export_btn.setDefault(True)
+        self.export_btn.clicked.connect(self.start)
+        self.show_btn = QPushButton("Show in Explorer")
+        self.show_btn.setVisible(False)
+        self.show_btn.clicked.connect(lambda: show_in_explorer(self.finished_path))
+        self.close_btn = QPushButton("Cancel")
+        self.close_btn.clicked.connect(self.reject)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.show_btn)
+        buttons.addWidget(self.close_btn)
+        buttons.addWidget(self.export_btn)
+
+        lay = QVBoxLayout(self)
+        lay.addWidget(intro)
+        lay.addLayout(trainer_row)
+        lay.addLayout(form)
+        for w in (self.r_all, self.r_selected, self.flagged_box, self.meta_box):
+            lay.addWidget(w)
+        lay.addWidget(self.table, 1)
+        for w in (self.summary, self.notes, self.error, self.bar, self.result_label):
+            lay.addWidget(w)
+        lay.addLayout(buttons)
+
+        self.name_box.textChanged.connect(lambda _: self.refresh())
+        self.parent_box.textChanged.connect(lambda _: self.refresh())
+        for w in (self.r_all, self.r_selected, self.flagged_box):
+            w.toggled.connect(lambda _: self.refresh())
+        self._controls = (self.name_box, self.parent_box, self.browse_btn, self.use_trainer_btn, self.find_btn,
+                          self.r_all, self.r_selected, self.flagged_box, self.meta_box, self.table)
+        self.refresh()
+
+    # ------------------------------------------------------------------ defaults
+    def _default_name(self):
+        folders = {os.path.dirname(p) for p, _, _ in self.items}
+        base = ""
+        if len(folders) == 1:
+            base = os.path.basename(os.path.abspath(next(iter(folders)))).strip()
+        if not export.NAME_RE.fullmatch(base) or base.endswith(".") or base.split(".")[0].lower() in export.RESERVED:
+            base = "dataset"
+        return base
+
+    def _default_parent(self):
+        remembered = self.state.get("parent")
+        if isinstance(remembered, str) and remembered.strip():
+            return remembered
+        return str(export.datasets_dir(self.trainer)) if self.trainer else ""
+
+    # ------------------------------------------------------------------ what is shown
+    def scope_items(self):
+        if self.r_selected.isChecked():
+            return [it for it in self.items if it[0] in self.selected]
+        return self.items
+
+    def parent_dir(self):
+        return self.parent_box.text().strip()
+
+    def dataset_name(self):
+        return self.name_box.text().strip()
+
+    def refresh(self):
+        """Work out the plan for what is ticked and show it; Export is only on when it can run."""
+        scope = self.scope_items()
+        flagged = export.count_flagged(scope)
+        self.flagged_box.setText(f"Leave out flagged images ({flagged:,})")
+        self.flagged_box.setEnabled(not self._running() and flagged > 0)
+        self.plan = plan = export.build_plan(scope, self.repeats, self.flagged_box.isChecked() and flagged > 0)
+        self._fill_table(plan)
+        left = []
+        if plan.left_nocaption:
+            left.append(f"{plan.left_nocaption:,} without a caption")
+        if plan.left_flagged:
+            left.append(f"{plan.left_flagged:,} flagged by the caption check")
+        self.summary.setText(f"{plan.count:,} image(s) with captions will be exported"
+                             + (f". Left out: {', '.join(left)}." if left else "."))
+        notes = []
+        if any(self.repeats.get(f[0], 1) > 1 for f in plan.folders):
+            notes.append(REPEATS_NOTE)
+        if plan.not_trainer:
+            notes.append(f"{plan.not_trainer:,} image(s) are of a type RulZ Trainer skips (it reads png, jpg, "
+                         "jpeg, webp and bmp images and mp4, mov, webm, mkv, avi and m4v clips); they are copied anyway.")
+        self.notes.setText("\n".join(notes))
+        if self.trainer:
+            self.trainer_label.setText(f"RulZ Trainer: {self.trainer}")
+            self.find_btn.setVisible(False)
+        else:
+            self.trainer_label.setText("RulZ Trainer was not found: choose a folder.")
+            self.find_btn.setVisible(True)
+        self.use_trainer_btn.setVisible(self.trainer is not None)
+        err = self._error()
+        self.error.setText(f"Cannot export yet: {err}" if err else "")
+        self.export_btn.setEnabled(not err and not self._running() and self.finished_path is None)
+
+    def _fill_table(self, plan):
+        keys = [f[0] for f in plan.folders]
+        if keys != self._keys:
+            self._keys = keys
+            self.rows = []
+            self.table.setRowCount(len(keys))
+            for r, (key, shown, count, name) in enumerate(plan.folders):
+                self.table.setItem(r, 0, QTableWidgetItem(shown))
+                n = QTableWidgetItem(f"{count:,}")
+                n.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.table.setItem(r, 1, n)
+                spin = QSpinBox()
+                spin.setRange(1, export.MAX_REPEAT)
+                spin.setValue(self.repeats.get(key, 1))
+                spin.setToolTip("Repeat count: above 1 the folder is exported as N_name.")
+                spin.valueChanged.connect(lambda v, key=key: self._repeat_changed(key, v))
+                self.table.setCellWidget(r, 2, spin)
+                self.table.setItem(r, 3, QTableWidgetItem(name))
+                self.rows.append((key, spin))
+        else:
+            for r, (key, shown, count, name) in enumerate(plan.folders):
+                self.table.item(r, 3).setText(name)
+
+    def _repeat_changed(self, key, value):
+        if value > 1:
+            self.repeats[key] = value
+        else:
+            self.repeats.pop(key, None)
+        self.refresh()
+
+    def _running(self):
+        return self.worker is not None and self.worker.isRunning()
+
+    def _error(self):
+        if not self.plan.count:
+            return "there is nothing to export (images without a caption are always left out)."
+        parent = self.parent_dir()
+        if not parent:
+            return "choose the folder the dataset goes in."
+        if Path(parent).is_file():
+            return f"{parent} is a file, not a folder."
+        return export.name_error(self.dataset_name(), parent) or export.target_error(
+            self.plan, parent, self.dataset_name())
+
+    # ------------------------------------------------------------------ buttons
+    def browse(self):
+        start = self.parent_dir() or (str(export.datasets_dir(self.trainer)) if self.trainer else "")
+        d = QFileDialog.getExistingDirectory(self, "Folder for the new dataset", start)
+        if d:
+            self.parent_box.setText(os.path.normpath(d))
+
+    def use_trainer(self):
+        if self.trainer:
+            self.parent_box.setText(str(export.datasets_dir(self.trainer)))
+
+    def find_trainer(self):
+        d = QFileDialog.getExistingDirectory(self, "Find RulZ Trainer (the folder with rulztrainer inside)", "")
+        if d:
+            self.trainer_chosen(d)
+
+    def trainer_chosen(self, folder):
+        """A folder picked as RulZ Trainer: used when it is one (it has rulztrainer/config.py), else said no."""
+        if not export.is_trainer(folder):
+            self.error.setText("That folder is not RulZ Trainer: it has no rulztrainer/config.py inside.")
+            return False
+        self.trainer = Path(folder)
+        if self.save_trainer:
+            self.save_trainer(str(self.trainer))
+        if not self.parent_dir():
+            self.parent_box.setText(str(export.datasets_dir(self.trainer)))
+        self.refresh()
+        return True
+
+    def start(self):
+        if self._error() or self._running():
+            return
+        parent, name = self.parent_dir(), self.dataset_name()
+        if self.save_state:
+            self.save_state({"parent": parent, "metadata": self.meta_box.isChecked(),
+                             "leave_out_flagged": self.flagged_box.isChecked(),
+                             "repeats": dict(self.repeats)})
+        self.worker = w = ExportWorker(self.plan, parent, name, self.meta_box.isChecked(), self)
+        w.progress.connect(self._progress)
+        w.done.connect(self._done)
+        w.failed.connect(self._failed)
+        w.cancelled.connect(self._cancelled)
+        self.error.setText("")
+        self.result_label.setVisible(False)
+        self.bar.setRange(0, max(1, self.plan.count))
+        self.bar.setValue(0)
+        self.bar.setVisible(True)
+        self._set_controls(False)
+        self.export_btn.setEnabled(False)
+        self.close_btn.setText("Cancel")
+        w.start()
+
+    def _progress(self, done, total):
+        self.bar.setMaximum(max(1, total))
+        self.bar.setValue(done)
+
+    def _end(self):
+        """The worker is finished: the controls come back."""
+        w, self.worker = self.worker, None
+        if w is not None:
+            w.wait()
+            w.deleteLater()
+        self.bar.setVisible(False)
+        self._set_controls(True)
+        self.r_selected.setEnabled(bool(self.selected))
+        self.close_btn.setText("Close")
+        self.close_btn.setEnabled(True)
+
+    def _done(self, path):
+        self._end()
+        self.finished_path = path
+        p = self.plan
+        lines = [f"Exported {p.count:,} image(s) with their captions to {path}"]
+        left = []
+        if p.left_nocaption:
+            left.append(f"{p.left_nocaption:,} without a caption")
+        if p.left_flagged:
+            left.append(f"{p.left_flagged:,} flagged")
+        if left:
+            lines.append("Left out: " + ", ".join(left) + ".")
+        if p.repeats_used:
+            lines.append(FOLDER_REPEATS_REMINDER)
+        self.result_label.setText("\n".join(lines))
+        self.result_label.setVisible(True)
+        self.show_btn.setVisible(True)
+        self.summary.setText("")
+        self.export_btn.setEnabled(False)
+        self._set_controls(False)  # one export per dialog: Close it and open it again for another
+        self._primary(self.export_btn, False)  # Close is the only primary button now
+        self._primary(self.close_btn, True)
+        self.export_btn.setVisible(False)
+        self.error.setText("")
+
+    @staticmethod
+    def _primary(btn, on):
+        if (btn.objectName() == "primary") != on:
+            btn.setObjectName("primary" if on else "")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _set_controls(self, on):
+        """Switch the inputs on or off, the repeat spin boxes in the table too (they stay looking active
+        otherwise)."""
+        for c in self._controls:
+            c.setEnabled(on)
+        for _, spin in self.rows:
+            spin.setEnabled(on)
+
+    def _failed(self, message):
+        self._end()
+        self.refresh()
+        self.error.setText(message)
+
+    def _cancelled(self):
+        self._end()
+        self.refresh()
+        self.error.setText("Cancelled. Nothing was exported.")
+
+    def reject(self):
+        """Close; while the copy runs this cancels it first (the dialog closes when you press Close again)."""
+        if self._running():
+            self.worker.cancel()
+            self.close_btn.setEnabled(False)
+            return
+        super().reject()
+
+    def abort(self):
+        """The main window is closing: cancel the copy and wait for it, so no thread outlives its dialog."""
+        if self._running():
+            self.worker.cancel()
+            self.worker.wait()

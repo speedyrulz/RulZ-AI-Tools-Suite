@@ -19,3 +19,51 @@ def test_corrupt_files(tmp_path):
     run = load_run(tmp_path)
     assert run.status == {} and len(run.probes) == 1 and run.probes[0].scale == 'norm'
     assert run.lr_series == [(2, 0.0001)]
+
+
+def test_pulled_vast_runs_are_found_in_their_instance_folder(tmp_path, monkeypatch):
+    from rulz_optimizer import runs
+    monkeypatch.delenv('RULZ_VAST_HOME', raising=False)
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path))
+    run = tmp_path / '.rulz_vast' / 'runs' / '65872711' / 'my_race'
+    run.mkdir(parents=True)
+    (run / 'config.yaml').write_text('job_name: my_race\n', encoding='utf-8')
+    (run / 'status.json').write_text('{}', encoding='utf-8')
+    assert run in runs.find_runs(runs.default_roots(None))
+
+
+def test_runs_in_the_fleets_chosen_download_folder_are_found(tmp_path, monkeypatch):
+    import json
+    from rulz_optimizer import runs
+    monkeypatch.setenv('RULZ_VAST_HOME', str(tmp_path / 'vast'))
+    chosen = tmp_path / 'fleet-downloads'
+    run = chosen / '65872711' / 'my_race'
+    run.mkdir(parents=True)
+    (run / 'config.yaml').write_text('job_name: my_race\n', encoding='utf-8')
+    (run / 'status.json').write_text('{}', encoding='utf-8')
+    state = tmp_path / 'vast' / 'fleet' / 'state.json'
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({'settings': {'pulls_dir': str(chosen)}}), encoding='utf-8')
+    assert run in runs.find_runs(runs.default_roots(None))
+
+
+def test_a_broken_fleet_state_still_gives_the_built_in_folder(tmp_path, monkeypatch):
+    from rulz_optimizer import runs
+    monkeypatch.setenv('RULZ_VAST_HOME', str(tmp_path / 'vast'))
+    state = tmp_path / 'vast' / 'fleet' / 'state.json'
+    state.parent.mkdir(parents=True)
+    state.write_text('[1, 2', encoding='utf-8')
+    assert tmp_path / 'vast' / 'runs' in runs.default_roots(None)
+
+
+def test_runs_in_the_fleets_download_folder_count_as_vast_runs(tmp_path, monkeypatch):
+    import json
+    from rulz_optimizer import estimate
+    monkeypatch.setenv('RULZ_VAST_HOME', str(tmp_path / 'vast'))
+    chosen = tmp_path / 'fleet-downloads'
+    (chosen / '1' / 'run').mkdir(parents=True)
+    state = tmp_path / 'vast' / 'fleet' / 'state.json'
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({'settings': {'pulls_dir': str(chosen)}}), encoding='utf-8')
+    assert estimate._is_vast(chosen / '1' / 'run')
+    assert not estimate._is_vast(tmp_path / 'RulzTrainer' / 'output' / 'run')

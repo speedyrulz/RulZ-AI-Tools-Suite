@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Practice</title>
+</head>
+<body>
+<button id="tab-home">Home</button> <button id="tab-about">About</button> <button id="tab-contact">Contact</button>
+<section id="panel-home">Welcome home</section>
+<section id="panel-about" hidden>About us</section>
+<section id="panel-contact" hidden>Contact us</section>
+<script>
+for (const name of ['home', 'about', 'contact']) {
+  document.getElementById('tab-' + name).onclick = () => { document.getElementById('panel-' + name).hidden = false }
+}
+</script>
+</body>
+</html>
