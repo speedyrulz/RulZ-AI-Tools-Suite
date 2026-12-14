@@ -22,6 +22,7 @@ class Tile:
     subcaption: str | None = None
     data: Any = None
     badge: str | None = None
+    fav: bool = False   # marked as a favourite: a small heart in the corner
 
 
 @dataclass
@@ -496,6 +497,8 @@ class TileGrid(QAbstractScrollArea):
         p.restore()
         if tile.badge:
             self._paint_badge(p, rect, tile.badge)
+        if tile.fav and not self.circle:
+            self._paint_heart(p, rect)
         if self.circle and sel:
             p.setPen(QPen(QColor(C["accent"]), 3))
             p.setBrush(Qt.NoBrush)
@@ -515,6 +518,15 @@ class TileGrid(QAbstractScrollArea):
                 p.setPen(QPen(QColor(255, 255, 255, 230 if hov else 150), 2))
                 p.setBrush(QColor(0, 0, 0, 40))
                 p.drawEllipse(cr.adjusted(1, 1, -1, -1))
+
+    def _paint_heart(self, p: QPainter, rect: QRect):
+        """A white heart on a dark chip, top right (the selection check is top left)."""
+        chip = QRectF(rect.right() - 28, rect.top() + 6, 22, 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 150))
+        p.drawEllipse(chip)
+        pm = theme.icon_pixmap("heart_fill", theme.C["on_accent"], 14)
+        p.drawPixmap(QPointF(chip.center().x() - 7, chip.center().y() - 7), pm)
 
     def _paint_badge(self, p: QPainter, rect: QRect, text: str):
         f = QFont(self.font())
