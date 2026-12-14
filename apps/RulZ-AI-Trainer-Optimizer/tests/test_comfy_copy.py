@@ -284,3 +284,56 @@ def test_fleet_instances_dph(tmp_path, monkeypatch):
     got = {i["id"]: i["dph"] for i in bridge.fleet_instances()}
     assert got == {1: 0.42, 2: None, 3: None, 4: None, 5: None, 6: None, 7: 2.0, 8: None, 9: None}
     assert isinstance(got[7], float)
+
+
+def _real_comfycopy():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("real_comfycopy_for_test", REAL_COMFYCOPY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_place_no_clobber_refuses_an_existing_name(tmp_path):
+    from rulz_optimizer import _trainer_helper as helper
+    tmp, final = tmp_path / "x.copying", tmp_path / "x.safetensors"
+    tmp.write_bytes(b"new")
+    final.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        helper._place_no_clobber(tmp, final)
+    assert final.read_bytes() == b"old" and tmp.read_bytes() == b"new"
+    final.unlink()
+    helper._place_no_clobber(tmp, final)
+    assert final.read_bytes() == b"new" and not tmp.exists()
+
+
+@pytest.mark.parametrize("how", ["new", "keep_both"])
+def test_copy_never_replaces_a_file_that_appears_meanwhile(tmp_path, src, monkeypatch, capsys, how):
+    """A different file created at the target after the name was checked (another tab, the trainer's own copy) is kept:
+    new reports the clash, keep_both picks the next free name."""
+    from rulz_optimizer import _trainer_helper as helper
+    real = _real_comfycopy()
+    target = tmp_path / "loras" / "a.safetensors"
+    target.parent.mkdir()
+
+    class Racing:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        @staticmethod
+        def copy_lora(a, b, overwrite=False):
+            result = real.copy_lora(a, b, overwrite)
+            if not target.exists():
+                target.write_bytes(b"someone else")  # appears between the check and the placing
+            return result
+
+    monkeypatch.setattr(helper, "_comfy_module", lambda root: Racing())
+    code = helper.comfy_copy(["x", "comfy-copy", str(tmp_path), str(src), str(target), how])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert target.read_bytes() == b"someone else"
+    assert not list(target.parent.glob("*.copying"))
+    if how == "new":
+        assert code == 1 and out == {"ok": False, "message": "A different file already has that name."}
+    else:
+        assert code == 0 and out["result"] == "copied" and out["target"].endswith("a_2.safetensors")
+        assert Path(out["target"]).read_bytes() == src.read_bytes()

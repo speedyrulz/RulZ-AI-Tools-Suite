@@ -80,6 +80,18 @@ def model_gaps(k: Knowledge, model_id: str, today: date) -> ModelGaps:
                 found['reported'].append(Gap('reported', key, f'{key} ({where}): one source only.'))
             elif confidence == 'DISP':
                 found['disputed'].append(Gap('disputed', key, f'{key} ({where}): sources disagree.'))
+    steps = getattr(model, 'steps', None)  # the step count is its own entry, beside base and the rules
+    if isinstance(steps, dict) and steps.get('confidence'):
+        keys.add('steps')
+        confidence = steps.get('confidence')
+        if confidence == 'MEAS':
+            measured += 1
+        elif confidence == 'GUESS':
+            found['guess'].append(Gap('guess', 'steps', 'steps (step count): Guess, no evidence. A test run would settle it.'))
+        elif confidence == 'REP':
+            found['reported'].append(Gap('reported', 'steps', 'steps (step count): one source only.'))
+        elif confidence == 'DISP':
+            found['disputed'].append(Gap('disputed', 'steps', 'steps (step count): sources disagree.'))
     facts = getattr(model, 'facts', None)
     for fact in facts if isinstance(facts, list) else []:
         if isinstance(fact, dict) and fact.get('confidence') == 'MEAS':

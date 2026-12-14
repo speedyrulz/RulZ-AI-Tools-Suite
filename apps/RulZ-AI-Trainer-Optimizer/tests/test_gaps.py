@@ -150,3 +150,15 @@ def test_all_gaps_runs_on_real_knowledge():
     result = all_gaps(load(), TODAY)
     assert len(result) == len(load().models)
     assert all(set(g.counts) == set(KINDS) for g in result)
+
+
+def test_steps_entry_counts_like_a_setting(tmp_path):
+    """The step count is its own entry (steps:), beside base and the rules: its confidence counts too."""
+    text = model_yaml('m1').replace('steps: {epochs: 1}', 'steps: {epochs: 1, why: x, confidence: GUESS}')
+    k = write_kb(tmp_path / 'a', {'m1': text})
+    g = model_gaps(k, 'm1', TODAY)
+    assert Gap('guess', 'steps', 'steps (step count): Guess, no evidence. A test run would settle it.') in g.gaps
+    assert g.counts['guess'] == 1 and g.settings == 1
+    text = model_yaml('m1').replace('steps: {epochs: 1}', 'steps: {epochs: 1, why: x, confidence: MEAS}')
+    g = model_gaps(write_kb(tmp_path / 'b', {'m1': text}), 'm1', TODAY)
+    assert g.measured == 1 and g.counts['no_measured'] == 0

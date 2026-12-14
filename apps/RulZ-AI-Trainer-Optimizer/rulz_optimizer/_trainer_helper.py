@@ -83,6 +83,25 @@ def comfy_target(argv):
         return _emit({"ok": False, "message": f"{type(e).__name__}: {e}"})
 
 
+def _place_no_clobber(tmp, final):
+    """Move tmp to final, raising FileExistsError (and leaving tmp) when final exists. Windows' rename refuses an
+    existing name; on POSIX rename would replace it, so a hard link (which refuses one) is used, with a checked rename
+    only where the file system has no hard links."""
+    if os.name == "nt":
+        os.rename(tmp, final)
+        return
+    try:
+        os.link(tmp, final)
+    except FileExistsError:
+        raise
+    except OSError:
+        if os.path.lexists(final):
+            raise FileExistsError(str(final))
+        os.rename(tmp, final)
+        return
+    os.unlink(tmp)
+
+
 def comfy_copy(argv):
     root, src, target, how = Path(argv[2]), argv[3], argv[4], argv[5]
     cc = _comfy_module(root)
@@ -94,9 +113,32 @@ def comfy_copy(argv):
     if how not in ("new", "replace", "keep_both"):
         return _emit({"ok": False, "message": f"Unknown copy mode {how}."})
     try:
-        final = cc.free_name(target) if how == "keep_both" else Path(target)
-        result = cc.copy_lora(src, final, overwrite=(how == "replace"))
-        return _emit({"ok": True, "result": result, "target": str(final)})
+        if how == "replace":
+            final = Path(target)
+            return _emit({"ok": True, "result": cc.copy_lora(src, final, overwrite=True), "target": str(final)})
+        final = Path(target)
+        if final.exists() and cc.same_file(src, final):
+            return _emit({"ok": True, "result": "same", "target": str(final)})
+        # new / keep_both: copy to a file of our own, then put it in place in one step that refuses a name already
+        # taken, so a file that appears meanwhile (another tab, the trainer's own copy) is never replaced
+        tmp = final.with_name(f"{final.name}.{os.getpid()}.copying")
+        try:
+            cc.copy_lora(src, tmp, overwrite=True)
+            for _ in range(20):
+                if how == "keep_both":
+                    final = cc.free_name(Path(target))
+                try:
+                    _place_no_clobber(tmp, final)
+                    return _emit({"ok": True, "result": "copied", "target": str(final)})
+                except FileExistsError:
+                    if how != "keep_both":
+                        if cc.same_file(src, final):
+                            return _emit({"ok": True, "result": "same", "target": str(final)})
+                        raise
+            return _emit({"ok": False, "message": "Could not find a free file name."})
+        finally:
+            if tmp.exists():
+                tmp.unlink()
     except FileExistsError:
         return _emit({"ok": False, "message": "A different file already has that name."})
     except OSError as e:

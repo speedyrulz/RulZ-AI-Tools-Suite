@@ -175,3 +175,13 @@ def test_cache_reuse_and_reread(tmp_path, monkeypatch):
     os.utime(status, ns=(1, 2_000_000_000))
     assert run_speeds([tmp_path])[0].seconds_per_step == pytest.approx(3.0)
     assert len(calls) == 2
+
+
+def test_cache_rereads_when_only_the_config_changes(tmp_path, monkeypatch):
+    folder = make_run(tmp_path, 'a', clk=clock([[0, 0, 0.0], [10, 8, 10.0]]))
+    assert run_speeds([tmp_path])[0].arch == 'zimage'
+    cfg = folder / 'config.yaml'
+    cfg.write_text(cfg.read_text(encoding='utf-8').replace('model_arch: zimage', 'model_arch: krea2')
+                   + '# changed\n', encoding='utf-8')
+    os.utime(cfg, ns=(1, 3_000_000_000))
+    assert run_speeds([tmp_path])[0].arch == 'krea2'

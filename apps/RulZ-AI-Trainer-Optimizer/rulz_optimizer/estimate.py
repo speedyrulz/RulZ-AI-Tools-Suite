@@ -135,7 +135,12 @@ def run_speeds(roots: list[Path]) -> list[RunSpeed]:
                 info = status_path.stat()
             except OSError:
                 continue
-            key = (str(status_path), info.st_mtime_ns, info.st_size)
+            try:  # the speed also depends on config.yaml (arch, resolution, batch), so its change re-reads too
+                cfg_info = (Path(folder) / 'config.yaml').stat()
+                cfg_key = (cfg_info.st_mtime_ns, cfg_info.st_size)
+            except OSError:
+                cfg_key = None
+            key = (str(status_path), info.st_mtime_ns, info.st_size, cfg_key)
             if key in SPEED_CACHE:
                 cached = SPEED_CACHE[key]
             else:
