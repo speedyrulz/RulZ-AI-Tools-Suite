@@ -89,6 +89,7 @@ class LibraryTab:
         self.linked_only: bool = False
         self.favourites_only: bool = False
         self.never_used: bool = False  # files no workflow in the workflow folders names (0.7.0)
+        self.update_only: bool = False  # files Civitai has a newer version of (0.8.0)
         self.tag: str = ''
         self.selected_key: str | None = None
 
@@ -214,7 +215,7 @@ class LibraryTab:
 
     def _has_filters(self) -> bool:
         return bool(self.search or self.root_id or self.kind or self.base_model or self.flag or self.linked_only
-                    or self.favourites_only or self.tag or self.never_used)
+                    or self.favourites_only or self.tag or self.never_used or self.update_only)
 
     def _clear_filters(self) -> None:
         self.search = ''
@@ -225,6 +226,7 @@ class LibraryTab:
         self.linked_only = False
         self.favourites_only = False
         self.never_used = False
+        self.update_only = False
         self.tag = ''
         if self.clear_search_box is not None:
             self.clear_search_box()  # the top bar box shows what is searched: it goes empty too
@@ -247,6 +249,10 @@ class LibraryTab:
         self.never_used = not self.never_used
         self.refresh()
 
+    def _toggle_update_only(self) -> None:
+        self.update_only = not self.update_only
+        self.refresh()
+
     def _filter_args(self) -> dict[str, Any]:
         """The notes filters, only when set (a Library without notes is never asked for them)."""
         extra: dict[str, Any] = {}
@@ -256,6 +262,8 @@ class LibraryTab:
             extra['tag'] = self.tag
         if self.never_used:
             extra['never_used'] = True
+        if self.update_only:
+            extra['update'] = True
         return extra
 
     def _set_tag(self, value: str | None) -> None:
@@ -375,8 +383,14 @@ class LibraryTab:
         fav_count = facets.get('favourites')
         wf_facet = facets.get('workflows')  # present only when a workflow folder is on and has been read
         never_count = int(wf_facet.get('never_used') or 0) if isinstance(wf_facet, dict) else None
+        try:
+            update_count = int(facets.get('update') or 0)  # 0 while "Check Civitai for newer versions" is off
+        except (TypeError, ValueError):
+            update_count = 0
+        if self.update_only and update_count <= 0:
+            self.update_only = False  # nothing is left to show (the check was turned off, or the update was downloaded)
         flags_sig = (tuple(sorted(flag_counts.items())), self.flag, self.linked_only, self._has_filters(),
-                     self.favourites_only, fav_count, never_count, self.never_used)
+                     self.favourites_only, fav_count, never_count, self.never_used, update_count, self.update_only)
         if force or flags_sig != self._flags_sig:
             self._flags_sig = flags_sig
             self._flags_box.clear()
@@ -424,6 +438,17 @@ class LibraryTab:
                                       'by custom nodes that use other file names.')
                     if self.never_used:
                         never_btn.classes('rz-on')
+
+                if update_count > 0:
+                    update_btn = ui.button(
+                        f'Update available ({update_count})',
+                        icon='system_update_alt',
+                        on_click=self._toggle_update_only,
+                        color=None,
+                    ).props('flat dense no-caps').classes('rz-chip')
+                    update_btn.tooltip('Files Civitai has a newer version of.')
+                    if self.update_only:
+                        update_btn.classes('rz-on')
 
                 if self._has_filters():
                     ui.button('Clear filters', icon='close', on_click=self._clear_filters, color=None) \
@@ -695,6 +720,7 @@ class LibraryTab:
                     ui.label(f"Type: {civitai['type']}").classes('text-xs rulz-muted')
                 if civitai.get('base_model'):
                     ui.label(f"Base model: {civitai['base_model']}").classes('text-xs rulz-muted')
+                self._update_lines(rec.get('update'))
                 words = [str(w) for w in (civitai.get('trained_words') or []) if str(w).strip()]
                 if words:
                     ui.label('Trigger words').classes('text-xs font-semibold rulz-muted mt-1')
@@ -782,6 +808,26 @@ class LibraryTab:
                                 ui.label(str(meta[mk])).classes('rz-meta-val rulz-mono')
             else:
                 ui.label('No metadata keys in header.').classes('text-xs rulz-muted')
+
+    @staticmethod
+    def _update_lines(update: Any) -> None:
+        """0.8.0: the newer version Civitai has, in words. Only when the record has an update (the setting is on)."""
+        if not isinstance(update, dict):
+            return
+        date = str(update.get('date') or '')[:10]
+        name = str(update.get('version') or '')
+        ui.label(f"Newer version on Civitai: {name}" + (f' ({date})' if date else '')) \
+            .classes('text-xs font-medium rz-warn')
+        try:
+            more = int(update.get('newer_count') or 0) - 1
+        except (TypeError, ValueError):
+            more = 0
+        if more > 0:
+            ui.label(f'+{more} more').classes('text-xs rulz-muted')
+        if update.get('other_base') and update.get('base_model'):
+            ui.label(f"Different base model: {update['base_model']}").classes('text-xs rulz-muted')
+        if update.get('url'):
+            ui.link('Open the new version', update['url'], new_tab=True).classes('text-xs rz-link')
 
     @staticmethod
     def _recheck_lines(rec: dict[str, Any]) -> None:

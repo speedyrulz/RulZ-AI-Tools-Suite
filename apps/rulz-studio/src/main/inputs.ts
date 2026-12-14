@@ -33,6 +33,14 @@ function isPng(b: Uint8Array): boolean {
   return b.length >= 8 && PNG_SIGNATURE.every((v, i) => b[i] === v)
 }
 
+/** The size a PNG claims in its IHDR chunk (right after the signature), read without decoding; null when the
+ *  bytes have no IHDR there. */
+export function pngHeaderSize(b: Uint8Array): { width: number; height: number } | null {
+  if (b.length < 24 || b[12] !== 0x49 || b[13] !== 0x48 || b[14] !== 0x44 || b[15] !== 0x52) return null
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength)
+  return { width: dv.getUint32(16), height: dv.getUint32(20) }
+}
+
 function isJpeg(b: Uint8Array): boolean {
   return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
 }
@@ -215,6 +223,14 @@ export function createInputStore(opts: InputStoreOptions): CopyingInputStore {
       if (!(png instanceof Uint8Array)) throw new Error('The picture must be PNG bytes.')
       if (png.length > INPUT_MAX_BYTES) throw new Error('That picture file is too big (over 256 MiB).')
       if (!isPng(png)) throw new Error('That is not a PNG picture.')
+      // Checked before decoding, so a small file that claims a huge size never makes the decoder allocate for it.
+      const claimed = pngHeaderSize(png)
+      if (claimed) {
+        if (!(claimed.width > 0) || !(claimed.height > 0)) throw new Error('That picture could not be read.')
+        if (claimed.width > INPUT_MAX_SIDE || claimed.height > INPUT_MAX_SIDE) {
+          throw new Error(`That picture is too large: the longest side may be ${INPUT_MAX_SIDE} px.`)
+        }
+      }
       const size = opts.decodeImage(png)
       if (!size || !(size.width > 0) || !(size.height > 0)) throw new Error('That picture could not be read.')
       if (size.width > INPUT_MAX_SIDE || size.height > INPUT_MAX_SIDE) {

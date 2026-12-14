@@ -75,6 +75,7 @@ class Settings:
     verify_days: int = 0  # disk health re-check: start one every N days; 0 = never; allowed 0 or 1..365
     verify_budget_gb: int = 200  # ... reading at most about this many GB per run; allowed 10..100000
     civitai_previews: bool = False  # download Civitai preview pictures into the app's data folder (never next to models)
+    civitai_updates: bool = False  # 0.8.0: ask Civitai which newer versions exist (sends the Civitai model number only)
     workflow_folders: list[WorkflowFolder] = field(default_factory=list)  # ComfyUI workflow folders (0.7.0); never scanned for models
 
 
@@ -128,7 +129,7 @@ def _check_settings(data, dupes: list[str] | None = None) -> tuple[Settings, lis
             s.port = p
         else:
             bad.append('port')
-    for name in ('dark', 'hash_auto', 'civitai_auto', 'civitai_previews'):
+    for name in ('dark', 'hash_auto', 'civitai_auto', 'civitai_previews', 'civitai_updates'):
         if name in data:
             if isinstance(data[name], bool):
                 setattr(s, name, data[name])

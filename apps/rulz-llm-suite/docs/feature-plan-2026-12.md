@@ -28,6 +28,10 @@ touch them are run one after the other, so no two agents edit the same file.
 
 ## 2. Decisions needed from the owner before building
 
+**Decided 2026-12-13:** 1. rebuild from source; 2. a small embedding model on the CPU; 3. dictation and neural
+read-aloud on the GPU in the first voice release; 4. ask first in the app, and the API server refuses unless an opt-in
+setting allows unloading. Shipped so far: feature 7 (command-line tool) in 0.62.0.
+
 1. **llama.cpp updater (feature 2): rebuild or download?** Your engine is built from your fork
    (`speedyrulz/llama.cpp`, branch `master`, currently matching upstream) with CUDA for sm_89 and sm_120 (RTX 4060 Ti
    and 5060 Ti). Options:

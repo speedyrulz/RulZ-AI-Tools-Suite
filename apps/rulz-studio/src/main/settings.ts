@@ -2,6 +2,7 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { PHONE_DEFAULT_PORT } from '@shared/phone'
 import { DEFAULT_PROMPT_HELPER_URL, type StudioSettings } from '@shared/types'
 import { isRecord, normalizeHelperUrl, parseGpu, parseJobSettings } from './validate'
 
@@ -93,6 +94,34 @@ export interface SettingsStore {
   set(patch: Partial<StudioSettings>): StudioSettings
 }
 
+/** Phone access (see src/main/phone): kept in the same file, but never part of StudioSettings, so settings.get (and
+ *  every other answer that carries the settings) can never hand the pairing code to the window. */
+export interface PhoneAccessSettings {
+  phoneEnabled: boolean
+  /** 1024..65535, default PHONE_DEFAULT_PORT. */
+  phonePort: number
+  /** 32 random bytes, base64url; '' until phone access is first turned on. */
+  phoneToken: string
+  /** The one-time "keeps running in the tray" note was shown. */
+  trayNoteShown: boolean
+}
+
+export function normalizePhoneSettings(raw: unknown): PhoneAccessSettings {
+  const r = isRecord(raw) ? raw : {}
+  const port = r.phonePort
+  return {
+    phoneEnabled: r.phoneEnabled === true,
+    phonePort: typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : PHONE_DEFAULT_PORT,
+    phoneToken: typeof r.phoneToken === 'string' && /^[A-Za-z0-9_-]{16,200}$/.test(r.phoneToken) ? r.phoneToken : '',
+    trayNoteShown: r.trayNoteShown === true
+  }
+}
+
+export interface PhoneAccessSettingsStore {
+  phone(): PhoneAccessSettings
+  setPhone(patch: Partial<PhoneAccessSettings>): PhoneAccessSettings
+}
+
 function writeAtomic(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`
@@ -100,7 +129,7 @@ function writeAtomic(file: string, text: string): void {
   renameSync(tmp, file)
 }
 
-export function loadSettings(file: string, deps: SettingsDeps): SettingsStore {
+export function loadSettings(file: string, deps: SettingsDeps): SettingsStore & PhoneAccessSettingsStore {
   const now = deps.now ?? Date.now
   let raw: unknown
   let firstStart = false
@@ -118,7 +147,8 @@ export function loadSettings(file: string, deps: SettingsDeps): SettingsStore {
     }
   }
   let current = normalizeSettings(raw, deps)
-  const write = (s: StudioSettings): void => writeAtomic(file, `${JSON.stringify(s, null, 2)}\n`)
+  let phone = normalizePhoneSettings(raw)
+  const write = (s: StudioSettings, p: PhoneAccessSettings = phone): void => writeAtomic(file, `${JSON.stringify({ ...s, ...p }, null, 2)}\n`)
   // The client id is made once and kept: write it (and everything else) right away.
   if (firstStart || !isRecord(raw) || raw.clientId !== current.clientId) {
     try {
@@ -135,6 +165,13 @@ export function loadSettings(file: string, deps: SettingsDeps): SettingsStore {
       write(next) // memory changes only after the file is safely in place
       current = next
       return structuredClone(current)
+    },
+    phone: () => ({ ...phone }),
+    setPhone(patch) {
+      const next = normalizePhoneSettings({ ...phone, ...patch })
+      write(current, next)
+      phone = next
+      return { ...phone }
     }
   }
 }

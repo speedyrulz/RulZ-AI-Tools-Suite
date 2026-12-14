@@ -4,7 +4,7 @@ A Windows desktop app for running local LLMs, modelled on LM Studio's feature se
 llama.cpp build (`llama-server.exe`), one process per loaded model, bound to `127.0.0.1`.
 
 **Documentation:** setup, guides and troubleshooting are in the [wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/LLM-Suite).
-Discover/downloads, RAG and a CLI are planned.
+Discover/downloads and RAG are planned (see [docs/feature-plan-2026-12.md](docs/feature-plan-2026-12.md)).
 
 | Dark (default) | Light |
 | --- | --- |
@@ -350,6 +350,14 @@ Discover/downloads, RAG and a CLI are planned.
     always off for API runs, so a base-model run and an adapter run on one model see the same tasks. The routes are
     refused for a request with an `Origin` header or a foreign `Host`, so a web page cannot start them, and a POST is
     refused with a 403 when the server listens on the network (LAN bind) without an API key. Bodies must be JSON.
+- **Command-line tool `rulz-llm`** (0.62.0) — drive the running app from a terminal, a script or a scheduled task:
+  `rulz-llm list`, `status`, `load <model> [--mode chat|coding|re] [--ctx N] [--gpu-layers N]`, `unload <model>|--all`
+  and `chat <model>` (a piped prompt gets one streamed reply; without a pipe it is an interactive chat with `/clear` and
+  `/exit`). It talks only to the app's API server (turn it on in the Developer tab), reading its port and key from the
+  app's settings; `--json` gives machine-readable output, and the exit code says what went wrong (1 usage, 2 the app is
+  not reachable, 3 an API error). `--ctx` and `--gpu-layers` save the model's load settings. Needs Node.js 20 or newer;
+  the installer puts `rulz-llm.cmd` in the app's `resources\cli` folder, which you add to PATH yourself. Details:
+  [cli/README.md](cli/README.md).
 - **Dark and light themes** — dark is the default; the first launch asks which look you want ("Choose your look").
   Switch any time with the sun/moon button in the top bar or in Settings ▸ Appearance (Dark, Light or System).
 - **System tray** — optional minimize-to-tray and close-to-tray (Settings ▸ Appearance), so loaded models and the API

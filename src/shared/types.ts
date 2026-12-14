@@ -278,7 +278,7 @@ export interface SelfUpdate {
   assetName?: string
 }
 
-export type PhoneAppId = 'coding-agent-android' | 'writer-android' | 'comfyui-android-remote'
+export type PhoneAppId = 'coding-agent-android' | 'writer-android' | 'studio-android' | 'comfyui-android-remote'
 
 /** The newest Android companion app release with an APK, for the launcher's download QR code. */
 export interface PhoneApp {
