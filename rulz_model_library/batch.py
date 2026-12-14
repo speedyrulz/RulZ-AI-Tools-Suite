@@ -212,16 +212,21 @@ def _same_inode(a, b) -> bool:
 
 # ------------------------------------------------------------------ planning
 
+KEEPER_UNCHECKABLE = ('The kept copy cannot be checked (%s), so after the move this file could only stay Not checked '
+                      'in Holding: it is left out.')
+
+
 def _wsl_dry_runs(lib, rows: dict, keys: list, keeper_paths: list) -> tuple:
-    """One agent run for every WSL file of the batch: (hold_dry for Library._plan, idents of the WSL keeper paths).
-    A run that fails as a whole gives each of its files that error."""
+    """One agent run for every WSL file of the batch: (hold_dry for Library._plan, idents of the WSL keeper paths,
+    the error of a run that failed as a whole or ''). A run that fails as a whole gives each of its files that error;
+    its keepers have no identity (round 5: plan refuses their pairs with that error, never moves them blind)."""
     reqs = []
     for k in keys:
         row = rows.get(k)
         if row is not None and row['side'] == 'wsl' and not lib._refusal(row):
             reqs.append((k, lib._hold_request(row)))
     if not reqs and not keeper_paths:
-        return {}, {}
+        return {}, {}, ''
     hold_dry: dict = {}
     try:
         res = lib._op('wsl', {'op': 'hold-plan', 'dry_run': True, 'requests': [r for _, r in reqs],
@@ -231,7 +236,7 @@ def _wsl_dry_runs(lib, rows: dict, keys: list, keeper_paths: list) -> tuple:
     except OpFailed as e:
         for k, r in reqs:
             hold_dry[k] = (r, e)
-        return hold_dry, {}
+        return hold_dry, {}, e.message or e.code or 'the WSL helper failed'
     for i, (k, r) in enumerate(reqs):
         a = results[i] if i < len(results) and isinstance(results[i], dict) else None
         if a is None:
@@ -240,7 +245,7 @@ def _wsl_dry_runs(lib, rows: dict, keys: list, keeper_paths: list) -> tuple:
             hold_dry[k] = (r, a['plan'])
         else:
             hold_dry[k] = (r, OpFailed(str(a.get('code') or 'os'), str(a.get('error') or 'refused')))
-    return hold_dry, idents
+    return hold_dry, idents, ''
 
 
 def _keeper_ident(side: str, path: str, wsl_idents: dict):
@@ -274,7 +279,7 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
         if r is not None:
             keeper_rows[kk] = r
     wsl_keepers = [r['path'] for r in keeper_rows.values() if r['side'] == 'wsl' and not r.get('is_link')]
-    hold_dry, wsl_idents = _wsl_dry_runs(lib, rows, keys, wsl_keepers)
+    hold_dry, wsl_idents, wsl_error = _wsl_dry_runs(lib, rows, keys, wsl_keepers)
     pickles = lib._index.pickle_map()
     # every kept copy of the batch: no file going to Holding may be one of them seen through another path
     keeper_phys = {}
@@ -324,6 +329,10 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
                 continue
             keeper = keeper_rows.get(kk) or lib._index.get(kk)
             keeper_ident = _keeper_ident(keeper['side'], keeper['path'], wsl_idents)
+            if not fsops._ident_ok(keeper_ident):  # round 5: the after-move check could never confirm it
+                why = wsl_error if keeper['side'] == 'wsl' and wsl_error else 'which file it is could not be read'
+                item['refusal'] = KEEPER_UNCHECKABLE % why
+                continue
             if keeper['side'] == row['side'] and _same_inode(item['model_ident'], keeper_ident):
                 item['frees_no_space'] = True  # a hard link of the kept copy: holding it frees nothing
         for p in mine:
@@ -341,12 +350,14 @@ def plan(lib, keys, keep=None, include_no_space=()) -> tuple:
 
 def fingerprint(entries: list) -> str:
     """SHA-256 over, per included item in order: key, model file path, size and ident, keeper key, and the keeper's
-    size and mtime. Side files are not in it (same-stem models share them: they go with whichever is held last)."""
+    size, mtime and identity (round 5: size, mtime_ns, inode, so a keeper swapped for another file of the same size
+    and time after the user confirmed changes the plan). Side files are not in it (same-stem models share them: they go with whichever is held last)."""
     data = []
     for e in entries:
         it, keeper = e['item'], e['keeper']
         data.append([it['key'], it['path'], it['size'], it['model_ident'], it['keeper_key'],
-                     keeper['size'] if keeper else None, keeper['mtime'] if keeper else None])
+                     keeper['size'] if keeper else None, keeper['mtime'] if keeper else None,
+                     {k: (e.get('keeper_ident') or {}).get(k) for k in fsops.HELD_KEYS} if keeper else None])
     raw = json.dumps(data, sort_keys=True, default=str).encode('utf-8')
     return hashlib.sha256(raw).hexdigest()
 
@@ -516,8 +527,13 @@ def _confirm(lib, e: dict, info: dict, held: dict) -> dict:
     """The confirm-held answer for the keeper after the move ({'exists', 'confirmed', 'cleared', 'unverifiable',
     'reason'}): fsops judges the keeper and, only when it is the planned file (plain, size, time and identity),
     clears the entry's check_pending in that same run. A keeper on the other side than the entry is looked at on its
-    own side first (keeper-look: the same lstat checks, identity included), and that look is judged with the entry."""
+    own side first (keeper-look: the same lstat checks, identity included), and that look is judged with the entry.
+    Raises OpFailed('unsafe') for a WSL /mnt/<x> holding folder the Windows side finds unsafe (the caller: unchecked)."""
     keeper, side = e['keeper'], info['side']
+    if side == 'wsl':  # round 5: WSL's /mnt/<x> holding is checked from the Windows side, as hold/restore/empty do
+        problem = lib._win_holding_problem((held or {}).get('holding') or '', create=False)
+        if problem:
+            raise OpFailed('unsafe', problem)
     base = {'op': 'confirm-held', 'holding': (held or {}).get('holding'), 'id': (held or {}).get('id'),
             'nonce': info.get('hold_nonce'), 'expect_size': keeper['size'], 'expect_mtime': keeper['mtime']}
     ident = e.get('keeper_ident')
@@ -543,38 +559,43 @@ NOT_CHECKED = ('%s was moved to the holding folder (entry %s), but its kept copy
 
 def _check_after_move(lib, e: dict, info: dict, held: dict, bid: str) -> tuple:
     """The keeper must still be on disk, unchanged, after its pair's file went to Holding (confirmed, which clears
-    the entry's check_pending); else the file goes back at once. ('kept' | 'unchecked' | 'back' | 'stuck',
-    message). 'unchecked': nothing says the keeper changed, but it could not be confirmed (no complete record to
-    compare, or the journal could not be updated): the file stays in Holding, its entry Not checked. Never raises.
-    Anything but a confirmation that was written leaves the entry pending (never emptied automatically)."""
+    the entry's check_pending); a look that positively says the keeper is gone, not a plain file or another file
+    puts the file back at once. ('kept' | 'unchecked' | 'back' | 'stuck', message). 'unchecked': the keeper could
+    not be confirmed and nothing says it changed (no complete record to compare, a look or a confirm that failed or
+    gave no clear answer, such as a WSL helper timeout, an unsafe holding folder, or a journal that could not be
+    updated): the file stays in Holding, its entry Not checked, nothing is put back. Never raises. Anything but a
+    confirmation that was written leaves the entry pending (never emptied automatically)."""
     item, keeper = e['item'], e['keeper']
     try:
         ans = _confirm(lib, e, info, held)
-        present = bool(ans.get('exists'))
-    except Exception:
+        if not isinstance(ans, dict):
+            raise TypeError('no answer')
+    except Exception as err:  # round 5: not knowing is not "gone": no put-back for it
         log.exception('looking at the kept copy %s failed', keeper.get('path'))
-        ans, present = {}, None
-    if ans.get('confirmed') and ans.get('cleared'):
+        msg = getattr(err, 'message', None) or str(err) or type(err).__name__
+        ans = {'unverifiable': True, 'reason': 'the kept copy could not be looked at (%s)' % msg}
+    if ans.get('confirmed') is True and ans.get('cleared') is True:
         return 'kept', ''
-    if ans.get('confirmed') or ans.get('unverifiable'):
-        why = str(ans.get('reason') or '') if ans.get('unverifiable') else 'the holding journal could not be updated'
-        if why.startswith(fsops.NOT_CONFIRMED):
-            why = why[len(fsops.NOT_CONFIRMED):]
+    gone = ans.get('exists') is False and not ans.get('unverifiable')
+    changed = ans.get('exists') is True and ans.get('confirmed') is False and not ans.get('unverifiable')
+    if not (gone or changed):
+        if ans.get('confirmed') is True:
+            why = 'the holding journal could not be updated'
+        else:
+            why = str(ans.get('reason') or '')
+            if why.startswith(fsops.NOT_CONFIRMED):
+                why = why[len(fsops.NOT_CONFIRMED):]
         why = why.strip().rstrip('.') or 'no complete record to compare'
         return 'unchecked', NOT_CHECKED % (item['path'], (held or {}).get('id'), why, keeper['path'])
-    if present is False:
-        first = KEEPER_GONE[:KEEPER_GONE.index(' It was put back.')]
-    elif present is None:
-        first = 'The kept copy could not be looked at after the other was moved.'
-    else:
-        first = 'The kept copy changed when the other was moved.'
+    first = KEEPER_GONE[:KEEPER_GONE.index(' It was put back.')] if gone else \
+        'The kept copy changed when the other was moved.'
     try:
         back, why = _put_back(lib, info, held or {}, bid)
     except Exception as err:
         log.exception('putting %s back failed', item['path'])
         back, why = False, str(err) or 'error'
     if back:
-        return 'back', (KEEPER_GONE if present is False else first + ' It was put back.') + ' Rescan to list it again.'
+        return 'back', (KEEPER_GONE if gone else first + ' It was put back.') + ' Rescan to list it again.'
     return 'stuck', ('%s Putting %s back failed (%s): it is in Holding (entry %s), use Restore there.'
                      % (first, item['path'], why, (held or {}).get('id')))
 

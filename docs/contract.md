@@ -2051,3 +2051,29 @@ Round 4 (Codex and Antigravity reviews of round 3):
   `space.not_checked`, shared with the Holding tab's `empty_all_size`) and returns `not_checked` and
   `not_checked_bytes`; the Space tab's Holding card names them ("N not checked (size): their kept copy was never
   confirmed, so Empty all leaves them out").
+
+Round 5 (Codex and Antigravity reviews of round 4):
+
+- **Only a look that positively says so puts a file back**: a keeper look that is not a complete answer (`exists`
+  missing or not true/false, or `plain` missing or not true/false for a keeper that is there) is `unverifiable`
+  (`exists` answered as unknown), never "gone" or "changed". An error from `keeper-look` or `confirm-held` (a WSL
+  helper timeout, an unsafe holding folder, any exception) is also `unchecked`: no put-back is tried, the file stays
+  in Holding, its entry stays Not checked, it is listed in `not_checked`, and History says "Not checked" (the
+  round-3 "could not be looked at ... It was put back" is gone). Only `exists: false`, a keeper that is not a plain
+  file, of another size or time, or another inode leads to a put-back.
+- **An inode of 0 is not an identity** (`fsops._ident_ok`, as `batch._same_inode`): Windows' lstat fallback and some
+  network or FUSE mounts give it. A plan or a look with it is unverifiable, never a match.
+- **WSL /mnt/<x> holding**: before `keeper-look` and `confirm-held` for a WSL entry, `Library._win_holding_problem`
+  (create=False) checks the folder from the Windows side, as hold, restore, empty and held-list do; a problem
+  raises `unsafe`, which ends as `unchecked` (nothing confirmed, nothing put back).
+- **Plan**: the batch fingerprint covers each keeper's identity (size, mtime_ns, inode), so a keeper swapped for
+  another file of the same size and time between the dialog and the run (or changed on disk at all) raises
+  PlanChanged. A keep pair whose keeper has no complete identity at plan time (the WSL hold-plan run failed: its
+  error is named; or the identity did not come back or reads an inode of 0) is refused with "The kept copy cannot
+  be checked (...), so after the move this file could only stay Not checked in Holding: it is left out."
+  `_wsl_dry_runs` returns the failed run's error as a third value.
+
+Turned down (round 5):
+
+- **A keeper removed in the instant between keeper-look and confirm-held**: a confirmation is a point-in-time check;
+  a keeper deleted a day after a clean check is the same case, and no design prevents it.
