@@ -10,10 +10,11 @@ import { resolveDraft } from '@shared/draft'
 import { APP_MODES, modeSampling, type AppMode } from '@shared/modes'
 import type { RemoteIpcInvoke } from '@shared/remote'
 import { META_TOOL_DEFS, toolCatalogNote } from '@shared/tools'
-import type { LoadConfig, LoadedInstance, McpServerConfig, ModelEntry, Theme } from '@shared/types'
+import type { ChatExportScope, Conversation, LoadConfig, LoadedInstance, McpServerConfig, ModelEntry, Theme } from '@shared/types'
 import { ChatService, localModelInUse } from './chat/service'
 import { createCloudService } from './cloud/service'
 import { ConversationStore } from './chat/conversations'
+import { exportChatDocuments, exportChatTraining } from './chat/export'
 import { EngineService } from './engine/engine'
 import { HardwareMonitor } from './engine/hardware'
 import { McpManager } from './mcp/manager'
@@ -686,6 +687,45 @@ async function main(): Promise<void> {
     // Its recorded RE data goes too (to the Recycle Bin, like the chat), after any round still being
     // written; a round that finishes later (a stopped reply's last event) is not recorded.
     await traces.delete(id, (dir) => shell.trashItem(dir), { forever: true }).catch(() => undefined)
+  })
+  // Chat export (feature 4): the chats are read from disk (the window saves the open one first); files never go inside the app's data folder.
+  const chatsInScope = async (scope: ChatExportScope): Promise<{ chats: Conversation[]; label: string; skipped: { id: string; reason: string }[] }> => {
+    const list = await conversations.list()
+    const picked = scope.type === 'chat' ? list.filter((s) => s.id === scope.id) : scope.type === 'folder' ? list.filter((s) => s.folder === scope.folder) : list
+    const chats: Conversation[] = []
+    const skipped: { id: string; reason: string }[] = []
+    for (const s of picked) {
+      const c = await conversations.get(s.id).catch((err: unknown) => {
+        skipped.push({ id: s.id, reason: err instanceof Error ? err.message : String(err) })
+        return null
+      })
+      if (c) chats.push(c)
+    }
+    if (!chats.length) throw new Error('There are no chats to export.')
+    return { chats, label: scope.type === 'chat' ? chats[0].title : scope.type === 'folder' ? scope.folder : 'All chats', skipped }
+  }
+  handle('chatExport:docs', async (req) => {
+    const { chats, skipped } = await chatsInScope(req.scope)
+    const r = await dialog.showOpenDialog(mainWindow!, {
+      title: req.format === 'json' ? 'Export chats as JSON' : 'Export chats as Markdown',
+      buttonLabel: 'Export here',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    const done = await exportChatDocuments(chats, r.filePaths[0], req.format === 'json' ? 'json' : 'markdown', { forbid: [userData] })
+    return { ...done, skipped }
+  })
+  handle('chatExport:training', async (req) => {
+    const { chats, label, skipped } = await chatsInScope(req.scope)
+    const r = await dialog.showSaveDialog(mainWindow!, {
+      title: 'Export training data: name a new folder',
+      buttonLabel: 'Export',
+      defaultPath: join(app.getPath('documents'), 'chat-training-data'),
+      properties: ['createDirectory']
+    })
+    if (r.canceled || !r.filePath) return null
+    const done = await exportChatTraining(chats, r.filePath, { forbid: [userData], appVersion: app.getVersion(), label, unreadable: skipped })
+    return { ...done, skipped }
   })
   handle('folders:list', () => conversations.listFolders())
   handle('folders:save', (f) => conversations.saveFolders(f))

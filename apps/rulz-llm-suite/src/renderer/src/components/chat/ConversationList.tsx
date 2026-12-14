@@ -1,7 +1,7 @@
 import * as Collapsible from '@radix-ui/react-collapsible'
-import { ChevronRight, Copy, Ellipsis, Folder, FolderInput, FolderPlus, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react'
+import { ChevronRight, Copy, Database, Ellipsis, FileJson, FileText, Folder, FolderInput, FolderPlus, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
-import type { ConversationSummary } from '@shared/types'
+import type { ChatExportScope, ConversationSummary } from '@shared/types'
 import { cn, relativeTime } from '../../lib/format'
 import { useChat } from '../../stores/chat'
 import { Button, Dialog, DropdownMenu, IconButton, Input, Select, type MenuItem } from '../ui'
@@ -84,6 +84,16 @@ export function ConversationList() {
   )
 }
 
+/** The export entries of a chat or a folder menu. */
+export function exportItems(scope: ChatExportScope): MenuItem[] {
+  const { exportChats, exportTraining } = useChat.getState()
+  return [
+    { label: 'Export as Markdown', icon: <FileText size={13} />, onSelect: () => void exportChats(scope, 'markdown') },
+    { label: 'Export as JSON', icon: <FileJson size={13} />, onSelect: () => void exportChats(scope, 'json') },
+    { label: 'Export training data…', icon: <Database size={13} />, onSelect: () => void exportTraining(scope) }
+  ]
+}
+
 function Section({ title, items, folders }: { title?: string; items: ConversationSummary[]; folders: string[] }) {
   if (!items.length) return null
   return (
@@ -115,7 +125,7 @@ function FolderSection({ name, items, folders, onRemove }: { name: string; items
               <Ellipsis size={14} />
             </button>
           }
-          items={[{ label: 'Delete folder (keeps chats)', icon: <Trash2 size={13} />, onSelect: onRemove, danger: true }]}
+          items={[...exportItems({ type: 'folder', folder: name }).map((i) => ({ ...i, disabled: !items.length })), 'sep', { label: 'Delete folder (keeps chats)', icon: <Trash2 size={13} />, onSelect: onRemove, danger: true }]}
         />
       </div>
       <Collapsible.Content className="ml-3 space-y-px border-l border-border pl-1">
@@ -147,6 +157,8 @@ function ChatRow({ summary, folders }: { summary: ConversationSummary; folders: 
     },
     { label: 'Move to folder…', icon: <FolderInput size={13} />, onSelect: () => setMoving(true), disabled: !folders.length },
     { label: 'Duplicate', icon: <Copy size={13} />, onSelect: () => void duplicate(summary.id) },
+    'sep',
+    ...exportItems({ type: 'chat', id: summary.id }),
     'sep',
     { label: 'Delete', icon: <Trash2 size={13} />, onSelect: () => setConfirmDelete(true), danger: true }
   ]
