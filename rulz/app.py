@@ -34,6 +34,7 @@ def main() -> int:
     win = MainWindow()
     win.add_paths(sys.argv[1:])
     win.show()
+    win.start_receiving()  # pictures other RulZ apps hand over (Send to); only here, once the window is up
     return app.exec()
 
 
