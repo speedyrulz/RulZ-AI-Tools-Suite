@@ -1,8 +1,8 @@
 """Places: where a photo was taken, worked out offline from the latitude and longitude 1.13.0 keeps for it.
 
 Nothing about places is stored in the library. A position is turned into a place when it is needed and kept in
-memory (one answer per exact latitude and longitude), from assets/places.tsv.gz: the towns of the world with 15,000
-people or more (GeoNames, see tools/build_places.py).
+memory (one answer per exact latitude and longitude), from assets/places.tsv.gz: the capitals and the towns of the
+world with 15,000 people or more (GeoNames, see tools/build_places.py).
 
 The rule, for one position:
     * The town with the smallest (distance in km - 0.005 * sqrt(people)) is picked: a big town wins a little over a
@@ -25,7 +25,8 @@ import numpy as np
 
 from . import config
 
-CREDIT = "Place names: GeoNames (geonames.org), CC BY 4.0, reduced to towns with 15,000 people or more"
+CREDIT = "Place names: GeoNames (geonames.org), CC BY 4.0, reduced to capitals and towns with 15,000 people or more"
+WINDOW_LIMIT = 20_000  # more positions than this to work out: the window leaves it to the background work
 HEADER = "#rulz-places\t1"
 EARTH_KM = 6371.0088
 NEAR_KM = 50.0         # up to here the photo is in the town
@@ -77,7 +78,7 @@ _data: _Data | None = None
 _status = ""            # "", "ok", "missing" or "damaged"
 _cache: dict = {}       # (lat, lon) -> Place
 _cells: dict = {}       # (cell, radius) -> the towns near that cell of one degree
-_snapshots: dict = {}   # library file -> (what its positions were, LibraryPlaces): what a search reads
+_snapshots: dict = {}   # library file -> (its position rows, LibraryPlaces made from exactly those rows)
 
 
 def _data_path():
@@ -103,23 +104,28 @@ def _read(path) -> _Data:
     d = _Data()
     d.countries, d.states = {}, {}
     rows = []
+    seen = set()
     for ln in lines[1:]:
         if not ln:
             continue
         c = ln.split("\t")
-        if c[0] == "C" and len(c) == 3:
+        if c[0] == "C" and len(c) == 3 and c[1] and c[2].strip():
             d.countries[c[1]] = c[2]
-        elif c[0] == "S" and len(c) == 4:
+        elif c[0] == "S" and len(c) == 4 and c[1] and c[2] and c[3].strip():
             d.states[(c[1], c[2])] = c[3]
         elif c[0] == "T" and len(c) == 9:
+            gid, pop = int(c[1]), int(c[8])
             lat, lon = float(c[6]), float(c[7])
             if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                 raise ValueError("a position out of range")
-            rows.append((int(c[1]), c[2], c[3] or c[2], c[4], c[5], lat, lon, int(c[8])))
+            if gid <= 0 or gid in seen or pop < 0 or not c[2].strip() or not c[4]:
+                raise ValueError("a town that can't be")
+            seen.add(gid)
+            rows.append((gid, c[2], c[3] or c[2], c[4], c[5], lat, lon, pop))
         else:
             raise ValueError("an unknown line")
-    if not rows:
-        raise ValueError("no towns")
+    if not rows or any(r[3] not in d.countries for r in rows):
+        raise ValueError("no towns, or a town of a country the file doesn't have")
     d.gid = [r[0] for r in rows]
     d.name = [r[1] for r in rows]
     d.ascii = [r[2] for r in rows]
@@ -392,30 +398,56 @@ def place_line(place: Place) -> str:
 
 
 # ---- names, for searching -----------------------------------------------------------------------------------------
-_FOLD = str.maketrans({"ø": "o", "đ": "d", "ł": "l", "æ": "ae", "œ": "oe", "þ": "th",
-                       "ð": "d", "ı": "i", "&": " and "})
-_APOS = re.compile("['’ʻʼ`´]")
-_NONWORD = re.compile(r"[\W_]+")
-_WORD = re.compile(r"[^\W_]+(?:['’ʻʼ][^\W_]+)*")
+_FOLD = str.maketrans({"ø": "o", "đ": "d", "ł": "l", "æ": "ae", "œ": "oe", "þ": "th", "ð": "d", "ı": "i"})
+_APOS = "'’ʻʼ`´"
+_ASCII_WORD = re.compile(r"&|[^\W_]+(?:['`][^\W_]+)*")
+
+
+def _word_char(c: str) -> bool:
+    return c.isalnum() or unicodedata.category(c)[0] == "M"  # a combining mark belongs to its letter
+
+
+def _fold(word: str) -> str:
+    s = "".join(c for c in word if c not in _APOS).casefold().translate(_FOLD)
+    if not s.isascii():
+        s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
+    return "".join(c for c in s if c.isalnum())
+
+
+def words(text: str) -> list[tuple[int, int, str]]:
+    """The words of a text as (start, end, normalized word): lower case, without accents, apostrophes or other
+    punctuation, "&" as "and". The one place that cuts a text into words, for the names of the index and for what is
+    typed, so that both make the same keys."""
+    out = []
+    if text.isascii():
+        for m in _ASCII_WORD.finditer(text):
+            w = "and" if m.group() == "&" else _fold(m.group())
+            if w:
+                out.append((m.start(), m.end(), w))
+        return out
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "&":
+            out.append((i, i + 1, "and"))
+            i += 1
+        elif not _word_char(c):
+            i += 1
+        else:
+            j = i + 1
+            while j < n and (_word_char(text[j]) or (text[j] in _APOS and j + 1 < n and _word_char(text[j + 1]))):
+                j += 1
+            w = _fold(text[i:j])
+            if w:
+                out.append((i, j, w))
+            i = j
+    return out
 
 
 def norm(text: str) -> str:
     """Words of a name, lower case, without accents or punctuation: "São Paulo" is "sao paulo", "Saint-Denis" is
     "saint denis" and "Coeur d'Alene" is "coeur dalene"."""
-    s = text.casefold().translate(_FOLD)
-    if not s.isascii():
-        s = "".join(c for c in unicodedata.normalize("NFKD", s) if not unicodedata.combining(c))
-    return " ".join(_NONWORD.sub(" ", _APOS.sub("", s)).split())
-
-
-def words(text: str) -> list[tuple[int, int, str]]:
-    """The words of a text as (start, end, normalized word)."""
-    out = []
-    for m in _WORD.finditer(text):
-        w = norm(m.group())
-        if w:
-            out.append((m.start(), m.end(), w))
-    return out
+    return " ".join(w[2] for w in words(text))
 
 
 def _collapse(key: str) -> str:
@@ -478,7 +510,7 @@ def _names(d: _Data) -> dict:
                     add(key, (kind, ref))
             if _NYC in d.index_of:
                 add("new york", ("t", d.index_of[_NYC]))
-            d.max_words = max(k.count(" ") + 1 for k in idx)
+            d.max_words = max((k.count(" ") + 1 for k in idx), default=1)
             d.names = idx
     return d.names
 
@@ -620,24 +652,49 @@ def library_places(db, ordered: bool = False, stop=None) -> "LibraryPlaces | Non
     return LibraryPlaces(position_rows(db, ordered), stop)
 
 
-def snapshot(db, stop=None) -> "LibraryPlaces | None":
-    """What a search reads: ``library_places`` (not ordered), kept until a position in the library changes. Reading the
-    100,000 positions again takes about 0.4 s, so each search first looks at a short summary of them (how many there
-    are and sums of latitude and longitude, also weighed by the photo's number, so that a changed, moved or swapped
-    position shows) and reads them again only when that has changed."""
+class NotReady(Exception):
+    """The positions of a big library are not worked out yet and the caller asked not to do that itself."""
+
+    def __init__(self, unresolved: int):
+        super().__init__(f"{unresolved} positions are not worked out yet")
+        self.unresolved = unresolved
+
+
+def snapshot(db, stop=None, limit: int | None = None) -> "LibraryPlaces | None":
+    """What a search reads: ``library_places`` (not ordered) of the library's positions as they are now.
+
+    The snapshot is made of exactly the rows it was made from, and nothing else decides whether it is still good:
+    - A connection that looked before keeps what it saw as long as SQLite says nothing changed (PRAGMA data_version
+      moves when another connection changed the file; total_changes moves for this connection's own changes; both
+      are read BEFORE the rows). Then nothing is read at all.
+    - Otherwise the rows are read in one SELECT and compared with the snapshot kept for the library file (shared by
+      every connection, so the background work's result is used). Equal rows: it is kept. Else a new one is made.
+    - Inside an open transaction the rows may be rolled back: the snapshot is used or made, never kept.
+    ``limit``: when more positions than this still have to be worked out, raise ``NotReady`` instead of doing it."""
     if _get() is None:
         return None
-    cur = db.conn.cursor()
-    cur.row_factory = None
-    key = cur.execute("SELECT COUNT(*), TOTAL(lat), TOTAL(lon), TOTAL(lat * id), TOTAL(lon * id) FROM photos "
-                      "WHERE lat IS NOT NULL AND lon IS NOT NULL").fetchone()  # before the rows: a change in between
-    got = _snapshots.get(db.path)                                               # only makes the next search read again
-    if got is not None and got[0] == key:
-        return got[1]
-    lib = LibraryPlaces(position_rows(db), stop)
-    if len(_snapshots) > 8:
-        _snapshots.clear()
-    _snapshots[db.path] = (key, lib)
+    look = (db.conn.execute("PRAGMA data_version").fetchone()[0], db.conn.total_changes)
+    seen = getattr(db, "_places_seen", None)
+    shared = _snapshots.get(db.path)
+    in_transaction = db.conn.in_transaction
+    if not in_transaction and seen is not None and seen[0] == look and shared is not None and seen[1] is shared[1]:
+        return seen[1]
+    rows = position_rows(db)
+    if shared is not None and shared[0] == rows:
+        lib = shared[1]
+    else:
+        if limit is not None:
+            todo = sum(1 for p in {(r[1], r[2]) for r in rows} if p not in _cache and valid(p[0], p[1]))
+            if todo > limit:
+                raise NotReady(todo)
+        lib = LibraryPlaces(rows, stop)
+        if not in_transaction:
+            with _lock:
+                if len(_snapshots) > 8:
+                    _snapshots.clear()
+                _snapshots[db.path] = (rows, lib)
+    if not in_transaction:
+        db._places_seen = (look, lib)
     return lib
 
 
@@ -670,16 +727,22 @@ class Searcher:
     """Finds place names in text, for the places the library has photos from. Made by ``for_search``. The library's
     photos are read when a name in the text is a place name at all, once."""
 
-    def __init__(self, db):
+    def __init__(self, db, limit: int | None = None):
         self.db = db
         self.d = _get()
+        self.limit = limit      # more positions than this to work out: raise NotReady (the window's searches)
         self._lib: LibraryPlaces | None = None
 
     @property
     def lib(self) -> LibraryPlaces:
         if self._lib is None:
-            self._lib = snapshot(self.db)
+            self._lib = snapshot(self.db, limit=self.limit)
         return self._lib
+
+    def multiword_spans(self, text: str) -> list[tuple[int, int]]:
+        """Where in the text stand names of several words of places the library has photos from ("Mar del Plata"):
+        like a person's whole name, their words are not dates."""
+        return [(sp.start, sp.end) for sp in self.find(text) if " " in sp.key]
 
     def exact(self, text: str) -> set[int] | None:
         """The photos from the place that is called exactly this (any place of that name, with photos), or None."""
@@ -720,14 +783,15 @@ class Searcher:
         return sorted(out, key=lambda sp: sp.start)
 
 
-def for_search(db) -> "Searcher | None":
-    """Something to find place names with, or None when the library has no positions or there is no places file."""
+def for_search(db, limit: int | None = None) -> "Searcher | None":
+    """Something to find place names with, or None when the library has no positions or there is no places file.
+    ``limit``: see ``Searcher``."""
     try:
         if not has_positions(db) or _get() is None:
             return None
     except Exception:  # a library that can't be read: the search says so itself
         return None
-    return Searcher(db)
+    return Searcher(db, limit)
 
 
 # ---- the Places page ------------------------------------------------------------------------------------------------
@@ -809,8 +873,9 @@ def overview(db, stop=None) -> Overview:
     return ov
 
 
-def place_photos(db, place: Place):
-    """The photos filed under this place, newest first, as the pages show photos (db.Photo)."""
+def place_photos(db, place: Place, stop=None):
+    """The photos filed under this place, newest first, as the pages show photos (db.Photo). ``stop()`` true: the
+    work ends early (raises ``Stopped``)."""
     from .db import Photo
 
     if _get() is None:
@@ -820,6 +885,6 @@ def place_photos(db, place: Place):
     rows = cur.execute("SELECT id, path, taken_at, width, height, size, favorite, lat, lon FROM photos "
                        "WHERE lat IS NOT NULL AND lon IS NOT NULL ORDER BY taken_at DESC, id DESC").fetchall()
     points = list({(r[7], r[8]) for r in rows})
-    places = dict(zip(points, resolve_many(points)))
+    places = dict(zip(points, resolve_many(points, stop)))
     return [Photo(r[0], r[1], r[2] or 0, r[3] or 0, r[4] or 0, r[5] or 0, bool(r[6]))
             for r in rows if places.get((r[7], r[8])) == place]

@@ -17,5 +17,5 @@ These pre-trained models are redistributed unmodified under their original licen
 `assets/places.tsv.gz` (not a model) is the list of towns that the Places page and place search use, built by
 `tools/build_places.py` from the GeoNames files `cities15000.zip`, `admin1CodesASCII.txt` and `countryInfo.txt`.
 
-Place names: GeoNames (geonames.org), CC BY 4.0, reduced to towns with 15,000 people or more. The data is licensed CC BY 4.0
+Place names: GeoNames (geonames.org), CC BY 4.0, reduced to capitals and towns with 15,000 people or more. The data is licensed CC BY 4.0
 (https://creativecommons.org/licenses/by/4.0/); it was reduced, not otherwise changed.

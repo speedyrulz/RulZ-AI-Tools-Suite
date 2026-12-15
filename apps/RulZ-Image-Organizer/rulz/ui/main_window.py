@@ -76,6 +76,7 @@ class MainWindow(QMainWindow):
         self.place_names: list[str] = []  # the places the library has photos from, for the search box's list
         self._place_stop = threading.Event()  # ends the background work that fills the places cache
         self._place_query = BackgroundQuery(self, lambda: self.db.path)
+        self._place_busy = False  # the background work for places is running
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -504,13 +505,27 @@ class MainWindow(QMainWindow):
             return
         self._place_stop.set()  # work for an older state of the library is not needed any more
         stop = self._place_stop = threading.Event()
-        self._place_query.start(lambda db: place_data.warm(db, stop.is_set), self._places_warm)
+        self._place_busy = True
+        self._place_query.start(lambda db: place_data.warm(db, stop.is_set), self._places_warm,
+                                on_error=self._places_failed)
+
+    def ensure_places(self):
+        """Make sure the background work for places is running (a search waits for it)."""
+        if not self._place_busy:
+            self._warm_places()
+
+    def _places_failed(self):
+        self._place_busy = False
+        self.photos.places_failed()
 
     def _places_warm(self, names):
+        self._place_busy = False
         if names is None:
+            self.photos.places_ready()  # no place list (or stopped): the search says what it can
             return
         self.place_names = names
         self.photos.update_names()
+        self.photos.places_ready()
         if self.root.currentWidget() is self.viewer:
             self.viewer.refresh_place()  # the photo open now can show its place
 

@@ -57,6 +57,7 @@ class PhotosPage(QWidget):
         self._cache_photos: list = []
         self._cache_tiles: dict = {}
         self._cache_all = None  # the unfiltered month sections
+        self._waiting_places = False  # a search is waiting for the background work that works out the places
         # On this day is read on a pool thread; these say what it was last read for and what it found.
         self._otd_key = None
         self._otd_groups: list = []
@@ -234,7 +235,22 @@ class PhotosPage(QWidget):
         text = self.search.text().strip()
         phrases = self._active_phrases()
         self.filter_btn.setText(f"Filters ({len(phrases)})" if phrases else "Filters")
-        result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases])
+        try:
+            result = search(db, text, [attributes.SEARCH_TERMS[p] for p in phrases], places_limit=places.WINDOW_LIMIT)
+        except places.NotReady:
+            # A big library whose places are not worked out yet: the background work does it (not this thread), and
+            # this search is made again when it is done.
+            self._waiting_places = True
+            self.note.setVisible(False)
+            self.grid.set_sections([])
+            self.count.setText("")
+            self.grid.set_empty("Working out where your photos were taken…",
+                                "This search needs the places of your photos. It can take a moment the first time; "
+                                "the result appears by itself.")
+            self._update_on_this_day(False)
+            self.ctx.ensure_places()
+            return
+        self._waiting_places = False
         wanted = result.photo_ids
         self.note.setText(result.note or "")
         self.note.setVisible(bool(result.note))
@@ -270,6 +286,19 @@ class PhotosPage(QWidget):
         self._otd_wanted = wanted is None and not text and bool(photos)
         self._update_on_this_day(self._otd_wanted)
 
+    def places_ready(self):
+        """The places are worked out (or can't be): search again if a search was waiting for them."""
+        if self._waiting_places:
+            self._waiting_places = False
+            self.refresh()
+
+    def places_failed(self):
+        """The background work could not work the places out (a busy library): say so. The next refresh tries again."""
+        if self._waiting_places:
+            self._waiting_places = False
+            self.grid.set_empty("Could not work out the places",
+                                "RulZ could not read your library just now. Change the search or press F5 to try again.")
+
     def update_names(self):
         """The words the search box offers: people, earlier Look for searches, favourites, albums and the places the
         library has photos from (the window reads those in the background and calls this when they are in)."""
@@ -284,8 +313,7 @@ class PhotosPage(QWidget):
         taken |= {places.norm(p) for p in attributes.SEARCH_TERMS} | set(search_module.FAVOURITE_WORDS) | search_module.MONTH_NAMES
         taken |= {"on this day"}
         for name in getattr(self.ctx, "place_names", ()):
-            if "," not in name:
-                names.add(search_module.place_term(name) if places.norm(name) in taken else name)
+            names.add(search_module.place_suggestion(name, taken))
         self.names.setStringList(sorted(names, key=str.lower))
 
     # ---- on this day ---------------------------------------------------------------

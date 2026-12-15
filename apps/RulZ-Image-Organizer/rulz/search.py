@@ -106,13 +106,14 @@ class DateTerm:
         return db.photos_taken(years=self.years, month=self.month)
 
 
-def _take_dates(group: str, names) -> tuple[str, list[DateTerm]]:
+def _take_dates(group: str, names, keep=()) -> tuple[str, list[DateTerm]]:
     """The date terms in a group, and the group without them. A date word that is someone's whole name
-    ("June") stays a name; in "June 2019" only the year is taken then."""
+    ("June") stays a name; in "June 2019" only the year is taken then. ``keep``: parts of the group that are names
+    of places ("Mar del Plata"), which are not dates either."""
     terms: list[DateTerm] = []
     cuts: list[tuple[int, int]] = []
     # Full names win: a date word inside a person's whole (several-word) name, "Mary June", belongs to the name.
-    protected: list[tuple[int, int]] = []
+    protected: list[tuple[int, int]] = list(keep)
     for name in sorted((n for n in names if " " in n), key=len, reverse=True):
         pat = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, name.split())) + r"(?!\w)", re.IGNORECASE)
         protected += [m.span() for m in pat.finditer(group)]
@@ -185,7 +186,10 @@ def _take_terms(text: str, pattern) -> tuple[list[str], str]:
 
 
 def search(db: Database, text: str, extra_conditions: list[str] | None = None,
-           today: date | None = None) -> SearchResult:
+           today: date | None = None, places_limit: int | None = None) -> SearchResult:
+    """The photos a search text finds. ``places_limit``: when the text needs the places of photos and more positions
+    than this are not worked out yet, ``places.NotReady`` is raised instead of working them out here (the window
+    passes it, so that a big library is worked out in the background); None: always the full answer."""
     extra = list(extra_conditions or [])
     if not text.strip() and not extra:
         return SearchResult(None)
@@ -196,7 +200,7 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         by_name.setdefault(_norm(p.name), []).append(p.id)
     album_names, text = _take_albums(text)
     place_names, text = _take_places(text)
-    finder = places.for_search(db)  # None: no photo has a position, or the place list is missing
+    finder = places.for_search(db, places_limit)  # None: no photo has a position, or the place list is missing
     groups = _groups(text, lambda g: _quoted(g) is not None or _norm(g) in by_name
                      or db.ai_search_id(g) is not None or bool(db.ai_tag_matches(g))
                      or (finder is not None and _SPLITTERS.search(g) is not None and finder.exact(g) is not None))
@@ -215,38 +219,63 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
     kinds: set[str] = set()          # what filtered whole photos: "dates", "favourites", "albums", "places"
     notes: list[str] = []
 
+    def add_note(shown: str) -> None:
+        note = f"“{shown.strip()}” is taken as a person. For the place, search {place_term(shown.strip())}."
+        if note not in notes:
+            notes.append(note)
+
+    def person_note(text: str) -> None:
+        """Someone is called exactly this: say so when it is also a place the library has photos from."""
+        if finder is not None and finder.exact(text) is not None:
+            add_note(text)
+
     def places_in(g: str, name: str, conds: list[str]) -> SearchResult | bool:
         """The places a group names (only places the library has photos from). False: none, go on as before; True:
-        dealt with; a SearchResult: what is left of the group can't be found."""
+        dealt with; a SearchResult: what is left of the group can't be found.
+        Person or place is decided for each place name: one that a person has in their name is that person, and
+        the note says so; the others are places. A group that is a person, an AI tag or a Look for search as a
+        whole ("woman in nice dress", "smiling nice") stays that, except a group that is exactly one place name,
+        which is the place before an AI tag."""
         full_names = [n for n in by_name if " " in n]
         spans = finder.find(g, _not_a_place_word, _name_spans(g, full_names))
         if not spans:
             return False
-        left = _cut(g, spans)
-        if not attributes.parse_group(left)[0]:
-            # Nothing but the places (and expression words): a person with these words in their name comes first,
-            # then the place, which comes before an AI tag.
-            ids = whole_words(name)
-            if ids:
-                queries.append((ids, conds + [c for c in extra if c not in conds]))
-                shown = g[spans[0].start:spans[0].end]
-                notes.append(f"“{shown}” is taken as a person. For the place, search {place_term(shown)}.")
-                return True
+        persons = {id(sp): whole_words(sp.key) for sp in spans}
+        place_spans = [sp for sp in spans if not persons[id(sp)]]
+
+        def note_persons() -> None:
+            # Only said once the group really is searched as that person (not when an AI tag or a Look for search
+            # takes the whole group).
             for sp in spans:
-                photo_sets.append(_with_faces(db, sp.photos, conds + [c for c in extra if c not in conds]))
+                if persons[id(sp)]:
+                    add_note(g[sp.start:sp.end])
+
+        outside = [w for w in places.words(g) if w[2] not in _LINKS
+                   and not any(sp.start <= w[0] and w[1] <= sp.end for sp in spans)]
+        exact = len(spans) == 1 and not outside
+        allc = conds + [c for c in extra if c not in conds]
+        if not place_spans:
+            ids = whole_words(name)
+            if exact and ids:  # a person with these words in their name comes before the place
+                queries.append((ids, allc))
+                note_persons()
+                return True
+            if _ai_photos(db, g) is None:
+                note_persons()
+            return False
+        if not exact and (whole_words(name) or _ai_photos(db, g) is not None):
+            return False
+        note_persons()
+        left = _cut(g, place_spans)
+        if not attributes.parse_group(left)[0]:  # nothing but the places (and expression words)
+            for sp in place_spans:
+                photo_sets.append(_with_faces(db, sp.photos, allc))
             kinds.add("places")
             return True
-        # A place inside a longer group: not when the whole group is a person, or an AI tag or a Look for search
-        # ("woman in nice dress"), and not a name that a person has.
-        if whole_words(name) or _ai_photos(db, g) is not None:
-            return False
-        spans = [sp for sp in spans if not whole_words(sp.key)]
-        if not spans:
-            return False
-        for sp in spans:
+        for sp in place_spans:
             photo_sets.append(_with_faces(db, sp.photos, extra))
         kinds.add("places")
-        found = one(_cut(g, spans), nested=True)
+        found = one(left, nested=True)
         return found if found is not None else True
 
     def one(g: str, nested: bool = False) -> SearchResult | None:
@@ -262,9 +291,11 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
         whole = by_name.get(_norm(g))
         if whole:  # someone is called exactly this ("Happy", "Sad Sam"): it's them, not an expression
             queries.append((whole, extra))
+            person_note(g)
             return None
         if not nested:
-            g, dates = _take_dates(g, by_name)  # years and months filter the photo, whoever else the group names
+            keep = finder.multiword_spans(g) if finder is not None and _DATE_RE.search(g) else []
+            g, dates = _take_dates(g, by_name, keep)  # years and months filter the photo, whoever else the group names
             for term in dates:
                 photo_sets.append(_with_faces(db, term.photos(db, today), extra))
                 kinds.add("dates")
@@ -273,6 +304,7 @@ def search(db: Database, text: str, extra_conditions: list[str] | None = None,
             whole = by_name.get(_norm(g)) if dates else None  # "Mom 2010-2014": what is left is Mom
             if whole:
                 queries.append((whole, extra))
+                person_note(g)
                 return None
             if _norm(g) in FAVOURITE_WORDS:  # before AI tags: a tag called "favourites" doesn't hide the real ones
                 photo_sets.append(_with_faces(db, db.favorite_ids(), extra))
@@ -396,7 +428,33 @@ def _cut(text: str, spans) -> str:
 
 def place_term(name: str) -> str:
     """The search words for a place: place:Paris, or place:"New York" when the name has more than one word."""
-    return f'place:"{name}"' if any(c in name for c in " ,;&+\"") else f"place:{name}"
+    name = name.strip()
+    if '"' in name:
+        return f"place:\u201c{name}\u201d"
+    return f'place:"{name}"' if any(c in name for c in " ,;&+") else f"place:{name}"
+
+
+def plain_place_name(name: str) -> bool:
+    """True when typing this name of a place by itself finds the place. Not when the search would take it apart or
+    read it as something else: a comma, "and", "&", "+" or a quote in it, a date word on its own ("May"), an
+    expression word, a favourites word. (A name of several words with a month in it, "Mar del Plata", is fine: the
+    search keeps the names of the places it has photos from together.)"""
+    n = name.strip()
+    if not n or _SPLITTERS.search(n) or any(c in n for c in ',;"\u201c\u201d') or _ALBUM_RE.search(n) \
+            or _PLACE_RE.search(n):
+        return False
+    if _not_a_place_word(n, "") or _norm(n) in FAVOURITE_WORDS:
+        return False
+    return not (_DATE_RE.search(n) and " " not in n)
+
+
+def place_suggestion(name: str, taken: set[str]) -> str:
+    """What the search box offers for a place the library has photos from: the name itself when typing it finds
+    the place, else place:"Name". ``taken``: normalized words that mean a person, an album or the like."""
+    name = name.strip()
+    if places.norm(name) in taken or not plain_place_name(name):
+        return place_term(name)
+    return name
 
 
 _QUOTES = "\"“”"

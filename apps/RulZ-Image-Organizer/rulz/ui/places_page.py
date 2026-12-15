@@ -43,6 +43,7 @@ class PlacesPage(QStackedWidget):
         self.detail.refresh(reset_scroll=True)
 
     def back(self):
+        self.detail.stop()  # a place that is not shown needs no answer
         self.setCurrentWidget(self.overview)
         self.overview.refresh()
 
@@ -129,9 +130,10 @@ class PlacesOverview(QWidget):
                                 f"RulZ has not read where {plural(ov.unread, 'photo')} were taken yet. A scan reads "
                                 "them: it starts with the app, or press F5.")
         else:
+            how_many = f"{plural(ov.no_location, 'photo')} without a location. " if ov.no_location else ""
             self.grid.set_empty("No photo has a location",
-                                "Phones save where a photo was taken only while location is on for the camera, and "
-                                "messaging apps usually remove it. Photos with a position show up here.")
+                                f"{how_many}Phones save where a photo was taken only while location is on for the "
+                                "camera, and messaging apps usually remove it. Photos with a position show up here.")
 
     def _menu(self, tile, pos):
         m = QMenu(self)
@@ -146,6 +148,7 @@ class PlaceDetail(QWidget):
         self.place: places.Place | None = None
         self._shown = None                   # (place, data version) the grid shows, or is being read for
         self._query = BackgroundQuery(self, lambda: self.ctx.db.path)
+        self._stop = threading.Event()       # ends the read that is going: another place, back, closing the window
         self.setObjectName("Page")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -195,7 +198,9 @@ class PlaceDetail(QWidget):
         lay.addWidget(self.grid, 1)
 
     def stop(self):
+        self._stop.set()
         self._query.cancel()
+        self._shown = None  # what was being read is not on the grid: the next visit reads again
 
     # ---- data -----------------------------------------------------------------
     def refresh(self, reset_scroll: bool = False):
@@ -212,7 +217,9 @@ class PlaceDetail(QWidget):
             self.grid.set_sections([])
             self.grid.clear_selection()
         self._shown = key
-        self._query.start(lambda db: places.place_photos(db, place),
+        self._stop.set()  # a read of another place, or of older data, that is still going has nobody to tell
+        stop = self._stop = threading.Event()
+        self._query.start(lambda db: places.place_photos(db, place, stop.is_set),
                           lambda photos: self._loaded(place, photos, reset_scroll), on_error=self._failed)
 
     def _failed(self):
@@ -235,28 +242,37 @@ class PlaceDetail(QWidget):
         self.sel_bar.update_count(len(tiles))
         self.fav_btn.setText("Remove favourite" if tiles and all(t.fav for t in tiles) else "Favourite")
 
+    def _live(self, tiles: list) -> list:
+        """The tiles that are still on the grid: a scan may take a photo away while a menu is open."""
+        keys = {t.key for t in self.grid.flat}
+        return [t for t in tiles if t.key in keys]
+
     def _favorite(self, tiles: list):
-        ids = [t.key for t in tiles]
+        ids = [t.key for t in self._live(tiles)]
         if ids:
             self.ctx.toggle_favorites(ids)
             self._sel_changed()
 
     def _add_to_album(self, tiles: list):
-        ids = [t.key for t in tiles]
+        ids = [t.key for t in self._live(tiles)]
         if ids and self.ctx.add_to_album(ids):
             self.grid.clear_selection()
 
     def _transfer(self, tiles: list):
+        tiles = self._live(tiles)
         ids = [t.key for t in tiles]
         if ids and self.ctx.copy_photos(ids, {t.key: t.data.path for t in tiles}):
             self.grid.clear_selection()
 
     def _open(self, tile):
         ids = [t.key for t in self.grid.flat]
-        self.ctx.open_viewer(ids, ids.index(tile.key))
+        if tile.key in ids:
+            self.ctx.open_viewer(ids, ids.index(tile.key))
 
     def _menu(self, tile, pos):
-        picked = self.grid.selected_tiles() if tile.key in self.grid.selected else [tile]
+        if not self._live([tile]):
+            return
+        picked = self._live(self.grid.selected_tiles() if tile.key in self.grid.selected else [tile])
         all_fav = all(t.fav for t in picked)
         m = QMenu(self)
         menu_action(m, "show", "Open", lambda: self._open(tile))

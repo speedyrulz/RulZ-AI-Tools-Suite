@@ -107,10 +107,10 @@ photos only to the AI server you choose, and asks before sending any to another 
   Las Vegas Strip is filed under Paradise, Heathrow under Feltham), while the tiles stay exact. The page says
   how many photos have no location (a phone stores it only when location is on for the camera, and messaging
   apps usually remove it) and how many are not read yet (a scan reads them). Limits: the country can be
-  wrong close to a border; places under 15,000 people are filed under a bigger town; names are the main
+  wrong close to a border; towns under 15,000 people (capitals excepted) are filed under a bigger one; names are the main
   names in GeoNames ("Munich", not "München"). Nothing is sent anywhere. The place list is a small file in
   `assets` (`places.tsv.gz`); if it is missing or damaged, the page says so and the rest of RulZ works as
-  before. Place names: GeoNames (geonames.org), CC BY 4.0, reduced to towns with 15,000 people or more.
+  before. Place names: GeoNames (geonames.org), CC BY 4.0, reduced to capitals and towns with 15,000 people or more.
 - **Duplicates** (Library ▸ **Find duplicates…**): finds photos you have more than once, identical files and
   photos that look alike, and sends the ones you tick to the Recycle Bin. Names, favourites and albums move to
   the photo that stays. See [Duplicates](#duplicates).
