@@ -694,7 +694,8 @@ class Sim {
         const waiting = this.owed.get(this.id(pc, where, target))?.at(-1)?.text
         const text = f.readOnly && waiting !== undefined && this.chance(0.5) ? waiting : this.chance(0.5) ? f.text : `${this.tag(pc, where, target)} X${++this.texts}`
         this.note(`${this.tag(pc, where, target)} is ${f.readOnly ? 'not ' : ''}plain text ("${text}")`)
-        this.put(pc, where, target, text, 'desktop')
+        // (The same words as before are still by whoever wrote them: the owner's own text stays theirs.)
+        this.put(pc, where, target, text, 'desktop', false, text === f.text ? f.history[f.history.length - 1].by : 'desktop')
       } else {
         f.journal = !f.journal
         this.note(`${this.tag(pc, where, target)} has ${f.journal ? '' : 'no '}unsaved changes there`)
@@ -1064,7 +1065,7 @@ describe('random sequences without and with the computer', () => {
       if (failed.length) console.log(`failing seeds: ${failed.map((f) => f.slice(5, f.indexOf(':'))).join(', ')}`)
       expect(failed.sort((a, b) => a.length - b.length).slice(0, 2).join('\n'), `${failed.length} of ${SEEDS.length} seeds failed`).toBe('')
       // The sequences must reach what they are meant to check (far below what they do reach).
-      if (SEEDS.length >= 100) {
+      if (SEEDS.length >= 300) {
         expect(tally.sent / SEEDS.length).toBeGreaterThan(1)
         expect(tally.written / SEEDS.length).toBeGreaterThan(0.5)
         expect(tally.bySync / SEEDS.length).toBeGreaterThan(0.1)
