@@ -229,6 +229,8 @@ closing the window quits Studio, as before.
   so free VRAM is shown on the Queue page but never makes a job wait.
 - **nvfp4 recipes** (Krea 2 Turbo, MiniMax H3 Image) prefer an RTX 50 card; after that, the server measured faster
   for that recipe, then the one with fewer jobs. **Video recipes** are stricter: only an RTX 50 card, never another.
+- **Notification.** When the render queue runs empty after at least a minute of work (not when you only cancelled), the RulZ
+  AI Tools Suite launcher shows one notification for the whole queue.
 
 ## Where things are kept
 

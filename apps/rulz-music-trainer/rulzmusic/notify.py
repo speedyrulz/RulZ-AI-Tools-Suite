@@ -510,13 +510,14 @@ def default_fleet_home() -> Path:  # MT: the music app's own state home, never R
 class FleetEventReader:
     """New lines of <fleet_home>/events.jsonl behind a cursor kept in <fleet_home>/notify_cursor.json, read and moved
     under notify.lock, so two processes never send the same event. With no cursor yet it starts at the last event:
-    history is not replayed. MT: fleet_home defaults to <state home>/fleet."""
+    history is not replayed. MT: fleet_home defaults to <state home>/fleet. A second reader with its own cursor_name
+    and lock_name (the job notes' one, jobnotes.py) keeps its own place and never moves this one's."""
 
-    def __init__(self, fleet_home=None):
+    def __init__(self, fleet_home=None, cursor_name: str = "notify_cursor.json", lock_name: str = "notify.lock"):
         self.home = Path(fleet_home) if fleet_home is not None else default_fleet_home()
         self.events_file = self.home / "events.jsonl"
-        self.cursor_file = self.home / "notify_cursor.json"
-        self.lock = _FileLock(self.home / "notify.lock")
+        self.cursor_file = self.home / cursor_name
+        self.lock = _FileLock(self.home / lock_name)
         self._seen_stat = None
 
     def _events(self) -> list[dict]:

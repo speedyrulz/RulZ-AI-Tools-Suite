@@ -9,6 +9,7 @@ import { QUANT_KEY_NAMES, type QuantJob, type QuantKeyName, type QuantKeysStatus
 import type { ConnectionStatus, OwnServerSettings, PreflightReport, ServerState, Theme } from '@shared/types'
 import { ComfyClient, probeServer } from './comfy/client'
 import { normalizeServerUrl } from './comfy/parse'
+import { finalNoter } from './finalNote'
 import { GridService } from './grid/service'
 import { HistoryStore } from './history/store'
 import { broadcast, handle } from './ipc'
@@ -383,6 +384,8 @@ async function main(): Promise<void> {
   })
   history = new HistoryStore({ dir: app.getPath('userData') })
   const FINAL = ['done', 'error', 'cancelled']
+  /** A note for the launcher when a job first reaches a final status (not for its later edits). */
+  const noteFinal = finalNoter()
   /** Keeps history.json in step with a merge or LoRA merge in a final status (also later updates such as
    *  Move into models). The store ignores identical updates, so only real changes are broadcast. */
   const recordFinal = (
@@ -394,6 +397,7 @@ async function main(): Promise<void> {
       | { kind: 'quantVerify'; job: QuantVerifyJob }
   ): void => {
     if (!FINAL.includes(entry.job.status)) return
+    noteFinal(entry)
     const write = history
       .record(entry)
       .then((changed) => {

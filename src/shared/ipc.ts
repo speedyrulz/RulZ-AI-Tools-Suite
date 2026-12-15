@@ -1,4 +1,5 @@
 // Single source of truth for IPC channels between the renderer and the main process.
+import type { JobNewsState, TestNoticeAnswer } from './jobNews'
 import type { OpenAppRequest } from './launchRequest'
 import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } from './maintenance'
 import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
@@ -194,11 +195,25 @@ export interface IpcInvoke {
   'rentals:destroy': (confirmId: string) => DestroyResult
   /** Adds the machine of this instance to the shared ignored list, or takes it off. Never throws. */
   'rentals:setIgnored': (id: number, ignored: boolean) => RentalsAnswer<RentalsState>
+
+  /** The news list of finished jobs as it is now. */
+  'jobnews:state': () => JobNewsState
+  /** The list was opened: every item counts as read. */
+  'jobnews:markRead': () => JobNewsState
+  /** Empties the list (the jobs that were shown do not come back). */
+  'jobnews:clear': () => JobNewsState
+  /** Shows one Windows notification as a test. Never throws: when Windows can't show it, the answer says so. */
+  'jobnews:test': () => TestNoticeAnswer
+  /** True once when a notification about several jobs was clicked before the window could show the list. */
+  'jobnews:takeOpenPanel': () => boolean
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
 export interface IpcEvents {
   'rentals:changed': RentalsState
+  'jobnews:changed': JobNewsState
+  /** A notification about several jobs was clicked: show the news list. */
+  'jobnews:openPanel': true
   'self:progress': number
   'apps:changed': AppView[]
   'job:update': JobState

@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = "-1"  # an empty value does not hide the GPUs on Windows
+os.environ["RULZ_EVENTS_DIR"] = ""  # job notes (rulz_events.py): none into the real %APPDATA%; a test of notes sets a folder
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("USE_HUB_KERNELS", "NO")
 
@@ -24,6 +25,12 @@ import pytest
 APP = Path(__file__).resolve().parents[1]
 if str(APP) not in sys.path:
     sys.path.insert(0, str(APP))
+
+
+@pytest.fixture(autouse=True)
+def _no_job_notes(monkeypatch):
+    monkeypatch.setenv("RULZ_EVENTS_DIR", "")
+
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SPECIALS = ["<|endoftext|>", "<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>",

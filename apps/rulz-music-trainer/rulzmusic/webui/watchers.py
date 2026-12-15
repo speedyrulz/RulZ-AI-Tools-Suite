@@ -27,6 +27,7 @@ _thread = None
 _stop = None
 _notifier = None
 _reader = None
+_job_notes = None  # jobnotes.FleetNotes: the launcher's notes for the Fleet's runs, a reader of their own
 _loaded = False
 _action = "nothing"
 _command = ""
@@ -328,11 +329,33 @@ def _local_events():
                     _tries[key] = True
                     continue
                 post(event)
+                job_note(name, event, rec)
             _tries.pop(key, None)
             _jobs[key] = running
         except Exception as exc:
             log.warning("Watcher job %s failed: %s", name, type(exc).__name__)
     _baseline = True
+
+
+def job_note(name, event, rec):
+    """The launcher's note for a job of this PC that ended (rulzmusic/jobnotes.py). Never raises, never blocks."""
+    try:
+        from .. import jobnotes
+        jobnotes.post_local_end(name, event.get("kind"), rec.get("job_dir"), rec.get("started"), event.get("runs"))
+    except Exception as exc:
+        log.warning("Job note failed: %s", type(exc).__name__)
+
+
+def _fleet_job_notes():
+    """The launcher's notes for the Fleet's runs and races that ended, through a reader of their own (the channels'
+    reader below is untouched, and runs whether or not a channel exists). Only when the launcher's folder exists."""
+    global _job_notes
+    from .. import jobnotes
+    if not jobnotes.events_folder_exists():
+        return
+    if _job_notes is None:
+        _job_notes = jobnotes.FleetNotes(_identity().state_home() / "fleet")
+    _job_notes.poll()
 
 
 def _fleet_events():
@@ -365,7 +388,7 @@ def _step():
         _load()
     # The slow reads (job records, Fleet and send files, processes) happen outside _lock, so after_queue_view() and
     # the arm/disarm buttons never wait for them.
-    for func in (_local_events, _fleet_events):
+    for func in (_local_events, _fleet_events, _fleet_job_notes):
         try:
             func()
         except Exception as exc:

@@ -1,8 +1,10 @@
 import { AlertTriangle, CheckCircle2, CircleDashed, ExternalLink, FolderOpen } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { jobAppOn, jobNotificationsOn, JOB_APPS, appNameOf } from '@shared/jobNews'
 import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
 import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus, KeyName, KeyResult, KeysStatus, KeyStatus } from '@shared/ipc'
 import { TRAY_MEMORY_MB } from '@shared/tray'
+import { NOTIFY_HINT, NOTIFY_LABEL, mutedAfter } from '../lib/jobNews'
 import { idleWarningHint, idleWarningOn } from '../lib/rentals'
 import { errorMessage, invoke } from '../lib/api'
 import { act, useApps } from '../stores/apps'
@@ -105,6 +107,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             disabled={settings.trayMode !== true}
             onChange={(v) => void act(() => update({ warnIdleRentals: v }))}
           />
+          <JobNotifications />
           <ShortcutField value={settings.quickLaunchKey ?? null} onSave={(key) => update({ quickLaunchKey: key })} />
           <Toggle
             label="Get the latest READMEs and screenshots from GitHub"
@@ -558,6 +561,48 @@ function Toggle({
         {hint && <div className="text-xs text-faint">{hint}</div>}
       </div>
       <Switch checked={checked} onChange={onChange} disabled={disabled} aria-label={label} />
+    </div>
+  )
+}
+
+/** "Notify me when a job ends", one switch per app that writes job notes, and a test button. */
+function JobNotifications() {
+  const settings = useApps((s) => s.settings)
+  const update = useApps((s) => s.updateSettings)
+  const [busy, setBusy] = useState(false)
+  const [answer, setAnswer] = useState<{ ok: boolean; message: string } | null>(null)
+  if (!settings) return null
+  const on = jobNotificationsOn(settings)
+  const test = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      setAnswer(await invoke('jobnews:test'))
+    } catch (e) {
+      setAnswer({ ok: false, message: errorMessage(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="space-y-3">
+      <Toggle label={NOTIFY_LABEL} hint={NOTIFY_HINT} checked={on} onChange={(v) => void act(() => update({ jobNotifications: v }))} />
+      <div className="space-y-2.5 border-l border-border pl-4">
+        {JOB_APPS.map((id) => (
+          <Toggle
+            key={id}
+            label={appNameOf(id)}
+            checked={jobAppOn({ jobNotifications: true, jobNotificationsOff: settings.jobNotificationsOff }, id)}
+            disabled={!on}
+            onChange={(v) => void act(() => update({ jobNotificationsOff: mutedAfter(useApps.getState().settings?.jobNotificationsOff, id, v) }))}
+          />
+        ))}
+      </div>
+      <div className="flex items-center gap-3">
+        <Button disabled={busy} onClick={() => void test()}>
+          Send a test notification
+        </Button>
+        {answer && <span className={`text-xs ${answer.ok ? 'text-faint' : 'text-danger-text'}`}>{answer.message}</span>}
+      </div>
     </div>
   )
 }
