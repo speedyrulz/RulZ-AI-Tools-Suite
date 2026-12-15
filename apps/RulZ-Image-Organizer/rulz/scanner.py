@@ -82,8 +82,8 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
 
     ``rewritten`` hears the ids of deleted photos and faces: new rows may get those ids, and their cached
     thumbnails must not show up for them."""
-    # First, photos a stopped RulZ left on their way to the Recycle Bin get their names back. The ones that can't be
-    # sorted out now are neither dropped nor matched to another file.
+    # First, photos a stopped RulZ left on their way to the Recycle Bin get their names back. The rows of the ones that
+    # can't be sorted out now are left alone, whatever is under their names.
     held = recycle.recover_guards(db)
     changed = 0
     for folder in db.folders():
@@ -150,6 +150,8 @@ def sync_files(db: Database, progress: Progress, should_stop: Callable[[], bool]
                 progress(n, total, f"Checking photos… {n:,} of {total:,}")
             row = known.get(path)
             if row is not None:
+                if row["id"] in held:
+                    continue
                 if row["size"] != size or abs((row["mtime"] or 0) - mtime) > 1:
                     fp = imaging.fingerprint(path, size)
                     if not fp:
@@ -381,7 +383,8 @@ def process_pending(db: Database, progress: Progress, changed: Callable[[], None
     """Analyze photos that need it. ``rewritten(photo_ids, face_ids)`` hears which thumbnails and face
     crops were (re)written, so the UI can drop stale cached copies: an edited photo keeps its id, and
     SQLite hands a deleted face's id to the next new face."""
-    pending = db.q("SELECT id, path, mtime, width, height FROM photos WHERE faces_done=0 ORDER BY id")
+    pending = db.q("SELECT id, path, mtime, width, height FROM photos WHERE faces_done=0 "
+                   f"AND id NOT IN ({recycle.HELD}) ORDER BY id")
     total = len(pending)
     if not total:
         return 0
@@ -471,7 +474,7 @@ def backfill_attributes(db: Database, engine: FaceEngine | Callable[[], FaceEngi
     want_body = engine.body is not None
     pending = "f.attrs_done=0" + (" OR f.body_done=0" if want_body else "")
     rows = db.q(f"SELECT DISTINCT p.id, p.path FROM photos p JOIN faces f ON f.photo_id=p.id "
-                f"WHERE {pending} ORDER BY p.id")
+                f"WHERE ({pending}) AND p.id NOT IN ({recycle.HELD}) ORDER BY p.id")
     total = len(rows)
     last_notify = time.monotonic()
     for n, row in enumerate(rows, 1):
@@ -526,10 +529,11 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
     """Read what photos analyzed before 1.12.0 don't have yet: the hashes look-alike photos are found with, where the
     photo was taken, and a date before 1901. Each file is decoded once, on a few threads; the results are saved in
     small batches, so a stopped scan goes on from there. Nothing is saved for a file that isn't the one the row is
-    about (the next scan sees the change), or that can't be reached now (it is tried again)."""
+    about (the next scan sees the change), or that can't be read now (it is tried again)."""
     away = {f["id"] for f in db.folders() if not os.path.isdir(f["path"])}
     rows = [r for r in db.q("SELECT id, folder_id, path, size, mtime FROM photos WHERE faces_done=1 AND meta_done=0 "
-                            "AND error IS NULL ORDER BY id") if r["folder_id"] not in away]
+                            f"AND error IS NULL AND id NOT IN ({recycle.HELD}) ORDER BY id")
+            if r["folder_id"] not in away]
     total = len(rows)
     if not total:
         return 0
@@ -589,7 +593,8 @@ def backfill_meta(db: Database, progress: Progress, changed: Callable[[], None],
 
 def _read_meta(path: str, size, mtime) -> tuple | None:
     """Runs on a pool thread: ``((phash, dhash, lat, lon), EXIF date or None)`` of the file the row is about. None: it
-    is another file now (also when it changed while it was read), or it can't be opened."""
+    is another file now (also when it changed while it was read), or it can't be read at the moment: the drive or the
+    memory failed, not the picture."""
     def seen() -> tuple | None:
         try:
             st = os.stat(path)
@@ -603,8 +608,8 @@ def _read_meta(path: str, size, mtime) -> tuple | None:
     try:
         li = imaging.load(path, config.DETECT_MAX_SIDE)
         result = _meta(li), li.taken_at
-    except Exception as e:  # noqa: BLE001 - not a picture RulZ can read any more: nothing to read later either
-        if isinstance(e, (FileNotFoundError, PermissionError)) or _unreachable(path):
+    except Exception as e:  # noqa: BLE001 - a damaged picture (Pillow's OSError has no errno): nothing to read later
+        if isinstance(e, MemoryError) or getattr(e, "errno", None) is not None or _unreachable(path):
             return None
         result = (None, None, None, None), None
     return result if seen() == before else None

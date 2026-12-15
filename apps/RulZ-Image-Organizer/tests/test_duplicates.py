@@ -58,7 +58,8 @@ def test_without_the_recycle_bin_nothing_is_removed(db, lib, monkeypatch, fake_b
 
 @pytest.mark.parametrize("what", ["keeper gone", "keeper changed", "photo changed", "photo gone", "other bytes",
                                   "row gone", "keeper row gone", "row moved", "keeper row moved", "keeper unread",
-                                  "keeper error", "one file", "linked folder"])
+                                  "keeper error", "one file", "linked folder", "scanned anew", "keeper scanned anew",
+                                  "not duplicates"])
 def test_anything_unsure_is_skipped(db, lib, fake_bin, monkeypatch, what):
     """A pair that can't be removed, and one after it that can."""
     data = b"a" * 70000 + b"b" + b"a" * 70000  # the fingerprint only reads the start and the end
@@ -87,6 +88,11 @@ def test_anything_unsure_is_skipped(db, lib, fake_bin, monkeypatch, what):
     elif what == "one file":
         os.unlink(pb)
         os.link(pa, pb)
+    elif what in ("scanned anew", "keeper scanned anew"):  # the user saw another version of it
+        os.utime(pb if what == "scanned anew" else pa, (5, 5))
+        _sync(db)
+    elif what == "not duplicates":
+        duplicates.dismiss(db, [a, b])
     else:  # as if another photo's folder were a junction to b's
         pe = lib.path(lib.add("e.jpg", data))
         real = recycle._same
@@ -170,6 +176,38 @@ def test_cancel_stops_between_photos_and_while_comparing(db, lib):
     answers = iter([False, True])
     res = remove_duplicates(db, [lib.req(c, a)], should_stop=lambda: next(answers))
     assert (res.removed, res.skipped, res.stopped) == (0, 1, True) and lib.ids() == {a, c} and not res.problems
+    assert sorted(os.listdir(lib.folder)) == ["a.jpg", "c.jpg"] and not db.one("SELECT 1 FROM recycle_guards")
+
+
+@pytest.mark.parametrize("what", ["not duplicates", "a name"])
+def test_an_answer_given_while_the_photo_goes_gives_it_back(db, lib, fake_bin, what):
+    a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME)
+    mom, bob = db.create_person("Mom"), db.create_person("Bob")
+    k, o = _face(db, a, BOX, mom, "user"), _face(db, b, BOX, mom, "user")
+    fake_bin.before = lambda p: duplicates.dismiss(db, [a, b]) if what == "not duplicates" else \
+        db.assign_faces([k], bob)
+    res = remove_duplicates(db, [lib.req(b, a)])
+    assert res.stopped and not res.removed and (lib.folder / "b.jpg").read_bytes() == SAME and lib.ids() == {a, b}
+    assert (duplicates.DISMISSED if what == "not duplicates" else duplicates.CONFLICT) in res.problems[0][1]
+    assert _f(db, o) == (b, mom, "user", 0)
+
+
+@pytest.mark.parametrize("what", ["before the job", "tidying up"])
+def test_a_busy_library_doesnt_hide_what_was_removed(db, lib, monkeypatch, fake_bin, what):
+    a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME)
+
+    def busy(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    if what == "tidying up":
+        monkeypatch.setattr(db, "cleanup_people", busy)
+        res = remove_duplicates(db, [lib.req(b, a)])
+        assert (res.removed, res.deleted_photos, res.stopped, res.problems) == (1, [b], False, []) and lib.ids() == {a}
+    else:
+        monkeypatch.setattr(recycle, "recover_guards", busy)
+        res = remove_duplicates(db, [lib.req(b, a)])
+        assert (res.removed, res.skipped, res.stopped) == (0, 1, True) and not fake_bin.asked
+        assert "Nothing was removed" in res.problems[0][1] and "busy" in res.problems[0][1] and lib.ids() == {a, b}
 
 
 # ---- the user's work moves ---------------------------------------------------------------------------------------
@@ -223,22 +261,47 @@ def test_a_name_the_user_gave_moves_to_the_same_face(db, pair):
     a, b, mom, bob, remove = pair
     k = _face(db, a, BOX, bob, "auto")
     o = _face(db, b, NEAR, mom, "user")
-    db.reject_faces([k], mom)  # an old answer about the kept face that the name settles
+    db.reject_faces([k], bob)
     db.x("UPDATE people SET cover_face_id=? WHERE id=?", (o, mom))
     remove()
-    assert _f(db, k) == (a, mom, "user", 0) and _f(db, o) is None and _rejected(db, k) == set()
+    assert _f(db, k) == (a, mom, "user", 0) and _f(db, o) is None and _rejected(db, k) == {bob}
     assert _cover(db, mom) == k
 
 
-@pytest.mark.parametrize("kept", ["named", "not a face", "nobody"])
-@pytest.mark.parametrize("other", ["named", "not a face"])
-def test_what_the_user_said_about_the_kept_face_stays(db, pair, kept, other):
-    a, b, mom, bob, remove = pair
-    k = _face(db, a, BOX, bob if kept == "named" else None, "user", int(kept == "not a face"))
-    _face(db, b, BOX, mom if other == "named" else None, "user", int(other == "not a face"))
-    before = _f(db, k)
-    remove()
-    assert _f(db, k) == before and db.one("SELECT COUNT(*) FROM faces")[0] == 1
+# What the user can have said about one face: who it is, that it is nobody's face, or only who it isn't.
+SAID = {"Mom": lambda db, f, mom, bob: db.assign_faces([f], mom),
+        "Bob": lambda db, f, mom, bob: db.assign_faces([f], bob),
+        "not a face": lambda db, f, mom, bob: db.ignore_faces([f]),
+        "not Mom": lambda db, f, mom, bob: db.reject_faces([f], mom),
+        "taken from Mom": lambda db, f, mom, bob: (db.x("UPDATE faces SET person_id=?, assigned_by='auto' WHERE id=?",
+                                                        (mom, f)), db.unassign_faces([f])),
+        "nothing": lambda *_: None}
+DISAGREE = [{"Mom", "Bob"}, {"Mom", "not a face"}, {"Bob", "not a face"}, {"Mom", "not Mom"}, {"Mom", "taken from Mom"}]
+
+
+@pytest.mark.parametrize("kind", [IDENTICAL, ALIKE])
+@pytest.mark.parametrize("kept", SAID)
+@pytest.mark.parametrize("other", SAID)
+def test_two_answers_about_one_face(db, pair, lib, fake_bin, kept, other, kind):
+    """Both hold afterwards, or the photo stays. The same for "look-alikes" that turn out to be identical files."""
+    a, b, mom, bob, _ = pair
+    k, o = _face(db, a, BOX), _face(db, b, NEAR)
+    SAID[kept](db, k, mom, bob)
+    SAID[other](db, o, mom, bob)
+    before = [_f(db, f) + (_rejected(db, f),) for f in (k, o)]
+    res = remove_duplicates(db, [lib.req(b, a, kind)])
+    if {kept, other} in DISAGREE:
+        assert (res.removed, res.skipped, res.stopped) == (0, 1, False) and not fake_bin.asked
+        assert res.problems == [(lib.path(b), duplicates.CONFLICT)]
+        assert [_f(db, f) + (_rejected(db, f),) for f in (k, o)] == before
+        assert sorted(os.listdir(lib.folder)) == ["a.jpg", "b.jpg"]
+        return
+    assert res.removed == 1 and _f(db, o) is None
+    said = {kept, other}
+    _, person, by, ignored = _f(db, k)
+    assert person == (mom if "Mom" in said else bob if "Bob" in said else None)
+    assert ignored == int("not a face" in said) and (person is None or by == "user")
+    assert _rejected(db, k) == ({mom} if said & {"not Mom", "taken from Mom"} else set())
 
 
 def test_a_guess_never_replaces_a_guess(db, pair):
@@ -257,23 +320,24 @@ def test_not_a_face_moves(db, pair):
     assert _f(db, k) == (a, None, "user", 1)
 
 
-def test_not_this_person_moves_unless_the_kept_face_is_that_person(db, pair):
+def test_not_this_person_wins_over_a_guess_but_not_over_another_name(db, pair):
     a, b, mom, bob, remove = pair
-    sue = db.create_person("Sue")
-    k1, k2 = _face(db, a, BOX), _face(db, a, ELSEWHERE, bob, "user")
-    o1, o2 = _face(db, b, BOX), _face(db, b, ELSEWHERE)
-    db.reject_faces([o1], mom)
-    db.reject_faces([o2], bob)
-    db.reject_faces([o2], sue)
+    k1, k2, k3 = (_face(db, a, box, bob, "auto") for box in (BOX, ELSEWHERE, (.6, .1, .2, .2)))
+    o1, o2, _ = (_face(db, b, box, bob, "auto") for box in (BOX, ELSEWHERE, (.6, .1, .2, .2)))
+    db.x("UPDATE people SET cover_face_id=? WHERE id=?", (k1, bob))
+    db.unassign_faces([o1])                                  # "not Bob"
+    db.reject_faces([o2], mom)
     remove()
-    assert _rejected(db, k1) == {mom} and _rejected(db, k2) == {sue} and _f(db, k2) == (a, bob, "user", 0)
+    assert _f(db, k1) == (a, None, "user", 0) and _rejected(db, k1) == {bob}
+    assert _f(db, k2) == (a, bob, "auto", 0) and _rejected(db, k2) == {mom}
+    assert _f(db, k3) == (a, bob, "auto", 0) and _cover(db, bob) in (k2, k3)
 
 
 def test_a_profile_photo_moves_only_to_a_face_of_that_person(db, pair):
     a, b, mom, bob, remove = pair
     other = _face(db, a, ELSEWHERE, mom, "auto")
     k = _face(db, a, BOX, bob, "user")
-    o = _face(db, b, BOX, mom, "user")
+    o = _face(db, b, BOX, mom, "auto")
     db.x("UPDATE people SET cover_face_id=? WHERE id=?", (o, mom))
     remove()
     assert _cover(db, mom) == other and _f(db, k) == (a, bob, "user", 0)
@@ -303,25 +367,50 @@ def test_drawn_faces_without_a_match_move_with_their_crop(db, pair):
 
 def test_a_named_face_the_kept_photo_lacks_isnt_lost(db, pair):
     a, b, mom, bob, remove = pair
-    _face(db, a, ELSEWHERE, bob, "auto")
-    only = _face(db, b, BOX, mom, "user")                # the kept photo has no Mom
-    there = _face(db, b, (.6, .1, .2, .2), bob, "user")  # it has Bob already
+    sue = db.create_person("Sue")
+    _face(db, a, (.6, .6, .2, .2), bob, "user")
+    _face(db, a, (.1, .6, .2, .2), sue, "auto")
+    only = _face(db, b, BOX, mom, "user")                  # the kept photo has no Mom
+    there = _face(db, b, (.6, .1, .2, .2), bob, "user")    # the user named a Bob there already
+    guess = _face(db, b, (.35, .6, .2, .2), sue, "user")   # RulZ only guesses that it has Sue
     remove()
-    assert _f(db, only) == (a, mom, "user", 0) and _f(db, there) is None
+    assert _f(db, only) == (a, mom, "user", 0) and _f(db, there) is None and _f(db, guess) == (a, sue, "user", 0)
+
+
+def test_other_answers_about_faces_the_kept_photo_lacks_move_too(db, pair):
+    a, b, mom, bob, remove = pair
+    _face(db, a, ELSEWHERE)
+    none, refused, plain = (_face(db, b, box) for box in (BOX, (.6, .1, .2, .2), (.1, .6, .2, .2)))
+    db.ignore_faces([none])
+    db.reject_faces([refused], mom)
+    remove()
+    assert _f(db, none) == (a, None, "user", 1) and _f(db, refused) == (a, None, None, 0)
+    assert _rejected(db, refused) == {mom} and config.face_crop_path(refused).exists() and _f(db, plain) is None
 
 
 def _fp(db, pid):
     return db.one("SELECT fp FROM photos WHERE id=?", (pid,))[0]
 
 
-def test_look_alikes_move_no_faces(db, pair):
-    a, b, mom, bob, remove = pair
+def test_look_alikes_move_no_faces(db, pair, lib):
+    _, _, mom, bob, _ = pair
+    a, b = lib.add("c.jpg"), lib.add("d.jpg")
     k = _face(db, a, BOX)
     o, drawn = _face(db, b, BOX, mom, "user"), _face(db, b, OFF, bob, "user", manual=1)
     db.ai_save_tags([(b, _fp(db, b), ["dog"], "m")])
-    remove(ALIKE)
+    db.reject_faces([k], mom)                              # no disagreement: the faces aren't compared
+    assert remove_duplicates(db, [lib.req(b, a, ALIKE)]).removed == 1
     assert _f(db, k) == (a, None, None, 0) and _f(db, o) is None and _f(db, drawn) is None
     assert not db.one("SELECT 1 FROM ai_tags") and db.person(mom) is not None
+
+
+def test_look_alikes_with_the_same_fingerprint_but_other_bytes_stay_look_alikes(db, lib):
+    data = b"a" * 70000 + b"b" + b"a" * 70000  # the fingerprint only reads the start and the end
+    a, b = lib.add("a.jpg", data), lib.add("b.jpg", data.replace(b"b", b"c"))
+    assert _fp(db, a) == _fp(db, b)
+    k, o = _face(db, a, BOX), _face(db, b, BOX, db.create_person("Mom"), "user")
+    assert remove_duplicates(db, [lib.req(b, a, ALIKE)]).removed == 1
+    assert _f(db, k) == (a, None, None, 0) and _f(db, o) is None
 
 
 def test_ai_results_fill_gaps_only(db, pair):

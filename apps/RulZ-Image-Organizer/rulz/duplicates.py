@@ -4,15 +4,18 @@ Finding only reads. *Identical* photos are files with the same size and fingerpr
 same hashes (``imaging.look_hashes``) and shape: resized, recompressed or slightly brighter copies. Photos are gone
 through best first, and each one not in a group yet takes every later photo that matches it. So a photo is in at most
 one group, and every member matches the group's first photo, the one suggested to keep, directly: a row of photos that
-change little by little is never strung together into one group.
+change little by little is never strung together into one group. Identical files stand in the look-alike groups as one
+photo, the one suggested to keep; the rest of them are only in the list of identical files.
 
 Removing goes one file at a time through ``recycle.recycle``. Right before each one everything is checked again (the
-library and the files can have changed since the user looked), identical files byte for byte, and what the user did with
-the photo moves to the one that is kept, in the same transaction that takes the photo out of the library.
+library and the files can have changed since the user looked), identical files byte for byte while nobody can write to
+them, and what the user did with the photo moves to the one that is kept, in the same transaction that takes the photo
+out of the library.
 """
 from __future__ import annotations
 
 import os
+import sqlite3
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -53,6 +56,12 @@ class Member:
     width: int
     height: int
     problem: str | None = None   # why it can't go to the Recycle Bin
+    mtime: float | None = None
+    fp: str | None = None
+
+    @property
+    def version(self) -> tuple:
+        return self.size, self.mtime, self.fp
 
 
 @dataclass
@@ -96,6 +105,7 @@ class _Finder:
         self.dismissed: dict[int, set[int]] = {}
         self.away: set[int] = set()                    # library folders that can't be reached
         self.usable: dict[int, tuple | bool] = {}      # photo id -> its file's identity, or False
+        self.copies: set[int] = set()                  # photos another, identical one stands for in look-alike groups
 
     def check_stop(self) -> None:
         if self.should_stop():
@@ -117,7 +127,8 @@ class _Finder:
             WHERE p.faces_done=1 AND p.error IS NULL AND p.size > 0 AND p.width > 0 AND p.height > 0""")
         self.check_stop()
         self.rows = sorted((r for r in rows if r["folder_id"] not in self.away), key=_rank)
-        found = Found(self.identical(), self.alike(), pending_details(db), recycle.available())
+        identical = self.identical()  # first: it says which photo stands for identical ones
+        found = Found(identical, self.alike(), pending_details(db), recycle.available())
         for groups in (found.identical, found.alike):
             groups.sort(key=lambda g: (-sum(m.size for m in g.members[1:]), g.members[0].id))
         return found
@@ -129,6 +140,8 @@ class _Finder:
                 classes.setdefault((r["size"], r["fp"]), []).append(r)
         out = []
         for rows in classes.values():
+            first = next((r["id"] for r in rows if self.ok(r)), None) if len(rows) > 1 else rows[0]["id"]
+            self.copies.update(r["id"] for r in rows if r["id"] != first)
             while len(rows) > 1:
                 self.check_stop()
                 members, rest = [], []
@@ -145,7 +158,8 @@ class _Finder:
         return out
 
     def alike(self) -> list[Group]:
-        rows = [r for r in self.rows if r["meta_done"] and r["phash"] is not None and r["dhash"] is not None]
+        rows = [r for r in self.rows if r["meta_done"] and r["phash"] is not None and r["dhash"] is not None
+                and r["id"] not in self.copies]
         n = len(rows)
         if n < 2:
             return []
@@ -184,8 +198,7 @@ class _Finder:
                     elif self.may_join(rows[j], members):
                         members.append(rows[j])
                         taken.append(j)
-                # Only copies of one file: those are in the identical groups.
-                if len({(m["size"], m["fp"]) for m in members}) > 1:
+                if len(members) > 1:
                     out.append(self.group(ALIKE, members))
                     free[taken] = False
         return out
@@ -213,7 +226,7 @@ class _Finder:
 
     def group(self, kind: str, rows: list) -> Group:
         return Group(kind, [Member(r["id"], r["path"], r["size"], r["width"], r["height"],
-                                   self.bins.problem(r["path"])) for r in rows])
+                                   self.bins.problem(r["path"]), r["mtime"], r["fp"]) for r in rows])
 
 
 def _rank(r) -> tuple:
@@ -236,6 +249,10 @@ def _bits_by_table(a: np.ndarray) -> np.ndarray:
 _bits = getattr(np, "bitwise_count", _bits_by_table)  # how many bits are set; numpy 1.x has no function for it
 
 
+def _dismissed(db: Database, a: int, b: int) -> bool:
+    return db.one("SELECT 1 FROM dup_dismissed WHERE a=? AND b=?", (min(a, b), max(a, b))) is not None
+
+
 def dismiss(db: Database, photo_ids: list[int]) -> None:
     """"Not duplicates": none of these photos is ever shown together with another one of them again."""
     ids = sorted(set(photo_ids))
@@ -254,11 +271,14 @@ def dismiss(db: Database, photo_ids: list[int]) -> None:
 # ---- removing ----------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Request:
-    """One photo to remove. The paths are the ones the user saw: an id that now names another file is left alone."""
+    """One photo to remove. Paths and versions (size, mtime, fp) are the ones the user saw: a photo that is another
+    file now, or has other content, is left alone."""
     photo_id: int
     path: str
+    version: tuple
     keeper_id: int
     keeper_path: str
+    keeper_version: tuple
     kind: str
 
 
@@ -307,9 +327,15 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
         res.skipped = len(requests)
         res.problems.append(("", f"Nothing was removed: {why}"))
         return res
-    recycle.recover_guards(db)
     bins = bins if bins is not None else recycle.Bins()
-    twins = _twins(db, requests)
+    try:
+        recycle.recover_guards(db)
+        twins = _twins(db, requests)
+    except sqlite3.Error as e:
+        res.skipped, res.stopped = len(requests), True
+        res.problems.append(("", f"Nothing was removed: your library is busy or can't be read "
+                                 f"({recycle.transfer._why(e)}). Please try again in a moment."))
+        return res
     for n, req in enumerate(requests):
         if should_stop():
             res.stopped = True
@@ -339,7 +365,10 @@ def remove_duplicates(db: Database, requests: list[Request], progress: Progress 
     if progress is not None and not res.stopped:
         progress(len(requests), len(requests), f"Removing duplicates… {len(requests):,} of {len(requests):,}")
     if res.removed:
-        db.cleanup_people()
+        try:
+            db.cleanup_people()
+        except sqlite3.Error:
+            pass  # a busy library; every scan tidies up too, and what was removed must be told
     return res
 
 
@@ -361,13 +390,21 @@ def _skip(reason: str) -> recycle.Recycled:
     return recycle.Recycled(recycle.SKIPPED, reason)
 
 
+CHANGED = "it changed in your library since you looked"
+KEEPER_CHANGED = "the photo to keep changed in your library since you looked"
+DISMISSED = "you said these photos are not duplicates"
+CONFLICT = "you made different choices about a face in it and in the photo to keep"
+
+
 def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: list) -> recycle.Recycled:
-    sql = "SELECT id, path, size, mtime, faces_done, error FROM photos WHERE id=?"
+    sql = "SELECT id, path, size, mtime, fp, faces_done, error FROM photos WHERE id=?"
     row, keep = db.one(sql, (req.photo_id,)), db.one(sql, (req.keeper_id,))
-    if row is None or row["path"] != req.path:
-        return _skip("it changed in your library since you looked")
-    if keep is None or keep["path"] != req.keeper_path:
-        return _skip("the photo to keep changed in your library since you looked")
+    if row is None or row["path"] != req.path or _version(row) != tuple(req.version):
+        return _skip(CHANGED)
+    if keep is None or keep["path"] != req.keeper_path or _version(keep) != tuple(req.keeper_version):
+        return _skip(KEEPER_CHANGED)
+    if _dismissed(db, row["id"], keep["id"]):
+        return _skip(DISMISSED)
     why = checks.row_reason(row)
     if why is not None:
         return _skip(why[1])
@@ -379,52 +416,76 @@ def _remove_one(db: Database, req: Request, bins, twins, should_stop, deleted: l
             return _skip("it is the same file as another photo in your library, seen through a linked folder")
     if recycle._same(row["path"], keep["path"]):
         return _skip("it is the same file as the photo to keep")
+    if req.kind == IDENTICAL and _faces_disagree(db, row["id"], keep["id"]):
+        return _skip(CONFLICT)
     try:
         # Open until the photo is in the bin: Windows doesn't let anyone delete or rename an open file.
-        with open(keep["path"], "rb") as kept:
-            state = os.fstat(kept.fileno())
-            if state.st_size != keep["size"]:
-                return _skip("the photo to keep just changed")
-            if req.kind == IDENTICAL:
-                same = _same_bytes(row["path"], kept, should_stop)
-                if same is None:
-                    return recycle.Recycled(recycle.STOPPED)
-                if not same:
-                    return _skip("it isn't exactly the same as the photo to keep, so it stays")
-
-            def on_recycled():
-                now = os.stat(keep["path"])
-                if (now.st_size, now.st_mtime_ns) != (state.st_size, state.st_mtime_ns) or \
-                        not os.path.samestat(now, state):
-                    raise RuntimeError("the photo to keep just changed")
-                for photo_id, path in ((keep["id"], keep["path"]), (row["id"], row["path"])):
-                    if db.one("SELECT 1 FROM photos WHERE id=? AND path=?", (photo_id, path)) is None:
-                        raise RuntimeError("your library just changed")
-                move_work(db, row["id"], keep["id"], req.kind)
-                deleted.append(db.delete_photos([row["id"]]))
-
-            return recycle.recycle(db, row["path"], on_recycled, row["id"], keep["id"], bins)
+        kept = open(keep["path"], "rb")
     except OSError as e:
         return _skip(f"the photo to keep can't be read ({recycle.transfer._why(e)})")
+    with kept:
+        state = os.fstat(kept.fileno())
+        if state.st_size != keep["size"]:
+            return _skip("the photo to keep just changed")
+        kind = req.kind
+
+        def verify(photo) -> str | None:
+            """``photo`` is the file that will go; nobody can write to it now."""
+            nonlocal kind
+            st = os.fstat(photo.fileno())
+            if st.st_size != row["size"] or abs(st.st_mtime - (row["mtime"] or 0)) > 1:
+                return "it changed since the last scan: scan first"
+            if kind != IDENTICAL and (row["size"], row["fp"]) != (keep["size"], keep["fp"]):
+                return None
+            try:
+                same = _same_bytes(photo, kept, should_stop)
+            except OSError as e:
+                return f"it can't be compared with the photo to keep ({recycle.transfer._why(e)})"
+            if same and kind != IDENTICAL:  # it only seemed to look alike: the faces are the same ones
+                kind = IDENTICAL
+                return CONFLICT if _faces_disagree(db, row["id"], keep["id"]) else None
+            if not same and kind == IDENTICAL:
+                return "it isn't exactly the same as the photo to keep, so it stays"
+            return None
+
+        def on_recycled():
+            now = os.stat(keep["path"])
+            if (now.st_size, now.st_mtime_ns) != (state.st_size, state.st_mtime_ns) or \
+                    not os.path.samestat(now, state):
+                raise RuntimeError("the photo to keep just changed")
+            for photo in (keep, row):
+                now_row = db.one(sql, (photo["id"],))
+                if now_row is None or now_row["path"] != photo["path"] or _version(now_row) != _version(photo):
+                    raise RuntimeError("your library just changed")
+            if _dismissed(db, row["id"], keep["id"]):
+                raise RuntimeError(DISMISSED)
+            if kind == IDENTICAL and _faces_disagree(db, row["id"], keep["id"]):
+                raise RuntimeError(CONFLICT)
+            move_work(db, row["id"], keep["id"], kind)
+            deleted.append(db.delete_photos([row["id"]]))
+
+        try:
+            return recycle.recycle(db, row["path"], on_recycled, row["id"], keep["id"], bins, verify)
+        except Cancelled:  # while comparing: the photo stayed where it is
+            return recycle.Recycled(recycle.STOPPED)
 
 
-def _same_bytes(path: str, kept, should_stop) -> bool | None:
-    """Is the file exactly what the open file ``kept`` holds? False too when it changes meanwhile; None: cancelled."""
-    try:
-        with open(path, "rb") as f:
-            before = os.fstat(f.fileno())
-            while True:
-                if should_stop():
-                    return None
-                a, b = f.read(1 << 20), kept.read(1 << 20)
-                if a != b:
-                    return False
-                if not a:
-                    break
-            after = os.stat(path)
-            return (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
-    except OSError:
-        return False
+def _version(row) -> tuple:
+    return row["size"], row["mtime"], row["fp"]
+
+
+def _same_bytes(photo, kept, should_stop) -> bool:
+    """Do these two open files hold exactly the same? Raises Cancelled when ``should_stop`` says so."""
+    photo.seek(0)
+    kept.seek(0)
+    while True:
+        if should_stop():
+            raise Cancelled
+        a, b = photo.read(1 << 20), kept.read(1 << 20)
+        if a != b:
+            return False
+        if not a:
+            return True
 
 
 # ---- the user's work ---------------------------------------------------------------------------------------------
@@ -456,13 +517,9 @@ def move_work(db: Database, removed: int, keeper: int, kind: str) -> None:
                         [(min(o, keeper), max(o, keeper)) for o in others])
 
 
-def _move_faces(db: Database, removed: int, keeper: int) -> None:
-    """The work on faces, between two identical pictures. What the user decided about a face of the keeper always
-    stays; only what RulZ worked out by itself is replaced.
-
-    A face at the same place takes over the person the user gave it, or "not a face", the "not this person" answers and
-    being a profile photo. A face without a match moves over as it is when the user drew it, or when they named it and
-    the keeper has no face of that person (the name would be lost otherwise)."""
+def _faces(db: Database, removed: int, keeper: int) -> tuple[list, list, dict[int, int]]:
+    """The faces of two identical pictures, and which are the same one: index of the removed photo's face -> index of
+    the keeper's. One to one, best overlap first."""
     sql = "SELECT id, x, y, w, h, person_id, assigned_by, ignored, manual FROM faces WHERE photo_id=? ORDER BY id"
     old, new = db.q(sql, (removed,)), db.q(sql, (keeper,))
     match: dict[int, int] = {}
@@ -474,21 +531,57 @@ def _move_faces(db: Database, removed: int, keeper: int) -> None:
         if i not in match and j not in taken:
             match[i] = j
             taken.add(j)
+    return old, new, match
+
+
+def _named(face) -> int | None:
+    """The person the user said this face is."""
+    return face["person_id"] if face["assigned_by"] == "user" and not face["ignored"] else None
+
+
+def _refused(db: Database, face) -> set[int]:
+    """The people the user said this face is not."""
+    return {r[0] for r in db.q("SELECT person_id FROM rejections WHERE face_id=?", (face["id"],))}
+
+
+def _faces_disagree(db: Database, removed: int, keeper: int) -> bool:
+    """Did the user decide two different things about one face of these identical pictures? Two different names, a name
+    and "not this person" for that same person, or a name and "not a face"."""
+    old, new, match = _faces(db, removed, keeper)
+    for i, j in match.items():
+        for a, b in ((old[i], new[j]), (new[j], old[i])):
+            name = _named(a)
+            if name is not None and (b["ignored"] or _named(b) not in (None, name) or name in _refused(db, b)):
+                return True
+    return False
+
+
+def _move_faces(db: Database, removed: int, keeper: int) -> None:
+    """The work on faces, between two identical pictures whose faces don't disagree (``_faces_disagree``): everything
+    the user decided about a face of either one holds afterwards; only what RulZ worked out by itself is replaced.
+
+    A face at the same place takes over the person the user gave it, or "not a face", the "not this person" answers
+    (RulZ's own guess that it is that person goes) and being a profile photo. A face without a match moves over as it is
+    when the user drew it, said "not a face" or "not this person" about it, or named it and the keeper has no face the
+    user gave that name (it would be lost otherwise)."""
+    old, new, match = _faces(db, removed, keeper)
     for i, o in enumerate(old):
-        named = o["person_id"] if o["assigned_by"] == "user" and not o["ignored"] else None
+        named, refused = _named(o), _refused(db, o)
         if i not in match:
-            if o["manual"] or (named is not None and db.one(
-                    "SELECT 1 FROM faces WHERE photo_id=? AND person_id=? AND ignored=0", (keeper, named)) is None):
+            if o["manual"] or o["ignored"] or refused or (named is not None and db.one(
+                    "SELECT 1 FROM faces WHERE photo_id=? AND person_id=? AND ignored=0 AND assigned_by='user'",
+                    (keeper, named)) is None):
                 db.x("UPDATE faces SET photo_id=? WHERE id=?", (keeper, o["id"]))
             continue
         k = new[match[i]]
-        if k["assigned_by"] != "user" and not k["ignored"]:
-            if o["ignored"]:
-                db.x("UPDATE faces SET ignored=1, person_id=NULL, assigned_by='user' WHERE id=?", (k["id"],))
-            elif named is not None:
-                db.x("UPDATE faces SET person_id=?, assigned_by='user' WHERE id=?", (named, k["id"]))
-                db.x("DELETE FROM rejections WHERE face_id=? AND person_id=?", (k["id"], named))
-        db.x("INSERT OR IGNORE INTO rejections(face_id, person_id) SELECT k.id, r.person_id FROM rejections r "
-             "JOIN faces k ON k.id=? WHERE r.face_id=? AND r.person_id IS NOT k.person_id", (k["id"], o["id"]))
+        if o["ignored"]:
+            db.x("UPDATE faces SET ignored=1, person_id=NULL, assigned_by='user' WHERE id=?", (k["id"],))
+        elif named is not None:
+            db.x("UPDATE faces SET person_id=?, assigned_by='user' WHERE id=?", (named, k["id"]))
+        db.x("INSERT OR IGNORE INTO rejections(face_id, person_id) SELECT ?, person_id FROM rejections "
+             "WHERE face_id=?", (k["id"], o["id"]))
+        # As when the user says it on the photo itself (Database.unassign_faces).
+        db.x("UPDATE faces SET person_id=NULL, assigned_by='user' WHERE id=? AND assigned_by IS NOT 'user' AND "
+             "person_id IN (SELECT person_id FROM rejections WHERE face_id=?)", (k["id"], k["id"]))
         db.x("UPDATE people SET cover_face_id=? WHERE cover_face_id=? AND id=(SELECT person_id FROM faces WHERE id=? "
              "AND ignored=0)", (k["id"], o["id"], k["id"]))

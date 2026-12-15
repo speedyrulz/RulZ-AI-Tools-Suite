@@ -58,7 +58,7 @@ class TileGrid(QAbstractScrollArea):
         self.zoomable = zoomable
         self.ticks = ticks
         self.may_toggle = lambda tile: not tile.locked
-        self._ticked_by_click: int | None = None  # the tile whose tick the last click changed
+        self._ticked_by_click = None  # (key of the tile whose tick the last click changed, is it ticked now)
         self.empty_title = ""
         self.empty_text = ""
         self.sections: list[Section] = []
@@ -267,7 +267,8 @@ class TileGrid(QAbstractScrollArea):
         if e.button() != Qt.LeftButton or i is None:
             return
         if self.ticks:
-            self._ticked_by_click = i if self._toggle_tick(i) else None
+            key = self.flat[i].key
+            self._ticked_by_click = (key, key in self.selected) if self._toggle_tick(i) else None
             return
         handled = False
         if self.selectable:
@@ -294,12 +295,15 @@ class TileGrid(QAbstractScrollArea):
             return
         i = self._hit(e.position().toPoint())
         if e.button() == Qt.LeftButton and i is not None:
-            if self._ticked_by_click == i:  # the first click of the two was not meant as a tick
-                self.selected ^= {self.flat[i].key}
-                self.viewport().update()
-                self.selectionChanged.emit()
+            opened = self.flat[i]
+            # The first click of the two was not meant as a tick. New tiles can have come since: that tile may be at
+            # another place now, or gone, and a tick it lost may not be allowed any more.
+            key, ticked = self._ticked_by_click or (None, None)
             self._ticked_by_click = None
-            self.activated.emit(self.flat[i])
+            first = self.index_of.get(key)
+            if first is not None and (key in self.selected) == ticked:
+                self._toggle_tick(first)
+            self.activated.emit(opened)
 
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.LeftButton or self._press is None:

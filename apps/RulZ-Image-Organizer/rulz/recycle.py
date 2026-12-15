@@ -6,11 +6,13 @@ or turned off). So RulZ never trusts the answer:
 * a photo is only tried when its drive has a Recycle Bin with room for it (``Bins``); anything unsure is refused;
 * before Windows is asked, a second name for the file (a hard link, the "guard") is made beside it. Whatever Windows
   does with the photo, the guard keeps its content. The guard starts with a dot, so the scan never sees it;
+* the guard is then held open so that nobody can write to the file, and what must be true of the photo is checked
+  through it (``verify``). So the file that was checked is the file that goes, with the content it had then;
 * Windows is asked through IFileOperation, which says before each delete whether the file will be recycled; if it
   won't, the delete is stopped (``_perform``);
 * it counts as done only when the item in the Recycle Bin is the very same file as the guard and the photo is gone
   from its folder. Only then the library is changed, and only after that is saved the guard is removed. In every other
-  case the photo gets its name back.
+  case the photo gets its name back, or the next free "name (2)" when another file has it by now.
 
 Each guard has a row in ``recycle_guards``, saved before the guard is made. If RulZ or the PC stops halfway, the row
 says what to finish: ``recover_guards`` runs before every scan (which would otherwise drop the photo with its names)
@@ -27,13 +29,14 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable
+from typing import BinaryIO, Callable
 
 from . import transfer
 from .db import Database
 
 GUARD_PREFIX = ".rulz-guard-"
 MAX_PATH = 260  # longer paths can't go to the Recycle Bin
+ROOM = 0.95     # how full RulZ may make a Recycle Bin: when it is over full, Windows deletes the oldest things in it
 
 DONE = "done"          # proven to be in the Recycle Bin, and the library is updated
 SKIPPED = "skipped"    # the photo is where it was: go on with the next one
@@ -42,6 +45,10 @@ STOPPED = "stopped"    # something went wrong that could happen to the next phot
 # file attributes of a photo that is a link, or only a placeholder for a file in the cloud
 _REPARSE, _OFFLINE, _RECALL_OPEN, _RECALL_DATA = 0x400, 0x1000, 0x40000, 0x400000
 _HARD_LINKS = 0x400000  # FILE_SUPPORTS_HARD_LINKS, of a drive
+
+# Photos on their way to the Recycle Bin that ``recover_guards`` couldn't sort out yet. A scan leaves their rows alone:
+# what is under their name now, if anything, isn't known to be the photo.
+HELD = "SELECT photo_id FROM recycle_guards WHERE state<>1 AND photo_id IS NOT NULL"
 
 NO_BIN = "RulZ can't use the Windows Recycle Bin on this PC, so it can't remove photos."
 
@@ -100,23 +107,24 @@ class _Volume:
 
 
 class Bins:
-    """What is known about the Recycle Bin of each drive. Read once per drive, so make a new one for each job."""
+    """What is known about the Recycle Bin of each drive. Read once per drive, for a page that asks about thousands of
+    photos; right before a photo goes everything is asked again (``fresh``): other programs fill the bin too."""
 
     def __init__(self):
         self._volumes: dict[str, _Volume] = {}
         self._folders: dict[str, _Volume] = {}
 
-    def _volume(self, real: str) -> _Volume:
+    def _volume(self, real: str, fresh: bool = False) -> _Volume:
         """The drive that holds the file or folder at the resolved path ``real``."""
         folder = os.path.dirname(real)
-        vol = self._folders.get(folder)
+        vol = None if fresh else self._folders.get(folder)
         if vol is None:
             try:
                 if real.startswith("\\\\"):  # \\server\share, or a path only Windows itself can spell
                     vol = _Volume("it is on a network drive")
                 else:
                     root = _volume_root(real)
-                    vol = self._volumes.get(root)
+                    vol = None if fresh else self._volumes.get(root)
                     if vol is None:
                         vol = self._volumes[root] = _read_volume(root)
             except Exception:  # noqa: BLE001 - anything that can't be found out means no
@@ -128,7 +136,7 @@ class Bins:
         """Why the photo at ``path`` can't be sent to the Recycle Bin, or None. Changes nothing."""
         return self.check(path)[2]
 
-    def check(self, path: str) -> tuple[str, int, str | None]:
+    def check(self, path: str, fresh: bool = False) -> tuple[str, int, str | None]:
         """``(resolved path, size, why not)`` for the photo at ``path``."""
         off = available()
         if off:
@@ -145,7 +153,7 @@ class Bins:
             real = os.path.realpath(path, strict=True)
         except OSError:
             return path, 0, "the file can't be read"
-        vol = self._volume(real)
+        vol = self._volume(real, fresh)
         if vol.problem:
             return real, st.st_size, vol.problem
         guard_len = len(os.path.dirname(real)) + 1 + len(GUARD_PREFIX) + 16 + len(os.path.splitext(real)[1])
@@ -155,13 +163,9 @@ class Bins:
             return real, st.st_size, "the same file has another name on this drive"
         if not st.st_mode & statmod.S_IWRITE:
             return real, st.st_size, "it is read-only"
-        if vol.used + st.st_size > vol.capacity:  # Windows would delete older things in the bin for good
+        if vol.used + st.st_size > vol.capacity * ROOM:  # Windows would delete older things in the bin for good
             return real, st.st_size, "there isn't enough room left in the Recycle Bin"
         return real, st.st_size, None
-
-    def added(self, real: str, size: int) -> None:
-        """A file went into the bin: the next one has that much less room."""
-        self._volume(real).used += size
 
 
 def _volume_root(real: str) -> str:
@@ -325,11 +329,39 @@ def _probe(path: str) -> str:
         return UNKNOWN
 
 
-def _same(a: str, b: str) -> bool:
+def _same(a: str, b: str) -> bool | None:
+    """Are these two names of one file? None: can't be told."""
     try:
         return os.path.samefile(a, b)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return False
+    except (OSError, ValueError):
+        return None
+
+
+def _hold(path: str) -> BinaryIO:
+    """Open a file so that nobody can write to it, under any of its names, until it is closed; it can still be renamed
+    and deleted (so Windows can recycle it). Raises OSError when a program has it open for writing."""
+    if os.name != "nt":
+        return open(path, "rb")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.restype = wintypes.HANDLE
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                       wintypes.DWORD, wintypes.HANDLE]
+    # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, OPEN_EXISTING
+    handle = create(path, 0x80000000, 0x1 | 0x4, None, 3, 0, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except BaseException:
+        ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
+        raise
+    return os.fdopen(fd, "rb")
 
 
 @contextmanager
@@ -347,9 +379,14 @@ def _durable(db: Database):
 
 
 def recycle(db: Database, photo_path: str, on_recycled: Callable[[], None], photo_id: int | None = None,
-            keeper_id: int | None = None, bins: Bins | None = None) -> Recycled:
-    """Send the photo at ``photo_path`` to the Recycle Bin. ``on_recycled`` changes the library for it; it runs inside
-    one transaction with the guard's "done" mark, and only once the photo is proven to be in the bin.
+            keeper_id: int | None = None, bins: Bins | None = None,
+            verify: Callable[[BinaryIO], str | None] | None = None) -> Recycled:
+    """Send the photo at ``photo_path`` to the Recycle Bin.
+
+    ``verify(file)`` gets the photo's file, open for reading while nobody can write to it, and says why the photo must
+    stay, or None. It may raise (a cancelled job): then nothing happened, and the error goes on to the caller.
+    ``on_recycled`` changes the library; it runs inside one transaction with the guard's "done" mark, and only once the
+    photo is proven to be in the bin.
 
     What can happen:
 
@@ -366,18 +403,17 @@ def recycle(db: Database, photo_path: str, on_recycled: Callable[[], None], phot
     if db.conn.in_transaction:
         raise RuntimeError("recycle() must not be called inside a transaction")
     bins = bins if bins is not None else Bins()
-    real, size, why = bins.check(photo_path)
+    real, size, why = bins.check(photo_path, fresh=True)
     if why:
         return Recycled(SKIPPED, why)
     with _durable(db):
-        result = _guarded(db, photo_path, real, on_recycled, photo_id, keeper_id)
+        result = _guarded(db, real, on_recycled, photo_id, keeper_id, verify)
     if result.status == DONE:
         result.size = size
-        bins.added(real, size)
     return result
 
 
-def _guarded(db: Database, photo_path: str, real: str, on_recycled, photo_id, keeper_id) -> Recycled:
+def _guarded(db: Database, real: str, on_recycled, photo_id, keeper_id, verify) -> Recycled:
     guard = os.path.join(os.path.dirname(real), GUARD_PREFIX + secrets.token_hex(8) + os.path.splitext(real)[1])
     gid = db.x("INSERT INTO recycle_guards(guard_path, original_path, photo_id, keeper_id, state, at) "
                "VALUES(?,?,?,?,0,?)", (guard, real, photo_id, keeper_id, time.time())).lastrowid
@@ -387,24 +423,39 @@ def _guarded(db: Database, photo_path: str, real: str, on_recycled, photo_id, ke
         if _probe(guard) == GONE:
             _forget(db, gid)
         return Recycled(SKIPPED, "a safety copy can't be made in its folder")
-
-    new_path, why = _shell_recycle(real)
-
-    name = _probe(real)
-    kept = _probe(guard)
+    try:
+        held = _hold(guard)
+    except OSError as e:
+        _drop(db, gid, guard)
+        return Recycled(SKIPPED, "another program has it open to change it" if getattr(e, "winerror", None) == 32
+                        else f"it can't be opened ({transfer._why(e)})")
+    with held:
+        try:
+            refused = verify(held) if verify is not None else None
+        except Exception:
+            held.close()
+            _drop(db, gid, guard)
+            raise
+        if refused is None:
+            new_path, why = _shell_recycle(real)
+            # Read while the file is still held: what Windows says is in the bin is the file that was checked.
+            name, kept = _probe(real), _probe(guard)
+            same = _same(real, guard) if name == THERE else False
+            proven = name == GONE and bool(new_path) and bool(_same(new_path, guard))
+    if refused is not None:
+        _drop(db, gid, guard)
+        return Recycled(SKIPPED, refused)
     if kept == GONE:  # another program took it away in that moment; the row stays, so that nothing is forgotten
         return Recycled(STOPPED, "the safety copy RulZ made beside it disappeared. Look for the photo in its folder "
                                  "and in the Recycle Bin")
-    if name == UNKNOWN or kept != THERE:
-        return Recycled(STOPPED, f"its folder can't be read any more. A copy is kept as {os.path.basename(guard)} in "
-                                 "that folder; RulZ puts it back at the next scan")
-    if name == THERE and _same(real, guard):
-        if _unlink(guard):
-            _forget(db, gid)
+    if name == UNKNOWN or kept != THERE or same is None:
+        return Recycled(STOPPED, f"its folder can't be read any more. The photo is kept as {os.path.basename(guard)} "
+                                 "in that folder; the next scan that can read the folder puts it right")
+    if same:
+        _drop(db, gid, guard)
         return Recycled(SKIPPED, f"Windows didn't move it to the Recycle Bin ({why or 'no reason given'})")
-    proven = name == GONE and bool(new_path) and _same(new_path, guard)
     if not proven:
-        back = _put_back(db, gid, guard, real, photo_id, photo_path)
+        _, back = _put_back(db, gid, guard, real, photo_id)
         return Recycled(STOPPED, "it left its folder, but Windows didn't put it in the Recycle Bin "
                                  f"({why or 'it was deleted for good'}). {back}")
     try:
@@ -418,7 +469,7 @@ def _guarded(db: Database, photo_path: str, real: str, on_recycled, photo_id, ke
             return Recycled(STOPPED, f"your library can't be read ({transfer._why(e)}). The photo is in the Recycle "
                                      "Bin; RulZ sorts it out at the next scan")
         if not saved:
-            back = _put_back(db, gid, guard, real, photo_id, photo_path)
+            _, back = _put_back(db, gid, guard, real, photo_id)
             return Recycled(STOPPED, f"your library could not be updated ({transfer._why(e)}). {back} A copy is in "
                                      "the Recycle Bin too")
     if _unlink(guard):
@@ -450,72 +501,110 @@ def _unlink(guard: str) -> bool:
         return _probe(guard) == GONE
 
 
-def _put_back(db: Database, gid: int, guard: str, real: str, photo_id, photo_path: str) -> str:
-    """Give the photo its name back, from the guard. Never over another file: when the name is taken it gets the next
-    free one ("name (2)"), and its library row follows it. Returns what happened, for the user."""
-    folder, spelled = os.path.dirname(real), os.path.dirname(photo_path)
-    for name in transfer._candidates(os.path.basename(real)):
-        if name != os.path.basename(real) and db_has_path(db, os.path.join(spelled, name)):
-            continue  # a photo that is away right now has that name in the library
+def _drop(db: Database, gid: int, guard: str) -> bool:
+    """The photo stays under its own name, so the guard goes. When it can't be removed yet (another program reads it),
+    its row says that it is only a left-over: it must never be put back once the user has changed the photo."""
+    if _unlink(guard):
+        _forget(db, gid)
+        return True
+    try:
+        db.x("UPDATE recycle_guards SET state=1 WHERE id=?", (gid,))
+    except sqlite3.Error:
+        pass
+    return False
+
+
+def _put_back(db: Database, gid: int, guard: str, original: str, photo_id) -> tuple[bool, str]:
+    """Give the photo its name back, from the guard: ``(done, what happened, for the user)``.
+
+    Never over another file: when the name is taken the photo gets the next free one ("name (2)"). Its library row and
+    the guard's row are pointed at that name first, in one transaction, and only then the guard takes the name. So a
+    stop in between leaves what ``recover_guards`` finishes, and a library that can't be written leaves guard and row
+    as they are: the file never gets a name its row doesn't know, which a scan would take for a new photo."""
+    folder, first = os.path.split(original)
+
+    def stuck(why: str) -> tuple[bool, str]:
+        return False, (f"It couldn't get its name back yet ({why}): it is kept as {os.path.basename(guard)} in its "
+                       "folder, and the next scan tries again.")
+
+    for name in transfer._candidates(first):
+        target = os.path.join(folder, name)
         try:
-            transfer._claim(guard, os.path.join(folder, name))
+            if name != first:
+                there = _probe(target)
+                if there == UNKNOWN:
+                    return stuck("its folder can't be read")
+                if there == THERE or not _point_at(db, gid, photo_id, target):
+                    continue
+            transfer._claim(guard, target)
         except FileExistsError:
             continue
-        except OSError as e:
-            return (f"It couldn't get its name back ({transfer._why(e)}): it is kept as {os.path.basename(guard)} in "
-                    "its folder, and RulZ puts it back at the next scan.")
-        break
-    if name != os.path.basename(real) and photo_id is not None:
-        try:
-            db.x("UPDATE photos SET path=? WHERE id=? AND path=?",
-                 (os.path.join(spelled, name), photo_id, photo_path))
-        except sqlite3.Error:
-            pass  # the next scan finds the file as a new photo
-    _forget(db, gid)
-    return "RulZ put it back." if name == os.path.basename(real) else f"RulZ put it back as {name}."
+        except (OSError, sqlite3.Error) as e:
+            return stuck(transfer._why(e))
+        _forget(db, gid)
+        return True, "RulZ put it back." if name == first else f"RulZ put it back as {name}."
+    raise AssertionError  # there is always a next name
 
 
-def db_has_path(db: Database, path: str) -> bool:
-    try:
-        return db.one("SELECT 1 FROM photos WHERE path=? COLLATE NOCASE", (path,)) is not None
-    except sqlite3.Error:
-        return False
+def _point_at(db: Database, gid: int, photo_id, target: str) -> bool:
+    """Point the photo's row and the guard's at ``target``, both or neither. False when another photo of the library
+    (one that is away right now) has that name."""
+    with db.transaction():
+        row = db.one("SELECT path FROM photos WHERE id=?", (photo_id,))
+        # In the folder as the library spells it: it can be reached through a link.
+        path = os.path.join(os.path.dirname(row["path"] if row else target), os.path.basename(target))
+        if db.one("SELECT 1 FROM photos WHERE path=? COLLATE NOCASE AND id IS NOT ?", (path, photo_id)):
+            return False
+        db.x("UPDATE photos SET path=? WHERE id=?", (path, photo_id))
+        if db.x("UPDATE recycle_guards SET original_path=? WHERE id=?", (target, gid)).rowcount != 1:
+            raise sqlite3.DatabaseError("its safety record is gone")
+    return True
 
 
 # ---- after a crash ---------------------------------------------------------------------------------------------------
+FINISHED, LEFT_OVER, UNSURE = "finished", "left over", "unsure"
+
+
 def recover_guards(db: Database) -> set[int]:
-    """Finish what a stopped RulZ left behind. A photo that was on its way to the Recycle Bin gets its name back; when
-    the library was already updated for it, only the left-over guard goes. Returns the ids of photos whose state can't
-    be told right now (a drive that is away, another file under the name): the scan must not drop their rows."""
+    """Finish what a stopped RulZ left behind. A photo that was on its way to the Recycle Bin gets its name back (or
+    "name (2)", when another file has it by now); when the library was already updated for it, only the left-over guard
+    goes. Returns the ids of photos whose state can't be told right now (a drive that is away, a folder or a library
+    that can't be written): a scan must leave their rows alone (``HELD`` finds them too)."""
     held: set[int] = set()
-    for row in db.q("SELECT id, guard_path, original_path, photo_id, state FROM recycle_guards ORDER BY id"):
-        try:
-            finished = _recover_one(row["guard_path"], row["original_path"], row["state"])
-        except (OSError, ValueError):
-            finished = False
-        if finished:
-            db.x("DELETE FROM recycle_guards WHERE id=?", (row["id"],))
-        elif row["state"] != 1 and row["photo_id"] is not None:
-            held.add(row["photo_id"])
+    rows = db.q("SELECT id, guard_path, original_path, photo_id, state FROM recycle_guards ORDER BY id")
+    if not rows:
+        return held
+    with _durable(db):
+        for row in rows:
+            try:
+                got = _recover_one(db, row)
+            except (OSError, ValueError):
+                got = UNSURE
+            if got == FINISHED:
+                db.x("DELETE FROM recycle_guards WHERE id=?", (row["id"],))
+            elif got == UNSURE and row["photo_id"] is not None:
+                held.add(row["photo_id"])
     return held
 
 
-def _recover_one(guard: str, original: str, state: int) -> bool:
-    """True when the guard is dealt with and its row can go."""
-    g = _probe(guard)
-    if g == UNKNOWN:
-        return False
-    if g == GONE:
-        return True  # it never existed, or it was renamed back or removed just before RulZ stopped
-    if state == 1:
-        return _unlink(guard)
+def _recover_one(db: Database, row) -> str:
+    """FINISHED: the guard is dealt with and its row can go. LEFT_OVER: only the guard itself is left to remove."""
+    guard, original = row["guard_path"], row["original_path"]
+    there = _probe(guard)
+    if there == GONE:
+        return FINISHED  # it never existed, or it was renamed back or removed just before RulZ stopped
+    if row["state"] == 1:
+        return FINISHED if there == THERE and _unlink(guard) else LEFT_OVER
     name = _probe(original)
-    if name == UNKNOWN:
-        return False
+    if there == UNKNOWN or name == UNKNOWN:
+        return UNSURE
     if name == THERE:
-        return _same(original, guard) and _unlink(guard)
-    transfer._claim(guard, original)  # raises when the name was taken just now: the row stays
-    return True
+        same = _same(original, guard)
+        if same is None:
+            return UNSURE
+        if same:
+            return FINISHED if _drop(db, row["id"], guard) else LEFT_OVER
+    return FINISHED if _put_back(db, row["id"], guard, original, row["photo_id"])[0] else UNSURE
 
 
 # ---- a check of the built app ----------------------------------------------------------------------------------------

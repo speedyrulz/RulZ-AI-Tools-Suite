@@ -126,6 +126,10 @@ def test_bit_counts_with_and_without_numpy_2():
 
 
 # ---- a library of small files with given rows --------------------------------------------------------------------
+def version(db, pid):
+    return tuple(db.one("SELECT size, mtime, fp FROM photos WHERE id=?", (pid,)))
+
+
 class Lib:
     """Photos whose rows say what the test wants (hashes, size in pixels), over small real files."""
 
@@ -153,7 +157,8 @@ class Lib:
         return self.db.one("SELECT path FROM photos WHERE id=?", (pid,))[0]
 
     def req(self, removed, keeper, kind=IDENTICAL):
-        return Request(removed, self.path(removed), keeper, self.path(keeper), kind)
+        return Request(removed, self.path(removed), version(self.db, removed), keeper, self.path(keeper),
+                       version(self.db, keeper), kind)
 
     def ids(self):
         return {r[0] for r in self.db.q("SELECT id FROM photos")}
@@ -217,11 +222,17 @@ def test_groups_are_disjoint_and_never_chained(db, lib):
     assert sorted(_groups(find(db).alike)) == sorted([[a, b], [d, c]])
 
 
-def test_a_look_alike_group_can_hold_identical_files(db, lib):
-    a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME)
+def test_identical_files_are_one_photo_among_look_alikes(db, lib):
+    a, b, c = (lib.add(f"{n}.jpg", SAME, mtime=m) for n, m in (("a", 3), ("b", 1), ("c", 2)))
     big = lib.add("big.jpg", size=(800, 600))
     found = find(db)
-    assert _groups(found.identical) == [[a, b]] and _groups(found.alike) == [[big, a, b]]
+    assert _groups(found.identical) == [[b, c, a]] and _groups(found.alike) == [[big, b]]  # the one to keep
+    assert found.alike[0].members[1].version == version(db, b)
+    db.set_favorite([a])
+    found = find(db)
+    assert _groups(found.identical) == [[a, b, c]] and _groups(found.alike) == [[big, a]]
+    os.unlink(lib.path(a))  # it can't stand for the others any more
+    assert _groups(find(db).alike) == [[big, b]]
 
 
 def test_random_libraries_agree_with_a_plain_search(db, lib, monkeypatch):

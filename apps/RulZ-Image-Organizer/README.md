@@ -201,10 +201,11 @@ photos only to the AI server you choose, and asks before sending any to another 
 ### Duplicates
 Open it with **Find duplicates…** on the Library page. It has two lists:
 
-- **Identical files**: files with exactly the same content. All but one of each group are ticked.
+- **Identical files**: files with the same content. All but one of each group are ticked. RulZ finds them by their size
+  and a fingerprint, and compares the files completely before it moves one.
 - **Look alike**: a smaller, recompressed or slightly brighter copy, or two shots in a row where little moved. Nothing
   is ticked: look at them first. Photos with almost no detail (a plain sky, a blank page) are left out, and so
-  are turned or cropped copies.
+  are turned or cropped copies. Of identical files only one is shown here, the one the other list suggests to keep.
 
 Ticked photos go to the Recycle Bin when you press **Move to Recycle Bin…** and confirm. One photo of each
 group always stays, the one marked **Keep**: RulZ suggests the one with the most pixels, then the one with the most of
@@ -219,13 +220,15 @@ duplicates**, after which those photos are never shown together again. A double 
 | Names you gave to faces, boxes you drew, "not a face", "not this person", profile photos | yes | no |
 | AI tags and Look for answers, if the one that stays has none | yes | no |
 
-A name you gave on the photo that stays is never replaced by one from a removed photo. With look-alikes, a name that
-is only on a removed photo goes with it.
+If you made different choices about the same face in two identical files (two names, or a name on one and "not a face"
+or "not this person" on the other), the photo is skipped and listed, so neither choice is lost. With look-alikes, a name
+that is only on a removed photo goes with it; if they turn out to be identical files, they are treated as such.
 
 **Nothing is deleted for good.** RulZ only uses the Recycle Bin, and checks for each photo that it really arrived
 there. Until then it keeps a second name for the file (`.rulz-guard-…`, next to it), so a crash or a power cut can't lose
 it: the next scan puts it right. If a photo left its folder and isn't proven to be in the Recycle Bin, it gets its
-name back and the whole job stops. Undo in RulZ doesn't cover this; restore files from the Recycle Bin, and the
+name back and the whole job stops. If another file has that name by then, the photo becomes `name (2)` and keeps its
+names and albums. Undo in RulZ doesn't cover this; restore files from the Recycle Bin, and the
 next scan adds them again as new photos.
 
 **What is skipped, and listed when it finishes:**
@@ -233,12 +236,13 @@ next scan adds them again as new photos.
 - Photos on a network drive, a USB stick or a memory card, which have no Recycle Bin that RulZ can rely on, and
   photos on a drive formatted as exFAT or FAT32, where RulZ can't keep its second name for the file. They are
   shown, but can't be ticked. (A USB hard disk formatted as NTFS that Windows treats as a fixed drive works.)
-- A photo that doesn't fit in the drive's Recycle Bin (Windows would delete older files in it to make room), or
-  whose drive or PC is set to delete files at once.
+- A photo that doesn't fit in the drive's Recycle Bin (Windows would delete older files in it to make room; RulZ
+  leaves 5% of it free), or whose drive or PC is set to delete files at once.
 - Read-only files, links, files that have a second name (hard links), files that are only in the cloud, and
   paths of 260 characters or more.
 - A photo that is open in another program, is missing, or has changed since the last scan, or whose group's kept
-  photo is. Identical files are compared byte by byte once more right before one goes.
+  photo is. Identical files are compared byte by byte right before one goes, while no other program can change it.
+- Photos you marked as **Not duplicates** in the meantime.
 
 `.xmp` sidecars are never moved or removed, so a removed photo's sidecar stays in its folder.
 

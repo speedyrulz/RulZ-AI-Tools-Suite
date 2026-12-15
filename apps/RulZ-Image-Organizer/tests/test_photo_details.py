@@ -202,6 +202,25 @@ def test_files_that_are_away_wait_and_broken_ones_dont(db, lib, tmp_path):
     assert _backfill(db) == 1 and _details(db, _id(db, gone))[4] == 1
 
 
+@pytest.mark.parametrize("error, done", [
+    (OSError(5, "I/O error"), 0), (OSError(22, "Invalid argument"), 0), (MemoryError(), 0),
+    (OSError("image file is truncated"), 1), (SyntaxError("broken PNG file"), 1), (ValueError("bad"), 1)])
+def test_a_failing_drive_isnt_a_damaged_picture(db, lib, monkeypatch, error, done):
+    _older(db)
+    pid, real = _id(db, lib / "3.jpg"), imaging.load
+
+    def load(path, *a, **k):
+        if path.endswith("3.jpg"):
+            raise error
+        return real(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(imaging, "load", load)
+        _backfill(db)
+    assert _details(db, pid) == (None, None, None, None, done)
+    assert _backfill(db) == 1 - done and db.one("SELECT COUNT(*) FROM photos WHERE meta_done=0")[0] == 0
+
+
 def test_a_library_folder_that_is_away_isnt_asked_photo_by_photo(db, lib, monkeypatch):
     _older(db)
     os.rename(lib, lib.with_name("away"))

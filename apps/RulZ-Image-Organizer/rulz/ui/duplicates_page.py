@@ -25,8 +25,8 @@ LOOK_AGAIN = 300       # seconds between two searches while a scan keeps changin
 RETRY_MS = 5000        # the library was busy: try again after this
 KEEP_ONE = "One photo of each group has to stay: untick another one first."
 
-HINT = {IDENTICAL: "Files with exactly the same content. The ticked ones go to the Recycle Bin, the one marked Keep "
-                   "stays.",
+HINT = {IDENTICAL: "Files with the same content. The ticked ones go to the Recycle Bin, the one marked Keep stays. "
+                   "RulZ compares the files completely before it moves one.",
         ALIKE: "Photos that look nearly the same: a smaller, recompressed or slightly edited copy, or two shots in a "
                "row. Nothing is ticked: look at them first, then tick what can go."}
 
@@ -59,9 +59,11 @@ class _View:
         return next(m.id for m in group.members if m.id not in self.ticked)
 
     def show(self, groups: list[Group]) -> None:
-        """Show new groups. Photos that were on screen before keep their ticks, and a group the photo the user chose to
-        keep. Of the new ones, identical files are ticked (all but the one to keep), look-alikes aren't."""
-        old_ticked, old_wanted = set(self.ticked), self.wanted
+        """Show new groups. Photos that were on screen before keep their ticks, unless their file is another version now
+        (the user hasn't seen that one: no tick), and a group the photo the user chose to keep. Of the new ones,
+        identical files are ticked (all but the one to keep), look-alikes aren't."""
+        old_wanted, old_version = self.wanted, {i: m.version for i, m in self.member.items()}
+        old_ticked = set(self.ticked)
         before = {m: g.members[0].id for m, g in self.group_of.items()}
         self.groups = groups
         self.group_of = {m.id: g for g in groups for m in g.members}
@@ -72,7 +74,8 @@ class _View:
             ids = [m.id for m in g.members]
             wanted = next((old_wanted[before[i]] for i in ids if i in before and old_wanted[before[i]] in ids), ids[0])
             mine = {m.id for m in g.members if not m.problem and (
-                m.id in old_ticked if m.id in before else self.kind == IDENTICAL and m.id != wanted)}
+                m.id in old_ticked and m.version == old_version[m.id] if m.id in before
+                else self.kind == IDENTICAL and m.id != wanted)}
             if len(mine) == len(ids):  # the one that was to stay is gone
                 mine.discard(wanted)
             self.wanted[ids[0]] = wanted
@@ -147,7 +150,8 @@ class _View:
         out = []
         for g in self.groups:
             keep = self.member[self.keeper(g)]
-            out += [Request(m.id, m.path, keep.id, keep.path, g.kind) for m in g.members if m.id in self.ticked]
+            out += [Request(m.id, m.path, m.version, keep.id, keep.path, keep.version, g.kind)
+                    for m in g.members if m.id in self.ticked]
         return out
 
     def ticked_size(self) -> int:
@@ -168,7 +172,7 @@ class DuplicatesPage(QWidget):
         self._missed = False                   # the library changed during the search
         self._stop = threading.Event()         # ends the running search
         self._query = BackgroundQuery(self, lambda: str(config.db_path()))
-        self._writer = BackgroundQuery(self, lambda: str(config.db_path()))
+        self._writes: list[BackgroundQuery] = []  # the "not duplicates" answers being saved, each on its own
         self._retry = QTimer(self, singleShot=True, interval=RETRY_MS)
         self._retry.timeout.connect(self._retry_now)
 
@@ -243,7 +247,7 @@ class DuplicatesPage(QWidget):
         self._update()
 
     def _due(self) -> bool:
-        if self._searching or self.ctx.scanner.removing_duplicates:
+        if self._searching or self._writes or self.ctx.scanner.removing_duplicates:
             return False
         if self.found is None or self._again:
             return True
@@ -331,7 +335,8 @@ class DuplicatesPage(QWidget):
             v.grid.set_empty("Looking for duplicates…", "This can take a minute in a large library." if self._searching
                              else "Your library is busy right now. RulZ tries again in a moment.")
         elif v.kind == IDENTICAL:
-            v.grid.set_empty("No identical files", "Every photo in your library is a file of its own.")
+            v.grid.set_empty("No identical files", "RulZ found no photos with the same size and fingerprint. When it "
+                                                   "does, it compares the files completely before it moves one.")
         else:
             v.grid.set_empty("No photos that look alike" + (" yet" if pending else ""), state if pending else
                              "RulZ found no smaller, recompressed or slightly edited copies.")
@@ -348,7 +353,9 @@ class DuplicatesPage(QWidget):
 
     # ---- actions -----------------------------------------------------------------
     def dismiss(self, view: _View, photo_id: int) -> None:
-        """"Not duplicates": the photos of this group are never shown together again."""
+        """"Not duplicates": the photos of this group are never shown together again. The group and its ticks go at
+        once, so they can't be removed while the answer is being saved; if that fails, the next search brings them
+        back."""
         g = view.group_of.get(photo_id)
         if g is None:
             return
@@ -356,25 +363,35 @@ class DuplicatesPage(QWidget):
         if len(ids) > duplicates.MAX_DISMISS:
             dialogs.info(self, "Not duplicates", duplicates.TOO_MANY)
             return
-
-        def save(db):
-            duplicates.dismiss(db, ids)
-            return ids
-
-        self._writer.start(save, self._dismissed, lambda: dialogs.info(
-            self, "Library is busy", "RulZ is saving scan results right now, so this wasn't saved. Please try again in "
-                                     "a moment."))
-
-    def _dismissed(self, ids: list[int]) -> None:
-        gone = set(ids)
-        for v in self.views:  # the group leaves at once; the search puts together what is left of others
-            v.show([g for g in v.groups if len(gone & {m.id for m in g.members}) < 2])
+        # A search that runs now doesn't know the answer.
         self._stop.set()
         self._query.cancel()
         self._searching = False
         self._again = True
-        self.refresh()
-        self.ctx.toast.show_message(f"{plural(len(ids), 'photo')} won't be shown as duplicates of each other again.")
+        gone = set(ids)
+        for v in self.views:  # the search puts together what is left of others
+            v.show([x for x in v.groups if len(gone & {m.id for m in x.members}) < 2])
+        # One query for each answer: every one of them is saved, and every failure is told.
+        write = BackgroundQuery(self, lambda: str(config.db_path()))
+        self._writes.append(write)
+        write.start(lambda db: duplicates.dismiss(db, ids), lambda _r: self._dismissed(write, len(ids), True),
+                    lambda: self._dismissed(write, len(ids), False))
+        self._update()
+
+    def _dismissed(self, write: BackgroundQuery, count: int, saved: bool) -> None:
+        self._writes.remove(write)
+        write.deleteLater()
+        self._again = True
+        if self.ctx.pages.currentWidget() is self:
+            self.refresh()  # waits while other answers are being saved
+        else:
+            self.dirty = True
+        if saved:
+            self.ctx.toast.show_message(f"{plural(count, 'photo')} won't be shown as duplicates of each other again.")
+        else:
+            dialogs.info(self, "Library is busy", "RulZ is saving other things right now, so your answer about "
+                                                  f"{count:,} photos wasn't saved. They will be shown as duplicates "
+                                                  "again.")
 
     def remove(self) -> None:
         view = self.view

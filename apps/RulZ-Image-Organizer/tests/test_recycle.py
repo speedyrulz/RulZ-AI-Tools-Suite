@@ -1,5 +1,6 @@
 """One photo to the Recycle Bin: what can happen to it, and what a stopped RulZ leaves behind (rulz/recycle.py)."""
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -13,6 +14,7 @@ from PIL import Image
 
 from rulz import duplicates, recycle, scanner
 from rulz.db import Database
+from test_duplicates_find import version
 from test_transfer import _id, _scan, _sync, _tag
 
 
@@ -76,11 +78,9 @@ def test_done(db, folder, fake_bin):
         seen.append(1)
 
     size = os.path.getsize(path)
-    bins = recycle.Bins()
-    res = recycle.recycle(db, path, on_recycled, extra, keep, bins)
+    res = recycle.recycle(db, path, on_recycled, extra, keep)
     assert (res.status, res.size, seen) == (recycle.DONE, size, [1])
     assert os.listdir(folder) == ["keep.jpg"] and len(fake_bin.files()) == 1 and not _rows(db)
-    assert bins._volume(os.path.realpath(path)).used == size
     assert db.one("PRAGMA synchronous")[0] == 1  # back to what the library normally uses
 
 
@@ -160,16 +160,111 @@ def test_a_commit_that_fails_gives_the_photo_back(db, folder, fake_bin, monkeypa
     assert (folder / "extra.jpg").exists() and _work(db, extra) == ALL and _work(db, keep)[0] == 0
 
 
+class _Conn:
+    """A connection whose next COMMIT reports an error once ``armed``: after it was saved all the same, or before."""
+
+    def __init__(self, conn, saved):
+        self._conn, self.saved, self.armed = conn, saved, False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def execute(self, sql, *args):
+        if sql == "COMMIT" and self.armed:
+            self.armed = False
+            if self.saved:
+                self._conn.execute(sql)
+            raise sqlite3.OperationalError("disk I/O error")
+        return self._conn.execute(sql, *args)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_commit_itself_fails(db, folder, fake_bin, saved):
+    """What counts is what is in the library afterwards, not what COMMIT said."""
+    keep, extra = _lib(db, folder)
+    real, db.conn = db.conn, _Conn(db.conn, saved)
+    fake_bin.after = lambda p: setattr(db.conn, "armed", True)
+    res = duplicates.remove_duplicates(db, [_req(db, folder, keep, extra)])
+    assert not db.conn.armed and not real.in_transaction
+    db.conn = real
+    assert not _guards(folder) and not _rows(db) and len(fake_bin.files()) == 1
+    if saved:
+        assert (res.removed, res.stopped, res.deleted_photos) == (1, False, [extra])
+        assert os.listdir(folder) == ["keep.jpg"] and _work(db, keep) == ALL
+    else:
+        assert (res.removed, res.stopped, res.deleted_photos) == (0, True, []) and "put it back" in res.problems[0][1]
+        assert (folder / "extra.jpg").exists() and _work(db, extra) == ALL and _work(db, keep) == (0, [], [])
+
+
+# ---- the file that is checked is the file that goes ------------------------------------------------------------------
+def test_nobody_can_write_to_the_photo_from_the_check_until_it_is_in_the_bin(db, folder, fake_bin):
+    _, extra = _lib(db, folder)
+    path, tried = folder / "extra.jpg", []
+
+    def write(*_):
+        try:
+            with open(path, "r+b") as f:
+                f.write(b"edited")
+            tried.append("written")
+        except PermissionError:
+            tried.append("refused")
+
+    def verify(photo):
+        assert photo.read() == path.read_bytes() and len(_guards(folder)) == 1 and _rows(db) == [(extra, None, 0)]
+        write()
+
+    fake_bin.before = write
+    res = recycle.recycle(db, str(path), lambda: None, extra, verify=verify)
+    assert res.status == recycle.DONE and (os.name != "nt" or tried == ["refused", "refused"])
+
+
+def test_a_photo_that_is_being_written_is_skipped(db, folder, fake_bin):
+    _, extra = _lib(db, folder)
+    with open(folder / "extra.jpg", "r+b"):
+        res = recycle.recycle(db, str(folder / "extra.jpg"), crash, extra)
+    assert res.status == recycle.SKIPPED and "open to change it" in res.reason and not fake_bin.asked
+    assert not _guards(folder) and not _rows(db) and _work(db, extra) == ALL
+
+
+def test_a_photo_that_fails_the_check_stays(db, folder, fake_bin):
+    _, extra = _lib(db, folder)
+    res = recycle.recycle(db, str(folder / "extra.jpg"), crash, extra, verify=lambda f: "no")
+    assert (res.status, res.reason) == (recycle.SKIPPED, "no")
+    with pytest.raises(duplicates.Cancelled):
+        recycle.recycle(db, str(folder / "extra.jpg"), crash, extra,
+                        verify=lambda f: (_ for _ in ()).throw(duplicates.Cancelled))
+    assert not fake_bin.asked and not _guards(folder) and not _rows(db) and (folder / "extra.jpg").exists()
+
+
+@pytest.mark.parametrize("what", ["other bytes", "other date"])
+def test_a_photo_that_changes_right_before_it_is_held_is_seen(db, folder, fake_bin, monkeypatch, what):
+    keep, extra = _lib(db, folder)
+    path, link = folder / "extra.jpg", os.link
+
+    def edit_first(src, dst):
+        st = os.stat(path)
+        data = path.read_bytes()
+        path.write_bytes(data[:-9] + b"X" + data[-8:] if what == "other bytes" else data)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + (0 if what == "other bytes" else 5 * 10 ** 9)))
+        link(src, dst)
+
+    monkeypatch.setattr(os, "link", edit_first)
+    kind = duplicates.IDENTICAL if what == "other bytes" else duplicates.ALIKE
+    res = duplicates.remove_duplicates(db, [_req(db, folder, keep, extra, kind)])
+    assert (res.removed, res.skipped, res.stopped) == (0, 1, False) and not fake_bin.asked
+    assert ("isn't exactly the same" if what == "other bytes" else "changed since") in res.problems[0][1]
+    assert path.exists() and not _guards(folder) and not _rows(db)
+
+
 def test_a_folder_that_vanishes_keeps_guard_and_row(db, folder, fake_bin, monkeypatch):
     _, extra = _lib(db, folder)
-    away = folder.with_name("away")
-    fake_bin.after = lambda p: os.rename(folder, away)
-    res = recycle.recycle(db, str(folder / "extra.jpg"), crash, extra)
-    assert res.status == recycle.STOPPED and recycle.GUARD_PREFIX in res.reason
-    assert len(_guards(away)) == 1 and _rows(db) == [(extra, None, 0)]
-    _sync(db)  # the drive is still away
-    assert _rows(db) == [(extra, None, 0)] and _work(db, extra) == ALL
-    os.rename(away, folder)
+    with monkeypatch.context() as m:
+        fake_bin.after = lambda p: m.setattr(recycle, "_probe", lambda p: recycle.UNKNOWN)
+        res = recycle.recycle(db, str(folder / "extra.jpg"), crash, extra)
+        assert res.status == recycle.STOPPED and recycle.GUARD_PREFIX in res.reason
+        assert len(_guards(folder)) == 1 and _rows(db) == [(extra, None, 0)]
+        _sync(db)  # it still can't be read
+        assert _rows(db) == [(extra, None, 0)] and _work(db, extra) == ALL
     _sync(db)
     assert (folder / "extra.jpg").exists() and not _guards(folder) and not _rows(db) and _work(db, extra) == ALL
 
@@ -187,7 +282,8 @@ def test_a_guard_that_cant_be_removed_yet_is_removed_by_the_next_scan(db, folder
 
 # ---- a stop at every step --------------------------------------------------------------------------------------------
 def _req(db, folder, keep, extra, kind=duplicates.IDENTICAL):
-    return duplicates.Request(extra, str(folder / "extra.jpg"), keep, str(folder / "keep.jpg"), kind)
+    return duplicates.Request(extra, str(folder / "extra.jpg"), version(db, extra), keep, str(folder / "keep.jpg"),
+                              version(db, keep), kind)
 
 
 def _only_after(monkeypatch, name, after):
@@ -260,6 +356,49 @@ def test_a_stop_while_a_photo_is_put_back_loses_nothing(db, folder, fake_bin, mo
     assert (folder / "extra.jpg").exists() and not _guards(folder) and not _rows(db) and _work(db, extra) == ALL
 
 
+@pytest.mark.parametrize("step", ["before the name", "after the name"])
+def test_a_stop_while_a_photo_gets_another_name_loses_nothing(db, folder, fake_bin, monkeypatch, step):
+    """Another program took its name: the rows already point at the new one when RulZ stops."""
+    keep, extra = _lib(db, folder)
+    data, real = (folder / "extra.jpg").read_bytes(), recycle.transfer._claim
+    fake_bin.mode = "replaced"
+
+    def claim(src, dst):
+        if dst.endswith("(2).jpg"):
+            assert db.one("SELECT path FROM photos WHERE id=?", (extra,))[0] == dst
+            assert db.one("SELECT original_path FROM recycle_guards")[0] == os.path.realpath(dst)
+            if step == "after the name":
+                real(src, dst)
+            raise Crash
+        real(src, dst)
+
+    with monkeypatch.context() as m:
+        m.setattr(recycle.transfer, "_claim", claim)
+        with pytest.raises(Crash):
+            duplicates.remove_duplicates(db, [_req(db, folder, keep, extra)])
+    _sync(db)
+    assert (folder / "extra (2).jpg").read_bytes() == data and not _guards(folder) and not _rows(db)
+    assert db.one("SELECT path FROM photos WHERE id=?", (extra,))[0] == str(folder / "extra (2).jpg")
+    assert _work(db, extra) == ALL and _work(db, _id(db, folder / "extra.jpg")) == (0, [], [])
+
+
+def test_a_photo_never_gets_a_name_the_library_doesnt_know(db, folder, fake_bin):
+    """The library can't be written when the photo needs another name: guard and row wait for the next scan."""
+    keep, extra = _lib(db, folder)
+    fake_bin.mode = "replaced"
+    db.x("CREATE TEMP TRIGGER busy BEFORE UPDATE OF original_path ON recycle_guards "
+         "BEGIN SELECT RAISE(ABORT, 'full'); END")
+    res = duplicates.remove_duplicates(db, [_req(db, folder, keep, extra)])
+    assert res.stopped and recycle.GUARD_PREFIX in res.problems[0][1] and "the next scan" in res.problems[0][1]
+    assert len(_guards(folder)) == 1 and _rows(db) == [(extra, keep, 0)] and not (folder / "extra (2).jpg").exists()
+    assert db.one("SELECT path FROM photos WHERE id=?", (extra,))[0] == str(folder / "extra.jpg")
+    _sync(db)
+    assert len(_guards(folder)) == 1 and _work(db, extra) == ALL
+    db.x("DROP TRIGGER busy")
+    _sync(db)
+    assert (folder / "extra (2).jpg").exists() and not _guards(folder) and _work(db, extra) == ALL
+
+
 # ---- recover_guards: what can't be sorted out stays ------------------------------------------------------------------
 def _left(db, folder, pid, state=0, remove=True):
     """As a stopped RulZ leaves it: guard and row, the photo gone from its folder."""
@@ -272,15 +411,81 @@ def _left(db, folder, pid, state=0, remove=True):
     return guard
 
 
-def test_another_file_under_the_name_keeps_the_guard_and_the_row(db, folder):
+def _stranger(folder):
+    Image.linear_gradient("L").resize((300, 200)).convert("RGB").save(folder / "extra.jpg")
+    return (folder / "extra.jpg").read_bytes()
+
+
+def test_a_full_scan_with_another_file_under_the_name(db, folder):
+    """The photo becomes "extra (2).jpg" with its names, album and heart; the other file is a new photo."""
+    keep, extra = _lib(db, folder)
+    data, guard = (folder / "extra.jpg").read_bytes(), _left(db, folder, extra)
+    (folder / "extra (2).jpg").write_bytes(data)  # a copy the library doesn't know yet has the next name
+    other = _stranger(folder)
+    _scan(db)
+    assert not guard.exists() and not _rows(db) and (folder / "extra.jpg").read_bytes() == other
+    assert (folder / "extra (3).jpg").read_bytes() == data
+    assert db.one("SELECT path FROM photos WHERE id=?", (extra,))[0] == str(folder / "extra (3).jpg")
+    assert _work(db, extra) == ALL
+    new = _id(db, folder / "extra.jpg")
+    assert new not in (keep, extra) and _work(db, new)[:2] == (0, []) and db.stats()["photos"] == 4
+    assert db.one("SELECT COUNT(*) FROM faces WHERE photo_id=? AND assigned_by='user'", (new,))[0] == 0
+
+
+@pytest.mark.parametrize("under_the_name", ["nothing", "another file", "a copy"])
+def test_a_full_scan_leaves_the_row_of_a_photo_it_is_unsure_about_alone(db, folder, monkeypatch, under_the_name):
     _, extra = _lib(db, folder)
     guard = _left(db, folder, extra)
-    (folder / "extra.jpg").write_bytes(b"somebody else's")
-    assert recycle.recover_guards(db) == {extra}
-    assert guard.exists() and len(_rows(db)) == 1 and (folder / "extra.jpg").read_bytes() == b"somebody else's"
-    os.unlink(folder / "extra.jpg")  # gone again: the photo gets its name
-    assert recycle.recover_guards(db) == set()
-    assert not guard.exists() and (folder / "extra.jpg").exists()
+    if under_the_name == "another file":
+        _stranger(folder)
+    elif under_the_name == "a copy":  # size and date are the row's, but it isn't the photo
+        shutil.copy2(guard, folder / "extra.jpg")
+    db.x("UPDATE faces SET attrs_done=0, body_done=0")
+
+    def state():
+        return [tuple(r) for sql in ("SELECT * FROM photos WHERE id=?", "SELECT * FROM faces WHERE photo_id=?")
+                for r in db.q(sql, (extra,))]
+
+    for done in (1, 0):
+        db.x("UPDATE photos SET faces_done=?, meta_done=0 WHERE id=?", (done, extra))
+        before = state()
+        with monkeypatch.context() as m:
+            m.setattr(recycle.transfer, "_claim", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "denied")))
+            m.setattr(recycle, "_point_at", lambda *a: True)
+            m.setattr(scanner, "_prepare", lambda row, engine: pytest.fail("read") if row["id"] == extra else
+                      _prepare(row, engine))
+            _scan(db)
+        assert state() == before and guard.exists() and len(_rows(db)) == 1
+    db.x("UPDATE faces SET attrs_done=1, body_done=1")
+    _sync(db)
+    assert not _rows(db) and not guard.exists() and _work(db, extra) == ALL
+
+
+_prepare = scanner._prepare
+
+
+def test_when_it_cant_be_told_whether_it_is_the_same_file_nothing_is_touched(db, folder, monkeypatch):
+    _, extra = _lib(db, folder)
+    guard = _left(db, folder, extra, remove=False)
+    with monkeypatch.context() as m:
+        m.setattr(os.path, "samefile", lambda a, b: (_ for _ in ()).throw(PermissionError(13, "denied")))
+        assert recycle.recover_guards(db) == {extra}
+    assert guard.exists() and len(_rows(db)) == 1 and sorted(os.listdir(folder))[1:] == ["extra.jpg", "keep.jpg"]
+
+
+def test_a_left_over_guard_never_comes_back_over_an_edit(db, folder, fake_bin, monkeypatch):
+    """Windows left the photo there, the guard couldn't go yet, and then the user's editor saved the photo anew."""
+    _, extra = _lib(db, folder)
+    fake_bin.mode = "locked"
+    with monkeypatch.context() as m:
+        m.setattr(recycle, "_unlink", lambda p: False)
+        assert recycle.recycle(db, str(folder / "extra.jpg"), crash, extra).status == recycle.SKIPPED
+        assert _rows(db) == [(extra, None, 1)] and recycle.recover_guards(db) == set()
+    os.unlink(folder / "extra.jpg")
+    edited = _stranger(folder)
+    _sync(db)
+    assert sorted(os.listdir(folder)) == ["extra.jpg", "keep.jpg"] and not _rows(db)
+    assert (folder / "extra.jpg").read_bytes() == edited and _work(db, extra) == ALL
 
 
 def test_the_scan_never_drops_or_moves_the_row_of_a_photo_it_is_unsure_about(db, folder, monkeypatch):
@@ -374,11 +579,13 @@ def test_refusals_that_depend_on_the_drive(db, tmp_path, fake_bin, monkeypatch):
     a = tmp_path / "a.jpg"
     a.write_bytes(b"x" * 100)
     for vol, words in ((recycle._Volume("it is on a network drive"), "network"),
-                       (recycle._Volume(None, 99, 0), "room"), (recycle._Volume(None, 1000, 901), "room")):
+                       (recycle._Volume(None, 99, 0), "room"), (recycle._Volume(None, 1000, 851), "room")):
         monkeypatch.setattr(recycle, "_read_volume", lambda root, vol=vol: vol)
         assert words in _refused(db, a, fake_bin)
     monkeypatch.setattr(recycle, "_read_volume", lambda root: (_ for _ in ()).throw(OSError("no answer")))
     assert "can't be checked" in _refused(db, a, fake_bin)
+    monkeypatch.setattr(recycle, "_read_volume", lambda root: recycle._Volume(None, 1000, 850))
+    assert recycle.Bins().problem(str(a)) is None  # 5% stays free
     monkeypatch.setattr(recycle, "_com_ok", False)
     monkeypatch.setattr(recycle, "_load_com", lambda: False)
     assert recycle.available() == recycle.NO_BIN and "can't be used" in _refused(db, a, fake_bin)
@@ -386,17 +593,28 @@ def test_refusals_that_depend_on_the_drive(db, tmp_path, fake_bin, monkeypatch):
     assert "network" in recycle.Bins()._volume(r"\\?\UNC\server\share\a.jpg").problem
 
 
-def test_the_room_in_the_bin_is_counted_as_photos_go_in_and_each_drive_is_read_once(db, tmp_path, monkeypatch):
-    reads = []
-    monkeypatch.setattr(recycle, "_read_volume", lambda root: reads.append(root) or recycle._Volume(None, 250, 0))
-    bins = recycle.Bins()
-    got = []
+def test_windows_is_asked_about_the_bin_again_before_each_photo(db, tmp_path, monkeypatch, fake_bin):
+    """Other programs fill the bin too. A page that asks about thousands of photos reads each drive once."""
+    reads, others = [], [0]
+
+    def read(root):
+        reads.append(root)
+        mine = sum(os.path.getsize(fake_bin.folder / n) for n in fake_bin.files())
+        return recycle._Volume(None, 1000, mine + others[0])
+
+    monkeypatch.setattr(recycle, "_read_volume", read)
+    bins, files = recycle.Bins(), []
     for n in range(4):
-        p = tmp_path / f"d{n % 2}" / f"{n}.jpg"
-        p.parent.mkdir(exist_ok=True)
-        p.write_bytes(b"x" * 100)
-        got.append(recycle.recycle(db, str(p), lambda: None, bins=bins).status)
-    assert got == [recycle.DONE, recycle.DONE, recycle.SKIPPED, recycle.SKIPPED] and len(reads) == 1
+        files.append(tmp_path / f"d{n % 2}" / f"{n}.jpg")
+        files[-1].parent.mkdir(exist_ok=True)
+        files[-1].write_bytes(b"x" * 100)
+    assert [bins.problem(str(p)) for p in files] == [None] * 4 and len(reads) == 1
+    assert [recycle.recycle(db, str(p), lambda: None, bins=bins).status for p in files[:2]] == [recycle.DONE] * 2
+    others[0] = 700
+    res = recycle.recycle(db, str(files[2]), lambda: None, bins=bins)
+    assert res.status == recycle.SKIPPED and "room" in res.reason
+    others[0] = 0  # it was emptied
+    assert recycle.recycle(db, str(files[3]), lambda: None, bins=bins).status == recycle.DONE and len(reads) == 5
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows only")

@@ -1,5 +1,6 @@
 """The Duplicates page, its tick grid and the background job (offscreen)."""
 import os
+import sqlite3
 import threading
 
 import pytest
@@ -9,7 +10,8 @@ from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QPushButton
 
 from rulz import duplicates, recycle
 from rulz.duplicates import ALIKE, IDENTICAL
-from test_duplicates_find import SAME, Lib, add_face
+from rulz.ui.thumbs import ThumbLoader
+from test_duplicates_find import SAME, Lib, add_face, version
 from test_transfer_gui import _wait, window  # noqa: F401 - a fixture
 
 
@@ -48,6 +50,10 @@ def _open(qapp, window, kind=0):  # noqa: F811
     assert window.pages.currentWidget() is page
     _wait(qapp, lambda: page.found is not None and not page._searching)
     page.kinds.buttons[kind].click()
+    # These photos have no thumbnails, so the tiles read the files themselves; nobody can move a file meanwhile.
+    qapp.processEvents()
+    ThumbLoader.instance().pool.waitForDone(20000)
+    qapp.processEvents()
     return page
 
 
@@ -98,6 +104,7 @@ def test_opening_the_page_from_the_library(qapp, window, lib):  # noqa: F811
     assert tile.tip.startswith(lib.path(a)) and view.grid.sections[0].title == "a.jpg"
     assert page.count.text() == f"2 photos, {duplicates.size_text(2 * len(SAME))}" and page.remove_btn.isEnabled()
     assert not [x for x in page.findChildren(QPushButton) if x.property("primary")]
+    assert "compares the files completely" in page.hint.text()
     page.kinds.buttons[1].click()
     assert page.view.kind == ALIKE and not page.bar.isVisible()
     assert page.view.grid.empty_title == "No photos that look alike"
@@ -147,6 +154,21 @@ def test_keep_this_one_instead(qapp, window, lib):  # noqa: F811
     assert len(view.ticked) == 2 and _badges(view) == {a, b, d} - view.ticked
 
 
+def test_a_tick_is_for_the_version_the_user_saw(qapp, window, lib):  # noqa: F811
+    a, b, c = (lib.add(f"{n}.jpg", SAME, mtime=m) for n, m in (("a", 1), ("b", 2), ("c", 3)))
+    page = _open(qapp, window)
+    seen = page.view.requests()
+    assert [r.version for r in seen] == [version(window.db, b), version(window.db, c)]
+    assert seen[0].keeper_version == version(window.db, a)
+    os.utime(lib.path(b), (50, 50))
+    window.db.x("UPDATE photos SET mtime=50 WHERE id=?", (b,))  # a scan saw the new date
+    _again(qapp, window)
+    assert page.view.ticked == {c} and len(page.view.groups[0].members) == 3
+    _click(page.view.grid, b)
+    _again(qapp, window)
+    assert page.view.ticked == {b, c}
+
+
 def test_photos_that_cant_go_are_shown_but_cant_be_ticked(qapp, window, lib, monkeypatch):  # noqa: F811
     a, b, c = (lib.add(f"{n}.jpg", SAME, mtime=m) for n, m in (("a", 1), ("b", 2), ("c", 3)))
     os.chmod(lib.path(b), 0o444)
@@ -180,6 +202,8 @@ def test_searching_and_waiting_texts(qapp, window, lib, monkeypatch):  # noqa: F
     go.set()
     _wait(qapp, lambda: page.found is not None)
     assert page.view.grid.empty_title == "No identical files"
+    assert "compares the files completely before it moves one" in page.view.grid.empty_text
+    assert "Every photo" not in page.view.grid.empty_text
     window.db.x("UPDATE photos SET meta_done=0")
     page.kinds.buttons[1].click()
     assert page.view.grid.empty_title == "No photos that look alike yet" and "2 photos" in page.view.grid.empty_text
@@ -288,6 +312,44 @@ def test_mouse_and_keys_in_the_tick_grid(qapp, window, lib, monkeypatch):  # noq
     assert view.ticked == {order[1], order[2]}
 
 
+@pytest.mark.parametrize("between", ["moved", "gone", "not allowed", "unticked meanwhile"])
+def test_tiles_that_change_between_the_two_clicks(qapp, window, lib, monkeypatch, between):  # noqa: F811
+    """A search can end between the clicks of a double click: the tick that is undone is the clicked photo's."""
+    a, b, c = (lib.add(f"{n}.jpg", mtime=m) for n, m in (("a", 1), ("bb", 2), ("ccc", 3)))
+    page = _open(qapp, window, 1)
+    view, grid = page.view, page.view.grid
+    order = [t.key for t in grid.flat]
+    monkeypatch.setattr(window, "open_viewer", lambda *x: None)
+    first, pos = order[1], QPointF(grid._rect_of(1).center())
+    if between == "not allowed":       # it was ticked, the first click unticks it
+        _click(grid, first)
+    glob = QPointF(grid.viewport().mapToGlobal(pos.toPoint()))
+
+    def send(kind):
+        QApplication.sendEvent(grid.viewport(), QMouseEvent(kind, pos, glob, Qt.LeftButton, Qt.LeftButton,
+                                                            Qt.NoModifier))
+
+    send(QEvent.MouseButtonPress)
+    group = view.groups[0]
+    if between == "moved":
+        group.members.insert(1, group.members.pop())
+        view.show([group])
+        assert grid.flat[1].key != first
+        want = set()
+    elif between == "gone":
+        group.members.pop(1)
+        view.show([group])
+        want = set()
+    elif between == "not allowed":     # the others were ticked: this one has to stay
+        grid.selected = set(order) - {first}
+        want = set(order) - {first}
+    else:
+        grid.selected = set()
+        want = set()
+    send(QEvent.MouseButtonDblClick)
+    assert view.ticked == want
+
+
 def test_opening_a_group_in_the_viewer_and_back(qapp, window, lib):  # noqa: F811
     a, b = lib.add("a.jpg", SAME, mtime=1), lib.add("b.jpg", SAME, mtime=2)
     page = _open(qapp, window)
@@ -303,9 +365,84 @@ def test_not_duplicates(qapp, window, lib):  # noqa: F811
     c, d = lib.add("c.jpg", b"c" * 99, phash=-1), lib.add("d.jpg", b"c" * 99, phash=-1)
     page = _open(qapp, window)
     page.dismiss(page.view, a)
-    _wait(qapp, lambda: len(page.view.groups) == 1 and not page._searching)
+    assert set(page.view.group_of) == {c, d}
+    _wait(qapp, lambda: not page._writes and not page._searching and not page._again)
     assert set(page.view.group_of) == {c, d}
     assert [tuple(r) for r in window.db.q("SELECT a, b FROM dup_dismissed")] == [(a, b)]
+
+
+def test_not_duplicates_leaves_the_page_before_it_is_saved(qapp, window, lib, said, monkeypatch):  # noqa: F811
+    a, b = lib.add("a.jpg", SAME), lib.add("b.jpg", SAME)
+    page = _open(qapp, window)
+    go, real = threading.Event(), duplicates.dismiss
+
+    def slow(db, ids):
+        go.wait(20)
+        real(db, ids)
+
+    monkeypatch.setattr(duplicates, "dismiss", slow)
+    page.dismiss(page.view, a)
+    assert not page.view.groups and not page.view.ticked and not page.remove_btn.isEnabled()
+    window.data_changed()
+    assert not page._searching                 # a search now would bring the group back
+    go.set()
+    _wait(qapp, lambda: not page._writes and not page._searching and not page._again)
+    assert not page.view.groups and not said and [tuple(r) for r in window.db.q("SELECT a, b FROM dup_dismissed")] == \
+        [(a, b)]
+
+
+def test_every_not_duplicates_that_isnt_saved_is_told(qapp, window, lib, said, monkeypatch):  # noqa: F811
+    """Two quick answers, then a third that works: both failures are told, and those groups come back."""
+    pairs = []
+    for n in range(3):
+        data = bytes([65 + n]) * (99 + n)
+        pairs.append({lib.add(f"{n}a.jpg", data, phash=None), lib.add(f"{n}b.jpg", data, phash=None)})
+    page = _open(qapp, window)
+    real, go = duplicates.dismiss, threading.Event()
+
+    def dismiss(db, ids):
+        go.wait(20)
+        if set(ids) != pairs[2]:
+            raise sqlite3.OperationalError("database is locked")
+        real(db, ids)
+
+    monkeypatch.setattr(duplicates, "dismiss", dismiss)
+    for p in pairs:
+        page.dismiss(page.view, min(p))
+    assert not page.view.groups
+    go.set()
+    _wait(qapp, lambda: not page._writes and not page._searching and not page._again)
+    assert len(said) == 2 and all(t == "Library is busy" and "wasn't saved" in x for t, x in said)
+    assert sorted(sorted(m.id for m in g.members) for g in page.view.groups) == [sorted(p) for p in pairs[:2]]
+
+
+def test_a_removal_in_one_list_refreshes_the_other(qapp, window, lib, said, fake_bin):  # noqa: F811
+    big = lib.add("big.jpg", size=(800, 600))
+    a, b = lib.add("a.jpg", SAME, mtime=1), lib.add("b.jpg", SAME, mtime=2)
+    page = _open(qapp, window)
+    same, alike = page.views
+    assert set(alike.group_of) == {big, a}
+    same.keep_instead(b)
+    page.remove_btn.click()
+    _job_done(qapp, window)
+    assert lib.ids() == {big, b} and not same.groups and set(alike.group_of) == {big, b} and not alike.ticked
+
+
+def test_a_busy_library_at_the_end_still_tells_what_went(qapp, window, lib, said, monkeypatch):  # noqa: F811
+    from rulz.db import Database
+
+    lib.add("a.jpg", SAME, mtime=1)
+    b = lib.add("b.jpg", SAME, mtime=2)
+    page, gone = _open(qapp, window), []
+    window.scanner.rewritten.connect(lambda p, f: gone.append((p, f)))
+
+    def busy(self):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Database, "cleanup_people", busy)
+    page.remove_btn.click()
+    _job_done(qapp, window)
+    assert gone == [([b], [])] and "1 photo moved to the Recycle Bin" in said[1][1]
 
 
 def test_removing_ends_with_a_report_and_a_new_search(qapp, window, lib, said, fake_bin):  # noqa: F811
