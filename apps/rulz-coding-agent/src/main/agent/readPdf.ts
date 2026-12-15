@@ -12,7 +12,7 @@ import { PathError, resolveInProject } from './pathGuard'
 
 export interface PdfTools {
   reader: PdfReader
-  attachments: Pick<AttachmentStore, 'resolve' | 'remove' | 'list' | 'sweep' | 'readImage' | 'addScreenshot'>
+  attachments: Pick<AttachmentStore, 'resolve' | 'remove' | 'list' | 'sweep' | 'readImage' | 'addScreenshot' | 'taken'>
 }
 
 const PREFIX = /^attachment:/i

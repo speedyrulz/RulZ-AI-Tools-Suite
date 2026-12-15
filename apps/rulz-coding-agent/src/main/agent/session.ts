@@ -580,6 +580,7 @@ export class ProjectSession {
     }
     this.data.tasks.push(task)
     this.data.timeline.push(item)
+    if (pdfs.length) this.deps.pdf?.attachments.taken(pdfs.map((p) => p.id))
     this.running = true
     this.unattended = opts.batch === true
     this.practiceOnly = opts.batch === true && opts.practice === true

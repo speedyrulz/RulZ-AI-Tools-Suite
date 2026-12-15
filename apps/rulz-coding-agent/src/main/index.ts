@@ -387,7 +387,7 @@ async function main(): Promise<void> {
       github.assertIdle()
       if (owner !== CODING_OWNER) coding.assertIdle()
     },
-    // Uploads under way for this project are cancelled (a phone's half-sent PDF).
+    // Uploads under way for this project are cancelled (a phone's half-sent PDF), and PDFs a phone uploaded but never sent are removed.
     dropUploads: (s) => void attachments.dropProject(s.root).catch(() => undefined),
     already: (abs) => (session && current && resolve(session.root).toLowerCase() === abs.toLowerCase() ? session.state(current.name, current.lastOpened) : null),
     create: (abs) => createProject(abs)
