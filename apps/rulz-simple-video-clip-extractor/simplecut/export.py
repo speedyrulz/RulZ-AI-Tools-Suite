@@ -9,6 +9,7 @@ from fractions import Fraction
 
 from PySide6.QtCore import QObject, QProcess, Signal
 
+from .mp4edit import hide_last_frame
 from .probe import VideoInfo
 
 NVENC_CODECS = {
@@ -159,6 +160,56 @@ def lossless_seek_nudge(info: VideoInfo) -> float:
     return 0.0
 
 
+def ts_seek_shift(info: VideoInfo, start: float) -> float:
+    """Seconds to take off a lossless input -ss (and add to -t) so an MPEG-TS cut doesn't start a
+    GOP late.
+
+    An MPEG-TS seek lands on the last video packet whose dts is not past the aim, and the copy then
+    waits for a keyframe. ffmpeg aims 3/23 s before -ss when the video has B-frames, which is
+    enough while the In keyframe's dts is at most that far ahead of its pts. With more reordering
+    (HEVC from x265) the aim falls behind the keyframe and the next one starts the clip. Then aim
+    1 ms past the keyframe's dts, which lands on the keyframe itself."""
+    if "mpegts" not in info.container.split(","):
+        return 0.0
+    k = info.keyframe_at(start)
+    if k is None:
+        return 0.0
+    late = start - info.keyframe_dts.get(k, k) - (DTS_SEEK_HEURISTIC if info.has_b_frames else 0.0)
+    return max(late - 0.001, 0.0)
+
+
+def out_keyframe(info: VideoInfo, end: float) -> float | None:
+    """The keyframe a lossless cut ending at `end` has to stop at: the one at Out, or at the end of
+    the video the one its edit list hides there (an exported MP4 opened again). None: no limit."""
+    return info.hidden_end if ends_with_video(info, end) else end_keyframe(info, end)
+
+
+def open_cut(info: VideoInfo, end: float) -> float | None:
+    """Where (dts) a lossless cut ending at `end` has to stop when its Out keyframe must stay in the
+    file: the frames shown just before that keyframe are stored after it and need it to decode
+    (open GOPs: HEVC from x265, some H.264, MPEG-2). None when nothing is stored like that.
+
+    AVI stores no pts. The ones ffprobe makes up show these frames correctly for MPEG-2 and MPEG-4
+    Part 2 only; with H.264 or HEVC in AVI the cut stays in front of the keyframe."""
+    if "avi" in info.container.split(",") and info.codec not in ("mpeg2video", "mpeg4"):
+        return None
+    k = out_keyframe(info, end)
+    return None if k is None else info.open_cuts.get(k)
+
+
+def has_extra_frame(info: VideoInfo, end: float) -> bool:
+    """A lossless cut ending here holds one frame too many at its end, the Out keyframe."""
+    return open_cut(info, end) is not None
+
+
+# Output types whose extra last frame is hidden with an edit list (mp4edit.py)
+HIDES_FRAME_EXTS = (".mp4", ".m4v", ".mov", ".3gp")
+
+
+def can_hide_frame(out_path: str) -> bool:
+    return os.path.splitext(out_path)[1].lower() in HIDES_FRAME_EXTS
+
+
 def seek_keyframe(info: VideoInfo, start: float) -> float:
     """Where a re-encode seeks the input: the keyframe at or before the clip start."""
     k = info.keyframe_at(start)
@@ -186,11 +237,15 @@ def build_command(info: VideoInfo, start: float, end: float,
     if s.mode == "lossless":
         # ffmpeg stops stream-copying when a packet's *decode* timestamp reaches
         # the cut point; with B-frames the Out keyframe's dts is earlier than its
-        # pts, so cut at the keyframe's dts to end exactly before it.
-        k = end_keyframe(info, end)
-        if k is not None and not ends_with_video(info, end):
+        # pts, so cut at the keyframe's dts to end exactly before it. (An open GOP's
+        # keyframe stays in, for the frames that need it: see open_cut.)
+        k = out_keyframe(info, end)
+        if k is not None:
             cut = info.keyframe_dts.get(k, k)
-            if "avi" in info.container.split(","):
+            open_gop = open_cut(info, end)
+            if open_gop is not None:
+                cut = open_gop
+            elif "avi" in info.container.split(","):
                 # AVI stores no pts; ffmpeg's running dts there is a frame later than the
                 # index says, so the keyframe's own dts still lets it through. Half a frame
                 # earlier ends before it and keeps the frame before.
@@ -214,7 +269,7 @@ def build_command(info: VideoInfo, start: float, end: float,
             # grows by the same amount.
             cmd += ["-i", src, "-t", f"{duration + max(ss, 0.0):.6f}"]
         else:
-            nudge = lossless_seek_nudge(info)
+            nudge = lossless_seek_nudge(info) - ts_seek_shift(info, start)
             cmd += ["-ss", f"{ss + nudge:.6f}", "-i", src, "-t", f"{duration - nudge:.6f}"]
     else:
         # Seek the input only to the keyframe at/before the start (fast), then trim
@@ -394,6 +449,8 @@ TRACKS_RETRY_NOTE = ("(copying every track failed; this log is from the retry th
                      "and audio)")
 TRACKS_DROPPED = ("Only the video and audio were copied: the output format can't hold the source's "
                   "other tracks (subtitles or data).")
+EXTRA_FRAME = ("The clip ends with one extra frame: the frames just before Out can't be shown without it, "
+               "and it could not be hidden in this file.")
 
 
 def command_cwd(s: ExportSettings) -> str | None:
@@ -617,9 +674,16 @@ def make_export_job(info: VideoInfo, start: float, end: float, out_path: str, s:
         from .repair.export import PipedExportJob
         return PipedExportJob(info, start, end, out_path, s, parent)
     if s.mode == "lossless":
+        extra = has_extra_frame(info, end)
         return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent,
-                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED)
+                         retry_note=TRACKS_RETRY_NOTE, fallback_warning=TRACKS_DROPPED,
+                         finish=(lambda: hide_extra_frame(out_path)) if extra else None)
     return ExportJob(build_commands(info, start, end, out_path, s), end - start, parent, cwd=command_cwd(s))
+
+
+def hide_extra_frame(out_path: str) -> str:
+    """Hide a finished lossless cut's extra last frame; the warning to show when that can't be done."""
+    return "" if can_hide_frame(out_path) and hide_last_frame(out_path) else EXTRA_FRAME
 
 
 class ExportJob(QObject):
@@ -627,17 +691,21 @@ class ExportJob(QObject):
 
     `cmd` is one command or a list of them: when one fails (and wasn't cancelled) the next is
     tried; `finished` reports the last attempt. retry_note ends the log of a retry;
-    fallback_warning becomes `warning` when a retry is what succeeded (empty otherwise)."""
+    fallback_warning becomes `warning` when a retry is what succeeded (empty otherwise).
+    finish() runs once the file is complete, before `finished`; a text it returns is added to
+    `warning`."""
     progress = Signal(float)
     finished = Signal(bool, str)   # ok, stderr tail
 
     def __init__(self, cmd: list[str] | list[list[str]], duration: float, parent=None,
-                 cwd: str | None = None, retry_note: str = GPU_RETRY_NOTE, fallback_warning: str = ""):
+                 cwd: str | None = None, retry_note: str = GPU_RETRY_NOTE, fallback_warning: str = "",
+                 finish=None):
         super().__init__(parent)
         self.cmds = [cmd] if cmd and isinstance(cmd[0], str) else list(cmd)
         self.cmd = self.cmds[0]
         self.retry_note = retry_note
         self.fallback_warning = fallback_warning
+        self.finish = finish
         self.warning = ""  # something the user should know about a successful export
         self.duration = max(duration, 1e-6)
         self.proc = QProcess(self)
@@ -710,6 +778,9 @@ class ExportJob(QObject):
             log.append(self.retry_note)
             if ok:
                 self.warning = self.fallback_warning
+        if ok and self.finish is not None:
+            # (also after a late Cancel: the file is complete, and Quick export keeps it)
+            self.warning = " ".join(t for t in (self.warning, self.finish()) if t)
         self.finished.emit(ok, "\n".join(log))
 
 

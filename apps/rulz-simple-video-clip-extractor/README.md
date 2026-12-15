@@ -556,9 +556,15 @@ path; that file is used instead.
 - If In and Out are both keyframes (or the start/end of the file), the export
   dialog offers **Lossless**: all streams are stream-copied with no
   re-encoding, into the same container type as the source. Cuts land exactly
-  on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV and AVI. HEVC encoded with
-  open GOPs (x265's default) can lose the last few frames before Out, because
-  the frames just before a keyframe there depend on that keyframe.
+  on In and Out in MP4, MOV, MKV, WebM, MPEG-TS, FLV and AVI, with one
+  exception. In video with open GOPs (HEVC from x265 by default, MPEG-2, some
+  H.264) the last few frames before a keyframe can't be shown without that
+  keyframe, so when Out is on such a keyframe it has to stay in the file. In
+  MP4 and MOV (also M4V and 3GP) it is hidden, and the clip plays exactly from
+  In to Out. The other types can't hide a frame, so the clip ends with one
+  extra frame, the one at Out; the export dialog and the "Saved" message say
+  so. A cut of H.264, HEVC or Xvid inside an AVI can still lose those last
+  frames, because AVI doesn't store when each frame is shown.
   When the output can't hold one of the source's tracks (ASS subtitles saved
   as .mp4, an iPhone metadata track), the cut is retried with only the video
   and audio, and the "Saved" message says so.
