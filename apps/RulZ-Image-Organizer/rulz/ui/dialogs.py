@@ -9,7 +9,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout, QWidget)
 
-from .. import export
+from .. import export, transfer
 from ..db import AlbumNameTaken, Database, Person
 from . import theme
 from .common import Segmented, button, circle_pixmap, face_image, label, plural
@@ -190,13 +190,24 @@ def ask_transfer(parent, db: Database, count: int) -> tuple[str, bool] | None:
 EXPORT_DIR = "export_dir"   # the folder the last export went into (its parent: the next default goes beside it)
 
 
+def _outside_library(db: Database, folder: str) -> bool:
+    try:
+        return not transfer.inside_library(db, folder)
+    except sqlite3.Error:
+        return True
+
+
 def _export_base(db: Database) -> str:
-    """Where a new export folder is made by default: the last one used, else Pictures, else nothing."""
+    """Where a new export folder is made by default: the last one used, else Pictures. Never inside a library
+    folder (the scan would take the exported copies in as new photos): then ``Documents\\RulZ exports``."""
     last = db.get_setting(EXPORT_DIR, "") or ""
-    if last and os.path.isdir(last):
+    if last and os.path.isdir(last) and _outside_library(db, last):
         return last
     pics = os.path.expanduser("~\\Pictures")
-    return pics if os.path.isdir(pics) else ""
+    if os.path.isdir(pics) and _outside_library(db, pics):
+        return pics
+    docs = os.path.join(os.path.expanduser("~\\Documents"), "RulZ exports")
+    return docs if _outside_library(db, docs) else ""
 
 
 class _ExportDialog(_Base):
@@ -223,6 +234,29 @@ class _ExportDialog(_Base):
         row.addWidget(self.path, 1)
         row.addWidget(self.browse_btn)
         self.lay.addLayout(row)
+        self.path_error = label("", "Muted", wrap=True)
+        self.path_error.setStyleSheet(f"color: {theme.C['danger']};")
+        self.path_error.hide()
+        self.lay.addWidget(self.path_error)
+
+    def path_problem(self) -> str:
+        """Why the chosen folder can't be used, or "": exported copies inside a library folder would be scanned in
+        as new photos, so such a folder is refused (checked before anything starts)."""
+        text = self.path.text().strip()
+        if not text:
+            return ""
+        try:
+            inside = transfer.inside_library(self.db, text)
+        except sqlite3.Error:
+            return ""
+        return ("That folder is part of your library: the exported copies would be added to it as new photos. "
+                "Choose a folder outside your library folders.") if inside else ""
+
+    def _path_ok(self) -> bool:
+        problem = self.path_problem()
+        self.path_error.setText(problem)
+        self.path_error.setVisible(bool(problem))
+        return bool(self.path.text().strip()) and not problem
 
     def _browse(self):
         start = self.path.text() if os.path.isdir(self.path.text() or "") else _export_base(self.db) \
@@ -265,6 +299,7 @@ class TrainingExportDialog(_ExportDialog):
         self.only_alone = QCheckBox("Only photos where they are the only person")
         self.only_confirmed = QCheckBox("Only faces you confirmed or tagged")
         self.write_txt = QCheckBox("Write a .txt with each image")
+        self.crop.changed.connect(self._update)
         for box in (self.only_alone, self.only_confirmed, self.write_txt):
             box.toggled.connect(self._update)
             self.lay.addWidget(box)
@@ -292,16 +327,17 @@ class TrainingExportDialog(_ExportDialog):
         self.trigger.setEnabled(self.write_txt.isChecked())
         try:
             n = export.count_training_faces(self.db, self.person.id, self.only_alone.isChecked(),
-                                            self.only_confirmed.isChecked())
+                                            self.only_confirmed.isChecked(),
+                                            "face" if self.crop.current() == 0 else "photo")
         except sqlite3.Error:
             n = 0
-        self.count.setText(f"{plural(n, 'picture')} will be made.")
-        self.ok.setText(f"Export {plural(n, 'picture')}")
-        self.ok.setEnabled(bool(self.path.text().strip()) and n > 0)
+        self.count.setText(f"About {plural(n, 'image')} will be made.")
+        self.ok.setText("Export")
+        self.ok.setEnabled(self._path_ok() and n > 0)
 
     def _accept(self):
         dest = self.path.text().strip()
-        if not dest:
+        if not dest or not self._path_ok():
             return
         self._remember(dest)
         self.result_value = (dest, self.options())
@@ -333,11 +369,11 @@ class FamilyExportDialog(_ExportDialog):
         n = self.person.photo_count
         self.count.setText(f"{plural(n, 'photo')} will be copied.")
         self.ok.setText(f"Copy {plural(n, 'photo')}")
-        self.ok.setEnabled(bool(self.path.text().strip()) and n > 0)
+        self.ok.setEnabled(self._path_ok() and n > 0)
 
     def _accept(self):
         dest = self.path.text().strip()
-        if not dest:
+        if not dest or not self._path_ok():
             return
         self._remember(dest)
         self.result_value = dest

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDi
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
                                QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from .. import config, search
+from .. import config, search, xmp
 from ..ai import settings as ai_settings
 from ..ai.jobs import AIController, Job
 from ..db import Database
@@ -23,7 +23,6 @@ from .common import plural
 from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
-from .sidecars import SidecarSync
 from .thumbs import ThumbLoader
 from .toast import Toast, past_tense
 from .viewer import ViewerPage
@@ -49,7 +48,7 @@ class MainWindow(QMainWindow):
         self.db.enable_undo()  # this connection only: the scanner's and the jobs' writes are never recorded
         self.db.on_step_recorded = self._step_recorded
         self.scanner = ScanController(self)
-        self.sidecars = SidecarSync(self)  # XMP sidecars after edits (when turned on); the Library page listens
+        self.scanner.sidecars_enabled = lambda: xmp.enabled(self.db)  # the automatic sidecar sync (a normal job)
         self.ai = AIController(self)  # before the pages: they listen to it
         self._remote_ok: set[str] = set()  # AI servers on other computers the user agreed to send photos to
         self._ai_job: Job | None = None  # the last AI job shown in the sidebar
@@ -756,7 +755,7 @@ class MainWindow(QMainWindow):
         self.data_version += 1
         for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
-        self.sidecars.request()  # names, faces or favourites may have changed (also after an undo)
+        self.scanner.request_sidecars()  # names, faces or favourites may have changed (also after an undo)
         if not quiet:
             self._refresh_visible()
 
@@ -767,9 +766,10 @@ class MainWindow(QMainWindow):
         if self.root.currentWidget() is self.viewer and self.viewer.ids:
             self.viewer._load_faces()
 
-    def _schedule_refresh(self):
+    def _schedule_refresh(self, sidecars: bool = True):
         self.data_version += 1  # the scanner changed something
-        self.sidecars.request()  # a scan or regroup can name faces and move photos
+        if sidecars:  # (not when a job just ended: the sidecar sync itself ends here too)
+            self.scanner.request_sidecars()  # a regroup can name faces (a scan asks again when it ends)
         self._update_undo_button()  # a regroup or folder removal there clears the undo history
         ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
@@ -842,11 +842,11 @@ class MainWindow(QMainWindow):
             return
         self.side_progress.hide()
         self.job_cancel_btn.hide()
-        self._schedule_refresh()
+        self._schedule_refresh(sidecars=False)
 
     def closeEvent(self, e):
         self.library.flush_settings()
-        self.sidecars.shutdown()  # a sidecar run in progress ends at its next photo
+        self.scanner.shutdown()  # no more automatic sidecar syncs; a running one ends at its next photo
         # Stop AI work and the llama-server RulZ started (its threads end with the app; nothing to wait for).
         self.ai.shutdown()
         if self.scanner.running:

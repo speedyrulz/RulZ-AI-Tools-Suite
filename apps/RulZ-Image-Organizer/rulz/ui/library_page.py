@@ -152,7 +152,7 @@ class LibraryPage(QWidget):
         self.xmp_status = label("", "Muted", wrap=True)
         xmp_card.lay.addWidget(self.xmp_status)
         lay.addWidget(xmp_card)
-        ctx.sidecars.done.connect(lambda res: self.xmp_status.setText(res.summary()))
+        ctx.scanner.sidecars_done.connect(self.xmp_status.setText)
 
         # AI tagging and search ----------------------------------------------------
         self.ai_card = AICard(ctx)
@@ -354,7 +354,7 @@ class LibraryPage(QWidget):
             else:
                 self.ctx.scanner.seed_sidecars()
         else:
-            self.ctx.sidecars.cancel()
+            self.ctx.scanner.cancel_sidecars()  # before asking: nothing is writing while the user decides
             if dialogs.ask_delete_sidecars(self):
                 self.ctx.scanner.remove_sidecars()
         self._xmp_buttons()

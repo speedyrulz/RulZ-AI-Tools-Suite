@@ -94,8 +94,10 @@ photos only to the AI server you choose, and asks before sending any to another 
   identical. A copy never changes the original; if it lands in a library folder, the next scan adds it as
   a new photo. Photos that were skipped (a missing file, or a move into the folder they are already in) are
   listed when it finishes. The last folder and the tick box are remembered. A photo's XMP sidecar (see
-  **XMP sidecars** below) goes along when RulZ wrote it: copied with a copy, moved with a move, never over an
-  `.xmp` that is already there.
+  **XMP sidecars** below) goes along when RulZ wrote it for that photo and nobody changed it since: copied with
+  a copy, moved with a move, under the same new name as the photo (if `a.xmp` is already there, both become
+  `a (2)`), never over an `.xmp` that is already there. A sidecar that can't go along stays where it is and the
+  summary says how many.
 - **Export training set…** (right-click a person on the People page, or **Export** on their page): one
   picture for each of their faces, saved as JPEG files for LoRA training in a folder you choose (by default a
   new folder named after them, beside the last one you exported to). **Crop**: *Face and shoulders* (a square
@@ -104,27 +106,38 @@ photos only to the AI server you choose, and asks before sending any to another 
   **Only photos where they are the only person** or **Only faces you confirmed or tagged** to narrow it, and
   **Write a .txt with each image** for a text file (same name) with your trigger word, if you typed one, then
   the photo's AI tags. Captioning itself stays in the Training Captioner. Faces you marked "not a face" are
-  never used, and faces under 128 pixels on the photo are skipped. Files are named `Anna_0001.jpg`, quality
+  never used, faces under 128 pixels on the photo are skipped, and so are photos that changed on disk and wait
+  to be read again (counted in the summary). The dialog says "About N images" (counted the way the export
+  will). The folder can't be inside a library folder (the copies would be scanned in as new photos): the
+  dialog refuses it, and the default is never inside one (otherwise `Documents\RulZ exports`). Files are named `Anna_0001.jpg`, quality
   95, oriented, sRGB and without metadata; numbering carries on after files already in the folder and nothing
   is overwritten. It runs in the background with **Cancel** in the sidebar and ends with a summary of what
   was written and what was skipped and why. In *Whole photo* a photo with the person twice gives one picture.
   Your photos are never changed.
 - **Export for family tree…** (a named person's right-click menu, or **Export** on their page): copies their
-  photos (the originals stay) into a folder, named `Anna_2019-06-02_IMG_1.jpg` (`undated` when there is no
-  date), plus `portrait.jpg` (their profile photo, face and shoulders, up to 1024 pixels) and `photos.csv`
+  photos (the originals stay) into a folder, named `Anna_2019-06-02_IMG_1.jpg` (`undated` when the photo has
+  no date of its own), plus `portrait.jpg` (their profile photo, face and shoulders, up to 1024 pixels) and `photos.csv`
   (opens in Excel: file, date taken, original path, the other named people in the photo, albums). Nothing is
   overwritten; a taken name becomes `... (2)`. The folder can be added to any family-tree program. It runs in
-  the background with **Cancel**.
+  the background with **Cancel** (a cancelled export makes no portrait; the CSV lists what was copied).
 - **XMP sidecars** (Library ▸ Other photo programs, off by default): writes a small `.xmp` file next to each
   photo (`photo.jpg` gets `photo.xmp`) with the names of the people in it and where their faces are, and a
   5-star rating for favourites, so Lightroom, digiKam and others can read them. Photos themselves are never
-  changed. A sidecar RulZ didn't write is never changed or deleted: those photos are counted ("already had a
-  sidecar from another program; left alone"). When it is on, a couple of seconds after a name, merge, face
-  move, favourite or undo the sidecars of the photos that changed are rewritten in the background, and a
-  sidecar is removed from a photo that has no named person and isn't a favourite any more. Turning it on offers
-  **Write sidecars for all photos now** (also a button there); turning it off asks whether to delete the
-  sidecars RulZ wrote (they are kept by default). A read-only folder or a locked file is counted and listed,
-  never one message per file.
+  changed. A sidecar counts as RulZ's only if it is an XML file whose `xmp:CreatorTool` says "RulZ Image
+  Organizer"; any other file (another program's, a link, anything unreadable) is never changed or deleted: those
+  photos are counted ("already had a sidecar from another program; left alone"). Two pictures with the same name
+  in a folder (`a.jpg` and `a.png`) would share `a.xmp`, so they get none ("share a name with another file").
+  A photo that is missing or waits to be read again gets none until it is read. When it is on, a couple of
+  seconds after a name, merge, face move, favourite or undo the sidecars of the photos that changed are
+  rewritten as a background job (queued behind a running scan, copy or export, stopped by one, and stopped with
+  the sidebar **Cancel**: photos not reached are then written only by the next **Write sidecars for all photos
+  now** or when they change). A sidecar is removed from a photo that has no named person and isn't a favourite
+  any more, and the old sidecar of a photo that was renamed or left the library is removed if it is still the
+  one RulZ wrote. Turning it on offers **Write sidecars for all photos now** (also a button there); turning it
+  off stops a running sync, then asks whether to delete the sidecars RulZ wrote (they are kept by default; the
+  orphans of renamed photos are found too). A write is made through a temporary file with a random name and
+  checked again just before it is renamed into place; a read-only folder or a locked file is counted, listed
+  and tried again at the next sync, never one message per file.
 - **People**: automatic face groups. Click a group, then its name, to name it. Select several groups (hover → tick the
   circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging; you can undo a
   merge with Ctrl+Z). Naming a group with an existing name offers to merge them. Hide people you

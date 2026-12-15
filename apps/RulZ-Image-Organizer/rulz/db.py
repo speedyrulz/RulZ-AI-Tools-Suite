@@ -123,7 +123,12 @@ CREATE TABLE IF NOT EXISTS album_photos(
 );
 CREATE INDEX IF NOT EXISTS ix_album_photos_photo ON album_photos(photo_id);
 -- XMP sidecars (see xmp.py): a fingerprint of what was last written for a photo. No foreign key: it is only a memory.
-CREATE TABLE IF NOT EXISTS xmp_state(photo_id INTEGER PRIMARY KEY, sig TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS xmp_state(
+    photo_id INTEGER PRIMARY KEY,
+    sig TEXT NOT NULL,                       -- fingerprint of what was written ("foreign:..." if another program's)
+    ppath TEXT, spath TEXT,                  -- the photo's path and the sidecar's path when it was written
+    ssize INTEGER, smtime INTEGER            -- the sidecar's size and mtime (ns) after writing
+);
 -- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
 CREATE TABLE IF NOT EXISTS undo_steps(
     id INTEGER PRIMARY KEY AUTOINCREMENT,    -- never reused: a step's set-aside crop files are named by it
@@ -161,6 +166,8 @@ COLUMN_MIGRATIONS = [
     ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
     ("undo_changes", "fp", ""),  # 1.10.0 test builds made the undo log without these
     ("undo_changes", "pdone", ""),
+    ("xmp_state", "ppath", "TEXT"), ("xmp_state", "spath", "TEXT"),  # 1.11.0 test builds had only the fingerprint
+    ("xmp_state", "ssize", "INTEGER"), ("xmp_state", "smtime", "INTEGER"),
 ]
 
 # Run after the columns above exist (SCHEMA runs before them, so it can't name a migrated column).

@@ -26,16 +26,15 @@ def _wait(qapp, cond, timeout=60):
 @pytest.fixture
 def window(qapp, data_dir, monkeypatch):
     monkeypatch.setenv("RULZ_THEME", "dark")
-    from rulz.ui import sidecars, theme
+    from rulz.ui import theme, worker
     from rulz.ui.main_window import MainWindow
 
-    monkeypatch.setattr(sidecars, "DEBOUNCE_MS", 60)
-    monkeypatch.setattr(sidecars, "SCANNING_MS", 60)
+    monkeypatch.setattr(worker, "DEBOUNCE_MS", 60)
     theme.apply(qapp)
     win = MainWindow()
     win.show()
     yield win
-    win.sidecars.cancel()
+    win.scanner.cancel_sidecars()
     if win.scanner.running:
         win.scanner.stop()
         _wait(qapp, lambda: not win.scanner.running)
@@ -96,8 +95,8 @@ def test_training_dialog_defaults(qapp, window, tmp_path):
     opts = dlg.options()
     assert opts == export.TrainingOptions(crop="face", size=1024, only_alone=False, only_confirmed=False,
                                           write_txt=False, trigger="")
-    assert dlg.ok.isEnabled() and dlg.ok.text() == "Export 3 pictures"
-    assert "3 pictures" in dlg.count.text()
+    assert dlg.ok.isEnabled() and dlg.ok.text() == "Export"
+    assert dlg.count.text() == "About 3 images will be made."
 
 
 def test_training_dialog_options_and_count_follow_the_boxes(qapp, window, tmp_path):
@@ -107,7 +106,7 @@ def test_training_dialog_options_and_count_follow_the_boxes(qapp, window, tmp_pa
     window.db.x("UPDATE faces SET assigned_by='auto' WHERE photo_id=?", (ids[0],))
     dlg = TrainingExportDialog(None, window.db, window.db.person(person))
     dlg.only_confirmed.setChecked(True)
-    assert dlg.ok.text() == "Export 2 pictures"
+    assert "About 2 images" in dlg.count.text()
     dlg.write_txt.setChecked(True)
     assert dlg.trigger.isEnabled()
     dlg.trigger.setText(" anna_person ")
@@ -142,7 +141,7 @@ def test_training_dialog_with_no_matching_faces_cannot_export(qapp, window, tmp_
     window.db.x("UPDATE faces SET assigned_by='auto'")
     dlg = TrainingExportDialog(None, window.db, window.db.person(person))
     dlg.only_confirmed.setChecked(True)
-    assert not dlg.ok.isEnabled() and "0 pictures" in dlg.count.text()
+    assert not dlg.ok.isEnabled() and "About 0 images" in dlg.count.text()
 
 
 def test_family_dialog_defaults_and_result(qapp, window, tmp_path):
@@ -347,7 +346,7 @@ def test_sidecars_are_off_by_default_and_nothing_is_written(qapp, window, tmp_pa
     qapp.processEvents()
     time.sleep(0.2)
     qapp.processEvents()
-    assert _sidecar_names(tmp_path / "pics") == [] and not window.sidecars.running and window.sidecars.runs == 0
+    assert _sidecar_names(tmp_path / "pics") == [] and not window.scanner.running
 
 
 def test_turning_sidecars_on_and_writing_all_now(qapp, window, tmp_path, monkeypatch):
@@ -374,7 +373,7 @@ def test_turning_sidecars_on_with_not_now_writes_only_later_changes(qapp, window
     _wait(qapp, lambda: not window.scanner.running)
     window.data_changed()
     time.sleep(0.3)
-    _wait(qapp, lambda: not window.sidecars.running)
+    _wait(qapp, lambda: not window.scanner.running)
     assert _sidecar_names(tmp_path / "pics") == []  # nothing changed since: nothing written
     window.db.rename_person(person, "Anna Smith")  # a change: every photo of hers changed
     window.data_changed()
@@ -422,7 +421,7 @@ def test_the_sync_never_runs_on_the_ui_thread(qapp, window, tmp_path, monkeypatc
 
     monkeypatch.setattr(xmp, "sync", spy)
     window.data_changed()
-    _wait(qapp, lambda: threads and not window.sidecars.running)
+    _wait(qapp, lambda: threads and not window.scanner.running)
     assert all(t is not threading.main_thread() for t in threads)
     assert len(_sidecar_names(tmp_path / "pics")) == 2
 
@@ -492,3 +491,248 @@ def test_copy_to_folder_carries_our_sidecar_through_the_real_job(qapp, window, t
     assert window.copy_photos([ids[0]]) is True
     _wait(qapp, lambda: not window.scanner.running)
     assert sorted(os.listdir(out)) == ["p0.jpg", "p0.xmp"]
+
+
+# ---- review fixes (1.11.0) ---------------------------------------------------------------------------------------
+def test_export_dialogs_refuse_a_folder_inside_the_library(qapp, window, tmp_path):
+    from rulz.ui.dialogs import FamilyExportDialog, TrainingExportDialog
+
+    person, _ = _library(window, tmp_path, "Anna", 2)
+    for cls in (TrainingExportDialog, FamilyExportDialog):
+        dlg = cls(None, window.db, window.db.person(person))
+        dlg.path.setText(str(tmp_path / "pics" / "Anna"))
+        assert not dlg.ok.isEnabled() and not dlg.path_error.isHidden()
+        assert "part of your library" in dlg.path_error.text()
+        dlg._accept()
+        assert dlg.result_value is None   # even a direct accept starts nothing
+        dlg.path.setText(str(tmp_path / "elsewhere" / "Anna"))
+        assert dlg.ok.isEnabled() and dlg.path_error.isHidden()
+
+
+def test_the_default_export_folder_is_never_inside_the_library(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    _library(window, tmp_path, "Anna", 2)
+    (tmp_path / "docs").mkdir()
+    window.db.set_setting("export_dir", str(tmp_path / "pics"))            # remembered, but inside the library
+    monkeypatch.setattr(os.path, "expanduser",
+                        lambda p: str(tmp_path / "pics") if p.endswith("Pictures") else
+                        str(tmp_path / "docs") if p.endswith("Documents") else p)   # Pictures too
+    base = dialogs._export_base(window.db)
+    assert os.path.normcase(base) == os.path.normcase(str(tmp_path / "docs" / "RulZ exports"))
+
+
+def test_an_export_starts_no_scan(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs, worker
+
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    shown = []
+    monkeypatch.setattr(dialogs, "info", lambda parent, title, text: shown.append(text))
+    jobs = []
+    real = worker.ScanController._enqueue
+    monkeypatch.setattr(worker.ScanController, "_enqueue", lambda self, job, arg: (jobs.append(job), real(self, job, arg))[1])
+    _accept_dialogs(monkeypatch, tmp_path / "out")
+    window.export_training(person)
+    window.export_family(person)
+    _wait(qapp, lambda: not window.scanner.running and len(shown) == 2)
+    assert "export_training" in jobs and "export_family" in jobs and "scan" not in jobs
+
+
+def test_the_training_count_is_a_count_not_a_list_and_says_about(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui.dialogs import TrainingExportDialog
+
+    person, _ = _library(window, tmp_path, "Anna", 3)
+    monkeypatch.setattr(export, "training_faces", lambda *a, **k: (_ for _ in ()).throw(AssertionError("fetched")))
+    dlg = TrainingExportDialog(None, window.db, window.db.person(person))
+    assert dlg.count.text() == "About 3 images will be made."
+    dlg.crop.set_current(1)
+    dlg.crop.changed.emit(1)
+    assert dlg.count.text() == "About 3 images will be made."   # one per photo, three photos
+
+
+class _SlowSync:
+    """A stand-in for xmp.sync that runs until it is told to stop (or ``limit`` seconds), and records the overlap."""
+    def __init__(self, real, limit=8.0):
+        self.real, self.limit = real, limit
+        self.calls = 0
+        self.active = 0
+        self.max_active = 0
+        self.stopped = 0
+        self.slow = True
+
+    def __call__(self, db, *a, should_stop=None, **k):
+        self.calls += 1
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            if self.slow and self.calls == 1:
+                end = time.monotonic() + self.limit
+                while time.monotonic() < end:
+                    if should_stop():
+                        self.stopped += 1
+                        break
+                    time.sleep(0.01)
+            return self.real(db, *a, should_stop=should_stop, **k)
+        finally:
+            self.active -= 1
+
+
+def _sidecars_on(window):
+    window.db.set_setting(xmp.SETTING, "1")
+
+
+def test_the_automatic_sync_is_a_normal_job_and_there_is_no_second_sync_thread(qapp, window, tmp_path, monkeypatch):
+    import importlib.util
+
+    assert importlib.util.find_spec("rulz.ui.sidecars") is None
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    _sidecars_on(window)
+    seen = []
+    monkeypatch.setattr(window.scanner, "started", window.scanner.started, raising=False)
+    window.scanner.started.connect(lambda: seen.append(window.scanner.thread.job))
+    window.data_changed()
+    _wait(qapp, lambda: "sidecars_auto" in seen and not window.scanner.running)
+    assert len(_sidecar_names(tmp_path / "pics")) == 2
+
+
+def test_the_automatic_sync_never_runs_beside_an_export_or_a_transfer(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    _sidecars_on(window)
+    slow = _SlowSync(xmp.sync)
+    slow.slow = False
+    monkeypatch.setattr(xmp, "sync", slow)
+    active = {"n": 0, "max": 0}
+    real_export = export.export_training_set
+
+    def export_spy(*a, **k):
+        active["n"] += 1
+        active["max"] = max(active["max"], active["n"] + slow.active)
+        try:
+            time.sleep(0.4)
+            return real_export(*a, **k)
+        finally:
+            active["n"] -= 1
+
+    monkeypatch.setattr(export, "export_training_set", export_spy)
+    monkeypatch.setattr(dialogs, "info", lambda *a: None)
+    _accept_dialogs(monkeypatch, tmp_path / "out")
+    window.export_training(person)
+    window.data_changed()
+    time.sleep(0.2)               # the debounce is over while the export is still running
+    qapp.processEvents()
+    window.scanner.export_family(person, str(tmp_path / "tree"))
+    _wait(qapp, lambda: not window.scanner.running and slow.calls >= 1 and (tmp_path / "tree").exists())
+    time.sleep(0.2)
+    qapp.processEvents()
+    _wait(qapp, lambda: not window.scanner.running)
+    assert slow.max_active == 1 and active["max"] == 1
+
+
+def test_another_job_interrupts_the_automatic_sync_which_starts_again_afterwards(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    _sidecars_on(window)
+    slow = _SlowSync(xmp.sync)
+    monkeypatch.setattr(xmp, "sync", slow)
+    monkeypatch.setattr(dialogs, "info", lambda *a: None)
+    window.data_changed()
+    _wait(qapp, lambda: slow.active == 1)
+    window.scanner.transfer([ids[0]], str(tmp_path / "copied"), True)    # a copy needs the room
+    _wait(qapp, lambda: not window.scanner.running and slow.calls >= 2)
+    assert slow.stopped == 1 and slow.max_active == 1
+    assert (tmp_path / "copied" / "p0.jpg").exists()
+    assert len(_sidecar_names(tmp_path / "pics")) == 2   # it carried on after the copy
+
+
+def test_cancel_in_the_sidebar_stops_the_automatic_sync_and_it_is_not_resumed(qapp, window, tmp_path, monkeypatch):
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    _sidecars_on(window)
+    slow = _SlowSync(xmp.sync)
+    monkeypatch.setattr(xmp, "sync", slow)
+    window.data_changed()
+    _wait(qapp, lambda: slow.active == 1)
+    assert window.scanner.cancelable and window.job_cancel_btn.isVisibleTo(window)
+    window.job_cancel_btn.click()
+    _wait(qapp, lambda: not window.scanner.running)
+    time.sleep(0.3)
+    qapp.processEvents()
+    assert slow.stopped == 1 and slow.calls == 1 and not window.scanner.running   # not started again by itself
+
+
+def test_a_cancelled_write_all_is_not_finished_by_the_automatic_sync(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs
+
+    person, ids = _library(window, tmp_path, "Anna", 4)
+    _sidecars_on(window)
+    monkeypatch.setattr(dialogs, "info", lambda *a: None)
+    real = xmp.sync
+
+    def cancelling(db, *a, should_stop=None, **k):
+        n = [0]
+
+        def stop():
+            n[0] += 1
+            if n[0] == 2:                      # the user presses Cancel after the first photo
+                window.scanner.cancel_job()
+            return should_stop()
+
+        return real(db, *a, should_stop=stop, **k)
+
+    monkeypatch.setattr(xmp, "sync", cancelling)
+    window.scanner.write_all_sidecars()
+    _wait(qapp, lambda: not window.scanner.running)
+    assert len(_sidecar_names(tmp_path / "pics")) == 1
+    monkeypatch.setattr(xmp, "sync", real)
+    window.data_changed()                      # the automatic sync runs: it does not write the rest
+    time.sleep(0.3)
+    _wait(qapp, lambda: not window.scanner.running)
+    assert len(_sidecar_names(tmp_path / "pics")) == 1
+    window.scanner.write_all_sidecars()        # the next explicit "Write all" does
+    _wait(qapp, lambda: not window.scanner.running and len(_sidecar_names(tmp_path / "pics")) == 4)
+
+
+def test_turning_sidecars_off_cancels_a_running_sync_before_asking(qapp, window, tmp_path, monkeypatch):
+    from rulz.ui import dialogs, worker
+
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    monkeypatch.setattr(dialogs, "info", lambda *a: None)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: False)
+    window.library.xmp_box.setChecked(True)
+    _wait(qapp, lambda: not window.scanner.running)
+    slow = _SlowSync(xmp.sync)
+    monkeypatch.setattr(xmp, "sync", slow)
+    window.data_changed()
+    _wait(qapp, lambda: slow.active == 1)
+    window.scanner.queued.append(("sidecars_auto", None))      # and one waiting
+    state = {}
+
+    def ask(parent):
+        t = window.scanner.thread
+        state["running"] = t is not None and not t.isFinished()
+        state["queued"] = [q for q in window.scanner.queued if q[0] in worker.SIDECAR_JOBS]
+        return False
+
+    monkeypatch.setattr(dialogs, "ask_delete_sidecars", ask)
+    window.library.xmp_box.setChecked(False)
+    assert state == {"running": False, "queued": []} and slow.stopped == 1
+    _wait(qapp, lambda: not window.scanner.running)
+    assert slow.calls == 1
+
+
+def test_closing_stops_the_sync_and_nothing_new_starts(qapp, window, tmp_path, monkeypatch):
+    person, ids = _library(window, tmp_path, "Anna", 2)
+    _sidecars_on(window)
+    slow = _SlowSync(xmp.sync)
+    monkeypatch.setattr(xmp, "sync", slow)
+    window.data_changed()
+    _wait(qapp, lambda: slow.active == 1)
+    t = window.scanner.thread
+    window.scanner.shutdown()
+    window.scanner.stop()
+    window.scanner.wait(5000)                  # as the scanner is waited for: a running thread is never destroyed
+    assert t.isFinished() and slow.stopped == 1
+    window.scanner.request_sidecars()
+    assert not window.scanner._auto_timer.isActive()

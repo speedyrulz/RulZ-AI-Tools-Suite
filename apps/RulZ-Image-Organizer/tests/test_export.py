@@ -437,3 +437,133 @@ def test_family_tree_file_names_drop_forbidden_characters(db, tmp_path):
     out = tmp_path / "t"
     export.export_family_tree(db, person, str(out))
     assert any(n.startswith("Anna Nan Smith_") for n in os.listdir(out))
+
+
+# ---- review fixes (1.11.0) ---------------------------------------------------------------------------------------
+def test_an_export_into_a_library_folder_is_refused_before_anything_is_written(db, tmp_path):
+    person = db.create_person("Anna")
+    pid, _ = _photo(db, tmp_path / "pics", "a.jpg")
+    _face(db, pid, person)
+    inside = tmp_path / "pics" / "export"
+    for fn, args in ((export.export_training_set, (TrainingOptions(),)), (export.export_family_tree, ())):
+        res = fn(db, person, str(inside), *args)
+        assert res.written == 0 and "part of your library" in res.problems[0][1]
+        assert not inside.exists()
+    # the library folder itself, too
+    res = export.export_training_set(db, person, str(tmp_path / "pics"), TrainingOptions())
+    assert res.written == 0 and res.problems
+
+
+def test_photos_waiting_to_be_read_again_are_left_out_and_counted(db, tmp_path):
+    person = db.create_person("Anna")
+    p1, _ = _photo(db, tmp_path / "pics", "a.jpg")
+    p2, _ = _photo(db, tmp_path / "pics", "b.jpg")
+    _face(db, p1, person)
+    _face(db, p2, person)
+    db.x("UPDATE photos SET faces_done=0 WHERE id=?", (p2,))  # replaced on disk: faces not read from it yet
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
+    assert res.written == 1 and res.reasons[export.WAITING] == 1
+    assert "1 skipped (1 waiting to be re-read)" in res.summary()
+    assert not res.problems  # not an error
+    res = export.export_family_tree(db, person, str(tmp_path / "t"))
+    assert res.written == 1 and res.reasons[export.WAITING] == 1
+    assert _files(tmp_path / "t", ".jpg") == sorted(_files(tmp_path / "t", ".jpg"))
+    assert not any("b.jpg" in n for n in os.listdir(tmp_path / "t"))
+
+
+def test_a_photo_without_its_own_date_is_undated_not_dated_by_its_file_time(db, tmp_path):
+    person = db.create_person("Anna")
+    pid, _ = _photo(db, tmp_path / "pics", "a.jpg", taken=1_700_000_000.0)
+    _face(db, pid, person)
+    db.x("UPDATE photos SET mtime=?, taken_at=? WHERE id=?", (1_700_000_000.0, 1_700_000_000.0, pid))  # scanner's fallback
+    res = export.export_family_tree(db, person, str(tmp_path / "t"))
+    assert res.written == 1
+    assert _files(tmp_path / "t", ".jpg")[0] == "Anna_undated_a.jpg" or "Anna_undated_a.jpg" in os.listdir(tmp_path / "t")
+    with open(tmp_path / "t" / "photos.csv", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[1][1] == ""  # no date taken in the CSV
+    # a real date (different from the file's time) is still used
+    db.x("UPDATE photos SET mtime=5.0 WHERE id=?", (pid,))
+    export.export_family_tree(db, person, str(tmp_path / "t2"))
+    assert any(n.startswith("Anna_2023-") for n in os.listdir(tmp_path / "t2"))
+
+
+def test_a_cancelled_family_export_makes_no_portrait_but_writes_the_csv(db, tmp_path):
+    person = db.create_person("Anna")
+    for i in range(3):
+        pid, _ = _photo(db, tmp_path / "pics", f"p{i}.jpg")
+        _face(db, pid, person)
+    calls = []
+
+    def stop():
+        calls.append(1)
+        return len(calls) > 2  # after the second photo
+
+    res = export.export_family_tree(db, person, str(tmp_path / "t"), should_stop=stop)
+    assert res.stopped and res.written == 2
+    assert "portrait.jpg" not in os.listdir(tmp_path / "t") and "photos.csv" in os.listdir(tmp_path / "t")
+    with open(tmp_path / "t" / "photos.csv", encoding="utf-8-sig", newline="") as f:
+        assert len(list(csv.reader(f))) == 3  # header + the two copied
+
+
+def test_the_colour_profile_is_applied_on_the_original_mode_before_rgb(db, tmp_path, monkeypatch):
+    """A CMYK photo must go through its CMYK profile, not through a naive CMYK -> RGB first. Pillow can't make a
+    CMYK profile, so this checks the order: the profile step sees a CMYK image."""
+    person = db.create_person("Anna")
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    Image.new("CMYK", (1000, 800), (10, 200, 30, 5)).save(folder / "c.jpg", icc_profile=b"not a real profile " * 20)
+    pid, _ = _photo(db, folder, "c.jpg", size=(1000, 800), save=False)
+    _face(db, pid, person, (0.3, 0.3, 0.3, 0.3))
+    seen = []
+    real = imaging._profile_to_srgb
+
+    def spy(im, icc):
+        seen.append(im.mode)
+        return real(im, icc)
+
+    monkeypatch.setattr(imaging, "_profile_to_srgb", spy)
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
+    assert res.written == 1 and seen == ["CMYK"]
+    with Image.open(tmp_path / "o" / "Anna_0001.jpg") as r:
+        assert r.mode == "RGB"
+
+
+def test_profile_step_converts_rgb_photos_with_a_non_srgb_profile():
+    from PIL import ImageCms
+
+    im = Image.new("RGB", (4, 4), (200, 60, 60))
+    prof = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    assert imaging._profile_to_srgb(im, prof).mode == "RGB"      # sRGB: unchanged
+    assert imaging._profile_to_srgb(im, b"junk").mode == "RGB"   # broken profile: unchanged, no error
+
+
+def test_the_count_matches_what_the_export_writes(db, tmp_path):
+    person = db.create_person("Anna")
+    other = db.create_person("Bob")
+    p1, _ = _photo(db, tmp_path / "pics", "a.jpg")
+    _face(db, p1, person, (0.1, 0.1, 0.2, 0.25))
+    _face(db, p1, person, (0.6, 0.1, 0.2, 0.25))      # two faces: two crops, one whole photo
+    _face(db, p1, other, (0.4, 0.5, 0.1, 0.1))
+    p2, _ = _photo(db, tmp_path / "pics", "b.jpg")
+    _face(db, p2, person, (0.4, 0.3, 0.02, 0.02))     # far too small: left out
+    p3, _ = _photo(db, tmp_path / "pics", "c.jpg")
+    _face(db, p3, person, (0.4, 0.3, 0.2, 0.25))
+    p4, _ = _photo(db, tmp_path / "pics", "d.jpg")
+    _face(db, p4, person, (0.4, 0.3, 0.2, 0.25))
+    db.x("UPDATE photos SET faces_done=0 WHERE id=?", (p4,))  # waiting to be read again: left out
+    for crop, alone in (("face", False), ("photo", False), ("face", True), ("photo", True)):
+        n = export.count_training_faces(db, person, only_alone=alone, crop=crop)
+        res = export.export_training_set(db, person, str(tmp_path / f"o-{crop}-{alone}"),
+                                         TrainingOptions(crop=crop, only_alone=alone))
+        assert n == res.written, (crop, alone, n, res.written)
+    assert export.count_training_faces(db, person) == 3
+    assert export.count_training_faces(db, person, crop="photo") == 2
+
+
+def test_the_count_is_one_query_not_a_fetch_of_every_face(db, tmp_path, monkeypatch):
+    person = db.create_person("Anna")
+    pid, _ = _photo(db, tmp_path / "pics", "a.jpg")
+    _face(db, pid, person)
+    monkeypatch.setattr(export, "training_faces", lambda *a, **k: (_ for _ in ()).throw(AssertionError("fetched")))
+    assert export.count_training_faces(db, person) == 1

@@ -39,7 +39,28 @@ class LoadedImage:
         return np.ascontiguousarray(np.asarray(self.image)[:, :, ::-1])
 
 
-def load(path: str, max_side: int) -> LoadedImage:
+def _profile_to_srgb(im: Image.Image, icc: bytes) -> Image.Image:
+    """Convert from the photo's embedded colour profile to sRGB, from the picture's own mode (a CMYK photo must
+    go through its CMYK profile before it is turned into RGB). Best effort: the picture is returned as it is when
+    the profile is missing, is sRGB already, doesn't fit the mode or can't be read."""
+    if im.mode not in ("RGB", "CMYK", "L"):
+        return im
+    try:
+        import io
+
+        from PIL import ImageCms
+
+        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+        if ImageCms.getProfileDescription(src).strip().lower().startswith("srgb"):
+            return im
+        return ImageCms.profileToProfile(im, src, ImageCms.createProfile("sRGB"), outputMode="RGB")
+    except Exception:  # noqa: BLE001 - a broken profile must not stop the export
+        return im
+
+
+def load(path: str, max_side: int, srgb: bool = False) -> LoadedImage:
+    """Decode the photo (EXIF-oriented, RGB, at most ``max_side`` on the long side). ``srgb``: apply the embedded
+    colour profile first, on the photo's own mode (before any conversion to RGB)."""
     with Image.open(path) as im:
         w, h = im.size
         exif = im.getexif()
@@ -53,7 +74,10 @@ def load(path: str, max_side: int) -> LoadedImage:
             # Decode at a reduced scale – much faster for big camera files.
             im.draft("RGB", (max_side, max_side))
         im.load()
+        icc = im.info.get("icc_profile") if srgb else None
         im = ImageOps.exif_transpose(im)
+        if icc:
+            im = _profile_to_srgb(im, icc)
         if im.mode != "RGB":
             if im.mode in _HIGH_DEPTH:
                 im = _to_8bit(im)

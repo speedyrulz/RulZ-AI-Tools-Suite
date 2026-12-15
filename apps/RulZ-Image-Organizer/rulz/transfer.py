@@ -27,6 +27,7 @@ class TransferResult:
     deleted_photos: list[int] = field(default_factory=list)       # moved out of RulZ: ids for ``rewritten``
     deleted_faces: list[int] = field(default_factory=list)
     sidecars: int = 0               # XMP sidecars of ours that went along with their photos
+    sidecars_left: int = 0          # sidecars of ours that could not go along and stayed where they were
     stopped: bool = False
     total: int = 0
     keep_originals: bool = True
@@ -44,6 +45,8 @@ class TransferResult:
             parts.append("No photos copied" if self.keep_originals else "No photos moved")
         if self.skipped:
             parts.append(f"{self.skipped:,} skipped")
+        if self.sidecars_left:
+            parts.append(f"{self.sidecars_left:,} sidecar{'s' if self.sidecars_left != 1 else ''} left behind")
         if self.stopped:
             parts.append("stopped early")
         return " · ".join(parts)
@@ -134,7 +137,7 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _copy_in(src: str, dest: str, name: str, taken: set[str]) -> str:
+def _copy_in(src: str, dest: str, name: str, taken: set[str], with_sidecar: bool = False) -> str:
     """Copy ``src`` into ``dest`` under a free name; returns the final path. The copy is complete (same
     size) before it gets its name; on any failure nothing is left behind."""
     size = os.path.getsize(src)
@@ -143,17 +146,23 @@ def _copy_in(src: str, dest: str, name: str, taken: set[str]) -> str:
         shutil.copy2(src, tmp)
         if os.path.getsize(tmp) != size:
             raise OSError("the copy came out a different size than the original")
-        return _take_name(tmp, dest, name, taken)
+        return _take_name(tmp, dest, name, taken, with_sidecar)
     except BaseException:
         _remove_quietly(tmp)
         raise
 
 
-def _take_name(src: str, dest: str, name: str, taken: set[str]) -> str:
-    """Rename ``src`` to the first free name like ``name``; returns the final path."""
+def _take_name(src: str, dest: str, name: str, taken: set[str], with_sidecar: bool = False) -> str:
+    """Rename ``src`` to the first free name like ``name``; returns the final path. ``with_sidecar``: the photo's
+    XMP sidecar goes along, so the name must leave ``<name without extension>.xmp`` free as well (photo and sidecar
+    always get the same new name)."""
     for cand in _candidates(name):
         if cand.lower() in taken:
             continue
+        if with_sidecar:
+            sc = os.path.splitext(cand)[0] + ".xmp"
+            if sc.lower() in taken or os.path.lexists(os.path.join(dest, sc)):
+                continue
         final = os.path.join(dest, cand)
         try:
             _claim(src, final)
@@ -245,16 +254,21 @@ def _why(e: BaseException) -> str:
 
 def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: str, keep: bool,
          target, taken: set[str]) -> None:
+    # The sidecar goes along only if it is ours, was written for this very photo and is unchanged; its new name
+    # is picked together with the photo's, so the two always match.
+    sc = xmp.carriable(db, row["id"], src)
+    if sc is None:
+        _note_left(res, src)
     if keep:
-        final = _copy_in(src, dest_dir, name, taken)
-        _carry_sidecar(res, src, final, taken, move=False)
+        final = _copy_in(src, dest_dir, name, taken, sc is not None)
+        _carry_sidecar(db, res, row, sc, final, taken, move=False, target=None)
         res.copied += 1
         return
     # A move into a library folder must update the photo's row: the scan only recognizes a move inside one
     # library folder, so a row left on the old path would be dropped with its names. So the file and the
     # row change together, and when the row can't be updated the file goes back (or the copy is removed).
     if _same_drive(src, dest_dir):
-        final = _take_name(src, dest_dir, name, taken)
+        final = _take_name(src, dest_dir, name, taken, sc is not None)
         if target is not None:
             try:
                 _point_row(db, row, target, final)
@@ -269,10 +283,10 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                 res.skipped += 1
                 res.problems.append((src, f"left where it was: your library could not be updated ({_why(e)})"))
                 return
-        _carry_sidecar(res, src, final, taken, move=True)
+        _carry_sidecar(db, res, row, sc, final, taken, move=True, target=target)
         res.moved += 1
     else:
-        final = _copy_in(src, dest_dir, name, taken)
+        final = _copy_in(src, dest_dir, name, taken, sc is not None)
         # The original goes only once the copy reads back the same byte for byte (a flaky drive can write
         # a copy of the right size with wrong contents). A copy that doesn't match is removed again.
         try:
@@ -302,11 +316,11 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                     db.x("UPDATE photos SET path=?, folder_id=?, mtime=?, size=? WHERE id=?", old)
                 except Exception:
                     pass  # the row is on the copy, which exists: the original becomes a new photo
-            _carry_sidecar(res, src, final, taken, move=False)
+            _carry_sidecar(db, res, row, sc, final, taken, move=False, target=None)
             res.copied += 1
             res.problems.append((src, f"copied, but the original could not be removed ({_why(e)})"))
             return
-        _carry_sidecar(res, src, final, taken, move=True)
+        _carry_sidecar(db, res, row, sc, final, taken, move=True, target=target)
         res.moved += 1
     if target is None:
         # Moved out of the library. If this fails, the row points at a file that's gone and the next scan
@@ -320,32 +334,49 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                                       "the next scan removes it"))
 
 
-def _carry_sidecar(res: TransferResult, src: str, final: str, taken: set[str], move: bool) -> None:
-    """Take the photo's XMP sidecar along when RulZ wrote it (another program's sidecar is never touched): named
-    like the photo's new name, copied (or moved with the photo), and never over an .xmp that is already there. The
-    photo is already where it should be, so a sidecar that can't be carried is skipped quietly."""
-    sc_src = xmp.sidecar_path(src)
+def _note_left(res: TransferResult, src: str) -> None:
+    """A sidecar of ours sits next to the photo but can't go along (not written for this photo, changed since, or
+    its name is shared): it stays where it is, and the summary says so."""
+    sc = xmp.sidecar_path(src)
+    if os.path.isfile(sc) and xmp.is_ours(sc):
+        res.sidecars_left += 1
+
+
+def _carry_sidecar(db: Database, res: TransferResult, row, sc: str | None, final: str, taken: set[str],
+                   move: bool, target) -> None:
+    """Copy the photo's sidecar ``sc`` (checked before the photo was placed) next to ``final``, under the name that
+    was kept free for it. A move takes the old one away and moves the record along (or forgets it when the photo
+    leaves the library); a copy leaves the original's record alone."""
+    if sc is None:
+        return
+    sc_dest = xmp.sidecar_path(final)
+    sc_name = os.path.basename(sc_dest)
     try:
-        if not os.path.isfile(sc_src) or not xmp.is_ours(sc_src):
-            return
-        sc_dest = xmp.sidecar_path(final)
-        sc_name = os.path.basename(sc_dest)
-        if sc_name.lower() in taken or os.path.lexists(sc_dest):
-            taken.add(sc_name.lower())
+        if xmp.stat_of(sc) is None or xmp.is_ours(sc) is not True:  # changed while the photo was copied
+            res.sidecars_left += 1
             return
         tmp = _temp_name(os.path.dirname(sc_dest), sc_name)
         try:
-            shutil.copy2(sc_src, tmp)
+            shutil.copy2(sc, tmp)
             _claim(tmp, sc_dest)
         except BaseException:
             _remove_quietly(tmp)
             raise
         taken.add(sc_name.lower())
         res.sidecars += 1
-        if move:
-            _remove_quietly(sc_src)
     except OSError:
-        pass
+        res.sidecars_left += 1
+        return
+    if move:
+        _remove_quietly(sc)
+        try:
+            if target is not None:
+                placed = os.path.join(target[1], os.path.basename(final))
+                xmp.rebind(db, row["id"], placed, xmp.sidecar_path(placed))
+            else:
+                xmp.forget(db, row["id"])
+        except Exception:
+            pass  # the next sync sorts the record out
 
 
 def _point_row(db: Database, row, target, final: str) -> tuple:

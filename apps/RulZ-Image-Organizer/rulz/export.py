@@ -30,6 +30,7 @@ JPEG_QUALITY = 95
 PORTRAIT_SIDE = 1024
 SIZES = (768, 1024, 1536, 0)   # long side in pixels; 0 = the original size
 FULL = 10 ** 6                 # "load at full size" for imaging.load
+WAITING = "waiting to be re-read"   # the photo changed on disk and its faces are not read from it yet
 
 
 @dataclass
@@ -106,33 +107,6 @@ def fit_long_side(size: tuple[int, int], long_side: int) -> tuple[int, int]:
     return max(1, round(w * k)), max(1, round(h * k))
 
 
-def _to_srgb(im: Image.Image, icc: bytes | None) -> Image.Image:
-    """Convert from the photo's embedded colour profile to sRGB (best effort; the picture is returned as it is when
-    the profile is missing, is sRGB already or can't be read)."""
-    if not icc:
-        return im
-    try:
-        import io
-
-        from PIL import ImageCms
-
-        src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
-        dst = ImageCms.createProfile("sRGB")
-        if ImageCms.getProfileDescription(src).strip().lower().startswith("srgb"):
-            return im
-        return ImageCms.profileToProfile(im, src, dst, outputMode="RGB")
-    except Exception:  # noqa: BLE001 - a broken profile must not stop the export
-        return im
-
-
-def _icc(path: str) -> bytes | None:
-    try:
-        with Image.open(path) as im:
-            return im.info.get("icc_profile")
-    except Exception:  # noqa: BLE001
-        return None
-
-
 def render(path: str, boxes: list, crop: str, size: int, db_size: tuple[int, int] | None = None):
     """Load the photo at the size the output needs, and give back ``(full_size, [images])``: one image per box
     (``crop`` "face": face and shoulders; "photo": the whole photo for each). Oriented by EXIF, RGB, sRGB, never
@@ -148,9 +122,8 @@ def render(path: str, boxes: list, crop: str, size: int, db_size: tuple[int, int
                 side = shoulders_square(box, W, H)[2]
                 need = max(need, math.ceil(max(W, H) * min(1.0, size / side)))
         max_side = max(need + 2, 64)
-    li = imaging.load(path, max_side)
+    li = imaging.load(path, max_side, srgb=True)  # the embedded profile is applied on the photo's own mode
     img = li.image
-    icc = _icc(path)
     out = []
     for box in boxes:
         if crop == "photo":
@@ -164,7 +137,7 @@ def render(path: str, boxes: list, crop: str, size: int, db_size: tuple[int, int
                 target = fit_long_side(target, size)
         if part.size != target:
             part = part.resize(target, Image.Resampling.LANCZOS)
-        out.append(_to_srgb(part.convert("RGB"), icc))
+        out.append(part.convert("RGB"))
     return li.full_size, out
 
 
@@ -186,8 +159,12 @@ def _claim_new(dest_dir: str, name: str, write: Callable[[str], None], taken: se
         raise
 
 
-def _prepare(dest_dir: str, res: ExportResult) -> set[str] | None:
-    """Make the folder; the lower-case names in it, or None (and a problem noted) if it can't be used."""
+def _prepare(db: Database, dest_dir: str, res: ExportResult) -> set[str] | None:
+    """Make the folder; the lower-case names in it, or None (and a problem noted) if it can't be used. A folder
+    inside the library is refused: the scan would add the exported copies to the library as new photos."""
+    if transfer.inside_library(db, dest_dir):
+        res.problems.append((dest_dir, "that folder is part of your library: choose a folder outside it"))
+        return None
     try:
         os.makedirs(dest_dir, exist_ok=True)
         return {n.lower() for n in os.listdir(dest_dir)}
@@ -197,7 +174,7 @@ def _prepare(dest_dir: str, res: ExportResult) -> set[str] | None:
 
 
 # ---- training set ----------------------------------------------------------------------------------------------
-_FACES_SQL = ("SELECT f.id, f.photo_id, f.x, f.y, f.w, f.h, p.path, p.width, p.height "
+_FACES_SQL = ("SELECT f.id, f.photo_id, f.x, f.y, f.w, f.h, p.path, p.width, p.height, p.faces_done "
               "FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.person_id=? AND f.ignored=0")
 
 
@@ -214,8 +191,24 @@ def training_faces(db: Database, person_id: int, only_alone: bool = False, only_
     return db.q(sql + " ORDER BY p.taken_at, p.id, f.x, f.id", params)
 
 
-def count_training_faces(db: Database, person_id: int, only_alone: bool = False, only_confirmed: bool = False) -> int:
-    return len(training_faces(db, person_id, only_alone, only_confirmed))
+def count_training_faces(db: Database, person_id: int, only_alone: bool = False, only_confirmed: bool = False,
+                         crop: str = "face") -> int:
+    """About how many images the export will write: one COUNT query with the same filters as the export (not
+    ignored, photos read from the file as it is now, the face at least MIN_FACE_PX on the original; one per photo
+    for the whole photo). A missing or unreadable file is only found when the export runs."""
+    sql, params = _FACES_SQL, [person_id]
+    sql = ("SELECT COUNT(DISTINCT f.photo_id) " if crop == "photo" else "SELECT COUNT(*) ") + sql[sql.index(" FROM"):]
+    sql += " AND p.faces_done=1"
+    if only_confirmed:
+        sql += " AND f.assigned_by='user'"
+    if only_alone:
+        sql += (" AND NOT EXISTS(SELECT 1 FROM faces o WHERE o.photo_id=f.photo_id AND o.ignored=0 "
+                "AND o.id<>f.id AND o.person_id IS NOT ?)")
+        params.append(person_id)
+    # the size is known from the library: a face under the limit on the original is left out
+    sql += " AND (p.width<=0 OR p.height<=0 OR p.width IS NULL OR p.height IS NULL OR MAX(f.w*p.width, f.h*p.height)>=?)"
+    params.append(MIN_FACE_PX)
+    return int(db.one(sql, params)[0])
 
 
 def _numbered_taken(taken: set[str], prefix: str) -> int:
@@ -240,7 +233,7 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
     prefix = safe_name(person.name if person else None)
     faces = training_faces(db, person_id, opts.only_alone, opts.only_confirmed)
     res.total = len(faces)
-    taken = _prepare(res.dest, res)
+    taken = _prepare(db, res.dest, res)
     if taken is None:
         res.skipped = len(faces)
         res.reasons["folder can't be used"] += len(faces)
@@ -262,6 +255,9 @@ def export_training_set(db: Database, person_id: int, dest_dir: str, opts: Train
             progress(done, len(faces), f"Exporting training images… {done + 1:,} of {len(faces):,}")
         done += len(group)
         db_size = (group[0]["width"] or 0, group[0]["height"] or 0)
+        if group[0]["faces_done"] != 1:  # the file changed: its faces are not read from it yet
+            _skip(res, path, "it is waiting to be read again", WAITING, len(group), problem=False)
+            continue
         if not os.path.isfile(path):
             _skip(res, path, "the file is missing", "file missing", len(group))
             continue
@@ -372,6 +368,14 @@ def _claim_exact(dest_dir: str, name: str, write: Callable[[str], None], taken: 
 CSV_HEADER = ["File", "Date taken", "Original path", "Other people", "Albums"]
 
 
+def real_taken_at(taken_at, mtime):
+    """The date the photo was taken, or None. The scan stores the file's modified time as ``taken_at`` when the
+    photo has no date of its own, so a value equal to it is not a date taken."""
+    if not taken_at or (mtime is not None and taken_at == mtime):
+        return None
+    return taken_at
+
+
 def _date_part(taken_at) -> str:
     if not taken_at:
         return "undated"
@@ -412,10 +416,11 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
         res.problems.append((f"person {person_id}", "they are no longer in your library"))
         return res
     who = safe_name(person.name)
-    photos = db.q("SELECT DISTINCT p.id, p.path, p.taken_at FROM photos p JOIN faces f ON f.photo_id=p.id "
+    photos = db.q("SELECT DISTINCT p.id, p.path, p.taken_at, p.mtime, p.faces_done FROM photos p "
+                  "JOIN faces f ON f.photo_id=p.id "
                   "WHERE f.person_id=? AND f.ignored=0 ORDER BY p.taken_at, p.id", (person_id,))
     res.total = len(photos)
-    taken = _prepare(res.dest, res)
+    taken = _prepare(db, res.dest, res)
     if taken is None:
         res.skipped = len(photos)
         res.reasons["folder can't be used"] += len(photos)
@@ -429,10 +434,14 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
         if progress is not None:
             progress(n, len(photos), f"Copying photos… {n + 1:,} of {len(photos):,}")
         src = ph["path"]
+        if ph["faces_done"] != 1:  # the file changed: the faces are not read from it yet
+            _skip(res, src, "it is waiting to be read again", WAITING, 1, problem=False)
+            continue
         if not os.path.isfile(src):
             _skip(res, src, "the file is missing", "file missing", 1)
             continue
-        name = f"{who}_{_date_part(ph['taken_at'])}_{os.path.basename(src)}"
+        taken_at = real_taken_at(ph["taken_at"], ph["mtime"])
+        name = f"{who}_{_date_part(taken_at)}_{os.path.basename(src)}"
         try:
             final = transfer._copy_in(src, res.dest, name, taken)
         except OSError as e:
@@ -444,11 +453,12 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
             "AND f.person_id<>? AND pe.name IS NOT NULL AND pe.name<>'' ORDER BY f.x", (ph["id"], person_id))]
         albums = [r[0] for r in db.q("SELECT a.name FROM album_photos ap JOIN albums a ON a.id=ap.album_id "
                                      "WHERE ap.photo_id=? ORDER BY a.name COLLATE NOCASE", (ph["id"],))]
-        rows.append([os.path.basename(final), _date_full(ph["taken_at"]), src,
+        rows.append([os.path.basename(final), _date_full(taken_at), src,
                      "; ".join(dict.fromkeys(others)), "; ".join(albums)])
     if progress is not None and not res.stopped:
         progress(len(photos), len(photos), f"Copying photos… {len(photos):,} of {len(photos):,}")
-    _write_portrait(db, person, res, taken)
+    if not res.stopped:  # a cancel makes no portrait; the CSV still lists the photos that were copied
+        _write_portrait(db, person, res, taken)
     _write_csv(res, rows, taken)
     return res
 
@@ -458,6 +468,9 @@ def _write_portrait(db: Database, person, res: ExportResult, taken: set[str]) ->
     if face is None:
         return
     path = face["path"]
+    if face["faces_done"] != 1:
+        res.problems.append((path, "portrait.jpg: the photo is waiting to be read again"))
+        return
     if not os.path.isfile(path):
         res.problems.append((path, "portrait.jpg: the file is missing"))
         return
