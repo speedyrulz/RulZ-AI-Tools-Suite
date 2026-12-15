@@ -224,8 +224,9 @@ def scan_keyframes(path: str, on_start=None, cancelled=None,
 
 def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
     """The first video stream's packets, without their first two fields, of a listing of all packets
-    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily,
-    by the limits ffmpeg itself uses: 0.1 s back in a track, 10 s between any two packets."""
+    ("type,stream,pts,dts,flags"); and whether its times and the first sound track's run on steadily.
+    ffmpeg corrects a step of 0.1 s back or 10 s ahead in a track, or 10 s between the tracks where one
+    starts. The limits here are tighter: a steady file called unsteady is only exported the older way."""
     rows = [x.split(",", 2) for x in lines]
     rows = [r for r in rows if len(r) == 3 and r[0] in ("video", "audio") and r[1].isdigit()]
     first = {kind: min((int(r[1]) for r in rows if r[0] == kind), default=None) for kind in ("video", "audio")}
@@ -241,8 +242,10 @@ def _video_packets(lines: list[str]) -> tuple[list[str], bool]:
         if dts in ("", "N/A"):
             continue
         t = float(dts)
-        if before is not None and (abs(t - before) > 10 or t < last.get(kind, t) - 0.1):
-            steady = False
+        if kind in last:
+            steady = steady and -0.05 <= t - last[kind] <= 5
+        elif before is not None:
+            steady = steady and abs(t - before) <= 5
         last[kind] = before = t
     return video, steady
 

@@ -9,6 +9,7 @@ import hashlib
 import os
 import struct
 import subprocess
+import time
 
 import av
 import pytest
@@ -44,7 +45,7 @@ def source(tmp_path_factory):
             path = str(folder / f"{kind}.{ext}")
             _ffmpeg("-f", "lavfi", "-i", f"testsrc2=size=160x96:rate=30:duration={seconds}",
                     "-f", "lavfi", "-i", f"sine=duration={seconds}", "-c:v", encoder, *args,
-                    "-pix_fmt", "yuv420p", "-c:a", "mp2" if ext == "mpg" else "aac", path)
+                    "-pix_fmt", "yuv420p", "-c:a", {"mpg": "mp2", "vob": "ac3"}.get(ext, "aac"), path)
             src = Source(path)
             src.reference = reference_pngs(src, folder / f"ref_{kind}_{ext}")
             made[kind, ext] = src
@@ -295,10 +296,10 @@ def test_the_sound_is_the_one_heard_at_that_moment(tmp_path, ext, audio):
         assert pitch(piped_clip(src, a, b, tmp_path / "p.mkv", s), 0.5) == pytest.approx(want, abs=15), i
 
 
-@pytest.mark.parametrize("ext,audio", [("ts", "copy"), ("ts", "aac"), ("mpg", "aac"), ("mp4", "copy")])
+@pytest.mark.parametrize("ext,audio", [("ts", "copy"), ("ts", "aac"), ("mpg", "aac"), ("vob", "copy"), ("mp4", "copy")])
 def test_an_mp4_clip_starts_at_zero_with_picture_and_sound(source, tmp_path, ext, audio):
     """The app writes MP4: its picture and sound start together at 0 and last as long as the clip."""
-    src = source("mpeg2" if ext == "mpg" else "h264", ext)
+    src = source("mpeg2" if ext in ("mpg", "vob") else "h264", ext)
     s = ExportSettings(mode="nvenc", fps=None, audio=audio)
     for label, a in starts(src)[1:]:
         b, out = end_of(src, a, 30), tmp_path / f"{label}.mp4"
@@ -312,7 +313,7 @@ def test_an_mp4_clip_starts_at_zero_with_picture_and_sound(source, tmp_path, ext
         run(cmd[:i] + [*x264, "0"] + cmd[j:])
         r = run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration", "-of", "csv=p=0", str(out)])
         got = {x.split(",")[0]: tuple(map(float, x.split(",")[1:3])) for x in r.stdout.decode().split()}
-        assert abs(got["video"][0]) < 0.001 and abs(got["audio"][0]) < 0.026, (label, got)
+        assert abs(got["video"][0]) < 0.001 and abs(got["audio"][0]) < 0.033, (label, got)   # (one sound packet)
         assert got["video"][1] == pytest.approx(b - a, abs=0.002) and got["audio"][1] == pytest.approx(b - a, abs=0.05), (label, got)
         assert hashes(str(out)) == [src.frames[n][1] for n in indices(src, a, b)], label
 
@@ -452,7 +453,45 @@ def test_the_clock_check_knows_a_steady_file(monkeypatch):
     assert not steady("video,0,1,1", "video,0,0.8,0.8")                                # back
     assert not steady("video,0,1,1", "video,0,12,12")                                  # ahead
     assert not steady("video,0,1,1", "audio,1,1,1", "video,0,1.1,1.1", "audio,1,0.8,0.8")
+    assert not steady("video,0,1,1", "audio,1,6,6", "video,0,11.04,11.04")             # ahead, with a packet between
     assert not steady("video,0,1,1", "audio,1,13,13", "video,0,1.1,1.1", "audio,1,13.1,13.1")   # far apart
+
+
+@pytest.mark.parametrize("track", ["video", "audio"])
+def test_a_jump_hidden_by_a_packet_of_the_other_track_is_found(tmp_path, track):
+    """Just over 10 s ahead in one track, with the other's packets in between: ffmpeg still corrects it."""
+    path, out = str(tmp_path / "in.vob"), tmp_path / "o.mkv"
+    if track == "video":
+        jump = ["-packetsize", "512", "-bsf:v", "setts=pts=PTS+251*gte(N\\,25):dts=DTS+251*gte(N\\,25)"]
+    else:
+        jump = ["-packetsize", "2048", "-af", "asetpts=PTS+481920*gte(T\\,0.48)"]
+    _ffmpeg("-f", "lavfi", "-i", "testsrc2=size=32x32:rate=25:duration=2.2", "-f", "lavfi", "-i", "sine=r=48000:d=1.3",
+            "-c:v", "mpeg2video", "-g", "1", "-bf", "0", "-q:v", "3", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-b:a", "32k",
+            *jump, "-fps_mode", "passthrough", "-f", "vob", path)
+    info = probe(path)
+    assert info.keyframes and not info.steady_clock
+    run(cpu_encoder(build_command(info, info.start_time, info.start_time + 2, str(out), NVENC), out))
+    assert len(frames(str(out))) >= 49
+    r = run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(out)])
+    assert float(r.stdout.decode().split()[-1].strip(",")) > 1.2          # (the sound is 1.3 s long)
+
+
+def test_the_app_window_exports_an_mpg_on_its_own_clock(source):
+    """What the scan found reaches the export through the window's worker thread."""
+    from simplecut.app import MainWindow
+    src, w = source("mpeg2", "mpg"), MainWindow()
+    try:
+        w.open_file(src.path)
+        end = time.time() + 30
+        while not (w.info and w.info.keyframes) and time.time() < end:
+            APP.processEvents()
+            time.sleep(0.01)
+        assert w.info.steady_clock
+        cmd = build_command(w.info, w.info.start_time + 1, w.info.start_time + 2, "o.mp4", NVENC)
+        assert "-copyts" in before_input(cmd, os.path.abspath(src.path))
+    finally:
+        w.close()
+        w.deleteLater()
 
 
 def test_the_scan_with_the_clock_check_finds_the_same_keyframes(source):
