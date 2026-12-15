@@ -1,18 +1,19 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile, lstat } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findApp } from '@shared/catalog'
-import { GB, type CleanupContext, type Install } from '@shared/maintenance'
+import { GB, JOBS_RUNNING, type CleanupContext, type Install } from '@shared/maintenance'
 import type { AppView, InstalledInfo } from '@shared/types'
-import { listCleanup, runCleanup } from '../src/main/cleanup'
+import { CleanupSession, CONFIRM_TTL_MS, parentIsPlain } from '../src/main/cleanup'
 import { folderSize, measureAll, measureInstall } from '../src/main/diskUse'
-import { checkAll, guard, mapLimit, realDeps, type HealthDeps } from '../src/main/healthCheck'
+import { checkAll, guard, mapLimit, realDeps, runPythonProbe, type HealthDeps } from '../src/main/healthCheck'
 import { Maintenance } from '../src/main/maintenance'
 
 let root: string
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'rulz-maint-'))
+  // The real path of the temp folder (no short 8.3 names), so the "no link in the path" check sees a plain tree.
+  root = await mkdtemp(join(await realpath(tmpdir()), 'rulz-maint-'))
 })
 afterEach(async () => {
   await rm(root, { recursive: true, force: true })
@@ -86,6 +87,18 @@ describe('measureInstall and measureAll', () => {
     expect(await measureInstall(join(root, 'nope'))).toBeNull()
   })
 
+  it('counts an install folder that is itself a link as the link only', async () => {
+    const real = join(root, 'RealInstall')
+    await file(join(real, 'models', 'w.bin'), 70_000)
+    const link = join(root, 'LinkedInstall')
+    await symlink(real, link, 'junction')
+    const sizes = (await measureInstall(link))!
+    expect(sizes.models).toBe(0)
+    expect(sizes.program).toBeLessThan(5_000)
+    const report = await measureAll([{ appId: 'a', name: 'A', dir: link }], {}, root)
+    expect(report?.apps[0].total).toBeLessThan(5_000)
+  })
+
   it('measures installs and caches, skips an install whose folder is gone, and gives nothing when cancelled', async () => {
     const app = join(root, 'App')
     await file(join(app, 'a.bin'), 100)
@@ -120,146 +133,269 @@ describe('measureInstall and measureAll', () => {
 
 describe('Clean up on real folders', () => {
   let installs: Install[]
-  let busy: Set<string>
-  let ctx: CleanupContext
+  let busy: boolean
+  let clock: number
+  let jx: boolean
+  let session: CleanupSession
+  let trash: ReturnType<typeof vi.fn<(p: string) => Promise<void>>>
   const pip = () => join(root, 'Local', 'pip', 'Cache')
+  const app = (n: string) => join(root, 'Apps', n)
+  const ctx = (over: Partial<CleanupContext> = {}): CleanupContext => ({ installs, realDirs: [], pipCache: pip(), anyBusy: () => busy, ...over })
+  const env = (): Record<string, string> => ({ LOCALAPPDATA: join(root, 'Local') })
+  const list = (c = ctx()) => session.list(c, env(), join(root, 'home'), (id) => id.toUpperCase())
 
   beforeEach(async () => {
-    busy = new Set()
+    busy = false
+    clock = 1_000
+    jx = false
+    trash = vi.fn(async (_p: string) => undefined)
+    // "jx" makes every parent look like it is behind a link.
+    session = new CleanupSession({ trash, now: () => clock, realpath: async (p) => (jx ? join(p, 'elsewhere') : p) })
     installs = [
-      { appId: 'a', dir: join(root, 'Apps', 'A'), managed: true },
-      { appId: 'b', dir: join(root, 'Apps', 'B'), managed: true }
+      { appId: 'a', dir: app('A'), managed: true },
+      { appId: 'b', dir: app('B'), managed: true }
     ]
-    ctx = {
-      installs,
-      pipCache: pip(),
-      busy: (id) => busy.has(id),
-      anyBusy: () => busy.size > 0,
-      installPresent: (dir) => dir.length > 0
-    }
-    await file(join(root, 'Apps', 'A', 'keep.txt'), 1)
-    await file(join(root, 'Apps', 'A.rulz-old', 'old.bin'), 700)
-    await file(join(root, 'Apps', 'A.rulz-new', 'new.bin'), 300)
-    await file(join(root, 'Apps', 'B.rulz-new', 'new.bin'), 40)
+    await file(join(app('A'), 'keep.txt'), 1)
+    await file(join(app('B'), 'keep.txt'), 1)
+    await file(join(app('A.rulz-old'), 'old.bin'), 700)
+    await file(join(app('A.rulz-new'), 'new.bin'), 300)
+    await file(join(app('B.rulz-new'), 'new.bin'), 40)
     await file(join(pip(), 'x', 'wheel.whl'), 2000)
   })
 
-  const env = (): Record<string, string> => ({ LOCALAPPDATA: join(root, 'Local') })
-
-  it('lists the leftovers and the pip cache with their sizes, and nothing else', async () => {
-    const list = await listCleanup(ctx, env(), join(root, 'home'), (id) => id.toUpperCase())
-    expect(list.map((i) => [i.kind, i.appId, i.bytes])).toEqual([
-      ['old', 'a', 700],
+  it('lists ".rulz-new" and the pip cache to move, and ".rulz-old" only to look at', async () => {
+    const l = await list()
+    expect(l.blocked).toBe(false)
+    expect(l.confirmId).toBeTruthy()
+    expect(l.items.map((i) => [i.kind, i.appId, i.bytes])).toEqual([
       ['new', 'a', 300],
       ['new', 'b', 40],
       ['pip', null, 2000]
     ])
+    expect(new Set(l.items.map((i) => i.id)).size).toBe(3)
+    expect(l.kept.map((k) => [k.path, k.appId, k.bytes])).toEqual([[app('A.rulz-old'), 'a', 700]])
   })
 
-  it('leaves out an app with a job running, and the pip cache while any job runs', async () => {
-    busy.add('a')
-    const list = await listCleanup(ctx, env(), join(root, 'home'), (id) => id)
-    expect(list.map((i) => [i.kind, i.appId])).toEqual([['new', 'b']])
+  it('moves nothing while any job runs, says so, and still shows what is kept', async () => {
+    busy = true
+    const l = await list()
+    expect(l).toMatchObject({ blocked: true, confirmId: null, items: [] })
+    expect(l.kept).toHaveLength(1)
   })
 
-  it('moves what matches to the trash function and reports each', async () => {
-    const trash = vi.fn(async (_p: string) => undefined)
-    const paths = [join(root, 'Apps', 'A.rulz-old'), join(root, 'Apps', 'B.rulz-new'), pip()]
-    const r = await runCleanup(paths, ctx, { trash })
-    expect(r.moved).toEqual(paths)
+  it('moves the chosen items, once: the confirmation is used up', async () => {
+    const l = await list()
+    const ids = l.items.map((i) => i.id)
+    const r = await session.run(l.confirmId!, ids, ctx())
+    expect(r.moved).toEqual([app('A.rulz-new'), app('B.rulz-new'), pip()])
     expect(r.failed).toEqual([])
-    expect(trash.mock.calls.map((c) => c[0])).toEqual(paths)
-  })
-
-  it('never touches anything else, and says why', async () => {
-    const trash = vi.fn(async (_p: string) => undefined)
-    const r = await runCleanup([join(root, 'Apps', 'A'), join(root, 'Apps', 'A', 'keep.txt'), join(root, 'Apps', 'A.rulz-old', 'old.bin'), root], ctx, { trash })
+    expect(trash.mock.calls.map((c) => c[0])).toEqual(r.moved)
+    trash.mockClear()
+    const again = await session.run(l.confirmId!, ids, ctx())
+    expect(again.moved).toEqual([])
     expect(trash).not.toHaveBeenCalled()
+  })
+
+  it('moves only the ids it is given, never one that is not on the list, never a ".rulz-old"', async () => {
+    const l = await list()
+    const r = await session.run(l.confirmId!, [l.items[0].id, 'made-up-id', app('A.rulz-old'), app('A')], ctx())
+    expect(r.moved).toEqual([app('A.rulz-new')])
+    expect(r.failed.map((f) => f.reason)).toEqual(['It was not on the list you confirmed', 'It was not on the list you confirmed', 'It was not on the list you confirmed'])
+    expect(trash).toHaveBeenCalledTimes(1)
+    const wrong = await session.run('not-a-confirm-id', [l.items[1].id], ctx())
+    expect(wrong.moved).toEqual([])
+  })
+
+  it('leaves an item alone when the folder is not the one that was listed', async () => {
+    const l = await list()
+    await rm(app('A.rulz-new'), { recursive: true })
+    await file(join(app('Filler'), 'x'), 1)
+    await mkdir(app('A.rulz-new'), { recursive: true })
+    await file(join(app('A.rulz-new'), 'other.bin'), 5)
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    expect(r.failed.map((f) => f.reason)).toEqual(['It is not the same folder that was listed'])
+    expect(r.moved).toEqual([app('B.rulz-new'), pip()])
+  })
+
+  it('leaves everything alone once the list is older than 10 minutes', async () => {
+    const l = await list()
+    clock += CONFIRM_TTL_MS + 1
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
     expect(r.moved).toEqual([])
-    expect(r.failed).toHaveLength(4)
+    expect(r.failed).toHaveLength(3)
+    expect(r.failed[0].reason).toMatch(/expired/)
+    expect(trash).not.toHaveBeenCalled()
   })
 
-  it('looks again at the rule just before each move: a job started after the list was made stops it', async () => {
-    const trash = vi.fn(async (_p: string) => undefined)
-    busy.add('b')
-    const r = await runCleanup([join(root, 'Apps', 'A.rulz-new'), join(root, 'Apps', 'B.rulz-new')], ctx, { trash })
-    expect(r.moved).toEqual([join(root, 'Apps', 'A.rulz-new')])
-    expect(r.failed.map((f) => f.path)).toEqual([join(root, 'Apps', 'B.rulz-new')])
+  it('looks at the rule again just before the move: a job that started since stops it', async () => {
+    const l = await list()
+    busy = true
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    expect(r.moved).toEqual([])
+    expect(r.failed.every((f) => f.reason === JOBS_RUNNING)).toBe(true)
   })
 
-  it('refuses a junction with the right name, and a file with it, and a folder that is gone', async () => {
+  it('refuses a candidate that holds or lies inside an install, at list time and again before the move', async () => {
+    const inner = { appId: 'odd', dir: join(app('A.rulz-new'), 'Inner'), managed: false }
+    const around = { appId: 'odd2', dir: join(root, 'Apps'), managed: false }
+    expect((await list(ctx({ installs: [...installs, inner] }))).items.map((i) => i.appId)).toEqual(['b', null])
+    expect((await list(ctx({ installs: [...installs, around] }))).items.map((i) => i.kind)).toEqual(['pip'])
+    const l = await list()
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx({ installs: [...installs, inner] }))
+    expect(r.failed).toHaveLength(1)
+    expect(r.moved).toEqual([app('B.rulz-new'), pip()])
+  })
+
+  it('refuses a folder whose path goes through a junction, on a real tree, and a changed chain before the move', async () => {
+    const real = join(root, 'RealApps')
+    await file(join(real, 'C', 'keep.txt'), 1)
+    await file(join(real, 'C.rulz-new', 'n.bin'), 9)
+    await symlink(real, join(root, 'Via'), 'junction')
+    const viaInstalls: Install[] = [{ appId: 'c', dir: join(root, 'Via', 'C'), managed: true }]
+    const plain = new CleanupSession({ trash, realpath: realpath })
+    const l = await plain.list(ctx({ installs: viaInstalls }), { LOCALAPPDATA: join(root, 'nope') }, root, (id) => id)
+    expect(l.items).toEqual([])
+    expect(await parentIsPlain(join(root, 'Via', 'C.rulz-new'))).toBe(false)
+    expect(await parentIsPlain(join(real, 'C.rulz-new'))).toBe(true)
+
+    // A junction put in the chain after the list was made.
+    const fresh = await list()
+    jx = true
+    const r = await session.run(fresh.confirmId!, fresh.items.map((i) => i.id), ctx())
+    expect(r.moved).toEqual([])
+    expect(r.failed.every((f) => f.reason === 'A link lies in its path')).toBe(true)
+  })
+
+  it('refuses a junction with the right name, a file with it, and a folder that is gone', async () => {
     const target = join(root, 'precious')
     await file(join(target, 'model.safetensors'), 10)
-    await rm(join(root, 'Apps', 'B.rulz-new'), { recursive: true })
-    await symlink(target, join(root, 'Apps', 'B.rulz-new'), 'junction')
-    await rm(join(root, 'Apps', 'A.rulz-new'), { recursive: true })
-    await writeFile(join(root, 'Apps', 'A.rulz-new'), 'x')
-    await rm(join(root, 'Apps', 'A.rulz-old'), { recursive: true })
-    const trash = vi.fn(async (_p: string) => undefined)
-    const paths = [join(root, 'Apps', 'B.rulz-new'), join(root, 'Apps', 'A.rulz-new'), join(root, 'Apps', 'A.rulz-old')]
-    const r = await runCleanup(paths, ctx, { trash })
+    const l = await list()
+    await rm(app('B.rulz-new'), { recursive: true })
+    await symlink(target, app('B.rulz-new'), 'junction')
+    await rm(app('A.rulz-new'), { recursive: true })
+    await writeFile(app('A.rulz-new'), 'x')
+    await rm(pip(), { recursive: true })
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
     expect(trash).not.toHaveBeenCalled()
-    expect(r.failed.map((f) => f.reason)).toEqual(['It is a link, and links are never moved', 'It is a file, not a folder', 'It is already gone'])
-    const list = await listCleanup(ctx, env(), join(root, 'home'), (id) => id)
-    expect(list.map((i) => i.path)).toEqual([pip()])
+    expect(r.failed.map((f) => f.reason)).toEqual(['It is a file, not a folder', 'It is a link, and links are never moved', 'It is already gone'])
+    const after = await list()
+    expect(after.items).toEqual([])
   })
 
-  it('goes on after a failing move and counts each path once', async () => {
-    const trash = vi.fn(async (p: string) => {
-      if (p.endsWith('A.rulz-old')) throw new Error('in use')
+  it('goes on after a failing move', async () => {
+    trash.mockImplementation(async (p: string) => {
+      if (p.endsWith('A.rulz-new')) throw new Error('in use')
     })
-    const r = await runCleanup([join(root, 'Apps', 'A.rulz-old'), join(root, 'Apps', 'A.rulz-old'), join(root, 'Apps', 'A.rulz-new')], ctx, { trash })
-    expect(r.failed).toEqual([{ path: join(root, 'Apps', 'A.rulz-old'), reason: 'in use' }])
-    expect(r.moved).toEqual([join(root, 'Apps', 'A.rulz-new')])
+    const l = await list()
+    const r = await session.run(l.confirmId!, l.items.map((i) => i.id), ctx())
+    expect(r.failed).toEqual([{ path: app('A.rulz-new'), reason: 'in use' }])
+    expect(r.moved).toEqual([app('B.rulz-new'), pip()])
   })
+})
 
-  it('works through the Maintenance class with the job state of the app manager', async () => {
-    const trash = vi.fn(async (_p: string) => undefined)
-    const view = (id: string, dir: string): AppView => ({ app: { ...findApp('rulz-trainer')!, id }, installed: { dir, managed: true } }) as unknown as AppView
-    const m = new Maintenance({
+describe('Maintenance: the lock, one at a time, the kept folders', () => {
+  let locks: boolean[]
+  let busy: boolean
+  let m: Maintenance
+  let trash: ReturnType<typeof vi.fn<(p: string) => Promise<void>>>
+  let opened: string[]
+  const dirA = () => join(root, 'Apps', 'A')
+  const pipDir = () => join(root, 'Local', 'pip', 'Cache')
+
+  const make = (views: () => AppView[]) =>
+    new Maintenance({
       userData: join(root, 'ud'),
-      views: () => [view('a', join(root, 'Apps', 'A')), view('b', join(root, 'Apps', 'B'))],
-      busy: (id) => busy.has(id),
-      anyBusy: () => busy.size > 0,
+      views,
+      anyBusy: () => busy,
+      setLock: (on) => locks.push(on),
       trash,
-      env: env(),
+      open: async (p) => {
+        opened.push(p)
+        return ''
+      },
+      env: { LOCALAPPDATA: join(root, 'Local'), HF_HOME: join(root, 'x1'), TORCH_HOME: join(root, 'x2') },
       home: join(root, 'home'),
       emitRow: () => undefined,
       emitProgress: () => undefined
     })
-    expect((await m.cleanupList()).map((i) => i.kind)).toEqual(['old', 'new', 'new', 'pip'])
-    busy.add('a')
-    const r = await m.cleanup([join(root, 'Apps', 'A.rulz-old'), join(root, 'Apps', 'B.rulz-new')])
-    // A's job stops A's leftover; B has none, so B's goes.
-    expect(r.moved).toEqual([join(root, 'Apps', 'B.rulz-new')])
-    expect(r.failed.map((f) => f.path)).toEqual([join(root, 'Apps', 'A.rulz-old')])
-    // While any job runs the pip cache is refused as well.
-    expect((await m.cleanup([pip()])).failed).toHaveLength(1)
-    busy.clear()
-    expect((await m.cleanup([pip()])).moved).toEqual([pip()])
+  const viewOf = (id: string, dir: string, managed = true): AppView => ({ app: { ...findApp('rulz-trainer')!, id }, installed: { dir, managed } }) as unknown as AppView
+
+  beforeEach(async () => {
+    locks = []
+    busy = false
+    opened = []
+    trash = vi.fn(async (_p: string) => undefined)
+    await file(join(dirA(), 'keep.txt'), 1)
+    await file(join(root, 'Apps', 'A.rulz-new', 'n.bin'), 10)
+    await file(join(root, 'Apps', 'A.rulz-old', 'o.bin'), 20)
+    await file(join(pipDir(), 'w'), 5)
+    m = make(() => [viewOf('a', dirA())])
+  })
+
+  it('holds the lock from the check to the last move, and lets go after', async () => {
+    const l = await m.cleanupList()
+    let during: boolean[] = []
+    trash.mockImplementation(async () => {
+      during = [...locks]
+    })
+    const r = await m.cleanup(l.confirmId!, l.items.map((i) => i.id))
+    expect(r.moved).toHaveLength(2)
+    expect(during).toEqual([true])
+    expect(locks).toEqual([true, false])
+  })
+
+  it('moves nothing and takes no lock while a job runs', async () => {
+    const l = await m.cleanupList()
+    busy = true
+    const r = await m.cleanup(l.confirmId!, l.items.map((i) => i.id))
+    expect(r.moved).toEqual([])
+    expect(r.failed.every((f) => f.reason === JOBS_RUNNING)).toBe(true)
+    expect(locks).toEqual([])
+    expect(trash).not.toHaveBeenCalled()
+  })
+
+  it('runs Clean up calls one after the other', async () => {
+    const l = await m.cleanupList()
+    let running = 0
+    let most = 0
+    trash.mockImplementation(async () => {
+      running++
+      most = Math.max(most, running)
+      await new Promise((r) => setTimeout(r, 15))
+      running--
+    })
+    const ids = l.items.map((i) => i.id)
+    await Promise.all([m.cleanup(l.confirmId!, ids), m.cleanup(l.confirmId!, ids)])
+    expect(most).toBe(1)
+    expect(locks).toEqual([true, false, true, false])
+  })
+
+  it('opens only a kept ".rulz-old" folder of an install', async () => {
+    await m.openKept(join(root, 'Apps', 'A.rulz-old'))
+    expect(opened).toEqual([join(root, 'Apps', 'A.rulz-old')])
+    for (const p of [join(root, 'Apps', 'A.rulz-new'), dirA(), root, 'C:\\Windows']) await expect(m.openKept(p)).rejects.toThrow()
+    expect(opened).toHaveLength(1)
+  })
+
+  it('reports a running measurement and its progress, for a page that is opened again', async () => {
+    for (let i = 0; i < 40; i++) await file(join(dirA(), 'd' + i, 'f'), 1)
+    expect(m.diskStatus()).toEqual({ running: false, progress: null })
+    const run = m.measureDisk()
+    expect(m.diskStatus().running).toBe(true)
+    expect(m.measureDisk()).toBe(run)
+    await run
+    expect(m.diskStatus()).toEqual({ running: false, progress: null })
   })
 
   it('keeps the measured sizes between runs, only a whole measurement', async () => {
-    const view = { app: findApp('rulz-trainer')!, installed: { dir: join(root, 'Apps', 'A'), managed: true } } as unknown as AppView
     await mkdir(join(root, 'ud'), { recursive: true })
-    const m = new Maintenance({
-      userData: join(root, 'ud'),
-      views: () => [view],
-      busy: () => false,
-      anyBusy: () => false,
-      trash: async () => undefined,
-      env: { HF_HOME: join(root, 'x1'), TORCH_HOME: join(root, 'x2'), LOCALAPPDATA: join(root, 'x3') },
-      home: root,
-      emitRow: () => undefined,
-      emitProgress: () => undefined
-    })
     expect(await m.cachedDisk()).toBeNull()
     const first = m.measureDisk()
     m.cancelDisk()
     expect(await first).toBeNull()
     expect(await m.cachedDisk()).toBeNull()
     const report = await m.measureDisk()
-    expect(report?.apps[0].appId).toBe('rulz-trainer')
+    expect(report?.apps[0].appId).toBe('a')
     expect((await m.cachedDisk())?.measuredAt).toBe(report?.measuredAt)
   })
 })
@@ -291,10 +427,10 @@ function fakePc(over: Partial<HealthDeps> & { files?: string[]; site?: Record<st
   const files = new Set((over.files ?? []).map((f) => f.toLowerCase()))
   const calls: Record<string, number> = { nvidia: 0, wsl: 0, python: 0 }
   const deps: HealthDeps = {
-    exists: (p) => files.has(p.toLowerCase()),
+    exists: async (p) => files.has(p.toLowerCase()),
     list: async (dir) => over.site?.[dir] ?? null,
     head: async (f) => over.meta?.[f] ?? null,
-    python: async () => 'Python 3.12.4 (main)',
+    python: async () => 'rulz-python-ok 3.12.4',
     nvidia: async () => 'CUDA Version: 12.9',
     wsl: async () => ['Ubuntu-24.04'],
     free: async () => 200 * GB,
@@ -324,7 +460,8 @@ describe('checkAll on a fake PC', () => {
     expect(text).toContain('Setup finished')
     expect(text).toContain('Python 3.12.4 runs in venv')
     expect(text).toContain('PyTorch 2.9.0+cu128 (CUDA 12.8) fits the driver (CUDA 12.9)')
-    expect(text).toContain('Free space on D:')
+    expect(text).toContain('D: has 200.0 GB free.')
+    expect(text).not.toContain('::')
   })
 
   it('says a missing install folder is a problem and stops there', async () => {
@@ -409,7 +546,58 @@ describe('checkAll on a fake PC', () => {
     const pc = fakePc({ list: real.list, exists: real.exists })
     const [row] = await checkAll([view('rulz-trainer', { dir: root, launchPath: join(root, 'run_webui.bat') })], pc)
     expect(row.items.find((i) => /onnxruntime/.test(i.text))?.level).toBe('danger')
-    expect(row.items.find((i) => /onnxruntime/.test(i.text))?.text).toContain('Uninstall onnxruntime and keep onnxruntime-gpu')
+    expect(row.items.find((i) => /onnxruntime/.test(i.text))?.text).toContain(`"${join(root, 'venv', 'Scripts', 'python.exe')} -m pip uninstall -y onnxruntime"`)
+  })
+
+  it('treats a Python probe without the marker as a Python that does not run', async () => {
+    const [row] = await checkAll([view('rulz-trainer', {})], fakePc({ files: trainerFiles, python: async () => 'Python 3.12.4 (main)' }))
+    expect(row.level).toBe('danger')
+    expect(row.repair).toBe(true)
+  })
+
+  it('warns, not fails, when the driver is a CUDA minor version behind the PyTorch', async () => {
+    const mk = (cu: string) =>
+      fakePc({
+        files: trainerFiles,
+        site: { [SITE]: [`torch-2.9.0+${cu}.dist-info`] },
+        meta: { [`${SITE}\\torch-2.9.0+${cu}.dist-info\\METADATA`]: `Version: 2.9.0+${cu}\n` },
+        nvidia: async () => 'CUDA Version: 12.6'
+      })
+    const [minor] = await checkAll([view('rulz-trainer', {})], mk('cu128'))
+    const item = minor.items.find((i) => /CUDA 12.8/.test(i.text))!
+    expect(item.level).toBe('warn')
+    expect(item.text).toContain('minor-version compatibility')
+    expect(minor.level).toBe('warn')
+    const [major] = await checkAll([view('rulz-trainer', {})], mk('cu130'))
+    expect(major.items.find((i) => /CUDA 13.0/.test(i.text))?.level).toBe('danger')
+    const [same] = await checkAll([view('rulz-trainer', {})], mk('cu126'))
+    expect(same.items.find((i) => /CUDA 12.6/.test(i.text))?.level).toBe('ok')
+  })
+
+  it('does not stay silent when the packages cannot be inspected, or a GPU app has no PyTorch', async () => {
+    const [unreadable] = await checkAll([view('rulz-trainer', {})], fakePc({ files: trainerFiles }))
+    expect(unreadable.items.find((i) => /Couldn't read the packages/.test(i.text))?.level).toBe('warn')
+    const [none] = await checkAll([view('rulz-trainer', {})], fakePc({ files: trainerFiles, site: { [SITE]: ['numpy-2.0.dist-info'] } }))
+    expect(none.items.find((i) => /No PyTorch found/.test(i.text))?.level).toBe('warn')
+    const [broken] = await checkAll(
+      [view('rulz-trainer', {})],
+      fakePc({ files: trainerFiles, site: { [SITE]: ['torch-2.9.0+cu128.dist-info'] }, meta: { [`${SITE}\\torch-2.9.0+cu128.dist-info\\METADATA`]: 'garbage' } })
+    )
+    expect(broken.items.find((i) => /Couldn't read the version of the installed PyTorch/.test(i.text))?.level).toBe('warn')
+    // An app that does not need the GPU says nothing about a missing PyTorch.
+    const lightSite = 'D:\\Apps\\L\\.venv\\Lib\\site-packages'
+    const [light] = await checkAll(
+      [view('model-library', { dir: 'D:\\Apps\\L', launchPath: 'D:\\Apps\\L\\start-windows.bat' })],
+      fakePc({ files: ['D:\\Apps\\L', 'D:\\Apps\\L\\.venv\\Scripts\\python.exe'], site: { [lightSite]: ['numpy-2.0.dist-info'] } })
+    )
+    expect(light.items.some((i) => /PyTorch/.test(i.text))).toBe(false)
+  })
+
+  it('names no WSL distro in what it reports', async () => {
+    const files = ['D:\\Apps\\C']
+    const a = view('comfyui-launcher', { dir: 'D:\\Apps\\C', launchPath: 'D:\\Apps\\C\\x.exe', managed: false })
+    const [row] = await checkAll([a], fakePc({ files, wsl: async () => ['MyPrivateDistro'] }))
+    expect(JSON.stringify(row)).not.toContain('MyPrivateDistro')
   })
 
   it('checks WSL once for the apps that run in it', async () => {
@@ -459,7 +647,7 @@ describe('checkAll on a fake PC', () => {
     })
     const bad = view('rulz-studio', { dir: 'D:\\Boom', launchPath: 'x' })
     const original = pc.exists
-    pc.exists = (p) => {
+    pc.exists = async (p) => {
       if (p.startsWith('D:\\Boom')) throw new Error('disk on fire')
       return original(p)
     }
@@ -469,13 +657,20 @@ describe('checkAll on a fake PC', () => {
     expect(most).toBeLessThanOrEqual(3)
     expect(most).toBeGreaterThan(1)
     expect(rows).toHaveLength(6)
-    expect(rows[2].items[0].text).toMatch(/The check failed: disk on fire/)
+    // A step that throws counts as failed (here: the folder cannot be confirmed), and the others go on.
+    expect(rows[2].level).toBe('danger')
     expect(rows.filter((r) => r.level === 'ok')).toHaveLength(5)
     expect(seen).toHaveLength(6)
   })
 
   it('skips apps that are not installed', async () => {
     expect(await checkAll([view('rulz-trainer', null)], fakePc())).toEqual([])
+  })
+})
+
+describe('runPythonProbe', () => {
+  it('gives null for a program that is not there', async () => {
+    expect(await runPythonProbe(join(root, 'no-python.exe'))).toBeNull()
   })
 })
 

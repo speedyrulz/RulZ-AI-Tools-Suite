@@ -85,9 +85,13 @@ export function parseDriverCuda(out: string | null): CudaVersion | null {
   return m ? { major: Number(m[1]), minor: Number(m[2]) } : null
 }
 
-/** True when the PyTorch build needs a newer CUDA than the driver offers. */
-export function torchNeedsNewerDriver(torch: CudaVersion, driver: CudaVersion): boolean {
-  return torch.major > driver.major || (torch.major === driver.major && torch.minor > driver.minor)
+/**
+ * How a PyTorch CUDA build fits the driver's CUDA. A newer major is a problem; a newer minor of the same major often
+ * still works through CUDA's minor-version compatibility, so it is only a warning.
+ */
+export function cudaFit(torch: CudaVersion, driver: CudaVersion): 'ok' | 'minor' | 'major' {
+  if (torch.major > driver.major) return 'major'
+  return torch.major === driver.major && torch.minor > driver.minor ? 'minor' : 'ok'
 }
 
 export const cudaText = (v: CudaVersion): string => `${v.major}.${v.minor}`
@@ -108,7 +112,20 @@ export function onnxruntimeClash(entries: readonly string[]): boolean {
   return findDistInfo(entries, 'onnxruntime') !== null && findDistInfo(entries, 'onnxruntime-gpu') !== null
 }
 
-export const ONNX_FIX = 'Uninstall onnxruntime and keep onnxruntime-gpu: in the app\'s folder run .venv\\Scripts\\python.exe -m pip uninstall onnxruntime, then pip install --force-reinstall onnxruntime-gpu.'
+/** The fix, in the environment's own Python, for the person to run by hand (nothing is run for them). */
+export function onnxFix(pythonExe: string): string {
+  return `Fix it by hand: run "${pythonExe} -m pip uninstall -y onnxruntime" and then "${pythonExe} -m pip install --force-reinstall onnxruntime-gpu".`
+}
+
+/** What the environment's Python is asked to print, so that any other output is not mistaken for it. */
+export const PY_MARKER = 'rulz-python-ok'
+export const PY_PROBE_ARGS = ['-I', '-S', '-c', `import sys;print('${PY_MARKER}',sys.version.split()[0])`]
+
+/** The Python version out of the probe's output; null when the marker is not there. */
+export function parsePythonProbe(out: string | null): string | null {
+  const m = out ? new RegExp(`^${PY_MARKER} (\\d+\\.\\d+(?:\\.\\d+)?\\S*)\\s*$`, 'm').exec(out) : null
+  return m ? m[1] : null
+}
 
 // ---------- WSL ----------
 
@@ -285,73 +302,127 @@ export interface Install {
 
 export type LeftoverKind = 'old' | 'new'
 
+/** A folder Clean up may move to the Recycle Bin: a ".rulz-new" leftover or the pip cache. */
 export interface CleanupItem {
-  /** The folder to move to the Recycle Bin. */
+  /** What the confirm and the result refer to; main keeps the path and the folder's identity under it. */
+  id: string
   path: string
-  kind: 'old' | 'new' | 'pip'
+  kind: 'new' | 'pip'
   /** The app it belongs to (leftovers), or null for the pip cache. */
   appId: string | null
   label: string
   bytes: number
 }
 
-const norm = (p: string): string => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+/** A ".rulz-old" folder: listed for the user to look at, never moved by the launcher. */
+export interface KeptFolder {
+  path: string
+  appId: string
+  label: string
+  bytes: number
+}
+
+export interface CleanupList {
+  /** Names this list: Clean up moves only items of this list, within 10 minutes, once. Null when there is nothing to move. */
+  confirmId: string | null
+  items: CleanupItem[]
+  kept: KeptFolder[]
+  /** An install, update or repair is running, so nothing can be moved now. */
+  blocked: boolean
+}
+
+export const JOBS_RUNNING = 'An install, update or repair is running: try again when it is done'
+
+/** Resolves "." and ".." and the slashes, drops a trailing slash, lower-cases: the form paths are compared in. */
+export function canonPath(path: string): string {
+  const out: string[] = []
+  for (const part of path.replace(/\//g, '\\').split('\\')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') out.pop()
+    else out.push(part.toLowerCase())
+  }
+  return out.join('\\')
+}
+
+/** `inner` is `outer` itself or lies inside it, compared by whole folder names. */
+export function insideOrSame(outer: string, inner: string): boolean {
+  const a = canonPath(outer)
+  const b = canonPath(inner)
+  return a !== '' && (b === a || b.startsWith(`${a}\\`))
+}
+
+/** The path is, contains or lies inside one of the folders (every known install, and the real paths behind links). */
+export function overlapsAny(path: string, dirs: readonly string[]): boolean {
+  return dirs.some((d) => d.trim() !== '' && (insideOrSame(d, path) || insideOrSame(path, d)))
+}
+
+/** A full path below a drive letter: "D:\Apps\X". A drive root, a relative path and a network path are not. */
+export function usableInstallDir(dir: string): boolean {
+  return /^[a-z]:[\\/]+[^\\/]/i.test(dir.trim()) && !/[\\/]\.\.?([\\/]|$)/.test(dir)
+}
 
 /**
  * The two folders next to an install folder that the launcher itself leaves behind (archive.ts: stagingDir and
- * backupDir). Only these exact names, only next to a launcher-made install.
+ * backupDir). Only next to a launcher-made install whose folder is a full path below a drive.
  */
 export function leftoverPaths(install: Install): { path: string; kind: LeftoverKind }[] {
-  if (!install.managed || !install.dir.trim()) return []
-  const dir = install.dir.replace(/[\\/]+$/, '')
+  if (!install.managed || !usableInstallDir(install.dir)) return []
+  const dir = install.dir.trim().replace(/[\\/]+$/, '')
   return [
     { path: `${dir}.rulz-old`, kind: 'old' },
     { path: `${dir}.rulz-new`, kind: 'new' }
   ]
 }
 
+/** Which install's ".rulz-old" or ".rulz-new" this is (exact name), or null. */
+export function matchLeftover(path: string, installs: readonly Install[]): { kind: LeftoverKind; appId: string } | null {
+  const p = canonPath(path)
+  if (!p) return null
+  for (const install of installs) {
+    for (const c of leftoverPaths(install)) if (canonPath(c.path) === p) return { kind: c.kind, appId: install.appId }
+  }
+  return null
+}
+
 export type CleanupVerdict =
-  | { ok: true; kind: 'old' | 'new' | 'pip'; appId: string | null }
+  | { ok: true; kind: 'new' | 'pip'; appId: string | null }
   | { ok: false; reason: string }
 
 export interface CleanupContext {
+  /** Every known install, launcher-made or found. */
   installs: readonly Install[]
+  /** The real paths behind those folders (links followed), when they differ from the recorded ones. */
+  realDirs: readonly string[]
   /** The pip cache folder, as measured (see cacheFolders). */
   pipCache: string
-  /** appId -> a job (install, update, repair, uninstall) is running or about to start. */
-  busy: (appId: string) => boolean
-  /** Any job at all is running (pip is used by every setup). */
+  /** Any install, update, repair or removal is running or about to start. */
   anyBusy: () => boolean
-  /** Whether the app's install folder is there: with no folder, a ".rulz-old" is the only copy of the app. */
-  installPresent: (dir: string) => boolean
 }
 
 /**
- * The one rule for Clean up: a path is allowed only when it is exactly "<install dir>.rulz-old" or ".rulz-new" of a
- * launcher-made install with no job running (and, for ".rulz-old", with the install folder in place), or exactly the pip
- * cache folder while no job runs. Whether the folder is a link is checked by the caller with lstat, right before the move.
+ * The one rule for Clean up: a path is allowed only when it is exactly "<install dir>.rulz-new" of a launcher-made
+ * install, or exactly the pip cache folder, while no job runs anywhere, and the path neither is, contains nor lies inside
+ * any known install. A ".rulz-old" is never allowed: it can be the only copy of an app or hold its old models. Whether
+ * the folder or one of its parents is a link is checked by the caller on the disk, right before the move.
  */
 export function cleanupVerdict(path: string, ctx: CleanupContext): CleanupVerdict {
-  const p = norm(path)
-  if (!p) return { ok: false, reason: 'No folder given' }
-  if (p === norm(ctx.pipCache)) {
-    return ctx.anyBusy() ? { ok: false, reason: 'An install, update or repair is running: pip is in use' } : { ok: true, kind: 'pip', appId: null }
+  if (!canonPath(path)) return { ok: false, reason: 'No folder given' }
+  if (ctx.anyBusy()) return { ok: false, reason: JOBS_RUNNING }
+  const dirs = [...ctx.installs.map((i) => i.dir), ...ctx.realDirs]
+  let verdict: CleanupVerdict
+  if (canonPath(path) === canonPath(ctx.pipCache)) verdict = { ok: true, kind: 'pip', appId: null }
+  else {
+    const left = matchLeftover(path, ctx.installs)
+    if (!left) return { ok: false, reason: 'Not a folder the launcher leaves behind' }
+    if (left.kind === 'old') return { ok: false, reason: 'A previous version kept during an update is never moved by the launcher' }
+    verdict = { ok: true, kind: 'new', appId: left.appId }
   }
-  for (const install of ctx.installs) {
-    for (const c of leftoverPaths(install)) {
-      if (norm(c.path) !== p) continue
-      if (ctx.busy(install.appId)) return { ok: false, reason: 'An install, update or repair of this app is running' }
-      if (c.kind === 'old' && !ctx.installPresent(install.dir)) {
-        return { ok: false, reason: 'The install folder is missing, so this is the only copy of the app' }
-      }
-      return { ok: true, kind: c.kind, appId: install.appId }
-    }
-  }
-  return { ok: false, reason: 'Not a folder the launcher leaves behind' }
+  if (overlapsAny(path, dirs)) return { ok: false, reason: 'It is, or is inside, or holds, an installed app' }
+  return verdict
 }
 
 export interface CleanupResult {
-  /** Paths moved to the Recycle Bin. */
+  /** Paths moved. */
   moved: string[]
   /** Paths left alone, each with the plain reason. */
   failed: { path: string; reason: string }[]

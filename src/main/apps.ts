@@ -440,6 +440,8 @@ async function findUninstallEntry(displayName: string): Promise<{ location: stri
 }
 
 /** Installs, updates, launches and removes the apps in the catalog. */
+const CLEANING_MESSAGE = 'The launcher is moving leftover folders to the Recycle Bin: try again in a moment.'
+
 export class AppManager {
   private latest = new Map<string, LatestEntry>()
   private jobs = new Map<string, { state: JobState; abort: AbortController; done: Promise<void> }>()
@@ -994,6 +996,7 @@ export class AppManager {
 
   private startJob(appId: string, action: JobState['action'], work: (ctx: JobContext) => Promise<void>): void {
     if (this.closing) throw new Error('The launcher is closing.')
+    if (this.cleaning) throw new Error(CLEANING_MESSAGE)
     if (this.jobs.has(appId)) throw new Error('This app is already being installed or updated.')
     const abort = new AbortController()
     let finished!: () => void
@@ -1056,6 +1059,7 @@ export class AppManager {
    */
   private reserve(appId: string): () => void {
     if (this.closing) throw new Error('The launcher is closing.')
+    if (this.cleaning) throw new Error(CLEANING_MESSAGE)
     if (this.jobs.has(appId) || this.preparing.has(appId)) throw new Error('This app is already being installed or updated.')
     this.preparing.add(appId)
     return () => this.preparing.delete(appId)
@@ -1910,6 +1914,13 @@ export class AppManager {
       // Memory is empty by now whatever happened to the file.
       this.changed()
     }
+  }
+
+  /** True while Maintenance's Clean up is moving folders: every install, update, repair and removal is refused meanwhile. */
+  private cleaning = false
+
+  setCleanupLock(on: boolean): void {
+    this.cleaning = on
   }
 
   /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */

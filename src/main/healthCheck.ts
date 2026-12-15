@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { open, readdir, statfs } from 'node:fs/promises'
+import { execFile, spawn } from 'node:child_process'
+import { open, readdir, stat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
+  cudaFit,
   cudaText,
   decodeWslList,
   driveOf,
@@ -10,11 +10,12 @@ import {
   formatSize,
   freeSpaceLevel,
   hasDistro,
-  ONNX_FIX,
+  onnxFix,
   onnxruntimeClash,
   parseDriverCuda,
+  parsePythonProbe,
   parseTorchVersion,
-  torchNeedsNewerDriver,
+  PY_PROBE_ARGS,
   venvNames,
   WSL_APPS,
   WSL_DISTRO,
@@ -24,7 +25,7 @@ import {
   type CudaVersion
 } from '@shared/maintenance'
 import type { AppView } from '@shared/types'
-import { capture, nvidiaSmiText } from './process'
+import { killTree, nvidiaSmiText } from './process'
 
 // "Check all apps": reads each installed app's folders and its Python environment and says in plain words what is fine
 // and what is not. It starts no app and loads no model: PyTorch's version is read from its package folder, never by
@@ -38,12 +39,13 @@ export const PYTHON_TIMEOUT_MS = 5000
 export const CHECK_PARALLEL = 3
 
 export interface HealthDeps {
-  exists: (path: string) => boolean
+  /** Whether the path is there (a stat with the step timeout around it). */
+  exists: (path: string) => Promise<boolean>
   /** The names in a folder; null when it can't be read. */
   list: (dir: string) => Promise<string[] | null>
   /** The first bytes of a text file; null when it can't be read. */
   head: (file: string, bytes: number) => Promise<string | null>
-  /** Starts the environment's python.exe with `-c "import sys;print(sys.version)"`; its output, or null on failure or after the timeout. */
+  /** Starts the environment's python.exe with PY_PROBE_ARGS (isolated, no site); its output, or null on failure or after the timeout (the probe's own process tree is ended). */
   python: (exe: string) => Promise<string | null>
   /** The plain nvidia-smi text; null when it is missing or fails. */
   nvidia: () => Promise<string | null>
@@ -99,7 +101,7 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   const dir = installed.dir
 
   // 1. The folder, the program file and the setup: the same facts as "Files missing" and "Setup incomplete" on the cards.
-  if (!deps.exists(dir)) {
+  if (!(await guard(() => deps.exists(dir), false))) {
     items.push(item('danger', `Install folder not found: ${dir}. If it is on another drive, connect that drive.`))
     return { appId: app.id, name, level: 'danger', items, repair: false }
   }
@@ -120,15 +122,15 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   const venv = await findVenv(app, dir, deps)
   if (venv) {
     const exe = join(dir, venv, 'Scripts', 'python.exe')
-    const out = await guard(() => deps.python(exe), null, PYTHON_TIMEOUT_MS)
-    const version = out ? /\d+\.\d+(?:\.\d+)?/.exec(out)?.[0] : undefined
+    const out = await guard(() => deps.python(exe), null, PYTHON_TIMEOUT_MS + 2000)
+    const version = parsePythonProbe(out)
     if (version) {
       items.push(item('ok', `Python ${version} runs in ${venv}`))
     } else {
       items.push(item('danger', `The Python in ${venv} does not start (or took longer than 5 seconds). ${installed.managed ? 'Repair rebuilds it.' : ''}`.trim()))
       repair = repair || installed.managed
     }
-    items.push(...(await packageChecks(view, join(dir, venv, 'Lib', 'site-packages'), deps, shared)))
+    items.push(...(await packageChecks(view, join(dir, venv, 'Lib', 'site-packages'), exe, deps, shared)))
   } else if (venvNames(app).length && installed.managed && !installed.needsSetup) {
     items.push(item('danger', 'The Python environment folder (.venv or venv) is missing. Repair makes it again.'))
     repair = true
@@ -139,7 +141,7 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
     const list = await shared.wsl()
     if (list === null) items.push(item('warn', "Couldn't ask WSL (wsl.exe is missing or did not answer). The launcher does not install WSL."))
     else if (hasDistro(list)) items.push(item('ok', `WSL distro ${WSL_DISTRO} found`))
-    else if (list.length) items.push(item('warn', `WSL has no ${WSL_DISTRO} distro (found: ${list.join(', ')}). The app can use another one if you set it in its settings.`))
+    else if (list.length) items.push(item('warn', `WSL has no ${WSL_DISTRO} distro (only other distros). The app can use another one if you set it in its settings.`))
     else items.push(item('danger', `WSL has no distro installed. The app needs ${WSL_DISTRO}; the launcher does not install it.`))
   }
 
@@ -150,7 +152,7 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
   else {
     const level = freeSpaceLevel(free)
     const tail = level === 'danger' ? ' Less than 5 GB: installs and updates may fail.' : level === 'warn' ? ' Less than 20 GB.' : ''
-    items.push(item(level, `Free space on ${drive}: ${formatSize(free)}.${tail}`))
+    items.push(item(level, `${drive} has ${formatSize(free)} free.${tail}`))
   }
 
   return { appId: app.id, name, level: worstLevel(items), items, repair }
@@ -158,20 +160,22 @@ async function checkApp(view: AppView, deps: HealthDeps, shared: Shared): Promis
 
 /** The folder of the app's Python environment (.venv or venv) that has a python.exe, or null (also for an app without one). */
 async function findVenv(app: AppView['app'], dir: string, deps: HealthDeps): Promise<string | null> {
-  for (const n of venvNames(app)) if (deps.exists(join(dir, n, 'Scripts', 'python.exe'))) return n
+  for (const n of venvNames(app)) if (await guard(() => deps.exists(join(dir, n, 'Scripts', 'python.exe')), false)) return n
   return null
 }
 
 /** PyTorch against the driver, and the onnxruntime clash, read from the environment's package folders. */
-async function packageChecks(view: AppView, site: string, deps: HealthDeps, shared: Shared): Promise<CheckItem[]> {
+async function packageChecks(view: AppView, site: string, pythonExe: string, deps: HealthDeps, shared: Shared): Promise<CheckItem[]> {
   const items: CheckItem[] = []
   const heavy = !!view.app.gpuHeavy
   const entries = await guard(() => deps.list(site), null)
-  if (!entries) return items
+  if (!entries) return [item('warn', "Couldn't read the packages installed in the Python environment, so PyTorch and onnxruntime were not checked.")]
 
   const torchDir = findDistInfo(entries, 'torch')
   const meta = torchDir ? await guard(() => deps.head(join(site, torchDir, 'METADATA'), 4096), null) : null
   const torch = meta ? parseTorchVersion(meta) : null
+  if (torchDir && !torch) items.push(item('warn', "Couldn't read the version of the installed PyTorch."))
+  else if (!torchDir && heavy) items.push(item('warn', 'No PyTorch found in the Python environment, and this app needs it. Repair installs it.'))
   if (torch) {
     if (torch.build === 'cuda' && torch.cuda) {
       const driver = await shared.nvidia()
@@ -179,11 +183,18 @@ async function packageChecks(view: AppView, site: string, deps: HealthDeps, shar
         items.push(item(heavy ? 'warn' : 'ok', `No NVIDIA driver found (PyTorch ${torch.version} is built for CUDA ${cudaText(torch.cuda)}).`))
       } else if (!driver.cuda) {
         items.push(item(heavy ? 'warn' : 'ok', `PyTorch ${torch.version} is built for CUDA ${cudaText(torch.cuda)}; the driver's CUDA version could not be read.`))
-      } else if (torchNeedsNewerDriver(torch.cuda, driver.cuda)) {
+      } else if (cudaFit(torch.cuda, driver.cuda) === 'major') {
         items.push(
           item(
             'danger',
             `PyTorch ${torch.version} needs CUDA ${cudaText(torch.cuda)}, but the NVIDIA driver offers only ${cudaText(driver.cuda)}. Update the NVIDIA driver, or Repair to get a PyTorch built for an older CUDA.`
+          )
+        )
+      } else if (cudaFit(torch.cuda, driver.cuda) === 'minor') {
+        items.push(
+          item(
+            'warn',
+            `PyTorch ${torch.version} is built for CUDA ${cudaText(torch.cuda)}, a little newer than the driver's ${cudaText(driver.cuda)}. It may still work through CUDA minor-version compatibility; if the app can't use the GPU, Repair.`
           )
         )
       } else {
@@ -197,7 +208,7 @@ async function packageChecks(view: AppView, site: string, deps: HealthDeps, shar
     }
   }
 
-  if (onnxruntimeClash(entries)) items.push(item('danger', `Both onnxruntime and onnxruntime-gpu are installed, so the GPU one is not used. ${ONNX_FIX}`))
+  if (onnxruntimeClash(entries)) items.push(item('danger', `Both onnxruntime and onnxruntime-gpu are installed, so the GPU one is not used. ${onnxFix(pythonExe)}`))
   return items
 }
 
@@ -232,7 +243,11 @@ export async function checkAll(views: readonly AppView[], deps: HealthDeps, onRo
 
 export function realDeps(): HealthDeps {
   return {
-    exists: (p) => existsSync(p),
+    exists: (p) =>
+      stat(p).then(
+        () => true,
+        () => false
+      ),
     list: (dir) => readdir(dir).catch(() => null),
     head: async (file, bytes) => {
       let fh
@@ -247,7 +262,7 @@ export function realDeps(): HealthDeps {
         await fh?.close().catch(() => undefined)
       }
     },
-    python: (exe) => capture(exe, ['-c', 'import sys;print(sys.version)'], PYTHON_TIMEOUT_MS),
+    python: (exe) => runPythonProbe(exe),
     nvidia: () => nvidiaSmiText(),
     wsl: () =>
       new Promise((resolve) => {
@@ -265,4 +280,32 @@ export function realDeps(): HealthDeps {
       }
     }
   }
+}
+
+/**
+ * Starts the environment's python.exe in isolated mode without site (nothing of the environment's packages or sitecustomize
+ * runs) and reads what it prints. It is our own child: when it takes longer than the limit its whole process tree is ended
+ * (a venv's python.exe is a launcher that starts the real one).
+ */
+export function runPythonProbe(exe: string, timeoutMs = PYTHON_TIMEOUT_MS): Promise<string | null> {
+  return new Promise((resolve) => {
+    let out = ''
+    let done = false
+    const child = spawn(exe, PY_PROBE_ARGS, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    const finish = (value: string | null): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      killTree(child.pid)
+      finish(null)
+    }, timeoutMs)
+    child.stdout?.on('data', (d: Buffer) => {
+      if (out.length < 4096) out += d.toString('utf8')
+    })
+    child.on('error', () => finish(null))
+    child.on('close', (code) => finish(code === 0 ? out : null))
+  })
 }

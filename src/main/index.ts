@@ -474,9 +474,10 @@ async function main(): Promise<void> {
   const maintenance = new Maintenance({
     userData,
     views: () => apps.views(),
-    busy: (id) => apps.isBusy(id),
     anyBusy: () => apps.hasActiveJobs(),
     trash: (path) => shell.trashItem(path),
+    open: (path) => shell.openPath(path),
+    setLock: (on) => apps.setCleanupLock(on),
     env: process.env,
     home: homedir(),
     emitRow: (row) => broadcast('maintenance:row', row),
@@ -487,8 +488,10 @@ async function main(): Promise<void> {
   handle('maintenance:diskCached', () => maintenance.cachedDisk())
   handle('maintenance:diskMeasure', () => maintenance.measureDisk())
   handle('maintenance:diskCancel', () => maintenance.cancelDisk())
+  handle('maintenance:diskStatus', () => maintenance.diskStatus())
   handle('maintenance:cleanupList', () => maintenance.cleanupList())
-  handle('maintenance:cleanup', (paths) => maintenance.cleanup(paths))
+  handle('maintenance:cleanup', (confirmId, ids) => maintenance.cleanup(confirmId, ids))
+  handle('maintenance:openFolder', (path) => maintenance.openKept(path))
   handle('apps:log', (id) => apps.getLog(id))
 
   handle('phone:latest', (id) => latestPhoneApp(id))

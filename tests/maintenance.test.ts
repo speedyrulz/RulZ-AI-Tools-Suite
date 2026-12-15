@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { CATALOG, findApp } from '@shared/catalog'
 import {
   cacheFolders,
+  canonPath,
   classifyTopLevel,
   cleanDiskReport,
   cleanupVerdict,
+  cudaFit,
   decodeWslList,
   driveOf,
   findDistInfo,
@@ -12,13 +14,21 @@ import {
   freeSpaceLevel,
   GB,
   hasDistro,
+  insideOrSame,
+  JOBS_RUNNING,
   leftoverPaths,
+  matchLeftover,
+  onnxFix,
   onnxruntimeClash,
+  overlapsAny,
   parseDriverCuda,
+  parsePythonProbe,
   parseTorchVersion,
+  PY_MARKER,
+  PY_PROBE_ARGS,
   redactHome,
   reportText,
-  torchNeedsNewerDriver,
+  usableInstallDir,
   venvNames,
   worstLevel,
   WSL_APPS,
@@ -64,15 +74,6 @@ describe('parseDriverCuda and the comparison', () => {
   it('gives null for nothing, an error text or a header without it', () => {
     expect(parseDriverCuda(null)).toBeNull()
     expect(parseDriverCuda('NVIDIA-SMI has failed because it could not communicate with the NVIDIA driver.')).toBeNull()
-  })
-
-  it('is a problem only when the PyTorch CUDA is newer than the driver CUDA', () => {
-    const d = { major: 12, minor: 9 }
-    expect(torchNeedsNewerDriver({ major: 12, minor: 8 }, d)).toBe(false)
-    expect(torchNeedsNewerDriver({ major: 12, minor: 9 }, d)).toBe(false)
-    expect(torchNeedsNewerDriver({ major: 13, minor: 0 }, d)).toBe(true)
-    expect(torchNeedsNewerDriver({ major: 12, minor: 10 }, d)).toBe(true)
-    expect(torchNeedsNewerDriver({ major: 11, minor: 8 }, { major: 12, minor: 0 })).toBe(false)
   })
 })
 
@@ -214,10 +215,9 @@ describe('the Clean up rule', () => {
   ]
   const ctx = (over: Partial<CleanupContext> = {}): CleanupContext => ({
     installs,
+    realDirs: [],
     pipCache: 'C:\\Users\\sam\\AppData\\Local\\pip\\Cache',
-    busy: () => false,
     anyBusy: () => false,
-    installPresent: () => true,
     ...over
   })
 
@@ -230,27 +230,60 @@ describe('the Clean up rule', () => {
     expect(leftoverPaths(installs[2])).toEqual([])
   })
 
-  it('allows the exact names, in any case and with either slash', () => {
-    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-old', ctx())).toEqual({ ok: true, kind: 'old', appId: 'rulz-trainer' })
+  it('gives no leftovers for a drive root, a relative, a network or a dotted install folder', () => {
+    for (const dir of ['D:\\', 'D:', 'Apps\\X', '\\\\server\\share\\X', 'D:\\Apps\\..\\X', '', '  ']) {
+      expect(leftoverPaths({ appId: 'x', dir, managed: true }), dir).toEqual([])
+    }
+    expect(usableInstallDir('d:/Apps/X')).toBe(true)
+  })
+
+  it('allows the exact ".rulz-new" name, in any case and with either slash', () => {
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', ctx())).toEqual({ ok: true, kind: 'new', appId: 'rulz-trainer' })
     expect(cleanupVerdict('d:/apps/rulztrainer.RULZ-NEW', ctx())).toEqual({ ok: true, kind: 'new', appId: 'rulz-trainer' })
-    expect(cleanupVerdict('D:\\Apps\\Grid.rulz-old\\', ctx())).toMatchObject({ ok: true, appId: 'image-grid' })
+    expect(cleanupVerdict('D:\\Apps\\Grid.rulz-new\\', ctx())).toMatchObject({ ok: true, appId: 'image-grid' })
+  })
+
+  it('never allows a ".rulz-old": it can be the only copy of an app or hold its old models', () => {
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-old', ctx())).toMatchObject({ ok: false })
+    expect(matchLeftover('D:\\Apps\\RulzTrainer.rulz-old', installs)).toEqual({ kind: 'old', appId: 'rulz-trainer' })
+    expect(matchLeftover('D:\\Found\\App.rulz-old', installs)).toBeNull()
   })
 
   it('allows the pip cache folder while no job runs', () => {
     expect(cleanupVerdict('C:\\Users\\sam\\AppData\\Local\\pip\\Cache', ctx())).toEqual({ ok: true, kind: 'pip', appId: null })
-    expect(cleanupVerdict('C:\\Users\\sam\\AppData\\Local\\pip\\Cache', ctx({ anyBusy: () => true }))).toMatchObject({ ok: false })
   })
 
-  it('refuses while a job of that app runs, but not another app\'s', () => {
-    const busy = ctx({ busy: (id) => id === 'rulz-trainer' })
-    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', busy)).toMatchObject({ ok: false })
-    expect(cleanupVerdict('D:\\Apps\\Grid.rulz-new', busy)).toMatchObject({ ok: true })
+  it('refuses everything while ANY job runs, and says to try again', () => {
+    const busy = ctx({ anyBusy: () => true })
+    for (const p of ['D:\\Apps\\RulzTrainer.rulz-new', 'D:\\Apps\\Grid.rulz-new', 'C:\\Users\\sam\\AppData\\Local\\pip\\Cache']) {
+      expect(cleanupVerdict(p, busy)).toEqual({ ok: false, reason: JOBS_RUNNING })
+    }
+    expect(JOBS_RUNNING).toMatch(/try again when it is done/)
   })
 
-  it('refuses a ".rulz-old" when the install folder is gone: it is the only copy of the app', () => {
-    const gone = ctx({ installPresent: () => false })
-    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-old', gone)).toMatchObject({ ok: false })
-    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', gone)).toMatchObject({ ok: true })
+  it('refuses a candidate that is, holds or lies inside any known install, found ones and real paths included', () => {
+    // A found install placed exactly where a leftover would be, one inside it, and one around it.
+    const same = ctx({ installs: [...installs, { appId: 'odd', dir: 'D:\\Apps\\RulzTrainer.rulz-new', managed: false }] })
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', same)).toMatchObject({ ok: false })
+    const inside = ctx({ installs: [...installs, { appId: 'odd', dir: 'D:\\Apps\\RulzTrainer.rulz-new\\Inner', managed: false }] })
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', inside)).toMatchObject({ ok: false })
+    const around = ctx({ installs: [...installs, { appId: 'odd', dir: 'D:\\Apps', managed: false }] })
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', around)).toMatchObject({ ok: false })
+    const real = ctx({ realDirs: ['E:\\Real'], installs: [...installs, { appId: 'odd', dir: 'D:\\Link', managed: false }] })
+    expect(cleanupVerdict('E:\\Real\\x.rulz-new', real)).toMatchObject({ ok: false })
+    // A sibling whose name only starts the same is not "inside".
+    const sibling = ctx({ installs: [...installs, { appId: 'odd', dir: 'D:\\Apps\\RulzTrainer.rulz-new2', managed: false }] })
+    expect(cleanupVerdict('D:\\Apps\\RulzTrainer.rulz-new', sibling)).toMatchObject({ ok: true })
+    // The pip cache is held to the same rule.
+    expect(cleanupVerdict('C:\\Users\\sam\\AppData\\Local\\pip\\Cache', ctx({ installs: [{ appId: 'odd', dir: 'C:\\Users\\sam\\AppData\\Local', managed: false }] }))).toMatchObject({ ok: false })
+  })
+
+  it('compares paths by whole folder names', () => {
+    expect(insideOrSame('D:\\Apps\\X', 'd:/apps/x/y')).toBe(true)
+    expect(insideOrSame('D:\\Apps\\X', 'D:\\Apps\\X2')).toBe(false)
+    expect(insideOrSame('D:\\Apps\\X', 'D:\\Apps\\Y\\..\\X\\z')).toBe(true)
+    expect(canonPath('D:\\a\\.\\b\\')).toBe('d:\\a\\b')
+    expect(overlapsAny('D:\\a', [])).toBe(false)
   })
 
   it('refuses everything else', () => {
@@ -258,11 +291,10 @@ describe('the Clean up rule', () => {
       '',
       'D:\\Apps\\RulzTrainer',
       'D:\\Apps\\RulzTrainer.old',
-      'D:\\Apps\\RulzTrainer.rulz-old.bak',
-      'D:\\Apps\\RulzTrainer.rulz-old\\models',
-      'D:\\Apps\\Other.rulz-old',
-      'D:\\Apps\\RulzTrainer\\..\\RulzTrainer.rulz-old',
-      'D:\\Found\\App.rulz-old',
+      'D:\\Apps\\RulzTrainer.rulz-new.bak',
+      'D:\\Apps\\RulzTrainer.rulz-new\\models',
+      'D:\\Apps\\Other.rulz-new',
+      'D:\\Found\\App.rulz-new',
       'C:\\Users\\sam\\AppData\\Local\\pip',
       'C:\\Users\\sam\\AppData\\Local\\pip\\Cache\\http',
       'C:\\Users\\sam\\.cache\\huggingface',
@@ -270,6 +302,33 @@ describe('the Clean up rule', () => {
     ]) {
       expect(cleanupVerdict(p, ctx()), p).toMatchObject({ ok: false })
     }
+  })
+})
+
+describe('CUDA fit, the Python probe and the onnxruntime fix text', () => {
+  it('separates a newer major (problem) from a newer minor (warning)', () => {
+    const d = { major: 12, minor: 9 }
+    expect(cudaFit({ major: 13, minor: 0 }, d)).toBe('major')
+    expect(cudaFit({ major: 12, minor: 10 }, d)).toBe('minor')
+    expect(cudaFit({ major: 12, minor: 9 }, d)).toBe('ok')
+    expect(cudaFit({ major: 12, minor: 8 }, d)).toBe('ok')
+    expect(cudaFit({ major: 11, minor: 8 }, d)).toBe('ok')
+  })
+
+  it('reads only the marked line of the probe', () => {
+    expect(parsePythonProbe('rulz-python-ok 3.12.4\r\n')).toBe('3.12.4')
+    expect(parsePythonProbe('warning\nrulz-python-ok 3.11.9\n')).toBe('3.11.9')
+    expect(parsePythonProbe('Python 3.12.4 (main)')).toBeNull()
+    expect(parsePythonProbe('3.12.4')).toBeNull()
+    expect(parsePythonProbe(null)).toBeNull()
+    expect(PY_PROBE_ARGS.slice(0, 3)).toEqual(['-I', '-S', '-c'])
+    expect(PY_PROBE_ARGS[3]).toContain(PY_MARKER)
+  })
+
+  it('names the environment\'s own Python in the fix', () => {
+    const t = onnxFix('D:\\Apps\\T\\venv\\Scripts\\python.exe')
+    expect(t).toContain('"D:\\Apps\\T\\venv\\Scripts\\python.exe -m pip uninstall -y onnxruntime"')
+    expect(t).toContain('"D:\\Apps\\T\\venv\\Scripts\\python.exe -m pip install --force-reinstall onnxruntime-gpu"')
   })
 })
 

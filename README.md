@@ -124,10 +124,15 @@ The **Maintenance** button (the stethoscope) in the top bar opens a page with th
   Face, pip and PyTorch caches. It walks the folders in the background with a **Cancel** button, never follows links
   or junctions, and keeps the sizes with the time they were measured until you measure again. Model files are not
   deleted here: Model Library's delete checks what uses them.
-- **Clean up** moves only two kinds of folder to the Recycle Bin, after a question that lists each one with its size
-  and has Cancel selected: the `.rulz-old` and `.rulz-new` folders the launcher leaves next to an app it installed
-  (not while that app is being installed, updated or repaired, and not a `.rulz-old` whose app folder is gone, since
-  that is then the only copy), and the pip cache. A folder that is a link is never moved.
+- **Clean up** sends only two kinds of folder to the Recycle Bin, after a question that lists each one with its size and
+  has Cancel selected: the `.rulz-new` folder the launcher leaves next to an app it installed (a half-unpacked update),
+  and the pip cache. Nothing moves while any install, update or repair runs, and none can start while the folders are
+  being moved. The question's list is the list that is moved: a folder that changed since, or a list older than 10
+  minutes, is left alone, and so is a folder that is a link, lies behind one, or is or holds an installed app. The
+  folders go to the Recycle Bin when their drive has one; if it is off or the folder is too big for it, Windows
+  deletes them for good. A `.rulz-old` folder (the previous version kept during an update) is only listed, with an
+  **Open folder** button: it can be the only copy of the app or hold its old models, so you check it and delete it
+  yourself.
 
 The launcher asks GitHub for updates, READMEs and its own new versions. Without a token GitHub allows 60 of those
 requests an hour from your internet connection; paste a **GitHub token** in Settings to raise that to 5,000. A

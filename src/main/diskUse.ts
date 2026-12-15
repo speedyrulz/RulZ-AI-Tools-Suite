@@ -1,5 +1,4 @@
-import { existsSync } from 'node:fs'
-import { lstat, readdir } from 'node:fs/promises'
+import { lstat, opendir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   cacheFolders,
@@ -40,32 +39,46 @@ export async function folderSize(root: string, o: WalkOptions = {}): Promise<num
   }
   const aborted = (): boolean => !!o.signal?.aborted
 
+  // The folder is read entry by entry (opendir), BATCH names at a time, never all of its names at once: a folder of
+  // a million files costs the same memory as a small one, and a cancel is noticed between two reads.
   const scan = async (dir: string): Promise<void> => {
-    let names: string[]
+    let handle
     try {
-      names = await readdir(dir)
+      handle = await opendir(dir)
     } catch {
       return
     }
-    for (let i = 0; i < names.length && !aborted(); i += BATCH) {
-      let counted = 0
-      await Promise.all(
-        names.slice(i, i + BATCH).map(async (name) => {
-          const path = join(dir, name)
-          try {
-            const st = await lstat(path)
-            bytes += st.size
-            counted++
-            if (st.isDirectory() && !st.isSymbolicLink()) {
-              stack.push(path)
-              wake()
+    try {
+      for (;;) {
+        const names: string[] = []
+        while (names.length < BATCH && !aborted()) {
+          const entry = await handle.read().catch(() => null)
+          if (!entry) break
+          names.push(entry.name)
+        }
+        if (!names.length) return
+        let counted = 0
+        await Promise.all(
+          names.map(async (name) => {
+            const path = join(dir, name)
+            try {
+              const st = await lstat(path)
+              bytes += st.size
+              counted++
+              if (st.isDirectory() && !st.isSymbolicLink()) {
+                stack.push(path)
+                wake()
+              }
+            } catch {
+              // gone, or not allowed: skipped
             }
-          } catch {
-            // gone, or not allowed: skipped
-          }
-        })
-      )
-      if (counted) o.onEntries?.(counted)
+          })
+        )
+        if (counted) o.onEntries?.(counted)
+        if (names.length < BATCH) return
+      }
+    } finally {
+      await handle.close().catch(() => undefined)
     }
   }
 
@@ -103,29 +116,60 @@ export type Sizes = Record<DiskKind, number>
 
 /** An install folder split into its kinds (see classifyTopLevel). Null when the folder isn't there. */
 export async function measureInstall(dir: string, o: WalkOptions = {}): Promise<Sizes | null> {
-  let names: string[]
+  const sizes: Sizes = { program: 0, venv: 0, models: 0, outputs: 0, other: 0 }
+  // The install folder itself may be a link: then only the link is counted and nothing behind it is walked.
   try {
-    names = await readdir(dir)
+    const root = await lstat(dir)
+    if (root.isSymbolicLink()) {
+      sizes.program = root.size
+      return sizes
+    }
+    if (!root.isDirectory()) return null
   } catch {
     return null
   }
-  const sizes: Sizes = { program: 0, venv: 0, models: 0, outputs: 0, other: 0 }
-  for (const name of names) {
-    if (o.signal?.aborted) break
+  let handle
+  try {
+    handle = await opendir(dir)
+  } catch {
+    return null
+  }
+  try {
+    for (;;) {
+      if (o.signal?.aborted) break
+      const entry = await handle.read().catch(() => null)
+      if (!entry) break
+      await measureTop(dir, entry.name, sizes, o)
+    }
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+  return sizes
+}
+
+async function measureTop(dir: string, name: string, sizes: Sizes, o: WalkOptions): Promise<void> {
+  {
     const path = join(dir, name)
     let st
     try {
       st = await lstat(path)
     } catch {
-      continue
+      return
     }
     o.onEntries?.(1)
     // A link is named like a folder would be, but only the link itself is counted.
     const isDir = st.isDirectory() || st.isSymbolicLink()
     const kind = classifyTopLevel(name, isDir)
-    sizes[kind] += st.isDirectory() && !st.isSymbolicLink() ? await folderSize(path, o) : st.size
+    const size = st.isDirectory() && !st.isSymbolicLink() ? await folderSize(path, o) : st.size
+    sizes[kind] += size
   }
-  return sizes
+}
+
+async function present(path: string): Promise<boolean> {
+  return stat(path).then(
+    () => true,
+    () => false
+  )
 }
 
 export interface MeasureTarget {
@@ -160,7 +204,7 @@ export async function measureAll(
   const apps: DiskApp[] = []
   for (const t of targets) {
     if (o.signal?.aborted) return null
-    if (!existsSync(t.dir)) continue
+    if (!(await present(t.dir))) continue
     label = t.name
     report(true)
     const sizes = await measureInstall(t.dir, walk)
@@ -172,7 +216,7 @@ export async function measureAll(
     if (o.signal?.aborted) return null
     label = c.label
     report(true)
-    caches.push({ ...c, bytes: existsSync(c.path) ? await folderSize(c.path, walk) : null })
+    caches.push({ ...c, bytes: (await present(c.path)) ? await folderSize(c.path, walk) : null })
   }
   if (o.signal?.aborted) return null
   report(true)

@@ -1,13 +1,14 @@
-import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCopy, HardDrive, Loader2, Stethoscope, Trash2, Wrench, XCircle } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCopy, FolderOpen, HardDrive, Loader2, Stethoscope, Trash2, Wrench, XCircle } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { findApp } from '@shared/catalog'
 import {
   DISK_KIND_LABEL,
   DISK_KINDS,
+  JOBS_RUNNING,
   LEVEL_WORD,
   type CheckRow,
-  type CleanupItem,
+  type CleanupList,
   type CleanupResult,
   type DiskProgress,
   type DiskReport,
@@ -85,6 +86,7 @@ function HealthCheck() {
   const [rows, setRows] = useState<CheckRow[]>([])
   const [running, setRunning] = useState(false)
   const [done, setDone] = useState(false)
+  const [failed, setFailed] = useState(false)
   const runningNow = useRef(false)
   const installedCount = useApps((s) => s.apps.filter((a) => a.installed).length)
 
@@ -101,11 +103,16 @@ function HealthCheck() {
     if (runningNow.current) return
     runningNow.current = true
     setRunning(true)
+    setDone(false)
+    setFailed(false)
     setRows([])
     void act(async () => {
       try {
         setRows(await invoke('maintenance:check'))
         setDone(true)
+      } catch (e) {
+        setFailed(true)
+        throw e
       } finally {
         runningNow.current = false
         setRunning(false)
@@ -117,7 +124,7 @@ function HealthCheck() {
     void act(async () => {
       const text = await invoke('maintenance:report', rows)
       await navigator.clipboard.writeText(text)
-      toast.success('Report copied. Your user name is left out of the paths.')
+      toast.success('Report copied. Your user folder is shown as %USERPROFILE%.')
     })
   }
 
@@ -140,7 +147,13 @@ function HealthCheck() {
       }
     >
       {installedCount === 0 && <p className="border-t border-border px-6 py-4 text-[13px] text-faint">No apps are installed yet.</p>}
-      {done && !running && (
+      {failed && !running && (
+        <p className="border-t border-border px-6 py-3 text-[13px] text-muted" aria-live="polite">
+          <Status level="danger" className="mr-2" />
+          The check could not finish. Try again.
+        </p>
+      )}
+      {done && !failed && !running && (
         <p className="border-t border-border px-6 py-3 text-[13px] text-muted" aria-live="polite">
           {problems === 0 ? 'No problems found.' : `${problems} of ${rows.length} apps need a look.`}
         </p>
@@ -171,6 +184,15 @@ function DiskUse({ onOpenApp }: { onOpenApp: (id: string) => void }) {
       .then((r) => alive && setReport((cur) => cur ?? r))
       .catch(() => undefined)
     const off = on('maintenance:diskProgress', (p) => measuringNow.current && setProgress(p))
+    // Back on the page while a measurement still runs: take it up again (asking again shares the run in progress).
+    void invoke('maintenance:diskStatus')
+      .then((st) => {
+        if (alive && st.running) {
+          measure()
+          if (st.progress) setProgress(st.progress)
+        }
+      })
+      .catch(() => undefined)
     return () => {
       alive = false
       off()
@@ -287,8 +309,10 @@ function DiskUse({ onOpenApp }: { onOpenApp: (id: string) => void }) {
 
 function CleanUp() {
   const [looking, setLooking] = useState(false)
-  const [items, setItems] = useState<CleanupItem[] | null>(null)
+  const [list, setList] = useState<CleanupList | null>(null)
+  const [confirmOpen, setConfirmOpen] = useState(false)
   const [working, setWorking] = useState(false)
+  const [blocked, setBlocked] = useState(false)
   const [result, setResult] = useState<{ result: CleanupResult; bytes: Record<string, number> } | null>(null)
   const cancel = useRef<HTMLButtonElement>(null)
 
@@ -296,11 +320,15 @@ function CleanUp() {
     if (looking) return
     setLooking(true)
     setResult(null)
+    setBlocked(false)
     void act(async () => {
       try {
-        const list = await invoke('maintenance:cleanupList')
-        if (list.length) setItems(list)
-        else toast('Nothing to clean up.')
+        const l = await invoke('maintenance:cleanupList')
+        setList(l)
+        setBlocked(l.blocked)
+        if (l.items.length) setConfirmOpen(true)
+        else if (!l.blocked && !l.kept.length) toast('Nothing to clean up.')
+        else if (!l.blocked) toast('Nothing the launcher may move. Folders kept from an update are listed below.')
       } finally {
         setLooking(false)
       }
@@ -308,14 +336,15 @@ function CleanUp() {
   }
 
   const go = (): void => {
-    if (!items || working) return
-    const sizes = Object.fromEntries(items.map((i) => [i.path, i.bytes]))
+    if (!list?.confirmId || working) return
+    const sizes = Object.fromEntries(list.items.map((i) => [i.path, i.bytes]))
     setWorking(true)
     void act(async () => {
       try {
-        const r = await invoke('maintenance:cleanup', items.map((i) => i.path))
+        const r = await invoke('maintenance:cleanup', list.confirmId!, list.items.map((i) => i.id))
         setResult({ result: r, bytes: sizes })
-        setItems(null)
+        setConfirmOpen(false)
+        setList({ ...list, confirmId: null, items: [] })
       } finally {
         setWorking(false)
       }
@@ -323,12 +352,12 @@ function CleanUp() {
   }
 
   const freed = result ? result.result.moved.reduce((n, p) => n + (result.bytes[p] ?? 0), 0) : 0
-  const total = items?.reduce((n, i) => n + i.bytes, 0) ?? 0
+  const total = list?.items.reduce((n, i) => n + i.bytes, 0) ?? 0
   return (
     <Section
       icon={<Trash2 />}
       title="Clean up"
-      hint="Only two kinds of folder: leftovers of the launcher's own updates, and the pip cache. Never a model or an output."
+      hint="Only two kinds of folder: the half-unpacked new versions the launcher leaves after an update, and the pip cache. Never a model or an output."
       actions={
         <Button variant="secondary" disabled={looking} onClick={look}>
           {looking ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
@@ -336,12 +365,18 @@ function CleanUp() {
         </Button>
       }
     >
+      {blocked && (
+        <p className="border-t border-border px-6 py-3 text-[13px] text-muted" aria-live="polite">
+          <Status level="warn" className="mr-2" />
+          {JOBS_RUNNING}.
+        </p>
+      )}
       {result && (
         <div className="space-y-2 border-t border-border px-6 py-3 text-[13px]" aria-live="polite">
           {result.result.moved.length > 0 && (
             <p className="text-muted">
               <Status level="ok" className="mr-2" />
-              {result.result.moved.length} {result.result.moved.length === 1 ? 'folder' : 'folders'} moved to the Recycle Bin ({formatBytes(freed)}).
+              {result.result.moved.length} {result.result.moved.length === 1 ? 'folder' : 'folders'} sent to the Recycle Bin ({formatBytes(freed)}).
             </p>
           )}
           {result.result.failed.map((f) => (
@@ -352,9 +387,27 @@ function CleanUp() {
           ))}
         </div>
       )}
+      {list && list.kept.length > 0 && (
+        <div className="space-y-2 border-t border-border px-6 py-3 text-[13px]">
+          {list.kept.map((k) => (
+            <div key={k.path} className="rounded-lg border border-border bg-panel-2 px-3 py-2">
+              <div className="flex items-center gap-3">
+                <span className="min-w-0 flex-1 break-all font-mono text-[12px] text-text">{k.path}</span>
+                <span className="shrink-0 font-semibold tabular-nums">{formatBytes(k.bytes)}</span>
+                <Button size="sm" onClick={() => void act(() => invoke('maintenance:openFolder', k.path))}>
+                  <FolderOpen className="size-3.5" /> Open folder
+                </Button>
+              </div>
+              <div className="mt-1 text-[12px] text-muted">
+                A previous version kept during an update. It may be the only copy of the app or hold its old models and outputs: check it and delete it yourself if you don&apos;t need it.
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       <Dialog
-        open={!!items}
-        onOpenChange={(o) => !o && !working && setItems(null)}
+        open={confirmOpen && !!list?.items.length}
+        onOpenChange={(o) => !o && !working && setConfirmOpen(false)}
         title="Clean up these folders?"
         description={`${formatBytes(total)} in all`}
         onOpenAutoFocus={(e) => {
@@ -363,23 +416,23 @@ function CleanUp() {
         }}
         footer={
           <>
-            <Button ref={cancel} variant="secondary" disabled={working} onClick={() => setItems(null)}>
+            <Button ref={cancel} variant="secondary" disabled={working} onClick={() => setConfirmOpen(false)}>
               Cancel
             </Button>
             <Button variant="danger" disabled={working} onClick={go}>
               {working ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-              Move to Recycle Bin
+              Send to Recycle Bin
             </Button>
           </>
         }
       >
         <div className="space-y-3 text-[13px] text-muted">
           <p>
-            These folders move to the Recycle Bin, so you can still get them back from there. Nothing else is touched.
+            These folders go to the Recycle Bin when their drive has one. If the Recycle Bin is off for that drive, or a folder is too big for it, Windows deletes the folder for good. Nothing else is touched.
           </p>
           <ul className="space-y-2">
-            {items?.map((i) => (
-              <li key={i.path} className="rounded-lg border border-border bg-panel-2 px-3 py-2">
+            {list?.items.map((i) => (
+              <li key={i.id} className="rounded-lg border border-border bg-panel-2 px-3 py-2">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 break-all font-mono text-[12px] text-text">{i.path}</span>
                   <span className="shrink-0 font-semibold text-text tabular-nums">{formatBytes(i.bytes)}</span>

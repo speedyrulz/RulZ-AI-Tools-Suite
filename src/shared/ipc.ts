@@ -1,6 +1,6 @@
 // Single source of truth for IPC channels between the renderer and the main process.
 import type { OpenAppRequest } from './launchRequest'
-import type { CheckRow, CleanupItem, CleanupResult, DiskProgress, DiskReport } from './maintenance'
+import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } from './maintenance'
 import type {
   AppView,
   InstallOptions,
@@ -143,10 +143,14 @@ export interface IpcInvoke {
   /** Measures the installs and the shared caches (progress comes as 'maintenance:diskProgress'). Null when cancelled. */
   'maintenance:diskMeasure': () => DiskReport | null
   'maintenance:diskCancel': () => void
-  /** The folders Clean up would move to the Recycle Bin now, each with its size. */
-  'maintenance:cleanupList': () => CleanupItem[]
-  /** Moves those folders to the Recycle Bin, each after a new look at the rule and at the folder itself. */
-  'maintenance:cleanup': (paths: string[]) => CleanupResult
+  /** Whether a measurement is running, and how far it has got (the page asks when it opens). */
+  'maintenance:diskStatus': () => { running: boolean; progress: DiskProgress | null }
+  /** The folders Clean up would move to the Recycle Bin now, with sizes, and a confirmation id that names this list. */
+  'maintenance:cleanupList': () => CleanupList
+  /** Moves the chosen items of that list (once, within 10 minutes), each after a new look at the rule and at the folder itself. */
+  'maintenance:cleanup': (confirmId: string, itemIds: string[]) => CleanupResult
+  /** Opens a kept ".rulz-old" folder in Explorer. Only those folders. */
+  'maintenance:openFolder': (path: string) => void
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
