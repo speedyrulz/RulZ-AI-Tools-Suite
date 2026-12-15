@@ -354,8 +354,8 @@ class FlawSpotter:
                     if url is None:
                         continue
                     with ui.column().classes("gap-1 items-start"):
-                        image = common.image_element(url, img.name, loading="lazy", tabindex=0, role="button",
-                                                     **{"aria-label": f"Enlarge {img.name}"})
+                        image = common.image_element(common.thumb_url(url), img.name, loading="lazy", tabindex=0,
+                                                     role="button", **{"aria-label": f"Enlarge {img.name}"})
                         for event in ("click", "keydown.enter", "keydown.space.prevent"):
                             image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))
                         box = ui.checkbox(img.name, value=shown < MAX_AI_IMAGES)
@@ -383,7 +383,7 @@ class FlawSpotter:
                 for img in picked:
                     url = common.probe_url(self.run.path, img)
                     if url is not None:
-                        common.image_element(url, img.name)
+                        common.image_element(common.thumb_url(url), img.name)
             ui.label(f"{'These ' + str(n) + ' images leave' if n != 1 else 'This image leaves'} this PC and go"
                      f"{'es' if n == 1 else ''} to {company}'s servers ({label}). Only the images and the flaw list are sent.") \
                 .classes("text-sm")
@@ -1121,7 +1121,7 @@ def probe_images(run: Any, images: list[Path]) -> None:
             if url is None:
                 continue
             # focusable and a button for a screen reader; Enter and Space open it like a click
-            image = common.image_element(url, img.name, loading="lazy", tabindex=0, role="button",
+            image = common.image_element(common.thumb_url(url), img.name, loading="lazy", tabindex=0, role="button",
                                          **{"aria-label": f"Enlarge {img.name}"})
             for event in ("click", "keydown.enter", "keydown.space.prevent"):
                 image.on(event, lambda _, u=url, n=img.name: _zoom(u, n))

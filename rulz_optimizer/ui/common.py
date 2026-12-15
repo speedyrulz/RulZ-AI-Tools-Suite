@@ -21,7 +21,7 @@ from nicegui import app, run, ui
 from starlette.responses import FileResponse, Response
 from starlette.requests import Request
 
-from .. import APP_NAME, __version__, bridge, settings
+from .. import APP_NAME, __version__, bridge, settings, thumbs
 from .theme import LOGO_DARK, LOGO_LIGHT, PageLook
 
 log = logging.getLogger("rulz_optimizer")
@@ -497,6 +497,11 @@ def probe_url(run_path: Path, image: Path) -> str | None:
     return f"/run-file/{token}/{urllib.parse.quote(rel.as_posix())}"  # '#', '?', '%' in names stay in the path
 
 
+def thumb_url(url: str) -> str:
+    """The small copy of a probe_url() image, for the grids; the plain URL stays the full-size file."""
+    return url + "?thumb=1"
+
+
 def resolve_run_file(token: str, rel: str) -> Path | None:
     """The file for a /run-file/ URL, or None unless it is an image inside a registered run folder."""
     root = _run_roots.get(token)
@@ -522,10 +527,14 @@ def register_routes() -> None:
     _routes_done = True
 
     @app.get("/run-file/{token}/{rel:path}")
-    def run_file(token: str, rel: str):
+    def run_file(token: str, rel: str, thumb: str = ""):
         target = resolve_run_file(token, rel)
         if target is None:
             return Response(status_code=404)
+        small = thumbs.thumbnail(target) if thumb else None
+        if small is not None:
+            # no-cache: the browser asks again, so a probe image that was made anew is never shown old
+            return Response(small, media_type="image/webp", headers={"Cache-Control": "no-cache"})
         return FileResponse(target)
 
     @app.get("/_rulz/status")
@@ -581,12 +590,28 @@ def build_main_page() -> None:
             for key, label, icon in TABS:
                 ui.tab(key, label=label, icon=icon)
         state.tabs = tabs
+        waiting: dict[str, Callable[[], None]] = {}  # a tab built when it is first opened, however that happens
+
+        def build_waiting(key: Any) -> None:
+            make = waiting.pop(key, None)
+            if make is not None:
+                make()
+
+        tabs.on_value_change(lambda e: build_waiting(e.value))
         with ui.tab_panels(tabs, value="recommend", animated=False).classes("w-full").style("background: transparent"):
             builders = {"recommend": recommend_page.build, "runs": runs_page.build, "advisor": advisor_page.build,
                         "knowledge": knowledge_page.build, "settings": settings_page.build}
             for key, _label, _icon in TABS:
-                with ui.tab_panel(key).classes("p-0 pt-3 gap-3"):
-                    builders[key](state)
+                with ui.tab_panel(key).classes("p-0 pt-3 gap-3") as panel:
+                    if key == "knowledge":  # the largest tab and read-only: no other tab needs it built
+                        waiting[key] = lambda panel=panel: _build_into(panel, knowledge_page.build, state)
+                    else:
+                        builders[key](state)
+
+
+def _build_into(panel: ui.element, build: Callable[[AppState], None], state: AppState) -> None:
+    with panel:
+        build(state)
 
 
 def section(title: str, icon: str, subtitle: str = "") -> ui.card:

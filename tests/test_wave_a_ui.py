@@ -280,6 +280,7 @@ def test_copy_not_ok_shows_the_message(env):
 
 def test_knowledge_tab_shows_where_the_knowledge_is_thin(env):
     async def scenario(h):
+        h.state.goto('knowledge')  # built when it is first opened
         labels = h.labels('knowledge')
         assert 'Where the knowledge is thin' in labels
         assert 'All models' in labels

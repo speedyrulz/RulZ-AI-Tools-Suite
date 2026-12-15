@@ -15,6 +15,15 @@ def no_real_rentals(tmp_path, monkeypatch):
     monkeypatch.setenv('RULZ_VAST_HOME', str(tmp_path / 'no-vast-home'))
 
 
+@pytest.fixture(autouse=True)
+def fresh_cli_lookup():
+    """advisor.available() remembers its answer for a while: no test sees what another one (or this PC) has installed."""
+    from rulz_optimizer import advisor
+    advisor.forget_available()
+    yield
+    advisor.forget_available()
+
+
 @pytest.fixture
 def knowledge():
     from rulz_optimizer.knowledge import load
