@@ -61,7 +61,7 @@ import { resolveInProject } from './pathGuard'
 import { dropPlanNotes, parsePlan, PLAN_TOOL, planInHistory, planNote, planResult } from './plan'
 import { checkSyntax } from './syntaxCheck'
 import { backgroundNote, FIX_CHECK_SHOWN, fixCheckTask, HOW_TO_RUN_TASK, lastBackgroundNoteIn, NO_BACKGROUND_NOTE, parseProblemsLine, parseRunLine, parseShareLine, systemPrompt } from './prompt'
-import { approvalKey, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
+import { approvalKey, askedEveryTime, classifyCommand, classifyStartCommand, needsApproval, type ActionKind } from './safety'
 import { attachmentBlock, imageBlock, pdfsForPrompt } from './pdfNotes'
 import { selectImages } from './imageMessages'
 import { runReadPdf, type PdfTools } from './readPdf'
@@ -2504,7 +2504,10 @@ export class ProjectSession {
     this.updateStep(step, { status: 'waiting' })
     const lastText = contentText([...this.data.messages].reverse().find((m) => m.role === 'assistant')?.content ?? '').trim()
     const why = what.why ?? (lastText ? (lastText.length > 500 ? `${lastText.slice(0, 500)}…` : lastText) : `${step.title}.`)
-    const answer = await this.ask({ kind: 'approval', action: what.action, why, risk: what.risk, detail: what.detail }, signal)
+    const answer = await this.ask(
+      { kind: 'approval', action: what.action, why, risk: what.risk, detail: what.detail, ...(opts.oneTime || list.some(askedEveryTime) ? { once: true } : {}) },
+      signal
+    )
     if (!answer) throw new StopTask()
     this.updateStep(step, { status: 'running' })
     if (answer.kind !== 'approval' || answer.decision === 'deny') return false
