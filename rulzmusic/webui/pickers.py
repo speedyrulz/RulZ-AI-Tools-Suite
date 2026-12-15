@@ -41,8 +41,18 @@ def list_folder(path: str | Path) -> dict:
     return {"folders": folders, "audio": audio}
 
 
+def _drive_letters() -> list[str]:
+    """The drive letters Windows has mounted, read from the drive bitmask: no drive is touched, so an offline mapped
+    or sleeping drive cannot stall the list."""
+    import ctypes
+
+    mask = ctypes.windll.kernel32.GetLogicalDrives()  # type: ignore[attr-defined]
+    return [chr(ord("A") + i) for i in range(26) if mask & (1 << i)]
+
+
 def quick_places() -> list[tuple[str, str, str]]:
-    """`(label, icon, path)` of the places the picker offers: home folders and, on Windows, the drives."""
+    """`(label, icon, path)` of the places the picker offers: home folders and, on Windows, the drives.
+    The home folders are checked on disk, so call this from a worker thread (`run.io_bound`)."""
     home = Path.home()
     places = [("Home", "home", home)]
     for name, icon in (("Music", "library_music"), ("Documents", "description"), ("Desktop", "desktop_windows"),
@@ -50,13 +60,13 @@ def quick_places() -> list[tuple[str, str, str]]:
         if (home / name).is_dir():
             places.append((name, icon, home / name))
     if sys.platform == "win32":
-        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
-            drive = Path(f"{letter}:/")
-            try:
-                if drive.exists():
-                    places.append((f"{letter}:", "storage", drive))
-            except OSError:
-                continue
+        try:
+            letters = _drive_letters()
+        except Exception:  # noqa: BLE001
+            letters = []
+        for letter in letters:
+            if letter not in "AB":  # floppy letters
+                places.append((f"{letter}:", "storage", Path(f"{letter}:/")))
     else:
         places.append(("Computer", "storage", Path("/")))
     return [(a, b, str(c)) for a, b, c in places]
@@ -69,6 +79,7 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
     if start_path is None or not await run.io_bound(start_path.is_dir):
         start_path = _last_dir if _last_dir and _last_dir.is_dir() else Path.home()
     cwd = {"path": start_path}
+    places = await run.io_bound(quick_places)
 
     with ui.dialog().props("maximized-mobile") as dialog, \
             ui.card().classes("rulz-card w-[820px] max-w-[96vw] h-[70vh] p-0 gap-0 column no-wrap"):
@@ -82,7 +93,7 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
         with ui.row().classes("w-full flex-1 no-wrap gap-0 overflow-hidden items-stretch min-h-0"):
             with ui.column().classes("w-40 p-2 gap-0 overflow-auto gt-xs"):
                 ui.label("Places").classes("text-xs uppercase rulz-muted px-2 pt-1")
-                for label, icon, place in quick_places():
+                for label, icon, place in places:
                     ui.button(label, icon=icon, on_click=lambda p=place: go(Path(p)), color=None) \
                         .props("flat no-caps align=left dense").classes("w-full")
             ui.separator().props("vertical")
@@ -91,7 +102,8 @@ async def pick_folder(title: str = "Choose a folder", start: str | Path | None =
                     ui.button(icon="arrow_upward", on_click=lambda: go(cwd["path"].parent), color=None) \
                         .props("flat round dense").classes("rz-icon-btn").tooltip("Parent folder")
                     path_input = ui.input().props("dense outlined").classes("flex-1 rulz-mono")
-                    path_input.on("keydown.enter", lambda: go(Path(path_input.value or "")))
+                    path_input.on("keydown.enter", lambda: go(Path(path_input.value.strip())) if (path_input.value or "").strip()
+                                   else None)  # an empty field would mean the process's working folder
                     ui.button(icon="refresh", on_click=lambda: go(cwd["path"]), color=None) \
                         .props("flat round dense").classes("rz-icon-btn")
                 listing = ui.scroll_area().classes("w-full flex-1 rz-box min-h-0")

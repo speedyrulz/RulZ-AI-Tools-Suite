@@ -62,6 +62,10 @@ else
     SRC="${DIR}.src"
     if [ -d "${SRC}/.git" ]; then
         update_checkout "${SRC}"
+    elif [ -e "${SRC}" ] && [ -n "$(ls -A "${SRC}" 2>/dev/null)" ]; then
+        # MT: same refusal as ${DIR} above: a non-empty folder that is not a checkout is never deleted
+        echo "[ERROR] ${SRC} exists and is not a git checkout; move it away and run this again." >&2
+        exit 1
     else
         rm -rf "${SRC}"
         git clone --quiet --depth 1 --branch "${BRANCH}" "${REPO_URL}" "${SRC}"

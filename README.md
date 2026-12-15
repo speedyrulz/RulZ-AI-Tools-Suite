@@ -140,6 +140,9 @@ an RTX 5090). `tools/eval_lyrics.py` repeats the measurement on songs of your ow
   lyrics are then `[Instrumental]`). A caption that describes vocals is worth editing for an instrumental LoRA.
 - **Loudness target (LUFS):** empty (off) leaves the songs as they are. A value such as -14 brings each song to that
   loudness before it is encoded, so loud and quiet recordings weigh the same; the files are not changed.
+- **Bad steps are left out:** a step whose loss or gradients are not finite (NaN or infinite) changes nothing; the
+  log says so and `status.json` counts it (`skipped_steps`). After 25 such steps in a row the run
+  stops, saves a checkpoint of the weights from before it went wrong, and says to try a lower learning rate.
 
 ## Stable Audio 3
 
@@ -463,7 +466,12 @@ python -m rulzmusic.train my-run.yaml --encode-only
 Audio 3 (it downloads nothing until you set `license_accepted: true` after accepting both licences). The
 `*-finetune-example.yaml` files are the same runs as full fine-tunes (see Full fine-tune above).
 
-## Status of version 0.11
+Since 0.16.0 an ACE-Step 1.5 config without `timestep_mode` trains with the model's own reference timesteps, as the
+WebUI and the example config always did (before, such a config fell back to logit-normal). A run resumed from an older
+checkpoint continues with reference timesteps; set `timestep_mode: logit_normal` under `train:` to keep the old
+behaviour.
+
+## What has been checked
 
 - Two model families: ACE-Step 1.5 (2B and XL, base and sft; LoRA, LoKr and DoRA) and Stable Audio 3 (Small music,
   Small sound effects and Medium, base; LoRA and DoRA). Stable Audio 3's measurements are in its section above; its

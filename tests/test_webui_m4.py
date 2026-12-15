@@ -356,7 +356,7 @@ def test_drift_chart_options_use_theme_palette_and_spread_band():
     summary = sample_scored_status()["probe_summary"]
     dark = monitor_page.drift_chart_options(summary, theme.PALETTE["dark"])
     assert dark["series"][0]["data"] == [[0, 0.0], [75, 0.045], [150, 0.062]]
-    assert dark["series"][0]["lineStyle"]["color"] == theme.PALETTE["dark"]["accent"]
+    assert dark["series"][0]["lineStyle"]["color"] == theme.PALETTE["dark"]["chart1"]  # charts in blue (design guide)
     assert dark["series"][1]["data"] == [[0, 0.0], [75, pytest.approx(0.030)], [150, pytest.approx(0.043)]]
     # the band: an invisible lower series plus a stacked height series whose area is filled
     band = next(s for s in dark["series"] if s.get("areaStyle"))

@@ -18,7 +18,7 @@ from nicegui import app, run, ui
 from starlette.responses import FileResponse, Response
 
 from . import state, votes
-from .frame import frame
+from .frame import frame, notify_error
 from .jobs import list_races, list_remote_races, list_runs, read_status, safe_relative
 from .monitor_page import EXPORT_KEYS, fmt_pm, fmt_score, is_remote_running, read_remote
 from .theme import button
@@ -574,7 +574,15 @@ async def build() -> None:
             winner = "tie" if which == "tie" else view["slots"][0 if which == "first" else 1]
             a = {"run": picks["a_run"].value, "step": sa}
             b = {"run": picks["b_run"].value, "step": sb}
-            await run.io_bound(votes.record, root, a, b, probe, seed, winner, True)
+            notes: list[str] = []
+            try:
+                await run.io_bound(votes.record, root, a, b, probe, seed, winner, True, notes)
+            except OSError as e:  # the votes file cannot be read or moved aside: nothing was written
+                view["voted"] = False
+                notify_error(str(e))
+                return
+            for note in notes:  # a damaged votes file was kept aside
+                ui.notify(note, type="warning", multi_line=True)
             view["last_vote"] = winner
             labels = ("X", "Y")
             with view["reveal"]:
@@ -651,9 +659,21 @@ async def build() -> None:
                 note_icon.props(f'name="{icon}"')
                 note_row.set_visibility(True)
 
+            busy = view.setdefault("keep_busy", set())  # a double click must not start two exports
+            if (name, step) in busy:
+                return
             info = view["runs"].get(name)
             if info is None:
                 return
+            busy.add((name, step))
+            btn.disable()
+            try:
+                await _keep(name, step, btn, info, say)
+            finally:
+                busy.discard((name, step))
+                btn.enable()
+
+        async def _keep(name: str, step: int, btn: ui.button, info: dict, say) -> None:
             running = running_run_dir()
             if (running is not None and running.resolve() == info["path"].resolve()) or is_remote_running(info["path"]):
                 say("This run is still training: wait for it to finish, or stop it first.", "rz-err", "error")
@@ -662,7 +682,6 @@ async def build() -> None:
             if refusal:
                 say(refusal, "rz-err", "error")
                 return
-            btn.disable()
             say("Exporting...", "rulz-muted", "hourglass_top")
             try:
                 result = await run.io_bound(run_export, info["path"], step)
@@ -680,8 +699,6 @@ async def build() -> None:
             except Exception as e:  # noqa: BLE001
                 log.warning("export of %s step %s failed: %s", name, step, e)
                 say(f"Export failed: {e}", "rz-err", "error")
-            finally:
-                btn.enable()
 
         async def blind_changed() -> None:
             await show_pair()

@@ -24,21 +24,21 @@ RED_BRIGHT = "#FF2633"
 
 # The token values per look, for the places that cannot read a CSS variable (the loss chart). Same values as the CSS.
 PALETTE = {
-    "dark": {"accent": "#ED000D", "border": "#232328", "muted": "#a3a3ab", "faint": "#82828c", "text": "#f2f2f3",
-             "surface": "#0c0c0e", "deep": "#0a0a0c"},
-    "light": {"accent": "#ED000D", "border": "#D9D9DE", "muted": "#5F6068", "faint": "#68696f", "text": "#111114",
-              "surface": "#F5F5F7", "deep": "#F5F5F7"},
+    "dark": {"accent": "#ED000D", "chart1": "#338ced", "border": "#232328", "muted": "#a3a3ab", "faint": "#82828c",
+             "text": "#f2f2f3", "surface": "#0c0c0e", "deep": "rgba(0, 0, 0, .4)"},
+    "light": {"accent": "#ED000D", "chart1": "#257de0", "border": "#D9D9DE", "muted": "#5F6068", "faint": "#68696f",
+              "text": "#111114", "surface": "#F5F5F7", "deep": "rgba(0, 0, 0, .03)"},
 }
 
 CSS = r'''
 :root {
   --rz-red: #ED000D; --rz-red-bright: #FF2633; --rz-red-soft: rgba(237, 0, 13, .13); --rz-red-line: rgba(237, 0, 13, .40);
-  --rz-link: #ff5961;
+  --rz-link: #ff5961; --rz-accent-text: #ff6b72;
   --rz-bg: #050505; --rz-surface: #0c0c0e; --rz-surface-2: #141417; --rz-hover: #1c1c21;
   --rz-border: #232328; --rz-border-strong: #34343b; --rz-hover-border: #34343b;
   --rz-text: #f2f2f3; --rz-text-2: #d4d4d8; --rz-heading: #f2f2f3; --rz-muted: #a3a3ab; --rz-faint: #82828c; --rz-label: #82828c;
   --rz-header-bg: #050505; --rz-field-bg: #0c0c0e; --rz-tooltip-bg: #141417; --rz-menu-bg: #141417;
-  --rz-deep: #0a0a0c; --rz-code-bg: #141417; --rz-code: #ff6b72; --rz-scroll: #34343b; --rz-track: rgba(255, 255, 255, .08);
+  --rz-deep: rgba(0, 0, 0, .4); --rz-code-bg: #141417; --rz-code: #ff6b72; --rz-scroll: #34343b; --rz-track: rgba(255, 255, 255, .08);
   --rz-ok: #4ade80; --rz-ok-text: #4ade80; --rz-warn: #fbbf24; --rz-warn-text: #fcd679; --rz-err-text: #ff8a8e;
   --rz-danger: #ff5a5f; --rz-danger-text: #ff8a8e; --rz-danger-bg: #3a0c0f; --rz-danger-border: #6b1418; --rz-danger-hover: #4a1014;
   --rz-file-icon: #82828c; --rz-weight-icon: #f2f2f3; --rz-shadow: 0 24px 64px rgba(0, 0, 0, .9);
@@ -46,12 +46,12 @@ CSS = r'''
 }
 body.body--light {
   --rz-red-bright: #C8000B; --rz-red-soft: rgba(237, 0, 13, .08); --rz-red-line: rgba(237, 0, 13, .35);
-  --rz-link: #d0000b;
+  --rz-link: #d0000b; --rz-accent-text: #c8000b;
   --rz-bg: #FFFFFF; --rz-surface: #F5F5F7; --rz-surface-2: #EBEBEF; --rz-hover: #e2e2e7;
   --rz-border: #D9D9DE; --rz-border-strong: #c4c4cb; --rz-hover-border: #c4c4cb;
   --rz-text: #111114; --rz-text-2: #2a2a30; --rz-heading: #111114; --rz-muted: #5F6068; --rz-faint: #68696f; --rz-label: #68696f;
   --rz-header-bg: #FFFFFF; --rz-field-bg: #F5F5F7; --rz-tooltip-bg: #F5F5F7; --rz-menu-bg: #EBEBEF;
-  --rz-deep: #F5F5F7; --rz-code-bg: #EBEBEF; --rz-code: #C8000B; --rz-scroll: #c4c4cb; --rz-track: rgba(0, 0, 0, .08);
+  --rz-deep: rgba(0, 0, 0, .03); --rz-code-bg: #EBEBEF; --rz-code: #C8000B; --rz-scroll: #c4c4cb; --rz-track: rgba(0, 0, 0, .08);
   --rz-ok: #15803d; --rz-ok-text: #15803d; --rz-warn: #a16207; --rz-warn-text: #8a5300; --rz-err-text: #b4000a;
   --rz-danger: #d4161c; --rz-danger-text: #b4000a; --rz-danger-bg: #fdecec; --rz-danger-border: #f5b8bb; --rz-danger-hover: #fbd8da;
   --rz-file-icon: #68696f; --rz-weight-icon: #2a2a30; --rz-shadow: 0 24px 64px rgba(0, 0, 0, .18);
@@ -67,8 +67,11 @@ body {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--rz-border-strong); border-radius: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::selection { background: rgba(237, 0, 13, .40); }
+::selection { background: var(--rz-red-soft); }
 :focus-visible { outline: 2px solid var(--rz-red); outline-offset: 2px; }
+/* on a red fill the ring is white (a red ring would vanish into the button): inside the edge, so it shows on both looks */
+.q-btn.bg-primary:not(.q-btn--flat):not(.q-btn--outline):focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+.q-toggle:focus-visible .q-toggle__inner--truthy .q-toggle__thumb { outline: 2px solid #fff; outline-offset: -2px; border-radius: 50%; }
 
 /* header: logo, page links, look switch (48 px bar) */
 .nicegui-header.rz-header {
@@ -86,7 +89,7 @@ body {
 .q-btn.rz-nav-btn { color: var(--rz-muted); font-weight: 500; padding: 4px 12px; }
 .q-btn.rz-nav-btn:hover { color: var(--rz-heading); }
 .q-btn.rz-nav-btn.rz-on { color: var(--rz-heading); background: var(--rz-red-soft); }
-.q-btn.rz-nav-btn.rz-on .q-icon { color: var(--rz-red-bright); }
+.q-btn.rz-nav-btn.rz-on .q-icon { color: var(--rz-accent-text); }
 .q-btn.rz-icon-btn { color: var(--rz-muted); }
 .q-btn.rz-icon-btn:hover { color: var(--rz-heading); }
 .rz-open-input .q-field__control { background: var(--rz-field-bg); }
@@ -110,10 +113,10 @@ body {
 .rz-title { font-size: 16px; font-weight: 600; color: var(--rz-heading); }
 .q-dialog .text-lg.font-semibold { color: var(--rz-heading); }
 .rz-sec-icon {
-  color: var(--rz-red-bright); background: var(--rz-red-soft); border-radius: 10px; font-size: 20px;
+  color: var(--rz-muted); background: var(--rz-surface-2); border-radius: 10px; font-size: 20px;
   width: 36px; height: 36px; flex-shrink: 0;
 }
-.rz-kind-tile { color: var(--rz-red-bright); background: var(--rz-red-soft); border-radius: 12px; width: 52px; height: 52px; flex-shrink: 0; }
+.rz-kind-tile { color: var(--rz-muted); background: var(--rz-surface-2); border-radius: 12px; width: 52px; height: 52px; flex-shrink: 0; }
 
 /* tables */
 .q-table__card { background: var(--rz-surface); color: var(--rz-text); border-radius: 12px; box-shadow: none; }
@@ -140,10 +143,10 @@ body {
   white-space: nowrap;
 }
 .rz-vis .q-icon { font-size: 14px; color: var(--rz-muted); }
-.rz-vis.private { border-color: var(--rz-red-line); color: var(--rz-red-bright); background: var(--rz-red-soft); }
-.rz-vis.private .q-icon { color: var(--rz-red-bright); }
+.rz-vis.private { border-color: var(--rz-red-line); color: var(--rz-accent-text); background: var(--rz-red-soft); }
+.rz-vis.private .q-icon { color: var(--rz-accent-text); }
 .q-badge.rz-badge { background: transparent; border: 1px solid var(--rz-border-strong); color: var(--rz-muted); }
-.q-badge.rz-badge.rz-new { border-color: var(--rz-red-line); color: var(--rz-red-bright); }
+.q-badge.rz-badge.rz-new { border-color: var(--rz-red-line); color: var(--rz-accent-text); background: var(--rz-red-soft); }
 .q-chip--outline { border-color: var(--rz-border-strong); color: var(--rz-text-2); }
 .q-chip--outline .q-chip__icon { color: var(--rz-muted); }
 .q-chip.rz-shortcut:hover { border-color: var(--rz-red); }
@@ -172,7 +175,7 @@ body {
   background: var(--rz-danger-bg); color: var(--rz-danger-text); border: 1px solid var(--rz-danger-border);
 }
 .q-btn.bg-negative:hover { background: var(--rz-danger-hover); }
-.q-btn--flat.text-primary .q-icon { color: var(--rz-red-bright); }
+.q-btn--flat.text-primary .q-icon { color: var(--rz-muted); }
 .q-btn--outline.text-primary:before { border-color: var(--rz-red); }
 .q-btn--outline.text-primary:hover { background: var(--rz-red-soft); }
 .q-btn--outline.text-primary:hover:before { border-color: var(--rz-red); }
@@ -191,7 +194,7 @@ body {
 .rz-tabs .q-tab { color: var(--rz-muted); min-height: 42px; }
 .rz-tabs .q-tab__label { font-weight: 500; }
 .rz-tabs .q-tab--active { color: var(--rz-heading); }
-.rz-tabs .q-tab--active .q-tab__icon { color: var(--rz-red-bright); }
+.rz-tabs .q-tab--active .q-tab__icon { color: var(--rz-accent-text); }
 .rz-tabs .q-tab__indicator { background: var(--rz-red); height: 3px; border-radius: 3px 3px 0 0; }
 .rulz-crumb .q-btn { color: var(--rz-text-2); }
 .rulz-crumb .q-btn:last-child { color: var(--rz-heading); }
@@ -211,7 +214,7 @@ body {
 .rz-box { border: 1px solid var(--rz-border); border-radius: 8px; background: var(--rz-deep); }
 .rz-banner { border-radius: 10px; padding: 10px 14px; font-size: 13px; }
 .rz-banner.info { background: var(--rz-surface); border: 1px solid var(--rz-border-strong); color: var(--rz-text-2); }
-.rz-banner.info .q-icon { color: var(--rz-red-bright); }
+.rz-banner.info .q-icon { color: var(--rz-muted); }
 .nicegui-markdown a, .rz-link { color: var(--rz-link); }
 .nicegui-markdown code { background: var(--rz-code-bg); color: var(--rz-code); padding: 1px 6px; border-radius: 5px; }
 .nicegui-markdown pre { background: var(--rz-deep); border: 1px solid var(--rz-border); border-radius: 10px; }
@@ -232,7 +235,7 @@ body {
   .q-btn.bg-negative:hover { background: var(--rz-danger-hover) !important; }
   .q-btn--flat.text-negative, .q-btn--outline.text-negative,
   .q-btn--flat.text-negative .q-icon, .q-btn--outline.text-negative .q-icon { color: var(--rz-danger-text) !important; }
-  .rz-kind-icon, .rz-ic-dir { color: var(--rz-red-bright) !important; }
+  .rz-kind-icon, .rz-ic-dir { color: var(--rz-muted) !important; }
   .rz-ic-weight { color: var(--rz-weight-icon) !important; }
   .rz-ic-file { color: var(--rz-file-icon) !important; }
   .rz-ic-muted { color: var(--rz-muted) !important; }
@@ -257,7 +260,7 @@ EXTRA_CSS = r'''
 .q-btn.rz-secondary .q-icon { color: var(--rz-muted); }
 .rz-page { box-sizing: border-box; min-width: 0; width: 100%; max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; gap: 16px; }
 .rz-card-title { font-size: 15px; font-weight: 600; color: var(--rz-heading); }
-.rz-hint { font-size: 12px; color: var(--rz-muted); }
+.rz-hint { font-size: 12px; color: var(--rz-faint); }
 .rz-faint { color: var(--rz-faint); }
 .rz-num { font-variant-numeric: tabular-nums; }
 .rz-well {
@@ -321,9 +324,10 @@ def saved_dark() -> bool:
 
 
 def save_look(light: bool) -> None:
-    current = settings.load()
-    current.theme = "light" if light else "dark"
-    settings.save(current)
+    try:
+        settings.update(theme="light" if light else "dark")  # only the look: the other saved fields stay as they are
+    except OSError:
+        pass  # the file cannot be read: the look still changes on screen, nothing is written
     app.config.dark = not light  # pages opened from now on start in this look (no flash of the other one)
 
 

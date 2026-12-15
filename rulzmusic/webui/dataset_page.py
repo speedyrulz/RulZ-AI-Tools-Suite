@@ -3,6 +3,7 @@
 and Encode."""
 from __future__ import annotations
 
+import asyncio
 import shutil
 import tempfile
 from pathlib import Path
@@ -48,7 +49,12 @@ def fmt_bpm(value) -> str:
 def build() -> None:
     st = state.get()
     data: dict = {"rows": [], "limit": ROWS_SHOWN, "summary": None, "tmp": None, "views": {}, "prep_running": False,
-                  "held_out": set(), "held_out_auto": True, "held_boxes": {}}
+                  "held_out": set(), "held_out_auto": True, "held_boxes": {},
+                  "gen": 0,  # bumped by every load: an answer for an older folder is dropped
+                  "rev": 0,  # bumped whenever a song's data changes (the cached "need preparing" count is then stale)
+                  "prep_epoch": 0,  # bumped when a prepare job ends (it writes records, embeddings and the report)
+                  "drafts": {}, "current_fns": {}, "more_btn": None}
+    held_lock = asyncio.Lock()  # one held-out change is written at a time
     form = st.prep_form
     for key, value in prep.default_form().items():
         form.setdefault(key, value)
@@ -111,8 +117,8 @@ def build() -> None:
 
         with card("Songs", "queue_music"):
             with ui.row().classes("w-full items-center gap-3"):
-                search = ui.input(placeholder="Filter by file name or caption").props("outlined dense clearable") \
-                    .classes("w-72")
+                search = ui.input(placeholder="Filter by file name or caption") \
+                    .props("outlined dense clearable debounce=300").classes("w-72")  # the rows redraw when typing pauses
                 count = ui.label("").classes("rz-hint")
                 ui.space()
                 held_out_info = ui.label("").classes("text-sm rulz-muted rz-num").mark("held-out-summary")
@@ -134,7 +140,9 @@ def build() -> None:
 
         # ------------------------------------------------------------------------------------------------------
         def root() -> str:
-            return (folder.value or "").strip()
+            """The folder whose songs are on the page (the last one loaded), not what the field says now: the field can
+            hold a path that is still loading or that failed."""
+            return data.get("path") or ""
 
         def busy_reason() -> str:
             """Why no job can start now, or an empty text."""
@@ -153,45 +161,73 @@ def build() -> None:
                 box.set_value(rel in data["held_out"])
 
         async def toggle_held_out(rel: str, checked: bool) -> None:
-            path = root()
-            if not path or (rel in data["held_out"]) == checked:
-                return
-            wanted = set(data["held_out"])
-            if checked:
-                wanted.add(rel)
-            else:
-                wanted.discard(rel)
-            ordered = [r["rel"] for r in data["rows"] if r["rel"] in wanted]
-            try:
-                await run.io_bound(dataset.write_held_out, path, ordered)
-            except (OSError, ValueError) as e:
-                notify_error(e)
-                sync_held_out_boxes()
-                return
-            data["held_out"] = set(ordered)
-            data["held_out_auto"] = False
-            update_summary()
+            path, gen = root(), data["gen"]
+            async with held_lock:  # a second quick toggle waits, then starts from what the first one saved
+                if not path or gen != data["gen"] or (rel in data["held_out"]) == checked:
+                    return
+                wanted = set(data["held_out"])
+                if checked:
+                    wanted.add(rel)
+                else:
+                    wanted.discard(rel)
+                ordered = [r["rel"] for r in data["rows"] if r["rel"] in wanted]
+                try:
+                    await run.io_bound(dataset.write_held_out, path, ordered)
+                except (OSError, ValueError) as e:
+                    notify_error(e)
+                    sync_held_out_boxes()
+                    return
+                if gen != data["gen"]:
+                    return
+                data["held_out"] = set(ordered)
+                data["held_out_auto"] = False
+                update_summary()
 
-        def render_rows() -> None:
+        def render_rows(first: int | None = None) -> None:
+            """Draw the rows. `first` None: all of them again (a new filter or folder); an index: only the matching rows
+            from there on are added, the ones on screen stay as they are ("Show more").
+            Unsaved edits in an open row are kept: a full redraw stores them in data["drafts"], and the row opens with
+            them again as soon as it is drawn again (a row the filter hides keeps them until it shows)."""
             needle = (search.value or "").strip().lower()
             matching = [r for r in data["rows"] if not needle or needle in r["rel"].lower()
                         or needle in (r["caption"] or "").lower()]
-            container.clear()
-            data["views"] = {}
-            data["held_boxes"] = {}
-            count.set_text(f"{len(matching)} of {len(data['rows'])} shown" if needle else "")
+            if first is None:
+                for rel, current in list(data["current_fns"].items()):
+                    unsaved = current()
+                    if unsaved:
+                        data["drafts"][rel] = unsaved
+                container.clear()
+                data["views"] = {}
+                data["held_boxes"] = {}
+                data["current_fns"] = {}
+                data["more_btn"] = None
+                first = 0
+            elif data["more_btn"] is not None:
+                container.remove(data["more_btn"])
+                data["more_btn"] = None
             with container:
-                for row in matching[:data["limit"]]:
+                for row in matching[first:data["limit"]]:
                     song(row)
                 if len(matching) > data["limit"]:
                     def more() -> None:
+                        start = data["limit"]
                         data["limit"] += ROWS_SHOWN
-                        render_rows()
-                    button(f"Show more ({len(matching) - data['limit']} left)", on_click=more).classes("mt-2")
+                        render_rows(first=start)
+                    data["more_btn"] = button(f"Show more ({len(matching) - data['limit']} left)", on_click=more) \
+                        .classes("mt-2")
+            if first == 0:
+                hidden = sum(1 for rel in data["drafts"] if rel not in data["views"])
+                text = f"{len(matching)} of {len(data['rows'])} shown" if needle else ""
+                if hidden:
+                    text += (" " if text else "") + f"{hidden} hidden song{'s' if hidden != 1 else ''} with unsaved edits."
+                count.set_text(text)
 
         def song(row: dict) -> None:
             heads: dict = {}
+            ds_dir = root()  # this row belongs to the folder it was loaded from, whatever the field says later
             view: dict = {"current": lambda: {}, "editor": None, "stems_shown": None, "stems_box": None}
+            mine = lambda: view["current"]()  # noqa: E731 (also this row's identity: a redraw puts a new one in place)
+            data["current_fns"][row["rel"]] = mine
             with ui.expansion().props("dense").classes("rz-song w-full") as exp:
                 with exp.add_slot("header"):
                     with ui.element("div").classes("rz-song-head").style(SONG_GRID_STYLE):
@@ -238,6 +274,7 @@ def build() -> None:
                 open row stays in its fields when `drafts` holds it."""
                 row.clear()
                 row.update(new)
+                data["rev"] += 1
                 paint_heads()
                 if built["done"]:
                     render_editor(drafts)
@@ -248,21 +285,21 @@ def build() -> None:
             data["views"][row["rel"]] = lambda new: apply(new, view["current"]())
 
             async def reload_row(drafts: dict | None = None) -> None:
-                new = await run.io_bound(dataset.song_row, Path(row["path"]), Path(root()))
+                new = await run.io_bound(dataset.song_row, Path(row["path"]), Path(ds_dir))
                 apply(new, drafts)
 
             async def render_stems() -> None:
                 """Players for the two current stems (nothing when there are none), under the player of the mix."""
                 box = view["stems_box"]
-                files = await run.io_bound(prep.stem_files, root(), row["path"])
-                view["stems_shown"] = await run.io_bound(prep.stem_stamp, root(), row["path"]) if files else None
+                files = await run.io_bound(prep.stem_files, ds_dir, row["path"])
+                view["stems_shown"] = await run.io_bound(prep.stem_stamp, ds_dir, row["path"]) if files else None
                 box.clear()
                 if not files:
                     return
                 with box:
                     for name, label in prep.STEM_LABELS.items():
                         ui.label(f"{label} stem").classes("text-sm rulz-muted").mark(f"stem-{name}")
-                        await audio_player(prep.stems_dir(root()), files[name])
+                        await audio_player(prep.stems_dir(ds_dir), files[name])
 
             def render_editor(drafts: dict | None = None) -> None:
                 drafts = drafts or {}
@@ -355,7 +392,7 @@ def build() -> None:
                         revert_btn.set_enabled(d)
 
                     async def do_save() -> None:
-                        r = root()
+                        r = ds_dir
                         edited = current()  # only these are written: the rest may have been rewritten since the editor opened
                         text_keys = [k for k in ("caption", "lyrics") if k in edited]
                         meta_keys = [k for k in ("bpm", "keyscale") if k in edited]
@@ -387,7 +424,7 @@ def build() -> None:
                         if action == "accept":
                             drafts_now.pop(field, None)  # the accepted text becomes the field's value
                         try:
-                            await run.io_bound(prep.resolve, root(), row["path"], field, action)
+                            await run.io_bound(prep.resolve, ds_dir, row["path"], field, action)
                         except Exception as e:  # noqa: BLE001
                             notify_error(e)
                             return
@@ -398,7 +435,7 @@ def build() -> None:
                         drafts_now = current()
                         try:
                             for field in list(row["read"]):
-                                await run.io_bound(prep.mark_reviewed, root(), row["path"], field)
+                                await run.io_bound(prep.mark_reviewed, ds_dir, row["path"], field)
                         except Exception as e:  # noqa: BLE001
                             notify_error(e)
                             return
@@ -412,26 +449,35 @@ def build() -> None:
 
             async def fill() -> None:
                 built["done"] = True
+                pending = data["drafts"].pop(row["rel"], None)  # edits kept through a redraw come back
+                if pending:  # taken before the waveform loads: a redraw meanwhile stores them again (render_rows)
+                    view["current"] = lambda: dict(pending)
                 with body:
                     holder = ui.column().classes("w-full")
                     with holder:
-                        await audio_player(folder.value.strip(), row["path"])
+                        await audio_player(ds_dir, row["path"])
+                    if data["current_fns"].get(row["rel"]) is not mine:
+                        return  # redrawn while the waveform loaded: the new row has the edits, this one is gone
                     view["stems_box"] = ui.column().classes("w-full gap-1")
                     view["editor"] = ui.column().classes("w-full gap-2")
-                render_editor()
+                render_editor(pending)
                 await render_stems()
 
             exp.on_value_change(lambda e: fill() if e.value and not built["done"] else None)
+            if row["rel"] in data["drafts"]:
+                exp.set_value(True)  # reopen the row that had unsaved edits
 
         async def render_duplicates() -> None:
             """The pairs of the duplicate report that are not dismissed, each song with its own player."""
-            path = root()
+            path, gen = root(), data["gen"]
             dup_box.clear()
-            if not path or path != data.get("path"):
+            if not path:
                 dup_info.set_text("")
                 return
             checked, pairs = await run.io_bound(prep.duplicate_pairs, path)
             unchecked = await run.io_bound(prep.duplicates_unchecked, path) if checked else []
+            if gen != data["gen"]:  # another folder was loaded meanwhile
+                return
             gap = (f" {len(unchecked)} song{'s' if len(unchecked) != 1 else ''} could not be compared (see the song's "
                    "notes); run Find duplicates again.") if unchecked else ""
             data["pairs"] = pairs
@@ -444,6 +490,8 @@ def build() -> None:
                               + (f", {len(shown)} shown" if len(shown) < len(pairs) else "") + "." + gap)
             with dup_box:
                 for pair in shown:
+                    if gen != data["gen"]:  # another folder was loaded while the players were being made
+                        return
                     with ui.column().classes("rz-suggest gap-2 w-full").mark("duplicate-pair"):
                         with ui.row().classes("w-full items-center gap-3"):
                             ui.label(f"Similarity {float(pair.get('score') or 0.0):.3f}").classes("text-sm rz-num rz-warn")
@@ -468,6 +516,7 @@ def build() -> None:
                 return
             held_out, held_out_auto = await run.io_bound(dataset.read_held_out, root())
             data["held_out"], data["held_out_auto"] = set(held_out), held_out_auto
+            data["rev"] += 1  # the duplicate report changed: the "need preparing" count may too
             sync_held_out_boxes()
             update_summary()
             await render_duplicates()
@@ -487,23 +536,63 @@ def build() -> None:
                 held_n = sum(1 for r in rows if r["rel"] in data["held_out"])
                 held_out_info.set_text(f"{held_n} of {len(rows)} songs held out"
                                        + (" (automatic)" if data["held_out_auto"] else ""))
-                missing = prep.missing_count(rows, form, root())
-                reading = sum(1 for r in rows if r["read"])
-                waiting = sum(1 for r in rows if r["suggested"])
-                parts = [f"{missing} of {len(rows)} songs need preparing"]
-                if reading:
-                    parts.append(f"{reading} to read through")
-                if waiting:
-                    parts.append(f"{waiting} with suggestions waiting")
-                prep_info.set_text(", ".join(parts) + ".")
             else:
                 held_out_info.set_text("")
-                prep_info.set_text("")
+            paint_prep_info()
+            request_missing()
             # one primary button: Encode, unless the dataset has no captions or lyrics at all, then Prepare all
             nothing = bool(rows) and s["with_captions"] == 0 and s["with_lyrics"] == 0
             set_button_kind(prep_all_btn, "primary" if nothing else "secondary")
             set_button_kind(encode_btn, "secondary" if nothing else "primary")
             sync_prep_buttons()
+
+        # "N songs need preparing" reads every song's records and, with Find duplicates ticked, its cached embedding: far
+        # too slow for the event loop. It is counted in a worker thread, once per state: the answer is kept under a key
+        # (folder, song data revision, prepare-job epoch, the ticked boxes) and counted again only when the key changes.
+        miss: dict = {"key": None, "value": 0, "running": False}
+
+        def missing_key() -> tuple:
+            return (data.get("path"), data["rev"], data["prep_epoch"],
+                    tuple(bool(form.get(k)) for k in ("lyrics", "captions", "analysis", "stems", "lyrics_vocals", "duplicates")))
+
+        def paint_prep_info() -> None:
+            rows = data["rows"]
+            if not rows:
+                prep_info.set_text("")
+                return
+            reading = sum(1 for r in rows if r["read"])
+            waiting = sum(1 for r in rows if r["suggested"])
+            parts = [f"{miss['value']} of {len(rows)} songs need preparing"]
+            if reading:
+                parts.append(f"{reading} to read through")
+            if waiting:
+                parts.append(f"{waiting} with suggestions waiting")
+            prep_info.set_text(", ".join(parts) + ".")
+
+        async def compute_missing() -> None:
+            if miss["running"]:  # the running count starts another round when the key changed meanwhile
+                return
+            miss["running"] = True
+            try:
+                for _ in range(20):
+                    key = missing_key()
+                    if key == miss["key"]:
+                        break
+                    rows = [dict(r) for r in data["rows"]]  # copies: the page may rewrite a row while the thread reads
+                    try:
+                        value = await run.io_bound(prep.missing_count, rows, dict(form), data.get("path") or "")
+                    except Exception:  # noqa: BLE001  (a vanished folder: the old count stays)
+                        break
+                    if key == missing_key():
+                        miss["key"], miss["value"] = key, value
+            finally:
+                miss["running"] = False
+            paint_prep_info()
+            sync_prep_buttons()
+
+        def request_missing() -> None:
+            if missing_key() != miss["key"] and not miss["running"]:
+                background_tasks.create(compute_missing())
 
         async def maybe_load() -> None:
             if (folder.value or "").strip() != data.get("path"):
@@ -511,14 +600,20 @@ def build() -> None:
 
         async def load() -> None:
             path = (folder.value or "").strip()
+            data["gen"] += 1
+            gen = data["gen"]  # every await below is followed by a check: a slow older folder must not paint over this one
             data["path"] = path
             data["rows"] = []
+            data["rev"] += 1
             data["limit"] = ROWS_SHOWN
             data["dup_limit"] = DUPLICATES_SHOWN
             data["views"] = {}
             data["held_boxes"] = {}
             data["held_out"] = set()
             data["held_out_auto"] = True
+            data["drafts"] = {}
+            data["current_fns"] = {}
+            data["more_btn"] = None
             container.clear()
             dup_box.clear()
             dup_info.set_text("")
@@ -533,30 +628,42 @@ def build() -> None:
             try:
                 rows = await run.io_bound(dataset.load_songs, path)
             except (OSError, ValueError) as e:
-                summary.set_text(str(e))
+                if gen == data["gen"]:
+                    summary.set_text(str(e))
+                return
+            if gen != data["gen"]:
                 return
             audio.ROOTS.add(path)
             st.dataset_dir = path
             data["rows"] = rows
+            data["rev"] += 1
             held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path)
+            if gen != data["gen"]:
+                return
             data["held_out"] = set(held_out)
             data["held_out_auto"] = held_out_auto
-            rights = dataset.read_rights(path)
+            rights = await run.io_bound(dataset.read_rights, path)
+            lrclib = await run.io_bound(dataset.read_lrclib, path)
+            await compute_missing()  # the "need preparing" count is right the first time the rows show
+            if gen != data["gen"]:
+                return
             rights_source.set_value(rights["source"] if rights["source"] in dataset.RIGHTS_SOURCES else "own")
             rights_note.set_value(rights["note"])
             rights_state.set_text("Rights saved in this folder." if rights["source"] != "unknown"
                                   else "No rights saved in this folder yet: exports will say unknown.")
-            lrclib_sw.set_value(await run.io_bound(dataset.read_lrclib, path))
+            lrclib_sw.set_value(lrclib)
             update_summary()
             render_rows()
             await render_duplicates()
+            if gen != data["gen"]:
+                return
             if not rows:
                 summary.set_text("No audio files found (wav, flac, mp3, ogg, m4a, aac, opus). Hidden files and folders are skipped.")
             sync_encode()
 
         async def save_rights() -> None:
-            path = (folder.value or "").strip()
-            if not Path(path).is_dir():
+            path = root()  # the folder whose rights the card shows
+            if not path or not await run.io_bound(Path(path).is_dir):
                 notify_error("Choose a dataset folder first.")
                 return
             try:
@@ -581,16 +688,18 @@ def build() -> None:
             idle = not prep_stop_btn.visible and not busy_reason()
             for btn in (prep_all_btn, prep_missing_btn):
                 btn.set_enabled(idle and bool(data["rows"]))
-            prep_missing_btn.set_enabled(idle and prep.missing_count(data["rows"], form, root()) > 0)
+            prep_missing_btn.set_enabled(idle and miss["value"] > 0)
 
         async def refresh_rows() -> None:
             """Read the songs again after a preparation and redraw the rows that changed (unsaved text stays)."""
-            path = root()
-            if not path or path != data.get("path"):
+            path, gen = root(), data["gen"]
+            if not path:
                 return
             try:
                 fresh = await run.io_bound(dataset.load_songs, path)
             except (OSError, ValueError):
+                return
+            if gen != data["gen"]:
                 return
             by_rel = {r["rel"]: r for r in fresh}
             for old in data["rows"]:
@@ -604,7 +713,10 @@ def build() -> None:
                     old.clear()
                     old.update(new)
             held_out, held_out_auto = await run.io_bound(dataset.read_held_out, path)
+            if gen != data["gen"]:
+                return
             data["held_out"], data["held_out_auto"] = set(held_out), held_out_auto
+            data["rev"] += 1
             sync_held_out_boxes()
             update_summary()
             await render_duplicates()
@@ -630,6 +742,7 @@ def build() -> None:
                 data["prep_running"] = True
             elif data["prep_running"]:
                 data["prep_running"] = False
+                data["prep_epoch"] += 1  # the job wrote records, embeddings and the duplicate report: count again
                 if name == "done":
                     notify_ok("Preparation finished.")
                 elif name == "stopped":
@@ -715,7 +828,7 @@ def build() -> None:
                     log_box.set_text(text)
 
         async def start_encode() -> None:
-            path = (folder.value or "").strip()
+            path = root()  # the songs on the page, not a path still being typed
             reason = busy_reason()
             if reason:
                 notify_error(reason)

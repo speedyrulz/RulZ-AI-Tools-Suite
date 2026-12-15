@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import time
 from pathlib import Path
 
 from nicegui import run, ui
@@ -66,6 +67,12 @@ def build() -> None:
     if form.get("race_setting") not in race_settings:
         form["race_setting"] = default_race_setting
     syncing = {"busy": False}
+    # The part of refresh that reads the disk (the dataset's rights file, the run folders' delta list) runs in a worker
+    # thread ~300 ms after the dataset or output folder changed, and only the newest result is shown. Validation and
+    # the YAML are a few ms of pure code and stay in refresh, so an edit shows at once.
+    slow = {"dirty": False, "running": False, "last": 0.0, "first": True, "key": None,
+            "rights": {"source": "unknown", "note": ""}}
+    delta_cache: dict = {"root": None, "items": {}}
     with frame("train") as look:
         vast_ui = getattr(look, "vast_ui", None)
 
@@ -94,6 +101,62 @@ def build() -> None:
         def is_race_running() -> bool:
             race_job = getattr(st, "race", None)
             return bool(race_job is not None and race_job.is_running())
+
+        def sync_deltas() -> None:
+            """The "Continue from a delta" choices, from the last scan of the output folder (see compute_slow)."""
+            root = str(form.get("output_root") or "")
+            found = delta_cache["items"] if delta_cache["root"] == root else {}
+            deltas = {"": "Start fresh (no delta)", **found}
+            if form.get("ft_resume") and form["ft_resume"] not in deltas:
+                deltas[form["ft_resume"]] = form["ft_resume"]
+            was_busy = syncing["busy"]
+            syncing["busy"] = True
+            try:
+                if ft_resume_sel.options != deltas:
+                    ft_resume_sel.set_options(deltas, value=form.get("ft_resume") or "")
+                elif ft_resume_sel.value != (form.get("ft_resume") or ""):
+                    ft_resume_sel.set_value(form.get("ft_resume") or "")
+            finally:
+                syncing["busy"] = was_busy
+
+        def slow_key() -> tuple:
+            return (str(form.get("dataset") or ""), str(form.get("output_root") or ""))
+
+        def compute_slow(key: tuple) -> dict:
+            """What reads the disk, for one dataset folder and output folder. Runs in a worker thread."""
+            dataset_dir, root = key
+            rights = dataset.read_rights(dataset_dir) if dataset_dir and Path(dataset_dir).is_dir() \
+                else {"source": "unknown", "note": ""}
+            return {"key": key, "rights": rights, "deltas": list_deltas(root)}
+
+        def paint_rights() -> None:
+            rights = slow["rights"]
+            if rights["source"] == "unknown":
+                rights_line.set_text("Rights for this dataset are not set (Dataset page): exports will say unknown.")
+            else:
+                rights_line.set_text(f"Rights: {dataset.RIGHTS_SOURCES[rights['source']]}. The trainer reads them from the dataset folder.")
+
+        def apply_slow(res: dict) -> None:
+            delta_cache["root"], delta_cache["items"] = res["key"][1], res["deltas"]
+            slow["key"], slow["rights"] = res["key"], res["rights"]
+            sync_deltas()
+            if extract_pick.options != res["deltas"]:
+                extract_pick.set_options(res["deltas"])
+            paint_rights()
+
+        async def slow_tick() -> None:
+            if not slow["dirty"] or slow["running"] or time.monotonic() - slow["last"] < 0.3:
+                return
+            slow["dirty"], slow["running"] = False, True
+            key = slow_key()
+            try:
+                res = await run.io_bound(compute_slow, key)
+            except Exception:  # noqa: BLE001  (a worker failure leaves the old result; the next edit tries again)
+                return
+            finally:
+                slow["running"] = False
+            if not slow["dirty"] and key == slow_key():  # else the form changed meanwhile: a newer result is on its way
+                apply_slow(res)
 
         def refresh() -> None:
             if syncing["busy"]:
@@ -128,15 +191,9 @@ def build() -> None:
                     lr_num.set_value(form.get("lr"))
                 if ft_switch.value != bool(form.get("ft_enabled")):
                     ft_switch.set_value(bool(form.get("ft_enabled")))
-                deltas = {"": "Start fresh (no delta)", **list_deltas(form.get("output_root"))}
-                if form.get("ft_resume") and form["ft_resume"] not in deltas:
-                    deltas[form["ft_resume"]] = form["ft_resume"]
-                if ft_resume_sel.options != deltas:
-                    ft_resume_sel.set_options(deltas, value=form.get("ft_resume") or "")
-                elif ft_resume_sel.value != (form.get("ft_resume") or ""):
-                    ft_resume_sel.set_value(form.get("ft_resume") or "")
             finally:
                 syncing["busy"] = False
+            sync_deltas()
             is_lokr = not is_sa3 and str(form.get("adapter") or "lora") == "lokr"
             lora_row.set_visibility(not is_lokr)
             rank_num.set_visibility(not is_lokr)
@@ -192,12 +249,11 @@ def build() -> None:
             else:
                 race_note_label.set_text(setting_info.get("note", "") if isinstance(setting_info, dict) else "")
             yaml_view.set_content(to_yaml(cfg) if cfg else "# fix the fields above to see the config")
-            rights = dataset.read_rights(form["dataset"]) if form.get("dataset") and Path(str(form["dataset"])).is_dir() \
-                else {"source": "unknown", "note": ""}
-            if rights["source"] == "unknown":
-                rights_line.set_text("Rights for this dataset are not set (Dataset page): exports will say unknown.")
-            else:
-                rights_line.set_text(f"Rights: {dataset.RIGHTS_SOURCES[rights['source']]}. The trainer reads them from the dataset folder.")
+            if slow["first"]:  # the first paint is complete: the rights line and the choices are right from the start
+                slow["first"] = False
+                apply_slow(compute_slow(slow_key()))
+            elif slow_key() != slow["key"]:  # only a new dataset or output folder needs the disk again
+                slow["dirty"], slow["last"] = True, time.monotonic()
 
         async def on_family_change(e) -> None:
             if syncing["busy"]:
@@ -369,9 +425,13 @@ def build() -> None:
                 extract_btn = button("Extract LoRA", icon="unarchive", kind="secondary").mark("extract-run")
             extract_results = ui.column().classes("w-full gap-1")
 
-            def refresh_extract_choices() -> None:
-                options = list_deltas(form.get("output_root"))
-                if extract_pick.options != options:
+            async def refresh_extract_choices() -> None:
+                """Every 10 s: look for new delta files (in a worker thread); an edit then updates the choices."""
+                root = str(form.get("output_root") or "")
+                options = await run.io_bound(list_deltas, root)
+                if options != delta_cache["items"] or root != delta_cache["root"]:
+                    delta_cache["root"], delta_cache["items"] = root, options
+                    sync_deltas()
                     extract_pick.set_options(options)
 
             async def run_extract() -> None:
@@ -395,7 +455,6 @@ def build() -> None:
                         ui.label(str(p)).classes("rulz-mono text-sm")
 
             extract_btn.on_click(run_extract)
-            refresh_extract_choices()
             ui.timer(10.0, refresh_extract_choices)
 
         with card("Samples", "music_note", "Short renders during training, to hear what the LoRA learns."):
@@ -708,3 +767,4 @@ def build() -> None:
         refresh()
         watch_running()
         ui.timer(2.0, watch_running)
+        ui.timer(0.1, slow_tick)  # the debounced slow part of refresh

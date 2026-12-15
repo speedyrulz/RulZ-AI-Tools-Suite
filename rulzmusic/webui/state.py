@@ -4,9 +4,11 @@ One person uses the WebUI at a time (it listens on this computer), so this is pr
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,12 +18,21 @@ from .jobs import EncodeJob, JobManager, PrepJob, RaceJob
 from .runconfig import form_defaults
 
 
+_GPU_PROBE = ("import json, torch\n"
+              "p = torch.cuda.get_device_properties(0)\n"
+              "print(json.dumps({'name': p.name, 'gb': p.total_memory / 1024 ** 3}))\n")
+
+
 def detect_gpu() -> dict[str, Any] | None:
     """`{"name", "gb"}` of the CUDA GPU training would use, or None when there is none.
 
-    `torch.cuda.is_available()` decides (it does not create a CUDA context). The name and memory then come from
-    `nvidia-smi`, so this process does not take a CUDA context (and some of the training GPU's memory) for itself;
-    without nvidia-smi, from torch."""
+    `torch.cuda.is_available()` decides (it only counts the devices). The name and memory come from torch's own
+    device list, asked in a short-lived child process with this process's environment: training sees the same devices
+    in the same order, and its GPU is always torch's device 0 (CUDA_VISIBLE_DEVICES renumbers the visible ones from
+    0). Not in this process: `get_device_properties` initializes CUDA, and the WebUI would then hold GPU memory for
+    the rest of its life, memory the training process (a child) could not use. nvidia-smi lists the cards in another
+    order on some PCs (PCI order against torch's fastest-first), so it is only the fallback when the child cannot say.
+    Blocks for a few seconds: call it from a worker thread."""
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     if visible is not None and visible.strip() in ("", "-1"):
         return None
@@ -32,6 +43,13 @@ def detect_gpu() -> dict[str, Any] | None:
             return None
     except Exception:  # noqa: BLE001
         return None
+    try:
+        out = subprocess.run([sys.executable, "-c", _GPU_PROBE], capture_output=True, text=True, timeout=120,
+                             check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        data = json.loads(out.strip().splitlines()[-1])
+        return {"name": str(data["name"]), "gb": float(data["gb"])}
+    except Exception:  # noqa: BLE001
+        pass
     index = 0
     if visible and visible.split(",")[0].strip().isdigit():
         index = int(visible.split(",")[0])
@@ -45,13 +63,7 @@ def detect_gpu() -> dict[str, Any] | None:
             return {"name": name.strip(), "gb": float(mib) / 1024.0}
         except Exception:  # noqa: BLE001
             pass
-    try:
-        import torch
-
-        props = torch.cuda.get_device_properties(0)
-        return {"name": props.name, "gb": props.total_memory / 1024 ** 3}
-    except Exception:  # noqa: BLE001
-        return None
+    return None
 
 
 def gpu_text(gpu: dict[str, Any] | None) -> str:

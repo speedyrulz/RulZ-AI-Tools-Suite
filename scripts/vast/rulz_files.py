@@ -146,8 +146,19 @@ def _check(cancel) -> None:
         raise Cancelled()
 
 
-def digest(path, *, home=None, progress=None, cancel=None) -> str:
-    """sha256 of a file, cached in filehash.json by (path, size, mtime_ns). progress(bytes done, size)."""
+class _TreeCache:
+    """MT: filehash.json read once for a whole folder: `data` is the file's content, `new` the entries hashed now."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        with _cache_lock:
+            self.data = _read_cache(path)
+        self.new: dict = {}
+
+
+def digest(path, *, home=None, progress=None, cancel=None, _tree: _TreeCache | None = None) -> str:
+    """sha256 of a file, cached in filehash.json by (path, size, mtime_ns). progress(bytes done, size).
+    MT: _tree (tree_digest only): the cache was read once by the caller, which also writes it once."""
     p = Path(path)
     try:
         st = p.stat()
@@ -155,8 +166,11 @@ def digest(path, *, home=None, progress=None, cancel=None) -> str:
         raise FilesError(f"Cannot read {p.name}: {e.strerror or e}", "local") from e
     key = str(p.resolve())
     cache = cache_path(home)
-    with _cache_lock:
-        hit = _read_cache(cache).get(key)
+    if _tree is not None:
+        hit = _tree.data.get(key)
+    else:
+        with _cache_lock:
+            hit = _read_cache(cache).get(key)
     if isinstance(hit, dict) and hit.get("size") == st.st_size and hit.get("mtime_ns") == st.st_mtime_ns \
             and re.fullmatch(r"[0-9a-f]{64}", str(hit.get("sha256"))):
         if progress:
@@ -179,9 +193,13 @@ def digest(path, *, home=None, progress=None, cancel=None) -> str:
     if done != st.st_size or p.stat().st_mtime_ns != st.st_mtime_ns:
         raise FilesError(f"{p.name} changed while it was read.", "local")
     result = h.hexdigest()
+    entry = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": result}
+    if _tree is not None:
+        _tree.data[key] = _tree.new[key] = entry
+        return result
     with _cache_lock:
         data = _read_cache(cache)
-        data[key] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": result}
+        data[key] = entry
         _write_cache(cache, data)
     return result
 
@@ -203,17 +221,42 @@ def tree_files(path) -> list[dict]:
     return sorted(rows, key=lambda r: r["rel"])
 
 
+def _save_tree_cache(tree: _TreeCache, root: Path) -> None:
+    """MT: write the entries hashed now (merged into what the file holds now, another process may have added some)
+    and drop entries below `root` whose file is gone. Nothing is written when nothing changed."""
+    prefix = str(root.resolve()).rstrip("\\/") + os.sep
+    gone = [k for k in tree.data if isinstance(k, str) and k.startswith(prefix) and k not in tree.new
+            and not os.path.isfile(k)]
+    if not tree.new and not gone:
+        return
+    with _cache_lock:
+        data = _read_cache(tree.path)
+        data.update(tree.new)
+        for k in gone:
+            data.pop(k, None)
+        try:
+            _write_cache(tree.path, data)
+        except OSError:
+            pass  # a cache that cannot be written only costs a rehash next time
+
+
 def tree_digest(path, *, home=None, progress=None, cancel=None) -> tuple[str, list[dict]]:
     """(digest of a folder: sha256 over its sorted "rel, size, sha256" lines, its files with "sha256" added).
     progress(bytes hashed so far, total bytes)."""
     files = tree_files(path)
     total, base = sum(f["size"] for f in files), 0
     lines = []
-    for f in files:
-        f["sha256"] = digest(f["path"], home=home, cancel=cancel,
-                             progress=(lambda d, t, b=base: progress(b + d, total)) if progress else None)
-        base += f["size"]
-        lines.append(f"{f['rel']}\t{f['size']}\t{f['sha256']}")
+    # MT: filehash.json is read once for the folder and written once at the end (also when the hashing stops: what was
+    # hashed is kept); entries of files below this folder that are gone are dropped
+    tree = _TreeCache(cache_path(home))
+    try:
+        for f in files:
+            f["sha256"] = digest(f["path"], home=home, cancel=cancel, _tree=tree,
+                                 progress=(lambda d, t, b=base: progress(b + d, total)) if progress else None)
+            base += f["size"]
+            lines.append(f"{f['rel']}\t{f['size']}\t{f['sha256']}")
+    finally:
+        _save_tree_cache(tree, Path(path))
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest(), files
 
 

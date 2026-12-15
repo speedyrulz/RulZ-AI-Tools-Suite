@@ -5,6 +5,7 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import shutil
 import sys
 import uuid
@@ -18,6 +19,24 @@ from .common.lora import LoRALinear, factorization
 from .families.acestep15.export import is_plain_lora, save_ace_peft, save_peft_folder
 from .families.acestep15.stage import AceStepSettings
 from .train import RunConfig, resolve_rights
+
+EXPORT_NAME_MAX = 120  # exports add to a run's name (`<run>-chosen`, `<run>-ft-step000100-r64`)
+_RESERVED = re.compile(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?")
+
+
+def check_export_name(name: object) -> str:
+    """`name` itself when it can be the stem of an export file, else ValueError. A run's name may hold spaces and the
+    like (a YAML or CLI config), so this refuses only what is not a plain file name or what Windows cannot hold: a path,
+    ':' (on NTFS `a:b` writes an alternate data stream), control characters, <>"|?*, a trailing dot or space, a reserved
+    device name (CON, NUL, COM1 ..., also with an extension), an empty name and more than 120 characters."""
+    bad = (not isinstance(name, str) or not name or name in (".", "..") or Path(name).name != name
+           or "/" in name or "\\" in name or len(name) > EXPORT_NAME_MAX
+           or any(ord(c) < 0x20 or c in ':<>"|?*' for c in name) or name[-1] in ". "
+           or _RESERVED.fullmatch(name) is not None)
+    if bad:
+        raise ValueError(f"name {name!r} must be a plain file name: no path, ':', control characters, <>\"|?*, trailing "
+                         f"dot or space, device name such as CON or NUL, up to {EXPORT_NAME_MAX} characters")
+    return name
 
 
 def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> dict:
@@ -47,8 +66,7 @@ def export_checkpoint(run: str | Path, step: int, name: str | None = None) -> di
     tensors = load_file(str(checkpoint / "trainable.safetensors"), device="cpu")
     adapters = _rebuild_adapters(tensors, settings)
     name = name or f"{cfg.name}-chosen"
-    if name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
-        raise ValueError("name must be a file name")
+    check_export_name(name)
     single, folder = run / f"{name}.safetensors", run / f"{name}_peft"
     rights = resolve_rights(cfg)
     meta = dict(variant=settings.variant, trainer="RulZ Music Trainer", steps=step,

@@ -59,6 +59,7 @@ DISCORD_LIMIT = 1900  # Discord refuses a message over 2000 characters
 WEBHOOK_FIELDS = ("kind", "source", "run", "job", "instance", "step", "metric", "op", "value", "actual", "action",
                   "seconds", "state", "scope", "time")
 URL_NOTE = "The URL must start with http:// or https://."  # MT
+URL_PORT_NOTE = "The URL's port is not a valid number."  # MT
 
 
 # ---- secrets
@@ -72,8 +73,12 @@ def mask(url: str) -> str:
     if not parts.scheme or not parts.netloc:
         return "…" if url else ""
     host = parts.hostname or ""
-    if parts.port:
-        host += f":{parts.port}"
+    try:
+        port = parts.port
+    except ValueError:  # MT: https://example.com:bad/token: no port shown, the path still hidden
+        port = None
+    if port:
+        host += f":{port}"
     rest = parts.path.strip("/") or parts.query
     return f"{parts.scheme}://{host}" + ("/…" if rest else "")
 
@@ -96,6 +101,10 @@ def url_problem(url: str) -> str:
         return URL_NOTE
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
         return URL_NOTE
+    try:
+        parts.port
+    except ValueError:  # MT: a port that is not a number in 0..65535
+        return URL_PORT_NOTE
     return ""
 
 
