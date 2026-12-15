@@ -1664,7 +1664,8 @@ class MainWindow(QMainWindow):
         if rot:
             img = img.transformed(QTransform().rotate(rot))
         if self.flip:
-            img = img.mirrored(True, False)
+            # (flipped() came in Qt 6.9 and replaces mirrored(), which newer versions may drop)
+            img = img.flipped(Qt.Horizontal) if hasattr(img, "flipped") else img.mirrored(True, False)
         return img
 
     def _rotated_frame_size(self) -> tuple[int, int]:
