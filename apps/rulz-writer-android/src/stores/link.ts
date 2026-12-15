@@ -20,6 +20,21 @@ interface LinkStore {
   setDevice: (name: string) => Promise<void>
 }
 
+/**
+ * The computer the link's socket belongs to (null when it is told to connect nowhere). Set in the same step as
+ * link.connect / link.disconnect, so while currentId already names another computer (add() saves the list before it
+ * switches), this still names the computer at the other end of a live connection.
+ */
+let linkedId: string | null = null
+const connectTo = (c: Computer, device: string): void => {
+  linkedId = c.id
+  link.connect(c, device)
+}
+const disconnect = (): void => {
+  linkedId = null
+  link.disconnect()
+}
+
 export const useLink = create<LinkStore>((set, get) => {
   link.onState((state) => set({ state }))
 
@@ -45,7 +60,7 @@ export const useLink = create<LinkStore>((set, get) => {
       const device = saved || (await deviceName())
       set({ computers, currentId, device, loaded: true })
       const current = computers.find((c) => c.id === currentId)
-      if (current) link.connect(current, device)
+      if (current) connectTo(current, device)
     },
 
     add: async (computer) => {
@@ -53,11 +68,11 @@ export const useLink = create<LinkStore>((set, get) => {
       const saved: Computer = { ...computer, id: existing?.id ?? crypto.randomUUID() }
       set((s) => ({ computers: [...s.computers.filter((c) => c.id !== saved.id), saved], currentId: saved.id }))
       await persist()
-      link.connect(saved, get().device)
+      connectTo(saved, get().device)
     },
 
     remove: async (id) => {
-      if (get().currentId === id) link.disconnect()
+      if (get().currentId === id) disconnect()
       set((s) => ({ computers: s.computers.filter((c) => c.id !== id), currentId: s.currentId === id ? null : s.currentId }))
       await persist()
     },
@@ -66,8 +81,8 @@ export const useLink = create<LinkStore>((set, get) => {
       const c = get().computers.find((x) => x.id === id)
       set({ currentId: c?.id ?? null })
       void persist()
-      if (c) link.connect(c, get().device)
-      else link.disconnect()
+      if (c) connectTo(c, get().device)
+      else disconnect()
     },
 
     setDevice: async (name) => {
@@ -77,6 +92,11 @@ export const useLink = create<LinkStore>((set, get) => {
     }
   }
 })
+
+/** The id of the computer the link's connection belongs to (see linkedId), or null. */
+export function linkedComputerId(): string | null {
+  return linkedId
+}
 
 export function currentComputer(): Computer | undefined {
   const { computers, currentId } = useLink.getState()

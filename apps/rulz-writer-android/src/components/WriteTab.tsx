@@ -1,10 +1,11 @@
-import { ChevronLeft, ChevronRight, History, ListTree, Redo2, Sparkles, Undo2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, History, ListTree, Redo2, Sparkles, Undo2, Volume2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { findScene } from '@shared/novelOutline'
 import { wordCount } from '@shared/novelText'
 import { cn, formatNumber } from '../lib/format'
 import { neighbourScene } from '../lib/outlineOps'
+import { NO_VOICE_MESSAGE, startReading, textToRead } from '../lib/speech'
 import { actionProblem, findAction, PROSE_ACTIONS, type EditorSnapshot } from '../lib/runs'
 import { startProse } from '../stores/actions'
 import { historyLocked, useScene } from '../stores/editor'
@@ -13,6 +14,7 @@ import { useUi } from '../stores/ui'
 import { BufferTextarea, EditorBanners } from './EditorParts'
 import { HistorySheet } from './HistorySheet'
 import { JobsPill } from './JobCards'
+import { ReadAloud } from './ReadAloud'
 import { Button, Field, IconButton, Sheet, Textarea } from './ui'
 
 let lastAlternatives = 1
@@ -60,6 +62,18 @@ export function WriteTab() {
     setSnap({ text: b.text, baseHash: b.baseHash, selectionStart: clamp(pick.start), selectionEnd: clamp(pick.end) })
   }
 
+  /** Reads the selection if there is one, else the whole scene, as the text is now. */
+  const readAloud = async (): Promise<void> => {
+    const b = useScene.getState().buffer
+    if (!b) return
+    const el = ta.current
+    const seen = sel.current && sel.current.path === b.path ? sel.current : null
+    const live = el && el.selectionEnd > el.selectionStart ? { start: el.selectionStart, end: el.selectionEnd } : seen
+    const result = await startReading(live ? textToRead(b.text, live.start, live.end) : b.text)
+    if (result === 'no-voice') toast.error(NO_VOICE_MESSAGE)
+    else if (result === 'nothing') toast.message('There is nothing to read in this scene yet.')
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <button className="flex items-center gap-2 border-b border-border px-4 py-2 text-left active:bg-hover" onClick={() => setOutlineOpen(true)}>
@@ -75,6 +89,7 @@ export function WriteTab() {
       <EditorBanners store={useScene} />
       <BufferTextarea store={useScene} taRef={ta} onSelection={(start, end) => { const p = useScene.getState().buffer?.path; if (p) sel.current = { path: p, start, end } }} placeholder={scene.beats ? `Beats: ${scene.beats}` : 'Start writing…'} />
       <JobsPill />
+      <ReadAloud sceneId={scene.id} />
       <div className="flex items-center gap-0.5 border-t border-border bg-panel px-2 py-2">
         <IconButton className="size-9" label="Previous scene" disabled={!prev} onClick={() => prev && setScene(prev.id)}>
           <ChevronLeft size={18} />
@@ -87,6 +102,9 @@ export function WriteTab() {
         </IconButton>
         <IconButton className="size-9" label="Earlier versions" disabled={!buffer} onClick={() => setHistoryOpen(true)}>
           <History size={18} />
+        </IconButton>
+        <IconButton className="size-9" label="Read aloud" disabled={!buffer} onClick={() => void readAloud()}>
+          <Volume2 size={18} />
         </IconButton>
         <Button variant="primary" className="flex-1" aria-label="Write with AI" disabled={!buffer || buffer.readOnly} onClick={openActions}>
           <Sparkles size={17} /> <span className="max-[380px]:hidden">Write with AI</span>

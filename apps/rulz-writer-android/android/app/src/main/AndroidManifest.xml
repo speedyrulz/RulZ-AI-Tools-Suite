@@ -35,6 +35,24 @@
                 <data android:scheme="rulzwriter" android:host="pair" />
             </intent-filter>
 
+            <!-- The "Quick note" shortcut (res/xml/shortcuts.xml) opens the capture screen: rulzwriter://capture -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rulzwriter" android:host="capture" />
+            </intent-filter>
+
+            <!-- Text shared from another app (the Share sheet) becomes a quick note. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <!-- Long-press the app icon: Quick note. -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+
         </activity>
 
         <!-- Keeps the connection to the computer while the app is in the background, for notifications. -->
@@ -60,6 +78,13 @@
     </application>
 
     <!-- Permissions -->
+
+    <!-- Android 11 and later: lets Read aloud find the phone's text-to-speech engine. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

@@ -4,12 +4,14 @@ import type { Theme } from '@shared/types'
 import type { PhoneModel } from '@shared/phone'
 import { ModelPicker } from '../components/ModelPicker'
 import { Button, Field, IconButton, Input, Switch, TopBar } from '../components/ui'
-import { cn, relativeTime } from '../lib/format'
+import { cn, formatNumber, relativeTime } from '../lib/format'
 import { isNative } from '../lib/native'
+import { GOAL_CHOICES } from '../lib/goals'
 import { LINE_SPACINGS, TEXT_SIZES } from '../lib/readingPrefs'
 import { link } from '../lib/remote'
 import { useAlerts } from '../stores/alerts'
 import { useApp } from '../stores/app'
+import { useGoals } from '../stores/goals'
 import { useLink } from '../stores/link'
 import { useProject } from '../stores/project'
 import { useUi } from '../stores/ui'
@@ -123,6 +125,24 @@ function Notifications() {
   )
 }
 
+function WritingGoal() {
+  const goal = useGoals((s) => s.goal)
+  const setGoal = useGoals((s) => s.setGoal)
+  return (
+    <Section title="Writing goal" hint="Counts the words you type in scenes on this phone, after the computer has saved them. Nothing is sent anywhere.">
+      <Field label="Words a day">
+        <div className="flex flex-wrap gap-1.5">
+          {GOAL_CHOICES.map((g) => (
+            <Button key={g} size="sm" variant={goal === g ? 'primary' : 'secondary'} onClick={() => void setGoal(g)}>
+              {g === 0 ? 'Off' : formatNumber(g)}
+            </Button>
+          ))}
+        </div>
+      </Field>
+    </Section>
+  )
+}
+
 export function Settings() {
   const theme = useApp((s) => s.theme)
   const setTheme = useApp((s) => s.setTheme)
@@ -154,6 +174,8 @@ export function Settings() {
           </Section>
 
           <Notifications />
+
+          <WritingGoal />
 
           <Section title="This phone">
             <Field label="Look">
