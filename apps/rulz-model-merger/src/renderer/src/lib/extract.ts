@@ -19,8 +19,10 @@ export const EXTRACT_NAME_MAX = 120
 /** Which half of the Merge page is showing. */
 export type MergePageMode = 'merge' | 'extract'
 
+/** Only names the main process saves unchanged: it removes leading dots and refuses a name without a letter or digit. */
 export function validExtractName(name: string): boolean {
-  return validOutputName(name) && name.trim().length <= EXTRACT_NAME_MAX
+  const n = name.trim()
+  return validOutputName(name) && n.length <= EXTRACT_NAME_MAX && !n.startsWith('.') && /[A-Za-z0-9]/.test(n)
 }
 
 export function validExtractRank(rank: number): boolean {
@@ -142,6 +144,9 @@ export function keptText(kept: ExtractKept | null): string | null {
   const lowest = kept.minLayer ? ` (${kept.minLayer})` : ''
   return `Kept ${pct(kept.overall)} of the change overall. The lowest layer keeps ${pct(kept.min)}${lowest}.`
 }
+
+export const DIFFS_NOTE =
+  'ComfyUI and Bake LoRAs read this file. The LoRA merge page cannot merge or shrink it, because biases and 1-D weights are saved as direct differences.'
 
 export const QUANTIZED_NOTE = 'A or B is quantized. The rounding noise of quantized files counts as change, so a low share can still be a good LoRA.'
 

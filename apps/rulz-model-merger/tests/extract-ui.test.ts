@@ -126,6 +126,7 @@ describe('rank and names', () => {
     expect(validExtractName('x'.repeat(121))).toBe(false)
     expect(validExtractName('')).toBe(false)
     expect(validExtractName('a+b')).toBe(false)
+    for (const n of ['---', '...', '.x', ' .x']) expect(validExtractName(n)).toBe(false)
   })
   it('suggests a name from B and the rank', () => {
     expect(suggestExtractName({ b: '', rank: 32 })).toBe('extracted-lora')

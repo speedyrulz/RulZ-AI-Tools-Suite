@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { EXTRACT_SUBFOLDER, type ExtractJob } from '@shared/extract'
 import { cn } from '../../lib/format'
 import {
+  DIFFS_NOTE,
   QUANTIZED_NOTE,
   extractFraction,
   extractJobIsActive,
@@ -79,6 +80,7 @@ function Result({ job }: { job: ExtractJob }) {
         <p className="text-[13px] text-muted">No layer was saved as a low-rank pair, so there is no kept share to report.</p>
       )}
       {out.quantized && <p className="text-[13px] text-warn-text">{QUANTIZED_NOTE}</p>}
+      {out.diffs > 0 && <p className="text-[13px] text-muted">{DIFFS_NOTE}</p>}
       {verify &&
         (verify.ok ? (
           <p className="text-[13px] text-ok">{verify.text}</p>

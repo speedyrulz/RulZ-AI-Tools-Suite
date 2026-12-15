@@ -4,10 +4,10 @@ A Windows app for merging image models with ComfyUI: checkpoint with checkpoint,
 checkpoint, with sample grids at different mixes so you can compare the results before you save one. Part of the
 RulZ AI Tools family.
 
-**It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, quantizes diffusion
-models to int8, nvfp4 or a measured mix of both (measured on your own GPU or a GPU rented on vast.ai) and checks the
-result against the original, renders sweeps of a merge (or of several model files) with your own ComfyUI workflow,
-shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
+**It merges checkpoints and diffusion models, bakes LoRAs into them, merges LoRAs with LoRAs, extracts a LoRA from the
+difference between two models, quantizes diffusion models to int8, nvfp4 or a measured mix of both (measured on your
+own GPU or a GPU rented on vast.ai) and checks the result against the original, renders sweeps of a merge (or of
+several model files) with your own ComfyUI workflow, shows them on a Results page made for comparing, and keeps a history of everything you merged, quantized, verified or
 rendered.**
 
 **[Download](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/releases)** (or install it from the [RulZ AI Tools Suite](https://github.com/speedyrulz/RulZ-AI-Tools-Suite) launcher, under **ComfyUI**) · **[Wiki](https://github.com/speedyrulz/RulZ-AI-Tools-Suite/wiki/Model-Merger)**
@@ -138,6 +138,27 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
   `\\wsl.localhost\`; use a hard link or a copy in the models folder.
 
 ![The LoRA merge page shrinking three LoRAs to rank 32 (made-up files)](docs/screenshots/06-lora-merge-dark.png)
+
+## Extracting a LoRA
+
+**Extract a LoRA** (the second mode of the **Merge** page) saves what model B changed from model A as a LoRA. A is the
+base, B a fine-tune or a saved merge of it; A plus the LoRA then comes close to B, in a much smaller file.
+
+- **What you choose:** two diffusion models or two full checkpoints, a rank (1 to 512, 32 to start with) and a name. A
+  higher rank keeps more of the change and makes a bigger file. The button **Extract a LoRA from this merge** on a
+  finished merge or bake fills in A and B, once the file is in the models folder.
+- **How it runs:** on the CPU, in the ComfyUI install of the own-server settings. No server has to run and no GPU is
+  used. It opens both files with ComfyUI's own loader, also int8, fp8 and nvfp4 ones, and works on one layer at a time.
+- **What it reports:** how much of the change the LoRA kept, overall and in the lowest layer, and which weights only one
+  of the models has. Rounding in quantized files counts as change too, and it does not fit into a LoRA. A low share
+  from quantized files can therefore still be a good LoRA; use the bf16 originals when you have them.
+- **What is saved:** `models/loras/extracted/<name>.safetensors` with a `.recipe.json` next to it. The file is read back
+  and compared before it goes there, and an existing file is never overwritten (the new one gets `-2`, `-3`...).
+- **Not included:** a checkpoint's text encoder and VAE. Weights that only one of the models has are left out and named.
+- **Bake LoRAs** and ComfyUI read the result. The **LoRA merge** page cannot merge or shrink it when biases or 1-D
+  weights changed too, because those are saved as direct differences; extract again at the rank you want instead.
+- **Speed** (CPU, rank 32, measured with 0.21.0): two FLUX.3 Klein int8 models of 5.4 GiB took 4 min 47 s and gave a
+  145 MiB LoRA that kept 64.8% of the change.
 
 ## Quantizing
 
@@ -372,7 +393,7 @@ speed and VRAM table above.
 
 ## History
 
-The **History** page lists every merge, bake, LoRA merge and sweep, newest first, and keeps them after the app closes
+The **History** page lists every merge, bake, LoRA merge, extract and sweep, newest first, and keeps them after the app closes
 (merges in `history.json` in the app's data folder, sweeps in their own folders). Filter by kind or search by name.
 
 - **Reopen** fills the entry's page with its recipe. For a sweep this also sets the Merge page to the sweep's merge and
@@ -382,7 +403,7 @@ The **History** page lists every merge, bake, LoRA merge and sweep, newest first
 - **Remove from history** forgets a merge entry (the saved file stays). **Delete grid** moves a sweep's folder to the
   Recycle Bin.
 
-When a merge, LoRA merge, quantize, measuring or verify run ends (done or failed, not cancelled), the RulZ AI Tools
+When a merge, LoRA merge, extract, quantize, measuring or verify run ends (done or failed, not cancelled), the RulZ AI Tools
 Suite launcher shows a notification.
 
 ![The History page (made-up files)](docs/screenshots/12-history-dark.png)
@@ -475,8 +496,9 @@ npm test
 | `src/main/settings.ts` | Settings file with defaults and checks. |
 | `src/main/comfy/` | ComfyUI client: HTTP, websocket events, parsing of `/system_stats` and `/object_info`. |
 | `src/main/merge/` | Merges: file checks, ComfyUI graphs, the job runner, moving files in WSL. |
+| `src/main/extract/` | Extracting a LoRA: checks, the Python script that computes it in WSL, running and cancelling it. |
 | `src/main/grid/` | Sweeps: reading and rewriting the workflow template, running the grid, its folder, starred cells. |
-| `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges and quantize runs. |
+| `src/main/history/` | `history.json`: finished merges, bakes, LoRA merges, extracts and quantize runs. |
 | `src/main/quant/` | Quantizing: installs the bundled engine in WSL, runs it (quick builds, measurements, mix builds), parses its output, moves the result; `reports.ts` keeps reports and mixes. |
 | `src/shared/quantOptimizer.ts` | The mix optimizer, ported from the Model Quantization Optimizer's dashboard. `tests/fixtures/quant/` holds golden results made by running the dashboard and `optimize.py` with `tools/quant-golden/`. |
 | `engine/` | The bundled Model Quantization Optimizer (Python), an unchanged copy; `MQO_VERSION.json` names its commit and the checksum of every file. Update it with `node tools/sync-mqo.mjs <mqo checkout> <commit>`, never by hand. |

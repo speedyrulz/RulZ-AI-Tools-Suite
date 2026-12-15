@@ -106,7 +106,7 @@ export function LoraCard() {
             label="Output name"
             hint={
               nameBad ? (
-                <span className="text-danger-text">Use letters, digits, spaces and - _ . only, at most {EXTRACT_NAME_MAX} characters.</span>
+                <span className="text-danger-text">Use letters, digits, spaces and - _ . only, with at least one letter or digit, no dot at the start, and at most {EXTRACT_NAME_MAX} characters.</span>
               ) : (
                 <>
                   Saved as {recipe.outputName.trim()}.safetensors in models/loras/{EXTRACT_SUBFOLDER}/.
