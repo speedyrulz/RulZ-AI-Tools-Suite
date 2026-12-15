@@ -154,6 +154,16 @@ async function storeDraft(b: Buffer, urgent = false): Promise<void> {
   persistDrafts(urgent || (b.saving !== null && b.saving !== b.text))
 }
 
+/**
+ * Whether the phone keeps a draft of `path` (text the computer has not confirmed), for code that writes a file the
+ * editor does not have open. Read-only. Reads the drafts in memory, which are ahead of Preferences (written after a
+ * pause), so a draft stored a moment ago counts.
+ */
+export async function hasDraftFor(folder: string, path: string): Promise<boolean> {
+  const map = await drafts()
+  return draftKey(folder, path, computerId()) in map || draftKey(folder, path) in map
+}
+
 /** Forgets the draft of a file that is gone (deleted on the computer). */
 export async function discardDraftFor(folder: string, path: string): Promise<void> {
   await forgetDraft(folder, path)

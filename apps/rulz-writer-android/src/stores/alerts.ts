@@ -6,6 +6,7 @@ import { alertForJob, DEFAULT_ALERT_PREFS, projectTitleFor, statusLine, type Ale
 import { isRunning, jobLine, newlyFinished } from '../lib/jobs'
 import { isNative, loadPref, savePref } from '../lib/native'
 import { link } from '../lib/remote'
+import { isChapterCheckJob, setChapterSummarySink } from './chapterCheck'
 import { useJobs } from './jobs'
 import { currentComputer, useLink } from './link'
 import { useProject } from './project'
@@ -146,10 +147,19 @@ export const useAlerts = create<AlertsState>((set, get) => {
         document.addEventListener('visibilitychange', () => (active = document.visibilityState === 'visible'))
       }
 
+      // The chapter check's summary: a notification only while the app is in the background; else it shows a toast.
+      setChapterSummarySink((c) => {
+        if (active || !get().prefs.finished) return false
+        void show({ id: 100 + (finishedCount % 20), channel: 'finished', title: c.title, body: c.body })
+        return true
+      })
+
       useJobs.subscribe((s, prev) => {
         // While the app is open the job card shows it already; only notify when it is in the background.
         if (!active && get().prefs.finished) {
           for (const job of newlyFinished(prev.jobs, s.jobs)) {
+            // A chapter check sends one summary for the whole run instead (below).
+            if (isChapterCheckJob(job.id)) continue
             const open = useProject.getState().state
             const alert = alertForJob(job, projectTitleFor(job.folder, open ? { folder: open.folder, title: open.project.title } : undefined, useProject.getState().projects), finishedCount)
             if (alert) void show(alert)
