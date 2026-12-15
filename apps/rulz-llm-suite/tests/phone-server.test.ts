@@ -100,9 +100,9 @@ async function start(token = 'right-code') {
     phones.push(p)
     return p
   }
-  const pair = async (code = token): Promise<Phone> => {
+  const pair = async (code = token, device = 'Pixel'): Promise<Phone> => {
     const p = await connect()
-    p.send({ t: 'hello', token: code, device: 'Pixel', protocol: PHONE_PROTOCOL })
+    p.send({ t: 'hello', token: code, device, protocol: PHONE_PROTOCOL })
     return p
   }
   return { ...fake, clients, connect, pair }
@@ -197,7 +197,7 @@ describe('PhoneServer', () => {
     const t = await start()
     const a = await t.pair()
     await a.next()
-    const b = await t.pair()
+    const b = await t.pair('right-code', 'Galaxy')
     await b.next()
     expect(await a.invoke('novel:readFile', 'C:\\x', 'a.md')).toMatchObject({ ok: true, value: { echo: ['C:\\x', 'a.md'] } })
     await b.invoke('novel:readFile', 'C:\\x', 'a.md')
@@ -214,7 +214,7 @@ describe('PhoneServer', () => {
     const t = await start()
     const a = await t.pair()
     await a.next()
-    const b = await t.pair()
+    const b = await t.pair('right-code', 'Galaxy')
     await b.next()
     const aOwner = `phone:${server!.clients()[0].id}`
     const bOwner = `phone:${server!.clients()[1].id}`
@@ -253,10 +253,105 @@ describe('PhoneServer', () => {
     server!.disconnect(server!.clients()[0].id)
     expect(await fresh.closed).toBe(4002)
   })
+
+  it("drops a phone's earlier connection when it connects again, and lets go of its projects first", async () => {
+    const t = await start()
+    const old = await t.pair()
+    await old.next()
+    const [was] = server!.clients()
+    const again = await t.pair()
+    expect(await again.next()).toMatchObject({ t: 'welcome' })
+    await old.closed
+    expect(server!.clients()).toHaveLength(1)
+    expect(server!.clients()[0].id).not.toBe(was.id)
+    expect(t.released).toEqual([`phone:${was.id}`])
+    // Never listed twice, and the close that follows tells nothing new.
+    await new Promise((r) => setTimeout(r, 20))
+    expect(t.clients).toEqual([1, 1])
+    expect(t.released).toHaveLength(1)
+    expect(await again.invoke('novel:trash', 'f')).toMatchObject({ ok: true })
+  })
+
+  it('lets go of the projects only when what had already arrived has run', async () => {
+    const t = await start()
+    let finish = (): void => undefined
+    const running = new Promise<void>((r) => (finish = r))
+    const invoke = t.host.invoke
+    t.host.invoke = async (owner, channel, args) => {
+      if (channel === 'novel:outlinePatch') await running
+      return invoke(owner, channel, args)
+    }
+    // After a reconnect, and after a connection that just ends.
+    const old = await t.pair()
+    await old.next()
+    const [first] = server!.clients()
+    old.send({ t: 'invoke', id: '1', channel: 'novel:outlinePatch', args: [] })
+    expect(await old.invoke('x')).toMatchObject({ ok: true })
+    const again = await t.pair()
+    await again.next()
+    const [second] = server!.clients()
+    again.send({ t: 'invoke', id: '1', channel: 'novel:outlinePatch', args: [] })
+    expect(await again.invoke('x')).toMatchObject({ ok: true })
+    again.ws.close()
+    await again.closed
+    await new Promise((r) => setTimeout(r, 30))
+    expect(server!.clients()).toEqual([])
+    expect(t.released).toEqual([])
+    finish()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(t.released.sort()).toEqual([`phone:${first.id}`, `phone:${second.id}`].sort())
+  })
+
+  it('keeps the newest connection of a phone when an earlier one says hello late', async () => {
+    const t = await start()
+    const slow = await t.connect()
+    const fresh = await t.pair()
+    await fresh.next()
+    slow.send({ t: 'hello', token: 'right-code', device: 'Pixel', protocol: PHONE_PROTOCOL })
+    await slow.closed
+    expect(slow.messages).toEqual([])
+    expect(server!.clients()).toHaveLength(1)
+    expect(await fresh.invoke('x')).toMatchObject({ ok: true })
+    expect(t.released).toEqual([])
+  })
+
+  it('keeps phones with other names, and a connection with a wrong code drops nobody', async () => {
+    const t = await start()
+    const a = await t.pair()
+    await a.next()
+    const b = await t.pair('right-code', 'Galaxy')
+    await b.next()
+    expect(await (await t.pair('wrong')).next()).toMatchObject({ t: 'denied' })
+    expect(server!.clients().map((c) => c.device)).toEqual(['Pixel', 'Galaxy'])
+    expect(await a.invoke('x')).toMatchObject({ ok: true })
+    expect(await b.invoke('x')).toMatchObject({ ok: true })
+    expect(t.released).toEqual([])
+  })
+
+  it('runs nothing that still arrives on a connection this computer has closed', async () => {
+    const t = await start()
+    const p = await t.pair()
+    await p.next()
+    server!.disconnect(server!.clients()[0].id)
+    // On its way before the phone hears of the close.
+    p.send({ t: 'invoke', id: '1', channel: 'novel:saveFile', args: [] })
+    expect(await p.closed).toBe(4002)
+    expect(t.calls).toEqual([])
+  })
+
+  it('still runs what a phone sent right before it closed the connection itself', async () => {
+    const t = await start()
+    const p = await t.pair()
+    await p.next()
+    p.send({ t: 'invoke', id: '1', channel: 'novel:saveFile', args: [] })
+    p.ws.close()
+    await p.closed
+    expect(t.calls.map((c) => c.channel)).toEqual(['novel:saveFile'])
+  })
 })
 
 describe('the phone service (allowlist and restrictions)', () => {
-  async function service(): Promise<{ svc: PhoneService; store: NovelStore; events: unknown[]; connect: () => Promise<Phone>; folderOf: (title: string) => Promise<string> }> {
+  async function service(): Promise<{ svc: PhoneService; store: NovelStore; events: unknown[]; connect: (device?: string) => Promise<Phone>; folderOf: (title: string) => Promise<string> }> {
     const base = mkdtempSync(join(tmpdir(), 'rulz-phone-svc-'))
     mkdirSync(join(base, 'recycle'))
     const events: unknown[] = []
@@ -281,10 +376,10 @@ describe('the phone service (allowlist and restrictions)', () => {
     svcRef = svc
     server = new PhoneServer(svc.host, () => undefined)
     await server.listen(['127.0.0.1'], 0, 'tok')
-    const connect = async (): Promise<Phone> => {
+    const connect = async (device = 'Pixel'): Promise<Phone> => {
       const p = await Phone.connect(server!.port!)
       phones.push(p)
-      p.send({ t: 'hello', token: 'tok', device: 'Pixel', protocol: PHONE_PROTOCOL })
+      p.send({ t: 'hello', token: 'tok', device, protocol: PHONE_PROTOCOL })
       await p.next()
       return p
     }
@@ -367,7 +462,7 @@ describe('the phone service (allowlist and restrictions)', () => {
     const t = await service()
     const folder = await t.folderOf('Book') // open for the window only
     const a = await t.connect()
-    const b = await t.connect()
+    const b = await t.connect('Galaxy')
     const refused = { ok: false, error: 'That project is not open on this phone.' }
     const calls: [string, ...unknown[]][] = [
       ['novel:readFile', folder, 'style.md'],
@@ -411,11 +506,31 @@ describe('the phone service (allowlist and restrictions)', () => {
     await expect(t.svc.host.invoke(owner, 'novel:openProject', [folder])).rejects.toThrow('disconnected')
   })
 
+  it('never runs a late save from the connection a phone had before', async () => {
+    const t = await service()
+    const folder = await t.folderOf('Book')
+    const old = await t.connect()
+    await old.invoke('novel:openProject', folder)
+    const st = await t.store.openProject(folder)
+    const path = `manuscript/${st.outline.chapters[0].scenes[0].file}`
+    const base = await t.store.readFile(folder, path)
+    // The phone lost that connection, came back, wrote on, and undid back to the first text.
+    const now = await t.connect()
+    await now.invoke('novel:openProject', folder)
+    const saved = await now.invoke('novel:saveFile', { folder, path, text: 'New.\n', baseHash: base.hash })
+    await now.invoke('novel:saveFile', { folder, path, text: base.text, baseHash: (saved.value as { hash: string }).hash })
+    // Only now the save from before arrives. Its base is the text on the disk again.
+    if (old.ws.readyState === WebSocket.OPEN) old.send({ t: 'invoke', id: 'late', channel: 'novel:saveFile', args: [{ folder, path, text: 'Old.\n', baseHash: base.hash }] })
+    await new Promise((r) => setTimeout(r, 100))
+    expect((await t.store.readFile(folder, path)).text).toBe(base.text)
+    expect(await now.invoke('novel:readFile', folder, path)).toMatchObject({ ok: true })
+  })
+
   it('tells every phone about a save made by one phone', async () => {
     const t = await service()
     const folder = await t.folderOf('Book')
     const a = await t.connect()
-    const b = await t.connect()
+    const b = await t.connect('Galaxy')
     await a.invoke('novel:openProject', folder)
     await b.invoke('novel:openProject', folder)
     const st = await t.store.openProject(folder)
@@ -432,7 +547,7 @@ describe('the phone service (allowlist and restrictions)', () => {
     const one = await t.folderOf('One')
     const two = await t.folderOf('Two')
     const a = await t.connect()
-    const b = await t.connect()
+    const b = await t.connect('Galaxy')
     await a.invoke('novel:openProject', one)
     await b.invoke('novel:openProject', two)
     t.svc.emit('guided:sceneChanged', { folder: one, sceneId: 's-aaaaaaaaa', summary: null } as never)

@@ -56,6 +56,10 @@ interface Conn {
   ws: WebSocket
   alive: boolean
   owner: string
+  /** The order in which connections were opened (not the one in which they paired). */
+  opened: number
+  /** Its requests that are running. */
+  running: Set<Promise<void>>
 }
 
 export function newToken(): string {
@@ -75,6 +79,7 @@ export class PhoneServer {
   private readonly pending = new Map<WebSocket, string>()
   private readonly failures = new Map<string, { count: number; until: number }>()
   private token = ''
+  private openedCount = 0
   private unsubscribe: (() => void) | null = null
   private pinger: NodeJS.Timeout | null = null
 
@@ -149,7 +154,16 @@ export class PhoneServer {
     )
   }
 
+  /**
+   * Lets go of what a connection held, once its running requests are done: a project dropped while one of them still
+   * writes could be opened again beside it, and the late write would undo what was saved meanwhile.
+   */
   private release(conn: Conn): void {
+    if (conn.running.size) return void Promise.allSettled([...conn.running]).then(() => this.releaseNow(conn))
+    this.releaseNow(conn)
+  }
+
+  private releaseNow(conn: Conn): void {
     try {
       void Promise.resolve(this.host.release?.(conn.owner)).catch(() => undefined)
     } catch {
@@ -225,6 +239,7 @@ export class PhoneServer {
     ws.on('error', () => ws.terminate())
     if (this.lockedOut(address)) return deny('locked')
     this.pending.set(ws, address)
+    const opened = ++this.openedCount
     const timer = setTimeout(() => deny('timeout'), HELLO_TIMEOUT_MS)
     ws.once('close', () => {
       clearTimeout(timer)
@@ -246,11 +261,18 @@ export class PhoneServer {
       }
       this.failures.delete(address)
       const device = typeof msg.device === 'string' && msg.device.trim() ? msg.device.trim().slice(0, 60) : 'Phone'
+      if (!this.dropEarlier(address, device, opened)) return ws.terminate()
       const id = randomUUID()
-      const conn: Conn = { info: { id, device, address, connectedAt: Date.now() }, ws, alive: true, owner: `phone:${id}` }
+      const conn: Conn = { info: { id, device, address, connectedAt: Date.now() }, ws, alive: true, owner: `phone:${id}`, opened, running: new Set() }
       this.conns.set(id, conn)
       ws.on('pong', () => (conn.alive = true))
-      ws.on('message', (d) => void this.request(conn, parse(d)))
+      ws.on('message', (d) => {
+        // Closed by this computer (dropEarlier, a new code, Disconnect): what was still on its way is not run. A phone
+        // that closes the connection itself is still open here when its last requests arrive, so those are.
+        if (ws.readyState !== WebSocket.OPEN) return
+        const run: Promise<void> = this.request(conn, parse(d)).finally(() => conn.running.delete(run))
+        conn.running.add(run)
+      })
       ws.on('close', () => {
         if (this.conns.delete(id)) {
           this.release(conn)
@@ -260,6 +282,26 @@ export class PhoneServer {
       ws.send(JSON.stringify({ t: 'welcome', protocol: PHONE_PROTOCOL, version: this.host.version, name: this.host.name }))
       this.onClientsChanged(this.clients())
     })
+  }
+
+  /**
+   * A phone that connects again has lost the connection it had, which can look open here until the next pings. A save
+   * still on its way there must not run any more: the phone may have gone back to the text that save was based on, so
+   * its baseHash would fit and the old text would replace the newer one. (A request that had already arrived goes on;
+   * the store runs the phone's next read or save of that file after it.) False when the phone has a connection that
+   * was opened after this one: this one is the old one then, and only its hello was late.
+   * The phone is known by its Tailscale address, which no other device has, and its name, so phones that share an
+   * address behind a router stay apart.
+   */
+  private dropEarlier(address: string, device: string, opened: number): boolean {
+    const others = [...this.conns.values()].filter((c) => c.info.address === address && c.info.device === device)
+    if (others.some((c) => c.opened > opened)) return false
+    for (const c of others) {
+      this.conns.delete(c.info.id)
+      c.ws.terminate()
+      this.release(c)
+    }
+    return true
   }
 
   private async request(conn: Conn, msg: Record<string, unknown> | null): Promise<void> {
