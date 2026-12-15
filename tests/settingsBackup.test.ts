@@ -413,6 +413,19 @@ describe('rows to tick', () => {
     expect(row(p, 'inbox').current).toMatch(/hidden/)
     expect(JSON.stringify(p)).not.toMatch(/hunter22|my-long-password|qq/)
   })
+  it('marks a row by its exact values, also when the hidden part is all that changed', async () => {
+    const e = engine()
+    const given = backupOf({ alpha: { settings: { fields: { server: 'http://nas.local' } } } })
+    const marks: string[] = []
+    for (const token of ['qq', 'qq', 'zz']) {
+      await put(LIVE(), `{"server": "http://nas/x?token=${token}"}`)
+      const r = row(await open(e, given), 'server')
+      expect(r.current).toBe('http://nas/x?***')
+      marks.push(r.mark)
+    }
+    expect(marks[1]).toBe(marks[0])
+    expect(marks[2]).not.toBe(marks[0])
+  })
   it('shows the fields of a group as one row and writes all or none', async () => {
     const live = '{"gpu": {"kind": "cpu", "index": 0, "name": "old", "x": 1}}'
     await put(LIVE(), live)
@@ -835,6 +848,71 @@ describe('undo', () => {
     expect((await undoAll(engine())).apps[0]).toMatchObject({ ok: true, changed: 1 })
     expect(await read(LIVE())).toBe('{"theme": "dark", "limit": 1}')
   })
+  it('a crash after the second restore changed something never brings the first one back', async () => {
+    await put(LIVE(), '{"theme": "dark"}')
+    const e = engine()
+    await restoreMain(e, { fields: { theme: 'light' } })
+    const p = await open(e, backupOf({ alpha: { settings: { collections: { servers: [{ fields: { url: 'http://localhost:1', name: 'a' } }] } } } }))
+    runsCalls = 0
+    let crashed = ''
+    onRuns = async (_id, call) => {
+      if (call === 2) crashed = await read(UNDO())
+    }
+    await e.restore(p.confirmId, [choice('alpha')])
+    expect(crashed).toContain('previous')
+    await put(UNDO(), crashed)
+    // The owner went on with the added server, so it stays, and nothing else of that restore is left to undo.
+    const now = JSON.parse(await read(LIVE())) as { servers: Fields[] }
+    now.servers[0].extra = 1
+    await put(LIVE(), JSON.stringify(now))
+    expect(await engine().undoView()).toBeNull()
+    expect(await read(UNDO())).toBe(crashed)
+  })
+  it('a store that moved is no proof that the last restore changed nothing', async () => {
+    const env = { ALPHA_HOME: at('one') }
+    await put(at('one', 'settings.json'), '{"theme": "dark", "limit": 1}')
+    await put(PRESET_FILE(), '[]')
+    const e = engine({ env })
+    await restoreMain(e, { fields: { theme: 'light' } })
+    const p = await open(e, backupOf({ alpha: { settings: { fields: { limit: 2 } } } }))
+    runsCalls = 0
+    let crashed = ''
+    onRuns = async (_id, call) => {
+      if (call === 2) crashed = await read(UNDO())
+    }
+    await e.restore(p.confirmId, [choice('alpha')])
+    // The record also names a second store, which has its earlier values.
+    const record = JSON.parse(crashed) as { apps: { stores: { id: string; place: string }[] }[] }
+    const second = { ...record.apps[0].stores[0], id: 'presets', place: `file:${PRESET_FILE().toLowerCase()}`, changes: [{ field: 'gone', keep: -1, old: null, new: '1' }] }
+    record.apps[0].stores.push(second)
+    const text = JSON.stringify(record)
+    await put(UNDO(), text)
+    await put(at('two', 'settings.json'), '{"theme": "light", "limit": 1}')
+    await engine({ env: { ALPHA_HOME: at('two') } }).undoView()
+    expect(await read(UNDO())).toBe(text)
+    expect((await engine({ env }).undoView())?.apps).toMatchObject([{ changes: 1 }])
+  })
+  it('a registry write of which nothing is known keeps the restore before it', async () => {
+    const content = backupOf({ clip: { reg: { fields: { muted: true } } } })
+    await put(LIVE(), '{"theme": "dark"}')
+    await restoreMain(engine(), { fields: { theme: 'light' } })
+    let dead = false
+    const e = engine({
+      registry: {
+        read: async (k) => (dead ? Promise.reject(new Error('x')) : port.read(k)),
+        write: async () => {
+          dead = true
+          throw new Error('x')
+        }
+      }
+    })
+    const p = await open(e, content)
+    expect(app(p, 'clip').state).toBe('ready')
+    expect((await e.restore(p.confirmId, [choice('clip')])).apps[0]).toMatchObject({ ok: false, changed: 0 })
+    // The registry can be read again, and it is as it was: the restore before that one can be undone.
+    expect((await undoAll(engine())).apps).toMatchObject([{ appId: 'alpha', ok: true, changed: 1 }])
+    expect(await read(LIVE())).toBe('{"theme": "dark"}')
+  })
   it('knows a field of an entry by what the entry is, not by its place', async () => {
     await put(LIVE(), '{"servers": [{"url": "http://localhost:1", "name": "a"}, {"url": "http://localhost:2", "name": "b"}]}')
     const e = engine()
@@ -971,6 +1049,12 @@ describe('saving', () => {
     }
     expect(await read(LIVE())).toBe('{"theme": "dark"}')
     expect(existsSync(`${LIVE()}.bak`)).toBe(false)
+    // Nor through a junction, which is another name for the same folder.
+    await put(UNDO(), 'the record')
+    await symlink(at('launcher'), at('other name'), 'junction')
+    savePath = at('other name', UNDO_FILE)
+    expect(await engine().backup()).toMatchObject({ ok: false, message: expect.stringMatching(/another folder/) })
+    expect(await read(UNDO())).toBe('the record')
   })
   it('goes to the path of the dialog only, and a closed dialog writes nothing', async () => {
     await put(LIVE(), '{"theme": "dark", "ui": {"scale": 1.0}}')

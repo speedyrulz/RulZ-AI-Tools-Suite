@@ -158,6 +158,8 @@ export interface ConfirmRow {
   label: string
   current: string
   next: string
+  /** Changes whenever the current value does, also in a part that is not shown. */
+  mark: string
   warn?: string
 }
 

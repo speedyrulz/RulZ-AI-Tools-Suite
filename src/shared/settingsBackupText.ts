@@ -342,7 +342,7 @@ export function keepPicks(before: Pick<RestorePreview, 'apps'>, picks: Picks, af
     }
     // A tick was given for the two values that were shown: a row that says something else now needs a new one.
     const was = new Map(prevView.rows.map((r) => [r.id, r]))
-    const ids = new Set(view.rows.filter((r) => was.get(r.id)?.current === r.current && was.get(r.id)?.next === r.next).map((r) => r.id))
+    const ids = new Set(view.rows.filter((r) => was.get(r.id)?.mark === r.mark && was.get(r.id)?.current === r.current && was.get(r.id)?.next === r.next).map((r) => r.id))
     const kept = {
       rows: prev.rows.filter((id) => ids.has(id)),
       closed: view.state === 'cantTell' && prev.closed,

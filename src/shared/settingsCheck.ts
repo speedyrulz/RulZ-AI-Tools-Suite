@@ -338,7 +338,8 @@ export function shownName(text: string, max = 60): string {
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]|\p{Surrogate}/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  if (t.split(' ').some((word) => looksLikeKey(word))) return '(hidden: it looks like a key)'
+  // The whole text too: "Bearer ..." is only a key with its first word.
+  if (looksLikeKey(t) || t.split(' ').some((word) => looksLikeKey(word))) return '(hidden: it looks like a key)'
   return t.length > max ? `${t.slice(0, max - 3)}...` : t
 }
 

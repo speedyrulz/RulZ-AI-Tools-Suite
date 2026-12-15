@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { rm, stat } from 'node:fs/promises'
+import { realpath, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { JOBS_RUNNING } from '@shared/maintenance'
 import {
@@ -404,7 +404,7 @@ interface Change {
   undo: UndoChange
 }
 
-interface Row extends ConfirmRow {
+interface Row extends Omit<ConfirmRow, 'mark'> {
   /** The exact text that is there now: a ticked row is only written while this is still so. */
   now: string | null
   /** One, or those of a group: all of them are written or none. */
@@ -556,6 +556,7 @@ function entryName(coll: CollectionSpec, entry: unknown, secrets: OpenStore['sec
 // ---------- The engine ----------
 
 export class SettingsBackup {
+  private readonly salt = randomUUID()
   private opened: Opened | null = null
   private readonly undoIds = new Map<string, { expires: number; record: string }>()
   private chain: Promise<unknown> = Promise.resolve()
@@ -730,7 +731,10 @@ export class SettingsBackup {
             if (typeof p === 'object' && 'file' in p) folders.push(dirname(p.file))
           }
         }
-        if (folders.some((f) => pathId(f) === pathId(dirname(target)))) return no('That folder holds the settings of an app. Choose another folder.')
+        // Compared as spelled and as they really are: a junction is another name for the same folder.
+        const names = async (f: string): Promise<string[]> => [pathId(f), pathId(await within(realpath(f), this.ms()).catch(() => f))]
+        const taken = new Set((await Promise.all(folders.map(names))).flat())
+        if ((await names(dirname(target))).some((f) => taken.has(f))) return no('That folder holds the settings of an app. Choose another folder.')
         try {
           await replaceFile(target, bytes)
         } catch (e) {
@@ -907,7 +911,7 @@ export class SettingsBackup {
       for (const s of plan.stores) {
         out.changes += s.autos.length
         for (const { id, label, current, next, warn, now } of s.rows) {
-          out.rows.push(warn === undefined ? { id, label, current, next } : { id, label, current, next, warn })
+          out.rows.push({ id, label, current, next, mark: this.markOf(now), ...(warn === undefined ? {} : { warn }) })
           offered.set(id, { now, label, appId: a.id })
         }
       }
@@ -920,6 +924,14 @@ export class SettingsBackup {
     await this.setRunStates(ask)
     opened.offered = offered
     return { confirmId: opened.confirmId, fileName: opened.fileName, createdAt: opened.file.createdAt, launcher: opened.file.launcher, apps }
+  }
+
+  /**
+   * Stands for the exact value that is there now. The shown one can be masked or cut, so two different values may look the
+   * same. (The value from the backup can't change between two looks.) Salted: the window can't work a hidden part out from it.
+   */
+  private markOf(now: string | null): string {
+    return createHash('sha256').update(JSON.stringify([this.salt, now])).digest('hex').slice(0, 32)
   }
 
   /** Fills in which of these apps run. */
@@ -1312,7 +1324,8 @@ export class SettingsBackup {
           record.landed()
         } else {
           failed = true
-          if (problem === T.registryFailed) record.landed()
+          // Perhaps changed, perhaps not: the record of the restore before stays inside this one.
+          if (problem === T.registryFailed) record.landed(false)
           notes.push(spec.stores.length > 1 ? `${open.store.label}: ${problem}` : problem)
         }
       }
@@ -1435,20 +1448,29 @@ export class SettingsBackup {
     const views = this.d.views()
     const apps: UndoView['apps'] = []
     const ask: RunAsk[] = []
+    /** Every store of the record was read at its place and still has its earlier values: that restore never changed anything. */
+    let untouched = true
     for (const a of record.apps) {
       const spec = this.d.spec.find((s) => s.appId === a.id)
       const view = views.find((v) => v.app.id === a.id)
-      if (!spec || !view) continue
+      if (!spec || !view) {
+        untouched = false
+        continue
+      }
       const row = { appId: a.id, name: view.app.name, state: 'ready' as RestoreState, reason: null as string | null, changes: 0 }
       apps.push(row)
       if (!view.installed || view.missing) {
         Object.assign(row, { state: 'notInstalled', reason: T.notInstalled })
+        untouched = false
         continue
       }
       let usable = false
       for (const s of a.stores) {
         const store = spec.stores.find((x) => x.id === s.id)
-        if (!store) continue
+        if (!store) {
+          untouched = false
+          continue
+        }
         const look = await this.look({ ...store, missing: 'startOnce', recoverySibling: store.recoverySibling }, view.app.name, view.installed.dir)
         // A file that is gone has nothing to take back.
         if (!this.samePlace(store, view.installed.dir, s.place)) row.reason ??= T.moved
@@ -1456,8 +1478,11 @@ export class SettingsBackup {
         else if (!look.ok) row.reason ??= look.reason
         else {
           usable = true
-          row.changes += this.planUndo(look.open, s.changes).edits.length
+          const plan = this.planUndo(look.open, s.changes)
+          row.changes += plan.edits.length
+          if (plan.edits.length || plan.kept.length) untouched = false
         }
+        if (row.reason) untouched = false
       }
       if (!row.changes) row.state = usable || !row.reason ? 'same' : 'blocked'
       else ask.push({ view, row })
@@ -1465,9 +1490,10 @@ export class SettingsBackup {
     await this.setRunStates(ask)
     // Everything is back already (or its app is gone): there is nothing to offer.
     if (!apps.some((a) => a.state !== 'same' && a.state !== 'notInstalled')) {
-      // The launcher stopped before that restore changed anything: the one before it can still be undone.
-      const before = record.previous === undefined ? null : readUndoText(record.previous)
-      if (!before || apps.some((a) => a.state === 'notInstalled')) return null
+      // The launcher stopped before that restore changed anything: the one before it can still be undone. A value that was
+      // changed since, or a store that can't be read now, is no proof of that.
+      const before = untouched && record.previous !== undefined ? readUndoText(record.previous) : null
+      if (!before) return null
       delete before.previous
       await replaceFile(this.undoFile(), recordBytes(before))
       return this.makeUndoView()
@@ -1801,7 +1827,7 @@ class RecordWriter {
   private before: Buffer | null = null
   private written = false
   private changed = false
-  /** The file on the disk names a store that was not written after all. */
+  /** The file on the disk names a store that was not written after all, or still holds the record before. */
   private stale = false
 
   constructor(
@@ -1849,18 +1875,19 @@ class RecordWriter {
     this.stale = true
   }
 
-  /** A store was changed: from now on this is the record that counts. */
-  landed(): void {
+  /** A store was changed: from now on this is the record that counts. `sure` false: it can't be told whether it was. */
+  landed(sure = true): void {
     this.changed = true
+    if (!sure || this.record.previous === undefined) return
+    delete this.record.previous
+    this.stale = true
   }
 
   async finish(): Promise<boolean> {
     if (!this.written) return true
     try {
       if (this.changed) {
-        const keep = this.record.previous !== undefined
-        delete this.record.previous
-        if (this.stale || keep) await replaceFile(this.file, recordBytes(this.record))
+        if (this.stale) await replaceFile(this.file, recordBytes(this.record))
       } else if (this.before) await replaceFile(this.file, this.before)
       else await rm(this.file, { force: true })
       return true

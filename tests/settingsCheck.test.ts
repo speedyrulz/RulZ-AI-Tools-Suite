@@ -266,5 +266,6 @@ describe('showing a value', () => {
   })
   it('cleans a name from a file', () => {
     expect(shownName(`a\n\u202eb${'c'.repeat(100)}`, 10)).toBe('a bcccc...')
+    expect(shownName('my Bearer abc12345 backup')).toMatch(/hidden/)
   })
 })

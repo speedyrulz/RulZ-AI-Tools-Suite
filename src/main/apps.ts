@@ -1971,7 +1971,11 @@ export class AppManager {
     if (!targets.length) return out
     const procs = await this.tools.list(targets.flatMap(targetDirs))
     const owned = procs && this.ownPrograms(procs, targets)
-    for (const t of targets) out.set(t.id, owned ? (owned.get(t.id)?.length ?? 0) > 0 : null)
+    for (const t of targets) {
+      // Apps in one folder own no program by rule, so "owns none" says nothing there once something runs in it.
+      const unclear = !procs || (foldersAround(t, this.installs()).shared && procs.some((p) => targetDirs(t).some((d) => insideDir(p.path, d))))
+      out.set(t.id, unclear ? null : (owned!.get(t.id)?.length ?? 0) > 0)
+    }
     return out
   }
 
