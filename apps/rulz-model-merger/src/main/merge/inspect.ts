@@ -29,6 +29,15 @@ export function normalizeKeys(header: SafetensorsHeader): { prefix: string; keys
   return { prefix, keys }
 }
 
+/** normalizeKeys with the names ComfyUI gives them: for the Flux family it loads (and so saves) `<x>_norm.scale` as
+ *  `<x>_norm.weight` (process_unet_state_dict in comfy/supported_models.py). For comparing two files by name, where one
+ *  may have been saved by ComfyUI and the other not. */
+export function comparableKeys(header: SafetensorsHeader): Map<string, SafetensorsTensor> {
+  const out = new Map<string, SafetensorsTensor>()
+  for (const [k, t] of normalizeKeys(header).keys) out.set(k.endsWith('_norm.scale') ? `${k.slice(0, -'.scale'.length)}.weight` : k, t)
+  return out
+}
+
 function labelFromText(text: string): string | null {
   const t = text.toLowerCase()
   if (t.includes('nvfp4')) return 'nvfp4'
@@ -471,8 +480,8 @@ function formatDependentShape(key: string, a: SafetensorsTensor, b: SafetensorsT
 }
 
 function comparePair(la: string, a: SafetensorsHeader, lb: string, b: SafetensorsHeader, problems: string[], mixed: boolean): void {
-  const ka = normalizeKeys(a).keys
-  const kb = normalizeKeys(b).keys
+  const ka = comparableKeys(a)
+  const kb = comparableKeys(b)
   const smaller = Math.min(ka.size, kb.size)
   if (smaller === 0) {
     problems.push(`${la} and ${lb} look like different model types (no diffusion-model layers found in one of them).`)

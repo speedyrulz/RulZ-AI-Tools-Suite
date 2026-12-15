@@ -27,7 +27,7 @@ vi.mock('../src/main/models/safetensors', () => ({
 }))
 vi.mock('../src/main/merge/inspect', () => ({
   describeModelFile: (name: string, header: { fileBytes: number } | null, error?: string) => ({ name, readable: !!header, error: error ?? null, sizeBytes: header?.fileBytes ?? null }),
-  normalizeKeys: (h: { tensors: Record<string, unknown> }) => ({ prefix: '', keys: new Map(Object.entries(h.tensors)) }),
+  comparableKeys: (h: { tensors: Record<string, unknown> }) => new Map(Object.entries(h.tensors)),
   blockNodeOptions: (...a: unknown[]) => blockOpts(...a),
   describeLoraFile: (name: string, header: { fileBytes: number } | null, aHeader: unknown, error: string | null) => ({ name, readable: !!header, error, sizeBytes: header?.fileBytes ?? null, aHeader }),
   isTextEncoderLoraKey: (k: string) => /lora_te|text_encoder/.test(k),

@@ -909,13 +909,16 @@ describe('a folder or an app that does not answer', () => {
   })
 
   it('gives up on the receiver check after its limit and says so', async () => {
-    receive = () => new Promise(() => undefined)
+    let checking = false
+    receive = () => {
+      checking = true
+      return new Promise(() => undefined)
+    }
     const s = sendTo()
     await request()
     const run = s.run(refuse)
-    await until(() => timers.filter((t) => t.ms === STEP_LIMIT_MS).length === 1 && s.active && questions.length === 0)
-    await until(async () => (await waiting()).length === 0)
-    await until(() => timers.some((t) => t.ms === STEP_LIMIT_MS))
+    // Reading the folder has the same limit: only the check's own may be left.
+    await until(() => checking && timers.filter((t) => t.ms === STEP_LIMIT_MS).length === 1)
     await fire(STEP_LIMIT_MS)
     await run
     expect(problems).toHaveLength(1)

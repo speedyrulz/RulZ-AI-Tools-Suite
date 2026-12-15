@@ -442,7 +442,10 @@ async function findUninstallEntry(displayName: string): Promise<{ location: stri
 }
 
 /** Installs, updates, launches and removes the apps in the catalog. */
-const CLEANING_MESSAGE = 'The launcher is moving leftover folders to the Recycle Bin: try again in a moment.'
+const LOCKED_MESSAGES = {
+  cleanup: 'The launcher is moving leftover folders to the Recycle Bin: try again in a moment.',
+  settings: 'The launcher is restoring settings: try again in a moment.'
+}
 
 export class AppManager {
   private latest = new Map<string, LatestEntry>()
@@ -998,7 +1001,7 @@ export class AppManager {
 
   private startJob(appId: string, action: JobState['action'], work: (ctx: JobContext) => Promise<void>): void {
     if (this.closing) throw new Error('The launcher is closing.')
-    if (this.cleaning) throw new Error(CLEANING_MESSAGE)
+    if (this.locked) throw new Error(LOCKED_MESSAGES[this.locked])
     if (this.jobs.has(appId)) throw new Error('This app is already being installed or updated.')
     const abort = new AbortController()
     let finished!: () => void
@@ -1061,7 +1064,7 @@ export class AppManager {
    */
   private reserve(appId: string): () => void {
     if (this.closing) throw new Error('The launcher is closing.')
-    if (this.cleaning) throw new Error(CLEANING_MESSAGE)
+    if (this.locked) throw new Error(LOCKED_MESSAGES[this.locked])
     if (this.jobs.has(appId) || this.preparing.has(appId)) throw new Error('This app is already being installed or updated.')
     this.preparing.add(appId)
     return () => this.preparing.delete(appId)
@@ -1856,6 +1859,7 @@ export class AppManager {
     if (!info) throw new Error(`${app.name} isn't installed.`)
     // Its files may be half replaced or on their way to the Recycle Bin, and a running copy would stop the job.
     if (!fromJob && this.busy(appId)) throw new Error(`Wait for ${app.name} to finish installing, updating or uninstalling.`)
+    if (this.held.has(appId)) throw new Error(`The launcher is restoring ${app.name}'s settings: start it again in a moment.`)
     if (info.needsSetup) throw new Error(`${app.name}'s setup didn't finish. Use Repair to run it again.`)
     if (!existsSync(info.launchPath)) throw new Error(`${info.launchPath} is missing. Reinstall ${app.name}.`)
     // A clock that never goes back: a corrected system time must not hold an app back.
@@ -1951,12 +1955,28 @@ export class AppManager {
    * whose programs are not known to be the app's.
    */
   async runsNow(appId: string): Promise<boolean | null> {
-    if (this.running.has(appId)) return true
-    const target = this.targetOf(appId)
-    if (!target) return false
-    if (!targetUsable(target) || (!target.managed && !target.exe)) return null
-    const procs = await this.tools.list(targetDirs(target))
-    return procs ? (this.ownPrograms(procs, [target]).get(appId)?.length ?? 0) > 0 : null
+    return (await this.runsNowAll([appId])).get(appId) ?? null
+  }
+
+  /** The same for several apps with one look at the PC's programs, which takes a second or more. */
+  async runsNowAll(appIds: readonly string[]): Promise<Map<string, boolean | null>> {
+    const out = new Map<string, boolean | null>()
+    const targets: RunTarget[] = []
+    for (const id of appIds) {
+      const target = this.running.has(id) ? null : this.targetOf(id)
+      if (!target) out.set(id, this.running.has(id))
+      else if (!targetUsable(target) || (!target.managed && !target.exe)) out.set(id, null)
+      else targets.push(target)
+    }
+    if (!targets.length) return out
+    const procs = await this.tools.list(targets.flatMap(targetDirs))
+    const owned = procs && this.ownPrograms(procs, targets)
+    for (const t of targets) {
+      // Apps in one folder own no program by rule, so "owns none" says nothing there once something runs in it.
+      const unclear = !procs || (foldersAround(t, this.installs()).shared && procs.some((p) => targetDirs(t).some((d) => insideDir(p.path, d))))
+      out.set(t.id, unclear ? null : (owned!.get(t.id)?.length ?? 0) > 0)
+    }
+    return out
   }
 
   /** Forgets when each app was last started and sends the views again, also when the file could not be written. */
@@ -1969,11 +1989,24 @@ export class AppManager {
     }
   }
 
-  /** True while Maintenance's Clean up is moving folders: every install, update, repair and removal is refused meanwhile. */
-  private cleaning = false
+  /** While Maintenance's Clean up moves folders or a settings restore writes files, every install, update, repair and removal is refused. */
+  private locked: keyof typeof LOCKED_MESSAGES | null = null
 
-  setCleanupLock(on: boolean): void {
-    this.cleaning = on
+  /** Takes the lock for one kind of work, or gives it back (never another's: whoever asks looks at busyFor first). */
+  setLock(kind: keyof typeof LOCKED_MESSAGES, on: boolean): void {
+    if (!this.locked || this.locked === kind) this.locked = on ? kind : null
+  }
+
+  /** Jobs run, or the other kind of work holds the lock. Its own lock doesn't count: the work asks again while it holds it. */
+  busyFor(kind: keyof typeof LOCKED_MESSAGES): boolean {
+    return this.hasActiveJobs() || (this.locked !== null && this.locked !== kind)
+  }
+
+  /** Apps whose settings are being restored: a start meanwhile would read half of them and write its own over the rest. */
+  private held: ReadonlySet<string> = new Set()
+
+  holdLaunch(appIds: readonly string[] | null): void {
+    this.held = new Set(appIds ?? [])
   }
 
   /** True while this app is being installed, updated, repaired or removed, or about to be (the Maintenance page's Clean up waits for it). */

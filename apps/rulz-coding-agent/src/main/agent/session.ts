@@ -557,6 +557,9 @@ export class ProjectSession {
     if (this.running) throw new Error('A task is already running. Wait for it to finish or press Stop.')
     if (this.busy && !inExclusive) throw new Error(`Wait for ${this.busy} to finish first.`)
     if (pdfs.some((p) => this.removingPdfs.has(p.id))) throw new Error('One of the attached PDFs is being removed. Attach it again.')
+    // Checking the attachments takes a moment, and one may have been removed meanwhile. (Redo has done its own checks, and
+    // must not fail here: the request it replaces is already out of the history.)
+    if (!inExclusive && pdfs.some((p) => this.deps.pdf?.attachments.wasRemoved(this.root, p.id))) throw new Error('One of the attached files was removed. Send the message again without it, or attach it again.')
     const visible = opts.shown?.trim() || trimmed || attachedLabelOf(pdfs)
     const title = visible.split('\n')[0].slice(0, 80) + (visible.split('\n')[0].length > 80 ? '…' : '')
     const task: TaskRecord = { id: randomUUID(), title: opts.howToRun ? 'Finding out how to run the app' : title, startedAt: Date.now(), outcome: 'running', steps: [], files: [] }

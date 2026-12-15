@@ -320,6 +320,7 @@ def test_end_to_end_host_check(tmp_path):
             "/": 200,
             PING_PATH: 200,
             "/run-file/doesnotexist/x.png": 404,
+            "/run-file/doesnotexist/x.png?thumb=1": 404,
             "/_nicegui_ws/socket.io/?EIO=4&transport=polling": 200,
         }
         results = {}

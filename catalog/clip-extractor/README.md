@@ -565,8 +565,9 @@ path; that file is used instead.
   MP4 and MOV (also M4V and 3GP) it is hidden, and the clip plays exactly from
   In to Out. The other types can't hide a frame, so the clip ends with one
   extra frame, the one at Out; the export dialog and the "Saved" message say
-  so. A cut of H.264, HEVC or Xvid inside an AVI can still lose those last
-  frames, because AVI doesn't store when each frame is shown.
+  so. (An AVI doesn't store when each frame is shown, so for H.264 and HEVC in
+  an AVI the app works that out from the video with ffmpeg. An ffmpeg too old
+  for that, which for HEVC can be a version 6, still loses those frames.)
   When the output can't hold one of the source's tracks (ASS subtitles saved
   as .mp4, an iPhone metadata track), the cut is retried with only the video
   and audio, and the "Saved" message says so.

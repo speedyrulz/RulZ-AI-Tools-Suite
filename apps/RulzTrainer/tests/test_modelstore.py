@@ -421,6 +421,156 @@ def test_a_hub_repo_is_deleted_alone_even_when_a_fork_shares_its_commit(store):
     assert not chosen.exists() and (fork / "snapshots" / ("a" * 40) / "model.safetensors").is_file()
 
 
+def _shared_repo(cache: Path, repo: str, files: dict[str, int], kind: str = "models") -> Path:
+    """A repo as huggingface_hub 2.x leaves it: each large file once in <cache>/blobs/<2 hex>/<64 hex> with a .refs
+    list of its users, the repo's own blob a relative link to it, and the snapshot a link to that blob.
+    files: {a hex digit naming the content: bytes}."""
+    store = cache / "blobs"
+    store.mkdir(parents=True, exist_ok=True)
+    (store / ".huggingface-shared-blobs").write_text("1\n")
+    d = cache / (f"{kind}--" + repo.replace("/", "--"))
+    snap = d / "snapshots" / ("a" * 40)
+    snap.mkdir(parents=True)
+    (d / "blobs").mkdir()
+    (d / "refs").mkdir()
+    (d / "refs" / "main").write_text("a" * 40)
+    for digit, size in files.items():
+        name, etag = digit * 64, "e" + digit * 39
+        payload = store / name[:2] / name
+        if not payload.exists():
+            _file(payload, size)
+        with open(payload.with_name(name + ".refs"), "a", encoding="utf-8") as f:
+            f.write(f"{d.name}/blobs/{etag}\n")
+        (d / "blobs" / etag).symlink_to(os.path.join("..", "..", "blobs", name[:2], name))
+        (snap / f"{digit}.safetensors").symlink_to(os.path.join("..", "..", "blobs", etag))
+    return d
+
+
+def _payload(cache: Path, digit: str) -> Path:
+    return cache / "blobs" / (digit * 2) / (digit * 64)
+
+
+def _fake_sweep(f, *, cache_dir):
+    """sweep_shared_blob's rule, for a huggingface_hub without it: gone only when no listed link is left."""
+    refs = f.with_name(f.name + ".refs")
+    if any((Path(cache_dir) / line).is_symlink() for line in refs.read_text().splitlines()):
+        return 0
+    size = f.stat().st_size
+    f.unlink()
+    refs.unlink()
+    return size
+
+
+@pytest.fixture(params=["library", "fake"])
+def sweeper(request, monkeypatch):
+    """The shared store's removal: the installed library's own when it has one, and a stand-in with the same rule."""
+    if request.param == "fake":
+        monkeypatch.setattr(ms, "_shared_sweeper", lambda: _fake_sweep)
+    elif ms._shared_sweeper() is None:
+        pytest.skip("this huggingface_hub has no shared store")
+
+
+@needs_symlinks
+def test_a_repo_in_the_shared_store_is_listed_at_its_size_and_deleted_with_its_files(store, sweeper):
+    c = store["cache"]
+    d = _shared_repo(c, "Comfy-Org/Krea-2", {"1": BIG, "2": 3 * BIG})
+    _shared_repo(c, "facebook/sam3", {"3": BIG})  # a helper: never listed, never touched
+    (e,) = _list(store)
+    assert e.id == "hf:Comfy-Org/Krea-2" and e.known
+    assert 4 * BIG <= e.size_bytes < 4 * BIG + 100
+    result = _delete(store, [e.id])
+    assert result.deleted == [e.id] and not result.failed
+    assert result.freed_bytes == e.size_bytes
+    assert not d.exists() and not _payload(c, "1").exists() and not _payload(c, "2").exists()
+    assert _payload(c, "3").exists()
+    assert _list(store) == []
+
+
+@needs_symlinks
+@pytest.mark.parametrize("other", ["models", "datasets"])
+def test_a_shared_file_stays_while_another_repo_links_to_it(store, sweeper, other):
+    c = store["cache"]
+    _shared_repo(c, "org/one", {"1": BIG, "2": 3 * BIG})
+    two = _shared_repo(c, "org/two", {"2": 3 * BIG}, kind=other)
+    by = {e.id: e for e in _list(store)}
+    assert BIG <= by["hf:org/one"].size_bytes < BIG + 100 and "shared with other downloads" in by["hf:org/one"].note
+    if other == "models":  # all of it is shared: listed all the same, though deleting it alone frees nearly nothing
+        assert by["hf:org/two"].size_bytes < 100
+    result = _delete(store, ["hf:org/one"])
+    assert result.deleted == ["hf:org/one"] and result.freed_bytes == by["hf:org/one"].size_bytes
+    assert not _payload(c, "1").exists()
+    assert (two / "snapshots" / ("a" * 40) / "2.safetensors").stat().st_size == 3 * BIG
+    if other == "models":
+        result = _delete(store, ["hf:org/two"])
+        assert result.deleted == ["hf:org/two"] and result.freed_bytes >= 3 * BIG
+        assert not _payload(c, "2").exists()
+
+
+@needs_symlinks
+def test_shared_files_that_cannot_be_removed_are_said(store, monkeypatch):
+    c = store["cache"]
+    d = _shared_repo(c, "org/one", {"1": BIG})
+    monkeypatch.setattr(ms, "_shared_sweeper", lambda: None)
+    result = _delete(store, ["hf:org/one"])
+    assert not result.deleted and "hf cache rm" in result.failed[0][1] and result.freed_bytes == 0
+    assert d.exists() and _payload(c, "1").exists()  # refused before anything was removed
+    monkeypatch.setattr(ms, "_shared_sweeper", lambda: lambda f, cache_dir: 0)  # it keeps the file (no .refs, say)
+    result = _delete(store, ["hf:org/one"])
+    assert not result.deleted and "shared store" in result.failed[0][1]
+    assert _payload(c, "1").exists() and result.freed_bytes < 100
+
+
+@needs_symlinks
+def test_a_link_the_shared_stores_own_list_does_not_name_keeps_the_file(store, sweeper):
+    c = store["cache"]
+    _shared_repo(c, "org/one", {"2": 3 * BIG})
+    two = _shared_repo(c, "org/two", {"2": 3 * BIG})
+    refs = _payload(c, "2").with_name("2" * 64 + ".refs")
+    refs.write_text(refs.read_text().splitlines()[0] + "\n")  # only org/one, as after a copy of the cache
+    result = _delete(store, ["hf:org/one"])
+    assert result.deleted == ["hf:org/one"] and result.freed_bytes < 100
+    assert (two / "snapshots" / ("a" * 40) / "2.safetensors").stat().st_size == 3 * BIG
+
+
+@needs_symlinks
+@pytest.mark.parametrize("missing", [".huggingface-shared-blobs", "refs"])
+def test_shared_files_the_library_would_keep_are_refused_before_anything_is_removed(store, sweeper, missing):
+    c = store["cache"]
+    d = _shared_repo(c, "org/one", {"1": BIG})
+    (_payload(c, "1").with_name("1" * 64 + ".refs") if missing == "refs" else c / "blobs" / missing).unlink()
+    result = _delete(store, ["hf:org/one"])
+    assert not result.deleted and "nothing was deleted" in result.failed[0][1] and result.freed_bytes == 0
+    assert (d / "snapshots" / ("a" * 40) / "1.safetensors").exists()
+
+
+@needs_symlinks
+def test_a_closed_folder_in_the_shared_store_does_not_break_the_list(store, monkeypatch):
+    c = store["cache"]
+    _shared_repo(c, "org/closed", {"1": BIG})
+    _shared_repo(c, "org/open", {"2": BIG})
+    real = os.lstat
+
+    def lstat(path, *a, **kw):
+        if str(path) == str(_payload(c, "1")):
+            raise PermissionError(13, "closed", str(path))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(ms.os, "lstat", lstat)
+    assert _ids(_list(store)) == {"hf:org/open"}
+
+
+@needs_symlinks
+def test_a_blob_linking_outside_the_shared_store_is_not_counted_or_touched(store, tmp_path):
+    c = store["cache"]
+    d = _hf_repo(c, "org/one")
+    outside = _file(tmp_path / "elsewhere" / ("4" * 64), 5 * BIG)
+    (d / "blobs" / "x").symlink_to(outside)
+    (e,) = _list(store)
+    assert e.size_bytes == HF_REPO
+    assert _delete(store, [e.id]).deleted == [e.id]
+    assert outside.exists()
+
+
 def test_one_entry_that_breaks_does_not_lose_the_others(store, monkeypatch):
     m = store["models"]
     _file(m / "aaa__one" / "t.safetensors")

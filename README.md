@@ -124,7 +124,7 @@ while the panel is open) and which of the suite's GPU apps are running. Windows 
 On the page of a GPU app (trainers, LLM Suite, Training Captioner, Image Crawler, ComfyUI Launcher, Model Merger), a
 line under the buttons says when a card is more than half full and which apps are running; it never stops a start.
 
-The **Maintenance** button (the stethoscope) in the top bar opens a page with three parts:
+The **Maintenance** button (the stethoscope) in the top bar opens a page with four parts:
 
 - **Check all apps** looks at every installed app, three at a time, and starts none of them. Each row lists what passed
   and what did not, each with an icon and a word: the install folder and program file are there, setup finished, the
@@ -147,6 +147,18 @@ The **Maintenance** button (the stethoscope) in the top bar opens a page with th
   deletes them for good. A `.rulz-old` folder (the previous version kept during an update) is only listed, with an
   **Open folder** button: it can be the only copy of the app or hold its old models, so you check it and delete it
   yourself.
+- **Settings backup** saves the settings of your installed apps in one file, and puts them back on this PC or another
+  one. Keys, tokens, commands and extra arguments are never in the file, and neither are models, outputs, chats, photo
+  libraries or run histories. **Restore...** lists each app with the number of settings that change. Settings that belong
+  to one PC (ports, graphics cards, program folders), addresses outside the PC, and switches that let an app act by itself
+  are listed one by one with the value now and the value in the backup, and only the ones you tick are restored. Nothing
+  else in an app's settings is touched. An app must be closed, and some must have been started once so that their settings
+  exist. **Undo** takes the last restore back; a setting you changed since stays as you have it. What is and is not
+  saved: [docs/settings-backup.md](docs/settings-backup.md).
+
+| The restore list |
+| --- |
+| ![The restore list: settings that need a tick are shown with their value now and the value from the backup](docs/screenshots/settings-restore.png) |
 
 The **Rentals** button (the cloud with a cog) in the top bar opens a page that lists every instance on the vast.ai
 account of the key saved in Settings, Keys. Apps with their own key may use another account, so the page never says

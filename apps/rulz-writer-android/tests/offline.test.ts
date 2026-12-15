@@ -21,6 +21,8 @@ interface PcProject {
   /** Files with unsaved changes in the desktop's editor. */
   journals: Set<string>
   refuseOpen?: string
+  /** How the computer writes its folder, when that is not how the phone asked for it. */
+  spelled?: string
   /** What the files held when they were deleted. */
   trash: Map<string, string>
 }
@@ -37,6 +39,8 @@ interface Held {
 
 const h = vi.hoisted(() => ({
   connected: false,
+  /** (A new object for every connection, as RemoteLink has it.) */
+  state: { kind: 'idle' },
   linked: 'pc1' as string | null,
   prefs: new Map<string, string>(),
   readFails: new Set<string>(),
@@ -98,6 +102,9 @@ vi.mock('../src/lib/remote', async (original) => {
     link: {
       get connected() {
         return h.connected
+      },
+      get state() {
+        return h.state
       },
       get computerId() {
         return h.linked
@@ -209,15 +216,26 @@ class Refused extends Error {}
 function run(pc: string, channel: string, args: unknown[]): unknown {
   log.push({ pc, channel, args })
   if (channel === 'novel:listProjects') return [...pcs[pc]].map(([folder, p]) => ({ id: folder, title: p.title, folder, updatedAt: '', words: 0 }))
+  if (channel === 'novel:createProject') {
+    const made = `C:\\Novels\\${String(args[0])}`
+    pcs[pc].set(made, project(String(args[0])))
+    openOn.add(made)
+    return stateOf(made, pcs[pc].get(made)!)
+  }
   const folder = channel === 'novel:saveFile' ? (args[0] as NovelSaveRequest).folder : String(args[0])
   const p = pcs[pc].get(folder)
   if (channel === 'novel:openProject') {
     if (!p) throw new Refused('This folder is not there any more.')
     if (p.refuseOpen) throw new Refused(p.refuseOpen)
     openOn.add(folder)
-    return stateOf(folder, p)
+    return stateOf(p.spelled ?? folder, p)
   }
-  if (channel === 'novel:closeProject') return void openOn.delete(folder)
+  if (channel === 'novel:closeProject') {
+    // (It compares folders without regard to case and slashes.)
+    const plain = (f: string): string => f.replace(/\\/g, '/').toLowerCase()
+    for (const f of [...openOn]) if (plain(f) === plain(folder)) openOn.delete(f)
+    return undefined
+  }
   if (!p || !openOn.has(folder)) throw new Refused('That project is not open on this phone.')
   if (channel === 'novel:readFile') {
     const f = p.files.get(String(args[1]))
@@ -320,13 +338,15 @@ async function start() {
 const connect = async (): Promise<void> => {
   openOn = new Set()
   h.connected = true
-  for (const fn of [...h.stateListeners]) fn({ kind: 'connected' })
+  h.state = { kind: 'connected' }
+  for (const fn of [...h.stateListeners]) fn(h.state)
   await settle()
 }
 const disconnect = async (): Promise<void> => {
   h.connected = false
+  h.state = { kind: 'connecting' }
   for (const r of held.splice(0)) r.lose()
-  for (const fn of [...h.stateListeners]) fn({ kind: 'connecting' })
+  for (const fn of [...h.stateListeners]) fn(h.state)
   await settle()
 }
 /** A project was opened once with the computer, so its copy is on the phone; then the connection is gone. */
@@ -341,6 +361,7 @@ const usedBefore = async (folder = F): Promise<void> => {
 /** As App.tsx does it when another computer is chosen. */
 const choose = async (id: string): Promise<void> => {
   h.connected = false
+  h.state = { kind: 'connecting' }
   h.linked = id
   app.useLink.setState({ currentId: id })
   app.scene.getState().drop()
@@ -381,6 +402,7 @@ const leftWaiting = async (path: string, text: string): Promise<void> => {
 beforeEach(async () => {
   vi.useFakeTimers()
   h.connected = false
+  h.state = { kind: 'idle' }
   h.linked = 'pc1'
   h.prefs.clear()
   h.readFails.clear()
@@ -2852,5 +2874,538 @@ describe('deleting the copies when the phone’s storage refuses', () => {
   it('a storage that fails altogether is told in the same way', async () => {
     db.clear = () => Promise.reject(new Error('closed'))
     await expect(app.offline.getState().deleteCopies()).rejects.toThrow('could not be deleted')
+  })
+})
+
+describe('what the phone holds open on the computer', () => {
+  const opened = (): string[] => [...openOn].sort()
+  const closes = (): string[] => log.filter((l) => l.channel === 'novel:closeProject').map((l) => `${l.pc} ${String(l.args[0])}`)
+  const opens = (): string[] => log.filter((l) => l.channel === 'novel:openProject').map((l) => `${l.pc} ${String(l.args[0])}`)
+  const holdOpens = (): void => void (hold = (channel) => channel === 'novel:openProject')
+  /** Takes the oldest request that is held back (of this folder). */
+  const take = (folder?: string): Held => held.splice(Math.max(0, held.findIndex((r) => r.args[0] === folder)), 1)[0]
+  const store = () => app.project.getState()
+  const note = { folder: F, projectTitle: 'The Ferry', entryId: 'mara', entryName: 'Mara', text: 'A note.' }
+  const quickNotes = async () => {
+    const { useCapture } = await import('../src/stores/capture')
+    await useCapture.getState().init()
+    return useCapture
+  }
+  /** Each request that was refused because its project was not open. */
+  const refusedNotOpen = async <T>(fn: () => Promise<T>): Promise<string[]> => {
+    const bad: string[] = []
+    const real = h.invoke
+    h.invoke = (channel, args) =>
+      real(channel, args).catch((e: Error) => {
+        if (/not open/.test(e.message)) bad.push(channel)
+        throw e
+      })
+    await fn()
+    return bad
+  }
+
+  it('a second project opened before the first one answered: only the second one', async () => {
+    for (const order of [
+      [F, G],
+      [G, F]
+    ]) {
+      await connect()
+      log = []
+      holdOpens()
+      const first = store().open(F)
+      const second = store().open(G)
+      for (const folder of order) {
+        take(folder).answer()
+        await settle()
+      }
+      hold = null
+      expect([await first, await second]).toEqual([false, true])
+      expect(store().state?.folder).toBe(G)
+      expect(opened()).toEqual([G])
+      expect(closes()).toEqual([`pc1 ${F}`])
+      await store().close()
+      await disconnect()
+    }
+  })
+
+  it('the first one opened again meanwhile (A, B, A): that one stays open', async () => {
+    await connect()
+    holdOpens()
+    const all = [store().open(F), store().open(G), store().open(F)]
+    while (held.length) {
+      take().answer()
+      await settle()
+    }
+    expect(await Promise.all(all)).toEqual([false, false, true])
+    expect(opened()).toEqual([F])
+    expect(closes()).toEqual([`pc1 ${G}`])
+  })
+
+  it('the same project opened twice: no close', async () => {
+    await connect()
+    holdOpens()
+    const all = [store().open(F), store().open(F)]
+    while (held.length) {
+      take().answer()
+      await settle()
+    }
+    expect(await Promise.all(all)).toEqual([false, true])
+    expect(opened()).toEqual([F])
+    expect(closes()).toEqual([])
+  })
+
+  it('a project that is just opening is not closed in the moment it appears, and is when it is left', async () => {
+    await connect()
+    expect(await store().open(F)).toBe(true)
+    expect(await store().open(G)).toBe(true)
+    await settle()
+    expect(opened()).toEqual([G])
+    expect(closes()).toEqual([`pc1 ${F}`])
+    // close() waits for its close.
+    hold = (channel) => channel === 'novel:closeProject'
+    let done = false
+    const closing = store()
+      .close()
+      .then(() => void (done = true))
+    await settle()
+    expect(done).toBe(false)
+    take().answer()
+    await closing
+    expect(opened()).toEqual([])
+  })
+
+  it('a close the computer refuses or never answers is no trouble', async () => {
+    await connect()
+    await store().open(F)
+    hold = (channel) => channel === 'novel:closeProject'
+    const closing = store().close()
+    take().lose()
+    await closing
+    expect(h.toasts).toEqual([])
+  })
+
+  it('left while a project from the copy is being opened on the computer', async () => {
+    await usedBefore()
+    expect(await store().open(F)).toBe(true)
+    holdOpens()
+    await connect()
+    expect(held.map((r) => r.args[0])).toEqual([F])
+    await store().close()
+    take().answer()
+    await settle()
+    expect(opened()).toEqual([])
+  })
+
+  it('left and opened again while it is being opened on the computer: it stays open', async () => {
+    await usedBefore()
+    expect(await store().open(F)).toBe(true)
+    log = []
+    holdOpens()
+    await connect()
+    await store().close()
+    const again = store().open(F)
+    while (held.length) {
+      take().answer()
+      await settle()
+    }
+    expect(await again).toBe(true)
+    await settle()
+    expect(store()).toMatchObject({ fromCopy: false, state: { folder: F } })
+    expect(opened()).toEqual([F])
+    expect(closes()).toEqual([])
+  })
+
+  it('left while it is being opened again after a reconnect, or by a reload', async () => {
+    await connect()
+    await store().open(F)
+    await disconnect()
+    holdOpens()
+    await connect()
+    await store().close()
+    take().answer()
+    await settle()
+    expect(opened()).toEqual([])
+    hold = null
+    await store().open(F)
+    holdOpens()
+    const reload = store().reopen()
+    await store().close()
+    take().answer()
+    await reload
+    expect(opened()).toEqual([])
+  })
+
+  it('another project opened while one is being opened again', async () => {
+    await connect()
+    await store().open(F)
+    await disconnect()
+    holdOpens()
+    await connect()
+    const other = store().open(G)
+    take(G).answer()
+    expect(await other).toBe(true)
+    take(F).answer()
+    await settle()
+    expect(opened()).toEqual([G])
+  })
+
+  it('a project just made stays open, also while the one before it is being closed, until it is left', async () => {
+    await connect()
+    await store().open(F)
+    log = []
+    hold = (channel) => channel === 'novel:closeProject'
+    const making = store().create('New')
+    await settle()
+    expect(closes()).toEqual([])
+    expect(held.map((r) => r.args[0])).toEqual([F])
+    hold = null
+    take().answer()
+    expect(await making).toBe(true)
+    await settle()
+    const made = store().state!.folder
+    expect(opened()).toEqual([made])
+    await store().close()
+    expect(opened()).toEqual([])
+    expect(closes()).toEqual([`pc1 ${F}`, `pc1 ${made}`])
+  })
+
+  it('a project made in a folder whose open was refused a moment before stays open', async () => {
+    await connect()
+    const made = 'C:\\Novels\\New'
+    hold = (channel) => channel === 'novel:openProject' || channel === 'novel:createProject'
+    const opening = store().open(made)
+    held[0].land()
+    const making = store().create('New')
+    held[1].land()
+    expect(opened()).toEqual([made])
+    // The work that asked for the old project ends before the phone knows that a new one is there.
+    held.shift()!.answer()
+    expect(await opening).toBe(false)
+    await settle()
+    expect(closes()).toEqual([])
+    held.shift()!.answer()
+    expect(await making).toBe(true)
+    expect(opened()).toEqual([made])
+  })
+
+  it('what is left while a project is being made is closed after that, also when making it failed', async () => {
+    await connect()
+    await store().open(F)
+    hold = (channel) => channel === 'novel:createProject'
+    const making = store().create('New')
+    await store().close()
+    expect(opened()).toEqual([F])
+    hold = null
+    take().lose()
+    expect(await making).toBe(false)
+    await settle()
+    expect(opened()).not.toContain(F)
+  })
+
+  it('a project left while another computer is being paired is closed when the first one is chosen again', async () => {
+    await connect()
+    await store().open(F)
+    app.useLink.setState({ currentId: 'pc2' })
+    store().reset()
+    await store().close()
+    expect(closes()).toEqual([])
+    app.useLink.setState({ currentId: 'pc1' })
+    expect(await store().open(G)).toBe(true)
+    await settle()
+    expect(opened()).toEqual([G])
+  })
+
+  it('a text waiting in a project that is left before it went live is sent then, not at the next connection', async () => {
+    await usedBefore()
+    await store().open(F)
+    await write(A, 'Mine.')
+    await app.scene.getState().leave()
+    await store().close()
+    holdOpens()
+    await connect()
+    // No answer to the sending, nor to the owner who opens the project: it opens from the copy, and is asked for again.
+    take().lose()
+    await settle()
+    const opening = store().open(F)
+    take().lose()
+    expect(await opening).toBe(true)
+    expect(store().fromCopy).toBe(true)
+    expect(draftFor(A)).toMatchObject({ text: 'Mine.' })
+    hold = null
+    await store().close()
+    for (const r of held.splice(0)) r.answer()
+    await wait(3000)
+    expect(disk(A)).toBe('Mine.')
+    expect(draftFor(A)).toBeUndefined()
+    expect(opened()).toEqual([])
+  })
+
+  it('an open whose answer is lost: the computer may have opened it, so it is closed', async () => {
+    await connect()
+    holdOpens()
+    const opening = store().open(F)
+    held[0].land()
+    expect(opened()).toEqual([F])
+    hold = null
+    take().lose()
+    expect(await opening).toBe(false)
+    await settle()
+    expect(opened()).toEqual([])
+  })
+
+  it('a project opened from the copy because its answer was lost takes the place of the one before it', async () => {
+    await connect()
+    await store().open(G)
+    await wait(3000)
+    await store().open(F)
+    holdOpens()
+    const opening = store().open(G)
+    await settle()
+    hold = null
+    take().lose()
+    expect(await opening).toBe(true)
+    await settle()
+    expect(store()).toMatchObject({ fromCopy: false, state: { folder: G } })
+    expect(opened()).toEqual([G])
+  })
+
+  it('a waiting text of a project that is not on screen: opened for it, and closed when all are sent', async () => {
+    await usedBefore()
+    await leftWaiting(A, 'One, offline.')
+    await leftWaiting(B, 'Two, offline.')
+    expect(await store().open(G)).toBe(false)
+    log = []
+    await connect()
+    await store().open(G)
+    await wait(1000)
+    expect([disk(A), disk(B)]).toEqual(['One, offline.', 'Two, offline.'])
+    expect(opened()).toEqual([G])
+    expect(closes()).toEqual([`pc1 ${F}`])
+  })
+
+  it('also when the computer refuses to open it, or the text needs the owner', async () => {
+    await usedBefore()
+    await leftWaiting(A, 'Mine.')
+    desktopWrites(F, A, 'Theirs.')
+    await connect()
+    await wait(1000)
+    expect(draftFor(A)?.needs?.why).toBe('changed')
+    expect(opened()).toEqual([])
+    // Asked about at every run still: the file may be as it was again.
+    log = []
+    await app.sync.sendDrafts()
+    expect(opens()).toEqual([`pc1 ${F}`])
+    expect(closes()).toEqual([`pc1 ${F}`])
+    pcs.pc1.get(F)!.refuseOpen = 'No.'
+    await app.sync.sendDrafts()
+    expect(draftFor(A)?.needs?.why).toBe('project')
+    expect(opened()).toEqual([])
+  })
+
+  it('a quick note, and a list of entries, for a project that is not on screen', async () => {
+    await connect()
+    await store().open(G)
+    const capture = await quickNotes()
+    expect((await capture.getState().submit(note)).status).toBe('added')
+    await settle()
+    expect(disk(M)).toContain('A note.')
+    expect(opened()).toEqual([G])
+    expect(closes()).toEqual([`pc1 ${F}`])
+    expect(await capture.getState().loadEntries(F)).toHaveLength(1)
+    await settle()
+    expect(opened()).toEqual([G])
+    expect((await capture.getState().submit({ ...note, folder: G })).status).toBe('added')
+    await settle()
+    expect(opened()).toEqual([G])
+  })
+
+  it('the project on screen stays open after a waiting text and a note were sent to it', async () => {
+    await usedBefore()
+    await leftWaiting(A, 'Offline.')
+    const capture = await quickNotes()
+    await capture.getState().submit(note)
+    await store().open(F)
+    log = []
+    await connect()
+    await wait(1000)
+    expect(disk(A)).toBe('Offline.')
+    expect(disk(M)).toContain('A note.')
+    expect(opened()).toEqual([F])
+    expect(closes()).toEqual([])
+  })
+
+  for (const work of ['a waiting text', 'a quick note'] as const) {
+    /** Starts the work in F and stops it at its save. */
+    const begin = async (): Promise<void> => {
+      await usedBefore()
+      if (work === 'a waiting text') await leftWaiting(A, 'Offline.')
+      else await (await quickNotes()).getState().submit(note)
+      log = []
+      hold = (channel) => channel === 'novel:saveFile'
+      await connect()
+      await wait(100)
+      expect(held.map((r) => r.channel)).toEqual(['novel:saveFile'])
+      hold = null
+    }
+    const sent = (): boolean => (work === 'a waiting text' ? disk(A) === 'Offline.' : !!disk(M)?.includes('A note.'))
+
+    it(`${work} is being sent while the owner opens its project: it stays open`, async () => {
+      await begin()
+      expect(await store().open(F)).toBe(true)
+      take().answer()
+      await wait(1000)
+      expect(sent()).toBe(true)
+      expect(opened()).toEqual([F])
+      expect(closes()).toEqual([])
+      await store().close()
+      expect(opened()).toEqual([])
+    })
+
+    it(`${work} is being sent while the owner opens and leaves its project: closed when it is sent, not before`, async () => {
+      const bad = await refusedNotOpen(async () => {
+        await begin()
+        await store().open(F)
+        await store().close()
+        expect(closes()).toEqual([])
+        take().answer()
+        await wait(1000)
+      })
+      expect(bad).toEqual([])
+      expect(sent()).toBe(true)
+      expect(opened()).toEqual([])
+      expect(closes()).toEqual([`pc1 ${F}`])
+    })
+
+    it(`the connection is lost while ${work} is being sent: the work of the new one closes what it opened`, async () => {
+      await begin()
+      await disconnect()
+      log = []
+      await connect()
+      await wait(1000)
+      expect(sent()).toBe(true)
+      expect(opened()).toEqual([])
+      expect(closes()).toEqual([`pc1 ${F}`])
+    })
+  }
+
+  it('work of a lost connection closes nothing on the next one, nor on another computer', async () => {
+    for (const next of ['pc1', 'pc2']) {
+      await choose('pc1')
+      await connect()
+      // The answer never comes, and the phone is still reading its copy when the connection is another one.
+      let go = (): void => undefined
+      const slow = new Promise<void>((r) => (go = r))
+      const get = db.get
+      db.get = async <T>(key: string) => {
+        await slow
+        return get<T>(key)
+      }
+      holdOpens()
+      const opening = store().open(F)
+      held[0].land()
+      take().lose()
+      await settle()
+      hold = null
+      await choose(next)
+      await connect()
+      log = []
+      go()
+      db.get = get
+      expect(await opening).toBe(false)
+      await settle()
+      expect(closes()).toEqual([])
+      await store().open(F)
+      expect(opened()).toEqual([F])
+      await store().close()
+      expect(closes()).toEqual([`${next} ${F}`])
+    }
+  })
+
+  it('another computer with a project at the same path: it stays open there, whatever ends late', async () => {
+    await connect()
+    await store().open(F)
+    await wait(3000)
+    holdOpens()
+    const reload = store().reopen()
+    await choose('pc2')
+    for (const r of held.splice(0)) r.lose()
+    hold = null
+    await connect()
+    log = []
+    await store().open(F)
+    await reload
+    await settle()
+    expect(opened()).toEqual([F])
+    expect(closes()).toEqual([])
+  })
+
+  it('another computer is being paired: nothing is closed on the one before it', async () => {
+    await connect()
+    await store().open(F)
+    log = []
+    app.useLink.setState({ currentId: 'pc2' })
+    await store().close()
+    store().reset()
+    await settle()
+    expect(log).toEqual([])
+  })
+
+  it('another project in the folder: closed at once, or when the work in it has ended', async () => {
+    const other = { ...project('Another'), id: 'other' }
+    await usedBefore()
+    await leftWaiting(A, 'Offline.')
+    await connect()
+    await wait(1000)
+    await store().open(F)
+    await settle()
+    pcs.pc1.set(F, other)
+    emit({ kind: 'state', folder: F, state: stateOf(F, other) })
+    await settle()
+    expect(store()).toMatchObject({ fromCopy: true, state: { project: { title: 'The Ferry' } } })
+    expect(store().copyRefused).not.toBe('')
+    expect(opened()).toEqual([])
+    // Looked at again by a reload, and closed again.
+    await store().reopen()
+    await settle()
+    expect(store().copyRefused).not.toBe('')
+    expect(opened()).toEqual([])
+    // A note for that folder is being added while it is found out once more.
+    const capture = await quickNotes()
+    hold = (channel) => channel === 'novel:saveFile'
+    const adding = capture.getState().submit(note)
+    await wait(100)
+    expect(held).toHaveLength(1)
+    await store().reopen()
+    expect(opened()).toEqual([F])
+    hold = null
+    take().answer()
+    expect((await adding).status).toBe('added')
+    await settle()
+    expect(opened()).toEqual([])
+  })
+
+  it('the computer spells the folder in its own way: it is the same project', async () => {
+    pcs.pc1.get(F)!.spelled = F.toLowerCase().replace(/\\/g, '/')
+    await connect()
+    expect(await store().open(F)).toBe(true)
+    await settle()
+    expect(opened()).toEqual([F])
+    expect(closes()).toEqual([])
+    await store().close()
+    expect(opened()).toEqual([])
+  })
+
+  it('a listener told of the connection before all others opens a project: it is closed like any other', async () => {
+    const all = [...h.stateListeners]
+    h.stateListeners.clear()
+    h.stateListeners.add((s) => {
+      if (s.kind === 'connected') void store().open(F)
+    })
+    for (const fn of all) h.stateListeners.add(fn)
+    await connect()
+    await settle()
+    expect(opened()).toEqual([F])
+    await store().close()
+    expect(opened()).toEqual([])
   })
 })

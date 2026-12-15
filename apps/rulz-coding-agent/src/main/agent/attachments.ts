@@ -43,8 +43,8 @@ export class AttachmentStore {
    * project changes, so dropProject removes these. In memory only: anything missing here is left to the sweep.
    */
   private unsent = new Map<string, { owner: unknown; project: string }>()
-  /** Attachments being removed right now: they no longer count as stored. */
-  private removing = new Set<string>()
+  /** Attachments removed, or being removed right now, by their folder: they no longer count as stored (an id is never used twice). */
+  private removed = new Set<string>()
   private now: () => number
   private schedule: (fn: () => void, ms: number) => Timer
   private unschedule: (timer: Timer) => void
@@ -172,7 +172,7 @@ export class AttachmentStore {
     } catch (e) { const u = this.uploads.get(uploadId); if (u) await this.discard(u); throw e }
   }
   private async metadata(project: string, id: string): Promise<PdfAttachment | null> {
-    if (!ID.test(id) || this.removing.has(id)) return null
+    if (!ID.test(id) || this.wasRemoved(project, id)) return null
     try {
       const folder = join(this.folder(project), id)
       const stat = await fs.lstat(folder)
@@ -255,7 +255,7 @@ export class AttachmentStore {
         } else if (ID.test(name) && !referenced.has(name)) {
           const st = await fs.lstat(path)
           if (this.now() - st.mtimeMs >= olderThanMs) {
-            await fs.rm(path, { recursive: true, force: true })
+            await this.remove(projectPath, name)
             removed.push(name)
           }
         }
@@ -269,14 +269,20 @@ export class AttachmentStore {
   taken(ids: Iterable<string>): void {
     for (const id of ids) this.unsent.delete(id)
   }
+  /** Whether this attachment was removed since the app started, or is being removed. */
+  wasRemoved(projectPath: string, id: string): boolean {
+    return this.removed.has(join(this.folder(projectPath), id))
+  }
   async remove(projectPath: string, id: string): Promise<void> {
     if (!ID.test(id)) return
     this.unsent.delete(id)
-    this.removing.add(id)
+    const folder = join(this.folder(projectPath), id)
+    this.removed.add(folder)
     try {
-      await fs.rm(join(this.folder(projectPath), id), { recursive: true, force: true })
-    } finally {
-      this.removing.delete(id)
+      await fs.rm(folder, { recursive: true, force: true })
+    } catch (e) {
+      this.removed.delete(folder)
+      throw e
     }
   }
 }

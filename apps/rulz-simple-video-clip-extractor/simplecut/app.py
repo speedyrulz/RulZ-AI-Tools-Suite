@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QStyle, QFrame, QSlider,
 )
 
-from .probe import VideoInfo, needs_clock_check, probe_streams, scan_keyframes, have_ffmpeg
+from .probe import VideoInfo, needs_clock_check, avi_reordered, probe_streams, scan_keyframes, have_ffmpeg
 from .decoder import Decoder, rgb_reformat_args
 from .timeline import Timeline
 from .cropview import VideoView, even
@@ -183,7 +183,8 @@ class ProbeThread(QThread):
         if self._cancelled:
             return
         try:
-            kfs, dts = scan_keyframes(self.path, self._started, lambda: self._cancelled, needs_clock_check(info))
+            kfs, dts = scan_keyframes(self.path, self._started, lambda: self._cancelled,
+                                      needs_clock_check(info), avi_reordered(info))
         except Exception as e:  # noqa: BLE001
             if not self._cancelled:
                 self.keyframes_failed.emit(str(e), self.token)

@@ -59,7 +59,11 @@ folder, with text encoder and VAE).
   and has the same layers as A.
 - **Move into models** (own server) moves the file and its recipe into `models/diffusion_models/merged/` or
   `models/checkpoints/merged/`, so ComfyUI lists it. An existing file is never overwritten; the new one gets `-2`,
-  `-3`... instead.
+  `-3`... instead. When the models folder is on another drive (for example `/mnt/d`), the file is first copied to a
+  hidden `.<name>.rulz-part` file there, checked, and only then given its name, so a stopped move never leaves a
+  half-written model that ComfyUI would list; the original is deleted only after that. A move may take up to an hour.
+- **Refresh models** on the Merge page reloads the server's model lists. They also reload by themselves after a merge,
+  LoRA merge or quantize run puts a file into the models folder, and are retried a few times when loading fails.
 - **Cancel** removes only this merge from the queue or stops it while it runs, also on a server you share.
 
 ![The Merge page with a weighted merge and its checks (made-up files)](docs/screenshots/04-merge-dark.png)
@@ -72,10 +76,16 @@ other modes; they are then applied to the merge result. Up to 10 LoRAs, applied 
 own strength (the slider covers −2 to 2, the number box takes −10 to 10). For a full checkpoint each LoRA also has a
 text-encoder strength.
 
-- **Fit check before baking.** The app reads each LoRA's header: its format (LoRA, LoKr, LoHa, DoRA), rank, and how many
-  of its layers are in model A, also when A stores q, k and v as one fused layer. A LoRA none of whose layers are in A
+- **Fit check before baking.** The app reads each LoRA's header: its format (LoRA, LoKr, LoHa, DoRA, OFT, BOFT), rank
+  (an OFT or BOFT file shows its block size instead), and how many of its layers are in model A, also when A stores q,
+  k and v as one fused layer. A LoRA none of whose layers are in A
   (made for another model type) blocks the bake; one that fits only partly gives a warning. LoRAs with diffusers layer
   names (`transformer.…`) are mapped by ComfyUI itself, so the app cannot check them beforehand and says so.
+- **OFT and BOFT files** (ComfyUI loads both) are checked like LoRAs and can be baked.
+- **Combined files** from the RulZ AI Trainer (several adapters in one file, layers named `rz_…` or `rz2_…`, shown as
+  "Combined (OFT + LoRA + LoKr)") block the bake: ComfyUI's own LoRA loader cannot read them. Load them with the
+  RulZ OFT + LoRA + LoKr Loader node from ComfyUI-RulZnodes instead. The app decides by the layer names, not by the
+  file's metadata.
 - **Check after baking** (own server). ComfyUI logs every LoRA weight it could not place (`lora key not loaded`). The
   app counts these lines for the job and marks the result as failed if any were skipped, with a few of the key names.
   Text-encoder weights in a diffusion-model bake are counted apart, because a diffusion-model file has no text encoder.
@@ -86,8 +96,8 @@ text-encoder strength.
 
 ## Merging LoRAs
 
-The **LoRA merge** page combines two to ten LoRAs into one new LoRA. The app computes it itself, on the CPU in a
-background thread; ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
+The **LoRA merge** page combines two to ten LoRAs into one new LoRA, or shrinks a single LoRA to a smaller rank. The app
+computes it itself, on the CPU in a background thread; ComfyUI does not need to run. It reads the LoRAs from the own server's models folder
 (`models/loras`) and saves the result to `models/loras/merged/`, where ComfyUI lists it.
 
 Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10 to 10; negative weights subtract a LoRA).
@@ -95,19 +105,35 @@ Each LoRA gets a weight (the slider covers −2 to 2, the number box takes −10
 | Result | What it computes |
 | --- | --- |
 | Keep every rank (exact) | Stacks the LoRAs along the rank. The result equals the weighted sum of their changes exactly (up to the saved precision); its rank is the sum of the inputs' ranks, so the file is as large as the inputs together. |
-| Shrink to a smaller rank | Reduces each layer of that exact result to the chosen rank (8 to 512) with an SVD of the small factors, never the full weight matrix. The app reports how much of each layer it kept (mean and lowest). |
+| Shrink to a smaller rank | Reduces each layer of that exact result to the chosen rank (8 to 512) with an SVD of the small factors, never the full weight matrix. The app reports how much of each layer it kept (mean and lowest). One LoRA is enough in this mode. |
 
+- **Shrinking one LoRA.** In **Shrink to a smaller rank** a single LoRA is enough: the result is that LoRA at the chosen
+  rank (times its weight; default 1), saved with a name like `<name>_r32`. In **Keep every rank (exact)** one LoRA is
+  refused, because the result would be the same file. A target rank that is not below the LoRA's rank gets a warning:
+  the file would only change precision. The recipe and the History entry ("Shrink <name> to rank 32") show it was a
+  one-LoRA shrink, and Reopen and Re-run work for it.
+- **Rank table.** In the shrink mode a **Compute** button fills a table before anything is saved: for the target ranks 8,
+  16, 32, 64 and 128 (cut to the LoRA's own rank) and the rank you chose, the share of each layer's change that stays, as
+  a mean and as the lowest layer. It is the same measure the app reports after a shrink, and one calculation per layer
+  gives all ranks. It runs in the background thread with progress and Cancel, works for two or more LoRAs too (the
+  table is for their weighted sum), and starting a merge stops it.
 - **Check before merging.** The app reads each LoRA's header and blocks the merge when a file cannot be merged (LoKr,
-  LoHa, DoRA, LoCon mid weights, full diffs), when the LoRAs use different layer names (different trainers or model
+  LoHa, DoRA, LoCon mid weights, full diffs, OFT, BOFT, and the Trainer's combined files: OFT and BOFT are rotations,
+  not low-rank changes, and cannot be merged with LoRAs here), when the LoRAs use different layer names (different trainers or model
   types), when they share no layer, or when a shared layer has different shapes. It warns when they share less than
-  half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory).
+  half their layers, name different base models, or add up to more than 8 GiB (the app holds them in memory). In the
+  shrink mode (and for the rank table) it also blocks LoRAs whose ranks add up to more than 4096 in one layer.
 - **Check after saving.** The app reads the saved file back and compares 16 of its layers with the weighted sum of the
   inputs. For an exact merge they must agree within the rounding of the saved precision.
 - **Saving.** The result and its `.recipe.json` (inputs, weights, mode, rank, app version, the inputs' header hashes)
   are written in a staging folder under the own server's base folder, then moved into `models/loras/merged/`. An
   existing file is never overwritten; the new one gets `-2`, `-3`... instead. **Cancel** stops the merge and removes
-  only its own partial file.
-- **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers): exact merge 11 s, shrink to rank 32 about 25 s.
+  only its own partial file. If the move into `loras/merged/` fails, the merged LoRA stays in the staging folder and
+  the error says where. Quitting the app during a LoRA merge stops it and removes its partial file.
+- **Speed** (CPU, two MOSS LoRAs of rank 32 with 252 layers, measured with 0.4.0): exact merge 11 s, shrink to rank 32
+  about 25 s. Since 0.18.0 a shrink works from a QR of each layer's factors, which is more exact for badly balanced
+  factors and somewhat slower: one SDXL LoRA of rank 64 with 788 layers (394 MB) took 44 s for the rank table and
+  74 s to shrink to rank 32 (197 MB, mean 98.0% kept, lowest layer 81.5%).
 - LoRA files reached through a symbolic link with an absolute target cannot be read from Windows over
   `\\wsl.localhost\`; use a hard link or a copy in the models folder.
 
@@ -275,7 +301,9 @@ setting up the machine and downloading.
   would skip the destroy. If the engine hangs, its own watchdog process destroys the machine at the time cap.
 - **Destroyed or not:** after every run the app asks vast.ai whether the machine is gone. It says "destroyed" only with
   proof (the engine's own record, or vast.ai no longer listing the machine). Otherwise the run, its History entry and
-  a notice say **Not confirmed destroyed**, with a link to the vast.ai console and **Check again**. At every app start,
+  a notice say **Not confirmed destroyed**, with a link to the vast.ai console and **Check again**. A check that could
+  not finish (the engine stopped, or vast.ai did not answer for one of the run's records) also counts as not confirmed.
+  At every app start,
   rentals of earlier sessions that were not confirmed gone are checked again.
 - **Keys** are stored encrypted with Windows' own data protection, reach WSL only as environment variables, and are
   hidden in every log, error, report and History entry. The app never shows a stored key again.
@@ -354,6 +382,9 @@ The **History** page lists every merge, bake, LoRA merge and sweep, newest first
 - **Remove from history** forgets a merge entry (the saved file stays). **Delete grid** moves a sweep's folder to the
   Recycle Bin.
 
+When a merge, LoRA merge, quantize, measuring or verify run ends (done or failed, not cancelled), the RulZ AI Tools
+Suite launcher shows a notification.
+
 ![The History page (made-up files)](docs/screenshots/12-history-dark.png)
 
 ## Requirements
@@ -371,6 +402,20 @@ Windows' own data protection in the app's data folder (`keys.json`). Paste a key
 .env file** (for example the Model Quantization Optimizer's own): it reads `VAST_API_KEY`, `HF_TOKEN` and
 `CIVITAI_TOKEN`. A stored key is never shown again; the card only says whether it is set, and **Replace the stored
 key** or an empty Save changes or clears it. Keys shorter than 16 characters are refused.
+
+**Where a key comes from:** the key saved in this app always wins. Where the app has none, it falls back to the
+environment (`VAST_API_KEY`; `HF_TOKEN`, then `HUGGING_FACE_HUB_TOKEN`; `CIVITAI_TOKEN`) and then to the files the suite
+launcher and the other RulZ apps share (Hugging Face's `token` file, honouring `HF_TOKEN_PATH`, `HF_HOME` and
+`XDG_CACHE_HOME`; `~/.config/vastai/vast_api_key`, then `~/.vast_api_key`; `~/.rulztrainer/civitai_token.json`). A value
+there must be one line of 4 to 512 printable characters without spaces or it counts as not set; a
+set but malformed environment value is not set (the files are not tried), and of the two vast.ai files the first one that
+has any text decides. The card says for each key whether it is set in this app, comes from the environment or is saved on
+this PC, and warns when the key saved in the app cannot be read (the app then uses what the environment or the PC gives).
+Save and Clear change only the app's own key; the others are never written or deleted. Without Windows encryption a key
+cannot be saved in the app, but a rental still works with keys from the environment or the PC files. A Hugging Face or
+Civitai token that comes from the environment or this PC is still sent to a rented machine when **Send Hugging Face and
+Civitai tokens** is on: the confirmation names where each token comes from, and it is asked again when a token's source
+changes (for example after you clear the app's token and the PC's takes over).
 
 **App SSH key:** **Create** makes the app's own key pair in WSL (`~/.rulz-model-merger/ssh`), used only for its
 rentals. **Copy** copies the public key; **Add to my vast.ai account** adds it there after you confirm.
@@ -443,11 +488,16 @@ npm test
 
 ## Limits of this version
 
-- Merging and baking have been run on the CPU only. A sweep of one LoRA's strength has run on a GPU (RTX 4060 Ti);
-  ratio and multiplier sweeps and seed rows have not been tried on a GPU yet.
+- On a GPU (RTX 4060 Ti) the app has run one weighted merge of two int8 models (FLUX.3 Klein, 62 s), a ratio sweep
+  with two seed rows, and a sweep of one LoRA's strength. Baking has been run on the CPU only, and multiplier sweeps
+  have not been tried on a GPU yet.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
-- The Results and History pages have been tried with made-up data in the built window, not yet with real renders.
+- The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps
+  only with made-up data.
+- Shrinking one LoRA and the rank table (0.18.0) have run on a real LoRA outside the window; the page itself and its
+  worker thread have not been tried in the running app yet. The OFT check has run on real files: ComfyUI applied an
+  OFT file to Krea 2 on the CPU (all 64 layers, none skipped), but no OFT has been baked through the app yet.
 - The own server runs bash without a login shell, so variables set in `~/.bashrc` (for example CUDA paths) are not
   read. ComfyUI on the CPU and on a GPU with the venv's own CUDA libraries does not need them.
 - Quantizing has been run end to end on the CPU with one model (Qwen-Image 2.1 Turbo), and measuring, verifying and a

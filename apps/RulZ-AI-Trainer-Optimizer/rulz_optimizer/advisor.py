@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,13 +62,35 @@ class AdvisorResult:
     seconds: float
 
 
+AVAILABLE_SECONDS = 30.0  # how long available() remembers its answer: a newly installed CLI shows up after this
+_available_lock = threading.Lock()
+_available: tuple[float, tuple[str | None, str | None], dict[str, Path | None]] | None = None
+
+
 def available() -> dict[str, Path | None]:
-    """Where each CLI is (shutil.which resolves Windows .cmd and .exe shims), None when it is not installed."""
-    found: dict[str, Path | None] = {}
-    for name in PROVIDERS:
-        path = shutil.which(name)
-        found[name] = Path(path) if path else None
-    return found
+    """Where each CLI is (shutil.which resolves Windows .cmd and .exe shims), None when it is not installed.
+    Remembered for AVAILABLE_SECONDS while PATH stays the same: looking through a long PATH takes about 100 ms and one
+    page load asks twice. ask() looks for itself, so it never runs on an old answer."""
+    global _available
+    path_now = (os.environ.get("PATH"), os.environ.get("PATHEXT"))
+    with _available_lock:
+        if _available is not None:
+            at, path_then, found = _available
+            if path_then == path_now and time.monotonic() - at < AVAILABLE_SECONDS:
+                return dict(found)
+        found = {}
+        for name in PROVIDERS:
+            path = shutil.which(name)
+            found[name] = Path(path) if path else None
+        _available = (time.monotonic(), path_now, found)
+        return dict(found)
+
+
+def forget_available() -> None:
+    """Makes the next available() look again."""
+    global _available
+    with _available_lock:
+        _available = None
 
 
 # ---------------------------------------------------------------------------------------------------------------------

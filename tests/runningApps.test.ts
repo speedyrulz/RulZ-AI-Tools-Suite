@@ -1413,3 +1413,12 @@ describe('an app located by its .bat file (runsNow)', () => {
     expect(await m.runsNow(CAP)).toBeNull()
   })
 })
+
+describe('two apps in one folder (runsNow)', () => {
+  it('can be told only while nothing runs there', async () => {
+    const m = await manager([CAP, WIN], () => ({ dir: dirOf(CAP), managed: false }))
+    expect([...(await m.runsNowAll([CAP, WIN])).values()]).toEqual([false, false])
+    pcs = [proc(7, 99, CAP, '.venv\\Scripts\\pythonw.exe')]
+    expect([...(await m.runsNowAll([CAP, WIN])).values()]).toEqual([null, null])
+  })
+})

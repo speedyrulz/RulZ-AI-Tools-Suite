@@ -488,11 +488,13 @@ npm test
 
 ## Limits of this version
 
-- Merging and baking have been run on the CPU only. A sweep of one LoRA's strength has run on a GPU (RTX 4060 Ti);
-  ratio and multiplier sweeps and seed rows have not been tried on a GPU yet.
+- On a GPU (RTX 4060 Ti) the app has run one weighted merge of two int8 models (FLUX.3 Klein, 62 s), a ratio sweep
+  with two seed rows, and a sweep of one LoRA's strength. Baking has been run on the CPU only, and multiplier sweeps
+  have not been tried on a GPU yet.
 - The Sweep page has been tested with 12 real workflows (Krea 2, Qwen-Image 2.1, FLUX.2 Klein); other workflow shapes
   may not be read correctly, and the app then says what it could not find.
-- The Results and History pages have been tried with made-up data in the built window, not yet with real renders.
+- The Results page and reopening a sweep from History have been tried with one real sweep (6 images); larger sweeps
+  only with made-up data.
 - Shrinking one LoRA and the rank table (0.18.0) have run on a real LoRA outside the window; the page itself and its
   worker thread have not been tried in the running app yet. The OFT check has run on real files: ComfyUI applied an
   OFT file to Krea 2 on the CPU (all 64 layers, none skipped), but no OFT has been baked through the app yet.

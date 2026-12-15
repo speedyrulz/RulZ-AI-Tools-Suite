@@ -129,14 +129,15 @@ def test_every_out_keyframe_keeps_the_frames_before_it(source, tmp_path, kind, e
 
 
 def test_a_closed_gop_cut_runs_the_same_command_as_before(source):
-    """(The expected times are the ones 1.12.0 used.)"""
-    for ext, ss, t in (("mp4", "0.800000", "1.533333"), ("mkv", "0.931435", "1.401565"),
-                       ("ts", "0.823223", "1.533333")):
+    """(The expected times are the ones 1.12.0 used; since 1.13.2 an MKV's clock starts at In.)"""
+    for ext, clock, ss, t in (("mp4", [], "0.800000", "1.533333"),
+                              ("mkv", ["-itsoffset", "0.131435"], "0.931435", "1.533000"),
+                              ("ts", [], "0.823223", "1.533333")):
         info = source("closed", ext).info
         out = os.path.abspath(f"cut.{ext}")
         assert build_command(info, info.keyframes[1], info.keyframes[3], out, LOSSLESS) == [
-            "ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1", "-ss", ss, "-i", info.path, "-t", t,
-            "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero",
+            "ffmpeg", "-y", "-hide_banner", "-nostats", "-progress", "pipe:1", *clock, "-ss", ss, "-i", info.path,
+            "-t", t, "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero",
             *(["-movflags", "+faststart"] if ext == "mp4" else []), out]
 
 
@@ -187,8 +188,8 @@ def test_avi_keeps_them_for_the_codecs_whose_frame_times_can_be_rebuilt(source, 
         job = run_cut(src.info, a, b, tmp_path / "cut.avi")
         assert hashes(str(tmp_path / "cut.avi")) == src.wanted(a, b + 0.01)
         assert job.warning == export.EXTRA_FRAME
-    # H.264 and HEVC: as before, half a frame in front of the keyframe's own dts
-    info = VideoInfo(path="in.avi", fps=25.0, duration=10.0, container="avi", codec="h264", has_b_frames=2,
+    # a codec the scan finds no open GOPs for: half a frame in front of the keyframe's own dts
+    info = VideoInfo(path="in.avi", fps=25.0, duration=10.0, container="avi", codec="vc1", has_b_frames=2,
                      keyframes=[0.0, 2.0, 4.0], keyframe_dts={0.0: 0.0, 2.0: 1.96, 4.0: 3.96}, open_cuts={4.0: 3.99})
     cmd = build_command(info, 0.0, 4.0, "o.avi", LOSSLESS)
     assert cmd[cmd.index("-t") + 1] == "3.940000" and not export.has_extra_frame(info, 4.0)

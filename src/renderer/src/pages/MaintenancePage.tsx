@@ -1,5 +1,5 @@
 import { AlertTriangle, ArrowLeft, CheckCircle2, ClipboardCopy, FolderOpen, HardDrive, Loader2, Stethoscope, Trash2, Wrench, XCircle } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { findApp } from '@shared/catalog'
 import {
@@ -14,7 +14,8 @@ import {
   type DiskReport,
   type Level
 } from '@shared/maintenance'
-import { Button, Dialog } from '../components/ui'
+import { SettingsBackup } from '../components/SettingsBackup'
+import { Button, Dialog, Section } from '../components/ui'
 import { invoke, on } from '../lib/api'
 import { cn, formatBytes } from '../lib/format'
 import { act, isActive, useApps } from '../stores/apps'
@@ -29,22 +30,6 @@ function Status({ level, className }: { level: Level; className?: string }) {
     <span className={cn('inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-medium whitespace-nowrap', LEVEL_COLOR[level], className)}>
       <Icon className="size-4" aria-hidden /> {LEVEL_WORD[level]}
     </span>
-  )
-}
-
-function Section({ icon, title, hint, actions, children }: { icon: ReactNode; title: string; hint?: string; actions?: ReactNode; children?: ReactNode }) {
-  return (
-    <section className="mt-6 rounded-2xl border border-border bg-panel">
-      <div className="flex flex-wrap items-center gap-3 px-6 py-4">
-        <span className="text-muted [&>svg]:size-5">{icon}</span>
-        <div className="min-w-[240px] flex-1">
-          <h2 className="font-[family-name:var(--font-display)] text-lg font-semibold">{title}</h2>
-          {hint && <p className="text-[13px] text-muted">{hint}</p>}
-        </div>
-        <div className="flex items-center gap-2">{actions}</div>
-      </div>
-      {children}
-    </section>
   )
 }
 
@@ -494,6 +479,7 @@ export function MaintenancePage({ onBack, onOpenApp }: { onBack: () => void; onO
         <HealthCheck />
         <DiskUse onOpenApp={onOpenApp} />
         <CleanUp />
+        <SettingsBackup />
       </div>
     </>
   )
