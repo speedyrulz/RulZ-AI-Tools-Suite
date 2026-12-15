@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { acceleratorFromKey, acceleratorLabel } from '@shared/accelerator'
 import type { AppInfo, GitHubLimitStatus, GitHubTokenStatus, KeyName, KeyResult, KeysStatus, KeyStatus } from '@shared/ipc'
 import { TRAY_MEMORY_MB } from '@shared/tray'
+import { idleWarningHint, idleWarningOn } from '../lib/rentals'
 import { errorMessage, invoke } from '../lib/api'
 import { act, useApps } from '../stores/apps'
 import { RequirementList } from './Requirements'
@@ -97,6 +98,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               onChange={(v) => void act(() => update({ startWithWindows: v }))}
             />
           )}
+          <Toggle
+            label="Warn about idle rentals"
+            hint={settings.trayMode === true ? idleWarningHint() : `${idleWarningHint()} Needs the launcher in the tray: turn that on first.`}
+            checked={idleWarningOn(settings.warnIdleRentals)}
+            disabled={settings.trayMode !== true}
+            onChange={(v) => void act(() => update({ warnIdleRentals: v }))}
+          />
           <ShortcutField value={settings.quickLaunchKey ?? null} onSave={(key) => update({ quickLaunchKey: key })} />
           <Toggle
             label="Get the latest READMEs and screenshots from GitHub"
@@ -530,14 +538,26 @@ function KeyField({
   )
 }
 
-function Toggle({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+function Toggle({
+  label,
+  hint,
+  checked,
+  onChange,
+  disabled
+}: {
+  label: string
+  hint?: string
+  checked: boolean
+  onChange: (v: boolean) => void
+  disabled?: boolean
+}) {
   return (
     <div className="flex items-center justify-between gap-4">
-      <div>
+      <div className={disabled ? 'opacity-60' : undefined}>
         <div className="text-sm">{label}</div>
         {hint && <div className="text-xs text-faint">{hint}</div>}
       </div>
-      <Switch checked={checked} onChange={onChange} />
+      <Switch checked={checked} onChange={onChange} disabled={disabled} aria-label={label} />
     </div>
   )
 }

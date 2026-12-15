@@ -134,6 +134,23 @@ The **Maintenance** button (the stethoscope) in the top bar opens a page with th
   **Open folder** button: it can be the only copy of the app or hold its old models, so you check it and delete it
   yourself.
 
+The **Rentals** button (the cloud with a cog) in the top bar opens a page that lists every instance on the vast.ai
+account of the key saved in Settings, Keys. Apps with their own key may use another account, so the page never says
+that nothing is rented. Each instance shows its GPU, its status (an icon and a word), its id and label, which RulZ app's
+label it carries (or that it has none), the price per hour, the running time, the cost as "up to about" (time spent
+stopped bills only the disk, and data traffic is extra), the GPU use, and whether its machine is a favorite or ignored.
+The header adds up what the running instances cost per hour; the disks of stopped instances, which still bill, are
+shown apart. A stopped instance says so, and an instance whose GPU stayed under 5% for 30 minutes is marked as possibly
+idle, because it may also be downloading or uploading. **Ignore machine** puts the instance's machine on the shared
+ignored list (**Stop ignoring** takes it off); it does not stop the instance. **Destroy…** asks first: the question
+reads the instance again from vast.ai, says that everything on it is deleted and cannot be brought back, and has Cancel
+selected, so Enter never destroys. An instance that no RulZ app labelled needs a tick box, "I know what this instance
+is". Nothing is ever destroyed automatically, and a Destroy is sent only once: if the answer is unclear, you check
+vast.ai yourself. How the last Destroy ended stays on the page until you dismiss it, and quitting the launcher while one
+runs asks first. **Settings** has a **Warn about idle rentals** switch (on by default, and usable while the launcher
+stays in the tray): it checks vast.ai every 5 minutes and shows a Windows notification when a rented GPU was under 5%
+for 30 minutes. It only warns.
+
 The launcher asks GitHub for updates, READMEs and its own new versions. Without a token GitHub allows 60 of those
 requests an hour from your internet connection; paste a **GitHub token** in Settings to raise that to 5,000. A
 fine-grained token with read-only access to public repositories is enough. The launcher keeps it encrypted on this PC

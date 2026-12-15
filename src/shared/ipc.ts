@@ -1,6 +1,7 @@
 // Single source of truth for IPC channels between the renderer and the main process.
 import type { OpenAppRequest } from './launchRequest'
 import type { CheckRow, CleanupList, CleanupResult, DiskProgress, DiskReport } from './maintenance'
+import type { DestroyAsk, DestroyResult, RentalsAnswer, RentalsState } from './rentals'
 import type {
   AppView,
   InstallOptions,
@@ -180,10 +181,24 @@ export interface IpcInvoke {
   'maintenance:cleanup': (confirmId: string, itemIds: string[]) => CleanupResult
   /** Opens a kept ".rulz-old" folder in Explorer. Only those folders. */
   'maintenance:openFolder': (path: string) => void
+
+  /** The instances on the vast.ai account as last read; asks vast.ai nothing. */
+  'rentals:state': () => RentalsState
+  /** Reads the list now (joins a read that is under way). Never throws: what went wrong is in the state. */
+  'rentals:refresh': () => RentalsState
+  /** The Rentals page was opened (reads now, then every 5 minutes) or left. */
+  'rentals:watch': (open: boolean) => RentalsState
+  /** Reads one instance again and gives what the Destroy question shows, with a single-use confirm id. */
+  'rentals:prepareDestroy': (id: number) => RentalsAnswer<DestroyAsk>
+  /** Destroys the instance of that confirm id, if it is still the same one. One request, never repeated. Never throws. */
+  'rentals:destroy': (confirmId: string) => DestroyResult
+  /** Adds the machine of this instance to the shared ignored list, or takes it off. Never throws. */
+  'rentals:setIgnored': (id: number, ignored: boolean) => RentalsAnswer<RentalsState>
 }
 
 /** Push channels (webContents.send → ipcRenderer.on). */
 export interface IpcEvents {
+  'rentals:changed': RentalsState
   'self:progress': number
   'apps:changed': AppView[]
   'job:update': JobState

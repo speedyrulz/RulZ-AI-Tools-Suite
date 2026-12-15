@@ -9,9 +9,11 @@ from __future__ import annotations
 import filecmp
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import checks
 from .db import Database
 
 Progress = Callable[[int, int, str], None]
@@ -48,7 +50,9 @@ class TransferResult:
 
 
 def _norm(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path))
+    """The path with links, junctions and mapped drives resolved where Windows can, and case folded: two spellings
+    of one folder compare equal. Can wait on an unreachable network folder: not for the UI thread per keystroke."""
+    return os.path.normcase(os.path.realpath(path))
 
 
 def _same_drive(a: str, b: str) -> bool:
@@ -66,7 +70,7 @@ def _library_folder(db: Database, dest: str):
             return row, []
         prefix = root.rstrip("\\/") + os.sep
         if norm.startswith(prefix):
-            rest = os.path.abspath(dest)[len(os.path.abspath(row["path"]).rstrip("\\/")) + 1:]
+            rest = os.path.realpath(dest)[len(os.path.realpath(row["path"]).rstrip("\\/")) + 1:]
             return row, [p for p in rest.replace("/", os.sep).split(os.sep) if p]
     return None
 
@@ -74,6 +78,12 @@ def _library_folder(db: Database, dest: str):
 def inside_library(db: Database, dest: str) -> bool:
     """True if ``dest`` is a library folder or inside one (the scan afterwards will see what lands there)."""
     return _library_folder(db, dest) is not None
+
+
+def contains(folder: str, path: str) -> bool:
+    """True if ``path`` is ``folder`` or inside it (links and case resolved as in ``_norm``)."""
+    f, p = _norm(folder), _norm(path)
+    return p == f or p.startswith(f.rstrip("\\/") + os.sep)
 
 
 def _scan_view(row, parts: list[str]) -> tuple[int, str] | None:
@@ -116,13 +126,13 @@ def _candidates(name: str):
         n += 1
 
 
-def _temp_name(dest: str, name: str) -> str:
-    n = 0
-    while True:
-        tmp = os.path.join(dest, f".{name}.rulz-part" if n == 0 else f".{name}.{n}.rulz-part")
-        if not os.path.lexists(tmp):
-            return tmp
-        n += 1
+def _new_temp(dest: str, name: str) -> str:
+    """A new, empty temporary file in ``dest`` for this call alone: created exclusively under a random name (no
+    existing file or link is ever opened), closed (Windows can't rename an open file). The leading dot keeps the
+    scan away from it. Only the call that made it ever removes it."""
+    fd, tmp = tempfile.mkstemp(dir=dest, prefix=f".{name[:60]}.", suffix=".rulz-part")
+    os.close(fd)
+    return tmp
 
 
 def _remove_quietly(path: str) -> None:
@@ -132,25 +142,35 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _copy_in(src: str, dest: str, name: str, taken: set[str]) -> str:
+def _copy_in(src: str, dest: str, name: str, taken: set[str], sidecars: set[str] | None = None) -> str:
     """Copy ``src`` into ``dest`` under a free name; returns the final path. The copy is complete (same
     size) before it gets its name; on any failure nothing is left behind."""
     size = os.path.getsize(src)
-    tmp = _temp_name(dest, name)
+    tmp = _new_temp(dest, name)
     try:
         shutil.copy2(src, tmp)
         if os.path.getsize(tmp) != size:
             raise OSError("the copy came out a different size than the original")
-        return _take_name(tmp, dest, name, taken)
+        return _take_name(tmp, dest, name, taken, sidecars)
     except BaseException:
         _remove_quietly(tmp)
         raise
 
 
-def _take_name(src: str, dest: str, name: str, taken: set[str]) -> str:
-    """Rename ``src`` to the first free name like ``name``; returns the final path."""
+def _sidecar_name(name: str) -> str:
+    """The sidecar a photo called ``name`` would have, in lower case (``A.jpg`` -> ``a.xmp``, as in ``xmp.py``)."""
+    return os.path.splitext(name)[0].lower() + ".xmp"
+
+
+def _take_name(src: str, dest: str, name: str, taken: set[str], sidecars: set[str] | None = None) -> str:
+    """Rename ``src`` to the first free name like ``name``; returns the final path. ``sidecars`` (Copy to folder):
+    the ``.xmp`` names that are spoken for, by a file in the folder or by a photo this batch put there. A name whose
+    sidecar is one of them is not free: the photo would get a sidecar that belongs to another picture."""
     for cand in _candidates(name):
         if cand.lower() in taken:
+            continue
+        if sidecars is not None and (_sidecar_name(cand) in sidecars or os.path.lexists(
+                os.path.join(dest, os.path.splitext(cand)[0] + ".xmp"))):  # on disk: made since the folder was listed
             continue
         final = os.path.join(dest, cand)
         try:
@@ -159,6 +179,8 @@ def _take_name(src: str, dest: str, name: str, taken: set[str]) -> str:
             taken.add(cand.lower())
             continue
         taken.add(cand.lower())
+        if sidecars is not None:
+            sidecars.add(_sidecar_name(cand))
         return final
     raise OSError("no free name")  # unreachable
 
@@ -186,10 +208,21 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
         res.skipped = len(ids)
         res.problems.append((dest_dir, f"the folder can't be used ({_why(e)})"))
         return res
+    sidecars = {n for n in taken if n.endswith(".xmp")}
     dest_norm = _norm(dest_dir)
     # Names a stale row already has there (a file that was deleted but not scanned yet) must not be reused.
-    for r in db.q("SELECT path FROM photos"):
-        if _norm(os.path.dirname(r["path"])) == dest_norm:
+    # Each folder is resolved once (a library has far fewer folders than photos), and Cancel works here too.
+    folder_norms: dict[str, str] = {}
+    for n, r in enumerate(db.q("SELECT path FROM photos")):
+        if n % 200 == 0 and should_stop():
+            res.stopped = True
+            res.skipped = len(ids)
+            return res
+        folder = os.path.dirname(r["path"])
+        norm = folder_norms.get(folder)
+        if norm is None:
+            norm = folder_norms[folder] = _norm(folder)
+        if norm == dest_norm:
             taken.add(os.path.basename(r["path"]).lower())
     target = None  # where a move keeps the row: (folder id, folder path as scanned)
     if not keep_originals:
@@ -205,7 +238,7 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
             break
         if progress is not None:
             progress(n, len(ids), f"{verb} photos… {n + 1:,} of {len(ids):,}")
-        row = db.one("SELECT id, path FROM photos WHERE id=?", (pid,))
+        row = db.one("SELECT id, path, size, mtime FROM photos WHERE id=?", (pid,))
         if row is None:
             res.skipped += 1
             res.problems.append((f"photo {pid}", "it is no longer in your library"))
@@ -225,8 +258,15 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
             res.skipped += 1
             res.problems.append((src, "it is already in that folder"))
             continue
+        # A file replaced since the last scan: a move that keeps the row would give it the new size and time, and the
+        # old faces would look current. Only the file counts here: a photo still waiting for its faces can go
+        # anywhere. A copy, or a move out of the library, keeps no row.
+        if target is not None and checks.stale_reason(src, row["size"], row["mtime"], 1, None) is not None:
+            res.skipped += 1
+            res.problems.append((src, "changed since the last scan; scan first"))
+            continue
         try:
-            _one(db, res, row, src, name, dest_dir, keep_originals, target, taken)
+            _one(db, res, row, src, name, dest_dir, keep_originals, target, taken, sidecars)
         except Exception as e:  # this photo stays as it was; the rest carry on
             res.skipped += 1
             res.problems.append((src, _why(e)))
@@ -242,16 +282,16 @@ def _why(e: BaseException) -> str:
 
 
 def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: str, keep: bool,
-         target, taken: set[str]) -> None:
+         target, taken: set[str], sidecars: set[str]) -> None:
     if keep:
-        _copy_in(src, dest_dir, name, taken)
+        _copy_in(src, dest_dir, name, taken, sidecars)
         res.copied += 1
         return
     # A move into a library folder must update the photo's row: the scan only recognizes a move inside one
     # library folder, so a row left on the old path would be dropped with its names. So the file and the
     # row change together, and when the row can't be updated the file goes back (or the copy is removed).
     if _same_drive(src, dest_dir):
-        final = _take_name(src, dest_dir, name, taken)
+        final = _take_name(src, dest_dir, name, taken, sidecars)
         if target is not None:
             try:
                 _point_row(db, row, target, final)
@@ -268,7 +308,7 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                 return
         res.moved += 1
     else:
-        final = _copy_in(src, dest_dir, name, taken)
+        final = _copy_in(src, dest_dir, name, taken, sidecars)
         # The original goes only once the copy reads back the same byte for byte (a flaky drive can write
         # a copy of the right size with wrong contents). A copy that doesn't match is removed again.
         try:

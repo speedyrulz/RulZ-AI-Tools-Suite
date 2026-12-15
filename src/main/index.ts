@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, protocol, safeStorage, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, nativeTheme, net, Notification, protocol, safeStorage, screen, shell } from 'electron'
 import { existsSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { cleanAccelerator } from '@shared/accelerator'
 import { findApp } from '@shared/catalog'
@@ -27,12 +28,15 @@ import { latestPhoneApp } from './phoneApp'
 import { nvidiaStatus } from './process'
 import { QuickBox } from './quickBox'
 import { HOTKEY_TAKEN, QuickKey } from './quickKey'
+import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
-import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, systemMode } from './tray'
+import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
+import { demoRentals, VastApi, type Timers } from './vastApi'
+import { machineListPath, readMachines, setIgnored } from './vastMachines'
 import { cleanWindowState, quitAfterFlush, startBounds, trackWindowState, type StartBounds } from './windowState'
 
 const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
@@ -340,6 +344,50 @@ async function main(): Promise<void> {
     log
   })
 
+  // ---- Rentals: the vast.ai account's instances (see rentals.ts) ----
+  const timers: Timers = {
+    set: (fn, ms) => setTimeout(fn, ms),
+    clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+  }
+  // vast.ai, the key and the shared machine list are reached only by the installed launcher on its normal profile. Any
+  // other run never makes the real client: it shows <userData>/rentals-demo.json, or a PC without a key. Its machine
+  // list has a name of its own, because a dev run's userData can be the folder of the real list.
+  const vast =
+    sysMode === 'real'
+      ? {
+          api: new VastApi({ fetch: (url, init) => net.fetch(url, init), timers }),
+          readKey: () => keys.readVast(),
+          machines: machineListPath(process.env, app.getPath('appData'))
+        }
+      : {
+          ...demoRentals(async () => JSON.parse(await readFile(join(userData, 'rentals-demo.json'), 'utf8')) as unknown),
+          machines: join(userData, 'rentals-demo-machines.json')
+        }
+  /** Kept while it shows: a collected one would lose its click. */
+  let idleNotification: Notification | null = null
+  const rentals = new Rentals({
+    api: vast.api,
+    readKey: vast.readKey,
+    readMachines: () => readMachines(vast.machines),
+    setIgnored: (change) => setIgnored(vast.machines, change),
+    ignoreOff: sysMode === 'off',
+    now: () => Date.now(),
+    timers,
+    emit: (state) => broadcast('rentals:changed', state),
+    notify: ({ title, body }) => {
+      if (!Notification.isSupported()) return
+      const note = new Notification({ title, body })
+      note.on('click', () => requests.openFromOutside())
+      idleNotification = note
+      idleNotification.show()
+    },
+    background: sysMode === 'real',
+    trayOn: trayActive,
+    warnIdle: () => store.getSettings().warnIdleRentals !== false
+  })
+  const mainVisible = (): boolean =>
+    !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()
+
   /** Once, for a window start and a tray start alike (not for a headless start from the jump list until it opens the window). */
   const interactive = (): void => {
     // Newer READMEs and screenshots follow their own setting (the update check runs this too, sharing the request).
@@ -348,6 +396,7 @@ async function main(): Promise<void> {
       else void apps.syncCatalog(false)
     })
     ensureTray()
+    rentals.settingsChanged()
     quickKey.start(store.getSettings().quickLaunchKey ?? null)
   }
 
@@ -366,6 +415,7 @@ async function main(): Promise<void> {
       else removeTray()
     }
     if ('trayMode' in patch || 'startWithWindows' in patch) applyLoginItem()
+    if ('trayMode' in patch || 'warnIdleRentals' in patch) rentals.settingsChanged()
     return next
   }
   handle('settings:update', async (patch) => {
@@ -429,6 +479,8 @@ async function main(): Promise<void> {
       return await keys.save(name, value)
     } catch {
       return { ok: false, message: 'The key could not be saved on this PC.' }
+    } finally {
+      if (name === 'vast') rentals.keyChanged()
     }
   })
   handle('keys:clear', async (name) => {
@@ -436,6 +488,8 @@ async function main(): Promise<void> {
       return await keys.clear(name)
     } catch {
       return { ok: false, message: 'The saved key could not be removed.' }
+    } finally {
+      if (name === 'vast') rentals.keyChanged()
     }
   })
 
@@ -459,14 +513,16 @@ async function main(): Promise<void> {
   handle('apps:launch', async (id) => {
     await apps.launch(id)
     // The app runs on its own, so the launcher can go (to the tray, when it is on). Not while an install is still
-    // running: quitting would cancel it. Only the Launch button: starts from the tray, the quick box or the jump list don't.
-    if (store.getSettings().closeOnLaunch && !apps.hasActiveJobs()) {
+    // running: quitting would cancel it. Nor during a Destroy on the Rentals page: its outcome would be lost. Only the
+    // Launch button: starts from the tray, the quick box or the jump list don't.
+    const busy = (): boolean => apps.hasActiveJobs() || rentals.destroyRunning() > 0
+    if (store.getSettings().closeOnLaunch && !busy()) {
       // One at a time, and called off when the window is brought back in the meantime (see showWindow).
       if (launchCloseTimer) clearTimeout(launchCloseTimer)
       launchCloseTimer = setTimeout(() => {
         launchCloseTimer = null
         // Looked at again: an install started (or the setting turned off) in the meantime keeps the launcher as it is.
-        if (!store.getSettings().closeOnLaunch || apps.hasActiveJobs()) return
+        if (!store.getSettings().closeOnLaunch || busy()) return
         if (trayActive()) hideMain()
         else app.quit()
       }, 800)
@@ -522,6 +578,17 @@ async function main(): Promise<void> {
   handle('maintenance:openFolder', (path) => maintenance.openKept(path))
   handle('apps:log', (id) => apps.getLog(id))
 
+  // The Rentals page. What comes from the window is checked in rentals.ts (ids, the confirm id); none of these throws.
+  handle('rentals:state', () => rentals.state())
+  handle('rentals:refresh', () => rentals.refresh())
+  handle('rentals:watch', (open) => {
+    rentals.setVisible(mainVisible())
+    return rentals.watch(open === true)
+  })
+  handle('rentals:prepareDestroy', (id) => rentals.prepareDestroy(id))
+  handle('rentals:destroy', (confirmId) => rentals.destroy(confirmId))
+  handle('rentals:setIgnored', (id, ignored) => rentals.setIgnored(id, ignored))
+
   handle('phone:latest', (id) => latestPhoneApp(id))
 
   handle('self:check', (force) => checkSelfUpdate(store, !!force).catch(() => null))
@@ -530,7 +597,11 @@ async function main(): Promise<void> {
       // Installs the update this process found on GitHub; the window only says which one.
       const known = offeredUpdate(u.tag)
       if (!known) throw new Error('Check for updates again, then update.')
-      await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => apps.activeJobNames())
+      await installSelfUpdate(known, (f) => broadcast('self:progress', f), () => {
+        // (asked before the download and again before the updater starts: it ends in a quit)
+        if (rentals.destroyRunning()) throw new Error('A vast.ai instance is still being destroyed. Update the launcher when that is done.')
+        return apps.activeJobNames()
+      })
     } catch (e) {
       broadcast('self:progress', -1)
       throw e
@@ -548,30 +619,31 @@ async function main(): Promise<void> {
 
   // Quitting mid-install would leave pip, git or a setup program running on their own, with a half-made install
   // behind; ask first, and cancel the jobs properly when the answer is to quit.
+  /** The quit is certain (see quitDecision): nothing is asked any more. Only set together with rentals.close(). */
   let quitting = false
   /** "Cancel install and quit" was chosen and the jobs are still being stopped: a further quit waits for that. */
   let cancelling = false
   /** The question is open: a second quit (the tray's Quit again) must not open a second one on top. */
   let asking = false
   const confirmQuit = (): boolean => {
-    const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking })
+    const destroyRun = rentals.destroyRunning()
+    const destroying = destroyRun > 0
+    const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking, destroying })
     if (decision === 'quit') return true
     // Windows is shutting down or signing out: never hold it up with a question. The jobs end with the session.
     if (decision === 'stop-and-quit') {
       quitting = true
+      rentals.close()
       void apps.cancelAll().catch(() => undefined)
       return true
     }
     // The quit comes by itself once the jobs are stopped (below, at most 15 s); quitting now would leave them running
     // half-stopped. The open question is not asked twice.
     if (decision === 'wait') return false
-    const names = apps.activeJobNames()
     const options: Electron.MessageBoxSyncOptions = {
       type: 'warning',
       title: 'RulZ AI Tools Suite',
-      message: `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} still being installed or updated.`,
-      detail: 'Quitting now cancels it. You can install or repair it again later.',
-      buttons: ['Keep installing', 'Cancel install and quit'],
+      ...quitQuestion(decision === 'ask' ? apps.activeJobNames() : [], destroying),
       defaultId: 0,
       cancelId: 0,
       noLink: true
@@ -587,6 +659,14 @@ async function main(): Promise<void> {
       asking = false
     }
     if (choice !== 1) return false
+    // Nothing is closed yet, so an answer to this second question can still keep the launcher as it was.
+    if (askAgain({ decision, destroyRun }, { hasJobs: apps.hasActiveJobs(), destroyRun: rentals.destroyRunning() })) return confirmQuit()
+    // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked.
+    rentals.close()
+    if (decision === 'ask-destroy') {
+      quitting = true
+      return true
+    }
     cancelling = true
     void apps.cancelAll().finally(() => {
       cancelling = false
@@ -603,6 +683,9 @@ async function main(): Promise<void> {
       return
     }
     realQuit = true
+    // The windows close next, each asking confirmQuit: a Destroy or install begun since must not stop a quit half-way.
+    quitting = true
+    rentals.close()
     requests.markQuitting()
   })
 
@@ -619,12 +702,24 @@ async function main(): Promise<void> {
       windowShown = true
     })
     // The running apps are looked for only while the window can be seen (not hidden to the tray, minimized or closed).
-    const watch = (): void => apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+    // The Rentals page's reads likewise.
+    const watch = (): void => {
+      apps.setWatching(!win.isDestroyed() && win.isVisible() && !win.isMinimized())
+      rentals.setVisible(mainVisible())
+    }
     win.on('show', watch)
     win.on('hide', watch)
     win.on('minimize', watch)
     win.on('restore', watch)
-    win.on('closed', () => apps.setWatching(false))
+    win.on('closed', () => {
+      apps.setWatching(false)
+      rentals.setVisible(false)
+      rentals.watch(false)
+    })
+    // A page that was reloaded or crashed never says that it was left. (did-navigate, not did-start-navigation: that
+    // one also comes for a link that is then opened in the browser instead.)
+    win.webContents.on('did-navigate', () => rentals.watch(false))
+    win.webContents.on('render-process-gone', () => rentals.watch(false))
     // (The start-up work, finding installs and the update check, runs in `interactive`, once.)
     win.on('close', (e) => {
       // With the tray: hidden, and nothing is asked (nothing is quitting). Without it, or on the real quit: as before.
@@ -655,6 +750,7 @@ async function main(): Promise<void> {
   app.on('will-quit', () => jumpList?.flush())
   // The shortcut, the tray icon and its timer go with the launcher.
   app.on('will-quit', () => {
+    rentals.dispose()
     quickKey.stop()
     try {
       globalShortcut.unregisterAll()
@@ -685,7 +781,7 @@ async function main(): Promise<void> {
   // With the tray, closing windows never ends the launcher (Alt+F4 on the quick box of a tray start has no main window
   // to fall back on); only a quit does. A quit that went through (or an ended session) still ends here.
   app.on('window-all-closed', () => {
-    if (!trayActive() || realQuit) app.quit()
+    if (!trayActive() || realQuit || quitting) app.quit()
   })
 
   // A normal start opens the window. A start from the jump list starts its app without one, and one from the login

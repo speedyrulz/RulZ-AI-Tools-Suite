@@ -122,6 +122,13 @@ CREATE TABLE IF NOT EXISTS album_photos(
     PRIMARY KEY(album_id, photo_id)
 );
 CREATE INDEX IF NOT EXISTS ix_album_photos_photo ON album_photos(photo_id);
+-- XMP sidecars (see xmp.py): the SHA-256 of the exact bytes RulZ last wrote at each sidecar path. A sidecar is only
+-- ever replaced while it still hashes to this; no foreign key: the photo can go, the file stays.
+CREATE TABLE IF NOT EXISTS xmp_written(
+    path TEXT PRIMARY KEY COLLATE NOCASE,
+    sha256 TEXT NOT NULL,
+    written_at REAL
+);
 -- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
 CREATE TABLE IF NOT EXISTS undo_steps(
     id INTEGER PRIMARY KEY AUTOINCREMENT,    -- never reused: a step's set-aside crop files are named by it
@@ -276,11 +283,15 @@ class Database(UndoMixin):
         self.conn = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self._tx_hooks: list = []  # (on commit, on rollback) of the open transaction, see after_commit()
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.execute("PRAGMA foreign_keys=ON")
-        self.conn.executescript(SCHEMA)
-        self._migrate()
+        try:
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            self.conn.executescript(SCHEMA)
+            self._migrate()
+        except BaseException:  # e.g. a new table is needed and another program keeps the library locked
+            self.conn.close()
+            raise
 
     def _migrate(self) -> None:
         """Add the columns a library made by an older version lacks (COLUMN_MIGRATIONS), then the indexes on them."""
@@ -298,6 +309,18 @@ class Database(UndoMixin):
                 if "duplicate column" not in str(e).lower():
                     raise
         self.conn.executescript(AFTER_MIGRATIONS)
+        self._forget_old_sidecar_state()
+
+    def _forget_old_sidecar_state(self) -> None:
+        """1.11.0 test builds kept an ``xmp_state`` table and an on/off setting for automatic sidecars: neither is
+        used any more. Removed when present, best effort: a busy library keeps them until a later start."""
+        try:
+            if self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='xmp_state'").fetchone():
+                self.conn.execute("DROP TABLE IF EXISTS xmp_state")
+            if self.conn.execute("SELECT 1 FROM settings WHERE key='xmp_sidecars'").fetchone():
+                self.conn.execute("DELETE FROM settings WHERE key='xmp_sidecars'")
+        except sqlite3.Error:
+            pass
 
     # ---- 1.10.0: ids are never handed out again ---------------------------------------------------------------
     def upgrade_ids(self, backup: Path | str | bool = True) -> str:

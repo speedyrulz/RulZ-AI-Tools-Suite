@@ -86,6 +86,7 @@ class MainWindow(QMainWindow):
         self.scanner.rewritten.connect(self._files_rewritten)
         self.scanner.progress.connect(self._progress)
         self.scanner.transferred.connect(self._transferred)
+        self.scanner.reported.connect(self._reported)
         self.scanner.started.connect(self._scan_started)
         self.scanner.finished.connect(self._scan_finished)
         self._note_timer = QTimer(self, singleShot=True, interval=20_000)
@@ -195,6 +196,15 @@ class MainWindow(QMainWindow):
         self.side_progress.hide()
         lay.addWidget(self.side_status)
         lay.addWidget(self.side_progress)
+        # Cancel for an export or a sidecar job (a scan has Pause on the Library page)
+        crow = QHBoxLayout()
+        crow.setContentsMargins(0, 0, 0, 0)
+        self.job_cancel_btn = self._side_button("Cancel", self._cancel_job)
+        self.job_cancel_btn.setToolTip("Stop after the photo being worked on; what is written stays")
+        self.job_cancel_btn.hide()
+        crow.addWidget(self.job_cancel_btn)
+        crow.addStretch(1)
+        lay.addLayout(crow)
         lay.addSpacing(6)
         urow = QHBoxLayout()
         urow.setContentsMargins(0, 0, 0, 0)
@@ -541,6 +551,70 @@ class MainWindow(QMainWindow):
                 lines.append(f"…and {more:,} more")
             dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
 
+    # ---- exports and sidecar jobs ------------------------------------------------------------------
+    def export_training(self, person_id: int) -> bool:
+        """Ask for the folder and options, then export one picture per face of this person for LoRA training in
+        the background. False if the user cancelled."""
+        person = self.db.person(person_id)
+        if person is None:
+            dialogs.info(self, "Export training set", "That person is no longer in your library.")
+            return False
+        chosen = dialogs.ask_training_export(self, self.db, person)
+        if chosen is None:
+            return False
+        dest, opts = chosen
+        self.scanner.export_training(person_id, dest, opts)
+        return True
+
+    def export_family(self, person_id: int) -> bool:
+        """Ask for the folder, then copy this person's photos there (with portrait.jpg and photos.csv) in the
+        background. False if the user cancelled."""
+        person = self.db.person(person_id)
+        if person is None or not person.name:
+            dialogs.info(self, "Export for family tree", "Give this person a name first.")
+            return False
+        dest = dialogs.ask_family_export(self, self.db, person)
+        if dest is None:
+            return False
+        self.scanner.export_family(person_id, dest)
+        return True
+
+    def write_sidecars(self, photo_ids: list[int] | None = None, person_id: int | None = None) -> bool:
+        """Write XMP sidecars in the background: for these photos, this person's photos, or (neither) the whole
+        library. RulZ only ever replaces a sidecar it wrote itself and never deletes one (see xmp.py)."""
+        if photo_ids is not None:
+            if not photo_ids:
+                return False
+            scope = ("photos", list(photo_ids))
+        elif person_id is not None:
+            scope = ("person", person_id)
+        else:
+            scope = None
+        self.scanner.write_sidecars(scope)
+        return True
+
+    def _cancel_job(self):
+        self.scanner.cancel_job()
+        self.job_cancel_btn.setEnabled(False)
+        self.side_status.setText("Cancelling…")
+
+    def _reported(self, title: str, summary: str, problems: list, saved_in: str):
+        """An export or sidecar job ended: keep its message next to the library counts, and say what it did, where
+        (``saved_in``: the job's own folder, "" when nothing was written) and what was left out."""
+        self._note = summary
+        self._note_timer.start()
+        if self._closing:
+            return
+        lines = [f"{os.path.basename(p) or p}: {why}" for p, why in problems[:10]]
+        if len(problems) > len(lines):
+            lines.append(f"…and {len(problems) - len(lines):,} more")
+        text = summary
+        if saved_in:
+            text += f"\n\nSaved in {saved_in}"
+        if lines:
+            text += "\n\n" + "\n".join(lines)
+        dialogs.info(self, title, text)
+
     def _clear_note(self):
         self._note = ""
         if not self.scanner.running:
@@ -753,7 +827,10 @@ class MainWindow(QMainWindow):
             return  # a confirmed folder removal still runs; keep saying "Finishing…"
         self.side_progress.show()
         self.side_progress.setRange(0, 0)
-        self.side_status.setText("Scanning…")
+        file_job = self.scanner.cancelable  # an export or sidecar job: Cancel stops it
+        self.job_cancel_btn.setEnabled(True)
+        self.job_cancel_btn.setVisible(file_job)
+        self.side_status.setText("Working…" if file_job else "Scanning…")
 
     def _progress(self, done: int, total: int, msg: str):
         if self._closing:
@@ -770,6 +847,7 @@ class MainWindow(QMainWindow):
             self.close()  # the scan has wound down: now the window can really close
             return
         self.side_progress.hide()
+        self.job_cancel_btn.hide()
         self._schedule_refresh()
 
     def closeEvent(self, e):

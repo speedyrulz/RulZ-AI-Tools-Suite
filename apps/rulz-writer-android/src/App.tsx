@@ -20,6 +20,7 @@ import { isDarkTheme, useApp } from './stores/app'
 import { listenForFileChanges, resyncEditors, useEntry, useScene } from './stores/editor'
 import { listenForGuidedChanges, useGuided } from './stores/guided'
 import { useGoals } from './stores/goals'
+import { useChapterCheck } from './stores/chapterCheck'
 import { useInterview } from './stores/interview'
 import { anyJobRunning, useJobs } from './stores/jobs'
 import { useLink } from './stores/link'
@@ -39,6 +40,7 @@ function start(askToPair: (c: Omit<Computer, 'id'>) => void): void {
   void useInterview.getState().init()
   void useCapture.getState().init()
   void useGoals.getState().init()
+  void useChapterCheck.getState().init()
   listenForProjectChanges()
   listenForFileChanges()
   listenForAdventureChanges()
