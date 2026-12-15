@@ -1179,6 +1179,21 @@ describe('stopping and approving safely', () => {
       await h.run('Install it')
       expect(h.prompts).toHaveLength(2)
       expect(h.prompts[1]).toMatchObject({ kind: 'approval', risk: expect.stringMatching(/whole computer[\s\S]*deletes files/) })
+      expect(h.prompts.map((p) => p.kind === 'approval' && p.once)).toEqual([undefined, undefined])
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  it('marks a question that is asked every time, so "Allow for this task" is not offered for it', async () => {
+    const hidden = { toolCalls: [call('run_command', { command: 'iex "Write-Output hi"', summary: 'Hidden' })] }
+    const h = await harness([hidden, hidden, { content: 'Done.' }], {
+      settings: { approval: 'handsoff' },
+      answer: (p) => (p.kind === 'approval' ? { kind: 'approval', decision: 'deny' } : null)
+    })
+    try {
+      await h.run('Run it')
+      expect(h.prompts.map((p) => p.kind === 'approval' && p.once)).toEqual([true, true])
     } finally {
       await h.close()
     }
@@ -2180,6 +2195,8 @@ describe('saved checks ("Keep what works working")', () => {
       h.session.data.runCommand = 'node server.js'
       await h.run('Save a check')
       expect(h.prompts.map((p) => (p.kind === 'approval' ? p.action : p.kind))).toEqual(['Start your app to run the saved checks', expect.stringMatching(/./)])
+      // An OK for the app's own question counts once, so it is not offered for the whole task.
+      expect(h.prompts[0]).toMatchObject({ once: true })
       expect(seen).toHaveLength(1)
       expect(h.session.data.checks).toHaveLength(1)
     } finally {

@@ -100,11 +100,12 @@ function TopBar() {
   const [confirmShare, setConfirmShare] = useState(false)
   const [githubOpen, setGithubOpen] = useState(false)
   const undoTask = undoableTask(tasks)
-  // Labels show on wide windows; narrow ones keep the icons (the aria-label names the button).
-  const label = (text: string) => <span className="hidden xl:inline">{text}</span>
+  // Labels show only where all of them fit beside the project name and the model (tests/e2e/top-bar.e2e.ts measures it);
+  // narrower windows keep the icons (the aria-label and the tooltip name the button).
+  const label = (text: string) => <span className="hidden min-[1840px]:inline">{text}</span>
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-panel px-3">
+    <header className="flex h-14 shrink-0 items-center gap-1.5 min-[1100px]:gap-3 border-b border-border bg-panel px-3">
       <Tooltip content="Back to your projects">
         <button
           className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-hover hover:text-text disabled:opacity-40"
@@ -290,11 +291,11 @@ function ModelChip() {
         <button
           aria-label="Change the AI model"
           title={gone ?? (model?.cloud ? CLOUD_NOTICE : model?.rental ? RENTAL_NOTE : undefined)}
-          className="ml-2 flex h-9 max-w-[340px] min-w-0 items-center gap-2 rounded-lg border border-border bg-panel-2 px-3 text-left transition-colors hover:border-accent/60"
+          className="ml-2 flex h-9 max-w-[340px] min-w-32 items-center gap-2 rounded-lg border border-border bg-panel-2 px-3 text-left transition-colors hover:border-accent/60"
         >
           {dot}
           <span className="min-w-0 truncate text-[13px]">{id ? modelLabel(id) : 'No model'}</span>
-          <span className="shrink-0 text-[11px] text-faint">{status}</span>
+          <span className="max-w-[55%] shrink-0 truncate text-[11px] text-faint">{status}</span>
           <ChevronDown size={13} className="shrink-0 text-faint" />
         </button>
       }

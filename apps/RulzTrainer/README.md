@@ -1753,9 +1753,9 @@ Monitor page shows the sampling step.
 The Monitor shows one view at a time, under the run's numbers (status, stage, step, loss, learning rate, time left)
 and the machine's per-GPU VRAM and load, disk and memory, which stay in sight on every view: **Overview** (the queue,
 a race's table, the likeness chart and the loss with its smoothing slider), **Images** (the probe images and the
-samples by step; a race's configurations side by side), **Details** (the samples' identity similarity, the gradient
-norm, the per-image loss watch and the region watch, each when the run has it) and **Log & files**. The view you used
-last opens again. A **run strip** under the tabs shows the state, job, step, progress and time left on every tab, and
+samples by step; a race's configurations side by side), **Details** (a race's held-out subject
+scores, the samples' identity similarity, the gradient norm, the per-image loss watch and the region watch, each when
+the run has it) and **Log & files**. The view you used last opens again. A **run strip** under the tabs shows the state, job, step, progress and time left on every tab, and
 the browser tab's title carries the progress, so a background tab still tells you how far the run is. While a run is
 going, a second line in the strip tells a long step from a stuck one: how long the current stage has run, how far it
 is when the stage says (the face references, model downloads and the other loaders report it), the trainer's CPU use
@@ -2217,7 +2217,10 @@ learned on the training pictures than on the held-out photos, one line per regio
 together) thicker. A line that keeps rising is that region being memorised rather than learned. It needs held-out
 photos and sweeps of the training pictures. Under it each region has **its own chart**: the share of its starting
 error that is gone, in percent, on the training pictures (the region's colour) and on the held-out photos (grey,
-dashed), with a pin on the held-out subject's best sweep. A click on a name in a legend hides or shows its line. They
+dashed), with a pin on the held-out subject's best sweep. A click on a name in a legend hides or shows its line. In a
+race, a section of its own, **Held-out subject scores**, compares the configurations on the held-out photos only: one
+line per configuration with its held-out subject score at every sweep (from the first one), each in its own colour, the
+dropped ones too. It is in the Monitor's Details view, in a vast.ai run's details and in the new UI's Charts. The charts
 need no new setting: they appear with a run's second sweep, and for a run with sweeps but no region watch the section
 shows the charts without the per-picture table.
 

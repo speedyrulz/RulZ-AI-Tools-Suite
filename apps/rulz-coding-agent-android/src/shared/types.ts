@@ -382,6 +382,8 @@ export interface ApprovalRequest {
   risk?: string
   /** The exact command or file under "Show details". */
   detail: string
+  /** Asked every time, so "Allow for this task" would not apply and is not offered. */
+  once?: boolean
 }
 
 export interface QuestionRequest {
