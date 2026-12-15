@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemDelegate, QApplication, QCheckBox, Q
                                QWidget, QHBoxLayout)
 
 import rulz_events
-from . import backend, check, config, edits, folder_settings, ignore_ui, placeholders, theme, vast, video
+from . import (backend, check, config, edits, export, folder_settings, ignore_ui, placeholders, receive, rulz_sendto,
+               theme, vast, video)
 from .backend import CUT_OFF, CaptionEngine, ServerManager, StartCancelled, external_endpoints
 from .bulk_dialog import BulkEditDialog
 from .compare_dialog import CompareDialog
@@ -47,7 +48,11 @@ class ServerBridge(QObject):
 
 class AddBridge(QObject):
     progress = Signal(int)   # images read so far
-    done = Signal(object)    # (generation, entries, unreadable folders, error or "")
+    done = Signal(object)    # (generation, entries, unreadable folders, error or "", sender's name or None, files found)
+
+
+class SendBridge(QObject):
+    scanned = Signal(object)  # (folder, images in it that are not in the list, folders that could not be read)
 
 
 class MainWindow(QMainWindow):
@@ -90,6 +95,20 @@ class MainWindow(QMainWindow):
         self.grid.preview_requested.connect(self._open_preview)
         self._preview = None
         self._export_dlg = None  # the Export dataset dialog while it is open
+        # Send to (see start_receiving and send_folder_to_trainer): what other apps hand over is taken on threads of
+        # their own and added here when no dialog or menu is open.
+        self._closing = False
+        self._dialogs = 0  # system dialogs open: Qt does not list those as modal windows
+        self._send_start = None  # opens the launcher's shortcut for Send to; None is Explorer (tests give their own)
+        self._receiver = receive.Receiver()
+        self._recv_timer = None
+        self._recv_drain = None
+        self._arrived = []  # taken from the inbox, not shown yet
+        self._recv_notes = []  # what to say about hand-overs that could not be used, with the next message
+        self._save_errors = 0  # caption saves that failed (a Send to checks that none failed while it saved)
+        self._send_bridge = SendBridge()
+        self._send_bridge.scanned.connect(self._send_scanned)
+        self._send_checking = False  # a folder is being looked at before Send folder to RulZ AI Trainer
         # after a fast scroll, don't decode every thumbnail scrolled past before the visible ones
         self.grid.verticalScrollBar().valueChanged.connect(lambda _: self.model.drop_queued_thumbs())
         self.setCentralWidget(self.grid)
@@ -167,12 +186,16 @@ class MainWindow(QMainWindow):
         self.a_add_text = self._act("Add Text to Captions…", lambda: self.edit_captions(edits.START))
         self.a_remove_banned = self._act("Remove banned words…", self.remove_banned_words)
         self.a_checked = self._act("Mark Selected as Checked", self.mark_checked)
+        self.a_send = self._act("Send folder to RulZ AI Trainer…", self.send_folder_to_trainer)
 
         m = self.menuBar()
         f = m.addMenu("&File")
-        for a in (self.a_add, self.a_folder, self.a_folder_r, None, self.a_export, None, self.a_remove,
+        for a in (self.a_add, self.a_folder, self.a_folder_r, None, self.a_export, self.a_send, None, self.a_remove,
                   self.a_clear, None, self._act("Exit", self.close)):
             f.addSeparator() if a is None else f.addAction(a)
+        f.setToolTipsVisible(True)  # the entry says why it is off
+        f.aboutToShow.connect(self._update_send_action)
+        self._update_send_action()
         ed = m.addMenu("&Edit")
         for a in (self.a_undo, self.a_redo, None, self.a_replace, self.a_add_text, self.a_remove_banned, None, self.a_checked):
             ed.addSeparator() if a is None else ed.addAction(a)
@@ -379,24 +402,33 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ images
     def add_images(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Add images and clips", self.s["last_dir"],
-                                                "Images and clips (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff "
-                                                "*.mp4 *.mov *.webm *.mkv *.avi *.m4v);;"
-                                                "Images (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff);;"
-                                                "Video clips (*.mp4 *.mov *.webm *.mkv *.avi *.m4v)")
+        self._dialogs += 1  # what other apps hand over waits while a file dialog is open
+        try:
+            files, _ = QFileDialog.getOpenFileNames(self, "Add images and clips", self.s["last_dir"],
+                                                    "Images and clips (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff "
+                                                    "*.mp4 *.mov *.webm *.mkv *.avi *.m4v);;"
+                                                    "Images (*.jpg *.jpeg *.png *.webp *.bmp *.gif *.tif *.tiff);;"
+                                                    "Video clips (*.mp4 *.mov *.webm *.mkv *.avi *.m4v)")
+        finally:
+            self._dialogs -= 1
         if files:
             self.s["last_dir"] = os.path.dirname(files[0])
             self._add(files)
 
     def add_folder(self, recursive):
-        d = QFileDialog.getExistingDirectory(self, "Add folder", self.s["last_dir"])
+        self._dialogs += 1
+        try:
+            d = QFileDialog.getExistingDirectory(self, "Add folder", self.s["last_dir"])
+        finally:
+            self._dialogs -= 1
         if d:
             self.s["last_dir"] = d
             self._add([d], recursive)
 
-    def _add(self, paths, recursive=False):
+    def _add(self, paths, recursive=False, source=None):
         """List the images in `paths`. Finding them and reading their captions happens on a background
-        thread, so a big folder (or a slow network drive) doesn't freeze the window."""
+        thread, so a big folder (or a slow network drive) doesn't freeze the window. `source` is the name of the app
+        that handed the folder over (Send to): the message then says where the images came from."""
         paths = [p for p in paths if p]
         if not paths:
             return
@@ -407,15 +439,16 @@ class MainWindow(QMainWindow):
         def run():
             unreadable, listing = [], {}
             try:
-                new = unique_new(collect_images(paths, recursive, unreadable, listing), known)
-                result = (gen, load_entries(new, self.adder.progress.emit, listing), unreadable, "")
+                found = collect_images(paths, recursive, unreadable, listing)
+                new = unique_new(found, known)
+                result = (gen, load_entries(new, self.adder.progress.emit, listing), unreadable, "", source, len(found))
             except Exception as e:  # noqa: BLE001
-                result = (gen, [], unreadable, str(e))
+                result = (gen, [], unreadable, str(e), source, 0)
             self.adder.done.emit(result)
         threading.Thread(target=run, daemon=True).start()
 
     def _added(self, result):
-        gen, entries, unreadable, err = result
+        gen, entries, unreadable, err, source, found = result
         self.adding -= 1
         if gen != self.add_gen:
             return  # the list was cleared while this was scanning
@@ -424,6 +457,13 @@ class MainWindow(QMainWindow):
         clashes = [g for g in caption_clashes(self.model.index_of) if not known.issuperset(g)] if n else []
         clips = sum(1 for e in entries if video.is_video(e["path"]))
         msg = f"Added {n:,} image(s)" if not clips else f"Added {n:,} file(s), {clips:,} of them video clip(s)"
+        if source:  # a hand-over from another app: say what came from whom, also when there was nothing to add
+            if not found:
+                msg = f"There were no images in the folder {source} sent"
+            elif not n:
+                msg = f"No new images from {source}: all {found:,} were in the list already"
+            else:
+                msg += f" from {source}"
         if unreadable:
             msg += f"; {len(unreadable)} folder(s) couldn't be read (see log)"
             for d in unreadable:
@@ -437,7 +477,10 @@ class MainWindow(QMainWindow):
         if err:
             self._log(f"Adding images failed: {err}")
             QMessageBox.warning(self, "Add images", f"Adding images failed:\n\n{err}")
-        self.statusBar().showMessage(msg, 4000)
+        if self._recv_notes:  # hand-overs that could not be used are told with this one, not hidden by it
+            msg = "  ".join(self._recv_notes + [msg])
+            self._recv_notes = []
+        self.statusBar().showMessage(msg, 15000 if source else 4000)
         if clashes:
             self._warn_clashes(clashes)
 
@@ -456,6 +499,192 @@ class MainWindow(QMainWindow):
             f"each set shares one caption file:\n\n{shown}\n\nCaptioning or editing one file overwrites the "
             "caption of the other, and a trainer can't tell which file the caption belongs to. Rename or remove "
             "the duplicates.")
+
+    # ------------------------------------------------------------------ Send to
+    def start_receiving(self, interval_ms=2000):
+        """Look in this app's inbox now and every 2 seconds (docs/send-to-contract.md). Called by the app once the
+        window is up, never by the constructor: a window made by a test or a script looks nowhere. False when this
+        process has no send folder."""
+        if self._recv_timer is not None or not rulz_sendto.can_receive():
+            return self._recv_timer is not None
+        self._recv_timer = QTimer(self, interval=interval_ms, timeout=self._recv_tick)
+        self._recv_timer.start()
+        self._recv_drain = QTimer(self, interval=250, timeout=self._apply_arrivals)  # shows what a look has taken
+        self._recv_drain.start()
+        QTimer.singleShot(0, self._recv_tick)
+        return True
+
+    def _recv_tick(self):
+        """Every 2 seconds: a look at the inbox on a thread of its own. It takes what is there at once, busy or not, and
+        a look that is stuck on a dead drive does not hold the next one up."""
+        if self._closing:
+            return
+        self._receiver.look()
+        self._apply_arrivals()
+
+    def _recv_busy(self):
+        """A dialog or a menu is open, or a bulk edit is saving captions: what arrived waits (it is already taken, so the
+        launcher is not kept waiting). Captioning running does not count: Add Folder is allowed then, and so is this."""
+        return (self._dialogs > 0 or self.writing or QApplication.activeModalWidget() is not None
+                or QApplication.activePopupWidget() is not None)
+
+    def _apply_arrivals(self):
+        if self._closing:
+            return
+        self._arrived.extend(self._receiver.take())
+        if not self._arrived or self._recv_busy():
+            return
+        batch, self._arrived = self._arrived, []
+        self._bring_forward()
+        adds = 0
+        for inc in batch:
+            if inc.problem or not inc.folder:
+                text = inc.problem or f"{inc.who} sent something that cannot be used."
+                self._recv_notes.append(text)
+                self._log(text)
+            else:
+                self._add([inc.folder], True, source=inc.who)  # lists the folder on a thread of its own
+                adds += 1
+        if not adds and self._recv_notes:
+            self.statusBar().showMessage("  ".join(self._recv_notes), 15000)
+            self._recv_notes = []
+
+    def _bring_forward(self):
+        """Raise the window; Windows may only flash its taskbar button instead of taking the focus."""
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        QApplication.alert(self, 0)
+
+    def _send_folder(self):
+        """(the folder File > Send folder to RulZ AI Trainer would send, None) or (None, why not). The folder is the
+        one every listed image lies in, or under; never a whole drive."""
+        if not self.model.items:
+            return None, "Add images first."
+        if self._busy():
+            return None, "Captioning is running. Wait until it has finished, or stop it."
+        if self._send_checking:
+            return None, "The folder is being looked at."
+        try:
+            common = os.path.commonpath([os.path.dirname(os.path.abspath(it["path"])) for it in self.model.items])
+        except ValueError:  # other drives
+            common = ""
+        if not common or not os.path.splitdrive(common)[1].strip("\\/"):
+            return None, ("The images are not all in one folder of their own. Use Export dataset…, which puts them "
+                          "in one dataset folder.")
+        why = rulz_sendto.path_problem("folder", common)
+        if why:
+            return None, f"Send to cannot open {common} because {why}. Use Export dataset… instead."
+        trainer = export.find_trainer(self.s.get("trainer_dir") or "")
+        if trainer and folder_settings.is_inside(folder_settings.key_of(export.datasets_dir(trainer)),
+                                                 folder_settings.key_of(common)):
+            return None, ("RulZ AI Trainer does not take its own datasets folder, or a folder that holds it. Use "
+                          "Export dataset…, which puts the images in a dataset folder there.")
+        return common, ""
+
+    def _update_send_action(self):
+        """Looked at again whenever the File menu opens: the entry is hidden without the launcher, and says why it is
+        off."""
+        shown = rulz_sendto.available()
+        self.a_send.setVisible(shown)
+        if not shown:
+            return
+        folder, why = self._send_folder()
+        self.a_send.setEnabled(folder is not None)
+        self.a_send.setToolTip(why or f"Opens {folder} in RulZ AI Trainer. The launcher asks first; nothing is moved "
+                                      "or copied.")
+
+    def _save_open_editors(self):
+        """Save what is typed in the open caption boxes and the preview, as an export does. False when a save failed:
+        nothing is sent then, and the box that failed stays open with its text."""
+        before = self._save_errors
+        w = self._preview
+        if w is not None:
+            try:
+                if not w.save_typed() or self._save_errors != before:
+                    return False
+            except RuntimeError:  # the window is already deleted
+                self._preview = None
+        for ed in self.grid.viewport().findChildren(CaptionEditor):
+            if not ed.isHidden():
+                self.grid.commitData(ed)
+                if self._save_errors != before:
+                    return False
+                self.grid.closeEditor(ed, QAbstractItemDelegate.NoHint)
+        return True
+
+    def send_folder_to_trainer(self):
+        """File > Send folder to RulZ AI Trainer: the folder the listed images lie in. The Trainer reads the whole
+        folder, so before asking the launcher this looks (on a thread of its own) for images in it that are not in the
+        list, and asks first when there are some or when listed images have no caption."""
+        folder, why = self._send_folder()
+        if folder is None:
+            self.statusBar().showMessage(why, 6000)
+            return False
+        if not self._save_open_editors():
+            self.statusBar().showMessage("Not sent: a caption could not be saved", 6000)
+            return False
+        known = self.model.known_keys()
+        self._send_checking = True
+        self.statusBar().showMessage("Looking at the folder…")
+
+        def run():
+            unreadable, extra = [], 0
+            try:
+                for p in collect_images([folder], True, unreadable):
+                    extra += os.path.normcase(os.path.normpath(p)) not in known
+            except Exception:  # noqa: BLE001
+                unreadable.append(folder)
+            self._send_bridge.scanned.emit((folder, extra, unreadable))
+        threading.Thread(target=run, daemon=True).start()
+        return True
+
+    def _send_scanned(self, result):
+        self._send_checking = False
+        folder, extra, unreadable = result
+        if self._closing:
+            return
+        again, _ = self._send_folder()
+        if again is None or os.path.normcase(again) != os.path.normcase(folder):
+            self.statusBar().showMessage("Not sent: the list or the captioning changed while the folder was looked at", 6000)
+            return
+        if any(os.path.normcase(u) == os.path.normcase(folder) for u in unreadable):
+            QMessageBox.warning(self, "Send to RulZ AI Trainer", f"The folder {folder} could not be read, so it was "
+                                "not sent.")
+            return
+        bare = sum(1 for it in self.model.items if not it["caption"].strip())
+        lines = []
+        if extra:
+            lines.append(f"{extra:,} image(s) in the folder are not in the list.")
+        if bare:
+            lines.append(f"{bare:,} listed image(s) have no caption.")
+        if unreadable:
+            lines.append(f"{len(unreadable):,} folder(s) inside it could not be read.")
+        if lines and QMessageBox.question(
+                self, "Send to RulZ AI Trainer",
+                f"RulZ AI Trainer reads the whole folder {folder}, not only the list.\n\n" + "\n".join(lines)
+                + "\n\nSend it anyway?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            self.statusBar().showMessage("Not sent", 4000)
+            return
+        self._send_to_trainer(folder)
+
+    def _send_to_trainer(self, folder):
+        """Ask the launcher to open `folder` in RulZ AI Trainer: it asks the user first, and nothing is moved or
+        copied. Returns what to tell the user, or None when it could not be asked (the reason is shown)."""
+        try:
+            rulz_sendto.send(receive.APP_ID, "rulz-trainer", "folder", [str(folder)], start=self._send_start)
+        except rulz_sendto.SendError as e:
+            QMessageBox.warning(self, "Send to RulZ AI Trainer", str(e))
+            return None
+        told = "Asked the launcher to open this in RulZ AI Trainer"
+        self.statusBar().showMessage(told, 10000)
+        return told
+
+    def _export_live(self):
+        """For the Export dataset dialog: (captioning is running now, images that failed to caption)."""
+        return self._busy(), sum(1 for it in self.model.items if it["status"] == ERROR)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -501,6 +730,7 @@ class MainWindow(QMainWindow):
             self._update_stats()
 
     def _save_failed(self, msg):
+        self._save_errors += 1
         self._log(msg)
         QMessageBox.warning(self, "Save failed", msg)
 
@@ -1107,6 +1337,8 @@ class MainWindow(QMainWindow):
         dlg = ExportDialog(items, selected, self.s.get("trainer_dir") or "", self.s.get("export") or {},
                            self._save_export_state, self._save_trainer_dir, selected_only, self._busy(),
                            parent=self)
+        dlg.send_to = self._send_to_trainer  # Send to RulZ AI Trainer after the export (only when the launcher is there)
+        dlg.live = self._export_live
         dlg.finished.connect(lambda _=0, d=dlg: (setattr(self, "_export_dlg", None) if self._export_dlg is d
                                                  else None, d.deleteLater()))
         self._export_dlg = dlg
@@ -1254,6 +1486,12 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self.vast.abandon()
+        self._closing = True  # what other apps hand over is not shown any more
+        for t in (self._recv_timer, self._recv_drain):
+            if t is not None:
+                t.stop()
+        self._arrived.clear()  # taken from the inbox but not shown yet: lost with the window
+        self._receiver.close()  # waits for a look at the inbox for about a second at most; a stuck one is left behind
         if self._export_dlg is not None:  # a copy still running is cancelled, and its temporary folder removed
             self._export_dlg.abort()
         try:
