@@ -8,6 +8,13 @@ sys.path.insert(0, str(APP))
 collect_ignore = ['fixtures/tmp-pytest-2']
 
 
+@pytest.fixture(autouse=True)
+def no_real_rentals(tmp_path, monkeypatch):
+    """Every test starts without vast.ai instances: the real list (~/.rulz_vast) of the PC that runs the tests would
+    otherwise show up on the pages under test. A test that needs instances sets its own RULZ_VAST_HOME."""
+    monkeypatch.setenv('RULZ_VAST_HOME', str(tmp_path / 'no-vast-home'))
+
+
 @pytest.fixture
 def knowledge():
     from rulz_optimizer.knowledge import load
