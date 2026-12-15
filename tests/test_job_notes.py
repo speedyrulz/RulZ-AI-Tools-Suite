@@ -247,42 +247,36 @@ def test_a_short_vast_run_leaves_nothing(events, tmp_path):
     assert fn.poll() == 0 and notes(events) == []
 
 
-def test_a_lost_run_the_fleet_continues_is_not_reported_as_failed(events, tmp_path):
+def test_a_lost_run_is_always_told_and_its_later_end_too(events, tmp_path):
+    """Also one the Fleet means to carry on: it may never manage to, and then nothing else would tell you."""
     home = tmp_path / "fleet"
     add_events(home, end_event(1, "run_started"))
     fn = J.FleetNotes(home)
     fn.poll()
     save_run(home, "bid", elapsed=900, lost_intended="running", config={"x": 1}, auto_continue=True)
-    save_run(home, "done-already", elapsed=900, lost_intended="running", config={"x": 1}, auto_continue=True,
-             auto_continued_at=5.0)
-    save_run(home, "off", elapsed=900, lost_intended="running", config={"x": 1}, auto_continue=False)
-    save_run(home, "user", elapsed=900, lost_intended="running", config={"x": 1}, auto_continue=True,
-             stopped_by_user=True)
-    save_run(home, "race", elapsed=900, lost_intended="running", config={"race": True}, auto_continue=True)
-    save_run(home, "manual", elapsed=900, lost_intended="stopped")
-    add_events(home, *(end_event(2 + i, "run_lost", run=r) for i, r in
-                       enumerate(["bid", "done-already", "off", "user", "race", "manual"])))
-    assert fn.poll() == 4  # off, user, race and manual are the end of those runs
-    keys = {n["key"] for n in notes(events)}
-    assert len(keys) == 4
-    # a continue in the same batch also says so
-    add_events(home, end_event(9, "run_lost", run="late", instance=3),
-               end_event(10, "run_continued", run="late", instance=3, **{"from": "late"}))
-    save_run(home, "late", elapsed=900, lost_intended="stopped")
-    assert fn.poll() == 0
+    add_events(home, end_event(2, "run_lost", run="bid"))
+    assert fn.poll() == 1 and notes(events)[0]["result"] == "failed"
+    # the instance came back and the run had finished: another key, so the launcher shows it as well
+    add_events(home, end_event(3, "run_done", run="bid", step=900, total=900))
+    assert fn.poll() == 1
+    got = notes(events)
+    assert sorted(n["result"] for n in got) == ["done", "failed"] and len({n["key"] for n in got}) == 2
 
 
-def test_a_bid_rental_counts_as_interruptible_when_the_run_says_nothing(events, tmp_path):
+def test_a_vast_run_you_stopped_leaves_nothing(events, tmp_path):
     home = tmp_path / "fleet"
     add_events(home, end_event(1, "run_started"))
     fn = J.FleetNotes(home)
     fn.poll()
-    (tmp_path / "rentals.json").write_text(json.dumps({"rentals": [{"id": 7, "type": "bid"}, {"id": 8}]}),
-                                           encoding="utf-8")
-    save_run(home, "a", elapsed=900, lost_intended="running", config={"x": 1}, instance=7)
-    save_run(home, "b", elapsed=900, lost_intended="running", config={"x": 1}, instance=8)
-    add_events(home, end_event(2, "run_lost", run="a", instance=7), end_event(3, "run_lost", run="b", instance=8))
-    assert fn.poll() == 1 and notes(events)[0]["result"] == "failed"
+    for run in ("stop", "kill", "gone"):
+        save_run(home, run, elapsed=900, stopped_by_user=run != "stop")
+    add_events(home, end_event(2, "run_done", run="stop", step=300, total=900),  # stopped in the instance's own WebUI
+               end_event(3, "run_failed", run="kill"), end_event(4, "run_lost", run="gone"))
+    assert fn.poll() == 0 and notes(events) == []
+    # Stop pressed, but the run reached its last step first: it finished
+    save_run(home, "last", elapsed=900, stopped_by_user=True)
+    add_events(home, end_event(5, "run_done", run="last", step=900, total=900))
+    assert fn.poll() == 1 and notes(events)[0]["result"] == "done"
 
 
 def test_no_launcher_folder_or_no_fleet_touches_no_file(tmp_path, monkeypatch):
