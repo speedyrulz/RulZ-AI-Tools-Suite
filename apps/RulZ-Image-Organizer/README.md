@@ -87,14 +87,17 @@ photos only to the AI server you choose, and asks before sending any to another 
 - **Copy to folder…**: select photos (the selection bar, or a photo's right-click menu) to copy them to a
   folder on your PC. Pick the folder with **Browse…** (it can make a new one). **Keep the originals where
   they are** is ticked by default; untick it to move the photos instead. RulZ never overwrites anything: if a
-  name is taken, the new file becomes `photo (2).jpg`, `photo (3).jpg` and so on. A move into a library
+  name is taken, the new file becomes `photo (2).jpg`, `photo (3).jpg` and so on. It also gets a different
+  name if a sidecar with its name (`photo.xmp`) is already there, or if another photo copied with it has the
+  same name with another ending, so it never ends up with another picture's sidecar. A move into a library
   folder (or one of its subfolders) keeps the photo's names, faces and AI tags, unlike a move in Explorer,
   which RulZ sees as a deletion plus a new photo. A move to a folder outside your library takes the photo
   out of RulZ. A move to another drive copies first and removes the original only once the copy reads back
   identical. A copy never changes the original; if it lands in a library folder, the next scan adds it as
-  a new photo. Photos that were skipped (a missing file, or a move into the folder they are already in) are
-  listed when it finishes. The last folder and the tick box are remembered. Copy to folder takes only the
-  photos: `.xmp` sidecars are never copied, moved or removed with them.
+  a new photo. Photos that were skipped (a missing file, a move into the folder they are already in, or a
+  move into a library folder of one that changed since the last scan) are listed when it finishes. The last folder and the tick box are
+  remembered. Copy to folder takes only the photos: `.xmp` sidecars are never copied, moved or removed with
+  them, so a moved photo's sidecar stays behind in the old folder.
 - **Export training set…** (right-click a person on the People page, or **Export** on their page): one
   picture for each of their faces, saved as JPEG files for LoRA training in a folder you choose (by default a
   new folder named after them, beside the last one you exported to). **Crop**: *Face and shoulders* (a square
@@ -102,8 +105,8 @@ photos only to the AI server you choose, and asks before sending any to another 
   per photo, for their biggest face that is big enough). **Size**: the longest side, 1024 by default (768,
   1536 or the original); a picture is never enlarged. Tick **Only photos where they are the only person** or
   **Only faces you confirmed or tagged** to narrow it, and **Write a .txt with each image** for a text file
-  (same name) with your trigger word, if you typed one, then the photo's AI tags. Captioning itself stays in
-  the Training Captioner. Faces you marked "not a face" are never used and faces under 128 pixels on the photo
+  (same name) with your trigger word, if you typed one, then the photo's AI tags (empty if there is neither).
+  Captioning itself stays in the Training Captioner. Faces you marked "not a face" are never used and faces under 128 pixels on the photo
   are skipped. The dialog says "About N images" (counted the way the export will). The folder can't be inside
   a library folder (the copies would be scanned in as new photos): Export refuses it when you press it, the
   default is never inside one (otherwise `Documents\RulZ exports`), **Add folder…** on the Library page
@@ -134,9 +137,11 @@ photos only to the AI server you choose, and asks before sending any to another 
   left alone and counted. A new sidecar is only made where there is none, and never over one another program
   makes at the same moment. Links are never followed. A photo that no longer has a named person or a rating
   gets its own sidecar rewritten without them; nothing is removed, and no new sidecar is made for it. Left out
-  and listed: a missing photo, one changed since the last scan or that couldn't be read then, and two
-  pictures with the same name in a folder (`a.jpg` and `a.png`, or a raw file such as `a.cr2`, would share
-  `a.xmp`).
+  and listed: a missing photo, one changed since the last scan or that couldn't be read then, a
+  photo that is a link, and a photo with the same name as another picture or a video in its folder (`a.jpg` and
+  `a.png`, a raw file such as `a.cr2`, or a Live Photo's `a.mov`, would share `a.xmp`). **Copy to folder**
+  leaves a moved photo's sidecar behind in the old folder, and gives the photo a different name if a sidecar
+  with its name is already in the new one.
 - **People**: automatic face groups. Click a group, then its name, to name it. Select several groups (hover → tick the
   circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging; you can undo a
   merge with Ctrl+Z). Naming a group with an existing name offers to merge them. Hide people you

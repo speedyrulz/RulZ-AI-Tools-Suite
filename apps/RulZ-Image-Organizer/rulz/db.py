@@ -283,11 +283,15 @@ class Database(UndoMixin):
         self.conn = sqlite3.connect(self.path, timeout=timeout, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self._tx_hooks: list = []  # (on commit, on rollback) of the open transaction, see after_commit()
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.execute("PRAGMA foreign_keys=ON")
-        self.conn.executescript(SCHEMA)
-        self._migrate()
+        try:
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            self.conn.executescript(SCHEMA)
+            self._migrate()
+        except BaseException:  # e.g. a new table is needed and another program keeps the library locked
+            self.conn.close()
+            raise
 
     def _migrate(self) -> None:
         """Add the columns a library made by an older version lacks (COLUMN_MIGRATIONS), then the indexes on them."""

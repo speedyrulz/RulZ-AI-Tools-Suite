@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import checks
 from .db import Database
 
 Progress = Callable[[int, int, str], None]
@@ -141,7 +142,7 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _copy_in(src: str, dest: str, name: str, taken: set[str]) -> str:
+def _copy_in(src: str, dest: str, name: str, taken: set[str], sidecars: set[str] | None = None) -> str:
     """Copy ``src`` into ``dest`` under a free name; returns the final path. The copy is complete (same
     size) before it gets its name; on any failure nothing is left behind."""
     size = os.path.getsize(src)
@@ -150,16 +151,23 @@ def _copy_in(src: str, dest: str, name: str, taken: set[str]) -> str:
         shutil.copy2(src, tmp)
         if os.path.getsize(tmp) != size:
             raise OSError("the copy came out a different size than the original")
-        return _take_name(tmp, dest, name, taken)
+        return _take_name(tmp, dest, name, taken, sidecars)
     except BaseException:
         _remove_quietly(tmp)
         raise
 
 
-def _take_name(src: str, dest: str, name: str, taken: set[str]) -> str:
-    """Rename ``src`` to the first free name like ``name``; returns the final path."""
+def _sidecar_name(name: str) -> str:
+    """The sidecar a photo called ``name`` would have, in lower case (``A.jpg`` -> ``a.xmp``, as in ``xmp.py``)."""
+    return os.path.splitext(name)[0].lower() + ".xmp"
+
+
+def _take_name(src: str, dest: str, name: str, taken: set[str], sidecars: set[str] | None = None) -> str:
+    """Rename ``src`` to the first free name like ``name``; returns the final path. ``sidecars`` (Copy to folder):
+    the ``.xmp`` names that are spoken for, by a file in the folder or by a photo this batch put there. A name whose
+    sidecar is one of them is not free: the photo would get a sidecar that belongs to another picture."""
     for cand in _candidates(name):
-        if cand.lower() in taken:
+        if cand.lower() in taken or (sidecars is not None and _sidecar_name(cand) in sidecars):
             continue
         final = os.path.join(dest, cand)
         try:
@@ -168,6 +176,8 @@ def _take_name(src: str, dest: str, name: str, taken: set[str]) -> str:
             taken.add(cand.lower())
             continue
         taken.add(cand.lower())
+        if sidecars is not None:
+            sidecars.add(_sidecar_name(cand))
         return final
     raise OSError("no free name")  # unreachable
 
@@ -195,6 +205,7 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
         res.skipped = len(ids)
         res.problems.append((dest_dir, f"the folder can't be used ({_why(e)})"))
         return res
+    sidecars = {n for n in taken if n.endswith(".xmp")}
     dest_norm = _norm(dest_dir)
     # Names a stale row already has there (a file that was deleted but not scanned yet) must not be reused.
     # Each folder is resolved once (a library has far fewer folders than photos), and Cancel works here too.
@@ -224,7 +235,7 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
             break
         if progress is not None:
             progress(n, len(ids), f"{verb} photos… {n + 1:,} of {len(ids):,}")
-        row = db.one("SELECT id, path FROM photos WHERE id=?", (pid,))
+        row = db.one("SELECT id, path, size, mtime FROM photos WHERE id=?", (pid,))
         if row is None:
             res.skipped += 1
             res.problems.append((f"photo {pid}", "it is no longer in your library"))
@@ -244,8 +255,15 @@ def transfer_photos(db: Database, photo_ids: list[int], dest_dir: str, keep_orig
             res.skipped += 1
             res.problems.append((src, "it is already in that folder"))
             continue
+        # A file replaced since the last scan: a move that keeps the row would give it the new size and time, and the
+        # old faces would look current. Only the file counts here: a photo still waiting for its faces can go
+        # anywhere. A copy, or a move out of the library, keeps no row.
+        if target is not None and checks.stale_reason(src, row["size"], row["mtime"], 1, None) is not None:
+            res.skipped += 1
+            res.problems.append((src, "changed since the last scan; scan first"))
+            continue
         try:
-            _one(db, res, row, src, name, dest_dir, keep_originals, target, taken)
+            _one(db, res, row, src, name, dest_dir, keep_originals, target, taken, sidecars)
         except Exception as e:  # this photo stays as it was; the rest carry on
             res.skipped += 1
             res.problems.append((src, _why(e)))
@@ -261,16 +279,16 @@ def _why(e: BaseException) -> str:
 
 
 def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: str, keep: bool,
-         target, taken: set[str]) -> None:
+         target, taken: set[str], sidecars: set[str]) -> None:
     if keep:
-        _copy_in(src, dest_dir, name, taken)
+        _copy_in(src, dest_dir, name, taken, sidecars)
         res.copied += 1
         return
     # A move into a library folder must update the photo's row: the scan only recognizes a move inside one
     # library folder, so a row left on the old path would be dropped with its names. So the file and the
     # row change together, and when the row can't be updated the file goes back (or the copy is removed).
     if _same_drive(src, dest_dir):
-        final = _take_name(src, dest_dir, name, taken)
+        final = _take_name(src, dest_dir, name, taken, sidecars)
         if target is not None:
             try:
                 _point_row(db, row, target, final)
@@ -287,7 +305,7 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                 return
         res.moved += 1
     else:
-        final = _copy_in(src, dest_dir, name, taken)
+        final = _copy_in(src, dest_dir, name, taken, sidecars)
         # The original goes only once the copy reads back the same byte for byte (a flaky drive can write
         # a copy of the right size with wrong contents). A copy that doesn't match is removed again.
         try:

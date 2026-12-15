@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 import stat as statmod
 import tempfile
 import time
@@ -37,10 +38,13 @@ NS_XMP = "http://ns.adobe.com/xap/1.0/"
 _NS_X = "adobe:ns:meta/"
 MAX_SIDECAR = 16 * 1024 * 1024    # a bigger file is not one RulZ wrote: it is never read whole
 # Files that count as "another picture with that name" (they would share the .xmp): what RulZ reads, plus the
-# raw and other picture formats other programs keep next to a JPEG. Compared without regard to case.
-PICTURE_EXTS = set(config.IMAGE_EXTS) | {
+# raw and other picture formats other programs keep next to a JPEG, and videos (a Live Photo's IMG_1.MOV).
+# Compared without regard to case.
+SHARED_NAME_EXTS = set(config.IMAGE_EXTS) | {
     ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng", ".raf", ".orf", ".rw2", ".pef", ".srw",
     ".x3f", ".3fr", ".iiq", ".erf", ".kdc", ".mrw", ".rwl", ".dcr", ".psd", ".psb", ".avif", ".jxl", ".tga", ".exr",
+    ".mov", ".mp4", ".m4v", ".avi", ".mts", ".m2ts", ".3gp", ".3g2", ".mkv", ".wmv", ".mpg", ".mpeg", ".webm",
+    ".hevc", ".insv", ".lrv",
 }
 
 # What write_sidecar did
@@ -292,9 +296,10 @@ def _create(db: Database, path: str, data: bytes, digest: str) -> str:
 
 
 # ---- results ---------------------------------------------------------------------------------------------------
-SHARED = "share a name with another picture"
+SHARED = "share a name with another picture or video"
 UNLISTED = "folder can't be read"
 LINKED = "sidecar name is a link"
+PHOTO_LINK = "photo is a link"
 
 
 @dataclass
@@ -394,22 +399,23 @@ def _read(db: Database, scope, should_stop: Callable[[], bool]):
 
 
 class _Folders:
-    """The stems of the picture files in each folder (case ignored), each folder listed once."""
+    """The stems of the picture and video files in each folder (case ignored). A folder is listed again when its
+    time changed since the last look: a file may have been added while the job runs."""
 
     def __init__(self):
-        self._seen: dict[str, Counter | None] = {}
+        self._seen: dict[str, tuple[int, Counter]] = {}  # folder -> (its time before it was listed, the stems)
 
     def stems(self, folder: str) -> Counter | None:
         key = os.path.normcase(folder)
-        if key not in self._seen:
-            try:
-                names = os.listdir(folder)
-            except OSError:
-                self._seen[key] = None
-            else:
-                self._seen[key] = Counter(os.path.splitext(n)[0].casefold() for n in names
-                                          if os.path.splitext(n)[1].lower() in PICTURE_EXTS)
-        return self._seen[key]
+        try:
+            mtime = os.stat(folder).st_mtime_ns  # before the listing: a file added during it is seen next time
+            seen = self._seen.get(key)
+            if seen is None or seen[0] != mtime:
+                seen = self._seen[key] = (mtime, Counter(os.path.splitext(n)[0].casefold() for n in os.listdir(folder)
+                                                         if os.path.splitext(n)[1].lower() in SHARED_NAME_EXTS))
+        except OSError:
+            return None
+        return seen[1]
 
 
 def _why(e: BaseException) -> str:
@@ -422,8 +428,9 @@ def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
 
     A photo is looked at when it has a named face, is a favourite, or RulZ once wrote the sidecar at its name. It
     is skipped (and listed) when its file is missing or changed since the last scan, its faces aren't read from
-    the file as it is now, the last read failed, its folder can't be listed, or another picture file in the folder
-    has the same name (the sidecar would belong to both). Everything else goes through ``write_sidecar``."""
+    the file as it is now, the last read failed, it is a link, its folder can't be listed, or another picture or
+    video in the folder has the same name (the sidecar would belong to both). Everything else goes through
+    ``write_sidecar``."""
     res = SidecarResult()
     should_stop = should_stop or (lambda: False)
     got = _read(db, scope, should_stop)
@@ -446,13 +453,24 @@ def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
         if stale is not None:
             res._skip(path, stale[0], stale[1])
             continue
+        try:
+            st = _lstat(path)
+        except OSError:
+            st = None
+        if st is None:  # gone since the check above
+            res._skip(path, checks.MISSING, "the file is missing")
+            continue
+        if _is_link(st):
+            res._skip(path, PHOTO_LINK, "the photo is a link: its sidecar belongs next to the real file")
+            continue
         folder, name = os.path.split(path)
         stems = folders.stems(folder)
         if stems is None:
             res._skip(path, UNLISTED, "its folder can't be read")
             continue
         if stems[os.path.splitext(name)[0].casefold()] > 1:
-            res._skip(path, SHARED, "another picture in the folder has the same name: a sidecar would belong to both")
+            res._skip(path, SHARED, "another picture or video in the folder has the same name: "
+                                    "a sidecar would belong to both")
             continue
         want = Want(row["id"], path, row["width"] or 0, row["height"] or 0, bool(row["favorite"]),
                     by_photo.get(row["id"], []))
@@ -462,6 +480,10 @@ def write_sidecars(db: Database, scope=None, progress: Progress | None = None,
         except OSError as e:
             res.failed += 1
             res.problems.append((sc, f"could not be written ({_why(e)})"))
+            continue
+        except sqlite3.Error as e:  # reading or saving the record of what RulZ wrote: the other photos carry on
+            res.failed += 1
+            res.problems.append((sc, f"your library could not be read or updated for it ({_why(e)})"))
             continue
         if outcome in (CREATED, REPLACED):
             res.written += 1

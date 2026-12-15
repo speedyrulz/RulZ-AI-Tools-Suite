@@ -266,15 +266,33 @@ def test_txt_has_trigger_word_then_ai_tags(db, tmp_path):
     assert texts["Anna_0003.txt"] == "anna_person\n"
 
 
-def test_txt_without_tags_or_trigger_is_not_written(db, tmp_path):
+def test_txt_without_tags_or_trigger_is_written_empty(db, tmp_path):
     person, made = _anna(db, tmp_path, 2)
     db.x("UPDATE photos SET fp='fp0' WHERE id=?", (made[0][0],))
     db.ai_save_tags([(made[0][0], "fp0", ["tag a", "tag b"], "m")])
     out = tmp_path / "out"
     res = export.export_training_set(db, person, str(out), TrainingOptions(write_txt=True))
-    assert res.texts == 1
-    assert _files(out, ".txt") == ["Anna_0001.txt"]
+    assert res.written == res.texts == 2  # one per image, as the tick box says
+    assert _files(out, ".txt") == ["Anna_0001.txt", "Anna_0002.txt"]
     assert (out / "Anna_0001.txt").read_text(encoding="utf-8") == "tag a, tag b\n"
+    assert (out / "Anna_0002.txt").read_bytes() == b""
+
+
+def test_a_caption_name_taken_at_the_last_moment_is_listed(db, tmp_path, monkeypatch):
+    person, made = _anna(db, tmp_path, 1)
+    out = tmp_path / "out"
+    real = export._save_jpeg
+
+    def save(im, dest):
+        (out / "Anna_0001.txt").write_bytes(b"theirs")  # another program, after the name was found free
+        real(im, dest)
+
+    monkeypatch.setattr(export, "_save_jpeg", save)
+    res = export.export_training_set(db, person, str(out), TrainingOptions(write_txt=True, trigger="anna"))
+    assert (res.written, res.texts) == (1, 0)
+    assert res.problems == [(str(out / "Anna_0001.txt"), "caption not written: name taken")]
+    assert (out / "Anna_0001.txt").read_bytes() == b"theirs"
+    assert _files(out) == ["Anna_0001.jpg", "Anna_0001.txt"]
 
 
 def test_no_txt_by_default(db, tmp_path):
@@ -482,6 +500,25 @@ def test_photos_waiting_to_be_read_again_are_left_out_and_counted(db, tmp_path):
     assert res.written == 1 and res.reasons["changed since the last scan"] == 1
     assert _files(tmp_path / "t", ".jpg") == sorted(_files(tmp_path / "t", ".jpg"))
     assert not any("b.jpg" in n for n in os.listdir(tmp_path / "t"))
+
+
+def test_a_cancel_while_the_only_photo_is_copied_makes_no_portrait(db, tmp_path, monkeypatch):
+    person = db.create_person("Anna")
+    pid, _ = _photo(db, tmp_path / "pics", "p.jpg")
+    _face(db, pid, person)
+    cancelled, seen = [], []
+    real = export.transfer._copy_in
+
+    def copy_in(*a, **k):
+        cancelled.append(1)  # Cancel is pressed during the copy
+        return real(*a, **k)
+
+    monkeypatch.setattr(export.transfer, "_copy_in", copy_in)
+    res = export.export_family_tree(db, person, str(tmp_path / "t"), progress=lambda n, t, m: seen.append((n, t)),
+                                    should_stop=lambda: bool(cancelled))
+    assert res.stopped and (res.written, res.skipped) == (1, 0) and "stopped early" in res.summary()
+    assert _files(tmp_path / "t") == ["Anna_undated_p.jpg", "photos.csv"]  # the CSV as for any other cancel
+    assert seen == [(0, 1)]  # never shown as finished
 
 
 def test_a_cancelled_family_export_makes_no_portrait_but_writes_the_csv(db, tmp_path):

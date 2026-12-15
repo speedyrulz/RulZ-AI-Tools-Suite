@@ -360,7 +360,7 @@ def _write_one(res: ExportResult, taken: set[str], prefix: str, number: int, img
                tags: list[str] | None, want_txt: bool) -> int:
     """Write one image (and its .txt); returns the number it took. The number is the first one for which neither
     the .jpg nor the .txt exists."""
-    text = ", ".join(([trigger] if trigger else []) + (tags or [])) if want_txt else ""
+    text = ", ".join(([trigger] if trigger else []) + (tags or []))
     while True:
         number += 1
         stem = f"{prefix}_{number:04d}"
@@ -372,12 +372,12 @@ def _write_one(res: ExportResult, taken: set[str], prefix: str, number: int, img
         except FileExistsError:
             continue
         res.written += 1
-        if text:
+        if want_txt:  # one per image, as the tick box says: empty when there is nothing to write
             try:
                 _claim_exact(dest, f"{stem}.txt", lambda tmp: _write_text(tmp, text), taken)
                 res.texts += 1
-            except FileExistsError:
-                pass
+            except FileExistsError:  # another program made it since the folder was listed: theirs stays
+                res.problems.append((os.path.join(dest, f"{stem}.txt"), "caption not written: name taken"))
             except OSError as e:
                 res.problems.append((os.path.join(dest, f"{stem}.txt"), f"the .txt can't be written ({transfer._why(e)})"))
         return number
@@ -385,7 +385,7 @@ def _write_one(res: ExportResult, taken: set[str], prefix: str, number: int, img
 
 def _write_text(path: str, text: str) -> None:
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text + "\n")
+        f.write(text + "\n" if text else "")
 
 
 def _claim_exact(dest_dir: str, name: str, write: Callable[[str], None], taken: set[str]) -> str:
@@ -526,6 +526,8 @@ def export_family_tree(db: Database, person_id: int, dest_dir: str, progress: Pr
         rows.append([os.path.basename(final), _date_full(taken_at), src,
                      "; ".join(dict.fromkeys(snap.others.get(ph["id"], []))),
                      "; ".join(snap.albums.get(ph["id"], []))])
+    if not res.stopped and should_stop():  # cancelled while the last photo was copied
+        res.stopped = True
     if progress is not None and not res.stopped:
         progress(len(photos), len(photos), f"Copying photos… {len(photos):,} of {len(photos):,}")
     if not added and guard.inside():

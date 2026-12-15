@@ -440,6 +440,21 @@ def test_an_id_that_names_another_photo_by_now_is_skipped(db, tmp_path):
     assert res.moved == 1 and (out / "x.jpg").exists()
 
 
+def test_a_photo_replaced_since_the_scan_is_not_moved_with_its_old_row(db, tmp_path):
+    src, b, pid, fid, person = _between_two_library_folders(db, tmp_path)
+    before = tuple(db.one("SELECT * FROM photos WHERE id=?", (pid,)))
+    Image.new("RGB", (300, 200), (200, 10, 10)).save(src)  # another picture under the same name
+    data = src.read_bytes()
+    res = _run(db, [pid], b, False)
+    assert (res.moved, res.copied, res.skipped) == (0, 0, 1)
+    assert res.problems == [(str(src), "changed since the last scan; scan first")]
+    assert src.read_bytes() == data and os.listdir(b) == []
+    assert tuple(db.one("SELECT * FROM photos WHERE id=?", (pid,))) == before  # the next scan still sees the change
+    # A copy and a move out of the library keep no row, so an edited photo can still go there.
+    assert _run(db, [pid], b, True).copied == 1 and _run(db, [pid], tmp_path / "out", False).moved == 1
+    assert (tmp_path / "out" / src.name).read_bytes() == data
+
+
 def test_missing_source_and_move_to_the_same_folder_are_skipped_and_reported(db, tmp_path):
     a = tmp_path / "a"
     gone = _photo(a, "gone.jpg", 10)

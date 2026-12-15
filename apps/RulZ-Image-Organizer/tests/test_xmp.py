@@ -472,8 +472,80 @@ def test_two_pictures_with_one_name_get_no_sidecar_case_and_raw_included(db, tmp
     _named(db, tmp_path, "c.jpg", "Dan")
     (tmp_path / "p" / "c.txt").write_bytes(b"notes")  # not a picture: no matter
     res = xmp.write_sidecars(db)
-    assert res.written == 1 and res.reasons["share a name with another picture"] == 3
+    assert res.written == 1 and res.reasons[xmp.SHARED] == 3
     assert sorted(n for n in os.listdir(tmp_path / "p") if n.endswith(".xmp")) == ["c.xmp"]
+
+
+def test_a_photo_and_a_video_with_one_name_get_no_sidecar(db, tmp_path):
+    _named(db, tmp_path, "IMG_1.HEIC", "Anna")
+    (tmp_path / "p" / "IMG_1.MOV").write_bytes(b"live photo")
+    res = xmp.write_sidecars(db)
+    assert (res.written, res.skipped) == (0, 1) and res.reasons[xmp.SHARED] == 1
+    assert sorted(os.listdir(tmp_path / "p")) == ["IMG_1.HEIC", "IMG_1.MOV"]
+
+
+def test_a_picture_added_while_the_job_runs_is_seen(db, tmp_path):
+    _named(db, tmp_path, "0.jpg", "Anna")
+    _named(db, tmp_path, "a.jpg", "Bob")
+
+    def progress(n, total, message):
+        if n == 1:  # the folder was listed for the first photo
+            (tmp_path / "p" / "a.cr2").write_bytes(b"raw")
+
+    res = xmp.write_sidecars(db, progress=progress)
+    assert (res.written, res.skipped) == (1, 1) and res.reasons[xmp.SHARED] == 1
+    assert sorted(os.listdir(tmp_path / "p")) == ["0.jpg", "0.xmp", "a.cr2", "a.jpg"]
+
+
+def test_a_folder_is_listed_again_only_when_its_time_changed(tmp_path, monkeypatch):
+    (tmp_path / "a.jpg").write_bytes(b"x")
+    folders, listed, real = xmp._Folders(), [], os.listdir
+    monkeypatch.setattr(xmp.os, "listdir", lambda p: listed.append(1) or real(p))
+    assert folders.stems(str(tmp_path))["a"] == 1 and folders.stems(str(tmp_path))["a"] == 1
+    assert len(listed) == 1
+    (tmp_path / "a.png").write_bytes(b"x")
+    st = os.stat(tmp_path)
+    os.utime(tmp_path, ns=(st.st_atime_ns, st.st_mtime_ns + 10 ** 9))  # whatever the clock's resolution
+    assert folders.stems(str(tmp_path))["a"] == 2 and len(listed) == 2
+
+
+def test_a_photo_that_is_a_link_is_skipped(db, tmp_path, monkeypatch):
+    import types
+
+    _, path, _ = _named(db, tmp_path, "a.jpg", "Anna")
+    _named(db, tmp_path, "b.jpg", "Bob")
+    real_lstat = os.lstat
+
+    def lstat(p, *args, **kw):
+        st = real_lstat(p, *args, **kw)
+        if os.path.normcase(str(p)) != os.path.normcase(str(path)):
+            return st
+        fake = types.SimpleNamespace(**{k: getattr(st, k) for k in dir(st) if k.startswith("st_")})
+        fake.st_file_attributes = 0x400  # a symlink or other reparse point, as Windows reports it
+        return fake
+
+    monkeypatch.setattr(xmp.os, "lstat", lstat)
+    res = xmp.write_sidecars(db)
+    assert (res.written, res.skipped) == (1, 1) and res.reasons["photo is a link"] == 1
+    assert res.problems[0][0] == str(path) and "link" in res.problems[0][1]
+    assert sorted(n for n in os.listdir(tmp_path / "p") if n.endswith(".xmp")) == ["b.xmp"]
+
+
+def test_a_database_error_for_one_photo_is_counted_and_the_rest_carry_on(db, tmp_path, monkeypatch):
+    _named(db, tmp_path, "a.jpg", "Anna")
+    _named(db, tmp_path, "b.jpg", "Bob")
+    real = xmp._remember
+
+    def remember(d, path, digest):
+        if path.endswith("a.xmp"):
+            raise sqlite3.OperationalError("database is locked")
+        real(d, path, digest)
+
+    monkeypatch.setattr(xmp, "_remember", remember)
+    res = xmp.write_sidecars(db)
+    assert (res.written, res.failed, res.stopped) == (1, 1, False)
+    assert [(os.path.basename(p), "database is locked" in why) for p, why in res.problems] == [("a.xmp", True)]
+    assert xmp.recorded(db, str(tmp_path / "p" / "b.xmp")) and not xmp.recorded(db, str(tmp_path / "p" / "a.xmp"))
 
 
 def test_a_raw_and_jpeg_library_without_names_lists_nothing(db, tmp_path):
@@ -553,14 +625,23 @@ def test_copy_and_move_take_only_the_photo(db, tmp_path):
     assert sc.exists()  # the old sidecar stays where it was
 
 
-def test_an_xmp_at_the_destination_does_not_change_the_photos_name(db, tmp_path):
+@pytest.mark.parametrize("keep", [True, False], ids=["copy", "move"])
+def test_a_photo_is_never_placed_next_to_a_sidecar_with_its_name(db, tmp_path, keep):
     pid, path, _ = _named(db, tmp_path)
     out = tmp_path / "out"
     out.mkdir()
-    (out / "a.xmp").write_bytes(FOREIGN)
-    res = transfer.transfer_photos(db, [pid], str(out), keep_originals=True)
-    assert res.copied == 1 and sorted(os.listdir(out)) == ["a.jpg", "a.xmp"]
-    assert (out / "a.xmp").read_bytes() == FOREIGN
+    (out / "A.XMP").write_bytes(FOREIGN)
+    (out / "a (2).xmp").write_bytes(FOREIGN)
+    res = transfer.transfer_photos(db, [pid], str(out), keep_originals=keep)
+    assert res.copied + res.moved == 1 and sorted(os.listdir(out)) == ["A.XMP", "a (2).xmp", "a (3).jpg"]
+    assert (out / "A.XMP").read_bytes() == (out / "a (2).xmp").read_bytes() == FOREIGN
+
+
+def test_two_photos_of_one_batch_never_share_a_sidecar_name(db, tmp_path):
+    p1, _, _ = _named(db, tmp_path, "a.jpg", "Anna", folder="p")
+    p2, _, _ = _named(db, tmp_path, "A.png", "Bob", folder="q")
+    res = transfer.transfer_photos(db, [p1, p2], str(tmp_path / "out"), keep_originals=True)
+    assert res.copied == 2 and sorted(os.listdir(tmp_path / "out")) == ["A (2).png", "a.jpg"]
 
 
 def test_the_library_folder_check_resolves_junctions_and_case(db, tmp_path):
