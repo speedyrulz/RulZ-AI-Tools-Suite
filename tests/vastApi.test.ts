@@ -292,6 +292,17 @@ describe('list', () => {
     expect(await failure(pages({ total_instances: 1 }, { instances: [row()] }).list(KEY))).toBe('unreadable')
   })
 
+  it('throws when the same instance is listed twice, on one page or two, with or without a count', async () => {
+    for (const count of [{}, { total_instances: 1 }, { total_instances: 2 }]) {
+      expect(await failure(api([['GET', LIST, { body: { instances: [row(), row()], ...count } }]]).api.list(KEY))).toBe('unreadable')
+      const twice = api([
+        ['GET', LIST, { body: { instances: [row()], next_token: 'a+b=', ...count } }],
+        ['GET', page2, { body: { instances: [row({ gpu_util: 1 })], ...count } }]
+      ])
+      expect(await failure(twice.api.list(KEY)), JSON.stringify(count)).toBe('unreadable')
+    }
+  })
+
   it('throws on an empty page, or one without a list, when there is more than one page', async () => {
     const first: [string, string, Answer] = ['GET', LIST, { body: { instances: [row()], next_token: 'a+b=' } }]
     for (const body of [{ instances: [] }, { instances: [], total_instances: 2 }, {}, { instances: null }, { total_instances: 1 }]) {

@@ -704,6 +704,87 @@ describe('the Destroy question', () => {
     expect((await rentals.prepareDestroy(101)).ok).toBe(false)
   })
 
+  it('a 404 is "gone" only when a complete list says so too; no answer gives a confirm', async () => {
+    const { w, rentals } = setup()
+    await rentals.refresh()
+    const show = w.show
+    w.show = async () => null
+    // The list still has it.
+    expect(await rentals.prepareDestroy(101)).toEqual({
+      ok: false,
+      message: "vast.ai's answers about this instance do not agree. Check vast.ai."
+    })
+    const unsure = {
+      ok: false,
+      message: 'vast.ai answered that it has no such instance, but its list could not confirm that. Check vast.ai.'
+    }
+    const list = w.list
+    for (const bad of [fails('network'), fails('unreadable')]) {
+      w.list = bad
+      expect(await rentals.prepareDestroy(101)).toEqual(unsure)
+    }
+    // A list that never comes is waited for a minute.
+    w.list = () => new Promise<never>(() => undefined)
+    const done: unknown[] = []
+    void rentals.prepareDestroy(101).then((r) => done.push(r))
+    await vi.advanceTimersByTimeAsync(PROOF_MS - 1)
+    expect(done).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(done).toEqual([unsure])
+    w.list = list
+    w.instances = []
+    expect(await rentals.prepareDestroy(101)).toEqual({ ok: false, message: 'vast.ai no longer has this instance.' })
+    expect(w.count('destroy')).toBe(0)
+    w.instances = [inst()]
+    w.show = show
+  })
+
+  it('no confirm when the key is another one, or cannot be read, after the answer', async () => {
+    for (const answer of ['instance', '404', 'error'] as const) {
+      for (const after of [KEY2, null, 'broken'] as const) {
+        let broken = false
+        const { w, rentals } = setup({
+          readKey: async () => {
+            if (broken) throw new Error('EACCES')
+            return w.key
+          }
+        })
+        await rentals.refresh()
+        w.states.length = 0
+        const shown = rentals.state()
+        w.show = async () => {
+          if (after === 'broken') broken = true
+          else w.key = after
+          if (answer === 'error') throw new VastApiError('network')
+          return answer === '404' ? null : inst()
+        }
+        const name = `${answer}, ${after}`
+        const r = await rentals.prepareDestroy(101)
+        expect(r.ok, name).toBe(false)
+        expect(JSON.stringify(r), name).not.toContain('rulz-trainer')
+        if (answer === 'instance' && after !== 'broken') {
+          expect(r).toEqual({ ok: false, message: 'The vast.ai API key was changed meanwhile. Ask again.' })
+          // The old account's list goes as well.
+          expect(rentals.state()).toMatchObject({ rentals: null, at: null })
+        }
+        // (a key that cannot be read is not another key: nothing is dropped for it)
+        if (after === 'broken') expect(rentals.state().rentals, name).toEqual(shown.rentals)
+      }
+    }
+  })
+
+  it('a question on a row of another account is not asked: the list is read again first', async () => {
+    const { w, rentals } = setup()
+    await open(rentals)
+    w.key = KEY2
+    w.instances = [inst({ id: 202 })]
+    expect((await rentals.prepareDestroy(101)).ok).toBe(false)
+    expect(w.count('show')).toBe(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(rentals.state()).toMatchObject({ rentals: [{ id: 202 }], loading: false })
+    expect((await rentals.prepareDestroy(202)).ok).toBe(true)
+  })
+
   it('a new question replaces the old one, also when the old answer comes late', async () => {
     const { w, rentals } = setup()
     const first = await ask(rentals)
@@ -796,23 +877,97 @@ describe('destroy', () => {
   })
 
   it('is refused with another key or none, before anything is asked', async () => {
-    const { w, rentals } = setup()
     for (const key of [KEY2, null]) {
-      w.key = KEY
+      const { w, rentals } = setup()
       const { confirmId } = await ask(rentals)
       const shows = w.count('show')
       w.key = key
       expect((await rentals.destroy(confirmId)).outcome).toBe('refused')
       expect(w.count('show')).toBe(shows)
+      expect(w.count('destroy')).toBe(0)
+      // The other account's instance is not shown as the last outcome.
+      expect(w.states.filter((s) => s.lastDestroy)).toEqual([])
     }
-    expect(w.count('destroy')).toBe(0)
+  })
+
+  it('a confirm ends with its key: saved, cleared or changed by another program, also when the old key comes back', async () => {
+    const changes: Array<[string, (w: World, r: Rentals) => Promise<unknown>]> = [
+      ['saved again', async (_w, r) => r.keyChanged()],
+      ['seen by a read of the list', async (w, r) => ((w.key = KEY2), r.refresh())],
+      ['seen by another question', async (w, r) => ((w.key = KEY2), r.prepareDestroy(102))]
+    ]
+    for (const [name, change] of changes) {
+      const { w, rentals } = setup()
+      w.instances = [inst(), inst({ id: 102 })]
+      await rentals.refresh()
+      const { confirmId } = await ask(rentals)
+      await change(w, rentals)
+      w.key = KEY
+      const shows = w.count('show')
+      const r = await rentals.destroy(confirmId)
+      expect(r.outcome, name).toBe('refused')
+      expect(r.message).toContain('Nothing was sent')
+      expect(w.count('show'), name).toBe(shows)
+      expect(w.count('destroy')).toBe(0)
+      expect(w.states.filter((s) => s.lastDestroy), name).toEqual([])
+    }
+  })
+
+  it('a key another program changed at any moment of a Destroy keeps the old instance out of the last outcome', async () => {
+    for (const when of ['show', 'show fails', 'DELETE', 'DELETE refused', 'proof'] as const) {
+      const { w, rentals } = setup()
+      await rentals.refresh()
+      const { confirmId } = await ask(rentals)
+      if (when.startsWith('show'))
+        w.show = async () => {
+          w.key = KEY2
+          if (when === 'show fails') throw new VastApiError('network')
+          return inst()
+        }
+      w.destroy = async () => {
+        if (when.startsWith('DELETE')) w.key = KEY2
+        return when === 'DELETE refused' ? { kind: 'refused', reason: 'no' } : { kind: 'accepted' }
+      }
+      if (when === 'proof')
+        w.list = async () => {
+          w.key = KEY2
+          return []
+        }
+      const r = await finish(rentals.destroy(confirmId))
+      expect(r.outcome, when).toBe(when.startsWith('show') || when === 'DELETE refused' ? 'refused' : 'unclear')
+      expect(w.states.filter((s) => s.lastDestroy), when).toEqual([])
+      expect(rentals.state().destroying).toEqual([])
+    }
+  })
+
+  it('refuses a new Destroy and a new question once the launcher is closing; one under way goes on', async () => {
+    const { w, rentals } = setup()
+    w.instances = [inst(), inst({ id: 102 }), inst({ id: 103 })]
+    const running = rentals.destroy((await ask(rentals, 101)).confirmId)
+    const waiting = await ask(rentals, 102)
+    const slow = later<VastInstance | null>()
+    const show = w.show
+    w.show = (key, id) => (id === 103 ? slow.promise : show(key, id))
+    const pending = rentals.prepareDestroy(103)
+    await vi.advanceTimersByTimeAsync(0)
+    rentals.close()
+    const before = w.calls.length
+    const run = rentals.destroyRunning()
+    const r = rentals.destroy(waiting.confirmId)
+    // (never counted as running, so the quit is not asked about it)
+    expect(rentals.destroyRunning()).toBe(run)
+    expect(await r).toEqual({ outcome: 'refused', message: 'The launcher is closing. Nothing was sent: the instance was not destroyed.' })
+    expect(await rentals.prepareDestroy(102)).toEqual({ ok: false, message: 'The launcher is closing.' })
+    expect(w.calls).toHaveLength(before)
+    slow.resolve(inst({ id: 103 }))
+    expect(await pending).toEqual({ ok: false, message: 'The launcher is closing.' })
+    expect((await finish(running)).outcome).toBe('destroyed')
+    expect(w.calls.filter((c) => c.startsWith('destroy'))).toEqual([`destroy 101 ${KEY}`])
   })
 
   it('is refused when the key changes while the instance is read again, right before the DELETE', async () => {
-    const { w, rentals } = setup()
     for (const key of [KEY2, null]) {
-      w.key = KEY
-      w.show = async () => inst()
+      const { w, rentals } = setup()
       const { confirmId } = await ask(rentals)
       w.show = async () => {
         w.key = key
@@ -821,8 +976,8 @@ describe('destroy', () => {
       const r = await rentals.destroy(confirmId)
       expect(r.outcome).toBe('refused')
       expect(r.message).toContain('Nothing was sent')
+      expect(w.count('destroy')).toBe(0)
     }
-    expect(w.count('destroy')).toBe(0)
   })
 
   it('the key is read as the last thing before the DELETE, and nothing else is awaited in between', async () => {
@@ -951,7 +1106,7 @@ describe('destroy', () => {
     expect(rentals.destroyRunning()).toBe(1)
     const b = rentals.destroy((await ask(rentals, 102)).confirmId)
     expect(rentals.state().destroying).toEqual([101, 102])
-    // (a higher number: a quit that was agreed to for the first one is asked about again)
+    // (a higher number: a quit question that was about the first one only is asked again)
     expect(rentals.destroyRunning()).toBe(2)
     await vi.advanceTimersByTimeAsync(10_000)
     w.instances = [inst()]
@@ -1086,6 +1241,96 @@ describe('destroy', () => {
     }
     w.list = async (key) => (key === KEY2 ? [] : [inst()])
     expect((await finish(rentals.destroy((await ask(rentals)).confirmId))).outcome).toBe('unclear')
+  })
+
+  it('a list that a newer read has replaced is not proof: the next look decides', async () => {
+    // The newer read still has the instance, in whichever order the two answers come, or fails.
+    for (const order of ['look first', 'read first', 'read fails'] as const) {
+      const { w, rentals } = setup()
+      await rentals.refresh()
+      w.destroy = async () => ({ kind: 'accepted' })
+      const look = later<VastInstance[]>()
+      const read = later<VastInstance[]>()
+      const answers = [look, read]
+      let more: VastInstance[] = [inst()]
+      w.list = () => answers.shift()?.promise ?? Promise.resolve(more)
+      const done: DestroyResult[] = []
+      void rentals.destroy((await ask(rentals)).confirmId).then((r) => done.push(r))
+      await vi.advanceTimersByTimeAsync(3_000)
+      void rentals.refresh()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(answers, order).toEqual([])
+      if (order === 'look first') look.resolve([])
+      await vi.advanceTimersByTimeAsync(100)
+      expect(done, order).toEqual([])
+      if (order === 'read fails') read.reject(new VastApiError('network'))
+      else read.resolve([inst()])
+      await vi.advanceTimersByTimeAsync(100)
+      look.resolve([])
+      await vi.advanceTimersByTimeAsync(100)
+      expect(done, order).toEqual([])
+      // It looks again, and only a list that nothing newer contradicts ends it.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(done, order).toEqual([])
+      more = []
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(done.map((r) => r.outcome), order).toEqual(['destroyed'])
+      for (const s of w.states) if (s.lastDestroy?.result.outcome === 'destroyed') expect(s.rentals).toEqual([])
+      expect(w.count('destroy')).toBe(1)
+      rentals.dispose()
+    }
+  })
+
+  it('a newer read that comes in at the last moment takes "destroyed" back', async () => {
+    const { w, rentals } = setup()
+    await rentals.refresh()
+    w.destroy = async () => ({ kind: 'accepted' })
+    const { confirmId } = await ask(rentals)
+    let looks = 0
+    w.list = async () => (++looks === 1 ? [] : [inst()])
+    // The proof is done and only the last look at the key is left when another read begins and ends.
+    const slow = later<string>()
+    const readKey = (rentals as unknown as { deps: RentalsDeps }).deps
+    const real = readKey.readKey
+    let after = 0
+    readKey.readKey = () => (looks === 1 && ++after === 2 ? slow.promise : real())
+    const p = rentals.destroy(confirmId)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(after).toBe(2)
+    await rentals.refresh()
+    expect(rentals.state().rentals).toHaveLength(1)
+    slow.resolve(KEY)
+    const r = await p
+    expect(r.outcome).toBe('unclear')
+    expect(r.message).toContain('The destroy request was sent')
+    expect(rentals.state().lastDestroy?.result).toEqual(r)
+  })
+
+  it('a look whose key was changed while the list was read shows, counts and tells nothing', async () => {
+    for (const has of [true, false]) {
+      const { w, rentals } = setup({ background: true })
+      const idle = inst({ gpuUtil: 1 })
+      w.instances = [idle, inst({ id: 102, gpuUtil: 1 })]
+      // One reading short of a notification for 102.
+      for (let i = 0; i < 3; i++) {
+        await rentals.refresh()
+        vi.setSystemTime(Date.now() + 10 * MIN)
+      }
+      w.show = async () => idle
+      w.destroy = async () => ({ kind: 'accepted' })
+      const p = rentals.destroy((await ask(rentals)).confirmId)
+      await vi.advanceTimersByTimeAsync(2_900)
+      w.states.length = 0
+      w.list = async (key) => {
+        w.key = KEY2
+        return key === KEY2 ? [] : has ? w.instances : [w.instances[1]]
+      }
+      expect((await finish(p)).outcome, String(has)).toBe('unclear')
+      // (only states from before the change was seen could still have the old list)
+      expect(w.states.filter((s) => s.rentals?.length)).toEqual([])
+      expect(w.notes).toEqual([])
+      rentals.dispose()
+    }
   })
 
   it('a list asked for before the DELETE is not proof, and cannot bring the instance back', async () => {

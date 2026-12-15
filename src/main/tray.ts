@@ -17,28 +17,47 @@ export function closeDecision(o: { trayActive: boolean; realQuit: boolean }): 'h
 
 /**
  * What a quit does while installs or a Destroy on the Rentals page may be running (confirmQuit in index.ts):
- * - quit: nothing to stop it (no jobs, or the jobs were stopped already; no Destroy, or the quit was agreed to).
+ * - quit: nothing to stop it (no jobs and no Destroy), or the quit is certain already.
  * - stop-and-quit: Windows is ending the session; the jobs are told to stop and nothing is asked.
  * - wait: the question is open, or "Cancel install and quit" is stopping the jobs (at most CANCEL_WAIT_MS): the quit
  *   that follows that comes by itself.
  * - ask: ask whether to cancel the installs (and, with `destroying`, to quit without the outcome of the Destroy).
  * - ask-destroy: only a Destroy runs: ask whether to quit without its outcome.
+ *
+ * Once the quit is certain (`quitting`, or `cancelling` while the jobs are being stopped) nothing is asked any more:
+ * the installs are closed for good by then (AppManager.cancelAll), so an answer that keeps the launcher open would
+ * leave one that cannot install. No Destroy can begin from then on either (Rentals.close), so one that still runs is
+ * one the question was about.
  */
 export function quitDecision(o: {
+  /** The quit is certain: it was agreed to and the jobs were stopped, or it went through before-quit. */
   quitting: boolean
   hasJobs: boolean
   sessionEnding: boolean
   cancelling: boolean
   asking: boolean
-  /** A Destroy runs that the user has not agreed to quit during. */
+  /** A Destroy runs. */
   destroying: boolean
 }): 'quit' | 'stop-and-quit' | 'wait' | 'ask' | 'ask-destroy' {
-  const jobs = o.hasJobs && !o.quitting
+  if (o.quitting) return 'quit'
   // (a Destroy never holds up the end of the session)
-  if (o.sessionEnding) return jobs ? 'stop-and-quit' : 'quit'
-  if (!jobs && !o.destroying) return 'quit'
-  if (o.asking || (o.cancelling && jobs)) return 'wait'
-  return jobs ? 'ask' : 'ask-destroy'
+  if (o.sessionEnding) return o.hasJobs ? 'stop-and-quit' : 'quit'
+  if (o.cancelling) return o.hasJobs ? 'wait' : 'quit'
+  if (!o.hasJobs && !o.destroying) return 'quit'
+  if (o.asking) return 'wait'
+  return o.hasJobs ? 'ask' : 'ask-destroy'
+}
+
+/**
+ * Whether a "yes, quit" must be asked for again, because something began while the question was open (without a parent
+ * window the launcher can still be used behind it): a Destroy it did not mention, or an install when it was only about
+ * a Destroy. `destroyRun` is Rentals.destroyRunning(), which goes up with every new Destroy.
+ */
+export function askAgain(
+  asked: { decision: 'ask' | 'ask-destroy'; destroyRun: number },
+  now: { hasJobs: boolean; destroyRun: number }
+): boolean {
+  return now.destroyRun > asked.destroyRun || (asked.decision === 'ask-destroy' && now.hasJobs)
 }
 
 /** The question of confirmQuit: `names` are the apps being installed or updated. The second button quits. */

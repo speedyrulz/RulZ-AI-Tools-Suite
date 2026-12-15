@@ -32,7 +32,7 @@ import { Rentals } from './rentals'
 import { checkRequirements, installRequirement } from './requirements'
 import { checkSelfUpdate, installSelfUpdate, offeredUpdate } from './selfUpdate'
 import { Store } from './store'
-import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
+import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from './tray'
 import { TrayIcon } from './trayIcon'
 import { UsageStore } from './usage'
 import { demoRentals, VastApi, type Timers } from './vastApi'
@@ -619,24 +619,21 @@ async function main(): Promise<void> {
 
   // Quitting mid-install would leave pip, git or a setup program running on their own, with a half-made install
   // behind; ask first, and cancel the jobs properly when the answer is to quit.
+  /** The quit is certain (see quitDecision): nothing is asked any more. Only set together with rentals.close(). */
   let quitting = false
   /** "Cancel install and quit" was chosen and the jobs are still being stopped: a further quit waits for that. */
   let cancelling = false
   /** The question is open: a second quit (the tray's Quit again) must not open a second one on top. */
   let asking = false
-  /**
-   * The Destroy "quit anyway" was answered for (one quit can ask twice: the window's close, then before-quit). A later
-   * one has another number and is asked about again.
-   */
-  let destroyAgreed = 0
   const confirmQuit = (): boolean => {
     const destroyRun = rentals.destroyRunning()
-    const destroying = destroyRun > destroyAgreed
+    const destroying = destroyRun > 0
     const decision = quitDecision({ quitting, hasJobs: apps.hasActiveJobs(), sessionEnding, cancelling, asking, destroying })
     if (decision === 'quit') return true
     // Windows is shutting down or signing out: never hold it up with a question. The jobs end with the session.
     if (decision === 'stop-and-quit') {
       quitting = true
+      rentals.close()
       void apps.cancelAll().catch(() => undefined)
       return true
     }
@@ -662,8 +659,14 @@ async function main(): Promise<void> {
       asking = false
     }
     if (choice !== 1) return false
-    if (destroying) destroyAgreed = destroyRun
-    if (decision === 'ask-destroy') return true
+    // Nothing is closed yet, so an answer to this second question can still keep the launcher as it was.
+    if (askAgain({ decision, destroyRun }, { hasJobs: apps.hasActiveJobs(), destroyRun: rentals.destroyRunning() })) return confirmQuit()
+    // Certain from here on: no new Destroy (nor install, see cancelAll), and nothing more is asked.
+    rentals.close()
+    if (decision === 'ask-destroy') {
+      quitting = true
+      return true
+    }
     cancelling = true
     void apps.cancelAll().finally(() => {
       cancelling = false
@@ -680,6 +683,9 @@ async function main(): Promise<void> {
       return
     }
     realQuit = true
+    // The windows close next, each asking confirmQuit: a Destroy or install begun since must not stop a quit half-way.
+    quitting = true
+    rentals.close()
     requests.markQuitting()
   })
 
@@ -775,7 +781,7 @@ async function main(): Promise<void> {
   // With the tray, closing windows never ends the launcher (Alt+F4 on the quick box of a tray start has no main window
   // to fall back on); only a quit does. A quit that went through (or an ended session) still ends here.
   app.on('window-all-closed', () => {
-    if (!trayActive() || realQuit) app.quit()
+    if (!trayActive() || realQuit || quitting) app.quit()
   })
 
   // A normal start opens the window. A start from the jump list starts its app without one, and one from the login

@@ -5,7 +5,7 @@ import { jumpListGroups, MY_APPS_GROUP, RECENT_GROUP } from '@shared/jumpList'
 import { isTrayData, parseTrayArg, trayStart } from '@shared/launchRequest'
 import { TRAY_MEMORY_MB, trayMenu, trayTooltip, type TrayMenuLine } from '@shared/tray'
 import type { AppView, InstalledInfo } from '@shared/types'
-import { closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from '../src/main/tray'
+import { askAgain, closeDecision, hotkeyAllowed, loginItemPlan, quitDecision, quitQuestion, systemMode } from '../src/main/tray'
 
 describe('quitDecision (a quit while installs may run)', () => {
   const base = { quitting: false, hasJobs: true, sessionEnding: false, cancelling: false, asking: false, destroying: false }
@@ -28,13 +28,37 @@ describe('quitDecision (a quit while installs may run)', () => {
     expect(quitDecision({ ...base, sessionEnding: true, asking: true })).toBe('stop-and-quit')
   })
 
-  it('asks while a Destroy runs, alone or with an install, also after the installs were stopped', () => {
+  it('asks while a Destroy runs, alone or with an install', () => {
     expect(quitDecision({ ...base, hasJobs: false, destroying: true })).toBe('ask-destroy')
     expect(quitDecision({ ...base, destroying: true })).toBe('ask')
-    expect(quitDecision({ ...base, destroying: true, quitting: true })).toBe('ask-destroy')
-    expect(quitDecision({ ...base, hasJobs: false, destroying: true, cancelling: true })).toBe('ask-destroy')
     expect(quitDecision({ ...base, hasJobs: false, destroying: true, asking: true })).toBe('wait')
-    expect(quitDecision({ ...base, destroying: true, cancelling: true })).toBe('wait')
+  })
+
+  it('never asks once the quit is certain, whatever still runs: installs are closed for good by then', () => {
+    const flags = [false, true]
+    for (const hasJobs of flags)
+      for (const sessionEnding of flags)
+        for (const asking of flags)
+          for (const destroying of flags) {
+            const o = { hasJobs, sessionEnding, asking, destroying }
+            // Agreed to, or past before-quit: it goes through.
+            for (const cancelling of flags) expect(quitDecision({ ...o, quitting: true, cancelling }), JSON.stringify(o)).toBe('quit')
+            // The installs are being stopped: the quit that follows comes by itself, with or without a Destroy.
+            const waits = hasJobs ? (sessionEnding ? 'stop-and-quit' : 'wait') : 'quit'
+            expect(quitDecision({ ...o, quitting: false, cancelling: true }), JSON.stringify(o)).toBe(waits)
+          }
+  })
+
+  it('a yes counts for what the question was about: something newer is asked about before anything is closed', () => {
+    // (nothing new; or what it was about has ended meanwhile)
+    expect(askAgain({ decision: 'ask', destroyRun: 0 }, { hasJobs: true, destroyRun: 0 })).toBe(false)
+    expect(askAgain({ decision: 'ask', destroyRun: 3 }, { hasJobs: false, destroyRun: 0 })).toBe(false)
+    expect(askAgain({ decision: 'ask-destroy', destroyRun: 3 }, { hasJobs: false, destroyRun: 3 })).toBe(false)
+    // A Destroy that began while the question was open.
+    expect(askAgain({ decision: 'ask', destroyRun: 0 }, { hasJobs: true, destroyRun: 1 })).toBe(true)
+    expect(askAgain({ decision: 'ask-destroy', destroyRun: 3 }, { hasJobs: false, destroyRun: 4 })).toBe(true)
+    // An install that began while only a Destroy was asked about.
+    expect(askAgain({ decision: 'ask-destroy', destroyRun: 3 }, { hasJobs: true, destroyRun: 3 })).toBe(true)
   })
 
   it('a Destroy never holds up the end of the Windows session', () => {

@@ -253,11 +253,12 @@ export class VastApi implements RentalsApi {
         const inst = parseInstance(row)
         // It might be an instance that bills: a list without it would not be all of them.
         if (!inst) throw new VastApiError('unreadable')
+        // The same one twice: the pages moved while they were read, so another may have slipped through between them.
+        if (all.has(inst.id)) throw new VastApiError('unreadable')
         all.set(inst.id, inst)
       }
       if (last) {
-        // (a row that came twice must not make up for one that is missing)
-        if (total !== null && (total !== rows || total !== all.size)) throw new VastApiError('unreadable')
+        if (total !== null && total !== rows) throw new VastApiError('unreadable')
         return [...all.values()]
       }
       if (typeof next !== 'string' || seen.has(next)) throw new VastApiError('unreadable')
