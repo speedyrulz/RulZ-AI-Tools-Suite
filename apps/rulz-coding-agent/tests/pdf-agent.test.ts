@@ -479,6 +479,44 @@ describe('attachments on a message', () => {
     }
   }, 60_000)
 
+  it('refuses a message whose PDF was removed while it was being sent, and starts once it is left out', async () => {
+    const h = await harness([{ content: 'a' }])
+    try {
+      const gone = await h.attach('gone.pdf', ['g'])
+      const kept = await h.attach('kept.pdf', ['k'])
+      // Sending has checked both files; then one is removed, completely, before the task starts.
+      const { attachments } = await startArguments(h.session, 'Go', [gone.id, kept.id])
+      await h.session.removePdf(gone.id)
+      expect(() => h.session.start('Go', { attachments })).toThrow(/was removed/)
+      expect(h.session.isRunning).toBe(false)
+      expect(h.session.data.timeline).toEqual([])
+      // Removing it once more is still harmless, and the other file can be sent.
+      await h.session.removePdf(gone.id)
+      await h.run('Go', { attachments: [kept] })
+      expect(await h.store.resolve(h.root, kept.id)).not.toBeNull()
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
+  it('still sends a PDF whose removal failed', async () => {
+    const h = await harness([{ content: 'a' }])
+    try {
+      const pdf = await h.attach('locked.pdf', ['l'])
+      const { attachments } = await startArguments(h.session, 'Go', [pdf.id])
+      const rm = vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EBUSY'))
+      try {
+        await expect(h.session.removePdf(pdf.id)).rejects.toThrow('EBUSY')
+      } finally {
+        rm.mockRestore()
+      }
+      await h.run('Go', { attachments })
+      expect(await h.store.resolve(h.root, pdf.id)).not.toBeNull()
+    } finally {
+      await h.close()
+    }
+  }, 60_000)
+
   it('sweeps unreferenced PDFs older than a day and stray part files when a project opens, nothing else', async () => {
     const h = await harness([{ content: 'a' }])
     try {
@@ -503,6 +541,9 @@ describe('attachments on a message', () => {
       const later = new AttachmentStore(h.dataDir, new InProcessPdfReader(), { now: () => Date.now() + 2 * DAY })
       const removed = await later.sweep(h.root, new Set([used.id]), DAY)
       expect(removed).toEqual([loose.id])
+      // A message still being sent with it is told.
+      expect(later.wasRemoved(h.root, loose.id)).toBe(true)
+      expect(later.wasRemoved(h.root, used.id)).toBe(false)
       expect(await h.store.resolve(h.root, used.id)).not.toBeNull()
       expect(existsSync(join(folder, 'notes.txt'))).toBe(true)
       expect(existsSync(join(folder, 'not-an-id'))).toBe(true)
