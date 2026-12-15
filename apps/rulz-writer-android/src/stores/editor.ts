@@ -298,6 +298,9 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       if (!b || !req) return
       const c = claim()
       set({ buffer: saving(b) })
+      // A draft still waiting for its debounce (typing sent at once by leaving or "Try now") is written before the
+      // request goes out, so the text is on the phone until the computer has answered.
+      if (draftWrite) persistDrafts(true)
       let next: Buffer
       try {
         const result = await link.invoke('novel:saveFile', req)
@@ -618,8 +621,11 @@ export function createEditor(now: () => number = Date.now): EditorStore {
       loadFromDisk: async () => {
         const c = claim()
         // A replacement being saved is settled first (kept, or taken back out); then the computer's text is read.
-        await settleOp(c)
-        if (!owns(c)) return
+        // Without one the read starts at once, so typing after the tap is never counted as part of it.
+        if (op) {
+          await settleOp(c)
+          if (!owns(c)) return
+        }
         const b = get().buffer
         if (b) await refetch(b, true)
       },

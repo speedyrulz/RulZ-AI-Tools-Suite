@@ -683,3 +683,33 @@ describe('round 4, D3: "Use the computer’s text" while a replacement is being 
     store.getState().drop()
   })
 })
+
+describe('review of round 4: typing right after "Use the computer’s text"', () => {
+  it('keeps the typing; the read that was started before it does not replace it', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('AB')
+    store.getState().onChange({ kind: 'text', folder: FOLDER, path: PATH, hash: 'h2' })
+    const load = store.getState().loadFromDisk()
+    store.getState().edit('ABC')
+    await flush()
+    take('novel:readFile').resolve(file('X', 'h2'))
+    await load
+    await flush()
+    expect(store.getState().buffer?.text).toBe('ABC')
+    expect(store.getState().buffer?.changedOnDisk).toBe('changed')
+    store.getState().drop()
+  })
+})
+
+describe('review of round 4: typing sent at once by an explicit save', () => {
+  it('writes the draft to Preferences before the request goes out', async () => {
+    const store = await opened('A', 'h1')
+    store.getState().edit('A typed')
+    await flush()
+    void store.getState().saveNow()
+    await flush()
+    expect(sent(take('novel:saveFile')).text).toBe('A typed')
+    expect(persistedDraft()?.text).toBe('A typed')
+    store.getState().drop()
+  })
+})
