@@ -13,6 +13,7 @@ os.environ["RULZ_SEND_DIR"] = ""  # Send to looks nowhere: never the real %APPDA
 os.environ["RULZ_EVENTS_DIR"] = ""
 
 import json  # noqa: E402
+import threading  # noqa: E402
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
@@ -179,16 +180,14 @@ class ReceivingTests(_Base):
         self.assertEqual(len(self.win.items), 0)
 
     def test_a_big_folder_is_listed_off_the_gui_thread(self):
-        import threading
-
         folder = self.tmp / "big"
         folder.mkdir()
         seen = []
         real = main_window._images_in
 
-        def listing(f):
+        def listing(f, stop=None):
             seen.append(threading.current_thread() is threading.main_thread())
-            return real(f)
+            return real(f, stop)
 
         self.hand_over([folder], kind="folder", sender="image-organizer")
         with mock.patch.object(main_window, "_images_in", listing):
@@ -271,23 +270,138 @@ class ReceivingTests(_Base):
         _settle(0.3)  # no timer or job comes back to a window that is gone
         self.assertEqual(len(self.win.items), 0)
 
-    def test_closing_while_a_look_is_running_waits_for_it(self):
-        self.hand_over(self.pictures(1))
-        done = []
+    def test_a_second_hand_over_is_taken_while_a_listing_blocks(self):
+        """The launcher opens a second window when a hand-over is still untaken after 8 s: taking never waits."""
+        folder = self.tmp / "slow"
+        self.pictures(1, where=folder)
+        first = self.hand_over([folder], kind="folder", sender="image-organizer", token="00000001")
+        started, gate = threading.Event(), threading.Event()
+        real = main_window._images_in
+
+        def listing(f, stop=None):
+            started.set()
+            gate.wait(20)  # a big folder on a slow drive
+            return real(f, stop)
+
+        later = self.pictures(1, where=self.tmp / "later")
+        with mock.patch.object(main_window, "_images_in", listing):
+            self.win.start_receiving(interval_ms=50)
+            _wait(lambda: started.is_set())
+            self.assertFalse(first.exists())  # taken before the listing began
+            second = self.hand_over(later, token="00000002", sender="image-tournament")
+            _wait(lambda: not second.exists(), timeout=3.0)  # taken while the listing is still stuck
+            self.assertEqual(len(self.win.items), 0)  # nothing shown out of turn
+            _wait(lambda: self.win._intake.waiting == 1, timeout=3.0)  # the second waits behind the first
+            gate.set()
+            _wait(lambda: len(self.win.items) == 2)
+        self.assertEqual([it.path.parent.name for it in self.win.items], ["slow", "later"])  # in the order taken
+
+    def test_a_look_that_runs_long_does_not_hold_back_the_next(self):
+        gate = threading.Event()
+        calls = []
         real = rulz_sendto.poll
 
-        def slow(app_id, *a, **k):
-            time.sleep(0.3)
-            done.append(1)
+        def poll(app_id, *a, **k):  # the first look sits on a sleeping drive
+            calls.append(1)
+            if len(calls) == 1:
+                gate.wait(20)
+                return []
             return real(app_id, *a, **k)
 
-        with mock.patch.object(rulz_sendto, "poll", slow):
+        with mock.patch.object(rulz_sendto, "poll", poll), mock.patch.object(receive, "LOOK_PATIENCE", 0.2):
             self.win.start_receiving(interval_ms=50)
-            _wait(lambda: self.win._recv_running)
+            _wait(lambda: len(calls) == 1)
+            file = self.hand_over(self.pictures(1))
+            _wait(lambda: not file.exists(), timeout=3.0)  # a second look took it, the first still running
+            self.assertGreaterEqual(len(calls), 2)
+            _wait(lambda: len(self.win.items) == 1)
+            gate.set()
+
+    def test_looks_at_once_are_limited(self):
+        gate = threading.Event()
+        calls = []
+
+        def poll(app_id, *a, **k):
+            calls.append(1)
+            gate.wait(20)
+            return []
+
+        with mock.patch.object(rulz_sendto, "poll", poll), mock.patch.object(receive, "LOOK_PATIENCE", 0.0):
+            intake = receive.Intake(lambda f, stop: [])
+            try:
+                self.assertEqual([intake.look() for _ in range(5)], [True, True, True, False, False])
+                _wait(lambda: len(calls) == receive.MAX_LOOKS)
+            finally:
+                gate.set()
+                intake.stop()
+
+    def test_a_look_in_progress_blocks_a_second_one_for_a_moment(self):
+        gate = threading.Event()
+        with mock.patch.object(rulz_sendto, "poll", lambda app_id, *a, **k: (gate.wait(20), [])[1]):
+            intake = receive.Intake(lambda f, stop: [])
+            try:
+                self.assertEqual([intake.look(), intake.look()], [True, False])  # LOOK_PATIENCE has not passed
+            finally:
+                gate.set()
+                intake.stop()
+
+    def test_closing_with_a_look_and_a_listing_blocked_does_not_hang(self):
+        folder = self.tmp / "dead"
+        self.pictures(1, where=folder)
+        self.hand_over([folder], kind="folder", sender="image-organizer", token="00000001")
+        started, gate = threading.Event(), threading.Event()
+        looks = []
+        real_poll = rulz_sendto.poll
+
+        def poll(app_id, *a, **k):
+            looks.append(1)
+            if len(looks) == 1:
+                return real_poll(app_id, *a, **k)  # takes the folder hand-over
+            gate.wait(30)  # the next look: stuck on a disconnected drive
+            return []
+
+        def listing(f, stop=None):
+            started.set()
+            gate.wait(30)  # not even looking at `stop`: stuck in the system
+            return []
+
+        with mock.patch.object(rulz_sendto, "poll", poll), mock.patch.object(main_window, "_images_in", listing), \
+                mock.patch.object(receive, "LOOK_PATIENCE", 0.0):
+            self.win.start_receiving(interval_ms=50)
+            _wait(lambda: started.is_set() and len(looks) >= 2)
+            threads = list(self.win._intake._threads)
+            self.assertTrue(any(t.is_alive() for t in threads))
+            began = time.monotonic()
             self.win.close()
-        self.assertEqual(done, [1])  # waitForDone: the job ended before close returned
-        _settle(0.2)
+            took = time.monotonic() - began
+            self.assertLess(took, 4.0)  # about a second for the workers, not 30 s
+            self.assertTrue(all(t.daemon for t in threads))  # the process does not wait for them
+            gate.set()  # the drive wakes up after the window is gone
+            for t in threads:
+                t.join(5)
+            self.assertFalse(any(t.is_alive() for t in threads))
+            _settle(0.3)  # nothing comes back to the closed window
         self.assertEqual(len(self.win.items), 0)
+        self.assertEqual(self.win._arrived, [])
+
+    def test_closing_cancels_a_running_save_before_waiting_for_the_workers(self):
+        order = []
+        self.win._saver = mock.Mock()
+        self.win._saver.isRunning.return_value = True
+        self.win._saver.cancel.side_effect = lambda: order.append("cancel")
+        self.win._saver.wait.side_effect = lambda: order.append("saved")
+        real_stop = self.win._intake.stop
+        self.win._intake.stop = lambda *a, **k: (order.append("stop"), real_stop(*a, **k))[1]
+        self.win.close()
+        self.assertEqual(order, ["cancel", "saved", "stop"])
+
+    def test_a_listing_ends_early_when_told_to_stop(self):
+        folder = self.tmp / "many"
+        self.pictures(5, where=folder)
+        stop = threading.Event()
+        self.assertEqual(len(main_window._images_in(folder, stop)), 5)
+        stop.set()
+        self.assertEqual(main_window._images_in(folder, stop), [])  # looked at between folders
 
     def test_a_big_hand_over_is_added_in_chunks(self):
         pics = self.pictures(5)

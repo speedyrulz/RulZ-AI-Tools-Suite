@@ -47,17 +47,22 @@ NEAR_SCREENS = 2  # cards this many screens above and below the visible ones kee
 THUMB_KEYS = ("color",)  # thumbnails are too small to show JPEG blocks or fine detail (see _thumb_key)
 
 
-def _images_in(folder: Path) -> list[Path]:
+def _images_in(folder: Path, stop=None) -> list[Path]:
     """Every picture file in the folder and its subfolders (not following folder links). The folder listing
     already says what is a file (rglob plus a look at each file took seconds for a few thousand pictures);
-    a link counts when it leads to a file, as before."""
+    a link counts when it leads to a file, as before. `stop`, an Event, ends the listing early (with what was
+    found so far) when it is set: it is looked at between folders and between files."""
     found, todo = [], [folder]
     while todo:
+        if stop is not None and stop.is_set():
+            break
         try:
             entries = list(os.scandir(todo.pop()))
         except OSError:  # unreadable subfolder: skipped, like rglob did
             continue
         for e in entries:
+            if stop is not None and stop.is_set():
+                return found
             try:
                 if e.is_dir() and not e.is_symlink():
                     todo.append(e.path)
@@ -198,11 +203,8 @@ class MainWindow(QMainWindow):
         # Send to (see start_receiving): what other apps hand over is taken on a thread of its own, held here until
         # nothing is in the way, then added a few hundred pictures per turn of the event loop.
         self._recv_timer: QTimer | None = None
-        self._recv_pool = QThreadPool(self)
-        self._recv_pool.setMaxThreadCount(1)
-        self._recv_emitter = receive.make_emitter(self)
-        self._recv_emitter.arrived.connect(self._on_arrived)
-        self._recv_running = False
+        self._intake = receive.Intake(lambda folder, stop: _images_in(folder, stop))
+        self._intake.listed.connect(self._on_listed)
         self._arrived: list[receive.Incoming] = []
         self._adding: list[list] = []  # [what arrived, pictures still to add, how many were added]
         self._notes: list[str] = []
@@ -428,15 +430,12 @@ class MainWindow(QMainWindow):
         if self._adding and not self._add_timer.isActive() and not self._busy():
             self._add_timer.start()  # paused by a dialog or a save: go on now
         self._apply_arrivals()
-        if not self._recv_running:  # one look at a time; it takes what is there at once, busy or not
-            self._recv_running = True
-            self._recv_pool.start(receive.ReceiveJob(self._recv_emitter, lambda folder: _images_in(folder)))
+        self._intake.look()  # takes what is there at once, busy or not, and never waits for a listing
 
-    def _on_arrived(self, batch):
-        self._recv_running = False
+    def _on_listed(self, inc):
         if self._closing:
             return  # taken, but the window is going: there is nobody to show it to
-        self._arrived.extend(batch)
+        self._arrived.append(inc)
         self._apply_arrivals()
 
     def _busy(self) -> bool:
@@ -958,11 +957,12 @@ class MainWindow(QMainWindow):
         self._add_timer.stop()
         self._arrived.clear()  # taken from the inbox but not shown yet: lost with the window, nothing to crash on
         self._adding.clear()
-        self._recv_pool.clear()
-        self._recv_pool.waitForDone()  # a look at the inbox that is running ends first
         if self._saver is not None and self._saver.isRunning():
             self._saver.cancel()
             self._saver.wait()
+        # The inbox workers are told to stop and given about a second: one stuck on a disconnected drive is left
+        # behind (a daemon thread that emits nothing), so closing never hangs on it.
+        self._intake.stop()
         finish_searches()  # Auto crop searches still ending after their screen closed
         finish_downloads()  # and AI downloads cancelled a moment ago
         self._render_timer.stop()
