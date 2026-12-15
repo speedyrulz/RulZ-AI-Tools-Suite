@@ -903,6 +903,28 @@ describe('12. review of the final round: the editor and the entry list at the ch
     expect(queued(store)).toEqual([])
   })
 
+  it('2: an Inbox note whose unanswered save never reached the disk does not make a second Inbox while its Inbox is left out of the list', async () => {
+    const store = await fresh()
+    h.state.before['novel:saveFile'] = once(() => {
+      throw new Error('Lost the connection to pc.')
+    })
+    await send(store, 'Hello')
+    expect(queued(store)[0]).toMatchObject({ sentCount: 0, resolvedEntryId: 'inbox' })
+    // The Inbox exists on disk but is left out of the list (the computer could not read it for the list).
+    world().bible = [{ id: 'mara', name: 'Mara', kind: 'character' }]
+    await connect(store)
+    expect([...world().files.keys()].filter((k) => k !== INBOX && /inbox/i.test(k))).toEqual([])
+    expect(queued(store)[0]).toMatchObject({ sentCount: 0, resolvedEntryId: 'inbox' })
+    // Once the list has it again, the note is added to it, once.
+    world().bible = [
+      { id: 'mara', name: 'Mara', kind: 'character' },
+      { id: 'inbox', name: 'Inbox', kind: 'other' }
+    ]
+    await store.getState().retry(queued(store)[0].id)
+    expect(blocks(fileOf(INBOX), BLOCK('Hello'))).toBe(1)
+    expect(queued(store)).toEqual([])
+  })
+
   it('2: a read error at the check keeps the count (only a confirmed absence clears it)', async () => {
     h.state.loseAnswer = true
     const store = await fresh()

@@ -340,6 +340,11 @@ export const useCapture = create<CaptureStore>((set, get) => {
     if (isInboxNote(first)) {
       // The Inbox, picked by default or by name, is one destination: the entry named Inbox now (an id kept with the
       // note may belong to an entry renamed since), or made when there is none.
+      // The entry the last save went to still exists but the list leaves it out (the computer could not read it for the
+      // list): looking the Inbox up by name now could make a second one. The note waits, keeping its count.
+      if (sentTo !== undefined && !state.bible.some((e) => e.id === sentTo)) {
+        throw new Error(`${first.entryName} could not be read on the computer just now. The note waits and is tried again.`)
+      }
       const inbox = findInbox(state.bible)
       entryId = inbox ? inbox.id : (await call(l, folder, () => link.invoke('novel:createEntry', folder, INBOX_NAME, 'other'))).id
     } else if (first.sentCount === undefined && !state.bible.some((e) => e.id === entryId)) {
