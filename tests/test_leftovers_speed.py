@@ -116,18 +116,39 @@ def test_thumbnail_is_small_and_remembered(tmp_path, monkeypatch):
 
 
 def test_thumbnail_follows_a_changed_file(tmp_path):
-    path = tmp_path / 'a.png'
+    path = tmp_path / 'a.bmp'  # unpacked: the same size in any colour
     Image.new('RGB', (800, 1200), 'red').save(path)
     assert opened(thumbs.thumbnail(path)).convert('RGB').getpixel((50, 50))[0] > 200
-    Image.new('RGB', (900, 1200), 'blue').save(path)
-    os.utime(path, (1, 1))
+    red = path.stat()
+    Image.new('RGB', (800, 1200), 'blue').save(path)
+    assert path.stat().st_size == red.st_size  # only the time tells them apart
+    os.utime(path, ns=(red.st_mtime_ns + 10**9, red.st_mtime_ns + 10**9))
+    blue = path.stat()
     assert opened(thumbs.thumbnail(path)).convert('RGB').getpixel((50, 50))[2] > 200
+    Image.new('RGB', (900, 1200), 'lime').save(path)
+    os.utime(path, ns=(blue.st_mtime_ns, blue.st_mtime_ns))  # only the size tells them apart
+    assert opened(thumbs.thumbnail(path)).convert('RGB').getpixel((50, 50))[1] > 200
+
+
+def test_file_replaced_while_it_is_read_is_not_remembered(tmp_path, monkeypatch):
+    path = noise(tmp_path / 'a.png')
+    real = thumbs._make
+
+    def replaced(p):
+        data = real(p)
+        os.utime(p, (5, 5))
+        return data
+    monkeypatch.setattr(thumbs, '_make', replaced)
+    assert thumbs.thumbnail(path) is not None and not thumbs._made
 
 
 def test_thumbnail_keeps_transparency_and_rotation(tmp_path):
     clear = tmp_path / 'clear.png'
     Image.new('RGBA', (800, 1200), (255, 0, 0, 0)).save(clear)
     assert opened(thumbs.thumbnail(clear)).convert('RGBA').getpixel((10, 10))[3] == 0
+    keyed = tmp_path / 'keyed.png'  # one see-through colour, no alpha channel
+    Image.new('RGB', (800, 1200), (255, 0, 0)).save(keyed, transparency=(255, 0, 0))
+    assert opened(thumbs.thumbnail(keyed)).convert('RGBA').getpixel((10, 10))[3] == 0
     turned = tmp_path / 'turned.jpg'
     exif = Image.Exif()
     exif[0x0112] = 6  # shown turned by a quarter
@@ -141,7 +162,9 @@ def test_original_is_used_when_no_thumbnail_fits(tmp_path):
     Image.new('I;16', (800, 1200), 40000).save(deep)
     moving = tmp_path / 'moving.gif'
     Image.new('RGB', (400, 400), 'red').save(moving, save_all=True, append_images=[Image.new('RGB', (400, 400), 'blue')])
-    for path in (small, deep, moving, tmp_path / 'gone.png'):
+    grey = noise(tmp_path / 'grey.png', mode='L', icc_profile=b'g' * 500)
+    heavy = noise(tmp_path / 'heavy.png', icc_profile=b'h' * (thumbs.MAX_PROFILE + 1))
+    for path in (small, deep, moving, grey, heavy, tmp_path / 'gone.png'):
         assert thumbs.thumbnail(path) is None, path.name
 
 

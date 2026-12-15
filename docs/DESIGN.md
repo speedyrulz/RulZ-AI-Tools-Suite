@@ -581,7 +581,7 @@ def resolve_run_file(token: str, rel: str) -> Path | None     # an existing imag
 # thumbs.py   (small copies of run images, in memory only, never written to disk)
 def thumbnail(path: Path) -> bytes | None
     # a WebP at most 300 px high, keyed by path, mtime and size, the newest 256 kept, 2 made at a time; None (the
-    # route then sends the original) for a small, animated, 16-bit or unreadable image. Enlarging an image and
+    # route then sends the original) for a small, animated, 16-bit grey or unreadable image. Enlarging an image and
     # sending it to an AI always use the original file.
 
 # race.py   (race a disputed setting; nothing here writes a file)
