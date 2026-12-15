@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { DEFAULT_SETTINGS } from '../src/shared/defaults'
 import { PHONE_EVENTS, PHONE_INVOKE, PHONE_PATH, PHONE_PROTOCOL } from '../src/shared/phone'
+import type { NovelChange } from '../src/shared/novel'
 import type { AppSettings } from '../src/shared/types'
 import { parseSettings } from '../src/main/settings/schema'
-import { NovelStore } from '../src/main/novel/store'
+import { NovelStore, runAs, WINDOW_OWNER } from '../src/main/novel/store'
 import { PhoneAccess } from '../src/main/phone/access'
 import { createPhoneService, type PhoneService } from '../src/main/phone/host'
 import { settingsForRenderer, settingsPatchFromRenderer } from '../src/main/phone/settings'
@@ -567,6 +568,50 @@ describe('the phone service (allowlist and restrictions)', () => {
     const hash = (saved.value as { hash: string }).hash
     const heard = await b.next((m) => m.t === 'event')
     expect(heard).toEqual({ t: 'event', channel: 'novel:changed', payload: { kind: 'text', folder, path, hash } })
+  })
+
+  it('sends a phone the new word counts after saves on the computer, and the window nothing', async () => {
+    const t = await service()
+    const folder = await t.folderOf('Book')
+    const st = await t.store.openProject(folder)
+    const path = `manuscript/${st.outline.chapters[0].scenes[0].file}`
+    const told: { kind: string; origin: string | undefined }[] = []
+    const opts = (t.store as unknown as { opts: { emit: (c: NovelChange, origin?: string) => void } }).opts
+    const emit = opts.emit
+    opts.emit = (c, origin) => {
+      told.push({ kind: c.kind, origin })
+      emit(c, origin)
+    }
+    let hash = (await t.store.readFile(folder, path)).hash
+    const save = async (text: string, rel = path, base = hash): Promise<void> => {
+      const r = await runAs(WINDOW_OWNER, () => t.store.saveFile({ folder, path: rel, text, baseHash: base }))
+      expect(r.ok).toBe(true)
+      if (r.ok && rel === path) hash = r.hash
+    }
+    // No phone has it open: nothing more than the save itself is told.
+    await save('One.\n')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(told.map((x) => x.kind)).toEqual(['text'])
+
+    const p = await t.connect()
+    await p.invoke('novel:openProject', folder)
+    p.messages.splice(0)
+    told.splice(0)
+    await save('One two three.\n')
+    const words = (m: Msg): number | undefined => (m.payload as { state?: { words: Record<string, number> } } | undefined)?.state?.words[path]
+    expect(words(await p.next((m) => m.t === 'event' && words(m) !== undefined))).toBe(3)
+    // Saves that follow each other quickly are told together, and the last text counts.
+    for (const n of [4, 5, 6, 7, 8]) await save(`${'word '.repeat(n)}\n`)
+    await p.next((m) => words(m) === 8)
+    // As the window's own change: the window has these already (index.ts sends it everything but its own).
+    const states = told.filter((x) => x.kind === 'state')
+    expect(states.length).toBeLessThanOrEqual(6)
+    expect(new Set(states.map((x) => x.origin))).toEqual(new Set([WINDOW_OWNER]))
+    // What else follows from a text: the name of a Bible entry.
+    const { id: entryId } = await t.store.createEntry(folder, 'Mara', 'character')
+    const entry = await t.store.readFile(folder, `bible/${entryId}.md`)
+    await save(entry.text.replace('Mara', 'Mara Venn'), `bible/${entryId}.md`, entry.hash)
+    await p.next((m) => JSON.stringify(m.payload ?? '').includes('"name":"Mara Venn"'))
   })
 
   it('sends a guided event only to the phones holding its project, through the real host (S3)', async () => {

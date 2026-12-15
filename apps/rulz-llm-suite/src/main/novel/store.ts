@@ -219,6 +219,8 @@ interface OpenProject {
   chain: Promise<unknown>
   entryCache: Map<string, { key: string; entry: BibleEntry }>
   wordCache: Map<string, { key: string; words: number }>
+  /** A state for the others who have the project open is waiting to be built (tellOthers). */
+  tellOthers?: boolean
   /** state.json as last read or written (stage 3). */
   stateDoc: StateDoc
   stateProblem: string | null
@@ -1368,10 +1370,30 @@ export class NovelStore {
     })
     // The window gets its own saves back in the reply; everyone else also needs what follows from the text
     // (word counts, a bible entry's name, aliases and triggers), which the suppressed watcher event would have sent.
-    if (wrote && keepJournal && this.projects.get(projectKey(p.folder)) === p) {
-      await this.publish(p).catch((err) => console.warn('Writing: state after save failed:', err))
+    if (wrote && this.projects.get(projectKey(p.folder)) === p) {
+      if (keepJournal) await this.publish(p).catch((err) => console.warn('Writing: state after save failed:', err))
+      else this.tellOthers(p)
     }
     return result
+  }
+
+  /**
+   * The state after a save by the window, for the phones that have the project open. It is announced as the window's own
+   * change, so the window does not get it. The save does not wait for it, and saves that come while one is still waiting
+   * to be built share it. It is built on the project's chain, so no outline or entry change lands halfway through.
+   */
+  private tellOthers(p: OpenProject): void {
+    if (p.tellOthers || ![...p.owners].some((o) => o !== WINDOW_OWNER)) return
+    p.tellOthers = true
+    void runAs(WINDOW_OWNER, () =>
+      this.exclusive(p, async () => {
+        p.tellOthers = false
+        if (this.projects.get(projectKey(p.folder)) === p) await this.publish(p)
+      })
+    ).catch((err) => {
+      p.tellOthers = false
+      console.warn('Writing: state after save failed:', err)
+    })
   }
 
   async journal(folder: string, rel: string, text: string, baseHash: string): Promise<void> {

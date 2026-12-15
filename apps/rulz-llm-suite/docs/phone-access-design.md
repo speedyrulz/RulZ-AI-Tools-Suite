@@ -39,7 +39,8 @@ Differences from Coding Agent:
    that follows is ignored (`known === hash`) and nobody else hears about it. After every successful save, outline /
    project / state patch, entry create, delete and restore, the store emits `novel:changed` (`text` with the new
    hash, `deleted`, or `state`) to every listener: the window and the phone. The renderer already ignores a change
-   whose hash equals its buffer's base hash, so its own saves are harmless.
+   whose hash equals its buffer's base hash, so its own saves are harmless. A save by the window is followed by a `state`
+   for the phones too (word counts, entry names); the window does not get it, and the save does not wait for it.
 2. **Open projects are reference-counted by owner.** Owners are the window (`'window'`) and each phone connection
    (`'phone:<clientId>'`). `openProject` adds the owner, `closeProject` removes it, and the watcher stops and the
    project is dropped only when no owner is left. A phone connection that closes releases all its projects. When a
