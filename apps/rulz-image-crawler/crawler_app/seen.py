@@ -54,6 +54,13 @@ class SeenSet:
                     self.urls.add(u)
                     self._version += 1
 
+    def discard_urls(self, urls: Iterable[str]) -> None:
+        with self._lock:
+            for u in urls:
+                if u in self.urls:
+                    self.urls.remove(u)
+                    self._version += 1
+
     def add_sha(self, sha256: str) -> None:
         with self._lock:
             if len(sha256) <= MAX_SHA_LEN and sha256 not in self.sha256 and len(self.sha256) < MAX_ENTRIES:

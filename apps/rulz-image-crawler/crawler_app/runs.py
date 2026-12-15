@@ -18,7 +18,6 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlsplit
 
 from image_detection import DetectionService, ImageInput, ModelServerDown, Tag
 from image_detection.preprocess import BROWSER_UA
@@ -26,7 +25,7 @@ from playwright.async_api import Browser, BrowserContext
 
 from .config import AppSettings
 from .crawler import ImageCandidate, PageError, Robots, load_page
-from .fetcher import FetchedImage, FetchError, HostGate, check_image_bytes, fetch_image
+from .fetcher import FetchBlocked, FetchedImage, FetchError, HostGate, check_image_bytes, fetch_image
 from .folder import list_image_files
 from .neardup import Fingerprint, NearDupIndex, fingerprint
 from .review import CAPPED_MESSAGE, NearMissStore, is_near_miss, recheck_items
@@ -35,7 +34,7 @@ from .storage import MATCHES_FORMAT, RUN_FOLDER_RE, RunStorage, make_run_dir, ru
 from .signin import CONTEXT_VIEWPORT, load_session_state
 from .urls import (
     in_path_scope, link_allowed, looks_like_login, looks_like_page, normalize_page_url, page_key, path_scope, risky_link,
-    signin_key, site_key,
+    signin_key, site_key, url_origin,
 )
 
 log = logging.getLogger("crawler_app.runs")
@@ -329,6 +328,8 @@ class Run:
         # 1.13.0: a saved sign-in was loaded into this run's browser context. Then links that could sign the user
         # out or change the account are not followed, and redirects to a sign-in page are watched for.
         self._signed_in = False
+        # Respect robots.txt: asked about each address a picture download is redirected to (set by _crawl).
+        self._redirect_allowed: Callable[[str], Awaitable[bool]] | None = None
         self._refused: set[str] = set()  # signed in: addresses not opened because they could sign out (told once each)
         self._own_pages: set[Any] = set()  # signed in: the pages the crawler opened (any other one is closed)
         self._expect_own_page = False  # load_page is opening the crawler's next page
@@ -932,6 +933,15 @@ class Run:
         crawled: set[str] = set()
         seen_images: set[str] = set()
         blocked_origins: set[str] = set()  # sites whose robots.txt blocked a picture: told once each
+        if robots:
+
+            async def redirect_allowed(u: str) -> bool:
+                if await robots.allowed(u):
+                    return True
+                self._note_blocked(u, blocked_origins)
+                return False
+
+            self._redirect_allowed = redirect_allowed
         site: str | None = None
         scope = "/"
         http_tried = False
@@ -1093,6 +1103,13 @@ class Run:
         for _ in range(self.s.fetch_concurrency):
             await fetch_q.put(None)
 
+    def _note_blocked(self, url: str, blocked_origins: set[str]) -> None:
+        """Under Problems, once per site: its robots.txt rules out a picture."""
+        origin = url_origin(url)
+        if origin not in blocked_origins:
+            blocked_origins.add(origin)
+            self._error(f"pictures on {origin} blocked by robots.txt (first: {url[:200]})")
+
     async def _robots_filter(
         self, robots: Robots, cand: ImageCandidate, blocked_origins: set[str]
     ) -> ImageCandidate | None:
@@ -1107,11 +1124,7 @@ class Run:
                 kept.append(u)
                 guesses += i < cand.guesses
                 continue
-            p = urlsplit(u)
-            origin = f"{p.scheme}://{p.netloc}"
-            if origin not in blocked_origins:
-                blocked_origins.add(origin)
-                self._error(f"pictures on {origin} blocked by robots.txt (first: {u[:200]})")
+            self._note_blocked(u, blocked_origins)
         if not kept:
             return None
         if len(kept) == len(cand.urls):
@@ -1130,8 +1143,13 @@ class Run:
             try:
                 img = await fetch_image(
                     self._context, cand, self.s.fetch_timeout_s, self.s.max_image_bytes, self._gate,
-                    risky_link if self._signed_in else None,
+                    risky_link if self._signed_in else None, self._redirect_allowed,
                 )
+            except FetchBlocked:  # through a redirect; already under Problems (_note_blocked)
+                self._bump("images_blocked")
+                # As a picture blocked before its download: not looked at (but what an earlier search saw stays).
+                self.seen.discard_urls(u for u in cand.ids if u not in self._prior_urls)
+                continue
             except FetchError as e:
                 self._bump("fetch_errors")
                 self._error(f"image {cand.url[:200]}: {e}")

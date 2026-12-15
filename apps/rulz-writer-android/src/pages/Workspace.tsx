@@ -1,5 +1,5 @@
-import { ArrowLeft, BookMarked, ListChecks, ListTree, Maximize2, MessagesSquare, Minimize2, PenLine, ScanSearch, Settings as SettingsIcon, SquareStack } from 'lucide-react'
-import { useEffect } from 'react'
+import { ArrowLeft, BookMarked, ListChecks, ListTree, Maximize2, MessagesSquare, Minimize2, PenLine, ScanSearch, Search, Settings as SettingsIcon, SquareStack } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { ModeLine } from '../components/ModeLine'
 import { BibleTab } from '../components/BibleTab'
 import { CheckTab } from '../components/CheckTab'
@@ -8,6 +8,7 @@ import { GuidedTab } from '../components/GuidedTab'
 import { InterviewTab } from '../components/InterviewTab'
 import { JobsSheet } from '../components/JobCards'
 import { OutlineSheet } from '../components/OutlineSheet'
+import { SearchSheet } from '../components/SearchSheet'
 import { StateTab } from '../components/StateTab'
 import { WriteTab } from '../components/WriteTab'
 import { Button, IconButton, Sheet, TopBar } from '../components/ui'
@@ -74,6 +75,7 @@ export function Workspace() {
   const setOutlineOpen = useUi((s) => s.setOutlineOpen)
   const focus = useUi((s) => s.focus)
   const setFocus = useUi((s) => s.setFocus)
+  const [searchOpen, setSearchOpen] = useState(false)
   const folder = state?.folder
   const outline = state?.outline
 
@@ -155,6 +157,9 @@ export function Workspace() {
             <Maximize2 size={20} />
           </IconButton>
         )}
+        <IconButton label="Search the project" onClick={() => setSearchOpen(true)}>
+          <Search size={20} />
+        </IconButton>
         <IconButton label="Chapters and scenes" onClick={() => setOutlineOpen(true)}>
           <ListTree size={20} />
         </IconButton>
@@ -187,6 +192,7 @@ export function Workspace() {
       )}
       <OutlineSheet />
       <JobsSheet />
+      <SearchSheet open={searchOpen} onOpenChange={setSearchOpen} />
       <ConflictSheet store={useScene} />
       <LeaveGuidedSheet />
     </div>

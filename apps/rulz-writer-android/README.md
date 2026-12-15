@@ -61,6 +61,15 @@ choose a path or type an action, and use the map to return to earlier passages. 
   with the reason, where you can send it to another entry or copy its text. If that entry is open on the phone with
   unsaved typing, the typing is saved first. A note is never added twice, and two notes with the same text are both
   added.
+- **Search and replace** (0.18.0): the search button at the top of a project searches every scene, unsaved typing in the
+  open scene included, with match case and whole word. **Replace all** first lists every change per scene, where you can
+  untick scenes; nothing is written before you confirm. Scenes that changed meanwhile, are read-only, have unsaved work
+  in the desktop app or a kept draft on the phone are skipped with the reason. The computer keeps the old text in each
+  scene's history, and **Undo** puts back every scene that hasn't changed since (one undo per project, until the next
+  replace). If the app is closed in the middle, it does not carry on by itself; Undo is offered.
+- **Chapter check** (0.18.0): on the Check page, **Check this chapter** runs the scene check for each scene in order and
+  keeps the findings on the phone. Scenes already checked with the same text are skipped. It goes on after a restart or
+  a lost connection, pauses while the computer is busy (Resume), and Stop ends it. You get one summary at the end.
 - **Writing goal** (0.17.0): a daily word goal in Settings (off, 250, 500 or 1,000 words). The Projects page shows
   today's words and how many days in a row you met it. Words you type in scenes count once the computer has saved
   them. It counts the words a save adds: the save of an accepted AI result or a restored version doesn't count, but
