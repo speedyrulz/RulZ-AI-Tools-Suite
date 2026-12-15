@@ -234,8 +234,8 @@ _is_image = _is_media  # the old name
 
 def _is_junction(entry):
     """True when the folder `entry` (an os.DirEntry) is a Windows junction. Python treats a junction as a plain folder
-    (it is not a symlink), so a walk would follow it: into unrelated pictures, or round a junction to a parent folder
-    until the path is too long. Only folders are asked. Other reparse points (OneDrive placeholders) are not junctions."""
+    (it is not a symlink), so a walk follows it, and has to look out for one that leads back to a parent folder
+    (_leads_back). Only folders are asked. Other reparse points (OneDrive placeholders) are not junctions."""
     try:
         return entry.is_junction()  # Python 3.12 and later
     except AttributeError:
@@ -243,9 +243,21 @@ def _is_junction(entry):
         return getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
 
 
+def _leads_back(entry, folder, followed):
+    """True when the junction `entry` in `folder` must not be walked: it leads to a folder around it or to one that was
+    walked already (`followed`, real paths), so the walk would go round until the path is too long. Else its target is
+    noted in `followed`."""
+    target = os.path.normcase(os.path.realpath(entry.path))
+    here = os.path.normcase(os.path.realpath(folder))
+    if target in followed or here == target or here.startswith(os.path.join(target, "")):
+        return True
+    followed.add(target)
+    return False
+
+
 def collect_images(paths, recursive=False, unreadable=None, listing=None):
-    """Image and video clip files in `paths` (files, or folders and optionally their subfolders; junctions and symlinks
-    inside a folder are not followed, a folder given as such may be one). Folders that can't
+    """Image and video clip files in `paths` (files, or folders and optionally their subfolders; symlinks to
+    folders are not followed, junctions are unless they lead back). Folders that can't
     be listed are skipped and appended to `unreadable` when given. When `listing` is a dict, it gets
     {normcase(folder): normcase'd names of everything in it} for every folder listed, which
     load_entries() uses to skip opening caption files that don't exist."""
@@ -256,6 +268,7 @@ def collect_images(paths, recursive=False, unreadable=None, listing=None):
             folders.append(p)
         elif _is_media(p) and os.path.isfile(p):
             out.append(p)
+    followed = {os.path.normcase(os.path.realpath(d)) for d in folders} if recursive else set()
     while folders:
         d = folders.pop()
         names = set()
@@ -268,7 +281,8 @@ def collect_images(paths, recursive=False, unreadable=None, listing=None):
                         if e.is_file():
                             if _is_media(e.name):
                                 out.append(e.path)
-                        elif recursive and e.is_dir(follow_symlinks=False) and not _is_junction(e):
+                        elif recursive and e.is_dir(follow_symlinks=False) \
+                                and not (_is_junction(e) and _leads_back(e, d, followed)):
                             folders.append(e.path)
                     except OSError:
                         pass
