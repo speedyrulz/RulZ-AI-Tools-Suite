@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS album_photos(
     PRIMARY KEY(album_id, photo_id)
 );
 CREATE INDEX IF NOT EXISTS ix_album_photos_photo ON album_photos(photo_id);
+-- XMP sidecars (see xmp.py): a fingerprint of what was last written for a photo. No foreign key: it is only a memory.
+CREATE TABLE IF NOT EXISTS xmp_state(photo_id INTEGER PRIMARY KEY, sig TEXT NOT NULL);
 -- Undo history (see undo.py): the user's last 50 steps. Values are untyped, so BLOBs and REALs stay exact.
 CREATE TABLE IF NOT EXISTS undo_steps(
     id INTEGER PRIMARY KEY AUTOINCREMENT,    -- never reused: a step's set-aside crop files are named by it

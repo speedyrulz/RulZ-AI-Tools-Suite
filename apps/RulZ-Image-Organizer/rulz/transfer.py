@@ -12,6 +12,7 @@ import shutil
 from dataclasses import dataclass, field
 from typing import Callable
 
+from . import xmp
 from .db import Database
 
 Progress = Callable[[int, int, str], None]
@@ -25,6 +26,7 @@ class TransferResult:
     problems: list[tuple[str, str]] = field(default_factory=list)  # (path, what happened)
     deleted_photos: list[int] = field(default_factory=list)       # moved out of RulZ: ids for ``rewritten``
     deleted_faces: list[int] = field(default_factory=list)
+    sidecars: int = 0               # XMP sidecars of ours that went along with their photos
     stopped: bool = False
     total: int = 0
     keep_originals: bool = True
@@ -244,7 +246,8 @@ def _why(e: BaseException) -> str:
 def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: str, keep: bool,
          target, taken: set[str]) -> None:
     if keep:
-        _copy_in(src, dest_dir, name, taken)
+        final = _copy_in(src, dest_dir, name, taken)
+        _carry_sidecar(res, src, final, taken, move=False)
         res.copied += 1
         return
     # A move into a library folder must update the photo's row: the scan only recognizes a move inside one
@@ -266,6 +269,7 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                 res.skipped += 1
                 res.problems.append((src, f"left where it was: your library could not be updated ({_why(e)})"))
                 return
+        _carry_sidecar(res, src, final, taken, move=True)
         res.moved += 1
     else:
         final = _copy_in(src, dest_dir, name, taken)
@@ -298,9 +302,11 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
                     db.x("UPDATE photos SET path=?, folder_id=?, mtime=?, size=? WHERE id=?", old)
                 except Exception:
                     pass  # the row is on the copy, which exists: the original becomes a new photo
+            _carry_sidecar(res, src, final, taken, move=False)
             res.copied += 1
             res.problems.append((src, f"copied, but the original could not be removed ({_why(e)})"))
             return
+        _carry_sidecar(res, src, final, taken, move=True)
         res.moved += 1
     if target is None:
         # Moved out of the library. If this fails, the row points at a file that's gone and the next scan
@@ -312,6 +318,34 @@ def _one(db: Database, res: TransferResult, row, src: str, name: str, dest_dir: 
         except Exception as e:
             res.problems.append((src, f"moved, but your library could not be updated yet ({_why(e)}); "
                                       "the next scan removes it"))
+
+
+def _carry_sidecar(res: TransferResult, src: str, final: str, taken: set[str], move: bool) -> None:
+    """Take the photo's XMP sidecar along when RulZ wrote it (another program's sidecar is never touched): named
+    like the photo's new name, copied (or moved with the photo), and never over an .xmp that is already there. The
+    photo is already where it should be, so a sidecar that can't be carried is skipped quietly."""
+    sc_src = xmp.sidecar_path(src)
+    try:
+        if not os.path.isfile(sc_src) or not xmp.is_ours(sc_src):
+            return
+        sc_dest = xmp.sidecar_path(final)
+        sc_name = os.path.basename(sc_dest)
+        if sc_name.lower() in taken or os.path.lexists(sc_dest):
+            taken.add(sc_name.lower())
+            return
+        tmp = _temp_name(os.path.dirname(sc_dest), sc_name)
+        try:
+            shutil.copy2(sc_src, tmp)
+            _claim(tmp, sc_dest)
+        except BaseException:
+            _remove_quietly(tmp)
+            raise
+        taken.add(sc_name.lower())
+        res.sidecars += 1
+        if move:
+            _remove_quietly(sc_src)
+    except OSError:
+        pass
 
 
 def _point_row(db: Database, row, target, final: str) -> tuple:

@@ -23,6 +23,7 @@ from .common import plural
 from .library_page import LibraryPage
 from .people_page import PeoplePage
 from .photos_page import PhotosPage
+from .sidecars import SidecarSync
 from .thumbs import ThumbLoader
 from .toast import Toast, past_tense
 from .viewer import ViewerPage
@@ -48,6 +49,7 @@ class MainWindow(QMainWindow):
         self.db.enable_undo()  # this connection only: the scanner's and the jobs' writes are never recorded
         self.db.on_step_recorded = self._step_recorded
         self.scanner = ScanController(self)
+        self.sidecars = SidecarSync(self)  # XMP sidecars after edits (when turned on); the Library page listens
         self.ai = AIController(self)  # before the pages: they listen to it
         self._remote_ok: set[str] = set()  # AI servers on other computers the user agreed to send photos to
         self._ai_job: Job | None = None  # the last AI job shown in the sidebar
@@ -58,6 +60,7 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._scan_stats: dict | None = None  # library counts at the last refresh during a scan
         self._note = ""  # how the last copy / move went, shown under the library counts for a while
+        self._export_dest: dict[str, str] = {}  # export title -> the folder it was started for
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -86,6 +89,7 @@ class MainWindow(QMainWindow):
         self.scanner.rewritten.connect(self._files_rewritten)
         self.scanner.progress.connect(self._progress)
         self.scanner.transferred.connect(self._transferred)
+        self.scanner.reported.connect(self._reported)
         self.scanner.started.connect(self._scan_started)
         self.scanner.finished.connect(self._scan_finished)
         self._note_timer = QTimer(self, singleShot=True, interval=20_000)
@@ -195,6 +199,15 @@ class MainWindow(QMainWindow):
         self.side_progress.hide()
         lay.addWidget(self.side_status)
         lay.addWidget(self.side_progress)
+        # Cancel for an export or a sidecar job (a scan has Pause on the Library page)
+        crow = QHBoxLayout()
+        crow.setContentsMargins(0, 0, 0, 0)
+        self.job_cancel_btn = self._side_button("Cancel", self._cancel_job)
+        self.job_cancel_btn.setToolTip("Stop after the photo being worked on; what is written stays")
+        self.job_cancel_btn.hide()
+        crow.addWidget(self.job_cancel_btn)
+        crow.addStretch(1)
+        lay.addLayout(crow)
         lay.addSpacing(6)
         urow = QHBoxLayout()
         urow.setContentsMargins(0, 0, 0, 0)
@@ -541,6 +554,59 @@ class MainWindow(QMainWindow):
                 lines.append(f"…and {more:,} more")
             dialogs.info(self, "Copy to folder", f"{summary}\n\n" + "\n".join(lines))
 
+    # ---- exports and sidecar jobs ------------------------------------------------------------------
+    def export_training(self, person_id: int) -> bool:
+        """Ask for the folder and options, then export one picture per face of this person for LoRA training in
+        the background. False if the user cancelled."""
+        person = self.db.person(person_id)
+        if person is None:
+            dialogs.info(self, "Export training set", "That person is no longer in your library.")
+            return False
+        chosen = dialogs.ask_training_export(self, self.db, person)
+        if chosen is None:
+            return False
+        dest, opts = chosen
+        self._export_dest["Export training set"] = dest
+        self.scanner.export_training(person_id, dest, opts)
+        return True
+
+    def export_family(self, person_id: int) -> bool:
+        """Ask for the folder, then copy this person's photos there (with portrait.jpg and photos.csv) in the
+        background. False if the user cancelled."""
+        person = self.db.person(person_id)
+        if person is None or not person.name:
+            dialogs.info(self, "Export for family tree", "Give this person a name first.")
+            return False
+        dest = dialogs.ask_family_export(self, self.db, person)
+        if dest is None:
+            return False
+        self._export_dest["Export for family tree"] = dest
+        self.scanner.export_family(person_id, dest)
+        return True
+
+    def _cancel_job(self):
+        self.scanner.cancel_job()
+        self.job_cancel_btn.setEnabled(False)
+        self.side_status.setText("Cancelling…")
+
+    def _reported(self, title: str, summary: str, problems: list):
+        """An export or sidecar job ended: keep its message next to the library counts, and say what it did and what
+        was left out."""
+        self._note = summary
+        self._note_timer.start()
+        if self._closing:
+            return
+        lines = [f"{os.path.basename(p) or p}: {why}" for p, why in problems[:10]]
+        if len(problems) > len(lines):
+            lines.append(f"…and {len(problems) - len(lines):,} more")
+        text = summary
+        dest = self._export_dest.pop(title, None)
+        if dest and title.startswith("Export"):
+            text += f"\n\nSaved in {dest}"
+        if lines:
+            text += "\n\n" + "\n".join(lines)
+        dialogs.info(self, title, text)
+
     def _clear_note(self):
         self._note = ""
         if not self.scanner.running:
@@ -690,6 +756,7 @@ class MainWindow(QMainWindow):
         self.data_version += 1
         for p in (self.photos, self.people, self.albums, self.library):
             p.dirty = True
+        self.sidecars.request()  # names, faces or favourites may have changed (also after an undo)
         if not quiet:
             self._refresh_visible()
 
@@ -702,6 +769,7 @@ class MainWindow(QMainWindow):
 
     def _schedule_refresh(self):
         self.data_version += 1  # the scanner changed something
+        self.sidecars.request()  # a scan or regroup can name faces and move photos
         self._update_undo_button()  # a regroup or folder removal there clears the undo history
         ThumbLoader.instance().failed.clear()  # thumbnails that didn't exist yet may exist now
         # Rebuilding the timeline is O(photos): while a scan runs, do it every few seconds at most.
@@ -753,7 +821,10 @@ class MainWindow(QMainWindow):
             return  # a confirmed folder removal still runs; keep saying "Finishing…"
         self.side_progress.show()
         self.side_progress.setRange(0, 0)
-        self.side_status.setText("Scanning…")
+        file_job = self.scanner.cancelable  # an export or sidecar job: Cancel stops it
+        self.job_cancel_btn.setEnabled(True)
+        self.job_cancel_btn.setVisible(file_job)
+        self.side_status.setText("Working…" if file_job else "Scanning…")
 
     def _progress(self, done: int, total: int, msg: str):
         if self._closing:
@@ -770,10 +841,12 @@ class MainWindow(QMainWindow):
             self.close()  # the scan has wound down: now the window can really close
             return
         self.side_progress.hide()
+        self.job_cancel_btn.hide()
         self._schedule_refresh()
 
     def closeEvent(self, e):
         self.library.flush_settings()
+        self.sidecars.shutdown()  # a sidecar run in progress ends at its next photo
         # Stop AI work and the llama-server RulZ started (its threads end with the app; nothing to wait for).
         self.ai.shutdown()
         if self.scanner.running:

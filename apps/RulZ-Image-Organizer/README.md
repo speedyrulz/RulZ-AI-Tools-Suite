@@ -93,7 +93,38 @@ photos only to the AI server you choose, and asks before sending any to another 
   out of RulZ. A move to another drive copies first and removes the original only once the copy reads back
   identical. A copy never changes the original; if it lands in a library folder, the next scan adds it as
   a new photo. Photos that were skipped (a missing file, or a move into the folder they are already in) are
-  listed when it finishes. The last folder and the tick box are remembered.
+  listed when it finishes. The last folder and the tick box are remembered. A photo's XMP sidecar (see
+  **XMP sidecars** below) goes along when RulZ wrote it: copied with a copy, moved with a move, never over an
+  `.xmp` that is already there.
+- **Export training set…** (right-click a person on the People page, or **Export** on their page): one
+  picture for each of their faces, saved as JPEG files for LoRA training in a folder you choose (by default a
+  new folder named after them, beside the last one you exported to). **Crop**: *Face and shoulders* (a square
+  around the face, about 2.2 times its size and a little lower, kept inside the photo) or *Whole photo*.
+  **Size**: the longest side, 1024 by default (768, 1536 or the original); a picture is never enlarged. Tick
+  **Only photos where they are the only person** or **Only faces you confirmed or tagged** to narrow it, and
+  **Write a .txt with each image** for a text file (same name) with your trigger word, if you typed one, then
+  the photo's AI tags. Captioning itself stays in the Training Captioner. Faces you marked "not a face" are
+  never used, and faces under 128 pixels on the photo are skipped. Files are named `Anna_0001.jpg`, quality
+  95, oriented, sRGB and without metadata; numbering carries on after files already in the folder and nothing
+  is overwritten. It runs in the background with **Cancel** in the sidebar and ends with a summary of what
+  was written and what was skipped and why. In *Whole photo* a photo with the person twice gives one picture.
+  Your photos are never changed.
+- **Export for family tree…** (a named person's right-click menu, or **Export** on their page): copies their
+  photos (the originals stay) into a folder, named `Anna_2019-06-02_IMG_1.jpg` (`undated` when there is no
+  date), plus `portrait.jpg` (their profile photo, face and shoulders, up to 1024 pixels) and `photos.csv`
+  (opens in Excel: file, date taken, original path, the other named people in the photo, albums). Nothing is
+  overwritten; a taken name becomes `... (2)`. The folder can be added to any family-tree program. It runs in
+  the background with **Cancel**.
+- **XMP sidecars** (Library ▸ Other photo programs, off by default): writes a small `.xmp` file next to each
+  photo (`photo.jpg` gets `photo.xmp`) with the names of the people in it and where their faces are, and a
+  5-star rating for favourites, so Lightroom, digiKam and others can read them. Photos themselves are never
+  changed. A sidecar RulZ didn't write is never changed or deleted: those photos are counted ("already had a
+  sidecar from another program; left alone"). When it is on, a couple of seconds after a name, merge, face
+  move, favourite or undo the sidecars of the photos that changed are rewritten in the background, and a
+  sidecar is removed from a photo that has no named person and isn't a favourite any more. Turning it on offers
+  **Write sidecars for all photos now** (also a button there); turning it off asks whether to delete the
+  sidecars RulZ wrote (they are kept by default). A read-only folder or a locked file is counted and listed,
+  never one message per file.
 - **People**: automatic face groups. Click a group, then its name, to name it. Select several groups (hover → tick the
   circle) and **Merge** them, or use **Merge with…** on one person (both ask before merging; you can undo a
   merge with Ctrl+Z). Naming a group with an existing name offers to merge them. Hide people you
@@ -132,7 +163,7 @@ photos only to the AI server you choose, and asks before sending any to another 
 - The last 50 changes are kept with your library, so they can still be undone after RulZ restarts. There is no
   redo.
 - Scans, **Apply and regroup**, adding or removing library folders, AI tagging and Look for, and
-  **Copy to folder** are not undone. **Apply and regroup**, removing a folder and updating RulZ clear the list,
+  **Copy to folder**, exports and XMP sidecars are not undone (an undo does rewrite the sidecars of the photos it changed). **Apply and regroup**, removing a folder and updating RulZ clear the list,
   since older changes can no longer be undone safely after them; Undo waits while they run.
 - RulZ checks first that nothing changed since: if a scan re-analyzed those photos, a face was grouped into a
   person you made, or a photo was removed, it says so and undoes nothing. That change and the ones before it

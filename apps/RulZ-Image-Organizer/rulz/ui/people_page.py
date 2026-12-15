@@ -187,6 +187,10 @@ class PeopleOverview(QWidget):
         m.addAction(theme.icon("photos"), "Show photos in timeline", lambda: self.ctx.search_photos(p.name)) \
             .setEnabled(bool(p.name))
         m.addSeparator()
+        m.addAction(theme.icon("open_folder"), "Export training set…", lambda: self.ctx.export_training(p.id))
+        m.addAction(theme.icon("open_folder"), "Export for family tree…", lambda: self.ctx.export_family(p.id)) \
+            .setEnabled(bool(p.name))
+        m.addSeparator()
         m.addAction(theme.icon("show" if p.hidden else "hide"), "Unhide" if p.hidden else "Hide",
                     lambda: self._set_hidden_one(p))
         m.addAction(theme.icon("block"), "Ungroup…", self._ungroup)
@@ -344,7 +348,13 @@ class PersonPage(QWidget):
                     if self._p() and self._p().name else None)
         menu_action(mm, "block", "Ungroup this person…", self._ungroup)
         more.setMenu(mm)
-        for b in (self.rename_btn, self.merge_btn, self.hide_btn, more):
+        self.export_btn = button("Export", "open_folder", tooltip="Export this person's photos")
+        em = QMenu(self.export_btn)
+        menu_action(em, "open_folder", "Export training set…", lambda: self.ctx.export_training(self.person_id))
+        self.family_action = menu_action(em, "open_folder", "Export for family tree…",
+                                         lambda: self.ctx.export_family(self.person_id))
+        self.export_btn.setMenu(em)
+        for b in (self.rename_btn, self.merge_btn, self.hide_btn, self.export_btn, more):
             head.addWidget(b)
         lay.addLayout(head)
 
@@ -452,6 +462,7 @@ class PersonPage(QWidget):
                          + (" · hidden from People" if p.hidden else ""))
         self.avatar.setPixmap(circle_pixmap(face_image(p.cover_face_id), 76))
         self.hide_btn.setText("Unhide" if p.hidden else "Hide")
+        self.family_action.setEnabled(bool(p.name))  # a family tree needs a name
         who = p.name or "this person"
         self.not_btn.setText(f"Not {p.name}" if p.name else "Not this person")
         self.yes_btn.setText(f"Yes, it's {p.name}" if p.name else "Yes, same person")

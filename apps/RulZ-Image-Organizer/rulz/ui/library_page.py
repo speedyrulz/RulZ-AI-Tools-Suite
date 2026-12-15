@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QProgressBar,
-                               QScrollArea, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
+                               QProgressBar, QScrollArea, QSlider, QVBoxLayout, QWidget)
 
-from .. import config
+from .. import config, xmp
 from . import dialogs, theme
 from .ai_panel import AICard
 from .common import Segmented, button, label, plural
@@ -133,6 +134,26 @@ class LibraryPage(QWidget):
         grp.lay.addLayout(row)
         lay.addWidget(grp)
 
+        # XMP sidecars ---------------------------------------------------------------
+        xmp_card = Card("Other photo programs")
+        self.xmp_box = QCheckBox("Write XMP sidecars for other photo programs")
+        self.xmp_box.toggled.connect(self._xmp_toggled)
+        xmp_card.lay.addWidget(self.xmp_box)
+        xmp_card.lay.addWidget(label("A small .xmp file next to each photo with the names of the people in it, so "
+                                     "Lightroom, digiKam and others can read them. Photos themselves are never "
+                                     "changed, and a sidecar made by another program is never overwritten.",
+                                     "Muted", wrap=True))
+        row = QHBoxLayout()
+        self.xmp_all_btn = button("Write sidecars for all photos now", "refresh")
+        self.xmp_all_btn.clicked.connect(lambda: ctx.scanner.write_all_sidecars())
+        row.addWidget(self.xmp_all_btn)
+        row.addStretch(1)
+        xmp_card.lay.addLayout(row)
+        self.xmp_status = label("", "Muted", wrap=True)
+        xmp_card.lay.addWidget(self.xmp_status)
+        lay.addWidget(xmp_card)
+        ctx.sidecars.done.connect(lambda res: self.xmp_status.setText(res.summary()))
+
         # AI tagging and search ----------------------------------------------------
         self.ai_card = AICard(ctx)
         lay.addWidget(self.ai_card)
@@ -202,6 +223,10 @@ class LibraryPage(QWidget):
         self.slider.setValue(round(db.match_threshold() * 100))
         self.slider.blockSignals(False)
         self._slider_moved(self.slider.value(), save=False)
+        self.xmp_box.blockSignals(True)
+        self.xmp_box.setChecked(xmp.enabled(db))
+        self.xmp_box.blockSignals(False)
+        self._xmp_buttons()
         self.ai_card.refresh()
         if not self.ctx.scanner.running:
             self.status.setText(self.ctx.scanner.last_message or "Up to date.")
@@ -304,6 +329,36 @@ class LibraryPage(QWidget):
             self._save_timer.stop()
             self.ctx.db.set_setting("match_threshold", f"{self.slider.value() / 100:.2f}")
 
+    def _xmp_buttons(self):
+        self.xmp_all_btn.setEnabled(self.xmp_box.isChecked() and not self.ctx.scanner.running)
+
+    def _xmp_toggled(self, on: bool):
+        """Sidecars on or off. On: offer to write them for every photo now (else only later changes are written).
+        Off: ask whether to delete the ones RulZ wrote (they are kept unless the user says so)."""
+        try:
+            self.ctx.db.set_setting(xmp.SETTING, "1" if on else "0")
+        except sqlite3.OperationalError:
+            self.xmp_box.blockSignals(True)
+            self.xmp_box.setChecked(not on)
+            self.xmp_box.blockSignals(False)
+            dialogs.info(self, "Library is busy", "RulZ is saving scan results right now. Please try again in a "
+                                                  "moment.")
+            return
+        if on:
+            self.xmp_status.setText("")
+            if dialogs.confirm(self, "Write sidecars now?",
+                               "Write a sidecar for every photo that has a named person or is a favourite? "
+                               "Otherwise RulZ writes them only when a photo's names change.",
+                               ok_text="Write them now", cancel_text="Not now"):
+                self.ctx.scanner.write_all_sidecars()
+            else:
+                self.ctx.scanner.seed_sidecars()
+        else:
+            self.ctx.sidecars.cancel()
+            if dialogs.ask_delete_sidecars(self):
+                self.ctx.scanner.remove_sidecars()
+        self._xmp_buttons()
+
     def _regroup(self):
         self.flush_settings()
         self.ctx.scanner.regroup(self.slider.value() / 100)
@@ -317,6 +372,7 @@ class LibraryPage(QWidget):
         thread = self.ctx.scanner.thread
         self.stop_btn.setVisible(running and thread is not None and thread.job == "scan")
         self.regroup_btn.setEnabled(not running)
+        self._xmp_buttons()
         self.progress.setVisible(running)
         if running:
             self.progress.setRange(0, 0)

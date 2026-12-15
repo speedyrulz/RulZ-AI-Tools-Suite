@@ -1,0 +1,439 @@
+"""Export training set and Export for family tree (rulz/export.py)."""
+import csv
+import os
+from datetime import datetime
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from rulz import export, imaging
+from rulz.export import ExportResult, TrainingOptions, shoulders_square
+from rulz.faces import DetectedFace, FaceAttrs
+
+EMB = np.ones(128, np.float32) / np.sqrt(128)
+
+
+def _photo(db, folder, name, size=(1600, 1200), taken=None, shade=120, save=True):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    if save:
+        Image.new("RGB", size, (shade, 90, 160)).save(path, quality=90)
+    fid = db.one("SELECT id FROM folders WHERE path=?", (str(folder),))
+    if fid is None:
+        db.add_folder(str(folder))
+        fid = db.one("SELECT id FROM folders WHERE path=?", (str(folder),))
+    pid = db.x("INSERT INTO photos(folder_id, path, size, mtime, fp, width, height, taken_at, faces_done) "
+               "VALUES(?,?,?,?,?,?,?,?,1)",
+               (fid[0], str(path), 1, 1.0, f"fp-{name}", size[0], size[1], taken)).lastrowid
+    return pid, path
+
+
+def _face(db, pid, person, box=(0.4, 0.3, 0.2, 0.25), by="user", ignored=False):
+    fid = db.insert_face(pid, DetectedFace(box, 0.9, EMB, FaceAttrs()))
+    db.x("UPDATE faces SET person_id=?, assigned_by=?, ignored=? WHERE id=?", (person, by, int(ignored), fid))
+    return fid
+
+
+def _files(folder, ext=None):
+    return sorted(n for n in os.listdir(folder) if not n.startswith(".") and (ext is None or n.endswith(ext)))
+
+
+# ---- geometry ------------------------------------------------------------------------------------------------
+def test_shoulders_square_is_about_2_2_faces_and_a_little_below_the_face():
+    left, top, side = shoulders_square((0.4, 0.3, 0.1, 0.15), 2000, 1500)
+    face = max(0.1 * 2000, 0.15 * 1500)
+    assert side == round(face * 2.2)
+    cx = (0.4 + 0.05) * 2000
+    cy = (0.3 + 0.075) * 1500
+    assert abs((left + side / 2) - cx) <= 1
+    assert (top + side / 2) > cy  # the square's centre is below the face's centre: shoulders fit
+    assert (top + side / 2) - cy < 0.2 * side
+
+
+def test_shoulders_square_stays_inside_the_image():
+    for box in [(0.0, 0.0, 0.2, 0.2), (0.85, 0.8, 0.15, 0.2), (0.4, 0.9, 0.1, 0.1), (0.0, 0.8, 0.3, 0.2)]:
+        left, top, side = shoulders_square(box, 800, 600)
+        assert 0 <= left and 0 <= top and left + side <= 800 and top + side <= 600 and side >= 1
+
+
+def test_shoulders_square_shrinks_to_a_small_image_and_is_square():
+    left, top, side = shoulders_square((0.1, 0.1, 0.8, 0.8), 400, 300)  # a face that fills the photo
+    assert side == 300 and 0 <= left <= 100 and top == 0
+
+
+def test_fit_long_side_never_scales_up():
+    assert export.fit_long_side((4000, 3000), 1024) == (1024, 768)
+    assert export.fit_long_side((900, 600), 1024) == (900, 600)
+    assert export.fit_long_side((4000, 3000), 0) == (4000, 3000)
+    assert export.fit_long_side((600, 900), 768) == (512, 768)
+
+
+def test_safe_name():
+    assert export.safe_name("Anna / Smith?") == "Anna Smith"
+    assert export.safe_name("  ..  ") == "Person"
+    assert export.safe_name(None, "Unnamed") == "Unnamed"
+    assert export.safe_name('A"B:C') == "ABC"
+
+
+# ---- training set --------------------------------------------------------------------------------------------
+def _anna(db, tmp_path, n=3, **kw):
+    person = db.create_person("Anna")
+    made = []
+    for i in range(n):
+        pid, path = _photo(db, tmp_path / "pics", f"p{i}.jpg", taken=1_600_000_000 + i, **kw)
+        made.append((pid, path, _face(db, pid, person)))
+    return person, made
+
+
+def test_training_set_default_crops_to_1024_square_jpegs(db, tmp_path):
+    person, made = _anna(db, tmp_path, 2, size=(3000, 2000))
+    out = tmp_path / "out"
+    res = export.export_training_set(db, person, str(out), TrainingOptions())
+    assert (res.written, res.skipped, res.problems, res.stopped) == (2, 0, [], False)
+    assert _files(out) == ["Anna_0001.jpg", "Anna_0002.jpg"]
+    with Image.open(out / "Anna_0001.jpg") as im:
+        # 0.2*3000=600 px face (longer of 600 and 500), square of 2.2 faces = 1320 px, scaled to 1024
+        assert im.size == (1024, 1024) and im.mode == "RGB" and im.format == "JPEG"
+        assert not im.info.get("exif") and not im.info.get("icc_profile")
+    assert res.summary().startswith("2 images written")
+
+
+def test_training_set_sizes_and_no_upscaling(db, tmp_path):
+    person, made = _anna(db, tmp_path, 1, size=(1600, 1200))
+    # square = 2.2 * max(0.2*1600=320, 0.25*1200=300) = 704 px
+    for size, want in [(768, 704), (1024, 704), (1536, 704), (0, 704), (512, 512)]:
+        out = tmp_path / f"out{size}"
+        export.export_training_set(db, person, str(out), TrainingOptions(size=size))
+        with Image.open(out / "Anna_0001.jpg") as im:
+            assert im.size == (want, want), size
+
+
+def test_training_set_whole_photo_long_side(db, tmp_path):
+    person, made = _anna(db, tmp_path, 1, size=(3000, 2000))
+    for size, want in [(1024, (1024, 683)), (768, (768, 512)), (0, (3000, 2000)), (4096, (3000, 2000))]:
+        out = tmp_path / f"w{size}"
+        export.export_training_set(db, person, str(out), TrainingOptions(crop="photo", size=size))
+        with Image.open(out / "Anna_0001.jpg") as im:
+            assert im.size == want, size
+
+
+def test_whole_photo_once_per_photo_but_face_crops_one_per_face(db, tmp_path):
+    person = db.create_person("Anna")
+    pid, _ = _photo(db, tmp_path / "pics", "two.jpg", size=(2000, 1500))
+    _face(db, pid, person, (0.1, 0.3, 0.2, 0.25))
+    _face(db, pid, person, (0.6, 0.3, 0.2, 0.25))
+    out1, out2 = tmp_path / "o1", tmp_path / "o2"
+    assert export.export_training_set(db, person, str(out1), TrainingOptions()).written == 2
+    assert export.export_training_set(db, person, str(out2), TrainingOptions(crop="photo")).written == 1
+
+
+def test_exif_orientation_is_applied(db, tmp_path):
+    person = db.create_person("Anna")
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    im = Image.new("RGB", (1200, 800), (10, 10, 10))
+    exif = Image.Exif()
+    exif[274] = 6  # rotate 90 clockwise on display: the picture is 800 x 1200 as seen
+    im.save(folder / "r.jpg", exif=exif)
+    pid, _ = _photo(db, folder, "r.jpg", size=(800, 1200), save=False)
+    _face(db, pid, person, (0.3, 0.3, 0.4, 0.3))
+    out = tmp_path / "o"
+    export.export_training_set(db, person, str(out), TrainingOptions(crop="photo", size=0))
+    with Image.open(out / "Anna_0001.jpg") as r:
+        assert r.size == (800, 1200)
+        assert not r.getexif()
+
+
+def test_ignored_and_other_peoples_faces_are_never_used(db, tmp_path):
+    person, made = _anna(db, tmp_path, 2)
+    other = db.create_person("Bob")
+    pid, _ = _photo(db, tmp_path / "pics", "bob.jpg")
+    _face(db, pid, other)
+    _face(db, made[0][0], person, (0.1, 0.1, 0.1, 0.1), ignored=True)  # "not a face"
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
+    assert res.written == 2
+
+
+def test_only_alone_filter(db, tmp_path):
+    person, made = _anna(db, tmp_path, 3)
+    bob = db.create_person("Bob")
+    _face(db, made[0][0], bob, (0.05, 0.05, 0.1, 0.1))          # with a named other
+    _face(db, made[1][0], None, (0.05, 0.05, 0.1, 0.1), by=None)  # with an unassigned face
+    _face(db, made[2][0], bob, (0.05, 0.05, 0.1, 0.1), ignored=True)  # an ignored face doesn't count
+    assert export.count_training_faces(db, person) == 3
+    assert export.count_training_faces(db, person, only_alone=True) == 1
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions(only_alone=True))
+    assert res.written == 1
+
+
+def test_only_alone_counts_the_person_twice_as_alone(db, tmp_path):
+    person = db.create_person("Anna")
+    pid, _ = _photo(db, tmp_path / "pics", "two.jpg")
+    _face(db, pid, person, (0.1, 0.3, 0.2, 0.25))
+    _face(db, pid, person, (0.6, 0.3, 0.2, 0.25))
+    assert export.count_training_faces(db, person, only_alone=True) == 2
+
+
+def test_only_confirmed_filter(db, tmp_path):
+    person = db.create_person("Anna")
+    for i, by in enumerate(["user", "auto", None, "user"]):
+        pid, _ = _photo(db, tmp_path / "pics", f"c{i}.jpg", taken=1_600_000_000 + i)
+        _face(db, pid, person, by=by)
+    assert export.count_training_faces(db, person) == 4
+    assert export.count_training_faces(db, person, only_confirmed=True) == 2
+    assert export.export_training_set(db, person, str(tmp_path / "o"),
+                                      TrainingOptions(only_confirmed=True)).written == 2
+
+
+def test_both_filters_together(db, tmp_path):
+    person, made = _anna(db, tmp_path, 3)
+    db.x("UPDATE faces SET assigned_by='auto' WHERE id=?", (made[0][2],))
+    bob = db.create_person("Bob")
+    _face(db, made[1][0], bob, (0.05, 0.05, 0.1, 0.1))
+    assert export.count_training_faces(db, person, True, True) == 1
+
+
+def test_small_faces_are_skipped_with_the_reason(db, tmp_path):
+    person = db.create_person("Anna")
+    big, _ = _photo(db, tmp_path / "pics", "big.jpg", size=(2000, 1500))
+    _face(db, big, person, (0.4, 0.3, 0.2, 0.2))      # 400 px
+    small, _ = _photo(db, tmp_path / "pics", "small.jpg", size=(2000, 1500))
+    _face(db, small, person, (0.4, 0.3, 0.05, 0.05))  # 100 px on the source: too small
+    edge, _ = _photo(db, tmp_path / "pics", "edge.jpg", size=(2000, 1500))
+    _face(db, edge, person, (0.4, 0.3, 128 / 2000, 0.05))  # exactly 128 px: fine
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
+    assert (res.written, res.skipped) == (2, 1)
+    assert res.reasons["too small"] == 1
+    assert "1 skipped (1 too small)" in res.summary()
+
+
+def test_missing_and_unreadable_files_are_skipped_and_listed(db, tmp_path):
+    person, made = _anna(db, tmp_path, 3)
+    os.remove(made[0][1])
+    made[1][1].write_bytes(b"not a picture")
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
+    assert (res.written, res.skipped) == (1, 2)
+    assert dict(res.reasons) == {"file missing": 1, "unreadable": 1}
+    paths = {p for p, _ in res.problems}
+    assert paths == {str(made[0][1]), str(made[1][1])}
+    assert any("missing" in why for _, why in res.problems)
+
+
+def test_numbering_continues_and_nothing_is_overwritten(db, tmp_path):
+    person, made = _anna(db, tmp_path, 2)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "Anna_0007.jpg").write_bytes(b"mine")
+    (out / "Anna_0008.txt").write_bytes(b"orphan text")
+    (out / "other.jpg").write_bytes(b"x")
+    res = export.export_training_set(db, person, str(out), TrainingOptions(write_txt=True, trigger="annaperson"))
+    assert res.written == 2
+    assert _files(out, ".jpg") == ["Anna_0007.jpg", "Anna_0009.jpg", "Anna_0010.jpg", "other.jpg"]
+    assert (out / "Anna_0007.jpg").read_bytes() == b"mine"
+    assert (out / "Anna_0008.txt").read_bytes() == b"orphan text"
+    again = export.export_training_set(db, person, str(out), TrainingOptions())  # run twice: it continues
+    assert again.written == 2
+    assert "Anna_0011.jpg" in _files(out) and "Anna_0012.jpg" in _files(out)
+    assert not [n for n in os.listdir(out) if n.endswith(".rulz-part")]
+
+
+def test_txt_has_trigger_word_then_ai_tags(db, tmp_path):
+    person, made = _anna(db, tmp_path, 3)
+    db.x("UPDATE photos SET fp='fp0' WHERE id=?", (made[0][0],))
+    db.ai_save_tags([(made[0][0], "fp0", ["red sweater", "smiling", "outdoors"], "m")])
+    db.ai_save_tags([(made[1][0], "STALE", ["old tag"], "m")])  # the file changed since: ignored
+    out = tmp_path / "out"
+    res = export.export_training_set(db, person, str(out),
+                                     TrainingOptions(write_txt=True, trigger="  anna_person "))
+    assert res.texts == 3
+    texts = {n: (out / n).read_text(encoding="utf-8") for n in _files(out, ".txt")}
+    assert texts["Anna_0001.txt"] == "anna_person, red sweater, smiling, outdoors\n"
+    assert texts["Anna_0002.txt"] == "anna_person\n"  # no (current) tags: only the trigger word
+    assert texts["Anna_0003.txt"] == "anna_person\n"
+
+
+def test_txt_without_tags_or_trigger_is_not_written(db, tmp_path):
+    person, made = _anna(db, tmp_path, 2)
+    db.x("UPDATE photos SET fp='fp0' WHERE id=?", (made[0][0],))
+    db.ai_save_tags([(made[0][0], "fp0", ["tag a", "tag b"], "m")])
+    out = tmp_path / "out"
+    res = export.export_training_set(db, person, str(out), TrainingOptions(write_txt=True))
+    assert res.texts == 1
+    assert _files(out, ".txt") == ["Anna_0001.txt"]
+    assert (out / "Anna_0001.txt").read_text(encoding="utf-8") == "tag a, tag b\n"
+
+
+def test_no_txt_by_default(db, tmp_path):
+    person, made = _anna(db, tmp_path, 1)
+    db.x("UPDATE photos SET fp='fp0' WHERE id=?", (made[0][0],))
+    db.ai_save_tags([(made[0][0], "fp0", ["tag"], "m")])
+    export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions(trigger="x"))
+    assert _files(tmp_path / "o", ".txt") == []
+
+
+def test_cancel_stops_cleanly_between_images(db, tmp_path):
+    person, made = _anna(db, tmp_path, 6)
+    seen = []
+
+    def stop():
+        return len(seen) >= 2
+
+    res = export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions(),
+                                     progress=lambda n, t, m: seen.append(n), should_stop=stop)
+    assert res.stopped and res.written == 2 and res.skipped == 4
+    assert "stopped early" in res.summary()
+    assert _files(tmp_path / "o") == ["Anna_0001.jpg", "Anna_0002.jpg"]
+    assert not [n for n in os.listdir(tmp_path / "o") if n.endswith(".rulz-part")]
+
+
+def test_unusable_folder_is_reported_not_raised(db, tmp_path):
+    person, made = _anna(db, tmp_path, 2)
+    blocker = tmp_path / "file.txt"
+    blocker.write_text("x")
+    res = export.export_training_set(db, person, str(blocker / "sub"), TrainingOptions())
+    assert res.written == 0 and res.skipped == 2 and res.problems
+
+
+def test_photos_are_not_changed(db, tmp_path):
+    person, made = _anna(db, tmp_path, 2)
+    before = [p.read_bytes() for _, p, _ in made]
+    export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions(write_txt=True, trigger="t"))
+    assert [p.read_bytes() for _, p, _ in made] == before
+
+
+def test_unnamed_person_uses_a_plain_prefix(db, tmp_path):
+    person = db.create_person(None)
+    pid, _ = _photo(db, tmp_path / "pics", "u.jpg")
+    _face(db, person=person, pid=pid)
+    export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
+    assert _files(tmp_path / "o") == ["Person_0001.jpg"]
+
+
+def test_icc_profile_is_dropped_from_the_output(db, tmp_path):
+    from PIL import ImageCms
+
+    person = db.create_person("Anna")
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    prof = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    Image.new("RGB", (1000, 800), (200, 50, 50)).save(folder / "i.jpg", icc_profile=prof)
+    pid, _ = _photo(db, folder, "i.jpg", size=(1000, 800), save=False)
+    _face(db, pid, person, (0.3, 0.3, 0.3, 0.3))
+    export.export_training_set(db, person, str(tmp_path / "o"), TrainingOptions())
+    with Image.open(tmp_path / "o" / "Anna_0001.jpg") as r:
+        assert not r.info.get("icc_profile")
+
+
+# ---- family tree -----------------------------------------------------------------------------------------------
+def _tree(db, tmp_path):
+    person = db.create_person("Anna Smith")
+    bob = db.create_person("Bob")
+    taken = datetime(2019, 6, 2, 14, 31, 5).timestamp()
+    p1, f1 = _photo(db, tmp_path / "pics", "a one.jpg", size=(1500, 1000), taken=taken)
+    face1 = _face(db, p1, person, (0.3, 0.3, 0.2, 0.3))
+    _face(db, p1, bob, (0.7, 0.3, 0.1, 0.2))
+    _face(db, p1, None, (0.05, 0.3, 0.1, 0.2), by=None)  # an unnamed face is not listed
+    p2, f2 = _photo(db, tmp_path / "pics", "b.jpg", size=(1500, 1000), taken=None)
+    _face(db, p2, person, (0.3, 0.3, 0.2, 0.3))
+    album = db.create_album("Summer; 2019")
+    db.add_to_album(album, [p1])
+    db.add_to_album(db.create_album("Another"), [p1])
+    return person, (p1, f1), (p2, f2), face1
+
+
+def test_family_tree_copies_with_date_names_portrait_and_csv(db, tmp_path):
+    person, (p1, f1), (p2, f2), face1 = _tree(db, tmp_path)
+    db.set_cover(person, face1)
+    out = tmp_path / "tree"
+    res = export.export_family_tree(db, person, str(out))
+    assert (res.written, res.skipped, res.problems) == (2, 0, [])
+    names = _files(out)
+    assert names == ["Anna Smith_2019-06-02_a one.jpg", "Anna Smith_undated_b.jpg", "photos.csv", "portrait.jpg"]
+    assert (out / "Anna Smith_2019-06-02_a one.jpg").read_bytes() == f1.read_bytes()  # an exact copy
+    assert f1.exists() and f2.exists()  # copied, never moved
+    with Image.open(out / "portrait.jpg") as im:
+        assert im.size[0] == im.size[1] and 0 < im.size[0] <= 1024
+    assert res.extras == ["portrait.jpg", "photos.csv"]
+    assert "2 photos copied" in res.summary() and "portrait.jpg" in res.summary()
+
+
+def test_family_tree_csv_columns_bom_and_rows(db, tmp_path):
+    person, (p1, f1), (p2, f2), face1 = _tree(db, tmp_path)
+    out = tmp_path / "tree"
+    export.export_family_tree(db, person, str(out))
+    raw = (out / "photos.csv").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")  # UTF-8 with a BOM, for Excel
+    rows = list(csv.reader(raw.decode("utf-8-sig").splitlines()))
+    assert rows[0] == ["File", "Date taken", "Original path", "Other people", "Albums"]
+    by_file = {r[0]: r for r in rows[1:]}
+    r1 = by_file["Anna Smith_2019-06-02_a one.jpg"]
+    assert r1[1] == "2019-06-02 14:31:05" and r1[2] == str(f1)
+    assert r1[3] == "Bob"  # only named people, not Anna herself
+    assert r1[4] == "Another; Summer; 2019"
+    r2 = by_file["Anna Smith_undated_b.jpg"]
+    assert r2[1] == "" and r2[3] == "" and r2[4] == "" and r2[2] == str(f2)
+
+
+def test_family_tree_never_overwrites(db, tmp_path):
+    person, (p1, f1), (p2, f2), face1 = _tree(db, tmp_path)
+    out = tmp_path / "tree"
+    out.mkdir()
+    (out / "Anna Smith_2019-06-02_a one.jpg").write_bytes(b"old")
+    (out / "portrait.jpg").write_bytes(b"old portrait")
+    (out / "photos.csv").write_bytes(b"old csv")
+    res = export.export_family_tree(db, person, str(out))
+    assert res.written == 2
+    assert (out / "Anna Smith_2019-06-02_a one.jpg").read_bytes() == b"old"
+    assert (out / "Anna Smith_2019-06-02_a one (2).jpg").read_bytes() == f1.read_bytes()
+    assert (out / "portrait.jpg").read_bytes() == b"old portrait" and (out / "portrait (2).jpg").exists()
+    assert (out / "photos.csv").read_bytes() == b"old csv" and (out / "photos (2).csv").exists()
+    rows = list(csv.reader((out / "photos (2).csv").read_bytes().decode("utf-8-sig").splitlines()))
+    assert "Anna Smith_2019-06-02_a one (2).jpg" in [r[0] for r in rows]  # the csv names what was really written
+    res2 = export.export_family_tree(db, person, str(out))  # a second run: more copies, still nothing replaced
+    assert res2.written == 2 and (out / "Anna Smith_undated_b (2).jpg").exists()
+
+
+def test_family_tree_missing_file_is_listed(db, tmp_path):
+    person, (p1, f1), (p2, f2), face1 = _tree(db, tmp_path)
+    os.remove(f2)
+    res = export.export_family_tree(db, person, str(tmp_path / "tree"))
+    assert (res.written, res.skipped) == (1, 1)
+    assert res.problems and res.problems[0][0] == str(f2)
+    rows = list(csv.reader((tmp_path / "tree" / "photos.csv").read_bytes().decode("utf-8-sig").splitlines()))
+    assert len(rows) == 2
+
+
+def test_family_tree_portrait_falls_back_to_the_biggest_face(db, tmp_path):
+    person = db.create_person("Anna")
+    p1, _ = _photo(db, tmp_path / "pics", "x.jpg", size=(2000, 1500))
+    _face(db, p1, person, (0.1, 0.1, 0.05, 0.05))
+    big = _face(db, p1, person, (0.5, 0.3, 0.3, 0.4))
+    out = tmp_path / "tree"
+    export.export_family_tree(db, person, str(out))
+    with Image.open(out / "portrait.jpg") as im:
+        # 0.4*1500 = 600 px face, square of 1320 > 1024 so it is scaled down to 1024
+        assert im.size == (1024, 1024)
+
+
+def test_family_tree_cancel_stops_cleanly(db, tmp_path):
+    person = db.create_person("Anna")
+    for i in range(5):
+        pid, _ = _photo(db, tmp_path / "pics", f"p{i}.jpg", taken=1_600_000_000 + i * 86400, size=(400, 300))
+        _face(db, pid, person)
+    calls = []
+    res = export.export_family_tree(db, person, str(tmp_path / "tree"), progress=lambda *a: calls.append(a),
+                                    should_stop=lambda: len(calls) >= 2)
+    assert res.stopped and res.written == 2 and res.skipped == 3
+    names = _files(tmp_path / "tree")
+    assert len([n for n in names if n.startswith("Anna_")]) == 2 and "photos.csv" in names
+    assert not [n for n in os.listdir(tmp_path / "tree") if n.endswith(".rulz-part")]
+
+
+def test_family_tree_file_names_drop_forbidden_characters(db, tmp_path):
+    person = db.create_person('Anna "Nan" <Smith>')
+    pid, _ = _photo(db, tmp_path / "pics", "x.jpg", size=(400, 300), taken=1_600_000_000)
+    _face(db, pid, person)
+    out = tmp_path / "t"
+    export.export_family_tree(db, person, str(out))
+    assert any(n.startswith("Anna Nan Smith_") for n in os.listdir(out))
