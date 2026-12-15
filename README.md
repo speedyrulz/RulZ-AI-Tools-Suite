@@ -433,6 +433,11 @@ topic can read it): the page shows only its last 4 characters and it never appea
 steps and instance numbers, never folder paths; a JSON webhook gets the title, the text and a few plain fields.
 **Send a test** sends one message.
 
+*Launcher notifications:* when a training or a race ends (done or failed, here or on a vast.ai instance the Fleet
+follows; not one you stopped, not one under a minute), the app also leaves a small job note for the RulZ AI Tools Suite
+launcher, which shows it as a Windows notification and in its news list. A race is one note with its done and failed
+runs. A note has no error text and no path, and needs the launcher but no channel.
+
 **When all work is done** (Monitor page, only from a browser on this computer) puts this PC to sleep, hibernates it,
 shuts it down or runs a command of yours once nothing is left to do: no run, race, encode or preparation on this PC, no
 vast.ai run training or starting, no run waiting in the Fleet queue, no send or instance stop or destroy in progress,
