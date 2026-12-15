@@ -152,12 +152,18 @@ def lossless_can_rotate(info: VideoInfo) -> bool:
         "avi" in info.container.split(",") and info.has_b_frames)
 
 
-def lossless_seek_nudge(info: VideoInfo) -> float:
-    """Seconds to add to a lossless input -ss (and take off -t) so ffmpeg's own early aim
-    lands on the In keyframe again. 1 ms extra keeps it from falling just short of it."""
-    if info.has_b_frames and any(f in info.container.split(",") for f in DTS_SEEKING_FORMATS):
-        return DTS_SEEK_HEURISTIC + 0.001
-    return 0.0
+def lossless_seek_nudge(info: VideoInfo, start: float | None = None) -> float:
+    """Seconds to add to a lossless input -ss so ffmpeg's own early aim lands on the In keyframe
+    (at `start`) again. 1 ms extra keeps it from falling just short of it.
+
+    FLV and AVI are searched by dts, which is earlier than the keyframe's pts: an aim at the pts
+    lands on the next keyframe when that one is only a few frames on. (Matroska's index has pts.)"""
+    container = info.container.split(",")
+    if not (info.has_b_frames and any(f in container for f in DTS_SEEKING_FORMATS)):
+        return 0.0
+    k = info.keyframe_at(start) if start is not None and "matroska" not in container else None
+    ahead = max(start - info.keyframe_dts.get(k, k), 0.0) if k is not None else 0.0
+    return DTS_SEEK_HEURISTIC + 0.001 - ahead
 
 
 def ts_seek_shift(info: VideoInfo, start: float) -> float:
@@ -339,9 +345,13 @@ def build_command(info: VideoInfo, start: float, end: float,
             # grows by the same amount.
             cmd += ["-i", src, "-t", f"{duration + max(ss, 0.0):.6f}"]
         else:
-            nudge = lossless_seek_nudge(info) - ts_seek_shift(info, start)
+            nudge = lossless_seek_nudge(info, start) - ts_seek_shift(info, start)
             if keeps_own_clock(info):     # (the same options as for a re-encode, see reencode_input)
                 cmd += ["-copyts", "-stats_period", "0.1", "-noaccurate_seek", "-itsoffset", f"{-start:.6f}"]
+            elif nudge > 0:
+                # Time 0 stays at In. (Taking it off -t instead makes that negative for a very short clip.)
+                cmd += ["-itsoffset", f"{nudge:.6f}"]
+                duration += nudge
             cmd += ["-ss", f"{ss + nudge:.6f}", "-i", src, "-t", f"{duration - nudge:.6f}"]
     else:
         # Seek the input only to the keyframe at/before the start (fast; see reencode_input), then trim
