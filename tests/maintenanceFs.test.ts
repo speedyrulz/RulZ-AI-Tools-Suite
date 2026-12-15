@@ -70,9 +70,11 @@ describe('folderSize', () => {
   })
 
   it('keeps going over a big tree without holding its files (a few thousand files)', async () => {
-    for (let d = 0; d < 20; d++) for (let f = 0; f < 150; f++) await file(join(root, `d${d}`, `f${f}`), 2)
-    expect(await folderSize(root)).toBe(20 * 150 * 2)
-  })
+    // Its own copy of the folder: if this test ever times out, its loop must not write into the next test's folder.
+    const here = root
+    for (let d = 0; d < 20; d++) for (let f = 0; f < 150; f++) await file(join(here, `d${d}`, `f${f}`), 2)
+    expect(await folderSize(here)).toBe(20 * 150 * 2)
+  }, 60_000)
 })
 
 describe('measureInstall and measureAll', () => {
