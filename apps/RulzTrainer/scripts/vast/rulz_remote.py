@@ -479,6 +479,7 @@ def only_listed(allowed):
 
 
 PARTIAL_PREFIX = ".rulz_partial-"  # extract's staging folder inside dest: .rulz_partial-<pid>-<random>
+PARTIAL_NAME = re.compile(r"\.rulz_partial-(\d+)-[0-9a-f]{8}")  # only folders extract itself names are cleaned up
 PARTIAL_STALE = 24 * 3600  # a staging folder of a live pid older than this is a leftover too
 PROMOTE_TRIES = 20  # os.replace tries (50 ms apart) while the target file is open (Windows PermissionError)
 
@@ -497,30 +498,29 @@ def _pid_alive(pid) -> bool:
 
 def clean_stale_partials(dest: Path) -> None:
     """Remove the staging folders a crashed earlier pull left in dest: those whose pid is not alive, or older than a
-    day. A live pull's folder (fresh, live pid) stays."""
+    day. A live pull's folder (fresh, live pid) stays, and so does any folder not named exactly as extract names
+    its own (.rulz_partial-<pid>-<8 hex>)."""
     try:
-        found = [p for p in dest.iterdir() if p.name.startswith(PARTIAL_PREFIX) and p.is_dir() and not p.is_symlink()]
+        found = [(p, PARTIAL_NAME.fullmatch(p.name)) for p in dest.iterdir()]
+        found = [(p, int(m.group(1))) for p, m in found if m and p.is_dir() and not p.is_symlink()]
     except OSError:
         return
-    for path in found:
-        try:
-            pid = int(path.name[len(PARTIAL_PREFIX):].split("-")[0])
-        except ValueError:
-            pid = None
+    for path, pid in found:
         try:
             old = time.time() - path.stat().st_mtime > PARTIAL_STALE
         except OSError:
             continue
-        if old or pid is None or not _pid_alive(pid):
+        if old or not _pid_alive(pid):
             shutil.rmtree(path, ignore_errors=True)
 
 
 def promote(staged: Path, target: Path) -> None:
     """Put a completely written file in its place (os.replace: the old file is never half-written). Retried briefly
-    while the target is open; if that fails, the staged file stays where it is and the error names it."""
-    target.parent.mkdir(parents=True, exist_ok=True)
+    while the target is open; if that (or anything else) fails, the staged file stays where it is and the error
+    names it."""
     for attempt in range(PROMOTE_TRIES):
         try:
+            target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staged, target)
             return
         except PermissionError as e:
@@ -528,6 +528,8 @@ def promote(staged: Path, target: Path) -> None:
                 raise PromoteFailed(f"could not replace {target} (is it open in another program?): the downloaded "
                                     f"copy is kept at {staged}") from e
             time.sleep(0.05)
+        except OSError as e:
+            raise PromoteFailed(f"could not put {target} in place ({e}): the downloaded copy is kept at {staged}") from e
 
 
 def lands_inside(real_dest: str, real_target: str) -> bool:
@@ -568,27 +570,31 @@ def extract(stream, dest: Path, *, progress=None, allowed=None) -> list[str]:
                     member = check(member, str(stage))  # raises for anything it may not be
                 else:
                     tar.extract(member, stage, filter=check)  # the check (and the data filter) runs first
-                name = PureWindowsPath(member.name.rstrip("/")).as_posix()
+                raw = member.name.rstrip("/")  # the path as tar wrote it (a backslash is a separator only on Windows)
+                name = PureWindowsPath(raw).as_posix()  # as the listing names it
                 # the filter checked the path against the staging folder; check the real place too, so a folder link
                 # inside dest cannot carry the file outside it
-                if not lands_inside(real_dest, os.path.realpath(dest / name)):
+                if not lands_inside(real_dest, os.path.realpath(dest / raw)):
                     raise UnsafeMember(f"{name[:120]!r} would land outside {dest} through a link")
+                if member.issym() and not lands_inside(
+                        real_dest, os.path.realpath(os.path.join(dest, os.path.dirname(raw), member.linkname))):
+                    raise UnsafeMember(f"{name[:120]!r} is a link that would lead outside {dest}")
                 if member.isdir():
-                    (dest / name).mkdir(parents=True, exist_ok=True)
+                    (dest / raw).mkdir(parents=True, exist_ok=True)
                     continue
                 if member.islnk():
-                    source = dest / PureWindowsPath(member.linkname).as_posix()
+                    source = dest / member.linkname
                     if not lands_inside(real_dest, os.path.realpath(source)) or not source.is_file():
                         raise UnsafeMember(f"the instance sent a link to a file that is not here: {name[:120]!r}")
-                    (stage / name).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(source, stage / name)
+                    (stage / raw).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, stage / raw)  # the same file: its time too, so pull_plan sees it as here
                 try:
-                    promote(stage / name, dest / name)
+                    promote(stage / raw, dest / raw)
                 except PromoteFailed:
                     keep = True  # the staged copy is the only complete one
                     raise
                 written.append(name)
-                if member.isfile() and progress:
+                if progress and (member.isfile() or member.islnk()):
                     progress(0, 1)
     finally:
         if not keep:
