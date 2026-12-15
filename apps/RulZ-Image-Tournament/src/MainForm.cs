@@ -1284,11 +1284,13 @@ namespace RulZ.ImageTournament
         // ---------- Send to ----------
 
         // True when the champion can be sent now: the tournament is decided, nothing is being moved, counted or asked, and the
-        // launcher's shortcut exists (it is looked at again each time).
+        // launcher's shortcut exists (it is looked at again each time), and the contract takes the champion's path: a type or a
+        // path it refuses (.jpe, .jfif, .dib, a network path, one that is too long) would only end in a refusal, so no button
+        // (the text is looked at before the shortcut, so nothing touches the disk for such a champion).
         bool CanSend()
         {
             return _t.Champion != null && !_t.HasMatch && !_busy && !_resuming && !_collecting && _pendingPaths.Count == 0
-                && !Stopping && SendTo.Available(_sendFolder);
+                && !Stopping && SendTo.ChampionProblem(_t.Champion) == null && SendTo.Available(_sendFolder);
         }
 
         void UpdateSendButton()

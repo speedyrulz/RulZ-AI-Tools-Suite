@@ -120,6 +120,14 @@ static class SendToTests
         check(SendTo.RequestProblem("image-preparer", "pictures", new string[0]) != null, "nothing to send");
         check(SendTo.Normalize("C:/a/b.jpg") == @"C:\a\b.jpg", "a forward slash path is made a Windows path before it is checked");
         check(SendTo.Normalize("a\0b") == "a\0b", "a path that cannot be made one stays as it is");
+        // the window shows the button only for a champion the contract takes (text only, as the click would send it)
+        check(SendTo.ChampionProblem(@"F:\cats\a.jpg") == null && SendTo.ChampionProblem(@"F:\cats\a.WEBP") == null && SendTo.ChampionProblem("F:/cats/a.png") == null,
+            "a champion the contract takes can be sent (a forward slash path too: the click spells it in full)");
+        check(SendTo.ChampionProblem(@"F:\cats\a.jpe") != null && SendTo.ChampionProblem(@"F:\cats\a.jfif") != null && SendTo.ChampionProblem(@"F:\cats\a.dib") != null,
+            ".jpe, .jfif and .dib are refused, so no button");
+        check(SendTo.ChampionProblem(@"\\server\share\a.jpg") != null, "a network path is refused, so no button");
+        check(SendTo.ChampionProblem(@"F:\" + new string('a', 1030) + ".jpg") != null, "a path that is too long is refused, so no button");
+        check(SendTo.ChampionProblem(null) != null && SendTo.ChampionProblem("") != null, "no champion, nothing to send");
 
         // ---- explorer ----
         check(SendTo.ExplorerArguments(@"C:\Users\a b\AppData\Roaming\RulZ AI Tools Suite\send\launcher.lnk") == "\"C:\\Users\\a b\\AppData\\Roaming\\RulZ AI Tools Suite\\send\\launcher.lnk\"", "the shortcut's path is quoted");

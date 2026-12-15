@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QDialog, QFrame, QGraphicsOpacityEffect,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit, QProgressBar,
@@ -34,6 +35,11 @@ SCAN_REFRESH_MS = 10_000   # at most this often while a scan is running
 AI_REFRESH_MS = 3_000      # at most this often while AI results come in
 
 
+class _SendBridge(QObject):
+    """Carries the answer of a look at files (made on a thread of its own) back to the window's thread."""
+    checked = Signal(object)  # (photos that are there, how many are gone, how many Send to cannot take)
+
+
 class MainWindow(QMainWindow):
     PHOTOS, PEOPLE, ALBUMS, LIBRARY = range(4)
 
@@ -59,6 +65,10 @@ class MainWindow(QMainWindow):
         self._scan_stats: dict | None = None  # library counts at the last refresh during a scan
         self._note = ""  # how the last copy / move went, shown under the library counts for a while
         self._send_start = None  # opens the launcher's shortcut for Send to; None is Explorer (tests give their own)
+        self._send_checking = False  # the selected files are being looked at before Send to asks the launcher
+        self._closed = False  # the window was closed: what a look at files finds is dropped
+        self._send_bridge = _SendBridge()
+        self._send_bridge.checked.connect(self._send_checked)
 
         self.root = QStackedWidget()
         self.setCentralWidget(self.root)
@@ -558,25 +568,48 @@ class MainWindow(QMainWindow):
         Files that are gone are left out, and so are those the launcher would refuse (a network path, a name Windows
         does not allow, a type the contract does not list); the message says how many. False when nothing was asked."""
         paths = list(dict.fromkeys(paths))
-        if not paths:
+        if not paths or self._send_checking:  # a second click while the files are looked at does nothing
             return False
-        here = [p for p in paths if os.path.isfile(p)]
-        gone = len(paths) - len(here)
-        sendable = [p for p in here if rulz_sendto.path_problem("pictures", p) is None]
-        refused = len(here) - len(sendable)
+        # The text rule and the count come first: they ask no drive anything. Only then the files are looked at, on a
+        # thread of their own (a sleeping or dead drive would hang the window), and the rest goes on in _send_checked.
+        sendable = [p for p in paths if rulz_sendto.path_problem("pictures", p) is None]
+        refused = len(paths) - len(sendable)
         if len(sendable) > rulz_sendto.MAX_PICTURES:
             dialogs.info(self, "Send to Image Preparer", f"Send to takes up to {rulz_sendto.MAX_PICTURES:,} photos at a "
                                                          "time. Select fewer photos.")
             return False
+        if not sendable:
+            return self._send_checked(([], 0, refused))
+        self._send_checking = True
+        self._say(f"Looking at {plural(len(sendable), 'photo')} before asking the launcher…")
+
+        def look():
+            here = [p for p in sendable if os.path.isfile(p)]
+            try:
+                self._send_bridge.checked.emit((here, len(sendable) - len(here), refused))
+            except RuntimeError:  # the window is gone: nobody is waiting
+                pass
+        threading.Thread(target=look, daemon=True).start()
+        return True
+
+    def _send_checked(self, result) -> bool:
+        """What the look at the files found: (photos that are there, how many are gone, how many Send to cannot take).
+        Asks the launcher with the photos that are there. False when nothing was asked."""
+        self._send_checking = False
+        if self._closing or self._closed:
+            return False
+        sendable, gone, refused = result
         left = []
         if gone:
             left.append(f"{plural(gone, 'photo')} left out because the file is gone")
         if refused:
             left.append(f"{plural(refused, 'photo')} left out because Send to cannot take that file")
         if not sendable:
+            self._clear_note()  # "Looking at ..." is over
             dialogs.info(self, "Send to Image Preparer", "None of these photos can be sent."
                          + ("\n\n" + "; ".join(left) + "." if left else ""))
             return False
+        self._clear_note()
         told = self._send("pictures", sendable)
         if told is None:
             return False
@@ -932,4 +965,5 @@ class MainWindow(QMainWindow):
             return
         if not self._closing:
             config.settings().setValue("geometry", self.saveGeometry())
+        self._closed = True
         super().closeEvent(e)

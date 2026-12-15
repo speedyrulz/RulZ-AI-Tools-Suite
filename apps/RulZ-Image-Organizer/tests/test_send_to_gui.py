@@ -5,6 +5,7 @@ import ast
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -128,6 +129,7 @@ def test_clicking_sends_the_selected_photos_as_pictures(qapp, window, tmp_path, 
     _select(window, ids[:3])
     window.navigate(window.PHOTOS)
     _button(window.photos.sel_bar, "Send to Image Preparer").click()
+    _wait(qapp, lambda: _requests(sendroot))  # the files are looked at on a thread of their own first
     (req,) = _requests(sendroot)
     data = json.loads(req.read_text(encoding="utf-8"))
     assert (data["from"], data["to"], data["kind"]) == ("image-organizer", "image-preparer", "pictures")
@@ -145,6 +147,7 @@ def test_photos_that_are_gone_are_left_out_and_counted(qapp, window, tmp_path, s
     os.remove(_path(window, ids[1]))
     _select(window, ids)
     window.photos.send_btn.click()
+    _wait(qapp, lambda: _requests(sendroot))
     (req,) = _requests(sendroot)
     assert sorted(json.loads(req.read_text(encoding="utf-8"))["paths"]) == sorted(_path(window, i) for i in ids[2:])
     assert "2 photos left out because the file is gone" in window.side_status.text()
@@ -160,6 +163,7 @@ def test_when_every_selected_photo_is_gone_nothing_is_sent_and_it_says_so(qapp, 
     monkeypatch.setattr(dialogs, "info", lambda parent, title, text, **k: shown.append((title, text)))
     _select(window, ids[:2])
     window.photos.send_btn.click()
+    _wait(qapp, lambda: shown)
     assert _requests(sendroot) == [] and window.opened == []
     assert shown and shown[0][0] == "Send to Image Preparer" and "2 photos left out" in shown[0][1]
 
@@ -171,7 +175,8 @@ def test_files_the_launcher_would_refuse_are_left_out_too(qapp, window, tmp_path
     window.db.x("UPDATE photos SET path=? WHERE id=?", (str(odd), ids[0]))
     window.data_changed()
     _select(window, ids[:2])
-    window.photos.send_btn.click()
+    window.photos.send_btn.click()  # not a picture type: refused by its name, before any file is looked at
+    _wait(qapp, lambda: _requests(sendroot))
     (req,) = _requests(sendroot)
     assert json.loads(req.read_text(encoding="utf-8"))["paths"] == [_path(window, ids[1])]
     assert "1 photo left out because Send to cannot take that file" in window.side_status.text()
@@ -185,8 +190,95 @@ def test_a_launcher_that_is_not_set_up_is_explained_not_started(qapp, window, tm
     shown = []
     monkeypatch.setattr(dialogs, "info", lambda parent, title, text, **k: shown.append(text))
     _select(window, ids[:1])
-    assert window.send_to_preparer([_path(window, ids[0])]) is False
-    assert shown and "launcher" in shown[0] and window.opened == []
+    assert window.send_to_preparer([_path(window, ids[0])]) is True  # the look at the file was started
+    _wait(qapp, lambda: shown)
+    assert "launcher" in shown[0] and window.opened == []
+    assert window._send_checking is False
+    assert "Looking at" not in window.side_status.text()  # said what it was doing, then stopped saying it
+
+
+class _Drive:
+    """os.path.isfile for the test's photos: records which thread asked, and can hold the answer back like a sleeping
+    drive. Anything else is answered as always."""
+
+    def __init__(self, monkeypatch, folder):
+        self.folder, self.real = str(folder), os.path.isfile
+        self.threads, self.release = [], threading.Event()
+        self.hold = False
+        monkeypatch.setattr(os.path, "isfile", self)
+
+    def __call__(self, path):
+        if str(path).startswith(self.folder):
+            self.threads.append(threading.current_thread())
+            if self.hold:
+                self.release.wait(10)
+        return self.real(path)
+
+
+def test_the_files_are_looked_at_on_a_thread_of_their_own_and_after_the_text_rule(qapp, window, tmp_path, sendroot,
+                                                                                  monkeypatch):
+    from rulz.ui import dialogs
+
+    ids = _library(window, tmp_path)
+    drive = _Drive(monkeypatch, tmp_path)
+    shown = []
+    monkeypatch.setattr(dialogs, "info", lambda parent, title, text, **k: shown.append(text))
+    # a network path, a name the contract refuses and too many photos: refused on the text, no file is asked
+    assert window.send_to_preparer(["\\\\server\\share\\a.jpg", str(tmp_path / "pics" / "a.jpe")]) is False
+    assert "None of these photos can be sent" in shown[0] and "2 photos left out" in shown[0]
+    many = [str(tmp_path / "pics" / f"p{i}.jpg") for i in range(rulz_sendto.MAX_PICTURES + 1)]
+    shown.clear()
+    assert window.send_to_preparer(many) is False
+    assert "takes up to 20,000 photos" in shown[0]
+    assert drive.threads == []  # not one photo was looked at on the window's thread, or at all
+    _select(window, ids[:2])
+    window.photos.send_btn.click()
+    _wait(qapp, lambda: _requests(sendroot))
+    assert drive.threads and all(t is not threading.main_thread() for t in drive.threads)
+
+
+def test_a_second_click_while_the_files_are_looked_at_does_nothing_and_the_status_says_so(qapp, window, tmp_path,
+                                                                                         sendroot, monkeypatch):
+    ids = _library(window, tmp_path)
+    drive = _Drive(monkeypatch, tmp_path)
+    drive.hold = True
+    paths = [_path(window, i) for i in ids[:2]]
+    assert window.send_to_preparer(paths) is True
+    assert "Looking at 2 photos" in window.side_status.text()
+    assert window.send_to_preparer(paths) is False  # busy
+    window.photos.send_btn.click()
+    qapp.processEvents()
+    drive.release.set()
+    _wait(qapp, lambda: _requests(sendroot))
+    time.sleep(0.1)
+    qapp.processEvents()
+    assert len(drive.threads) == 2  # one look at the two photos; the second click started none
+    assert len(_requests(sendroot)) == 1 and len(window.opened) == 1
+    assert "Asked the launcher" in window.side_status.text()
+    assert window.send_to_preparer(paths) is True  # usable again
+    _wait(qapp, lambda: len(_requests(sendroot)) == 2)
+
+
+def test_closing_the_window_while_the_files_are_looked_at_is_safe_and_does_not_wait(qapp, window, tmp_path, sendroot,
+                                                                                    monkeypatch):
+    from rulz.ui import dialogs
+
+    ids = _library(window, tmp_path)
+    drive = _Drive(monkeypatch, tmp_path)
+    drive.hold = True
+    shown = []
+    monkeypatch.setattr(dialogs, "info", lambda parent, title, text, **k: shown.append(text))
+    assert window.send_to_preparer([_path(window, ids[0])]) is True
+    _wait(qapp, lambda: drive.threads)
+    start = time.monotonic()
+    window.close()  # the drive has not answered yet
+    assert time.monotonic() - start < 3
+    drive.release.set()
+    drive.threads[0].join(5)
+    for _ in range(20):
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert _requests(sendroot) == [] and window.opened == [] and shown == []  # nobody was waiting any more
 
 
 # ---- a finished training set -----------------------------------------------------------------------------

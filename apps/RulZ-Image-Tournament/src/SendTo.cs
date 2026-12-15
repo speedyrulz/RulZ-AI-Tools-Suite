@@ -178,6 +178,14 @@ namespace RulZ.ImageTournament
             return null;
         }
 
+        // Null when the champion's file is one the contract takes (as the click would send it: spelled in full), else why not,
+        // in plain words. Looks at the text only, so the window can ask it whenever it decides whether to show the button.
+        public static string ChampionProblem(string champion)
+        {
+            if (string.IsNullOrEmpty(champion)) return "there is no champion";
+            return RequestProblem(ReceiverId, "pictures", new[] { Normalize(champion) });
+        }
+
         // A path as Windows spells it in full ("C:/a/b.jpg" becomes "C:\a\b.jpg"). What cannot be made one stays as it is, and the
         // rules then refuse it.
         public static string Normalize(string path)

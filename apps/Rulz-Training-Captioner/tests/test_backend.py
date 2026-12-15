@@ -452,6 +452,48 @@ def test_collect_images(tmp_path):
     assert collect_images([single, str(tmp_path / "missing.png")]) == [single]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows thing")
+def test_collect_images_does_not_follow_junctions(tmp_path):
+    """Python does not call a junction a symlink, so a walk used to go into it: unrelated pictures, or round a junction
+    to a parent folder until the path got too long."""
+    import _winapi
+    top = tmp_path / "top"
+    mine = _touch(top / "a.png")
+    deeper = _touch(top / "real" / "b.png")
+    other = _touch(tmp_path / "other" / "c.png")
+    link, loop = top / "link", top / "real" / "loop"
+    _winapi.CreateJunction(str(tmp_path / "other"), str(link))  # to unrelated pictures
+    _winapi.CreateJunction(str(top), str(loop))  # to a parent folder
+    try:
+        assert sorted(collect_images([str(top)], recursive=True)) == sorted([mine, deeper])
+        assert collect_images([str(link)], recursive=True) == [str(link / "c.png")]  # given as the top folder: fine
+        listing = {}
+        collect_images([str(top)], recursive=True, listing=listing)
+        assert os.path.normcase(str(link)) not in listing and os.path.normcase(str(other)) not in listing
+    finally:
+        os.rmdir(link)  # the junction itself, before the temp folder is cleaned
+        os.rmdir(loop)
+
+
+def test_a_folder_is_a_junction_by_its_reparse_tag_before_python_3_12():
+    import stat as stat_mod
+
+    class Entry:  # an os.DirEntry of Python 3.10 or 3.11: no is_junction()
+        def __init__(self, tag):
+            self.tag = tag
+
+        def stat(self, follow_symlinks=True):
+            assert follow_symlinks is False
+            return type("St", (), {} if self.tag is None else {"st_reparse_tag": self.tag})()
+
+    junction = model_mod._is_junction
+    assert junction(Entry(stat_mod.IO_REPARSE_TAG_MOUNT_POINT)) is True
+    assert junction(Entry(0)) is False  # an ordinary folder
+    assert junction(Entry(None)) is False  # no tag at all (other systems)
+    assert junction(Entry(0x9000601A)) is False  # a OneDrive placeholder (cloud files) is not a junction
+    assert junction(Entry(stat_mod.IO_REPARSE_TAG_SYMLINK)) is False
+
+
 def test_collect_images_skips_unreadable_folders(tmp_path, monkeypatch):
     locked = tmp_path / "locked"
     locked.mkdir()

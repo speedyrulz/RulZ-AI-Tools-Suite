@@ -14,7 +14,7 @@ import pytest
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from captioner import export_dialog, main_window, receive, rulz_sendto
+from captioner import export, export_dialog, main_window, receive, rulz_sendto
 from captioner.model import ERROR
 
 
@@ -421,6 +421,62 @@ def test_the_trainers_own_datasets_folder_and_its_parents_are_not_sent(win, send
     win.model.items = [{"path": str(tmp_path / "q" / "a.png"), "caption": "x"}]
 
 
+def test_the_menu_asks_the_disk_for_the_trainer_only_when_the_folder_is_near_its_datasets(win, sendroot, tmp_path,
+                                                                                         monkeypatch):
+    """_update_send_action runs each time the File menu opens, on the window's thread: a dead drive must not hang it."""
+    asked = []
+    monkeypatch.setattr(export, "find_trainer", lambda *a, **k: asked.append(a) or None)
+    trainer = tmp_path / "apps" / "RulzTrainer"
+    win.s["trainer_dir"] = str(trainer)
+    monkeypatch.setattr(main_window, "_SIBLING_TRAINER", str(tmp_path / "sibling" / "RulzTrainer"))
+
+    def pick(*folders):
+        win.model.items = [{"path": str(f / "a.png"), "caption": "x"} for f in folders]
+        return win._send_folder()
+
+    assert pick(tmp_path / "elsewhere" / "x") == (str(tmp_path / "elsewhere" / "x"), "")
+    assert pick(trainer / "rulztrainer") == (str(trainer / "rulztrainer"), "")  # in the Trainer, not in its datasets
+    assert asked == []
+    assert pick(tmp_path / "apps" / "other" / "x") == (str(tmp_path / "apps" / "other" / "x"), "")
+    assert asked == []
+    pick(trainer / "datasets" / "anna")  # inside the datasets folder
+    assert len(asked) == 1
+    pick(trainer / "datasets")  # the datasets folder itself
+    assert len(asked) == 2
+    pick(trainer / "a", tmp_path / "apps" / "b")  # holds it
+    assert len(asked) == 3
+    pick(tmp_path / "sibling" / "RulzTrainer" / "datasets" / "anna")  # the sibling place counts too
+    assert len(asked) == 4
+    win.s["trainer_dir"] = ""
+    pick(tmp_path / "sibling" / "x", tmp_path / "sibling" / "y")  # holds the sibling's datasets folder
+    assert len(asked) == 5
+    pick(tmp_path / "elsewhere" / "x")
+    assert len(asked) == 5
+
+
+def test_an_image_taken_out_of_the_list_while_the_folder_is_looked_at_is_asked_about(win, sendroot, tmp_path, started,
+                                                                                    questions, monkeypatch):
+    files = [_image(tmp_path / "set" / n) for n in ("a.png", "b.png", "c.png")]
+    for p in files:
+        Path(p).with_suffix(".txt").write_text("a cat", encoding="utf-8")
+    win.model.add_paths(files)
+    gate, real = threading.Event(), main_window.collect_images
+
+    def slow(*args, **kwargs):
+        gate.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(main_window, "collect_images", slow)
+    questions.answer[0] = QMessageBox.No
+    assert win.send_folder_to_trainer()
+    win.model.remove_rows([2])  # c.png leaves the list, and the folder to send stays the same
+    gate.set()
+    _wait(lambda: not win._send_checking and questions)
+    (text,) = questions
+    assert "1 image(s) in the folder are not in the list" in text
+    assert started == [] and _requests(sendroot) == []
+
+
 def test_what_arrives_waits_while_a_bulk_edit_is_saving(win):
     assert not win._recv_busy()
     win.writing = True
@@ -567,8 +623,21 @@ def test_the_export_dialog_offers_send_to_after_an_export(tmp_path, sendroot):
     dlg.send_btn.click()
     assert sent == [dlg.finished_path]
     assert "Asked the launcher to open this in RulZ AI Trainer" in dlg.send_label.text() and not dlg.send_label.isHidden()
+    assert not dlg.send_btn.isEnabled()  # the launcher is asking already
     dlg.send_btn.click()
-    assert dlg.send_label.text().count("Asked the launcher") == 1
+    assert sent == [dlg.finished_path] and dlg.send_label.text().count("Asked the launcher") == 1
+
+
+def test_the_send_button_stays_usable_after_a_failed_ask(tmp_path, sendroot):
+    answers, sent = [None, "Asked the launcher to open this in RulZ AI Trainer"], []
+    dlg = _export(tmp_path, _one(tmp_path))
+    dlg.send_to = lambda folder: sent.append(folder) or answers.pop(0)
+    dlg.live = lambda: (False, 0)
+    _run(dlg)
+    dlg.send_btn.click()  # refused: the window showed why
+    assert dlg.send_btn.isEnabled() and dlg.send_label.isHidden()
+    dlg.send_btn.click()
+    assert len(sent) == 2 and not dlg.send_btn.isEnabled()
 
 
 @pytest.mark.parametrize("live, busy, words", [

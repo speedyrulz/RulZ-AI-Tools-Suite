@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
@@ -51,8 +52,11 @@ class AddBridge(QObject):
     done = Signal(object)    # (generation, entries, unreadable folders, error or "", sender's name or None, files found)
 
 
+_SIBLING_TRAINER = None  # where export.find_trainer looks next to this app, worked out once (see _near_trainer_datasets)
+
+
 class SendBridge(QObject):
-    scanned = Signal(object)  # (folder, images in it that are not in the list, folders that could not be read)
+    scanned = Signal(object)  # (folder, normcase'd paths of the images in it, folders that could not be read)
 
 
 class MainWindow(QMainWindow):
@@ -577,12 +581,34 @@ class MainWindow(QMainWindow):
         why = rulz_sendto.path_problem("folder", common)
         if why:
             return None, f"Send to cannot open {common} because {why}. Use Export dataset… instead."
-        trainer = export.find_trainer(self.s.get("trainer_dir") or "")
-        if trainer and folder_settings.is_inside(folder_settings.key_of(export.datasets_dir(trainer)),
-                                                 folder_settings.key_of(common)):
-            return None, ("RulZ AI Trainer does not take its own datasets folder, or a folder that holds it. Use "
-                          "Export dataset…, which puts the images in a dataset folder there.")
+        setting = self.s.get("trainer_dir") or ""
+        if self._near_trainer_datasets(common, setting):  # only then is the disk asked where the Trainer is
+            trainer = export.find_trainer(setting)
+            if trainer and folder_settings.is_inside(folder_settings.key_of(export.datasets_dir(trainer)),
+                                                     folder_settings.key_of(common)):
+                return None, ("RulZ AI Trainer does not take its own datasets folder, or a folder that holds it. Use "
+                              "Export dataset…, which puts the images in a dataset folder there.")
         return common, ""
+
+    @staticmethod
+    def _near_trainer_datasets(common, setting):
+        """True when `common` lies in, or holds, the datasets folder of a place the Trainer may be (the trainer_dir
+        setting, or the sibling folder export.find_trainer knows), by the text of the paths alone. This runs each time
+        the File menu opens on the window's thread, and asking the disk (export.find_trainer) can hang on a dead or
+        sleeping drive, so the disk is asked only when it can matter."""
+        global _SIBLING_TRAINER
+        places = []
+        if setting:
+            places.append(setting)
+        if _SIBLING_TRAINER is None:
+            _SIBLING_TRAINER = str(Path(export.__file__).resolve().parents[1].parent / "RulzTrainer")
+        places.append(_SIBLING_TRAINER)
+        here = folder_settings.key_of(common)
+        for place in places:
+            there = folder_settings.key_of(export.datasets_dir(place))
+            if folder_settings.is_inside(there, here) or folder_settings.is_inside(here, there):
+                return True
+        return False
 
     def _update_send_action(self):
         """Looked at again whenever the File menu opens: the entry is hidden without the launcher, and says why it is
@@ -626,24 +652,25 @@ class MainWindow(QMainWindow):
         if not self._save_open_editors():
             self.statusBar().showMessage("Not sent: a caption could not be saved", 6000)
             return False
-        known = self.model.known_keys()
         self._send_checking = True
         self.statusBar().showMessage("Looking at the folder…")
 
         def run():
-            unreadable, extra = [], 0
+            # What is found goes back as it is: the list may change while the folder is looked at, so what is not in
+            # the list is counted against the list as it is when the answer arrives (_send_scanned).
+            unreadable, found = [], []
             try:
                 for p in collect_images([folder], True, unreadable):
-                    extra += os.path.normcase(os.path.normpath(p)) not in known
+                    found.append(os.path.normcase(os.path.normpath(p)))
             except Exception:  # noqa: BLE001
                 unreadable.append(folder)
-            self._send_bridge.scanned.emit((folder, extra, unreadable))
+            self._send_bridge.scanned.emit((folder, found, unreadable))
         threading.Thread(target=run, daemon=True).start()
         return True
 
     def _send_scanned(self, result):
         self._send_checking = False
-        folder, extra, unreadable = result
+        folder, found, unreadable = result
         if self._closing:
             return
         again, _ = self._send_folder()
@@ -654,6 +681,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Send to RulZ AI Trainer", f"The folder {folder} could not be read, so it was "
                                 "not sent.")
             return
+        known = self.model.known_keys()  # the list as it is now, not as it was when the look started
+        extra = sum(1 for k in found if k not in known)
         bare = sum(1 for it in self.model.items if not it["caption"].strip())
         lines = []
         if extra:
