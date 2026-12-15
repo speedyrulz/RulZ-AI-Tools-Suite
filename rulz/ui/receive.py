@@ -6,6 +6,7 @@ the GUI thread when nothing is in the way. The threads are daemon threads: one s
 app from closing nor, once stopped, touches anything that is gone."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections import deque
@@ -35,6 +36,16 @@ class Incoming:
     folder: bool = False  # a folder was handed over, so "no pictures" means an empty folder
 
 
+def _unreadable(folder: Path) -> bool:
+    """True when the folder itself cannot be opened (it is gone, or no permission). Asked only when the listing found
+    nothing, so a folder with pictures costs no extra look."""
+    try:
+        with os.scandir(folder):
+            return False
+    except OSError:
+        return True
+
+
 def incoming_from(arrival: rulz_sendto.Arrival, list_folder: Callable[[Path], list[Path]]) -> Incoming:
     """A taken hand-over as something to show. `list_folder` lists the pictures in a folder and its subfolders."""
     who = rulz_sendto.display_name(arrival.sender)
@@ -42,7 +53,11 @@ def incoming_from(arrival: rulz_sendto.Arrival, list_folder: Callable[[Path], li
     if request is None:
         return Incoming(who, problem=arrival.problem or f"{who} sent something that cannot be used.")
     if request.kind == "folder":
-        return Incoming(who, sorted(list_folder(Path(request.paths[0]))), {}, arrival.missing, None, True)
+        folder = Path(request.paths[0])
+        found = sorted(list_folder(folder))
+        if not found and _unreadable(folder):  # the listing says "nothing" for a folder it could not open, too
+            return Incoming(who, problem=f"The folder {who} sent could not be read: {folder}")
+        return Incoming(who, found, {}, arrival.missing, None, True)
     paths: list[Path] = []
     unopenable: dict[str, int] = {}
     for text in request.paths:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import stat
 import time
 from collections import deque
 from pathlib import Path
@@ -47,8 +48,20 @@ NEAR_SCREENS = 2  # cards this many screens above and below the visible ones kee
 THUMB_KEYS = ("color",)  # thumbnails are too small to show JPEG blocks or fine detail (see _thumb_key)
 
 
+def _is_junction(entry: os.DirEntry) -> bool:
+    """True when the folder `entry` is a Windows junction. Python does not call a junction a symlink, so a walk would
+    follow it: into unrelated pictures, or round a junction to a parent folder until the path is too long. Only folders
+    are asked. Other reparse points (OneDrive placeholders) are not junctions."""
+    try:
+        return entry.is_junction()  # Python 3.12 and later
+    except AttributeError:
+        # Before 3.12: the reparse tag comes with the listing on Windows, so no extra look at the disk
+        return getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
 def _images_in(folder: Path, stop=None) -> list[Path]:
-    """Every picture file in the folder and its subfolders (not following folder links). The folder listing
+    """Every picture file in the folder and its subfolders (not following folder links or junctions; the folder given
+    may be one). The folder listing
     already says what is a file (rglob plus a look at each file took seconds for a few thousand pictures);
     a link counts when it leads to a file, as before. `stop`, an Event, ends the listing early (with what was
     found so far) when it is set: it is looked at between folders and between files."""
@@ -64,7 +77,7 @@ def _images_in(folder: Path, stop=None) -> list[Path]:
             if stop is not None and stop.is_set():
                 return found
             try:
-                if e.is_dir() and not e.is_symlink():
+                if e.is_dir() and not e.is_symlink() and not _is_junction(e):
                     todo.append(e.path)
                 elif imageio.is_image(e.name) and e.is_file():
                     found.append(Path(e.path))

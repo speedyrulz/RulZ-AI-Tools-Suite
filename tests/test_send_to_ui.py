@@ -179,6 +179,45 @@ class ReceivingTests(_Base):
         self.assertIn("no pictures in the folder", self.status())
         self.assertEqual(len(self.win.items), 0)
 
+    def test_a_folder_that_cannot_be_read_is_not_called_empty(self):
+        import shutil
+
+        folder = self.tmp / "vanishing"
+        self.pictures(2, where=folder)
+        real = main_window._images_in
+
+        def listing(f, stop=None):  # the folder goes away (or its drive does) after the hand-over was checked
+            shutil.rmtree(f)
+            return real(f, stop)
+
+        self.hand_over([folder], kind="folder", sender="image-organizer")
+        with mock.patch.object(main_window, "_images_in", listing):
+            self.win.start_receiving(interval_ms=50)
+            _wait(lambda: self.status())
+        self.assertIn("could not be read", self.status())
+        self.assertIn("RulZ Image Organizer", self.status())
+        self.assertNotIn("no pictures", self.status())
+        self.assertEqual(len(self.win.items), 0)
+
+    def test_a_folder_that_has_no_pictures_but_can_be_read_is_still_called_empty(self):
+        folder = self.tmp / "texts"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("x")
+        arrival = rulz_sendto.Arrival("image-organizer", rulz_sendto.Request(
+            "image-organizer", "image-preparer", "folder", (str(folder),), 1))
+        inc = receive.incoming_from(arrival, lambda f: [])
+        self.assertIsNone(inc.problem)
+        self.assertTrue(inc.folder and inc.paths == [])
+        self.assertIn("no pictures in the folder", receive.message(inc, 0))
+
+    def test_an_unreadable_top_folder_is_a_problem_but_the_listing_of_others_is_unchanged(self):
+        gone = self.tmp / "gone"
+        arrival = rulz_sendto.Arrival("image-organizer", rulz_sendto.Request(
+            "image-organizer", "image-preparer", "folder", (str(gone),), 1))
+        inc = receive.incoming_from(arrival, lambda f: [])
+        self.assertIn("could not be read", inc.problem)
+        self.assertEqual(main_window._images_in(gone), [])  # what the listing returns to its other callers
+
     def test_a_big_folder_is_listed_off_the_gui_thread(self):
         folder = self.tmp / "big"
         folder.mkdir()
@@ -394,6 +433,42 @@ class ReceivingTests(_Base):
         self.win._intake.stop = lambda *a, **k: (order.append("stop"), real_stop(*a, **k))[1]
         self.win.close()
         self.assertEqual(order, ["cancel", "saved", "stop"])
+
+    @unittest.skipUnless(os.name == "nt", "junctions are a Windows thing")
+    def test_a_listing_does_not_follow_junctions(self):
+        import _winapi
+
+        top = self.tmp / "top"
+        mine = self.pictures(1, where=top)[0]
+        deeper = self.pictures(1, where=top / "real")[0]
+        other = self.pictures(2, where=self.tmp / "other")
+        link, loop = top / "link", top / "real" / "loop"
+        _winapi.CreateJunction(str(self.tmp / "other"), str(link))  # to unrelated pictures
+        _winapi.CreateJunction(str(top), str(loop))  # to a parent folder
+        try:
+            self.assertEqual(sorted(main_window._images_in(top)), sorted([mine, deeper]))
+            self.assertEqual(sorted(main_window._images_in(link)), sorted(link / p.name for p in other))  # as the top
+        finally:
+            os.rmdir(link)  # the junction itself, before the temp folder is cleaned
+            os.rmdir(loop)
+
+    def test_a_folder_is_a_junction_by_its_reparse_tag_before_python_3_12(self):
+        import stat
+
+        class Entry:  # an os.DirEntry of Python 3.10 or 3.11: no is_junction()
+            def __init__(self, tag):
+                self.tag = tag
+
+            def stat(self, follow_symlinks=True):
+                assert follow_symlinks is False
+                return type("St", (), {} if self.tag is None else {"st_reparse_tag": self.tag})()
+
+        junction = main_window._is_junction
+        self.assertTrue(junction(Entry(stat.IO_REPARSE_TAG_MOUNT_POINT)))
+        self.assertFalse(junction(Entry(0)))  # an ordinary folder
+        self.assertFalse(junction(Entry(None)))  # no tag at all (other systems)
+        self.assertFalse(junction(Entry(0x9000601A)))  # a OneDrive placeholder (cloud files) is not a junction
+        self.assertFalse(junction(Entry(stat.IO_REPARSE_TAG_SYMLINK)))
 
     def test_a_listing_ends_early_when_told_to_stop(self):
         folder = self.tmp / "many"
