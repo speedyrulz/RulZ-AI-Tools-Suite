@@ -360,7 +360,7 @@ def _take(inbox: Path, name: str, app_id: str, sender: str) -> Arrival:
         who = display_name(sender)
         present = [p for p in request.paths if (os.path.isdir(p) if request.kind == "folder" else os.path.isfile(p))]
         if not present:
-            raise Refused("the " + ("folder" if request.kind == "folder" else "pictures") + " are not there any more")
+            raise Refused("the folder is not there any more" if request.kind == "folder" else "the pictures are not there any more")
         return Arrival(sender, Request(request.sender, request.to, request.kind, tuple(present), request.at,
                                        request.lora), None, len(request.paths) - len(present))
     except Refused as e:
